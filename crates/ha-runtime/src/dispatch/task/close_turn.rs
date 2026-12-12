@@ -1,7 +1,7 @@
 use super::{ok_json, KernelToolCtx};
 use ha_operators::{
     checkpoint_op::{commit_checkpoint, CommitCheckpointInput},
-    task_ops::task_close_op,
+    task_ops::{task_close_op, task_close_with_delivery_op},
 };
 use ha_types::{CompressedCheckpoint, TaskStage};
 use serde_json::{json, Value};
@@ -60,6 +60,26 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             active_ticket_id: unsettled_inbound_tkt_id.as_deref(),
         },
     )?;
+    let parsed_delivery_outcome = match ctx.args.trimmed("deliveryOutcome") {
+        Some(raw) => Some(ha_types::DeliveryOutcome::parse_loose(raw).ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                &format!(
+                    "非法 deliveryOutcome `{raw}`：仅允许 investigated_only | plan_proposed | executed_pending_review | verified_delivered | rejected | handed_off。"
+                ),
+            )
+        })?),
+        None => None,
+    };
+    let effective_delivery_outcome = parsed_delivery_outcome.unwrap_or_else(|| {
+        if outcome == "succeeded" {
+            target_snap
+                .delivery_outcome
+                .unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered)
+        } else {
+            ha_types::DeliveryOutcome::Rejected
+        }
+    });
     let mut verified_review_receipt_id: Option<String> = None;
     if outcome == "succeeded" {
         let live_kids = ctx.rt.live_child_ids(tid);
@@ -84,7 +104,15 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 ),
             ));
         }
-        if let Some(rec) = ctx.rt.check_review_receipt_gate(tid)? {
+        if let Some(rec) = ctx
+            .rt
+            .evaluate_task_delivery_acceptance(
+                tid,
+                ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+                effective_delivery_outcome,
+            )
+            .into_result()?
+        {
             verified_review_receipt_id = Some(rec.receipt_id);
         }
     }
@@ -132,7 +160,15 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         &[]
     };
     ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
-    match task_close_op(&ctx.rt.store, tid, ctx.holder, close_roles, outcome, Some(raw_summary)) {
+    match task_close_with_delivery_op(
+        &ctx.rt.store,
+        tid,
+        ctx.holder,
+        close_roles,
+        outcome,
+        Some(raw_summary),
+        Some(effective_delivery_outcome),
+    ) {
         Ok(s) => {
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
@@ -214,15 +250,32 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
         )
     })?;
     let abs_path = report_path.display().to_string();
+    let parent_task_id = ctx.snap.parent_task_id.as_deref().filter(|id| !id.trim().is_empty());
+    let reviewed_delivery_version = parent_task_id
+        .and_then(|parent_id| ctx.rt.store.rebuild_task_snapshot(parent_id))
+        .map(|parent| parent.delivery_version)
+        .ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::OperationFailed,
+                "review.write_report 无法读取被审任务的权威交付版本。",
+            )
+        })?;
     let mut ev_data = BTreeMap::new();
     ev_data.insert("reportPath".into(), Value::String(abs_path.clone()));
+    ev_data.insert("reviewedTaskId".into(), Value::String(parent_task_id.unwrap().to_string()));
+    ev_data.insert("reviewedDeliveryVersion".into(), Value::from(reviewed_delivery_version));
     if let Some(ref rtkt) = ctx.snap.ticket_id {
         ev_data.insert("reviewTicketId".into(), Value::String(rtkt.clone()));
     }
-    let _ = ctx
-        .rt
+    ctx.rt
         .store
-        .append(&ctx.rt.store.journal_path(ctx.task_id), "review.report_written", ev_data);
+        .append(&ctx.rt.store.journal_path(ctx.task_id), "review.report_written", ev_data)
+        .map_err(|e| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::OperationFailed,
+                &format!("review.report_written 落盘失败：{e}"),
+            )
+        })?;
     ok_json(json!({
         "ok": true,
         "reportPath": abs_path,
@@ -246,6 +299,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .map(|dp| ha_operators::fsm::lookup_dispatch_purpose_policy(dp.kind).requires_review_report)
         .unwrap_or(true);
     let mut verified_review_report_path: Option<String> = None;
+    let mut reviewed_delivery_version: Option<u64> = None;
     if is_reviewer_turn && requires_review_report && outcome == "succeeded" {
         let has_explicit_verdict = matches!(
             explicit_verdict.as_deref(),
@@ -257,20 +311,33 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须显式传入 verdict=\"ok\" 或 verdict=\"rejected\"。",
             ));
         }
-        let rp = ctx
+        let report_event = ctx
             .rt
             .store
             .replay(&ctx.rt.store.journal_path(ctx.task_id))
             .into_iter()
             .rev()
             .find(|e| e.kind == "review.report_written")
-            .and_then(|e| e.data.get("reportPath").and_then(Value::as_str).map(String::from))
             .ok_or_else(|| {
                 ha_operators::fsm::format_agent_error(
                     ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
                     "独立 Review 契约拒绝：严禁内联文本或引用无关文档代替审查报告！请先调用 review.write_report(content=\"...\") 生成独立 .md 审查报告文件，再在 turn.end 中传入 reportPath。",
                 )
             })?;
+        let rp = report_event.data.get("reportPath").and_then(Value::as_str).map(String::from).ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                "review.report_written 缺少报告路径。",
+            )
+        })?;
+        let reported_task_id = report_event.data.get("reviewedTaskId").and_then(Value::as_str);
+        reviewed_delivery_version = report_event.data.get("reviewedDeliveryVersion").and_then(Value::as_u64);
+        if reported_task_id != ctx.snap.parent_task_id.as_deref() || reviewed_delivery_version.is_none() {
+            return Err(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                "review.report_written 缺少与 Reviewer 父任务匹配的交付版本绑定。",
+            ));
+        }
         if let Some(ref passed) = raw_report_path {
             if passed.trim() != rp.trim() {
                 return Err(ha_operators::fsm::format_agent_error(
@@ -316,6 +383,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         is_design_agent,
     );
     let mut review_breaker_escalated = false;
+    let mut actual_returned_to: Option<String> = None;
     if !should_rollback
         && outcome == "succeeded"
         && !ctx.rt.has_inflight_delegations(ctx.task_id)
@@ -460,6 +528,25 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 )
             })?;
     } else {
+        if let Some(raw_do) = ctx.args.trimmed("deliveryOutcome") {
+            let parsed = ha_types::DeliveryOutcome::parse_loose(raw_do).ok_or_else(|| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                    &format!("非法 deliveryOutcome `{raw_do}`。"),
+                )
+            })?;
+            let mut upd = BTreeMap::new();
+            upd.insert("deliveryOutcome".into(), Value::String(parsed.as_str().to_string()));
+            ctx.rt
+                .store
+                .append(&ctx.rt.store.journal_path(ctx.task_id), "task.updated", upd)
+                .map_err(|e| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        &format!("deliveryOutcome 落盘失败：{e}"),
+                    )
+                })?;
+        }
         commit_checkpoint(
             &ctx.rt.store,
             ctx.task_id,
@@ -520,26 +607,73 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         } else {
             ctx.rt.dequeue_task(ctx.task_id);
             ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
-            let _ = ctx.rt.return_ownership_to_creator_with_report(
-                ctx.task_id,
-                ctx.snap,
-                ctx.holder,
-                &outcome,
-                explicit_verdict.as_deref(),
-                &user_summary,
-                verified_review_report_path.as_deref(),
-            );
-            if let Some(ref bound_tkt) = ctx.snap.ticket_id {
-                let is_rej =
-                    ha_operators::status_projection_op::is_rejected_outcome(outcome.as_str());
-                if ctx.snap.subagent_role.is_none() {
-                    let _ =
-                        ctx.rt
-                            .resolve_or_reject_ticket(bound_tkt, ctx.holder, is_rej, &user_summary);
-                } else {
-                    let _ = ctx
-                        .rt
-                        .close_sub_ticket(bound_tkt, ctx.holder, is_rej, &user_summary);
+            let fresh_snap = ctx
+                .rt
+                .store
+                .rebuild_task_snapshot(ctx.task_id)
+                .unwrap_or_else(|| ctx.snap.clone());
+            ctx.rt.cache_task_snapshot(ctx.task_id, fresh_snap.clone());
+            let returned_to = ctx.rt
+                .try_return_ownership_to_creator_with_report(
+                    ctx.task_id,
+                    &fresh_snap,
+                    ctx.holder,
+                    &outcome,
+                    explicit_verdict.as_deref(),
+                    &user_summary,
+                    verified_review_report_path.as_deref(),
+                    reviewed_delivery_version,
+                )
+                .map_err(|e| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        &format!("任务交回或审查权威写入失败：{e}"),
+                    )
+                })?
+                .ok_or_else(|| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        "任务交回未产生实际接收回执。",
+                    )
+                })?;
+            actual_returned_to = Some(returned_to);
+            // Contract 1 & Contract 4:
+            // - Internal leaf subagents (`subagent_role.is_some()`) NEVER resolve, reject, or
+            //   close any parent/inbound Ticket on `turn.end`.
+            // - Top-level driver tasks bound to an engineering Ticket ONLY reject/return on
+            //   failure/breaker (`is_rej == true`); formal resolution (`Resolved`) requires
+            //   explicit `ticket.resolve` (exempt fast/simple/search/discussion tickets may settle).
+            if fresh_snap.subagent_role.is_none() {
+                if let Some(ref bound_tkt) = fresh_snap.ticket_id {
+                    let is_rej =
+                        ha_operators::status_projection_op::is_rejected_outcome(outcome.as_str());
+                    if let Some(tkt_rec) = ctx.rt.get_structured_ticket(bound_tkt) {
+                        let is_linked_driver = tkt_rec
+                            .linked_task_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|ltid| ltid == ctx.task_id)
+                            .unwrap_or(true);
+                        let requires_formal_resolve =
+                            ha_operators::fsm::ticket_kind_requires_review(&tkt_rec.kind);
+                        if is_linked_driver && (is_rej || !requires_formal_resolve) {
+                            let _ = ctx
+                                .rt
+                                .resolve_or_reject_ticket(
+                                    bound_tkt,
+                                    ctx.holder,
+                                    is_rej,
+                                    &user_summary,
+                                )
+                                .map_err(|e| {
+                                    ha_operators::fsm::format_agent_error(
+                                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                                        &format!("Ticket 结案落盘失败：{e}"),
+                                    )
+                                })?;
+                        }
+                    }
                 }
             }
         }
@@ -554,11 +688,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         && !standby_waiting_children
         && !holder_turn_policy.self_closes_on_turn_end
         && crate::KernelRuntime::is_shared_main_session_task(ctx.snap);
-    let returned_to = if !should_rollback && !standby_waiting_children && !is_shared_idle_yield {
-        ctx.snap.creator_id.as_deref().filter(|c| *c != ctx.holder)
-    } else {
-        None
-    };
+    let returned_to = actual_returned_to.as_deref();
     ok_json(json!({
         "committed": true,
         "outcome": outcome,

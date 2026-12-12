@@ -82,13 +82,11 @@ const READONLY_DIFF_VALUE_PREFIXES: &[&str] = &[
     "--relative=",
 ];
 
-// @table:operators object=ReadonlyForbiddenWrapper module=readonly_plan
 const READONLY_FORBIDDEN_WRAPPERS: &[&str] = &[
     "env", "sudo", "time", "nohup", "command", "exec", "nice", "timeout", "bash", "sh", "zsh",
     "dash", "ksh", "fish", "xargs",
 ];
 
-// @table:operators object=ReadonlyForbiddenToolFlag module=readonly_plan
 const TOOL_FORBIDDEN_FLAG_TABLE: &[(&[&str], &[&str])] = &[
     (
         &["find"],
@@ -648,7 +646,6 @@ fn is_readonly_git_show_ok(rest: &[String]) -> bool {
     rest.iter().take_while(|a| a.as_str() != "--").any(|a| !a.starts_with('-') && git_revision_endpoints(a).is_some())
 }
 
-// @table:operators object=GitReadonlySubcommand module=readonly_plan
 const GIT_READONLY_SUBCOMMAND_TABLE: &[GitReadonlySubcommandSpec] = &[
     git_uncond("rev-parse", false),
     git_uncond("cat-file", false),

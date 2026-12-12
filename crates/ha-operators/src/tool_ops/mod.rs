@@ -67,7 +67,6 @@ const fn ci_spec(
     CodeIntelCliSpec { tool, subcmd, primary_flag, str_flags, num_flags, include_text }
 }
 
-// @table:operators object=CodeIntelCliSpec module=tool_ops
 const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
     ci_spec("code.search", "search", Some(("--query", &["query", "pattern"])), &[("--scope", "scope")], &[("--limit", "limit")], IncludeTextFlag::Always),
     ci_spec("code.symbols", "symbols", None, &[("--scope", "scope"), ("--language", "language"), ("--symbol", "symbol"), ("--file", "file")], &[("--limit", "limit")], IncludeTextFlag::WhenTrue),

@@ -10,11 +10,13 @@ source_paths:
 
 | From | Relation | To | Cardinality | Direction | Cascade |
 | --- | --- | --- | --- | --- | --- |
-| Workspace | scopes | Bug | 1..* | downward | project_scoped_isolation |
-| Workspace | scopes | Ticket | 1..* | downward | project_scoped_isolation |
+| Workspace | scopes | Bug | 0..* | downward | project_scoped_isolation |
+| Workspace | scopes | Ticket | 0..* | downward | project_scoped_isolation |
 | AutoDispatchState | throttles | Bug | 0..* | downward | persisted_cooldown_and_backpressure |
-| Bug | dispatches | Ticket | 1..* | downward | block_close_while_active_ticket |
-| Ticket | binds | Task | 1..* | downward | reconcile_on_task_terminal |
+| Bug | dispatches | Ticket | 0..* | downward | block_close_while_active_ticket |
+| Ticket | binds | Task | 0..* | downward | reconcile_on_task_terminal |
+| Task | tracks | Bug | 0..* | downward | durable_task_created_bug_ids |
+| Task | evidences | ReviewReceipt | 0..* | downward | immutable_standalone_md_review_receipt |
 | Task | spawns | Task | 0..* | downward | parent_close_requires_no_live_children |
 | Task | executes | Turn | 1..* | downward | finalize_turn_releases_active_lock |
 | Task | requests | Approval | 0..1 | upward | approval_resolve_requeues_task |

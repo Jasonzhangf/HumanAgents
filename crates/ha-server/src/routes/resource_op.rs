@@ -4,7 +4,7 @@
 //! `design`, `memory`, `memory_conflict`, `approval_inbox`, `patrol`, `project`, `agent`,
 //! `chat_queue`, `node`, `vault`, `daemon`, `cluster`, `qqbot`, `provider`, `stats`, `runtime`,
 //! `config`, `fs`, `zterm`), driven by the static declarative `RESOURCE_OP_ROUTES` table
-//! (`@table:routes`) and verified byte-for-byte against `.tables/permissions.md`.
+//! (declarative resource op table) and verified byte-for-byte against `.tables/permissions.md`.
 
 use super::api::compact_projected_task;
 use crate::AppState;
@@ -34,11 +34,12 @@ use ResourceOpExec::{Async, SyncCreated, SyncOk, SyncResp};
 
 pub struct ResourceOpRouteRow {
     pub route: &'static str,
+    pub guard: &'static str,
     pub exec: ResourceOpExec,
 }
 
-const fn op_row(route: &'static str, exec: ResourceOpExec) -> ResourceOpRouteRow {
-    ResourceOpRouteRow { route, exec }
+const fn op_row(route: &'static str, guard: &'static str, exec: ResourceOpExec) -> ResourceOpRouteRow {
+    ResourceOpRouteRow { route, guard, exec }
 }
 
 fn req_str<'a>(body: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -115,9 +116,26 @@ fn op_task_reopen(st: &AppState, id: &str, _: &Value) -> Result<Value, String> {
     st.runtime.reopen_task_by_actor(id, "user").map(wrap_task).map_err(err_str)
 }
 
+fn delivery_outcome(body: &Value) -> Result<Option<ha_types::DeliveryOutcome>, String> {
+    body.get("deliveryOutcome")
+        .map(|v| {
+            v.as_str()
+                .and_then(ha_types::DeliveryOutcome::parse_loose)
+                .ok_or_else(|| "invalid deliveryOutcome".to_string())
+        })
+        .transpose()
+}
+
 fn op_task_close(st: &AppState, id: &str, body: &Value) -> Result<Value, String> {
-    let actor = req_str_msg(body, "actor", "missing required `actor` field for task/close")?;
-    st.runtime.close_task_by_actor(id, actor, opt_str(body, "note")).map(wrap_task).map_err(err_str)
+    let actor = req_str_msg(
+        body,
+        "actor",
+        "missing required `actor` field for task/close",
+    )?;
+    st.runtime
+        .close_task_by_actor_with_outcome(id, actor, opt_str(body, "note"), delivery_outcome(body)?)
+        .map(wrap_task)
+        .map_err(err_str)
 }
 
 fn op_task_archive(st: &AppState, id: &str, _: &Value) -> Result<Value, String> {
@@ -236,7 +254,7 @@ fn op_ticket_update(st: &AppState, id: &str, body: &Value) -> Result<Value, Stri
 fn finish_ticket_http(st: &AppState, id: &str, body: &Value, rejected: bool, keys: &[&str], err_msg: &str) -> Result<Value, String> {
     let text = keys.iter().find_map(|k| opt_trimmed(body, k)).ok_or_else(|| err_msg.to_string())?;
     st.runtime
-        .resolve_or_reject_ticket(id, "user", rejected, text)
+        .resolve_or_reject_ticket_with_outcome(id, "user", rejected, text, delivery_outcome(body)?)
         .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) }))
         .map_err(err_str)
 }
@@ -986,116 +1004,116 @@ fn op_system_set_power_mode(st: AppState, _id: String, body: Value) -> RouteFutu
 
 // @table:routes protocol=http_resource_op module=http_api
 pub static RESOURCE_OP_ROUTES: &[ResourceOpRouteRow] = &[
-    op_row("task.stop", Async(op_task_stop)),
-    op_row("task.resume", SyncOk(op_task_resume)),
-    op_row("task.reopen", SyncOk(op_task_reopen)),
-    op_row("task.close", SyncOk(op_task_close)),
-    op_row("task.archive", SyncOk(op_task_archive)),
-    op_row("task.unarchive", SyncOk(op_task_unarchive)),
-    op_row("task.remove", SyncResp(op_task_remove)),
-    op_row("task.inspect_stall", SyncOk(op_task_inspect_stall)),
-    op_row("task.audit", SyncCreated(op_task_audit)),
-    op_row("task.batch_review", SyncCreated(op_task_batch_review)),
-    op_row("task.audit_rework", SyncCreated(op_task_audit_rework)),
-    op_row("task.approve", Async(op_task_approve)),
-    op_row("task.approval_audit", SyncOk(op_task_approval_audit)),
-    op_row("task.checkpoint_edit", SyncOk(op_task_checkpoint_edit)),
-    op_row("task.checkpoint_remove", SyncOk(op_task_checkpoint_remove)),
-    op_row("ticket.triage", SyncOk(op_ticket_triage)),
-    op_row("ticket.start_progress", SyncOk(op_ticket_start_progress)),
-    op_row("ticket.update", SyncOk(op_ticket_update)),
-    op_row("ticket.resolve", SyncOk(op_ticket_resolve)),
-    op_row("ticket.reject", SyncOk(op_ticket_reject)),
-    op_row("ticket.audit", SyncCreated(op_ticket_audit)),
-    op_row("bug.reopen", SyncOk(op_bug_reopen)),
-    op_row("bug.review", SyncOk(op_bug_review)),
-    op_row("bug.audit", SyncOk(op_bug_review)),
-    op_row("bug.dispatch_ticket", SyncOk(op_bug_dispatch_ticket)),
-    op_row("bug.dispatch_batch", SyncOk(op_bug_dispatch_batch)),
-    op_row("bug.update", SyncOk(op_bug_update)),
-    op_row("design.create", SyncCreated(op_design_create)),
-    op_row("design.stop", SyncOk(op_design_stop)),
-    op_row("design.finalize", SyncOk(op_design_finalize)),
-    op_row("design.continue", SyncOk(op_design_continue)),
-    op_row("design.interject", SyncOk(op_design_interject)),
-    op_row("design.delete", SyncOk(op_design_delete)),
-    op_row("design.deliver_ticket", SyncOk(op_design_deliver_ticket)),
-    op_row("design.deliver_bug", SyncOk(op_design_deliver_bug)),
-    op_row("design.update_participants", SyncOk(op_design_update_participants)),
-    op_row("memory.approve", SyncResp(op_memory_approve)),
-    op_row("memory.remove", SyncResp(op_memory_remove)),
-    op_row("memory.revise", SyncResp(op_memory_revise)),
-    op_row("memory.review", SyncResp(op_memory_review)),
-    op_row("memory.reconcile_run", SyncOk(op_memory_reconcile_run)),
-    op_row("memory_conflict.resolve", SyncResp(op_memory_conflict_resolve)),
-    op_row("approval_inbox.resolve", Async(op_approval_inbox_resolve)),
-    op_row("patrol.create", SyncOk(op_patrol_create)),
-    op_row("patrol.update", SyncOk(op_patrol_update)),
-    op_row("patrol.trigger", SyncOk(op_patrol_trigger)),
-    op_row("patrol.delete", SyncOk(op_patrol_delete)),
-    op_row("project.review", SyncOk(op_project_review)),
-    op_row("project.pause", Async(op_project_pause)),
-    op_row("project.concurrency", SyncResp(op_project_concurrency)),
-    op_row("agent.pause", Async(op_agent_pause)),
-    op_row("agent.runtime", Async(op_agent_runtime)),
-    op_row("agent.add_path", SyncOk(op_agent_add_path)),
-    op_row("agent.remove_path", SyncOk(op_agent_remove_path)),
-    op_row("agent.session_remove", SyncResp(op_agent_session_remove)),
-    op_row("agent.session_fork", SyncResp(op_agent_session_fork)),
-    op_row("agent.session_rerun", Async(op_agent_session_rerun)),
-    op_row("agent.add_board", SyncResp(op_agent_add_board)),
-    op_row("agent.add_ticket", SyncOk(op_agent_add_ticket)),
-    op_row("agent.comm", SyncOk(op_agent_comm)),
-    op_row("chat_queue.steer", Async(op_chat_queue_steer)),
-    op_row("chat_queue.edit", SyncOk(op_chat_queue_edit)),
-    op_row("chat_queue.delete", SyncOk(op_chat_queue_delete)),
-    op_row("chat_queue.merge", SyncOk(op_chat_queue_merge)),
-    op_row("node.update_nickname", SyncOk(op_node_update_nickname)),
-    op_row("vault.save", SyncResp(op_vault_save)),
-    op_row("vault.delete", SyncResp(op_vault_delete)),
-    op_row("daemon.permission_activate", SyncOk(op_daemon_permission_activate)),
-    op_row("daemon.permissions_complete", SyncOk(op_daemon_permissions_complete)),
-    op_row("daemon.restart", Async(op_daemon_restart)),
-    op_row("cluster.promote", SyncResp(op_cluster_promote)),
-    op_row("qqbot.qr_start", Async(op_qqbot_qr_start)),
-    op_row("qqbot.qr_cancel", SyncResp(op_qqbot_qr_cancel)),
-    op_row("qqbot.pair_code", Async(op_qqbot_pair_code)),
-    op_row("qqbot.gateway_start", Async(op_qqbot_gateway_start)),
-    op_row("qqbot.gateway_stop", SyncResp(op_qqbot_gateway_stop)),
-    op_row("qqbot.select_bot", Async(op_qqbot_select_bot)),
-    op_row("qqbot.remove_bot", Async(op_qqbot_remove_bot)),
-    op_row("provider.delete", SyncOk(op_provider_delete)),
-    op_row("provider.discover_models", Async(op_provider_discover_models)),
-    op_row("provider.probe", Async(op_provider_probe)),
-    op_row("provider.health_probe", Async(op_provider_health_probe)),
-    op_row("provider.oauth_start", Async(op_provider_oauth_start)),
-    op_row("provider.oauth_import_local", SyncOk(op_provider_oauth_import_local)),
-    op_row("provider.oauth_disconnect", SyncOk(op_provider_oauth_disconnect)),
-    op_row("stats.add_cache_pattern", SyncOk(op_stats_add_cache_pattern)),
-    op_row("stats.remove_cache_pattern", SyncOk(op_stats_remove_cache_pattern)),
-    op_row("runtime.set_mode", SyncOk(op_runtime_set_mode)),
-    op_row("runtime.set_busy_input_mode", SyncOk(op_runtime_set_busy_input_mode)),
-    op_row("runtime.resolve_startup_gate", SyncResp(op_runtime_resolve_startup_gate)),
-    op_row("runtime.stop_all", Async(op_runtime_stop_all)),
-    op_row("runtime.resume_all", Async(op_runtime_resume_all)),
-    op_row("runtime.stop_agent", Async(op_runtime_stop_agent)),
-    op_row("config.set_playground", SyncOk(op_config_set_playground)),
-    op_row("fs.open", SyncResp(op_fs_open)),
-    op_row("zterm.login", Async(op_zterm_login)),
-    op_row("zterm.logout", Async(op_zterm_logout)),
-    op_row("daemon.apply_update_restart", Async(op_daemon_apply_update_restart)),
-    op_row("provider.upsert", SyncOk(op_provider_upsert)),
-    op_row("provider.set_defaults", Async(op_provider_set_defaults)),
-    op_row("workspace.create", Async(op_workspace_create)),
-    op_row("workspace.update", Async(op_workspace_update)),
-    op_row("workspace.delete", Async(op_workspace_delete)),
-    op_row("workspace.create_project", Async(op_workspace_create_project)),
-    op_row("project.update", Async(op_project_update)),
-    op_row("project.delete", Async(op_project_delete)),
-    op_row("bug.create", Async(op_bug_create_http)),
-    op_row("memory.flush_rejection_reflection", Async(op_memory_flush_rejection_reflection)),
-    op_row("qqbot.send", Async(op_qqbot_send_http)),
-    op_row("system.set_power_mode", Async(op_system_set_power_mode)),
+    op_row("task.stop", "live_task_only", Async(op_task_stop)),
+    op_row("task.resume", "paused_or_resumable_only", SyncOk(op_task_resume)),
+    op_row("task.reopen", "terminal_task_only", SyncOk(op_task_reopen)),
+    op_row("task.close", "actor_required", SyncOk(op_task_close)),
+    op_row("task.archive", "closed_or_terminal_only", SyncOk(op_task_archive)),
+    op_row("task.unarchive", "archived_task_only", SyncOk(op_task_unarchive)),
+    op_row("task.remove", "human_ui_only", SyncResp(op_task_remove)),
+    op_row("task.inspect_stall", "target_required", SyncOk(op_task_inspect_stall)),
+    op_row("task.audit", "human_ui_only", SyncCreated(op_task_audit)),
+    op_row("task.batch_review", "human_ui_only", SyncCreated(op_task_batch_review)),
+    op_row("task.audit_rework", "human_ui_only", SyncCreated(op_task_audit_rework)),
+    op_row("task.approve", "human_channel_only", Async(op_task_approve)),
+    op_row("task.approval_audit", "human_ui_only", SyncOk(op_task_approval_audit)),
+    op_row("task.checkpoint_edit", "ckpt_id_required", SyncOk(op_task_checkpoint_edit)),
+    op_row("task.checkpoint_remove", "ckpt_id_required", SyncOk(op_task_checkpoint_remove)),
+    op_row("ticket.triage", "ticket_fsm_gate", SyncOk(op_ticket_triage)),
+    op_row("ticket.start_progress", "ticket_fsm_gate", SyncOk(op_ticket_start_progress)),
+    op_row("ticket.update", "ticket_fsm_gate", SyncOk(op_ticket_update)),
+    op_row("ticket.resolve", "ticket_fsm_gate", SyncOk(op_ticket_resolve)),
+    op_row("ticket.reject", "ticket_fsm_gate", SyncOk(op_ticket_reject)),
+    op_row("ticket.audit", "human_ui_only", SyncCreated(op_ticket_audit)),
+    op_row("bug.reopen", "reason_required", SyncOk(op_bug_reopen)),
+    op_row("bug.review", "human_ui_only", SyncOk(op_bug_review)),
+    op_row("bug.audit", "human_ui_only", SyncOk(op_bug_review)),
+    op_row("bug.dispatch_ticket", "human_ui_only", SyncOk(op_bug_dispatch_ticket)),
+    op_row("bug.dispatch_batch", "human_ui_only", SyncOk(op_bug_dispatch_batch)),
+    op_row("bug.update", "status_valid_only", SyncOk(op_bug_update)),
+    op_row("design.create", "human_ui_only", SyncCreated(op_design_create)),
+    op_row("design.stop", "design_fsm_gate", SyncOk(op_design_stop)),
+    op_row("design.finalize", "design_fsm_gate", SyncOk(op_design_finalize)),
+    op_row("design.continue", "design_fsm_gate", SyncOk(op_design_continue)),
+    op_row("design.interject", "design_fsm_gate", SyncOk(op_design_interject)),
+    op_row("design.delete", "design_fsm_gate", SyncOk(op_design_delete)),
+    op_row("design.deliver_ticket", "design_fsm_gate", SyncOk(op_design_deliver_ticket)),
+    op_row("design.deliver_bug", "kind_required", SyncOk(op_design_deliver_bug)),
+    op_row("design.update_participants", "non_running_design_only", SyncOk(op_design_update_participants)),
+    op_row("memory.approve", "human_only_law", SyncResp(op_memory_approve)),
+    op_row("memory.remove", "human_only_law", SyncResp(op_memory_remove)),
+    op_row("memory.revise", "human_only_law", SyncResp(op_memory_revise)),
+    op_row("memory.review", "human_only_law", SyncResp(op_memory_review)),
+    op_row("memory.reconcile_run", "human_only_law", SyncOk(op_memory_reconcile_run)),
+    op_row("memory_conflict.resolve", "human_only_law", SyncResp(op_memory_conflict_resolve)),
+    op_row("approval_inbox.resolve", "human_channel_only", Async(op_approval_inbox_resolve)),
+    op_row("patrol.create", "human_ui_only", SyncOk(op_patrol_create)),
+    op_row("patrol.update", "human_ui_only", SyncOk(op_patrol_update)),
+    op_row("patrol.trigger", "patrol_fsm_gate", SyncOk(op_patrol_trigger)),
+    op_row("patrol.delete", "human_ui_only", SyncOk(op_patrol_delete)),
+    op_row("project.review", "human_ui_only", SyncOk(op_project_review)),
+    op_row("project.pause", "human_ui_only", Async(op_project_pause)),
+    op_row("project.concurrency", "human_ui_only", SyncResp(op_project_concurrency)),
+    op_row("agent.pause", "human_ui_only", Async(op_agent_pause)),
+    op_row("agent.runtime", "human_ui_only", Async(op_agent_runtime)),
+    op_row("agent.add_path", "path_required", SyncOk(op_agent_add_path)),
+    op_row("agent.remove_path", "path_required", SyncOk(op_agent_remove_path)),
+    op_row("agent.session_remove", "human_ui_only", SyncResp(op_agent_session_remove)),
+    op_row("agent.session_fork", "human_ui_only", SyncResp(op_agent_session_fork)),
+    op_row("agent.session_rerun", "human_ui_only", Async(op_agent_session_rerun)),
+    op_row("agent.add_board", "human_ui_only", SyncResp(op_agent_add_board)),
+    op_row("agent.add_ticket", "human_ui_only", SyncOk(op_agent_add_ticket)),
+    op_row("agent.comm", "to_agent_required", SyncOk(op_agent_comm)),
+    op_row("chat_queue.steer", "queued_prompt_only", Async(op_chat_queue_steer)),
+    op_row("chat_queue.edit", "queued_prompt_only", SyncOk(op_chat_queue_edit)),
+    op_row("chat_queue.delete", "queued_prompt_only", SyncOk(op_chat_queue_delete)),
+    op_row("chat_queue.merge", "queued_prompt_only", SyncOk(op_chat_queue_merge)),
+    op_row("node.update_nickname", "human_ui_only", SyncOk(op_node_update_nickname)),
+    op_row("vault.save", "human_only_law", SyncResp(op_vault_save)),
+    op_row("vault.delete", "human_only_law", SyncResp(op_vault_delete)),
+    op_row("daemon.permission_activate", "human_ui_only", SyncOk(op_daemon_permission_activate)),
+    op_row("daemon.permissions_complete", "human_ui_only", SyncOk(op_daemon_permissions_complete)),
+    op_row("daemon.restart", "human_ui_only", Async(op_daemon_restart)),
+    op_row("cluster.promote", "human_ui_only", SyncResp(op_cluster_promote)),
+    op_row("qqbot.qr_start", "human_ui_only", Async(op_qqbot_qr_start)),
+    op_row("qqbot.qr_cancel", "human_ui_only", SyncResp(op_qqbot_qr_cancel)),
+    op_row("qqbot.pair_code", "human_ui_only", Async(op_qqbot_pair_code)),
+    op_row("qqbot.gateway_start", "human_ui_only", Async(op_qqbot_gateway_start)),
+    op_row("qqbot.gateway_stop", "human_ui_only", SyncResp(op_qqbot_gateway_stop)),
+    op_row("qqbot.select_bot", "human_ui_only", Async(op_qqbot_select_bot)),
+    op_row("qqbot.remove_bot", "human_ui_only", Async(op_qqbot_remove_bot)),
+    op_row("provider.delete", "human_ui_only", SyncOk(op_provider_delete)),
+    op_row("provider.discover_models", "human_ui_only", Async(op_provider_discover_models)),
+    op_row("provider.probe", "human_ui_only", Async(op_provider_probe)),
+    op_row("provider.health_probe", "human_ui_only", Async(op_provider_health_probe)),
+    op_row("provider.oauth_start", "human_ui_only", Async(op_provider_oauth_start)),
+    op_row("provider.oauth_import_local", "human_ui_only", SyncOk(op_provider_oauth_import_local)),
+    op_row("provider.oauth_disconnect", "human_ui_only", SyncOk(op_provider_oauth_disconnect)),
+    op_row("stats.add_cache_pattern", "human_ui_only", SyncOk(op_stats_add_cache_pattern)),
+    op_row("stats.remove_cache_pattern", "human_ui_only", SyncOk(op_stats_remove_cache_pattern)),
+    op_row("runtime.set_mode", "human_ui_only", SyncOk(op_runtime_set_mode)),
+    op_row("runtime.set_busy_input_mode", "human_ui_only", SyncOk(op_runtime_set_busy_input_mode)),
+    op_row("runtime.resolve_startup_gate", "human_ui_only", SyncResp(op_runtime_resolve_startup_gate)),
+    op_row("runtime.stop_all", "human_ui_only", Async(op_runtime_stop_all)),
+    op_row("runtime.resume_all", "human_ui_only", Async(op_runtime_resume_all)),
+    op_row("runtime.stop_agent", "human_ui_only", Async(op_runtime_stop_agent)),
+    op_row("config.set_playground", "human_ui_only", SyncOk(op_config_set_playground)),
+    op_row("fs.open", "human_ui_only", SyncResp(op_fs_open)),
+    op_row("zterm.login", "human_ui_only", Async(op_zterm_login)),
+    op_row("zterm.logout", "human_ui_only", Async(op_zterm_logout)),
+    op_row("daemon.apply_update_restart", "human_ui_only", Async(op_daemon_apply_update_restart)),
+    op_row("provider.upsert", "human_ui_only", SyncOk(op_provider_upsert)),
+    op_row("provider.set_defaults", "human_ui_only", Async(op_provider_set_defaults)),
+    op_row("workspace.create", "cwd_required", Async(op_workspace_create)),
+    op_row("workspace.update", "human_ui_only", Async(op_workspace_update)),
+    op_row("workspace.delete", "human_ui_only", Async(op_workspace_delete)),
+    op_row("workspace.create_project", "human_ui_only", Async(op_workspace_create_project)),
+    op_row("project.update", "human_ui_only", Async(op_project_update)),
+    op_row("project.delete", "human_ui_only", Async(op_project_delete)),
+    op_row("bug.create", "human_ui_only", Async(op_bug_create_http)),
+    op_row("memory.flush_rejection_reflection", "human_only_law", Async(op_memory_flush_rejection_reflection)),
+    op_row("qqbot.send", "human_ui_only", Async(op_qqbot_send_http)),
+    op_row("system.set_power_mode", "human_ui_only", Async(op_system_set_power_mode)),
 ];
 
 pub fn export_resource_op_routes_json() -> Value {
@@ -1155,6 +1173,13 @@ mod tests {
             assert!(
                 seen.insert(row.route),
                 "duplicate route `{}` in RESOURCE_OP_ROUTES",
+                row.route
+            );
+            let contract = ha_config::lookup_http_ui_op_contract(row.route)
+                .unwrap_or_else(|| panic!("missing HTTP UI op contract for `{}`", row.route));
+            assert_eq!(
+                row.guard, contract.guard,
+                "guard mismatch on HTTP resource op `{}`",
                 row.route
             );
         }
@@ -1454,6 +1479,167 @@ mod tests {
         )
         .await;
         assert_eq!(st_wsd, StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn in_memory_http_bug_0024_obsolete_guard_and_mainline_task_stop_gates() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-inmem-http-gates-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.join("data")),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("inmem-ws", &proj_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let st = AppState {
+            runtime: Arc::clone(&rt),
+            ui_root: None,
+            auth: Arc::new(crate::auth::AllowAllPolicy),
+        };
+
+        // 1. Scenario 2 & bug_0024 HTTP guarantee: standalone Bug creation creates ZERO tasks/tickets,
+        //    and marking an obsolete issue as `status="resolved"` is REJECTED at the HTTP op boundary!
+        let (st_create, body_create) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("bug".into(), "new".into())),
+                Json(json!({
+                    "op": "create",
+                    "projectId": proj_id,
+                    "kind": "bug",
+                    "title": "Obsolete issue HTTP false-resolved guard",
+                    "description": "Already obsolete in current branch",
+                    "severity": "p2"
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_create, StatusCode::OK);
+        let obs_bid = body_create["bug"]["bugId"].as_str().unwrap().to_string();
+        assert!(rt.list_tasks(Some(&proj_id)).is_empty(), "Scenario 2: filing bug must spawn 0 tasks");
+        assert!(rt.list_structured_tickets(Some(&proj_id)).is_empty(), "Scenario 2: filing bug must spawn 0 tickets");
+
+        let (st_false_res, body_false_res) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("bug".into(), obs_bid.clone())),
+                Json(json!({
+                    "op": "update",
+                    "status": "resolved",
+                    "resolution": "obsolete: issue no longer exists"
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            st_false_res,
+            StatusCode::BAD_REQUEST,
+            "Scenario 10 & bug_0024: HTTP bug/update must reject obsolete issue claiming status=resolved: {body_false_res}"
+        );
+
+        let (st_honest_close, body_honest_close) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("bug".into(), obs_bid)),
+                Json(json!({
+                    "op": "update",
+                    "status": "closed",
+                    "resolution": "obsolete: issue no longer exists"
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_honest_close, StatusCode::OK);
+        assert_eq!(body_honest_close["bug"]["status"], "closed");
+
+        // 2. Scenario 1: Simple Q&A via receive_chat answers directly with ZERO new Tasks or Tickets
+        let qa = rt
+            .receive_chat("什么是 HumanAgent？", Some(&explicit_key), None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(qa["decision"]["kind"], "answer");
+        assert!(rt.list_tasks(Some(&proj_id)).is_empty(), "Scenario 1: simple Q&A creates 0 tasks");
+        assert!(rt.list_structured_tickets(Some(&proj_id)).is_empty(), "Scenario 1: simple Q&A creates 0 tickets");
+
+        // 3. Scenario 15: HTTP task/stop commits real Stopped + convergence checkpoint + refuses resume
+        let live_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "HTTP stop & checkpoint verification".into(),
+                    directive: "Long work".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Simple),
+                    ..Default::default()
+                },
+                false,
+                ha_runtime::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let (st_stop, body_stop) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("task".into(), live_task.task_id.clone())),
+                Json(json!({ "op": "stop", "reason": "user-cancel-e2e" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_stop, StatusCode::OK, "{body_stop}");
+        let stopped_proj = rt.get_task(&live_task.task_id).unwrap();
+        assert_eq!(stopped_proj.snapshot.status, ha_types::TaskStatus::Stopped);
+        assert!(stopped_proj.snapshot.checkpoint.is_some(), "Scenario 15: stop must commit checkpoint");
+        assert!(stopped_proj.snapshot.active_lease.is_none(), "Scenario 15: stop must release lease");
+
+        let (st_res_refused, _) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("task".into(), live_task.task_id)),
+                Json(json!({ "op": "resume" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_res_refused, StatusCode::BAD_REQUEST, "Scenario 15: stopped task must refuse resume");
+
+        // 4. System coupling-table & debug-context prompt check (bug_0024)
+        let Json(coup) = super::super::api::get_system_coupling_table().await;
+        assert_eq!(coup["ok"], true);
+        let relations = coup["relations"].as_array().expect("relations array");
+        for (from_obj, rel_name, to_obj, expected_card) in [
+            ("Bug", "spawns", "Ticket", "0..* -> 0..*"),
+            ("Task", "tracks_archive", "Bug", "0..* -> 0..*"),
+            ("Ticket", "carried_by", "Task", "0..1 active / 0..* history"),
+            ("Task", "mints_evidence", "ReviewReceipt", "1 -> 0..*"),
+            ("Task", "projects_to", "BoardLane", "N -> 1"),
+        ] {
+            let hit = relations
+                .iter()
+                .find(|r| {
+                    r["fromObject"] == from_obj
+                        && r["relation"] == rel_name
+                        && r["toObject"] == to_obj
+                })
+                .unwrap_or_else(|| panic!("missing relation {from_obj} -[{rel_name}]-> {to_obj}"));
+            assert_eq!(hit["cardinality"].as_str(), Some(expected_card));
+        }
+        let exp_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
+        assert!(exp_prompt.contains("obsolete") && exp_prompt.contains("closed"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

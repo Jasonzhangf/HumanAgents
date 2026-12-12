@@ -62,7 +62,8 @@ export function renderPlanChecklistHtml(planSteps, taskLiveFlag = true, taskStat
   return `<div class="task-plan-checklist">${removedTopHtml}${activeSteps.map(renderStepRow).join('')}</div>`;
 }
 
-export function renderEditedFilesCard(checkpoints) {
+export function renderEditedFilesCard(checkpoints, opts = {}) {
+  const readOnly = Boolean(opts.readOnly);
   const fileMap = new Map();
   for (const c of checkpoints || []) {
     const list = Array.isArray(c?.compressed?.fileChanges) ? c.compressed.fileChanges : [];
@@ -81,7 +82,7 @@ export function renderEditedFilesCard(checkpoints) {
   const totalDel = files.reduce((s, f) => s + f.removed, 0);
   const payload = encodeURIComponent(JSON.stringify(files));
   const renderFileRow = (f) => `
-    <div class="edited-files-row clickable" data-open-change-path="${esc(f.path)}">
+    <div class="edited-files-row${readOnly ? '' : ' clickable'}"${readOnly ? '' : ` data-open-change-path="${esc(f.path)}"`}>
       <span class="edited-file-path">${esc(f.path)}</span>
       <span class="edited-file-stats"><span class="diff-add">+${f.added}</span> <span class="diff-del">-${f.removed}</span></span>
     </div>
@@ -98,7 +99,7 @@ export function renderEditedFilesCard(checkpoints) {
     <div class="edited-files-card" data-changes-payload="${esc(payload)}">
       <div class="edited-files-head">
         <span>修改了 ${files.length} 个文件 <span class="diff-add">+${totalAdd}</span> <span class="diff-del">-${totalDel}</span></span>
-        <button type="button" class="view-changes-btn" data-open-changes="1">View changes</button>
+        ${readOnly ? '' : '<button type="button" class="view-changes-btn" data-open-changes="1">View changes</button>'}
       </div>
       ${visibleFiles.map(renderFileRow).join('')}
       ${extraHtml}
@@ -108,6 +109,7 @@ export function renderEditedFilesCard(checkpoints) {
 
 export function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
   const openLevel2 = Boolean(opts.openLevel2);
+  const readOnly = Boolean(opts.readOnly);
   const extraMeta = opts.extraMeta || '';
   const {
     titleRaw,
@@ -119,9 +121,9 @@ export function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
     detailBase,
     detailFullMd,
   } = projectCheckpoint3Layers(c);
-  const editedFilesHtml = renderEditedFilesCard([c]);
-  const editBtn = `<button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">编辑</button>`;
-  const removeCkptBtn = `<button type="button" class="subtle-btn" data-remove-ckpt-task="${esc(taskId)}" data-remove-ckpt-id="${esc(c.checkpointId)}">移除</button>`;
+  const editedFilesHtml = renderEditedFilesCard([c], { readOnly });
+  const editBtn = readOnly ? '' : `<button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">编辑</button>`;
+  const removeCkptBtn = readOnly ? '' : `<button type="button" class="subtle-btn" data-remove-ckpt-task="${esc(taskId)}" data-remove-ckpt-id="${esc(c.checkpointId)}">移除</button>`;
   return `
     <div class="ckpt-node" data-ckpt-id="${esc(c.checkpointId)}" data-ckpt-task="${esc(taskId)}">
       <details class="ckpt-3layer" data-fold-key="ckpt:${esc(c.checkpointId)}"${openLevel2 ? ' open' : ''}>
@@ -145,12 +147,12 @@ export function renderCheckpoint3LayerItem(taskId, c, opts = {}) {
             </details>
           ` : ''}
         </div>
-        <form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(taskId)}" hidden>
+        ${readOnly ? '' : `<form class="ckpt-edit-form" data-edit-ckpt-form="${esc(c.checkpointId)}" data-edit-ckpt-task="${esc(taskId)}" hidden>
           <input type="text" name="title" maxlength="50" value="${esc(titleRaw.slice(0, 50))}" placeholder="精华标题（≤50字）" class="approval-note-input" />
           <textarea name="summary" rows="2" placeholder="总结（目标/过程/结果）" class="approval-note-input">${esc(summaryText)}</textarea>
           <textarea name="detail" rows="3" placeholder="详情" class="approval-note-input">${esc(detailBase)}</textarea>
           <div style="display:flex;gap:6px;"><button type="submit" class="send-btn">保存修改</button><button type="button" class="subtle-btn" data-toggle-edit-ckpt="${esc(c.checkpointId)}">取消</button></div>
-        </form>
+        </form>`}
       </details>
     </div>
   `;

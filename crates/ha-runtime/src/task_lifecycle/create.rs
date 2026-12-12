@@ -296,7 +296,7 @@ impl KernelRuntime {
                     dedupe_key: dedupe,
                     ref_task_id: Some(existing_tid.to_string()),
                     ref_ticket_id: ticket_id.map(ToString::to_string),
-                });
+                })?;
             }
             return self
                 .get_task(existing_tid)

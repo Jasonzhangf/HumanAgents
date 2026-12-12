@@ -277,14 +277,19 @@ fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
     }
 }
 
-fn compute_task_available_ops_in_state(
-    st: &crate::RuntimeState,
+fn compute_task_available_ops(
+    rt: &crate::KernelRuntime,
     snap: &ha_types::TaskSnapshot,
     actor: &str,
 ) -> Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>> {
+    let engineering_delivery_blocked_reason = rt.delivery_blocked_reason(snap);
+    let state = rt.read_state();
+    let st = &*state;
     let eff_status = crate::KernelRuntime::effective_task_status_in_state(st, snap);
-    let mut eff_snap = snap.clone();
-    eff_snap.status = eff_status;
+    let eff_snap = ha_types::TaskSnapshot {
+        status: eff_status,
+        ..snap.clone()
+    };
     let is_paused = crate::KernelRuntime::is_task_inference_paused_in_state(st, snap);
     let has_live_children = st.tasks.values().any(|child| {
         !child.archived
@@ -302,6 +307,7 @@ fn compute_task_available_ops_in_state(
             waiting_on_timer: false,
             caller_role: Some(holder_policy.base_role),
             approval_channel: Some(ApprovalChannel::Agent),
+            engineering_delivery_blocked_reason,
         },
     )
 }
@@ -333,11 +339,13 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .map(|t| t.task_id.clone())
             .collect();
 
-        let mut matched: Vec<&ha_types::TaskSnapshot> = st
+        let mut matched: Vec<ha_types::TaskSnapshot> = st
             .tasks
             .values()
             .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(ctx.task_id))
+            .cloned()
             .collect();
+        drop(st);
         // Deterministic ordering: updated_at DESC, task_id ASC tie-breaker
         matched.sort_by(|a, b| {
             b.updated_at
@@ -346,11 +354,12 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         });
 
         let items = matched
-            .into_iter()
+            .iter()
             .take(limit)
             .map(|c| {
+                let ops = compute_task_available_ops(ctx.rt, c, ctx.holder);
+                let st = ctx.rt.read_state();
                 let eff_status = crate::KernelRuntime::effective_task_status_in_state(&st, c);
-                let ops = compute_task_available_ops_in_state(&st, c, ctx.holder);
                 let blocked_reason = c
                     .pending_approval
                     .as_ref()
@@ -370,6 +379,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         "status": eff_status,
                         "persistedStatus": c.status,
                         "stage": c.stage,
+                        "boardLane": ha_operators::fsm::classify_board_lane(c),
                         "isActivelyRunning": st.active.contains(&c.task_id),
                         "isQueued": st.queue.iter().any(|q| q == &c.task_id),
                         "blockedReason": blocked_reason,
@@ -495,19 +505,23 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         Option<Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>>>,
         Vec<Value>,
     ) = {
-        let st = ctx.rt.read_state();
         let (es, ao) = if let Some(ref s) = full_snap_opt {
+            let status =
+                crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_state(), s);
             (
-                Some(crate::KernelRuntime::effective_task_status_in_state(&st, s)),
-                Some(compute_task_available_ops_in_state(&st, s, ctx.holder)),
+                Some(status),
+                Some(compute_task_available_ops(ctx.rt, s, ctx.holder)),
             )
         } else {
             (None, None)
         };
-        let mut kids: Vec<&ha_types::TaskSnapshot> = st
+        let mut kids: Vec<ha_types::TaskSnapshot> = ctx
+            .rt
+            .read_state()
             .tasks
             .values()
             .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(tid))
+            .cloned()
             .collect();
         kids.sort_by(|a, b| {
             b.updated_at
@@ -515,10 +529,11 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .then_with(|| a.task_id.cmp(&b.task_id))
         });
         let kid_vals = kids
-            .into_iter()
+            .iter()
             .map(|c| {
-                let k_eff = crate::KernelRuntime::effective_task_status_in_state(&st, c);
-                let k_ops = compute_task_available_ops_in_state(&st, c, ctx.holder);
+                let k_eff =
+                    crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_state(), c);
+                let k_ops = compute_task_available_ops(ctx.rt, c, ctx.holder);
                 json!({
                     "taskId": c.task_id,
                     "title": c.title,
@@ -526,6 +541,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     "subagentRole": c.subagent_role,
                     "status": k_eff,
                     "stage": c.stage,
+                    "boardLane": ha_operators::fsm::classify_board_lane(c),
                     "checkpoint": c.checkpoint,
                     "availableOperations": k_ops,
                     "updatedAt": c.updated_at,

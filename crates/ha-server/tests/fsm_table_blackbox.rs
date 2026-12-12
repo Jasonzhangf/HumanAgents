@@ -90,6 +90,69 @@ async fn exec_op(
 }
 
 #[tokio::test]
+async fn http_engineering_close_requires_delivery_before_any_success_write() {
+    let srv = boot_real_server().await;
+    let client = reqwest::Client::new();
+    let root = srv.dir.join("project");
+    fs::create_dir_all(&root).unwrap();
+    let ws = srv
+        .rt
+        .create_workspace("close-test", root.to_str().unwrap());
+    let pid = &ws.projects[0].id;
+    let explicit = ha_types::default_explicit_agent_for_project(pid);
+    let implicit = ha_types::default_implicit_agent_for_project(pid);
+    let bug = srv
+        .rt
+        .create_bug(
+            Some(pid),
+            ha_types::BugKind::Bug,
+            "unreviewed",
+            "no receipt",
+            None,
+            None,
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+    let task = srv
+        .rt
+        .create_task(
+            TaskCreateInput {
+                title: "Fix unreviewed bug".into(),
+                directive: "implement".into(),
+                project_id: Some(pid.clone()),
+                bug_ids: vec![bug.bug_id],
+                canonical_dispatch_kind: Some("debug".into()),
+                task_kind: Some(ha_types::TaskKind::Debug),
+                creator_id: Some(explicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                agent_key: Some(implicit),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let path = srv.rt.store.journal_path(&task.task_id);
+    let before = fs::read(&path).unwrap();
+    for outcome in ["verified_delivered", "unknown"] {
+        let (code, body) = exec_op(
+            &client,
+            &srv.base,
+            "task",
+            &task.task_id,
+            "close",
+            json!({"actor": explicit, "deliveryOutcome": outcome}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[tokio::test]
 async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown() {
     let srv = boot_real_server().await;
     let client = reqwest::Client::new();
@@ -193,6 +256,13 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         )
         .unwrap();
     let bid = bug.bug_id.clone();
+    let open_bugs: Value = client.get(format!("{}/api/bugs", srv.base))
+        .send().await.unwrap().json().await.unwrap();
+    let open = open_bugs["bugs"].as_array().unwrap().iter()
+        .find(|b| b["bugId"] == bid).expect("new bug in HTTP projection");
+    assert_eq!(open["status"], "open");
+    assert!(open["availableOperations"].as_array().unwrap().iter()
+        .any(|op| op["op"] == "dispatch_ticket" && op["enabled"] == true));
 
     let bug_table = [
         OpStep {
@@ -210,14 +280,21 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             expect_http: StatusCode::BAD_REQUEST,
         },
         OpStep {
-            label: "legal bug/update Open -> Resolved",
+            label: "resolution prose alone cannot establish delivery",
             resource: "bug",
             op: "update",
             payload: json!({ "status": "resolved", "resolution": "fixed in blackbox" }),
+            expect_http: StatusCode::BAD_REQUEST,
+        },
+        OpStep {
+            label: "explicit user discard closes without claiming a fix",
+            resource: "bug",
+            op: "update",
+            payload: json!({ "status": "closed", "resolution": "obsolete: invalid sample" }),
             expect_http: StatusCode::OK,
         },
         OpStep {
-            label: "legal bug/reopen Resolved -> Reopened with explicit reason",
+            label: "legal bug/reopen Closed -> Reopened with explicit reason",
             resource: "bug",
             op: "reopen",
             payload: json!({ "reason": "regression verified" }),
@@ -499,7 +576,58 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .await
         .unwrap();
     assert_eq!(coup_body["ok"], true);
-    assert_eq!(coup_body["relations"].as_array().map(|a| a.len()), Some(3));
+    let relations = coup_body["relations"]
+        .as_array()
+        .expect("coupling-table relations array");
+    for (from_obj, rel_name, to_obj, expected_card, expected_dir) in [
+        ("Bug", "spawns", "Ticket", "0..* -> 0..*", "Ticket -> Bug (reconcile)"),
+        ("Task", "tracks_archive", "Bug", "0..* -> 0..*", "Task -> Bug (verified delivery evidence)"),
+        (
+            "Ticket",
+            "carried_by",
+            "Task",
+            "0..1 active / 0..* history",
+            "Task -> Ticket (reconcile) & Ticket -> Task (exit conservation)",
+        ),
+        ("Task", "mints_evidence", "ReviewReceipt", "1 -> 0..*", "Reviewer Task -> Parent Task / Ticket (immutable evidence)"),
+        ("Task", "projects_to", "BoardLane", "N -> 1", "Task -> Board (read-only)"),
+    ] {
+        let matched = relations
+            .iter()
+            .filter(|r| {
+                r["fromObject"] == from_obj
+                    && r["relation"] == rel_name
+                    && r["toObject"] == to_obj
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            matched.len(),
+            1,
+            "expected unique ({from_obj} -[{rel_name}]-> {to_obj}) relation in coupling-table, got: {relations:?}"
+        );
+        assert_eq!(
+            matched[0]["cardinality"].as_str(),
+            Some(expected_card),
+            "cardinality mismatch for ({from_obj} -[{rel_name}]-> {to_obj})"
+        );
+        assert_eq!(
+            matched[0]["cascadeDirection"].as_str(),
+            Some(expected_dir),
+            "cascadeDirection mismatch for ({from_obj} -[{rel_name}]-> {to_obj})"
+        );
+        assert!(
+            matched[0]["invariant"]
+                .as_str()
+                .is_some_and(|inv| !inv.trim().is_empty()),
+            "invariant must be non-empty for ({from_obj} -[{rel_name}]-> {to_obj})"
+        );
+    }
+    assert!(
+        !relations.iter().any(|r| {
+            r["fromObject"] == "Ticket" && r["toObject"] == "ReviewReceipt"
+        }),
+        "ReviewReceipt must be minted directly by Reviewer Task without internal Review Ticket intermediary"
+    );
     assert!(coup_body["mermaid"]
         .as_str()
         .is_some_and(|m| m.contains("flowchart TD") && m.contains("Board")));
@@ -581,7 +709,8 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert_eq!(ui_schema["ok"], true);
     assert!(ui_schema["taskStatuses"]["running"]["activeRun"] == true);
     assert!(ui_schema["designStatuses"]["running"]["running"] == true);
-    assert!(ui_schema["bugStatuses"]["open"]["dispatchable"] == true);
+    assert!(ui_schema["bugStatuses"]["open"].is_object());
+    assert!(ui_schema["bugStatuses"]["open"].get("dispatchable").is_none());
 
     let bugs_slice: Value = client
         .get(format!("{}/api/bugs?limit=1&offset=0", srv.base))
@@ -621,7 +750,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .unwrap();
     assert!(rt_no_tasks.get("tasks").is_none());
 
-    // Approval matrix must also export escalationStepRules (table-driven escalation steps)
+    // Escalation decisions are part of the role policy projection.
     let mat2: Value = client
         .get(format!("{}/api/system/approval-matrix", srv.base))
         .send()
@@ -630,12 +759,16 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .json()
         .await
         .unwrap();
-    assert!(
-        mat2["escalationStepRules"]
-            .as_array()
-            .is_some_and(|a| a.len() == 4),
-        "escalationStepRules must be exported in /api/system/approval-matrix: {mat2}"
-    );
+    let policies = mat2["swarmRolePolicies"].as_array().unwrap();
+    for (role, human) in [("ceo", true), ("explicit", true), ("implicit", false),
+                          ("planner", false), ("worker", false), ("reviewer", false)] {
+        let mut rows = policies.iter().filter(|p| p["id"] == role);
+        let routes = &rows.next().expect("role policy")["approvalRoutes"];
+        assert!(rows.next().is_none(), "duplicate policy for {role}");
+        assert_eq!(routes["escalateSingleHopToHuman"], human, "{role}");
+        assert_eq!(routes["askUser"]["requiresHuman"], human, "{role}");
+        assert_eq!(routes["askUser"]["route"], if human { "human" } else { "forbidden" });
+    }
 
     // =========================================================================
     // Table 10: Single-Exit Authoritative State Snapshot (`GET /api/state/snapshot`)

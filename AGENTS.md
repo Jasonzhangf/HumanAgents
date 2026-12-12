@@ -33,17 +33,17 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - 偶发或暂态错误必须自动重试，最多 10 次退避重试；10 次后仍失败才向用户显式暴露错误。重试必须保持同一任务语义，不得另起新任务或丢失原任务上下文。
 - 恢复状态必须准确且可独立读取；上下文窗口和汇报窗口可以有界淘汰。摘要不能代替恢复状态。
 - 显式 Brain 职责边界：显式 Brain 只能回答简单问题；对复杂目标，显式 Brain 负责拆解任务并交给隐式 Brain 执行，自己不执行任务。执行中途需要用户输入时，显式 Brain 做 relay：把问题交回用户，并将回答回传以继续执行。显式 Brain 与隐式 Brain 各有责任区间，不得越权。新建任务表单的提交本身就是用户对该新任务的确认，显式 Brain 在同一次提交处理中整理并按 FIFO 投递 `RequirementEnvelope`，不再要求第二次确认。已有任务的目标、范围或处理方式变更仍须单独确认。隐式 Brain 负责分类队列、运行任务更新、资源准入和 Pipeline 创建。steer/停止/权限撤销等控制命令不得混入业务需求队列或 task payload。Web search 只是旁支优化，不是交付主线。
-- 跨项目封装红线（外部颗粒度边界）：外部可访问与管理的颗粒度严格止步于项目的 `<project>:explicit`（及全局 `gp-mvp:ceo`）。`<project>:implicit` 属于项目内部执行颗粒，外部项目与 CEO 严禁直接访问、直接派发、直接发消息或直接挂单到其他项目的 `:implicit` Agent；跨项目 Ticket 与跨项目协作一律挂单到目标项目的 `<project>:explicit`，由目标项目显式 Agent 自行拆解并派发给内部隐式 Agent，并在结案后按原始发起方回传。
+- 跨项目封装红线（外部颗粒度边界）：外部可访问与管理的颗粒度严格止步于项目的 `<project>:explicit`（及全局 `global:ceo`）。`<project>:implicit` 属于项目内部执行颗粒，外部项目与 CEO 严禁直接访问、直接派发、直接发消息或直接挂单到其他项目的 `:implicit` Agent；跨项目 Ticket 与跨项目协作一律挂单到目标项目的 `<project>:explicit`，由目标项目显式 Agent 自行拆解并派发给内部隐式 Agent，并在结案后按原始发起方回传。
 - 只读意图边界与破坏性操作安全红线：接到审计/排查/分析等只读请求时，直接执行只读动作且严禁擅自推断或升级为写/改/修操作；若未获用户明确修改指示或涉及高风险编辑，必须先通过 `ask.user(question, options)` 或 `permission.request` 询问确认。执行中途临时发现的删除（尤其是批量删除）或格式化操作必须获得用户明确授权；危及整个宿主机系统的操作（如磁盘格式化 `diskutil erase*`/`mkfs`、`rm -rf /`、`rm -rf ~`、`dd of=/dev/*`、`chmod -R 777 /`、`tmux kill-server` 等）必须明确拒绝。
 - 执行权守恒红线（无接收方不得停机）：任何任务在正式关闭（`task.close`）之前，执行权必须始终存在明确接收方。当前持有执行权的 Agent（尤其是 CEO / 项目显式 Agent）只有在以下四种情形之一才可停止本轮：① 已调用 `task.close` 正式关闭（并自动级联关闭其下 `ready_for_review` 子任务）；② 已通过 `task.create` / `task.handoff` 将执行权移交隐式 Agent 或子任务；③ 作为子任务已将执行权交回 `creator_id`；④ 已通过 `ask.user(question, options)` 或 `permission.request` 将执行权移交给人类用户。严禁在未移交执行权且未关闭任务时静默停机。
-- Bug / Ticket / Task / Board 语义本体与唯一读写入口红线（规范见 `docs/architecture/task-ticket-board-ontology.md`，可执行门禁锁死在 `crates/ha-runtime/tests/ontology_gates.rs` 与 `.appsdk/project.json`）：
-  1. 唯一写入口与读出口：`bugs.jsonl` 仅允许 `crates/ha-runtime/src/bugs.rs` 读写（`bugs_journal_path` 私有），`tickets.jsonl` 仅允许 `crates/ha-runtime/src/tickets.rs` 读写（`tickets_journal_path` 私有）；主票与子票关闭一律经 `resolve_or_reject_ticket_inner` / `close_sub_ticket` 单出口完成写盘、Bug 级联与 SSE 广播，严禁外部模块旁路直写。
-  2. 状态机与重开不变量：`bug.reopened` 与显式回退 `open`/`reopened` 时必须清空旧 `resolution`；驳回历史僵死 Ticket 严禁回退已 `resolved`/`closed` 的 Bug；深度审计只针对 Bug/Feature 档案，不针对过程 Task。
-  3. 全局防卡死单向收敛：`reconcile_global_ticket_and_bug_states` 沿 `Task -> Ticket -> Bug` 单向依赖在巡检周期与 `POST /api/system/reconcile-states` 中幂等运行，自动收口已结束/已归档任务对应的滞留 Ticket 与无活动任务的滞留 Bug。
-- 派发字段硬校验与防伪独立 Review 验收门禁红线：
-  1. 派发入口先分类再卡字段：`simple` / `fast` / `search` / `discussion` 任务免挂 `bugIds` 与系统性 Review；凡 `bug` / `debug` / `feature` / `dev` / `work` 工程类派发（`ticket.create` 与顶层 `task.create`）必须在派发入口强制校验有效且未关闭的匹配 `bugIds`（`bug`/`debug` 须挂 `BUG-*`，`feature` 须挂 `FEAT-*`，`dev`/`work` 须挂有效未关闭 `BUG-*` 或 `FEAT-*`），严禁静默丢弃无效 ID、严禁省略 `taskKind` 或使用模糊 `kind="task"`。
-  2. 独立 `.md` Review 报告与防伪 Ticket 留痕：独立只读 Reviewer 必须通过专属工具 `review.write_report` 写入独立 `.md` 审查报告（严禁内联文本代替报告）并在 `turn.end` 显式携带 `verdict` 与 `reportPath`；内核自动签发不可伪造的 `ReviewReceipt`（含 `reviewTicketId`、模型、结论、摘要、`.md` 路径）并同步写入父任务日志与 `tickets.jsonl` 父/根 Ticket。
-  3. 强验收卡控：`debug` / `dev` / `work` 任务在 `turn.end(succeeded)`、`ticket.resolve`、`task.close(succeeded)` 时硬校验最新 `ReviewReceipt` 必须为 `verdict == "ok"` 且独立 `.md` 文件存在非空，否则直接拒收（错就错，无放行兜底）。
+- Bug / Ticket / Task / ReviewReceipt / Board 语义本体与唯一读写入口红线（规范见 `docs/architecture/global-table-convergence-plan.md`，可执行门禁锁死在 `crates/ha-runtime/tests/ontology_gates.rs` 与 `.appsdk/project.json`）：
+  1. 对象唯一职责与关系基数：`Bug`/`Feature` 仅负责业务档案与最终解决情况（`0..*` Ticket，`0..*` Task）；`Ticket` **仅表达独立责任主体（跨项目委托/跨项目独立审查）之间的协作承诺**（`0..1` 当前活跃执行 Task）；`Task` 负责具体执行目标、责任人与生命周期（`0..1` Ticket，无票工程任务直接在 `task.created` 持久化 `bugIds`）；同项目 `Explicit -> Implicit` 移交与内部 `Planner` / `Worker` / `Reviewer` 子任务一律使用 `Task`，**取消同项目内部合成 Ticket 与内部 Review Ticket**；`Board` 仅做派生只读投影（严格区分共享会话礼让待命 `IdleYielded` 与正式结案 `ClosedSucceeded`）。
+  2. 唯一写入口与错误传播：`bugs.jsonl` 仅允许 `crates/ha-runtime/src/bugs.rs` 读写，`tickets.jsonl` 仅允许 `crates/ha-runtime/src/tickets.rs` 读写；`Task`、`Ticket`、`Inbox` 权威写入失败必须向调用方显式返回错误，`task.created` 必须先于 `task.queued` 持久化；协作回执统一通过结构化交付事件 ID（`deliveryEventId`）持久化幂等消费，严禁以业务文案或文案哈希作为控制身份。
+  3. 状态机、重开与巡检恢复边界：`bug.reopened` 与回退 `open`/`reopened` 必须清空旧 `resolution`；驳回历史僵死 Ticket 严禁回退已 `resolved`/`closed` 的 Bug；`system:reconcile` 巡检绝不绕过真实交付验收或推断未审工程单已完成。
+- 单一派发准入表、免子票 `ReviewReceipt` 与唯一零 IO 交付验收算子红线：
+  1. 单一派发准入：`SWARM_DISPATCH_ADMISSION_TABLE` 为唯一分类与档案校验真源；`simple` / `fast` / `search` / `discussion` 免挂业务档案，凡 `bug` / `debug` / `feature` / `dev` / `work` 必须强制绑定同项目打开态对应类型 `Bug`/`Feature`（`bugIds`），严禁省略 `taskKind`、使用模糊 `kind="task"` 或同义词角色回退。
+  2. 免内部子票独立 `.md` Review 与版本绑定：同项目独立审查直接使用独立只读 `Reviewer Task`（`subagentRole="reviewer"`，无需 `reviewTicketId`），通过 `review.write_report` 写入独立 `.md` 报告并在 `turn.end` 携带 `verdict` 与 `reportPath`；内核自动签发不可变 `ReviewReceipt`（绑定 `reviewerTaskId`、`reviewedTaskId`、`reviewedDeliveryVersion` 与 `.md` 路径，禁止执行者自签；回执签发后若代码再次发生修改递增 `deliveryVersion`，旧回执自动失效）。
+  3. 唯一交付验收算子与 `turn.end` 解耦：`turn.end` 与正式工程成功验收完全解耦（`turn.end` 仅确认执行责任有合法去向或可恢复等待，永不自动 `resolve` 工程 Ticket）；零 IO 纯算子 `adjudicate_engineering_delivery_acceptance` 与六种结构化交付结果（`investigated_only`、`plan_proposed`、`executed_pending_review`、`verified_delivered`、`rejected`、`handed_off`）统一驱动 `task.close(succeeded)`、`ticket.resolve`、`system:reconcile` 与 `availableOperations`（非 `verified_delivered` 严禁将 `Ticket` 或 `Bug`/`Feature` 标为已解决）。
 - 当前项目处于开发阶段，未进入生产。开发所需的安装、重建与本地实例重启可直接执行，不需逐次请示；生产环境变更仍须单独授权。
 - 记忆 agent 与 MVP 主线彼此独立。记忆 agent 不可用不阻断任务交付；记忆 agent 只整理记忆、发现冲突并等待用户裁决，不替 master 宣称完成。
 - 潜意识必须可观测但默认不直接呈现给人：Pipeline Observation 只读展示节点树、状态、输入/输出和证据，支持 drawer、递归 scope、面包屑返回；不能在观测界面消费需求、修改队列、重试 operation 或执行 steer。
@@ -58,7 +58,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 
 - 设计与文档：`docs/`、`README.md`、`note.md`；启动/release gate：`scripts/`、`tests/release/`。
 - 项目治理校验唯一入口：`appsdk verify .`（规范见 `~/.agents/skills/appsdk-project-governance/SKILL.md`，`.appsdk/project.json` 为 0.1.0016 极简 5 字段配置）。
-- 已批准 MVP 实现代码在 `packages/`、`tests/`；当前阶段已经进入 runtime 实现。
+- 已批准 MVP 实现代码在 `crates/ha-*`、`docs/ui/`、`tests/`；历史双写冗余包已物理消融。
 - 未获批准的 DSH adapter、SQLite、vector/RAG、daemon 和生产部署能力不得作为 MVP 放行结果声称。
 - DSH 源码只作为外部依赖证据读取；不得把本项目代码写入 `/Volumes/extension/code/dsh`。
 - 新任务一律使用独占 Git worktree；存量 worktree 由原 owner

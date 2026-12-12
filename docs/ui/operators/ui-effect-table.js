@@ -1,5 +1,5 @@
 /**
- * Single Authoritative Table-Driven UI Side-Effect Engine (`@table:ui_effects`).
+ * Single Authoritative Table-Driven UI Side-Effect Engine (declarative UI effect table).
  *
  * Every user-triggered backend/IO side effect in `docs/ui/events/` routes through
  * `runUiEffect(effectId, payload, ctx)` so there are no scattered ad-hoc
@@ -22,7 +22,7 @@ export const POST_EFFECT_HANDLERS = Object.freeze({
 });
 
 /**
- * @table:ui_effects
+ * @table:ui object=UiEffect kind=ui_effects module=ui_effect_table
  * Declarative table mapping every UI side-effect ID to its exact IO executor and post-effect sync.
  */
 export const UI_EFFECT_TABLE = Object.freeze({

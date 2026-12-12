@@ -340,7 +340,8 @@ async function loadOlderChatMessages(agentKey, { auto = false } = {}) {
   }
 }
 
-export function buildTaskJournalStreamView(focusedTask, entries = []) {
+export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {}) {
+  const readOnly = Boolean(opts.readOnly);
   const resultByCallId = new Map();
   for (const e of entries) {
     if (e.kind === 'tool.result' && e.data?.callId) {
@@ -415,12 +416,12 @@ export function buildTaskJournalStreamView(focusedTask, entries = []) {
           : '');
       let bodyInnerHtml = '';
       if ((resolved.kind === 'edit' || resolved.kind === 'write') && resolved.fileChange?.diff) {
-        bodyInnerHtml = renderToolDiffHtml(resolved.fileChange);
+        bodyInnerHtml = renderToolDiffHtml(resolved.fileChange, { readOnly });
         if (okFlag === false && resEntry?.data?.output) {
           bodyInnerHtml += `<pre class="live-tool-out">${esc(String(resEntry.data.output).slice(0, 1200))}</pre>`;
         }
       } else if (resolved.kind === 'read' && okFlag !== false) {
-        bodyInnerHtml = renderToolReadPreviewHtml(resolved.filePath, resEntry?.data?.output || '', resolved.readInfo);
+        bodyInnerHtml = renderToolReadPreviewHtml(resolved.filePath, resEntry?.data?.output || '', resolved.readInfo, { readOnly });
       } else {
         const argStr = resolved.isShell
           ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)

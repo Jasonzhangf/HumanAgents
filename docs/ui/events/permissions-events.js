@@ -7,6 +7,7 @@ import { apiClient } from '../api/client.js';
 import { state, resolveProjectAgentKey } from '../state/store.js';
 import { buildPhaseDispatcher, withBusyButton } from '../operators/dom-action-table.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
+import { applyUiNavTransition } from '../operators/ui-route-table.js';
 
 const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
 const renderApprovalInboxView = async (...args) => (await import('../views/approval-inbox.js')).renderApprovalInboxView(...args);
@@ -54,8 +55,7 @@ export function registerPermissionsEvents(ctx) {
 
   const INBOX_ACTION_TABLE = [
     ['[data-open-approval-inbox]', () => {
-      state.viewMode = 'approval-inbox';
-      state.selectedTaskId = null;
+      applyUiNavTransition(state, 'switch_overview', { viewMode: 'approval-inbox' });
       sidebarEl.classList.remove('open');
       document.getElementById('sidebar-backdrop')?.classList.add('hidden');
       closePanel();

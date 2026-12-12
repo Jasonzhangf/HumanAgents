@@ -185,6 +185,7 @@ pub(crate) struct RuntimeState {
     pub(crate) busy_input_mode: ha_types::BusyInputMode,
     pub(crate) stats_timezone: String,
     pub(crate) queued_prompts: Vec<ha_types::QueuedPromptItem>,
+    pub(crate) flushing_user_fifo_agents: HashSet<String>,
     pub(crate) agent_inbox: Vec<ha_types::AgentInboxItem>,
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
@@ -301,6 +302,7 @@ impl KernelRuntime {
                 busy_input_mode: saved_busy_input_mode,
                 stats_timezone: saved_stats_timezone,
                 queued_prompts: initial_queued_prompts,
+                flushing_user_fifo_agents: HashSet::new(),
                 agent_inbox: initial_agent_inbox,
                 patrol_woken_parents: initial_watchdog_woken,
                 patrol_subscriptions: HashMap::new(),
@@ -772,14 +774,7 @@ impl KernelRuntime {
                     .append(&self.store.journal_path(&tid), "task.startup_self_check", sm);
                 // Memory truth on daemon restart: the old process is gone, so no task is
                 // running or holding a live lease until explicitly re-enqueued below.
-                if let Ok(plan) = ha_operators::fsm::evaluate_task_transition(
-                    &snap,
-                    ha_operators::fsm::TaskOp::Stop,
-                    &ha_operators::fsm::TaskOpContext::default(),
-                ) {
-                    snap.status = plan.next_status;
-                }
-                snap.active_lease = None;
+                Self::normalize_boot_interrupted_task_snapshot(&mut snap);
             }
             self.state
                 .write()
@@ -2687,18 +2682,55 @@ mod tests {
         assert!(!bad_comm.ok);
         assert!(bad_comm.output.contains("跨项目封装红线"));
 
-        // 3. Cross-project task.create targeting :explicit succeeds, lands on :explicit, and keeps caller as creator_id
-        let good_create = rt
+        // 3. Implicit attempting cross-project task.create is rejected; CEO/Explicit cross-project task.create targeting :explicit succeeds
+        let imp_xp_create = rt
             .handle_kernel_tool(
                 &parent.snapshot.task_id,
                 &parent.snapshot,
                 "global:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c4-imp-blocked".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "illegal implicit cross-project request",
+                        "directive": "audit proj b",
+                        "taskKind": "fast",
+                        "toAgentKey": proj_b_explicit,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!imp_xp_create.ok && imp_xp_create.output.contains("跨项目封装红线"));
+
+        let ceo_root = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "CEO Root".into(),
+                    directive: "coordinate cross-project".into(),
+                    project_id: Some("global".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("global:ceo".into()),
+                    agent_key: Some("global:ceo".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let good_create = rt
+            .handle_kernel_tool(
+                &ceo_root.snapshot.task_id,
+                &ceo_root.snapshot,
+                "global:ceo",
                 &ha_types::ToolCall {
                     call_id: "c4".into(),
                     name: "task.create".into(),
                     arguments: mk_args(json!({
                         "title": "cross-project request",
                         "directive": "audit proj b",
+                        "taskKind": "fast",
                         "toAgentKey": proj_b_explicit,
                     })),
                 },
@@ -2709,7 +2741,7 @@ mod tests {
         assert!(good_create.ok, "expected ok, got: {}", good_create.output);
         let created_json: Value = serde_json::from_str(&good_create.output).unwrap();
         assert_eq!(created_json["agentKey"].as_str(), Some(proj_b_explicit.as_str()));
-        assert_eq!(created_json["creatorId"].as_str(), Some("global:implicit"));
+        assert_eq!(created_json["creatorId"].as_str(), Some("global:ceo"));
 
         // 4. Child handing back ownership (ReadyForReview) triggers parent wave wakeup in inspect_task_anomalies
         let p2 = rt
@@ -2887,6 +2919,22 @@ mod tests {
                     title: "主编排任务".into(),
                     directive: "完成功能修改".into(),
                     project_id: Some("global".into()),
+                    bug_ids: vec![rt
+                        .create_bug(
+                            Some("global"),
+                            ha_types::BugKind::Bug,
+                            "核心算子边界缺陷",
+                            "复现与修复",
+                            Some("P1"),
+                            None,
+                            vec![],
+                            vec![],
+                            "global:ceo",
+                        )
+                        .unwrap()
+                        .bug_id],
+                    canonical_dispatch_kind: Some("debug".into()),
+                    task_kind: Some(ha_types::TaskKind::Debug),
                     creator_id: Some("global:ceo".into()),
                     initial_owner: Some("global:implicit".into()),
                     agent_key: Some("global:implicit".into()),
@@ -4208,6 +4256,8 @@ mod tests {
                 verdict: "rejected".into(),
                 summary: "rejected".into(),
                 report_path: None,
+                reviewed_task_id: None,
+                reviewed_delivery_version: None,
                 issued_at: chrono::Utc::now().to_rfc3339(),
             });
         }

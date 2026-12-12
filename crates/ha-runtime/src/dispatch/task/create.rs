@@ -737,19 +737,59 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         if deferred {
             if let Some(ref target_ak) = created_task.snapshot.agent_key {
-                ctx.rt
-                    .enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                        target_agent_key: target_ak.clone(),
-                        project_id: created_task.snapshot.project_id.clone(),
-                        category: ha_types::InboxCategory::Task,
-                        priority: ha_types::InboxPriority::P1,
-                        title: created_task.snapshot.title.clone(),
-                        summary: created_task.snapshot.directive.chars().take(240).collect(),
-                        source: ctx.holder.to_string(),
-                        dedupe_key: Some(format!("task:{}", created_task.snapshot.task_id)),
-                        ref_task_id: Some(created_task.snapshot.task_id.clone()),
-                        ref_ticket_id: bound_ticket_id.clone(),
-                    });
+                if let Err(ibx_err) = ctx.rt.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                    target_agent_key: target_ak.clone(),
+                    project_id: created_task.snapshot.project_id.clone(),
+                    category: ha_types::InboxCategory::Task,
+                    priority: ha_types::InboxPriority::P1,
+                    title: created_task.snapshot.title.clone(),
+                    summary: created_task.snapshot.directive.chars().take(240).collect(),
+                    source: ctx.holder.to_string(),
+                    dedupe_key: Some(format!("task:{}", created_task.snapshot.task_id)),
+                    ref_task_id: Some(created_task.snapshot.task_id.clone()),
+                    ref_ticket_id: bound_ticket_id.clone(),
+                }) {
+                    let reason = format!("延迟排队任务写入优先级任务栏失败：{ibx_err}");
+                    let mut extra_err = String::new();
+                    if created_task.snapshot.task_id == candidate_new_tid {
+                        if let Err(abort_err) = ctx.rt.abort_persisted_created_task(
+                            &candidate_new_tid,
+                            ctx.holder,
+                            "dispatch_deferred_inbox_failed",
+                            &reason,
+                        ) {
+                            extra_err.push_str(&format!("；且任务 `{candidate_new_tid}` 终态失败落盘亦失败（{abort_err}），保留 Created 待恢复"));
+                        }
+                    }
+                    if newly_minted_cross_ticket {
+                        if let Some(ref tkt_id) = bound_ticket_id {
+                            if let Err(comp_err) = ctx.rt.close_sub_ticket(
+                                tkt_id,
+                                ctx.holder,
+                                true,
+                                &format!("延迟投递任务栏失败，回滚新建工单：{ibx_err}"),
+                            ) {
+                                extra_err.push_str(&format!("；且新建工单 `{tkt_id}` 回滚失败（{comp_err}），保留恢复责任"));
+                            }
+                        }
+                    } else if requires_inbound_ticket_bind {
+                        if let Some(ref tid_str) = bound_ticket_id {
+                            if let Err(rb_err) = ctx.rt.update_structured_ticket(
+                                tid_str,
+                                ctx.holder,
+                                Some(TicketStatus::Open),
+                                None,
+                                Some(&reason),
+                            ) {
+                                extra_err.push_str(&format!("；且入站工单 `{tid_str}` 状态回退失败（{rb_err}），保留恢复责任"));
+                            }
+                        }
+                    }
+                    return Err(format_agent_error(
+                        AgentErrorCode::OperationFailed,
+                        &format!("{reason}{extra_err}"),
+                    ));
+                }
             }
         }
 

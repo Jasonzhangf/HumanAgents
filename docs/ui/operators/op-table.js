@@ -297,11 +297,11 @@ export const CIRCUIT_STATUS_META = Object.freeze({
 
 // @table:ui object=Bug kind=bug_status_meta module=ui
 export const BUG_STATUS_META = Object.freeze({
-  open:        { pending: true,  closed: false, dispatchable: true,  label: '待处理' },
-  reopened:    { pending: true,  closed: false, dispatchable: true,  label: '已重开' },
-  in_progress: { pending: false, closed: false, dispatchable: false, label: '处理中' },
-  resolved:    { pending: false, closed: true,  dispatchable: false, label: '已解决' },
-  closed:      { pending: false, closed: true,  dispatchable: false, label: '已关闭' },
+  open:        { pending: true,  closed: false, label: '待处理' },
+  reopened:    { pending: true,  closed: false, label: '已重开' },
+  in_progress: { pending: false, closed: false, label: '处理中' },
+  resolved:    { pending: false, closed: true,  label: '已解决' },
+  closed:      { pending: false, closed: true,  label: '已关闭' },
 });
 
 // @table:ui object=Ticket kind=ticket_status_meta module=ui
@@ -392,8 +392,8 @@ export function isBugPending(bugOrStatus) {
   return Boolean(BUG_STATUS_META[statusOf(bugOrStatus)]?.pending);
 }
 
-export function isBugDispatchable(bugOrStatus) {
-  return Boolean(BUG_STATUS_META[statusOf(bugOrStatus)]?.dispatchable);
+export function isBugDispatchable(bug) {
+  return isOpEnabled(bug, 'dispatch_ticket');
 }
 
 export function resolveBugStatusLabel(bugOrStatus) {
@@ -701,6 +701,7 @@ export function isAgentRuntimeBusy(agentOrStatus) {
 // @table:ui object=AgentRuntimeLabel kind=agent_runtime_label_table module=ui
 export const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
   {
+    id: 'busy_waiting_single',
     isBusy: true,
     hasWaiting: true,
     isSingleSession: true,
@@ -708,6 +709,7 @@ export const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
     headerLabel: (_r, w) => `忙碌 (BUSY · 待审 ${w})`,
   },
   {
+    id: 'busy_waiting_multi',
     isBusy: true,
     hasWaiting: true,
     isSingleSession: false,
@@ -715,6 +717,7 @@ export const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
     headerLabel: (r, w) => `忙碌 (BUSY · ${r || 1} / 待审 ${w})`,
   },
   {
+    id: 'busy_only_single',
     isBusy: true,
     hasWaiting: false,
     isSingleSession: true,
@@ -722,6 +725,7 @@ export const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
     headerLabel: () => '忙碌 (BUSY)',
   },
   {
+    id: 'busy_only_multi',
     isBusy: true,
     hasWaiting: false,
     isSingleSession: false,
@@ -729,6 +733,7 @@ export const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
     headerLabel: (r) => `忙碌 (BUSY · ${r || 1})`,
   },
   {
+    id: 'idle_waiting',
     isBusy: false,
     hasWaiting: true,
     isSingleSession: null,
@@ -736,6 +741,7 @@ export const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
     headerLabel: (_r, w) => `待审 (WAITING · ${w})`,
   },
   {
+    id: 'idle_clean',
     isBusy: false,
     hasWaiting: false,
     isSingleSession: null,
@@ -767,13 +773,8 @@ export const BOARD_LANE_BUCKET_TABLE = Object.freeze({
 });
 
 export function resolveBoardLane(task) {
-  if (task?.boardLane) return String(task.boardLane);
-  if (task?.archived) return 'archived';
-  if (task?.stage === 'closed') return 'completed';
-  if (isTaskRunning(task)) return 'running';
-  if (isTaskQueued(task) || isTaskCreated(task) || isTaskWaitingOrBlocked(task)) return 'waiting';
-  if (isTaskReadyForReview(task)) return 'ready_for_review';
-  return 'completed';
+  const lane = String(task?.boardLane || '');
+  return Object.prototype.hasOwnProperty.call(BOARD_LANE_BUCKET_TABLE, lane) ? lane : '';
 }
 
 export function isBoardLaneInProgress(task) {
@@ -788,7 +789,7 @@ export function isBoardLanePending(task) {
   const lane = resolveBoardLane(task);
   const row = BOARD_LANE_BUCKET_TABLE[lane];
   if (!row) return false;
-  if (row.waitCheck === 'waiting') return isTaskQueued(task);
+  if (row.waitCheck === 'waiting') return isTaskQueued(task) || isTaskCreated(task);
   return row.pending;
 }
 

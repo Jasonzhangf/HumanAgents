@@ -13,7 +13,8 @@ fn project_bug_with_ops(rec: &BugRecord) -> Value {
 }
 
 impl KernelRuntime {
-    /// Single authoritative Bug-ID contract validator shared by `ticket.create` and `task.create`.
+    /// Delegates directly to Direction A's `ha_operators::fsm::validate_dispatch_archive_facts`
+    /// (zero second archive validation implementation).
     pub(crate) fn validate_dispatch_bug_ids(
         &self,
         target_proj: &str,
@@ -22,71 +23,57 @@ impl KernelRuntime {
         require_non_empty: bool,
         kind_label: &str,
     ) -> Result<Vec<String>, String> {
+        use ha_operators::fsm::{
+            lookup_admission_by_wire_kind, validate_dispatch_archive_facts, ArchiveRequirement,
+            CanonicalDispatchKind, DispatchBugFact, DispatchReviewPolicy,
+            SwarmDispatchAdmissionRow,
+        };
+        let synthetic_row = SwarmDispatchAdmissionRow {
+            canonical_kind: match (require_non_empty, &expected_bug_kind) {
+                (false, _) => CanonicalDispatchKind::Fast,
+                (true, Some(ha_types::BugKind::Bug)) => CanonicalDispatchKind::Bug,
+                (true, Some(ha_types::BugKind::Feature)) => CanonicalDispatchKind::Feature,
+                (true, None) => CanonicalDispatchKind::Work,
+            },
+            wire_name: match (require_non_empty, &expected_bug_kind) {
+                (false, _) => "fast",
+                (true, Some(ha_types::BugKind::Bug)) => "bug",
+                (true, Some(ha_types::BugKind::Feature)) => "feature",
+                (true, None) => "work",
+            },
+            task_kind: ha_types::TaskKind::Work,
+            archive_requirement: match (require_non_empty, expected_bug_kind) {
+                (false, _) => ArchiveRequirement::None,
+                (true, Some(ha_types::BugKind::Bug)) => ArchiveRequirement::ActiveBug,
+                (true, Some(ha_types::BugKind::Feature)) => ArchiveRequirement::ActiveFeature,
+                (true, None) => ArchiveRequirement::ActiveBugOrFeature,
+            },
+            review_policy: if require_non_empty {
+                DispatchReviewPolicy::RequiredAlways
+            } else {
+                DispatchReviewPolicy::Exempt
+            },
+        };
+        let admission = lookup_admission_by_wire_kind(kind_label).unwrap_or(&synthetic_row);
         let mut cleaned: Vec<String> = Vec::new();
+        let mut resolved_facts: Vec<DispatchBugFact> = Vec::new();
+        let mut missing_ids: Vec<String> = Vec::new();
         for raw in raw_bug_ids {
             let s = raw.trim();
             if !s.is_empty() && !cleaned.iter().any(|x| x == s) {
                 cleaned.push(s.to_string());
-            }
-        }
-        if require_non_empty && cleaned.is_empty() {
-            let need_hint = match expected_bug_kind {
-                Some(ha_types::BugKind::Bug) => "kind=\"bug\" 的 Bug 单号（BUG-...）",
-                Some(ha_types::BugKind::Feature) => "kind=\"feature\" 的需求单号（FEAT-...）",
-                None => "对应的 Bug/Feature 单号（BUG-... 或 FEAT-...）",
-            };
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                &format!(
-                    "派发契约拒绝：当前类型为 `{kind_label}`（非简单/fast 任务），必须先通过 bug.search / bug.create 建立{need_hint}，并在派发时显式填入 bugIds=[...]。仅 simple / fast / search / discussion 可不挂单。"
-                ),
-            ));
-        }
-        let canon_target = ha_types::canonical_project_id(target_proj);
-        for bid in &cleaned {
-            let Some(bug) = self.get_bug(bid) else {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                    &format!(
-                        "派发契约拒绝：bugIds 中的单号 `{bid}` 不存在（框架拒绝静默忽略非法单号）。请先用 bug.search 核实或 bug.create 建单。"
-                    ),
-                ));
-            };
-            if !ha_types::is_global_project(&canon_target)
-                && !ha_types::is_global_project(&bug.project_id)
-                && ha_types::canonical_project_id(&bug.project_id) != canon_target
-            {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    &format!(
-                        "派发契约拒绝：单号 `{bid}` 属于项目 `{}`，与目标项目 `{canon_target}` 不匹配。",
-                        bug.project_id
-                    ),
-                ));
-            }
-            if bug.status.is_closed_like() {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    &format!(
-                        "派发契约拒绝：单号 `{bid}` 当前状态为 `{:?}`（已关闭/已解决），严禁挂单派发。请先 bug.reopen 或新建有效单号。",
-                        bug.status
-                    ),
-                ));
-            }
-            if let Some(ref exp_kind) = expected_bug_kind {
-                if &bug.kind != exp_kind {
-                    return Err(ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::InvalidInput,
-                        &format!(
-                            "派发契约拒绝：类型不匹配——当前派发类型为 `{kind_label}`，要求单号类型为 `{}`，但 `{bid}` 的实际类型为 `{}`。请选对单据类型或建对应类型的单号。",
-                            exp_kind.as_str(),
-                            bug.kind.as_str()
-                        ),
-                    ));
+                match self.get_bug(s) {
+                    Some(b) => resolved_facts.push(DispatchBugFact {
+                        bug_id: b.bug_id,
+                        project_id: b.project_id,
+                        kind: b.kind,
+                        is_closed_like: b.status.is_closed_like(),
+                    }),
+                    None => missing_ids.push(s.to_string()),
                 }
             }
         }
-        Ok(cleaned)
+        validate_dispatch_archive_facts(target_proj, admission, &resolved_facts, &missing_ids)
     }
 }
 
@@ -523,13 +510,13 @@ pub(super) fn op_bug_reopen(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 pub(super) fn op_bug_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     struct BugUpdateDagCtx<'a> {
         bug_id: &'a str,
-        status: Option<BugStatus>,
+        requested_status: Option<BugStatus>,
         output: Option<Value>,
         rejection: Option<String>,
     }
     let mut bctx = BugUpdateDagCtx {
         bug_id: ctx.args.trimmed_or("bugId", ""),
-        status: None,
+        requested_status: None,
         output: None,
         rejection: None,
     };
@@ -547,7 +534,7 @@ pub(super) fn op_bug_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         ));
                         return Ok(Some(ha_operators::fsm::BugLifecycleBranch::Rejected));
                     }
-                    bctx.status = match ctx.args.raw("status") {
+                    bctx.requested_status = match ctx.args.raw("status") {
                         None | Some(Value::Null) => None,
                         Some(v) => {
                             let Some(raw) = v.as_str().map(str::trim) else {
@@ -583,7 +570,7 @@ pub(super) fn op_bug_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 ha_operators::fsm::BugLifecycleNode::CommitBugMutation => {
                     match ctx.rt.update_bug(
                         bctx.bug_id,
-                        bctx.status.clone(),
+                        bctx.requested_status.clone(),
                         ctx.args.str("note"),
                         ctx.args.str("evidence"),
                         ctx.args.str("resolution"),
@@ -635,13 +622,13 @@ pub(super) fn op_ticket_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
 pub(super) fn op_ticket_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     struct TicketUpdateDagCtx<'a> {
         ticket_id: &'a str,
-        status: Option<TicketStatus>,
+        requested_status: Option<TicketStatus>,
         output: Option<Value>,
         rejection: Option<String>,
     }
     let mut tctx = TicketUpdateDagCtx {
         ticket_id: ctx.args.trimmed_or("ticketId", ""),
-        status: None,
+        requested_status: None,
         output: None,
         rejection: None,
     };
@@ -659,7 +646,7 @@ pub(super) fn op_ticket_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
                         ));
                         return Ok(Some(ha_operators::fsm::TicketLifecycleBranch::Rejected));
                     }
-                    tctx.status = match ctx.args.raw("status") {
+                    tctx.requested_status = match ctx.args.raw("status") {
                         None | Some(Value::Null) => None,
                         Some(v) => {
                             let Some(raw) = v.as_str().map(str::trim) else {
@@ -702,7 +689,7 @@ pub(super) fn op_ticket_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
                     match ctx.rt.update_structured_ticket(
                         tctx.ticket_id,
                         ctx.holder,
-                        tctx.status,
+                        tctx.requested_status,
                         ctx.args.str("linkedTaskId"),
                         ctx.args.str("note"),
                     ) {
@@ -741,10 +728,20 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
     struct TicketFinishDagCtx<'a> {
         tid: &'a str,
         res_text: &'a str,
+        delivery_outcome: Option<ha_types::DeliveryOutcome>,
         ticket_review_receipt_id: Option<String>,
         output: Option<Value>,
         rejection: Option<String>,
     }
+    let parsed_do = match ctx.args.trimmed("deliveryOutcome") {
+        Some(raw) => Some(ha_types::DeliveryOutcome::parse_loose(raw).ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                &format!("非法 deliveryOutcome `{raw}`。"),
+            )
+        })?),
+        None => None,
+    };
     let keys: &[&str] = if rejected {
         &["summary", "reason", "resolution"]
     } else {
@@ -753,6 +750,7 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
     let mut tctx = TicketFinishDagCtx {
         tid: ctx.args.trimmed_or("ticketId", ""),
         res_text: ctx.args.alias_trimmed(keys).unwrap_or(""),
+        delivery_outcome: parsed_do,
         ticket_review_receipt_id: None,
         output: None,
         rejection: None,
@@ -764,6 +762,13 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
         |node, tctx| -> Result<Option<ha_operators::fsm::TicketLifecycleBranch>, String> {
             match node {
                 ha_operators::fsm::TicketLifecycleNode::ValidateTicketInputAndScope => {
+                    if ctx.snap.subagent_role.is_some() {
+                        tctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+                            "权限契约拒绝：内部叶子子任务（Worker / Planner / Reviewer / Auditor）严禁直接调用 ticket.resolve 或 ticket.reject 推进父级入站 Ticket 进入终态；请通过 turn.end 将执行/审查结果交回父任务，由持有协作承诺的父任务统一验收结案。",
+                        ));
+                        return Ok(Some(ha_operators::fsm::TicketLifecycleBranch::Rejected));
+                    }
                     if tctx.tid.is_empty() {
                         tctx.rejection = Some(ha_operators::fsm::format_agent_error(
                             ha_operators::fsm::AgentErrorCode::InvalidInput,
@@ -778,82 +783,51 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
                         ));
                         return Ok(Some(ha_operators::fsm::TicketLifecycleBranch::Rejected));
                     }
-                    Ok(Some(ha_operators::fsm::TicketLifecycleBranch::Next))
-                }
-                ha_operators::fsm::TicketLifecycleNode::EvaluateTicketFsmAndGuards => {
-                    if !rejected {
-                        let target_ticket = ctx
-                            .rt
-                            .list_structured_tickets(None)
-                            .into_iter()
-                            .find(|t| t.ticket_id == tctx.tid);
-                        let linked_tid =
-                            target_ticket.as_ref().and_then(|t| t.linked_task_id.clone());
-                        let check_tid = linked_tid.as_deref().unwrap_or(ctx.task_id);
-                        match ctx.rt.check_review_receipt_gate(check_tid) {
-                            Ok(Some(rec)) => tctx.ticket_review_receipt_id = Some(rec.receipt_id),
-                            Err(msg) => {
-                                tctx.rejection = Some(msg);
+                    if let Some(target_ticket) = ctx.rt.get_structured_ticket(tctx.tid) {
+                        if let Some(linked_tid) = target_ticket
+                            .linked_task_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            if ctx.snap.parent_task_id.as_deref() == Some(linked_tid) {
+                                tctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                                    ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+                                    &format!(
+                                        "权限契约拒绝：子任务 `{}` 严禁直接结案父任务 `{linked_tid}` 关联的入站 Ticket `{}`。",
+                                        ctx.task_id, tctx.tid
+                                    ),
+                                ));
                                 return Ok(Some(
                                     ha_operators::fsm::TicketLifecycleBranch::Rejected,
                                 ));
                             }
-                            Ok(None) => {
-                                if let Some(ref tkt) = target_ticket {
-                                    if ha_operators::fsm::ticket_kind_requires_review(&tkt.kind) {
-                                        let Some(latest) = tkt.review_receipts.last() else {
-                                            tctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                                                &format!(
-                                                    "[ERP 验收门禁拒绝] 当前阶段：Ticket `{}`（类型 `{}`）待验收结案，缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告。\n可选下一步：\n1. 正常交付：先派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")` 生成独立 `.md` 报告（`review.write_report`）并取得 `verdict=\"ok\"` 回执后再 `ticket.resolve`；\n2. 重复/过时/放弃：直接调用 `ticket.reject(ticketId=\"{}\", reason=\"...\")` 关闭工单。\n（详见内置 Skill `internal-collaboration-ticket`）",
-                                                    tkt.ticket_id, tkt.kind, tkt.ticket_id
-                                                ),
-                                            ));
-                                            return Ok(Some(
-                                                ha_operators::fsm::TicketLifecycleBranch::Rejected,
-                                            ));
-                                        };
-                                        if latest.verdict != "ok" {
-                                            tctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                                                &format!(
-                                                    "验收门禁拒绝：Ticket `{}` 最新独立 Review（{}）结论为 `{}`，尚未通过审查。",
-                                                    tkt.ticket_id, latest.receipt_id, latest.verdict
-                                                ),
-                                            ));
-                                            return Ok(Some(
-                                                ha_operators::fsm::TicketLifecycleBranch::Rejected,
-                                            ));
-                                        }
-                                        let Some(rp) = latest.report_path.as_deref() else {
-                                            tctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                                                &format!(
-                                                    "验收门禁拒绝：Ticket `{}` 的审查回执 `{}` 缺少独立 .md 报告路径。",
-                                                    tkt.ticket_id, latest.receipt_id
-                                                ),
-                                            ));
-                                            return Ok(Some(
-                                                ha_operators::fsm::TicketLifecycleBranch::Rejected,
-                                            ));
-                                        };
-                                        if let Err(e) =
-                                            ha_operators::review_op::validate_review_report_file(rp)
-                                        {
-                                            tctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                                                &format!(
-                                                    "验收门禁拒绝（Ticket `{}` 审查回执 `{}`）：{e}",
-                                                    tkt.ticket_id, latest.receipt_id
-                                                ),
-                                            ));
-                                            return Ok(Some(
-                                                ha_operators::fsm::TicketLifecycleBranch::Rejected,
-                                            ));
-                                        }
-                                        tctx.ticket_review_receipt_id =
-                                            Some(latest.receipt_id.clone());
-                                    }
+                        }
+                    }
+                    Ok(Some(ha_operators::fsm::TicketLifecycleBranch::Next))
+                }
+                ha_operators::fsm::TicketLifecycleNode::EvaluateTicketFsmAndGuards => {
+                    if !rejected {
+                        if let Some(target_ticket) = ctx.rt.get_structured_ticket(tctx.tid) {
+                            match ctx.rt.evaluate_ticket_delivery_acceptance(
+                                &target_ticket,
+                                ha_operators::review_op::AcceptanceConsumer::TicketResolve,
+                                tctx.delivery_outcome,
+                            ) {
+                                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow {
+                                    verified_receipt,
+                                } => {
+                                    tctx.ticket_review_receipt_id =
+                                        verified_receipt.map(|r| r.receipt_id);
+                                }
+                                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
+                                    reason,
+                                    ..
+                                } => {
+                                    tctx.rejection = Some(reason);
+                                    return Ok(Some(
+                                        ha_operators::fsm::TicketLifecycleBranch::Rejected,
+                                    ));
                                 }
                             }
                         }
@@ -861,11 +835,12 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
                     Ok(Some(ha_operators::fsm::TicketLifecycleBranch::Next))
                 }
                 ha_operators::fsm::TicketLifecycleNode::CommitTicketMutation => {
-                    match ctx.rt.resolve_or_reject_ticket(
+                    match ctx.rt.resolve_or_reject_ticket_with_outcome(
                         tctx.tid,
                         ctx.holder,
                         rejected,
                         tctx.res_text,
+                        tctx.delivery_outcome,
                     ) {
                         Ok(rec) => {
                             ctx.rt.record_dispatch_event(

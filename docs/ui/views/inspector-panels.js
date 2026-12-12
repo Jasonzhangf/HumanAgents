@@ -404,7 +404,7 @@ async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanel
   if (taskRes?.aborted || journalRes?.aborted || (isPanelCurrent && !isPanelCurrent()) || sidePanelEl.classList.contains('hidden')) return;
   const task = taskRes?.task || (state.allTasks || []).find((t) => t.taskId === targetTaskId) || { taskId: targetTaskId, title: targetTaskId, status: 'running' };
   const entries = Array.isArray(journalRes?.entries) ? journalRes.entries : [];
-  const { rowsHtml, metaText, liveModel, liveProv } = buildTaskJournalStreamView(task, entries);
+  const { rowsHtml, metaText, liveModel, liveProv } = buildTaskJournalStreamView(task, entries, { readOnly: true });
   const isLive = isTaskLive(task);
   panelTitleEl.textContent = task.title ? `${task.title}` : `推理过程 · ${targetTaskId}`;
   const actorBadge = task.title || formatOwnerLabel(task.currentOwner || task.agentKey || '');

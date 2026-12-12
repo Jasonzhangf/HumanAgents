@@ -358,6 +358,7 @@ enum KeyRedactionStrategy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyRedactionRule {
+    id: &'static str,
     is_oauth_kind: Option<bool>,
     has_account_id: Option<bool>,
     has_api_key: Option<bool>,
@@ -365,9 +366,10 @@ struct KeyRedactionRule {
     strategy: KeyRedactionStrategy,
 }
 
-// @table:operators object=KeyRedactionRule module=stats
+// @table:decisions object=KeyRedactionRule module=stats
 const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
     KeyRedactionRule {
+        id: "oauth_with_account_prefix",
         is_oauth_kind: Some(true),
         has_account_id: Some(true),
         has_api_key: None,
@@ -375,6 +377,7 @@ const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
         strategy: KeyRedactionStrategy::OauthAccountPrefix8,
     },
     KeyRedactionRule {
+        id: "oauth_codex_default",
         is_oauth_kind: Some(true),
         has_account_id: Some(false),
         has_api_key: None,
@@ -382,6 +385,7 @@ const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
         strategy: KeyRedactionStrategy::OauthCodexDefault,
     },
     KeyRedactionRule {
+        id: "api_key_head_tail_4",
         is_oauth_kind: Some(false),
         has_account_id: None,
         has_api_key: Some(true),
@@ -389,6 +393,7 @@ const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
         strategy: KeyRedactionStrategy::ApiKeyHeadTail4,
     },
     KeyRedactionRule {
+        id: "api_key_sha256_short",
         is_oauth_kind: Some(false),
         has_account_id: None,
         has_api_key: Some(true),
@@ -396,6 +401,7 @@ const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
         strategy: KeyRedactionStrategy::ApiKeySha256Short,
     },
     KeyRedactionRule {
+        id: "no_key",
         is_oauth_kind: None,
         has_account_id: None,
         has_api_key: None,
@@ -404,7 +410,7 @@ const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
     },
 ];
 
-// @table:protocols object=AgentCategoryLabel module=stats
+// @table:protocols object=AgentCategoryLabel module=stats protocol=agent_category dir=label
 pub const AGENT_CATEGORY_LABEL_TABLE: &[(&str, &str)] = &[
     ("ceo", "总控 CEO"),
     ("explicit", "显式 Agent"),
@@ -414,7 +420,7 @@ pub const AGENT_CATEGORY_LABEL_TABLE: &[(&str, &str)] = &[
     ("auditor", "深度审计 Auditor"),
 ];
 
-// @table:protocols object=WorkRoleLabel module=stats
+// @table:protocols object=WorkRoleLabel module=stats protocol=work_role dir=label
 pub const WORK_ROLE_LABEL_TABLE: &[(&str, &str)] = &[
     ("planner", "Planner（规划）"),
     ("worker", "Worker（执行）"),
@@ -1511,7 +1517,6 @@ pub fn detect_cache_anomalies(
             (b.label.as_str(), (b.bucket_start_ms, end_ms))
         })
         .collect();
-    // @table:operators object=CacheAlertScopeMatch module=stats
     const CACHE_ALERT_SCOPE_MATCH_TABLE: &[(&str, fn(&UsageLedgerRecord, &str, Option<(i64, i64)>) -> bool)] = &[
         ("global", |_, _, _| true),
         ("provider_model", |r, key, _| {

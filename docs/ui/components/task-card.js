@@ -84,8 +84,9 @@ export function renderStepItem(s) {
   return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${dot}<span class="step-cat-icon">${catIcon}</span><span>${esc(labelText)}</span></span>${timeHtml}</div>${sumHtml}${diffHtml}${outHtml}</div>`;
 }
 
-export function renderFailedBranch(taskId, f) {
-  const detailBtn = f.detailRef?.detailId
+export function renderFailedBranch(taskId, f, opts = {}) {
+  const readOnly = Boolean(opts.readOnly);
+  const detailBtn = (!readOnly && f.detailRef?.detailId)
     ? `<button type="button" class="subtle-btn" data-detail-task="${esc(taskId)}" data-detail-id="${esc(f.detailRef.detailId)}">查看详情</button>`
     : '';
   return `
@@ -98,23 +99,23 @@ export function renderFailedBranch(taskId, f) {
   `;
 }
 
-export function renderCheckpointTree(t, expandLatestSummary = false) {
+export function renderCheckpointTree(t, expandLatestSummary = false, opts = {}) {
+  const readOnly = Boolean(opts.readOnly);
   const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
     ? t.checkpoints
     : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
   const failedAttempts = Array.isArray(t.failedAttempts) ? t.failedAttempts : [];
   if (checkpoints.length === 0 && failedAttempts.length === 0) return '';
   const renderedFailIds = new Set();
-  const nodesHtml = checkpoints.map((c, idx) => {
-    const isLast = idx === checkpoints.length - 1;
+  const nodesHtml = checkpoints.map((c) => {
     const branches = failedAttempts.filter((f) => f.parentCheckpointId === c.checkpointId);
     for (const b of branches) renderedFailIds.add(b.checkpointId);
-    const branchesHtml = branches.map((b) => renderFailedBranch(t.taskId, b)).join('');
-    return `${renderCheckpoint3LayerItem(t.taskId, c, { openLevel2: false })}${branchesHtml}`;
+    const branchesHtml = branches.map((b) => renderFailedBranch(t.taskId, b, { readOnly })).join('');
+    return `${renderCheckpoint3LayerItem(t.taskId, c, { openLevel2: false, readOnly })}${branchesHtml}`;
   }).join('');
   const orphanBranches = failedAttempts
     .filter((f) => !renderedFailIds.has(f.checkpointId))
-    .map((f) => renderFailedBranch(t.taskId, f))
+    .map((f) => renderFailedBranch(t.taskId, f, { readOnly }))
     .join('');
   const elapsedMs = Math.max(0, Date.parse(t.updatedAt || t.createdAt) - Date.parse(t.createdAt));
   const elapsedText = `${(elapsedMs / 1000).toFixed(1)}s`;
@@ -183,7 +184,8 @@ export function getSubtasksForRoot(rootTaskId, pool = null) {
   return all.filter((item) => item.taskId !== rootTaskId && (item.parentTaskId === rootTaskId || resolveRootTaskId(item, merged) === rootTaskId));
 }
 
-export function renderSubtasksHtml(subtasks) {
+export function renderSubtasksHtml(subtasks, opts = {}) {
+  const readOnly = Boolean(opts.readOnly);
   if (!Array.isArray(subtasks) || subtasks.length === 0) return '';
   const subIds = new Set(subtasks.map((s) => s.taskId));
   const byParent = new Map();
@@ -209,9 +211,9 @@ export function renderSubtasksHtml(subtasks) {
       </span>
       <span class="subtask-node-actions">
         ${formatTaskTrackingBadge(sub)}
-        <button type="button" class="subtle-btn" data-open-callchain-task="${esc(sub.taskId)}">调用链</button>
+        ${readOnly ? '' : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(sub.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(sub.taskId)}">Checkpoint</button>
-        <button type="button" class="subtle-btn" data-open-drawer-task="${esc(sub.taskId)}">详情</button>
+        <button type="button" class="subtle-btn" data-open-drawer-task="${esc(sub.taskId)}">详情</button>`}
       </span>
     `;
     const bodyMeta = ckptTitle50 ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(ckptTitle50)}</div>` : '';
@@ -250,6 +252,8 @@ export function renderSubtasksHtml(subtasks) {
 
 export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const expandLatestSummary = Boolean(opts.expandLatestSummary);
+  const allowUserAction = opts.allowUserAction !== false;
+  const readOnly = !allowUserAction;
   const isRunning = isTaskActiveRun(t);
   const isActivelyRunning = isTaskRunning(t);
   const statusMeta = resolveStatusMeta(t.status, TASK_STATUS_META);
@@ -281,8 +285,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       : '');
   const hasCkpts = checkpoints.length > 0;
   const conclusionHtml = (!isRunning && !isWaitingTask) ? renderTaskConclusion(t, checkpoints, steps) : '';
-  const editedFilesHtml = (!isRunning && !isWaitingTask) ? renderEditedFilesCard(checkpoints) : '';
-  const ckptTreeHtml = (!isRunning && !isWaitingTask) ? renderCheckpointTree(t, expandLatestSummary) : '';
+  const editedFilesHtml = (!isRunning && !isWaitingTask) ? renderEditedFilesCard(checkpoints, { readOnly }) : '';
+  const ckptTreeHtml = (!isRunning && !isWaitingTask) ? renderCheckpointTree(t, expandLatestSummary, { readOnly }) : '';
   const ownerMetaHtml = t.progressNote
     ? `<div class="task-meta">${esc(t.progressNote.slice(0, 80))}</div>`
     : '';
@@ -310,7 +314,6 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         </button>`;
       }).join('')}</div>`
     : '';
-  const allowUserAction = opts.allowUserAction !== false;
   const approval = t.pendingApproval || null;
   const requiresHumanAction = isHumanApprovalRequired(t);
   const isPureProviderError = Boolean(t.error && !approval && !t.waitingQuestion && !t.pendingAsk);
@@ -402,25 +405,25 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const hasLiveSubtasks = subtasks.some((s) => isTaskLive(s));
   const isAgentIssued = Boolean(t.parentTaskId) || Boolean(t.creatorId && t.creatorId !== 'user');
   // Consume backend FSM `availableOperations` as the single source of truth for action buttons.
-  const canStop = isTaskOpEnabled(t, 'stop', isTaskLive(t));
-  const canResume = !isRunning && isTaskOpEnabled(t, 'resume', isTaskBlocked(t));
-  const canReopen = isTaskOpEnabled(t, 'reopen', isTaskReopenable(t)) && !isTaskSucceeded(t);
-  const canUserClose = isTaskOpEnabled(t, 'close', isTaskReadyForReview(t) && !isAgentIssued && !hasLiveSubtasks);
-  const canArchive = isTaskOpEnabled(t, 'archive', !isLiveTask);
+  const canStop = allowUserAction && isTaskOpEnabled(t, 'stop', isTaskLive(t));
+  const canResume = allowUserAction && !isRunning && isTaskOpEnabled(t, 'resume', isTaskBlocked(t));
+  const canReopen = allowUserAction && isTaskOpEnabled(t, 'reopen', isTaskReopenable(t)) && !isTaskSucceeded(t);
+  const canUserClose = allowUserAction && isTaskOpEnabled(t, 'close', isTaskReadyForReview(t) && !isAgentIssued && !hasLiveSubtasks);
+  const canArchive = allowUserAction && isTaskOpEnabled(t, 'archive', !isLiveTask);
   const stageDot = isRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
-  const subtasksHtml = renderSubtasksHtml(subtasks);
+  const subtasksHtml = renderSubtasksHtml(subtasks, { readOnly });
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
   const currentAgentRole = (state.agentKey || '').split(':').pop() || '';
-  const canEnterDirect = canEnterTaskFromSession(t, {
+  const canEnterDirect = allowUserAction && canEnterTaskFromSession(t, {
     selectedTaskId: state.selectedTaskId,
     currentAgentKey: state.agentKey || '',
     currentAgentRole,
   });
 
   const renderCompactBranchChips = () => {
-    if (subtasks.length === 0) return '';
+    if (readOnly || subtasks.length === 0) return '';
     const chips = subtasks.slice(0, 6).map((sub) => {
       const role = sub.subagentRole || formatOwnerLabel(sub.currentOwner || sub.agentKey || '');
       const stDot = resolveStatusMeta(sub.status, TASK_STATUS_META, { dot: '<span class="step-dot"></span>' }).dot;
@@ -453,7 +456,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <div style="margin-top:8px;">${detailsBody}</div>
         </details>`
       : '';
-    const isDebug = Boolean(state.debugOpen);
+    const isDebug = allowUserAction && Boolean(state.debugOpen);
     const debugBtns = isDebug
       ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
           <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
@@ -495,9 +498,11 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       : '<span class="codex-queued-dot" aria-hidden="true">◷</span>';
     const liveSubCount = subtasks.filter((st) => isTaskLive(st)).length;
     const subBadgeLabel = formatChildGroupBadge(subtasks, isTaskLive);
-    const isDebug = Boolean(state.debugOpen);
+    const isDebug = allowUserAction && Boolean(state.debugOpen);
     const liveSubBadge = subtasks.length > 0
-      ? `<button type="button" class="codex-live-chain-pill" data-open-callchain-task="${esc(t.taskId)}" title="点击查看进度（活跃 ${liveSubCount} / 累计 ${subtasks.length}）">${subBadgeLabel} ›</button>`
+      ? (readOnly
+        ? `<span class="codex-live-chain-pill">${subBadgeLabel}</span>`
+        : `<button type="button" class="codex-live-chain-pill" data-open-callchain-task="${esc(t.taskId)}" title="点击查看进度（活跃 ${liveSubCount} / 累计 ${subtasks.length}）">${subBadgeLabel} ›</button>`)
       : (isDebug
         ? `<button type="button" class="codex-live-chain-pill subtle" data-open-callchain-task="${esc(t.taskId)}" title="点击查看调用链">调用链 ›</button>`
         : '');
@@ -536,7 +541,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     const lastActivityChip = renderLastActivitySpanHtml(t, allTasksRef, { prefix: '', showClock: true });
     const lastActivityInline = renderLastActivitySpanHtml(t, allTasksRef, { prefix: '最近 ', compact: true });
     const stallBadgeHtml = renderStallBadgeHtml(t, allTasksRef);
-    const stallBannerHtml = renderStallDiagnosisBannerHtml(t, allTasksRef);
+    const stallBannerHtml = renderStallDiagnosisBannerHtml(t, allTasksRef, { readOnly });
     const liveStatsBarHtml = `
       <div class="task-live-stats-bar" aria-label="执行统计">
         <span class="task-live-stat-chip is-model" title="${esc(modelLabel)}">模型：<code>${esc(liveModel || liveProvider || '默认')}</code></span>
@@ -585,12 +590,12 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           ${planChecklistHtml}
           ${subtasksHtml}
           ${technicalDetailsHtml}
-          <div class="task-actions">
+          ${readOnly ? '' : `<div class="task-actions">
             ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
             ${liveDebugBtns}
             ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
             ${isDebug ? `<button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>` : ''}
-          </div>
+          </div>`}
         </div>
       </details>
     `;
@@ -598,7 +603,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
 
   const fallbackAllTasks = state.allTasks || state.tasks || [];
   const fallbackLastAct = isRunning ? renderLastActivitySpanHtml(t, fallbackAllTasks, { prefix: '最近 ', compact: true }) : '';
-  const fallbackStallBanner = isRunning ? renderStallDiagnosisBannerHtml(t, fallbackAllTasks) : '';
+  const fallbackStallBanner = isRunning ? renderStallDiagnosisBannerHtml(t, fallbackAllTasks, { readOnly }) : '';
   return `
     <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
       <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击直接进入该任务"` : ''}>
@@ -619,7 +624,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       ${!showApprovalCard ? errHtml : ''}
       ${approvalCardHtml}
       ${waitingHtml}
-      <div class="task-actions">
+      ${readOnly ? '' : `<div class="task-actions">
         ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
         <button type="button" class="subtle-btn" data-open-task-tree="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">任务拆解</button>
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
@@ -631,7 +636,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         ${canReopen ? `<button type="button" class="subtle-btn" data-reopen-task="${esc(t.taskId)}">重新打开执行</button>` : ''}
         ${canArchive ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
         <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
-      </div>
+      </div>`}
     </article>
   `;
 }

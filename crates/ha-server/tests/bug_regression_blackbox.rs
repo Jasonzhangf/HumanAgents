@@ -358,11 +358,62 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         );
         if role == ha_types::ConsoleAgentRole::Explicit {
             assert!(
-                sys_prompt.contains("Obsolete / Non-Existent Issues & Tasks (Close as `obsolete`, NOT Resolved)"),
-                "explicit systemPrompt must instruct closing obsolete issues with status=closed and obsolete note"
+                sys_prompt.contains("obsolete") && sys_prompt.contains("closed"),
+                "explicit systemPrompt must preserve obsolete -> status=closed guidance without fixed English heading coupling"
             );
         }
     }
+
+    // Live HTTP business guarantee: obsolete / non-existent issues MUST NEVER be falsely marked `resolved`!
+    let created_bug: Value = client
+        .post(format!("{base}/api/bugs"))
+        .json(&json!({
+            "title": "obsolete false-resolved HTTP guard",
+            "description": "issue already obsolete in codebase",
+            "severity": "p2",
+            "source": "http-test"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created_bug["ok"], true);
+    let obs_bug_id = created_bug["bug"]["bugId"].as_str().unwrap().to_string();
+
+    let false_resolved_resp = client
+        .post(format!("{base}/api/op/bug/{obs_bug_id}"))
+        .json(&json!({
+            "op": "update",
+            "status": "resolved",
+            "resolution": "obsolete: issue no longer reproduces"
+        }))
+        .send()
+        .await
+        .unwrap();
+    let false_resolved_status = false_resolved_resp.status();
+    let false_resolved_body: Value = false_resolved_resp.json().await.unwrap_or_else(|_| json!({}));
+    assert!(
+        !false_resolved_status.is_success() || false_resolved_body["ok"] != true,
+        "HTTP API MUST reject marking obsolete issue as status=resolved: {false_resolved_status} {false_resolved_body}"
+    );
+
+    let honest_closed: Value = client
+        .post(format!("{base}/api/op/bug/{obs_bug_id}"))
+        .json(&json!({
+            "op": "update",
+            "status": "closed",
+            "resolution": "obsolete: issue no longer reproduces"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(honest_closed["ok"], true);
+    assert_eq!(honest_closed["bug"]["status"], "closed");
 
     handle.abort();
     let _ = fs::remove_dir_all(&dir);

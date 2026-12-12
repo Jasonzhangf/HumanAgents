@@ -327,17 +327,21 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .is_some_and(|ltid| live_task_ids.contains(ltid));
-        let has_valid_ok_review = rec.review_receipts.last().is_some_and(|latest| {
-            latest.verdict == "ok"
-                && latest
-                    .report_path
-                    .as_deref()
-                    .is_some_and(|rp| ha_operators::review_op::validate_review_report_file(rp).is_ok())
-        });
-        let ops = ha_operators::fsm::enabled_ticket_operations(
+        let acceptance_denial = match self.evaluate_ticket_delivery_acceptance(
+            rec,
+            ha_operators::review_op::AcceptanceConsumer::AvailableOperations,
+            None,
+        ) {
+            ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow { .. } => None,
+            ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
+                reason, ..
+            } => Some(reason),
+        };
+        let ops = ha_operators::fsm::enabled_ticket_operations_with_reason(
             rec,
             has_live_linked_task,
-            has_valid_ok_review,
+            acceptance_denial.is_none(),
+            acceptance_denial.as_deref(),
         );
         let mut val = json!(rec);
         if let Some(obj) = val.as_object_mut() {
@@ -898,25 +902,13 @@ impl KernelRuntime {
                 ))
             })?;
         if let Some(st) = status {
-            let has_valid_ok_review = if st == TicketStatus::Resolved {
-                existing
-                    .review_receipts
-                    .last()
-                    .map(|latest| {
-                        latest.verdict == "ok"
-                            && latest
-                                .report_path
-                                .as_deref()
-                                .map(|rp| {
-                                    ha_operators::review_op::validate_review_report_file(rp).is_ok()
-                                })
-                                .unwrap_or(false)
-                    })
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            ha_operators::fsm::evaluate_ticket_transition(&existing, st, has_valid_ok_review)
+            if st == TicketStatus::Resolved {
+                return Err(KernelError::Invalid(
+                    "ticket.update 不允许核销，请使用 ticket.resolve 校验交付结果和 ReviewReceipt"
+                        .into(),
+                ));
+            }
+            ha_operators::fsm::evaluate_ticket_transition(&existing, st, false)
                 .map_err(KernelError::Invalid)?;
         }
         let mut data = BTreeMap::new();
@@ -956,18 +948,15 @@ impl KernelRuntime {
         &self,
         ticket_id: &str,
         receipt: &ha_types::ReviewReceipt,
-    ) {
+    ) -> Result<(), KernelError> {
         let start = ticket_id.trim();
         if start.is_empty() {
-            return;
+            return Ok(());
         }
         let all = self.list_structured_tickets(None);
         let by_id: HashMap<&str, &TicketRecord> =
             all.iter().map(|t| (t.ticket_id.as_str(), t)).collect();
-        let receipt_val = match serde_json::to_value(receipt) {
-            Ok(v) => v,
-            Err(_) => return,
-        };
+        let receipt_val = serde_json::to_value(receipt)?;
         let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut updated_ids: Vec<String> = Vec::new();
         let mut cur = Some(start.to_string());
@@ -989,13 +978,9 @@ impl KernelRuntime {
                 let mut data = BTreeMap::new();
                 data.insert("ticketId".into(), Value::String(cid.clone()));
                 data.insert("receipt".into(), receipt_val.clone());
-                if self
-                    .store
-                    .append(&self.tickets_journal_path(), "ticket.review_receipt", data)
-                    .is_ok()
-                {
-                    updated_ids.push(cid.clone());
-                }
+                self.store
+                    .append(&self.tickets_journal_path(), "ticket.review_receipt", data)?;
+                updated_ids.push(cid.clone());
             }
             cur = rec
                 .parent_ticket_id
@@ -1012,6 +997,7 @@ impl KernelRuntime {
                 }
             }
         }
+        Ok(())
     }
 
     /// Single-exit sub-ticket closure used by subagent `task.close`: writes to `tickets.jsonl`,
@@ -1024,7 +1010,7 @@ impl KernelRuntime {
         rejected: bool,
         resolution: &str,
     ) -> Result<TicketRecord, KernelError> {
-        self.resolve_or_reject_ticket_inner(ticket_id, actor, rejected, resolution, false)
+        self.resolve_or_reject_ticket_inner(ticket_id, actor, rejected, resolution, None, false)
     }
 
     pub fn resolve_or_reject_ticket(
@@ -1034,11 +1020,29 @@ impl KernelRuntime {
         rejected: bool,
         resolution: &str,
     ) -> Result<TicketRecord, KernelError> {
+        self.resolve_or_reject_ticket_with_outcome(
+            ticket_id,
+            actor,
+            rejected,
+            resolution,
+            None,
+        )
+    }
+
+    pub fn resolve_or_reject_ticket_with_outcome(
+        self: &Arc<Self>,
+        ticket_id: &str,
+        actor: &str,
+        rejected: bool,
+        resolution: &str,
+        explicit_outcome: Option<ha_types::DeliveryOutcome>,
+    ) -> Result<TicketRecord, KernelError> {
         self.resolve_or_reject_ticket_inner(
             ticket_id,
             actor,
             rejected,
             resolution,
+            explicit_outcome,
             actor != "system:reconcile",
         )
     }
@@ -1049,6 +1053,7 @@ impl KernelRuntime {
         actor: &str,
         rejected: bool,
         resolution: &str,
+        explicit_outcome: Option<ha_types::DeliveryOutcome>,
         emit_callback: bool,
     ) -> Result<TicketRecord, KernelError> {
         let trimmed_res = resolution.trim();
@@ -1096,19 +1101,38 @@ impl KernelRuntime {
                         || (existing.parent_ticket_id.is_some()
                             && t.parent_ticket_id == existing.parent_ticket_id))
             });
+            let consumer = if actor == "system:reconcile" {
+                ha_operators::review_op::AcceptanceConsumer::SystemReconcile
+            } else {
+                ha_operators::review_op::AcceptanceConsumer::TicketResolve
+            };
+            let acceptance =
+                self.evaluate_ticket_delivery_acceptance(&existing, consumer, explicit_outcome);
+            let acceptance_denial_reason = match acceptance {
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow { .. } => None,
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
+                    reason,
+                    ..
+                } => Some(reason),
+            };
             ha_operators::fsm::evaluate_ticket_resolve_guard(
                 &existing,
                 &ha_operators::fsm::TicketResolveGuardContext {
-                    has_valid_ok_review: true,
+                    has_valid_ok_review: acceptance_denial_reason.is_none(),
+                    acceptance_denial_reason,
                     is_last_active_ticket_for_tasks: !has_other_active_ticket,
                     has_unclosed_live_tasks,
                 },
             )
             .map_err(KernelError::Invalid)?;
-            // Bug-Ticket Conservation Gate (`BUG_TICKET_CONSERVATION_TABLE`):
-            // When closing a Ticket linked to an unresolved Bug, refuse closing the LAST active
-            // Ticket if the resolution explicitly indicates non-resolution (planning/progress only)
-            // without opening a successor active Ticket for that Bug.
+            let effective_outcome = explicit_outcome
+                .or_else(|| {
+                    existing
+                        .linked_task_id
+                        .as_deref()
+                        .and_then(|ltid| self.read_state().tasks.get(ltid).and_then(|s| s.delivery_outcome))
+                })
+                .unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered);
             if !existing.bug_ids.is_empty() && actor != "system:reconcile" {
                 let proj_bugs = self.list_bugs(Some(&existing.project_id), None, true);
                 let has_unresolved_linked_bug = existing.bug_ids.iter().any(|bid| {
@@ -1120,17 +1144,10 @@ impl KernelRuntime {
                             )
                     })
                 });
-                let lower_res = trimmed_res.to_lowercase();
-                let explicitly_not_resolved = lower_res.contains("仅规划")
-                    || lower_res.contains("不是修复交付")
-                    || lower_res.contains("未修复")
-                    || lower_res.contains("未解决")
-                    || lower_res.contains("不关闭业务修复")
-                    || lower_res.contains("仅汇报进度");
                 ha_operators::fsm::evaluate_bug_ticket_conservation(
                     ha_operators::fsm::BugTicketConservationFacts {
                         has_unresolved_linked_bug,
-                        resolves_bug_with_delivery: !explicitly_not_resolved,
+                        resolves_bug_with_delivery: effective_outcome.resolves_business_archive(),
                         has_other_active_ticket_for_bug: has_other_active_ticket,
                     },
                 )
@@ -1150,7 +1167,17 @@ impl KernelRuntime {
             if rejected { "reason" } else { "resolution" }.into(),
             Value::String(trimmed_res.to_string()),
         );
-        self.store
+        let persisted_outcome = if rejected {
+            ha_types::DeliveryOutcome::Rejected
+        } else {
+            explicit_outcome.unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered)
+        };
+        data.insert(
+            "deliveryOutcome".into(),
+            Value::String(persisted_outcome.as_str().to_string()),
+        );
+        let ticket_event = self
+            .store
             .append(&self.tickets_journal_path(), kind, data)?;
         let updated = self
             .list_structured_tickets(None)
@@ -1345,12 +1372,19 @@ impl KernelRuntime {
                 .unwrap_or(false);
             if should_wake {
                 let reopen_reason = format!("ticket.callback: {}", updated.ticket_id);
-                match self.wake_task_with_input_with_source(
+                let callback_ev_id = ha_operators::fsm::build_collab_delivery_event_id(
+                    "ticket_wakeup",
+                    actor,
+                    &updated.ticket_id,
+                    &ticket_event.seq.to_string(),
+                );
+                match self.wake_task_with_correlated_input(
                     origin_tid,
                     &cb_msg,
                     &reopen_reason,
                     None,
                     "ticket_wakeup",
+                    Some(&callback_ev_id),
                 ) {
                     Ok(true) => woke_origin = true,
                     Ok(false) => {}
@@ -1408,6 +1442,12 @@ impl KernelRuntime {
                     agent_key: Some(callback_target),
                     workspace_cwd: origin_cwd,
                     task_category: Some(ha_types::TaskCategory::WakeupRelay),
+                    delivery_event_id: Some(ha_operators::fsm::build_collab_delivery_event_id(
+                        "ticket_wakeup",
+                        actor,
+                        &updated.ticket_id,
+                        &ticket_event.seq.to_string(),
+                    )),
                     ..Default::default()
                 },
                 true,
@@ -1568,12 +1608,20 @@ impl KernelRuntime {
                     self.get_bug(bid).map_or(false, |b| b.status.is_closed_like())
                 });
 
+            let passes_delivery_acceptance = self
+                .evaluate_ticket_delivery_acceptance(
+                    &t,
+                    ha_operators::review_op::AcceptanceConsumer::SystemReconcile,
+                    None,
+                )
+                .is_allowed();
             let action = ha_operators::fsm::evaluate_ticket_reconcile(
                 &ha_operators::fsm::TicketReconcileFacts {
                     is_active_ticket,
                     is_reconcilable_active,
                     has_existing_resolution: existing_res.is_some(),
                     linked_task: linked_task_fact,
+                    passes_delivery_acceptance,
                     has_children,
                     has_live_child,
                     all_children_terminal_or_dead,
@@ -1597,6 +1645,22 @@ impl KernelRuntime {
                         .is_ok()
                     {
                         reconciled_tickets.push(t.ticket_id.clone());
+                        let target_explicit = default_explicit_agent_for_project(&t.project_id);
+                        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                            target_agent_key: target_explicit,
+                            project_id: Some(t.project_id.clone()),
+                            category: ha_types::InboxCategory::Task,
+                            priority: ha_types::InboxPriority::P1,
+                            title: format!("[异常/缺失任务工单待分诊恢复] {} · {}", t.ticket_id, t.title),
+                            summary: format!(
+                                "工单 {}（kind={}）原关联任务已缺失、中断或未通过独立审查验收（{}），已重置为待分诊（Open）且未自动推断结案。请作为负责人核查：若仍需推进请调用 task.create(ticketId=\"{}\", ...) 派发执行；若已作废请调用 ticket.reject 明确退回。",
+                                t.ticket_id, t.kind, note, t.ticket_id
+                            ),
+                            source: "system:reconcile".into(),
+                            dedupe_key: Some(format!("legacy-orphan-ticket:{}", t.ticket_id)),
+                            ref_task_id: None,
+                            ref_ticket_id: Some(t.ticket_id.clone()),
+                        });
                     }
                 }
                 ha_operators::fsm::TicketReconcileAction::ResolveWithExistingOrDefault {

@@ -31,7 +31,7 @@ pub struct DispatchPurposePolicyRow {
     pub is_memory_background: bool,
 }
 
-// @table:decisions module=task_dispatch
+// @table:decisions object=DispatchPurposePolicy module=task_dispatch
 pub const DISPATCH_PURPOSE_POLICY_TABLE: &[DispatchPurposePolicyRow] = &[
     DispatchPurposePolicyRow {
         kind: DispatchPurposeKind::ApprovalReview,
@@ -92,7 +92,7 @@ pub struct SubagentRoleDispatchRow {
     pub allows_write_scope: bool,
 }
 
-// @table:decisions module=task_dispatch
+// @table:decisions object=SubagentRole module=task_dispatch
 pub const SUBAGENT_ROLE_DISPATCH_TABLE: &[SubagentRoleDispatchRow] = &[
     SubagentRoleDispatchRow {
         role: SubagentRole::Reviewer,
@@ -197,7 +197,7 @@ pub struct SwarmDispatchAdmissionRow {
     pub review_policy: DispatchReviewPolicy,
 }
 
-// @table:decisions module=task_dispatch
+// @table:decisions object=SwarmDispatchAdmission module=task_dispatch
 pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Simple,
@@ -747,6 +747,39 @@ pub enum SwarmSendTaskAction {
     RecordInputOnly,
 }
 
+/// Reject direct cross-project access to an internal task role before inspecting its lifecycle.
+/// Cross-project callers can address only the target project's Explicit entry point.
+fn validate_swarm_send_task_scope(
+    caller_holder: &str,
+    target: &TaskSnapshot,
+) -> Result<(), String> {
+    let caller = parse_canonical_agent_key(caller_holder)
+        .map_err(|e| format_agent_error(AgentErrorCode::InvalidInput, &e.to_string()))?;
+    let agent = target
+        .agent_key
+        .as_deref()
+        .or(target.current_owner.as_deref())
+        .ok_or_else(|| format_agent_error(AgentErrorCode::InvalidInput, "任务缺少接收方"))?;
+    let receiver = parse_canonical_agent_key(agent)
+        .map_err(|e| format_agent_error(AgentErrorCode::InvalidInput, &e.to_string()))?;
+    let cross_project = caller.project_id != receiver.project_id
+        || target
+            .project_id
+            .as_deref()
+            .is_some_and(|p| canonical_project_id(p) != caller.project_id);
+    let route = super::evaluate_comm_send_route(cross_project, receiver.role, false);
+    if route.disposition == super::CommSendTargetDisposition::DenyCrossProjectImplicit {
+        return Err(format_agent_error(
+            AgentErrorCode::CrossProjectAccessDenied,
+            &format!(
+                "跨项目协作必须由目标项目 Explicit 接收，拒绝直接访问任务 {}。",
+                target.task_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Pure pre-write admission check for `swarm.send(taskId=...)` (shared with Direction B's
 /// `dispatch/escalation_comm.rs`).
 ///
@@ -765,6 +798,7 @@ pub fn evaluate_swarm_send_task_admission(
     has_non_empty_message: bool,
     wake: bool,
 ) -> Result<SwarmSendTaskAction, String> {
+    validate_swarm_send_task_scope(caller_holder, target_snap)?;
     let caller_role = ConsoleAgentRole::from_agent_key(caller_holder);
     let caller_can_force = lookup_role_scope_and_tool(resolve_role_profile_id(
         caller_role,

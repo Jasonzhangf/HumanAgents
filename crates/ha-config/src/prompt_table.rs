@@ -420,6 +420,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkillRoleVariantRule {
+    pub id: &'static str,
     pub skill_name: &'static str,
     pub role_id: &'static str,
     pub rel_path: &'static str,
@@ -430,31 +431,37 @@ pub struct SkillRoleVariantRule {
 /// role override is registered).
 pub const SKILL_ROLE_VARIANT_TABLE: &[SkillRoleVariantRule] = &[
     SkillRoleVariantRule {
+        id: "collab_ticket_explicit",
         skill_name: "internal-collaboration-ticket",
         role_id: "explicit",
         rel_path: "skills/internal-collaboration-ticket/explicit.md",
     },
     SkillRoleVariantRule {
+        id: "collab_ticket_ceo",
         skill_name: "internal-collaboration-ticket",
         role_id: "ceo",
         rel_path: "skills/internal-collaboration-ticket/explicit.md",
     },
     SkillRoleVariantRule {
+        id: "collab_ticket_implicit",
         skill_name: "internal-collaboration-ticket",
         role_id: "implicit",
         rel_path: "skills/internal-collaboration-ticket/implicit.md",
     },
     SkillRoleVariantRule {
+        id: "internal_tools_explicit",
         skill_name: "internal-tools",
         role_id: "explicit",
         rel_path: "skills/internal-tools/explicit.md",
     },
     SkillRoleVariantRule {
+        id: "internal_tools_ceo",
         skill_name: "internal-tools",
         role_id: "ceo",
         rel_path: "skills/internal-tools/explicit.md",
     },
     SkillRoleVariantRule {
+        id: "internal_tools_implicit",
         skill_name: "internal-tools",
         role_id: "implicit",
         rel_path: "skills/internal-tools/implicit.md",

@@ -35,7 +35,7 @@ export const OVERVIEW_VIEW_MODES = Object.freeze([
 ]);
 
 /**
- * @table:ui_nav_actions
+ * @table:ui object=UiNavAction module=ui_route_table
  * Declarative navigation transition table: every UI entry point dispatches through one row here.
  */
 export const UI_NAV_ACTION_TABLE = Object.freeze({
@@ -310,41 +310,67 @@ export function isNavGuardCurrent(stateObj, guard, {
 }
 
 /**
- * @table:ui_view_shell
+ * @table:ui object=UiViewShell kind=ui_view_shell module=ui_route_table
  * Pure table resolving which top-level shell regions are visible for `(viewMode, activePanel, agentRole)`.
  */
-export function resolveUiViewShell({ viewMode = 'agent', activePanel = null, agentRole = '' } = {}) {
-  const isOverview = OVERVIEW_VIEW_MODES.includes(viewMode);
-  if (isOverview) {
-    return {
-      shell: 'overview',
-      showOverview: true,
-      showTabPanel: false,
-      showAgentSession: false,
-      showComposer: false,
-      showReadonlyBar: false,
-    };
-  }
-  const isTabPanel = Boolean(activePanel && TAB_PANEL_KINDS.includes(activePanel));
-  if (isTabPanel) {
-    return {
-      shell: 'tab_panel',
-      showOverview: false,
-      showTabPanel: true,
-      showAgentSession: false,
-      showComposer: false,
-      showReadonlyBar: false,
-    };
-  }
-  const canInput = agentRole === 'ceo' || agentRole === 'explicit' || agentRole === 'auditor';
-  return {
+export const UI_VIEW_SHELL_TABLE = Object.freeze({
+  overview: Object.freeze({
+    shell: 'overview',
+    showOverview: true,
+    showTabPanel: false,
+    showAgentSession: false,
+    showComposer: false,
+    showReadonlyBar: false,
+  }),
+  tab_panel: Object.freeze({
+    shell: 'tab_panel',
+    showOverview: false,
+    showTabPanel: true,
+    showAgentSession: false,
+    showComposer: false,
+    showReadonlyBar: false,
+  }),
+  agent_session_interactive: Object.freeze({
     shell: 'agent_session',
     showOverview: false,
     showTabPanel: false,
     showAgentSession: true,
-    showComposer: canInput,
-    showReadonlyBar: Boolean(agentRole) && !canInput,
-  };
+    showComposer: true,
+    showReadonlyBar: false,
+  }),
+  agent_session_readonly: Object.freeze({
+    shell: 'agent_session',
+    showOverview: false,
+    showTabPanel: false,
+    showAgentSession: true,
+    showComposer: false,
+    showReadonlyBar: true,
+  }),
+  agent_session_unselected: Object.freeze({
+    shell: 'agent_session',
+    showOverview: false,
+    showTabPanel: false,
+    showAgentSession: true,
+    showComposer: false,
+    showReadonlyBar: false,
+  }),
+});
+
+export function resolveUiViewShell({ viewMode = 'agent', activePanel = null, agentRole = '' } = {}) {
+  if (OVERVIEW_VIEW_MODES.includes(viewMode)) {
+    return { ...UI_VIEW_SHELL_TABLE.overview };
+  }
+  if (activePanel && TAB_PANEL_KINDS.includes(activePanel)) {
+    return { ...UI_VIEW_SHELL_TABLE.tab_panel };
+  }
+  const canInput = agentRole === 'ceo' || agentRole === 'explicit' || agentRole === 'auditor';
+  if (canInput) {
+    return { ...UI_VIEW_SHELL_TABLE.agent_session_interactive };
+  }
+  if (agentRole) {
+    return { ...UI_VIEW_SHELL_TABLE.agent_session_readonly };
+  }
+  return { ...UI_VIEW_SHELL_TABLE.agent_session_unselected };
 }
 
 /**
@@ -411,7 +437,7 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
 }
 
 /**
- * @table:ui_session_surface
+ * @table:ui object=UiSessionSurface kind=ui_session_surface module=ui_route_table
  * Single-owner surface contract separating Session (pure conversation) from Board (all task cards).
  */
 export const UI_SESSION_SURFACE_TABLE = Object.freeze({
@@ -488,7 +514,7 @@ export function shouldShowExplicitRootCrumb({ explicitKey = '', currentAgentKey 
 }
 
 /**
- * @table:ui_live_zone_fold
+ * @table:ui object=UiLiveZoneFold kind=ui_live_zone_fold module=ui_route_table
  * Declarative default fold state for Session `.live-zone` across viewport widths.
  */
 export const LIVE_ZONE_FOLD_TABLE = Object.freeze({
@@ -504,7 +530,7 @@ export function resolveLiveZoneDefaultOpen({ waitingCount = 0, isNarrow = false 
 }
 
 /**
- * @table:ui_child_kind_labels
+ * @table:ui object=UiChildKindLabel kind=ui_child_kind_labels module=ui_route_table
  * Distinguishes spawned `SubWorker` (`worker`/`planner`/`reviewer`) from implicit `子分支`.
  */
 export const CHILD_KIND_LABEL_TABLE = Object.freeze({
@@ -523,7 +549,7 @@ export function formatChildGroupBadge(subtasks = [], isLiveFn = () => false) {
 }
 
 /**
- * @table:ui_top_dock_tabs
+ * @table:ui object=UiTopDockTab kind=ui_top_dock_tabs module=ui_route_table
  * Fixed-size top dock buttons (`任务区` & `Board区`) that expand downward in Session view.
  */
 export const TOP_DOCK_TAB_TABLE = Object.freeze([
@@ -532,7 +558,7 @@ export const TOP_DOCK_TAB_TABLE = Object.freeze([
 ]);
 
 /**
- * @table:ui_module_load
+ * @table:ui object=UiModuleLoad module=ui_route_table
  * Modular, sliced first-paint loading policy per active view/panel.
  * Prevents mobile/remote cold-start from blocking on full 1,500+ task history payloads.
  */
@@ -572,7 +598,7 @@ export function resolveActiveModuleLoadSpec({ viewMode = 'agent', activePanel = 
 }
 
 /**
- * @table:ui_sse_delta
+ * @table:ui object=UiSseDelta module=ui_route_table
  * Incremental SSE refresh routing table mirrored 1-to-1 with `ha_config::RUNTIME_EVENTS_TABLE`
  * and live-hydrated via `hydrateUiRoutesFromBackend(/api/system/ui-schema)`.
  */
@@ -632,7 +658,7 @@ export const SSE_DELTA_ACTION_TABLE = Object.freeze({
 });
 
 /**
- * @table:ui_sse_window_events
+ * @table:ui object=UiSseWindowEvent module=ui_route_table
  * Declarative forwarding table from backend SSE event kinds to browser CustomEvents.
  */
 export const SSE_WINDOW_EVENT_TABLE = Object.freeze({
@@ -677,7 +703,7 @@ export function resolveSseWindowEvent(eventKind) {
 }
 
 /**
- * @table:ui_session_scroll_policy
+ * @table:ui object=UiSessionScroll kind=ui_session_scroll_policy module=ui_route_table
  * Single declarative policy for Session scroll anchoring. First matching row wins.
  */
 export const SESSION_SCROLL_POLICY_TABLE = Object.freeze([
@@ -723,7 +749,7 @@ export function resolveSessionScrollIntent({ enteredNewSession = false, endedLiv
 const resolveWorkspaceLabel = (ws, proj) => ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');
 
 /**
- * @table:ui_overview_routes
+ * @table:ui object=UiOverviewRoute module=ui_route_table
  * Declarative overview view routing table replacing the 8-way imperative branch chain in app.js.
  */
 export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({

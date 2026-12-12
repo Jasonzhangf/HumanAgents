@@ -60,7 +60,7 @@ struct ProviderTransportRow {
     mode: ProviderTransportMode,
 }
 
-// @table:routes object=ProviderTransport module=provider-router
+// @table:protocols object=ProviderTransport module=provider-router
 const PROVIDER_TRANSPORT_TABLE: &[ProviderTransportRow] = &[
     ProviderTransportRow {
         kind: "codex-oauth",

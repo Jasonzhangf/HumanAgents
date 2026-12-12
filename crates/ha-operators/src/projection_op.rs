@@ -73,6 +73,8 @@ pub fn enrich_task_projection_json(mut v: Value, snap: &TaskSnapshot) -> Value {
         obj.insert("isTerminal".into(), Value::Bool(is_terminal));
         obj.insert("ownerRole".into(), json!(owner_role));
         obj.insert("ownerDisplayName".into(), Value::String(owner_display_name));
+        obj.entry("boardLane".to_string())
+            .or_insert_with(|| json!(crate::fsm::classify_board_lane(snap)));
     }
     v
 }

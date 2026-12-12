@@ -463,13 +463,16 @@ impl KernelRuntime {
                             "下游请示待显式自主裁决",
                             &notice,
                         );
-                        self.wake_manager_for_approval_triage(
+                        if let Err(err) = self.wake_manager_for_approval_triage(
                             snap,
                             &ctx.current_approver,
                             requested_by,
                             reason,
                             &opts_suffix,
-                        );
+                        ) {
+                            ctx.outcome = Some(Err(err));
+                            return Ok(Some(EscalationTriageBranch::Next));
+                        }
                     }
                     if ctx.requires_human
                         && kind == ApprovalKind::Permission
@@ -491,10 +494,12 @@ impl KernelRuntime {
                             "approval": approval,
                         }),
                     );
-                    ctx.outcome = Some(
-                        self.get_task(task_id)
-                            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string())),
-                    );
+                    if ctx.outcome.is_none() {
+                        ctx.outcome = Some(
+                            self.get_task(task_id)
+                                .ok_or_else(|| KernelError::UnknownTask(task_id.to_string())),
+                        );
+                    }
                     Some(EscalationTriageBranch::Next)
                 }
                 EscalationTriageNode::FinalizeEscalation => None,
@@ -513,7 +518,7 @@ impl KernelRuntime {
         requested_by: &str,
         reason: &str,
         opts_suffix: &str,
-    ) {
+    ) -> Result<(), KernelError> {
         let sandbox_mode = self.read_state().sandbox_mode;
         let mode_policy = ha_operators::fsm::lookup_sandbox_mode_policy(sandbox_mode);
         let mode_hint = ha_operators::escalation_op::lookup_sandbox_triage_mode_hint(
@@ -528,7 +533,7 @@ impl KernelRuntime {
         let effective_manager_key =
             normalize_manager_approver(manager_key, snap.project_id.as_deref());
         if effective_manager_key == "human" {
-            return;
+            return Ok(());
         }
         let target_tag = format!("[{}]", snap.task_id);
         let already_adjudicating = {
@@ -545,7 +550,7 @@ impl KernelRuntime {
             })
         };
         if already_adjudicating {
-            return;
+            return Ok(());
         }
         let target_proj = if effective_manager_key == DEFAULT_CEO_AGENT_KEY {
             Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string())
@@ -557,7 +562,7 @@ impl KernelRuntime {
                 Some(p.to_string())
             }
         };
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: effective_manager_key.clone(),
             project_id: target_proj.clone(),
             category: ha_types::InboxCategory::Approval,
@@ -568,7 +573,7 @@ impl KernelRuntime {
             dedupe_key: Some(format!("approval:{}", snap.task_id)),
             ref_task_id: Some(snap.task_id.clone()),
             ref_ticket_id: snap.ticket_id.clone(),
-        });
+        })?;
         if self.wake_idle_ticket_holder(
             &effective_manager_key,
             target_proj.as_deref(),
@@ -577,6 +582,7 @@ impl KernelRuntime {
         ) {
             self.drain_queue();
         }
+        Ok(())
     }
 
     pub(crate) fn waive_failed_depends_on(&self, task_id: &str, reason: &str) -> Vec<String> {

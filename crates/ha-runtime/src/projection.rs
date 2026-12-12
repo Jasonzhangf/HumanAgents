@@ -207,6 +207,20 @@ impl KernelRuntime {
             )
     }
 
+    pub(crate) fn delivery_blocked_reason(&self, task: &TaskSnapshot) -> Option<String> {
+        if task.archived || task.stage == Some(TaskStage::Closed) {
+            return None;
+        }
+        self.evaluate_task_delivery_acceptance(
+            &task.task_id,
+            ha_operators::review_op::AcceptanceConsumer::AvailableOperations,
+            task.delivery_outcome
+                .unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered),
+        )
+        .into_result()
+        .err()
+    }
+
     pub(crate) fn project_task_owned(&self, mut effective: TaskSnapshot) -> ProjectedTask {
         let (eff_status, waiting_on_timer, audit_advice) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -289,6 +303,7 @@ impl KernelRuntime {
             .map(|c| !c.trim().is_empty() && c != "user")
             .unwrap_or(false);
         let board_lane = ha_operators::fsm::classify_board_lane(&effective);
+        let engineering_delivery_blocked_reason = self.delivery_blocked_reason(&effective);
         let available_operations = ha_operators::fsm::enabled_task_operations(
             &effective,
             &ha_operators::fsm::TaskOpContext {
@@ -298,6 +313,7 @@ impl KernelRuntime {
                 is_paused,
                 caller_role: None,
                 approval_channel: None,
+                engineering_delivery_blocked_reason,
             },
         );
         ProjectedTask {
@@ -1101,9 +1117,21 @@ impl KernelRuntime {
         task_id: Option<&str>,
         images: &[ImageAttachment],
     ) {
+        let _ = self.append_chat_with_delivery_id(role, content, agent_key, task_id, images, None);
+    }
+
+    pub(crate) fn append_chat_with_delivery_id(
+        &self,
+        role: &str,
+        content: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: &[ImageAttachment],
+        delivery_event_id: Option<&str>,
+    ) -> Result<(), KernelError> {
         let cleaned = Self::strip_zero_width_and_trim(content);
         if role == "assistant" && images.is_empty() && cleaned.is_empty() {
-            return;
+            return Ok(());
         }
         let persisted_content = if role == "assistant" {
             cleaned.as_str()
@@ -1116,16 +1144,20 @@ impl KernelRuntime {
         if let Some(tid) = task_id {
             m.insert("taskId".into(), Value::String(tid.to_string()));
         }
+        if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
+            m.insert("deliveryEventId".into(), Value::String(eid.to_string()));
+        }
         if !images.is_empty() {
             if let Ok(v) = serde_json::to_value(images) {
                 m.insert("images".into(), v);
             }
         }
-        let _ = self.store.append(&self.chat_path(agent_key), "chat.message", m);
+        self.store.append(&self.chat_path(agent_key), "chat.message", m)?;
         self.broadcast_update(
             "chat.message",
             json!({ "role": role, "agentKey": agent_key, "taskId": task_id }),
         );
+        Ok(())
     }
 
     /// Appends a structured human-facing event card (`audience: "human"`, `eventCard: {...}`)
@@ -1175,7 +1207,10 @@ impl KernelRuntime {
             return;
         }
         let history = self.read_chat_history(Some(agent_key));
-        let already_recorded = history.iter().rev().take(24).any(|e| {
+        // A shared main task can conclude once per user request, across many reopens.
+        let already_recorded = history.iter().rev()
+            .take_while(|e| e.data.get("role").and_then(Value::as_str) != Some("user"))
+            .any(|e| {
             let same_task = e.data.get("taskId").and_then(|v| v.as_str()) == Some(task_id);
             if !same_task {
                 return false;

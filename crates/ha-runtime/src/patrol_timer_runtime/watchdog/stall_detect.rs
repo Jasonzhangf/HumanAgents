@@ -810,7 +810,7 @@ impl KernelRuntime {
                         "待裁决任务超时唤醒",
                         &notice,
                     );
-                    self.wake_manager_for_approval_triage(
+                    let _ = self.wake_manager_for_approval_triage(
                         &snap,
                         &wake_target,
                         "framework-monitor",

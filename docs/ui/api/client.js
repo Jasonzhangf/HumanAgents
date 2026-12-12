@@ -278,7 +278,6 @@ const anchorExecOp = (resource, id, op, params = {}, options = {}) => execOpWith
 const execQuery = (resource, view, params = {}) => requestJson(buildQueryPath(resource, view, params));
 const anchorExecQuery = (resource, view, params = {}) => anchorRequestJson(buildQueryPath(resource, view, params));
 
-// @table:routes protocol=http_resource_op module=api_client
 // [methodName, resource, idOrFn, op, bodyMapper?, anchorOrOpts?]
 const idArg = (id) => id;
 const NO_FALLBACK = Symbol('no_fallback');
@@ -406,7 +405,6 @@ export const API_OP_METHOD_TABLE = [
   }],
 ];
 
-// @table:routes protocol=http_resource_query module=api_client
 // [methodName, resource, view, queryMapper?, fallbackValue?, anchor?]
 export const API_QUERY_METHOD_TABLE = [
   ['getSecurityVault', 'vault', 'list', null, null, true],
@@ -430,7 +428,6 @@ export const API_QUERY_METHOD_TABLE = [
   ['listDesigns', 'design', 'list', (projectId = '') => (projectId ? { projectId } : {}), NO_FALLBACK],
 ];
 
-// @table:routes protocol=http_rest module=api_client
 // Read views + conversational chat turn intake ONLY (zero domain mutations; all domain mutations live in API_OP_METHOD_TABLE).
 // [methodName, verb, pathOrBuilder, payloadOrQueryMapper?, fallbackValue?, options?]
 export const API_REST_METHOD_TABLE = [
@@ -476,7 +473,6 @@ export const API_REST_METHOD_TABLE = [
   ['getProvidersHealth', 'GET', '/api/providers/health'],
 ];
 
-// @table:routes protocol=http_etag_read module=api_client
 export const API_ETAG_QUERY_TABLE = [
   {
     name: 'getChatHistory',

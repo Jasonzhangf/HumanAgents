@@ -1,13 +1,34 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const { chromium } = await import('/opt/homebrew/lib/node_modules/playwright/index.mjs');
 
+// Chat output may arrive before the terminal checkpoint is committed.
+async function waitForCompletedTurn(baseUrl, turnCount) {
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    const response = await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.tasks.length, 1);
+    const task = result.tasks[0];
+    if (task.status === 'succeeded' && task.turnCount === turnCount) return result;
+    assert.ok(Date.now() < deadline && task.status !== 'failed' && task.turnCount <= turnCount,
+      `expected succeeded turn ${turnCount}, got ${task.status} turn ${task.turnCount}`);
+    await delay(50);
+  }
+}
+
+const isolatedHome = mkdtempSync(join(tmpdir(), 'ha-mia-home-'));
 const dataRoot = mkdtempSync(join(tmpdir(), 'ha-mia-data-'));
 const workspaceRoot = mkdtempSync(join(tmpdir(), 'ha-mia-ws-'));
+const extraWorkspaceRoot = join(workspaceRoot, 'sample-proj');
+mkdirSync(extraWorkspaceRoot, { recursive: true });
+
 const customBin = process.env.HUMANAGENT_BIN;
 const cliPath = join(process.cwd(), 'dist', 'app', 'app', 'src', 'cli.js');
 const spawnCmd = customBin || process.execPath;
@@ -30,7 +51,20 @@ const spawnArgs = customBin
       '--port', '0',
     ];
 
-const serve = spawn(spawnCmd, spawnArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+// Strictly isolate HOME, HUMANAGENT_DATA_ROOT, and ZTERM_DAEMON_RUNTIME_FILE so the E2E instance
+// never touches or cross-talks with a live Mia / ZTerm daemon running on the host machine.
+const isolatedEnv = {
+  ...process.env,
+  HOME: isolatedHome,
+  HUMANAGENT_DATA_ROOT: dataRoot,
+  ZTERM_DAEMON_RUNTIME_FILE: 'disabled',
+  HUMANAGENT_DISABLE_CLUSTER_DISCOVERY: '1',
+};
+
+const serve = spawn(spawnCmd, spawnArgs, {
+  stdio: ['ignore', 'pipe', 'pipe'],
+  env: isolatedEnv,
+});
 
 let stdout = '';
 let stderr = '';
@@ -53,47 +87,116 @@ const baseUrl = await new Promise((resolve, reject) => {
 const browser = await chromium.launch({ headless: true });
 
 try {
+  // Verify backend data-root & node discovery scope isolation before UI actions.
+  const [nodesBoot, wsBoot] = await Promise.all([
+    fetch(`${baseUrl}/api/nodes`).then((r) => r.json()),
+    fetch(`${baseUrl}/api/workspaces`).then((r) => r.json()),
+  ]);
+  assert.equal(nodesBoot.nodes.length, 1, 'isolated E2E instance must only discover its own local self node');
+  assert.equal(nodesBoot.nodes[0].isSelf, true, 'single discovered node must be local self');
+  assert.equal(wsBoot.workspaces.length, 0, 'isolated E2E data-root must boot with zero host workspaces');
+
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#chat-input');
+
+  // Formal default entry is Board (`activePanel = 'board'`), while `#agent-session` starts `.hidden`.
+  await page.waitForSelector('#agent-tab-panel:not(.hidden) .board-hero-bar', { timeout: 10000 });
+  const defaultEntry = await page.evaluate(() => ({
+    boardTabActive: Boolean(document.querySelector('button.tool-tab.active[data-panel="board"]')),
+    tabPanelVisible: Boolean(document.querySelector('#agent-tab-panel:not(.hidden)')),
+    sessionHidden: Boolean(document.querySelector('#agent-session.hidden')),
+  }));
+  assert.equal(defaultEntry.boardTabActive, true, 'Board tab must be active on formal default entry');
+  assert.equal(defaultEntry.tabPanelVisible, true, 'Board tab panel must be visible on formal default entry');
+  assert.equal(defaultEntry.sessionHidden, true, 'Session container must start hidden while Board is active');
+
+  // Enter Session via real user interaction (clicking the Session tab in toolbar).
+  await page.addLocatorHandler(page.locator('#ws-modal[data-active-settings-tab="permissions"] button[data-close-settings-modal]').first(), button => button.click());
+  await page.click('button.tool-tab[data-panel="session"]');
+  await page.locator('#global-proj-list [data-select-agent="global:ceo"]').click();
+  await page.waitForSelector('#agent-session:not(.hidden) #chat-input', { state: 'visible', timeout: 10000 });
 
   // Gate 1: Complex task with transient retry executes to succeeded on same taskId.
   await page.fill('#chat-input', '实现并验证重试任务 [retry]');
   await page.click('#send-btn');
-  await page.waitForFunction(() => {
-    const text = document.body.innerText;
-    return text.includes('已完成') && text.includes('已自动退避重试');
-  }, { timeout: 15000 });
-  const tasksAfterG1 = await fetch(`${baseUrl}/api/tasks`).then((r) => r.json());
+  await page.waitForFunction(
+    () => document.body.innerText.includes('已完成指令：实现并验证重试任务 [retry]'),
+    null,
+    { timeout: 15000 },
+  );
+  const tasksAfterG1 = await waitForCompletedTurn(baseUrl, 1);
   assert.equal(tasksAfterG1.tasks.length, 1);
+  const mainSessionTaskId = tasksAfterG1.tasks[0].taskId;
   assert.equal(tasksAfterG1.tasks[0].status, 'succeeded');
   assert.equal(tasksAfterG1.tasks[0].retryCount, 2);
+  assert.equal(tasksAfterG1.tasks[0].turnCount, 1);
 
-  // Gate 2: Simple QA answers directly without creating a task; complex directive dispatches with no second confirm.
+  // Verify retry telemetry is observable in the real UI Trace drawer without polluting user chat timeline.
+  await page.click('#corner-trace-btn');
+  await page.waitForSelector('#side-panel:not(.hidden) .trace-rich-shell', { timeout: 10000 });
+  await page.waitForFunction(
+    () => {
+      const panel = document.querySelector('#panel-content');
+      const txt = panel ? panel.innerText : '';
+      return txt.includes('已自动退避重试 2 次并完成') && txt.includes('已完成指令：实现并验证重试任务 [retry]');
+    },
+    null,
+    { timeout: 10000 },
+  );
+  assert.equal(
+    await page.locator('#panel-content button').count(),
+    0,
+    'read-only trace drawer must not contain write action buttons after Gate 1',
+  );
+  await page.click('#close-panel-btn');
+  await page.waitForSelector('#side-panel.hidden', { state: 'attached', timeout: 5000 });
+
+  // Gate 2: Simple QA answers directly without creating or re-running a task; complex directive
+  // dispatches immediately with zero confirmation modal and reuses the single persistent Main Session.
   await page.fill('#chat-input', '什么是 HumanAgent？');
   await page.click('#send-btn');
-  await page.waitForFunction(() => document.body.innerText.includes('已直接回答：什么是 HumanAgent？'), { timeout: 10000 });
+  await page.waitForFunction(
+    () => document.body.innerText.includes('已直接回答：什么是 HumanAgent？'),
+    null,
+    { timeout: 10000 },
+  );
   const tasksAfterQa = await fetch(`${baseUrl}/api/tasks`).then((r) => r.json());
-  assert.equal(tasksAfterQa.tasks.length, 1, 'simple QA must not create a task');
+  assert.equal(tasksAfterQa.tasks.length, 1, 'simple QA must not create a new task');
+  assert.equal(tasksAfterQa.tasks[0].turnCount, 1, 'simple QA must not advance task turnCount');
 
   await page.fill('#chat-input', '重构配置加载器');
   await page.click('#send-btn');
-  await page.waitForFunction(() => document.body.innerText.includes('已完成指令：重构配置加载器'), { timeout: 10000 });
-  const tasksAfterComplex = await fetch(`${baseUrl}/api/tasks`).then((r) => r.json());
-  assert.equal(tasksAfterComplex.tasks.length, 2, 'complex directive must create task without confirmation modal');
+  await page.waitForFunction(
+    () => document.body.innerText.includes('已完成指令：重构配置加载器'),
+    null,
+    { timeout: 10000 },
+  );
+  const tasksAfterComplex = await waitForCompletedTurn(baseUrl, 2);
+  assert.equal(tasksAfterComplex.tasks.length, 1, 'CEO Main Session reuses its single persistent root task without confirmation modal');
+  assert.equal(tasksAfterComplex.tasks[0].taskId, mainSessionTaskId);
+  assert.equal(tasksAfterComplex.tasks[0].status, 'succeeded');
+  assert.equal(tasksAfterComplex.tasks[0].turnCount, 2);
 
-  // Gate 4: ask.user -> waiting -> inline answer -> same taskId resumes to succeeded.
+  // Gate 4: ask.user -> waiting -> inline textarea answer -> same taskId resumes to succeeded.
   await page.fill('#chat-input', '执行需要确认的任务 [ask]');
   await page.click('#send-btn');
-  await page.waitForSelector('.waiting-form input', { timeout: 10000 });
-  const waitingTaskId = await page.getAttribute('.waiting-form', 'data-waiting-task');
-  assert.ok(waitingTaskId);
-  await page.fill('.waiting-form input', 'JSON 格式');
-  await page.click('.waiting-form button[type="submit"]');
-  await page.waitForFunction(() => document.body.innerText.includes('已根据补充信息完成任务：JSON 格式'), { timeout: 10000 });
+  await page.waitForSelector('form.waiting-form[data-waiting-task] textarea.waiting-reply-textarea', {
+    state: 'visible',
+    timeout: 10000,
+  });
+  const waitingTaskId = await page.getAttribute('form.waiting-form[data-waiting-task]', 'data-waiting-task');
+  assert.equal(waitingTaskId, mainSessionTaskId);
+  await page.fill('form.waiting-form[data-waiting-task] textarea.waiting-reply-textarea', 'JSON 格式');
+  await page.click('form.waiting-form[data-waiting-task] button[type="submit"]');
+  await page.waitForFunction(
+    () => document.body.innerText.includes('审批通过后已完成任务：JSON 格式'),
+    null,
+    { timeout: 10000 },
+  );
   const resumedTask = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(waitingTaskId)}`).then((r) => r.json());
   assert.equal(resumedTask.task.status, 'succeeded');
   assert.equal(resumedTask.task.taskId, waitingTaskId);
+  assert.equal(resumedTask.task.turnCount, 3);
 
   // Gate 3: Desktop 1280x720 & Mobile 390x844 semantic Chinese stages, no raw internal event names, no horizontal overflow.
   for (const vp of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
@@ -111,9 +214,18 @@ try {
     assert.equal(check.hasInternalLeak, false, `internal event leaked at ${vp.width}x${vp.height}`);
   }
 
-  // Gate 5: Single-page entry, vertical sidebar (CEO default workspace + add Workspace->Project->Agents), Project Overview, Debug context drawer, and read-only trace drawer.
+  // Gate 5: Single-page entry, vertical sidebar (Global default + add Workspace->Project->Agents),
+  // Global Dashboard overview, Project Board & Agent Session navigation, Debug 5-layer context drawer,
+  // and read-only trace drawer (zero write buttons).
   await page.setViewportSize({ width: 1280, height: 720 });
-  assert.equal(await page.locator('.agent-stack .agent-row').count(), 1, 'default workspace must start with CEO only');
+  assert.equal(
+    await page.locator('#workspace-tree .proj-node').count(),
+    0,
+    'isolated default runtime must start with zero user workspaces before adding one',
+  );
+  const initialAgentRows = await page.locator('.agent-stack .agent-row').count();
+  assert.equal(initialAgentRows, 3, 'default global control center starts with CEO + Implicit + Auditor');
+
   await page.click('#add-ws-btn');
   await page.waitForSelector('#ws-modal:not(.hidden) .ws-modal-dialog #ws-modal-form', { timeout: 5000 });
   const modalOpaque = await page.evaluate(() => {
@@ -122,34 +234,60 @@ try {
     return Boolean(bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent');
   });
   assert.equal(modalOpaque, true, 'workspace modal dialog must have an opaque background to prevent overlap');
-  await page.fill('#ws-modal-cwd', dataRoot);
+
+  // Use dedicated workspace directory outside `dataRoot` (runtime forbids registering `dataRoot` as a code workspace).
+  await page.fill('#ws-modal-cwd', extraWorkspaceRoot);
   const autoWsName = await page.inputValue('#ws-modal-name');
-  assert.ok(autoWsName.length > 0, 'workspace name must auto-fill from cwd basename');
+  assert.equal(autoWsName, 'sample-proj', 'workspace name must auto-fill from cwd basename');
   await page.click('#ws-modal-form button[type="submit"]');
-  await page.waitForFunction(() => document.querySelectorAll('.agent-stack .agent-row').length >= 4, null, { timeout: 10000 });
+  await page.waitForFunction(
+    () => document.querySelectorAll('.agent-stack .agent-row').length >= 7,
+    null,
+    { timeout: 10000 },
+  );
+
   await page.locator('[data-edit-ws]').first().click();
   await page.waitForSelector('#ws-modal:not(.hidden) #ws-modal-form', { timeout: 5000 });
   await page.fill('#ws-modal-name', 'E2E Renamed WS');
   await page.click('#ws-modal-form button[type="submit"]');
-  await page.waitForFunction(() => document.body.innerText.includes('E2E Renamed WS'), null, { timeout: 10000 });
+  await page.waitForFunction(
+    () => document.body.innerText.includes('E2E Renamed WS'),
+    null,
+    { timeout: 10000 },
+  );
+
+  // Return to CEO session to inspect 5-layer Debug Context drawer for the executed session.
+  await page.locator('#global-proj-list [data-select-agent="global:ceo"]').click();
+  await page.waitForSelector('#agent-session:not(.hidden) #chat-input', { state: 'visible', timeout: 10000 });
+  if (await page.locator('#debug-bar').isHidden()) await page.click('#debug-toggle-btn');
   await page.locator('#open-context-btn').click();
   await page.waitForSelector('#side-panel:not(.hidden) .ctx-layer', { timeout: 10000 });
   assert.equal(await page.locator('#side-panel .ctx-layer').count(), 5, 'Debug context drawer must show 5 ordered layers');
   await page.click('#close-panel-btn');
+  await page.waitForSelector('#side-panel.hidden', { state: 'attached', timeout: 5000 });
 
-  await page.locator('[data-select-proj]').first().click();
-  await page.waitForSelector('#project-overview:not(.hidden) .overview-card', { timeout: 10000 });
-  await page.locator('[data-select-agent]').first().click();
+  // Open Global Dashboard overview, then select the newly added workspace project (Board) and its Explicit Agent (Session).
+  await page.locator('[data-open-global-dashboard]').click();
+  await page.waitForSelector('#project-overview:not(.hidden) .global-dashboard-root .dash-block', { timeout: 10000 });
 
-  await page.locator('button[data-trace-task]').first().click();
-  await page.waitForSelector('#side-panel:not(.hidden) .trace-item', { timeout: 10000 });
+  await page.locator('#workspace-tree [data-select-proj]').first().click();
+  await page.waitForSelector('#agent-tab-panel:not(.hidden) .board-hero-bar', { timeout: 10000 });
+  await page.locator('#workspace-tree [data-select-agent]').first().click();
+  await page.waitForSelector('#agent-session:not(.hidden) #chat-input', { state: 'visible', timeout: 10000 });
+
+  // Switch back to CEO session and verify read-only Trace drawer contains zero write action buttons.
+  await page.locator('#global-proj-list [data-select-agent="global:ceo"]').click();
+  await page.waitForSelector('#agent-session:not(.hidden) #chat-input', { state: 'visible', timeout: 10000 });
+  await page.click('#corner-trace-btn');
+  await page.waitForSelector('#side-panel:not(.hidden) .trace-rich-shell[data-trace-task]', { timeout: 10000 });
   const traceWriteButtons = await page.locator('#panel-content button').count();
   assert.equal(traceWriteButtons, 0, 'read-only trace drawer must not contain write action buttons');
 
-  console.log(JSON.stringify({ ok: true, gatesPassed: 5, baseUrl }, null, 2));
+  console.log(JSON.stringify({ ok: true, gatesPassed: 5, baseUrl, isolatedDataRoot: dataRoot }, null, 2));
 } finally {
   await browser.close();
   serve.kill('SIGTERM');
+  rmSync(isolatedHome, { recursive: true, force: true });
   rmSync(dataRoot, { recursive: true, force: true });
   rmSync(workspaceRoot, { recursive: true, force: true });
 }

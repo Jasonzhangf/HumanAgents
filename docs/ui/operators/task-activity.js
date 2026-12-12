@@ -197,7 +197,7 @@ export function renderStallBadgeHtml(task, allTasks = []) {
   return `<span class="stall-suspect-pill" title="${esc(tip)}">⚠ 疑似卡住 ${esc(idleText)}</span>`;
 }
 
-export function renderStallDiagnosisBannerHtml(task, allTasks = [], { compact = false } = {}) {
+export function renderStallDiagnosisBannerHtml(task, allTasks = [], { compact = false, readOnly = false } = {}) {
   const diag = resolveCallChainStall(task, allTasks);
   if (!diag) return '';
   const idleText = formatIdleDuration(diag.stalledIdleSecs);
@@ -222,10 +222,10 @@ export function renderStallDiagnosisBannerHtml(task, allTasks = [], { compact = 
           <div class="stall-diag-detail">定位节点：${esc(nodeLabel)} · 卡在：<code>${esc(diag.stuckStep || '未知步骤')}</code></div>
         </div>
       </div>
-      <div class="stall-diag-actions">
+      ${readOnly ? '' : `<div class="stall-diag-actions">
         ${dispatchBtnsHtml}
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(diag.stalledTaskId || task.taskId)}">查看调用链</button>
-      </div>
+      </div>`}
     </div>
   `;
 }

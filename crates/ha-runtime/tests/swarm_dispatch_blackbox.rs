@@ -997,6 +997,47 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
         )
         .unwrap();
     let b_main_tid = b_main.snapshot.task_id.clone();
+    let private = rt
+        .create_task(
+            TaskCreateInput {
+                title: "private project task".into(),
+                directive: "local".into(),
+                project_id: Some(proj_b.clone()),
+                creator_id: Some(b_explicit.clone()),
+                parent_task_id: Some(b_main_tid.clone()),
+                initial_owner: Some(b_implicit.clone()),
+                agent_key: Some(b_implicit.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let private_journal = rt.store.journal_path(&private.task_id);
+    let before = std::fs::read(&private_journal).unwrap();
+    let denied = rt
+        .handle_kernel_tool(
+            &ceo_main.snapshot.task_id,
+            &ceo_main.snapshot,
+            DEFAULT_CEO_AGENT_KEY,
+            &ToolCall {
+                call_id: "cross-project-by-id".into(),
+                name: "swarm.send".into(),
+                arguments: mk_args(
+                    json!({"taskId":private.task_id,"message":"external","deliveryMode":"queue"}),
+                ),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!denied.ok, "private task reached by ID: {}", denied.output);
+    assert_eq!(std::fs::read(&private_journal).unwrap(), before);
+    rt.stop_task(&private.task_id, "end scope test")
+        .await
+        .unwrap();
     let prep_deleg = rt
         .handle_kernel_tool(
             &b_main_tid,
@@ -1096,7 +1137,9 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
         .unwrap();
     assert!(ok_cross.ok, "cross-project delegation to Explicit must succeed: {}", ok_cross.output);
 
-    let b_tasks = rt.list_tasks(Some(&proj_b));
+    let b_tasks: Vec<_> = rt.list_tasks(Some(&proj_b)).into_iter()
+        .filter(|t| t.snapshot.task_id != private.task_id)
+        .collect();
     assert_eq!(
         b_tasks.len(),
         1,
@@ -2002,6 +2045,31 @@ async fn remediation_3_same_collab_event_redelivered_across_long_window_and_rest
         "same swarm.send deliveryEventId redelivered across 160+ events & restart MUST be consumed ONCE, got {imp_inputs}"
     );
 
+    // A running target takes the steer branch. Redelivery after the first steer
+    // changes its state must still resolve to the same durable event.
+    let journal = rt2.store.journal_path(&imp_tid);
+    rt2.store.append(&journal, "task.started", BTreeMap::new()).unwrap();
+    let running = rt2.commit_task_state_and_broadcast(&imp_tid, "task.started", json!({})).unwrap();
+    assert_eq!(running.status, TaskStatus::Running);
+    for call in ["steer-first", "steer-retry"] {
+        let reply = rt2.handle_kernel_tool(&exp_tid, &exp_snap2, &explicit_key, &ToolCall {
+            call_id: call.into(),
+            name: "swarm.send".into(),
+            arguments: mk_args(json!({
+                "taskId": imp_tid, "message": "改为验证续传",
+                "deliveryMode": "steer", "deliveryEventId": "evt-steer"
+            })),
+        }, &[]).await.unwrap();
+        assert!(reply.ok, "steer failed: {}", reply.output);
+    }
+    let events = rt2.store.replay(&journal);
+    let inputs: Vec<_> = events.iter().filter(|e| e.kind == "task.input").collect();
+    assert_eq!(inputs.len(), 2, "expected the original queue input and a single steer");
+    assert_eq!(inputs[1].data["deliveryEventId"], "event:evt-steer");
+    assert_eq!(inputs[1].data["source"], "comm_send");
+    assert_eq!(inputs[1].data["isHumanOrigin"], false);
+    assert!(!inputs[1].data.contains_key("rawUserText"));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2391,22 +2459,11 @@ async fn remediation_5_dispatch_write_or_compensation_failure_never_reports_fals
     );
 
     // Subcase 5c: Cross-project `swarm.spawn` task delivery failure + ticket rollback compensation failure
-    // Deterministically synchronize via POSIX FIFO at `b_main_tid/journal.jsonl`:
-    // 1. `ticket.created` writes to `tickets.jsonl` normally.
-    // 2. `create_task` attempts to append `task.reopened` to `b_main_tid/journal.jsonl` (FIFO).
-    // 3. Helper thread opens FIFO read-end, flips `tickets.jsonl` to `0o444`, and drops read-end ->
-    //    `create_task` fails with `BrokenPipe`, and `resolve_or_reject_ticket` fails with `PermissionDenied`!
+    // Hold delivery at the task journal until ticket creation is durable. Keep both
+    // journals readable for replay, but reject the delivery and compensation writes.
     let b_jpath = rt.store.journal_path(&b_main_tid);
-    let b_jbackup = dir.join("b_main_journal.bak");
-    std::fs::rename(&b_jpath, &b_jbackup).unwrap();
-    let fifo_status = std::process::Command::new("mkfifo")
-        .arg(&b_jpath)
-        .status()
-        .expect("run mkfifo");
-    assert!(fifo_status.success(), "mkfifo must succeed");
-
     let tickets_jpath = dir.join("tickets.jsonl");
-    let fifo_for_thread = b_jpath.clone();
+    let journal = b_jpath.clone();
     let tickets_for_thread = tickets_jpath.clone();
     let a_exp_main = rt
         .create_task(
@@ -2426,14 +2483,24 @@ async fn remediation_5_dispatch_write_or_compensation_failure_never_reports_fals
         .unwrap();
     let a_exp_tid = a_exp_main.snapshot.task_id.clone();
 
+    let rt_for_sync = std::sync::Arc::clone(&rt);
+    let (ready, locked) = std::sync::mpsc::sync_channel(1);
     let sync_handle = std::thread::spawn(move || {
-        // Blocks until `create_task` opens `b_jpath` (`O_WRONLY`) AFTER `ticket.created` succeeded!
-        let _reader = std::fs::File::open(&fifo_for_thread).expect("open fifo read end");
-        let _ = std::fs::set_permissions(&fifo_for_thread, std::fs::Permissions::from_mode(0o444));
-        std::fs::set_permissions(&tickets_for_thread, std::fs::Permissions::from_mode(0o444))
-            .expect("set tickets.jsonl read-only before rollback");
-        // `_reader` drops immediately -> writer fails with BrokenPipe / PermissionDenied!
+        rt_for_sync.store.with_path_lock(&journal, || {
+            ready.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !std::fs::metadata(&tickets_for_thread).is_ok_and(|m| m.len() > 0) {
+                assert!(std::time::Instant::now() < deadline, "missing ticket.created");
+                std::thread::yield_now();
+            }
+            rt_for_sync.store.with_path_lock(&tickets_for_thread, || {
+                for path in [&journal, &tickets_for_thread] {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444)).unwrap();
+                }
+            });
+        });
     });
+    locked.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
 
     let xp_comp_fail = rt
         .handle_kernel_tool(
@@ -2458,8 +2525,7 @@ async fn remediation_5_dispatch_write_or_compensation_failure_never_reports_fals
 
     // Restore files & permissions immediately
     let _ = std::fs::set_permissions(&tickets_jpath, std::fs::Permissions::from_mode(0o644));
-    let _ = std::fs::remove_file(&b_jpath);
-    let _ = std::fs::rename(&b_jbackup, &b_jpath);
+    std::fs::set_permissions(&b_jpath, std::fs::Permissions::from_mode(0o644)).unwrap();
 
     assert!(
         !xp_comp_fail.ok,

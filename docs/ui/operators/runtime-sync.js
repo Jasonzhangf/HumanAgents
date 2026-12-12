@@ -490,7 +490,6 @@ export function createRuntimeSyncController({
       scheduleFastChatFlush(isLagged ? 60 : 200);
     });
 
-    // @table:routes object=SseDeltaActionHandler module=runtime-sync
     const SSE_DELTA_ACTION_HANDLER_TABLE = Object.freeze({
       patch_task: ({ parsed }) => {
         const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
@@ -530,7 +529,6 @@ export function createRuntimeSyncController({
       },
     });
 
-    // @table:routes object=SseSpecialEventHandler module=runtime-sync
     const SSE_SPECIAL_EVENT_HANDLER_TABLE = Object.freeze({
       'vault.credential_required': ({ parsed }) => {
         const p = parsed?.data;
@@ -689,7 +687,7 @@ export function createRuntimeSyncController({
         tasksVersion,
       });
       if (chatRes && !chatRes.aborted) {
-        const targetAk = guard.agentKey || state.agentKey;
+        const targetAk = fetchedAgentKey;
         if (targetAk) {
           if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
           const prevMeta = state.chatHistoryMetaByAgent.get(targetAk) || {};

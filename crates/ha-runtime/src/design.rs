@@ -170,7 +170,7 @@ fn reduce_design_task_error(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEn
     }
 }
 
-// @table:reducers module=design object=DesignTurnOutput
+// @table:protocols module=design object=DesignTurnOutput
 static DESIGN_TURN_JOURNAL_REDUCER_TABLE: &[DesignJournalReducerRow] = &[
     DesignJournalReducerRow { kind: "tool.call", apply: reduce_design_tool_boundary },
     DesignJournalReducerRow { kind: "tool.result", apply: reduce_design_tool_boundary },

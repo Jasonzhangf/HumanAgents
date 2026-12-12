@@ -12,7 +12,7 @@
 //! (`Agents <-> Tasks (DAG) <-> Tickets <-> Priority Inbox`) onto the fresh runtime instance.
 
 use crate::KernelRuntime;
-use ha_types::{InboxItemStatus, TaskStage, TicketStatus};
+use ha_types::{TaskStage, TicketStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -170,70 +170,16 @@ impl KernelRuntime {
             //    - Re-queue any `Claimed` item whose claiming Task died and is NOT resuming
             //      so no claimed work is ever orphaned across restarts.
             let paused_ids = Self::collect_paused_task_ids_in_state(&st);
-            let mut inbox_auto_completed = 0usize;
-            let mut inbox_requeued_orphan_claims = 0usize;
-            let mut dirty = false;
-
-            for it in &mut st.agent_inbox {
-                if !matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed) {
-                    continue;
-                }
-                let ref_task_terminal = it
-                    .ref_task_id
-                    .as_deref()
-                    .map(|tid| terminal_task_ids.contains(tid))
-                    .unwrap_or(false);
-                let ref_ticket_terminal = it
-                    .ref_ticket_id
-                    .as_deref()
-                    .map(|tkt| terminal_ticket_ids.contains(tkt))
-                    .unwrap_or(false);
-                if ref_task_terminal || ref_ticket_terminal {
-                    if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
-                        it.status,
-                        ha_operators::fsm::InboxOp::Complete,
-                    ) {
-                        it.status = next_st;
-                        it.updated_at = now.clone();
-                        inbox_auto_completed += 1;
-                        dirty = true;
-                    }
-                    continue;
-                }
-                if it.status == InboxItemStatus::Claimed {
-                    let claimer_alive = it
-                        .claimed_by_task_id
-                        .as_deref()
-                        .map(|cid| {
-                            live_or_resuming_task_ids.contains(cid)
-                                || resuming_task_ids.contains(cid)
-                                || paused_ids.contains(cid)
-                        })
-                        .unwrap_or(false);
-                    let ref_task_alive = it
-                        .ref_task_id
-                        .as_deref()
-                        .map(|tid| {
-                            live_or_resuming_task_ids.contains(tid)
-                                || resuming_task_ids.contains(tid)
-                                || paused_ids.contains(tid)
-                        })
-                        .unwrap_or(false);
-                    if !claimer_alive && !ref_task_alive {
-                        if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
-                            it.status,
-                            ha_operators::fsm::InboxOp::Release,
-                        ) {
-                            it.status = next_st;
-                            it.claimed_by_task_id = None;
-                            it.claimed_at = None;
-                            it.updated_at = now.clone();
-                            inbox_requeued_orphan_claims += 1;
-                            dirty = true;
-                        }
-                    }
-                }
-            }
+            let (inbox_auto_completed, inbox_requeued_orphan_claims, dirty) =
+                crate::inbox::rehydrate_boot_inbox_items(
+                    &mut st.agent_inbox,
+                    &terminal_task_ids,
+                    &terminal_ticket_ids,
+                    &live_or_resuming_task_ids,
+                    resuming_task_ids,
+                    &paused_ids,
+                    &now,
+                );
 
             let topo = RuntimeTopologySnapshot {
                 boot_pid: std::process::id(),
@@ -259,7 +205,12 @@ impl KernelRuntime {
 
         if inbox_dirty {
             if let Some(items) = inbox_to_save {
-                crate::inbox::save_agent_inbox(&self.config.data_root, &items);
+                if let Err(err) = crate::inbox::try_save_agent_inbox(&self.config.data_root, &items)
+                {
+                    eprintln!("[topology] failed to persist rehydrated inbox: {err}");
+                    self.write_state().agent_inbox =
+                        crate::inbox::load_agent_inbox(&self.config.data_root);
+                }
             }
         }
         snapshot
@@ -271,7 +222,7 @@ mod tests {
     use super::*;
     use crate::inbox::InboxEnqueueInput;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
-    use ha_types::{InboxCategory, InboxPriority};
+    use ha_types::{InboxCategory, InboxItemStatus, InboxPriority};
 
     #[tokio::test]
     async fn boot_topology_rehydrates_agents_strips_dead_leases_and_reattaches_inbox_cleanly() {
@@ -307,7 +258,7 @@ mod tests {
                 dedupe_key: Some("apr:orphan".into()),
                 ref_task_id: None,
                 ref_ticket_id: None,
-            });
+            }).unwrap();
             rt.claim_inbox_items(
                 Some(&explicit_key),
                 &[ibx_orphan.id.clone()],
@@ -341,7 +292,7 @@ mod tests {
                 dedupe_key: None,
                 ref_task_id: None,
                 ref_ticket_id: Some(tkt_done.ticket_id.clone()),
-            });
+            }).unwrap();
             // Mark ticket resolved directly before restart
             let _ = rt
                 .resolve_or_reject_ticket(&tkt_done.ticket_id, &explicit_key, false, "completed")
@@ -358,7 +309,7 @@ mod tests {
                 dedupe_key: Some("stale:resolved".into()),
                 ref_task_id: None,
                 ref_ticket_id: Some(tkt_done.ticket_id),
-            });
+            }).unwrap();
             let _ = ibx_done;
             (proj_id, ibx_orphan.id, ibx_stale.id)
         };

@@ -94,7 +94,10 @@ pub fn fold_bug_journal(
                             if let Ok(plan) =
                                 crate::fsm::evaluate_bug_transition(rec, BugStatus::Reopened, false)
                             {
-                                rec.status = plan.next_status;
+                                *rec = ha_types::BugRecord {
+                                    status: plan.next_status,
+                                    ..rec.clone()
+                                };
                                 if plan.increment_reopen_count {
                                     rec.reopen_count = rec.reopen_count.saturating_add(1);
                                 }
@@ -125,7 +128,10 @@ pub fn fold_bug_journal(
                             .get("status")
                             .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok());
                         if let Some(st) = new_status {
-                            rec.status = st;
+                            *rec = ha_types::BugRecord {
+                                status: st,
+                                ..rec.clone()
+                            };
                             if matches!(rec.status, BugStatus::Open | BugStatus::Reopened) {
                                 rec.resolution = None;
                             }

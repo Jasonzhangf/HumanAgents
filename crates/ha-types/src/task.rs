@@ -304,7 +304,6 @@ pub enum ApprovalKind {
     Feedback,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingApproval {
@@ -325,25 +324,16 @@ pub struct PendingApproval {
     pub created_at: String,
 }
 
-/// Authoritative outcome of resolving a pending approval.
-///
-/// This is the single source of truth for what a decision actually did. Callers derive the
-/// `decision` they report (tool receipts, HTTP, UI) from it instead of re-reading the task
-/// snapshot, so a receipt can never claim a grant that never happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalOutcome {
-    /// Permission/feedback granted; the task resumes (or completes) on the same taskId.
     Approved,
-    /// A human-only capability was requested and an agent layer tried to approve it: nothing was
-    /// granted, execution is not resumed, and the request now waits on the human layer.
     ApproveRefusedCapability(BlockedCapability),
     Rejected,
     Escalated,
 }
 
 impl ApprovalOutcome {
-    /// Stable decision label reported to callers.
     pub fn decision_label(&self) -> &'static str {
         match self {
             Self::Approved => "approved",
@@ -353,7 +343,6 @@ impl ApprovalOutcome {
         }
     }
 
-    /// The capability that was refused, when this outcome is a refusal.
     pub fn refused_capability(&self) -> Option<BlockedCapability> {
         match self {
             Self::ApproveRefusedCapability(cap) => Some(*cap),
@@ -362,14 +351,6 @@ impl ApprovalOutcome {
     }
 }
 
-/// Which ingress an approval decision arrived on. This — not an `actor` string supplied in the
-/// payload — is what may confer human authority for human-only capabilities.
-///
-/// `Human`   : the authenticated local Owner surface (HTTP UI / local console). An `actor` value
-///             there cannot weaken it: the channel itself is already the human.
-/// `Agent`   : in-process agent-layer resolution (Implicit / Explicit / CEO, dispatch receipts).
-/// `External`: any external protocol channel (ACP / peers) whose `actor` field is caller-supplied
-///             text, so it never confers human capability authority on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalChannel {
@@ -379,7 +360,6 @@ pub enum ApprovalChannel {
 }
 
 impl ApprovalChannel {
-    /// True only for an ingress that *is* the human layer by construction.
     pub fn is_human_authority(&self) -> bool {
         matches!(self, Self::Human)
     }
@@ -442,15 +422,75 @@ impl TaskKind {
     }
 }
 
+/// Six structured engineering/task delivery outcomes (Contract 3):
+/// Replaces Chinese-keyword sniffing (`"仅规划"`, `"未修复"`, etc.) with a typed enum
+/// consumed uniformly by `task.close`, `ticket.resolve`, `bug.update`, `turn.end`,
+/// `system:reconcile`, and `availableOperations`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryOutcome {
+    /// Read-only investigation / root-cause analysis completed; zero code fix claimed.
+    InvestigatedOnly,
+    /// Design or implementation plan proposed; execution not yet completed.
+    PlanProposed,
+    /// Code/config changes executed, awaiting independent Reviewer verification.
+    ExecutedPendingReview,
+    /// Verified engineering deliverable (or completed non-engineering task) ready for formal closure.
+    VerifiedDelivered,
+    /// Deliverable or collaboration rejected / aborted / obsolete.
+    Rejected,
+    /// Execution responsibility handed off to downstream or returned to upstream owner.
+    HandedOff,
+}
+
+impl DeliveryOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvestigatedOnly => "investigated_only",
+            Self::PlanProposed => "plan_proposed",
+            Self::ExecutedPendingReview => "executed_pending_review",
+            Self::VerifiedDelivered => "verified_delivered",
+            Self::Rejected => "rejected",
+            Self::HandedOff => "handed_off",
+        }
+    }
+
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "investigated_only" | "investigatedonly" => Some(Self::InvestigatedOnly),
+            "plan_proposed" | "planproposed" => Some(Self::PlanProposed),
+            "executed_pending_review" | "executedpendingreview" => {
+                Some(Self::ExecutedPendingReview)
+            }
+            "verified_delivered" | "verifieddelivered" => Some(Self::VerifiedDelivered),
+            "rejected" => Some(Self::Rejected),
+            "handed_off" | "handedoff" => Some(Self::HandedOff),
+            _ => None,
+        }
+    }
+
+    /// True ONLY when this delivery outcome represents an actual verified deliverable eligible
+    /// to resolve an engineering `Ticket` or mark a `Bug`/`Feature` archive as `Resolved`.
+    pub const fn resolves_business_archive(self) -> bool {
+        matches!(self, Self::VerifiedDelivered)
+    }
+}
+
 /// Runtime-minted, unforgeable receipt issued ONLY when an independent `reviewer`
 /// subagent finishes its turn with a verified standalone `.md` review report.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Intra-project reviews bind directly to `(reviewer_task_id, reviewed_task_id, reviewed_delivery_version)`
+/// without requiring a synthetic `review_ticket_id` (`None`), while preserving historical readability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewReceipt {
     pub receipt_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_ticket_id: Option<String>,
     pub reviewer_task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_delivery_version: Option<u64>,
     pub reviewer_agent_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_provider: Option<String>,
@@ -475,6 +515,31 @@ pub struct TaskSnapshot {
     pub parent_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket_id: Option<String>,
+    /// Authoritative business archive associations (`BUG-...` / `FEAT-...`) persisted directly
+    /// in `"task.created"` / `"task.updated"` so ticketless tasks retain rebuildable archive lineage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bug_ids: Vec<String>,
+    /// Canonical dispatch wire kind (`simple`, `fast`, `search`, `discussion`, `bug`, `debug`,
+    /// `feature`, `dev`, `work`) persisted at creation so `bug`/`feature` vs `debug`/`dev`
+    /// review policy never drifts after daemon restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_dispatch_kind: Option<String>,
+    /// Structured delivery outcome recorded on `turn.end` / `task.close`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_outcome: Option<DeliveryOutcome>,
+    /// Monotonically increasing delivery version incremented whenever this task or a child
+    /// Worker records newly un-accounted file modifications, invalidating stale `ReviewReceipt`s.
+    #[serde(default)]
+    pub delivery_version: u64,
+    /// Deduplicated modification source tokens (`self:<checkpoint_id>`, `child:<task_id>:ckpt:<checkpoint_id>`,
+    /// `child:<task_id>:v:<delivery_version>`) already folded into `delivery_version`, preventing
+    /// duplicate returns of the same child result from advancing `delivery_version` twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounted_delivery_sources: Vec<String>,
+    /// Structural delivery event IDs already durably consumed by this task (collaboration callbacks,
+    /// ticket returns, inbox/child relays, user FIFO prompts) for exact single-consumption idempotency across restarts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_delivery_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -541,10 +606,6 @@ pub struct TaskSnapshot {
     pub error: Option<TaskErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_question: Option<String>,
-    /// BUG-0033: notice handed to the EXECUTOR when an approver cannot grant the capability the
-    /// guard refused. Projected from the `task.blocked` event and cleared by `task.input` /
-    /// `task.approval_resolved`, so it is authoritative snapshot state rather than a journal
-    /// window a later `seen_journal_len` write can silently skip. Never the task's `directive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor_notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -559,47 +620,26 @@ pub struct TaskSnapshot {
     pub review_receipts: Vec<ReviewReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_extra_paths: Vec<String>,
-    /// Authoritative business archive associations (`Bug` / `Feature` IDs) folded directly from
-    /// `task.created` / `task.updated` so ticketless execution preserves lineage across arbitrary
-    /// journal lengths and daemon restarts without bounded tail scans.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bug_ids: Vec<String>,
-    /// Authoritative wire dispatch classification (`bug` / `debug` / `feature` / `dev` / `work` /
-    /// `simple` / `fast` / `search` / `discussion`) persisted atomically in `task.created`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub canonical_dispatch_kind: Option<String>,
-    /// Consumed asynchronous collaboration delivery event identities folded atomically from
-    /// `task.created` / `task.input` (`deliveryEventId`) for window-independent idempotency.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub consumed_delivery_ids: Vec<String>,
-    /// True iff the latest inbound turn trigger (`task.created` or `task.input`) originated
-    /// directly from a human user (`user` / `human` / `steer` / `answer` / `chat_reuse`),
-    /// rather than an internal background callback (`ticket_wakeup` / `framework_watchdog` / `comm_send` / `timer`).
     #[serde(default)]
     pub last_input_is_human_origin: bool,
 }
 
 impl TaskSnapshot {
-    /// True when this task is a Design Mode panelist turn (`design:<session_id>:<member_id>`).
     pub fn is_design_member(&self) -> bool {
         self.task_category == TaskCategory::DesignMember
             || self.agent_key.as_deref().is_some_and(is_design_agent_key)
             || self.manager_id.as_deref().is_some_and(is_design_agent_key)
     }
 
-    /// True when this task is an independent deep audit task.
     pub fn is_deep_audit(&self) -> bool {
         self.task_category == TaskCategory::DeepAudit
             || self.subagent_role == Some(SubagentRole::Auditor)
     }
 
-    /// True when this task is a framework startup diagnostic or lifecycle guard task.
     pub fn is_system_diagnostic(&self) -> bool {
         self.task_category == TaskCategory::SystemDiagnostic
     }
 
-    /// True when post-task memory curation must skip this task (non-standard internal tasks
-    /// or tasks owned by the Memory Agent itself).
     pub fn skips_memory_curation(&self) -> bool {
         if self.task_category != TaskCategory::Standard {
             return true;
@@ -618,8 +658,6 @@ impl TaskSnapshot {
     }
 }
 
-
-/// Abstract journal sink so `ha-operators` remains decoupled from `ha-store`'s concrete implementation.
 pub trait JournalSink: Send + Sync {
     fn journal_path(&self, task_id: &str) -> std::path::PathBuf;
     fn append(

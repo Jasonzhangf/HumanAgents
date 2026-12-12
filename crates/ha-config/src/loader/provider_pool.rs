@@ -7,13 +7,13 @@ use std::path::Path;
 use super::parse_toml::{canonical_provider_id, get_bool, get_str, get_usize};
 use super::SUBAGENT_ROLE_KEYS;
 
-// @table:config object=BuiltinRccSeed module=provider_pool
+// @table:protocols object=BuiltinRccSeed module=provider_pool protocol=rcc_provider dir=seed
 const BUILTIN_RCC_SEED_TABLE: &[(&str, &str, &str)] = &[
     ("rcc-anthropic", "RCC Anthropic", "anthropic"),
     ("rcc-responses", "RCC Responses", "responses"),
 ];
 
-// @table:config object=BuiltinAgySeed module=provider_pool
+// @table:protocols object=BuiltinAgySeed module=provider_pool protocol=agy_provider dir=seed
 const BUILTIN_AGY_SEED_TABLE: &[(&str, &str, &str)] = &[
     ("agy-humanagent", "AGY · 深度客制化提示词", "humanagent"),
     ("agy-native", "AGY · 原生默认模式", "native"),

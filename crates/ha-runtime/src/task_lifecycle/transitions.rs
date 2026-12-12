@@ -1,6 +1,26 @@
 use super::*;
 
 impl KernelRuntime {
+    /// Single-owner Task status transition helper for boot recovery of interrupted tasks.
+    pub(crate) fn normalize_boot_interrupted_task_snapshot(snap: &mut TaskSnapshot) {
+        if let Ok(plan) = ha_operators::fsm::evaluate_task_transition(
+            snap,
+            ha_operators::fsm::TaskOp::Stop,
+            &ha_operators::fsm::TaskOpContext::default(),
+        ) {
+            snap.status = plan.next_status;
+        }
+        snap.active_lease = None;
+    }
+
+    /// Single-owner Task status fallback helper when journal rebuild fails on anti-spin breaker.
+    pub(crate) fn mark_task_failed_in_memory_fallback(&self, task_id: &str) {
+        if let Some(cur) = self.write_state().tasks.get_mut(task_id) {
+            cur.status = ha_types::TaskStatus::Failed;
+            cur.updated_at = chrono::Utc::now().to_rfc3339();
+        }
+    }
+
     /// Appends `task.queued`, refreshes snapshot in RAM, and pushes `task_id` into `st.queue`
     /// without draining. Used by batch boot/gate recovery so dependent tasks are all queued
     /// before `drain_queue()` evaluates `depends_on`.
@@ -30,14 +50,17 @@ impl KernelRuntime {
         {
             return Ok(false);
         }
-        let _ = self.store.append(
+        self.store.append(
             &self.store.journal_path(task_id),
             "task.queued",
             BTreeMap::new(),
-        );
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            st.tasks.insert(task_id.to_string(), rebuilt);
-        }
+        )?;
+        let rebuilt = self.store.rebuild_task_snapshot(task_id).ok_or_else(|| {
+            KernelError::Invalid(format!(
+                "task {task_id} missing task.created fact before task.queued"
+            ))
+        })?;
+        st.tasks.insert(task_id.to_string(), rebuilt);
         st.queue.push_back(task_id.to_string());
         Ok(true)
     }
@@ -93,7 +116,7 @@ impl KernelRuntime {
         images: &[ImageAttachment],
         use_directive_field: bool,
     ) -> Result<ha_types::JournalEntry, KernelError> {
-        self.record_task_input_with_delivery_id(
+        match self.record_task_input_with_event_id(
             task_id,
             text,
             source,
@@ -101,7 +124,10 @@ impl KernelRuntime {
             images,
             use_directive_field,
             None,
-        )
+        )? {
+            Some(entry) => Ok(entry),
+            None => Err(KernelError::Invalid("duplicate deliveryEventId".into())),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -115,6 +141,51 @@ impl KernelRuntime {
         use_directive_field: bool,
         delivery_event_id: Option<&str>,
     ) -> Result<ha_types::JournalEntry, KernelError> {
+        match self.record_task_input_with_event_id(
+            task_id,
+            text,
+            source,
+            raw_user_text,
+            images,
+            use_directive_field,
+            delivery_event_id,
+        )? {
+            Some(entry) => Ok(entry),
+            None => Err(KernelError::Invalid("duplicate deliveryEventId".into())),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_task_input_with_event_id(
+        &self,
+        task_id: &str,
+        text: &str,
+        source: &str,
+        raw_user_text: Option<&str>,
+        images: &[ImageAttachment],
+        use_directive_field: bool,
+        delivery_event_id: Option<&str>,
+    ) -> Result<Option<ha_types::JournalEntry>, KernelError> {
+        let clean_ev = delivery_event_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(ev_id) = clean_ev {
+            let already_consumed_in_projection = self
+                .read_state()
+                .tasks
+                .get(task_id)
+                .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == ev_id));
+            let already_persisted_in_input = self
+                .store
+                .replay(&self.store.journal_path(task_id))
+                .iter()
+                .any(|entry| {
+                    entry.kind == "task.input"
+                        && entry.data.get("deliveryEventId").and_then(Value::as_str)
+                            == Some(ev_id)
+                });
+            if already_consumed_in_projection || already_persisted_in_input {
+                return Ok(None);
+            }
+        }
         let spec = ha_operators::fsm::classify_task_input_source(
             Some(source),
             source == "steer",
@@ -125,8 +196,8 @@ impl KernelRuntime {
         inp.insert(text_key.into(), Value::String(text.to_string()));
         inp.insert("source".into(), Value::String(spec.source.to_string()));
         inp.insert("isHumanOrigin".into(), Value::Bool(spec.is_human_origin));
-        if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
-            inp.insert("deliveryEventId".into(), Value::String(eid.to_string()));
+        if let Some(ev_id) = clean_ev {
+            inp.insert("deliveryEventId".into(), Value::String(ev_id.to_string()));
         }
         if spec.source == "steer" {
             inp.insert("isSteer".into(), Value::Bool(true));
@@ -179,7 +250,12 @@ impl KernelRuntime {
                 }
             }
         }
-        Ok(entry)
+        if clean_ev.is_some() {
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+            }
+        }
+        Ok(Some(entry))
     }
 
     pub(crate) fn wake_task_with_input(
@@ -206,6 +282,36 @@ impl KernelRuntime {
         progress_note: Option<&str>,
         source: &str,
     ) -> Result<bool, KernelError> {
+        self.wake_task_with_correlated_input(
+            task_id,
+            input_text,
+            reopen_reason,
+            progress_note,
+            source,
+            None,
+        )
+    }
+
+    pub(crate) fn wake_task_with_correlated_input(
+        self: &Arc<Self>,
+        task_id: &str,
+        input_text: &str,
+        reopen_reason: &str,
+        progress_note: Option<&str>,
+        source: &str,
+        delivery_event_id: Option<&str>,
+    ) -> Result<bool, KernelError> {
+        let clean_ev = delivery_event_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(ev_id) = clean_ev {
+            let already_consumed = self
+                .read_state()
+                .tasks
+                .get(task_id)
+                .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == ev_id));
+            if already_consumed {
+                return Ok(false);
+            }
+        }
         struct WakeDagErr(KernelError);
         impl From<String> for WakeDagErr {
             fn from(s: String) -> Self {
@@ -249,7 +355,18 @@ impl KernelRuntime {
                         Ok(Some(ha_operators::fsm::TaskWakeupBranch::Next))
                     }
                     ha_operators::fsm::TaskWakeupNode::AppendInputAndRefresh => {
-                        self.record_task_input(task_id, input_text, source, None, &[], false)?;
+                        let appended = self.record_task_input_with_event_id(
+                            task_id,
+                            input_text,
+                            source,
+                            None,
+                            &[],
+                            false,
+                            clean_ev,
+                        )?;
+                        if appended.is_none() {
+                            return Ok(Some(ha_operators::fsm::TaskWakeupBranch::NotWakeable));
+                        }
                         if let Some(note) = progress_note {
                             let mut upd = BTreeMap::new();
                             upd.insert("progressNote".into(), Value::String(note.to_string()));
@@ -318,7 +435,7 @@ impl KernelRuntime {
         task_ids: &[String],
         reason: &str,
         reconcile_plan: bool,
-    ) -> Vec<String> {
+    ) -> Result<Vec<String>, KernelError> {
         let mut unique_ids: Vec<String> = Vec::new();
         let mut seen = HashSet::new();
         for id in task_ids {
@@ -327,7 +444,7 @@ impl KernelRuntime {
             }
         }
         if unique_ids.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let id_set: HashSet<String> = unique_ids.iter().cloned().collect();
         let (txs, notifies) = {
@@ -343,7 +460,7 @@ impl KernelRuntime {
                     txs.push(tx);
                 }
                 if let Some(n) = st.done_notifies.get(id).cloned() {
-                    notifies.push(n);
+                    notifies.push(n.notified_owned());
                 }
             }
             (txs, notifies)
@@ -354,10 +471,11 @@ impl KernelRuntime {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         for done in notifies {
             let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if rem.is_zero() {
-                break;
+            if rem.is_zero() || tokio::time::timeout(rem, done).await.is_err() {
+                return Err(KernelError::Invalid(
+                    "停止失败：活动轮次未在期限内完成。".into(),
+                ));
             }
-            let _ = tokio::time::timeout(rem, done.notified()).await;
         }
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -380,7 +498,7 @@ impl KernelRuntime {
                 continue;
             };
             let stop_summary = format!("任务「{}」已停止：{reason}", snap_b.title);
-            let _ = commit_checkpoint(
+            commit_checkpoint(
                 &self.store,
                 tid,
                 CommitCheckpointInput {
@@ -398,7 +516,7 @@ impl KernelRuntime {
                     }),
                     recovery_state: None,
                 },
-            );
+            )?;
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(tid) {
                 self.state
                     .write()
@@ -415,7 +533,7 @@ impl KernelRuntime {
             self.broadcast_update("task.stopped", json!({ "taskId": tid, "reason": reason }));
             stopped.push(tid.clone());
         }
-        stopped
+        Ok(stopped)
     }
 
     pub async fn stop_task(
@@ -440,9 +558,8 @@ impl KernelRuntime {
         if reason != "steered" {
             to_stop.extend(self.collect_live_descendants(&[task_id.to_string()]));
         }
-        let _ = self
-            .stop_task_set_internal(&to_stop, reason, reason != "steered")
-            .await;
+        self.stop_task_set_internal(&to_stop, reason, reason != "steered")
+            .await?;
         if reason != "steered" {
             self.notify_dag_reevaluation(task_id, "task_stopped");
             self.drain_queue();
@@ -475,7 +592,10 @@ impl KernelRuntime {
         };
         let mut all_ids = root_ids.clone();
         all_ids.extend(self.collect_live_descendants(&root_ids));
-        let stopped = self.stop_task_set_internal(&all_ids, reason, true).await;
+        let stopped = match self.stop_task_set_internal(&all_ids, reason, true).await {
+            Ok(ids) => ids,
+            Err(e) => return json!({"ok": false, "error": e.to_string()}),
+        };
         self.broadcast_update(
             "runtime.agent_stopped",
             json!({ "agentKey": agent_key, "stoppedTaskIds": stopped, "reason": reason }),
@@ -509,9 +629,13 @@ impl KernelRuntime {
             }
             ids.into_iter().collect()
         };
-        let stopped = self
+        let stopped = match self
             .stop_task_set_internal(&all_live_ids, reason, true)
-            .await;
+            .await
+        {
+            Ok(ids) => ids,
+            Err(e) => return json!({"ok": false, "error": e.to_string()}),
+        };
         if !stopped.is_empty() {
             let p = self.paused_tasks_path();
             let _ = ha_store::write_json_document(&p, &stopped);
@@ -705,6 +829,35 @@ impl KernelRuntime {
         corrected_directive: &str,
         images: Vec<ImageAttachment>,
     ) -> Result<ProjectedTask, KernelError> {
+        self.steer_task_with_delivery_id(task_id, corrected_directive, images, None)
+            .await
+    }
+
+    pub async fn steer_task_with_delivery_id(
+        self: &Arc<Self>,
+        task_id: &str,
+        corrected_directive: &str,
+        images: Vec<ImageAttachment>,
+        delivery_event_id: Option<&str>,
+    ) -> Result<ProjectedTask, KernelError> {
+        self.steer_task_with_delivery_id_from_source(
+            task_id,
+            corrected_directive,
+            images,
+            delivery_event_id,
+            "steer",
+        )
+        .await
+    }
+
+    pub(crate) async fn steer_task_with_delivery_id_from_source(
+        self: &Arc<Self>,
+        task_id: &str,
+        corrected_directive: &str,
+        images: Vec<ImageAttachment>,
+        delivery_event_id: Option<&str>,
+        input_source: &str,
+    ) -> Result<ProjectedTask, KernelError> {
         let needs_stop = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let snap = st
@@ -720,9 +873,8 @@ impl KernelRuntime {
             snap.status != TaskStatus::Stopped
         };
         if needs_stop {
-            let _ = self
-                .stop_task_set_internal(&[task_id.to_string()], "steered", false)
-                .await;
+            self.stop_task_set_internal(&[task_id.to_string()], "steered", false)
+                .await?;
         }
         let mut upd = BTreeMap::new();
         upd.insert(
@@ -740,16 +892,23 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", upd)?;
 
-        let steer_directive = format!(
+        let human = ha_operators::fsm::classify_task_input_source(Some(input_source), false, false)
+            .is_human_origin;
+        let steer_directive = if human {
+            format!(
             "[用户 Steer 转向指令 · 立即生效]\n用户在任务执行中途发来新的纠偏/转向要求：\n{corrected_directive}\n\n你必须立即：\n1. 停止此前与新要求冲突的探索、工具调用或执行路径（严禁忽略本次用户输入继续跑旧步骤）；\n2. 优先调用 `plan.update` 按新要求重写或调整后续执行计划；\n3. 按更新后的计划重新推理并执行。"
-        );
-        self.record_task_input(
+        )
+        } else {
+            corrected_directive.to_owned()
+        };
+        self.record_task_input_with_event_id(
             task_id,
             &steer_directive,
-            "steer",
-            Some(corrected_directive),
+            input_source,
+            human.then_some(corrected_directive),
             &images,
             false,
+            delivery_event_id,
         )?;
 
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
@@ -758,7 +917,7 @@ impl KernelRuntime {
                 .agent_key
                 .clone()
                 .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.into());
-            if let Err(err) = task_handoff_op(
+            task_handoff_op(
                 &self.store,
                 task_id,
                 "explicit",
@@ -767,9 +926,7 @@ impl KernelRuntime {
                 TaskStage::Executing,
                 Some("steered"),
                 Some(corrected_directive),
-            ) {
-                eprintln!("[steer_task] task_handoff_op failed for {task_id}: {err}");
-            }
+            )?;
             if let Some(r2) = self.store.rebuild_task_snapshot(task_id) {
                 self.write_state().tasks.insert(task_id.to_string(), r2);
             }

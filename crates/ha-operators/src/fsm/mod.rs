@@ -82,11 +82,16 @@ pub use design_fsm_op::{
     evaluate_design_transition, DesignOp, DesignRoundOp,
 };
 pub use dispatch_policy_op::{
-    dispatch_next_action_hint, lookup_dispatch_purpose_policy, lookup_subagent_role_dispatch,
-    lookup_task_kind_dispatch, resolve_gate_tier_task_kind, DispatchPurposePolicyRow,
-    DispatchResponseRow, SubagentRoleDispatchRow, TaskKindDispatchRow,
+    build_collab_delivery_event_id, dispatch_next_action_hint, evaluate_dispatch_kind_admission,
+    evaluate_swarm_role_and_target_admission, evaluate_swarm_send_task_admission,
+    lookup_admission_by_task_kind, lookup_admission_by_wire_kind, lookup_dispatch_purpose_policy,
+    lookup_subagent_role_dispatch, lookup_task_kind_dispatch, parse_swarm_spawn_role_strict,
+    resolve_collab_delivery_event_id, resolve_gate_tier_task_kind, validate_dispatch_archive_facts,
+    ArchiveRequirement, CanonicalDispatchKind, DispatchBugFact, DispatchPurposePolicyRow,
+    DispatchResponseRow, DispatchReviewPolicy, RequestedSwarmRole, SubagentRoleDispatchRow,
+    SwarmDispatchAdmissionRow, SwarmSendTaskAction, SwarmTopologyRoute, TaskKindDispatchRow,
     DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, MAX_ACTIVE_CHILDREN_PER_TASK,
-    MAX_TASK_DERIVATION_DEPTH, SUBAGENT_ROLE_DISPATCH_TABLE,
+    MAX_TASK_DERIVATION_DEPTH, SUBAGENT_ROLE_DISPATCH_TABLE, SWARM_DISPATCH_ADMISSION_TABLE,
 };
 pub use edge_state_fsm_op::{
     enabled_browser_arbitrator_ops, enabled_gateway_lifecycle_ops, enabled_patrol_event_ops,
@@ -206,15 +211,15 @@ pub use task_fsm_op::{
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
-    enabled_ticket_operations, evaluate_ticket_reconcile, evaluate_ticket_resolve_guard,
-    evaluate_ticket_transition, fold_ticket_journal, is_ticket_terminal, lookup_ticket_kind_spec,
-    lookup_swarm_dispatch_spec_for_task_kind, resolve_engineering_ticket_kind_for_dispatch,
-    resolve_ticket_binding_policy, should_upgrade_ticket_kind_on_reuse,
-    ticket_binding_reject_reason, ticket_kind_requires_review, validate_task_ticket_kind_coupling,
-    TicketBindingAction, TicketBindingDecisionRow, TicketBindingSource, TicketJournalFoldOutcome,
-    TicketKindPolicy, TicketKindSpecRow, TicketLinkedTaskFact, TicketOp, TicketProjection,
-    TicketReconcileAction, TicketReconcileFacts, TicketReconcileRule, TicketResolveGuardContext,
-    SWARM_DISPATCH_KIND_TABLE, TICKET_BINDING_POLICY_TABLE, TICKET_KIND_SPEC_TABLE,
+    enabled_ticket_operations, enabled_ticket_operations_with_reason, evaluate_ticket_reconcile,
+    evaluate_ticket_resolve_guard, evaluate_ticket_transition, fold_ticket_journal,
+    is_ticket_terminal, lookup_swarm_dispatch_spec_for_task_kind, lookup_ticket_kind_spec,
+    resolve_engineering_ticket_kind_for_dispatch, resolve_ticket_binding_policy,
+    should_upgrade_ticket_kind_on_reuse, ticket_binding_reject_reason, ticket_kind_requires_review,
+    validate_task_ticket_kind_coupling, TicketBindingAction, TicketBindingDecisionRow,
+    TicketBindingSource, TicketJournalFoldOutcome, TicketKindPolicy, TicketKindSpecView,
+    TicketLinkedTaskFact, TicketOp, TicketProjection, TicketReconcileAction, TicketReconcileFacts,
+    TicketReconcileRule, TicketResolveGuardContext, TICKET_BINDING_POLICY_TABLE,
     TICKET_RECONCILE_TABLE,
 };
 pub use ticket_holder_watchdog_op::{
