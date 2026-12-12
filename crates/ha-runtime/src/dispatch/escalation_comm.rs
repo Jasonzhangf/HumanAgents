@@ -158,6 +158,18 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     .iter()
                     .any(|x| x == eid)
                 {
+                    use ha_operators::fsm::dispatch_policy_op::{resolve_swarm_redelivery, SwarmRedelivery};
+                    let events = ctx.rt.store.replay(&ctx.rt.store.journal_path(target_tid));
+                    match resolve_swarm_redelivery(&events, eid, existing.snapshot.status)? {
+                        SwarmRedelivery::Received => {}
+                        SwarmRedelivery::FinishSteer { directive, handed_off } => {
+                            ctx.rt.finish_steer(target_tid, directive, handed_off)
+                                .map_err(|e| e.to_string())?;
+                        }
+                        SwarmRedelivery::EnsureQueued => {
+                            ctx.rt.ensure_delivery_queued(target_tid).map_err(|e| e.to_string())?;
+                        }
+                    }
                     return ok_json(json!({
                         "sent": true,
                         "deduplicated": true,
@@ -233,7 +245,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             .insert(target_tid.to_string(), rebuilt);
                     }
                     if existing.snapshot.status == ha_types::TaskStatus::Created {
-                        ctx.rt.enqueue(target_tid).map_err(|e| e.to_string())?;
+                        ctx.rt.ensure_delivery_queued(target_tid).map_err(|e| e.to_string())?;
                     }
                     return ok_json(json!({
                         "sent": true,

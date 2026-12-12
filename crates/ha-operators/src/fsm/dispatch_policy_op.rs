@@ -729,6 +729,42 @@ pub fn validate_dispatch_archive_facts(
     Ok(validated_ids)
 }
 
+pub enum SwarmRedelivery<'a> {
+    Received,
+    EnsureQueued,
+    FinishSteer { directive: &'a str, handed_off: bool },
+}
+
+/// A task.input proves receipt only. A later lifecycle transition supersedes
+/// the interrupted wakeup, so a retry must never replay an old stop or steer.
+pub fn resolve_swarm_redelivery<'a>(
+    events: &'a [ha_types::JournalEntry],
+    id: &str,
+    status: TaskStatus,
+) -> Result<SwarmRedelivery<'a>, String> {
+    let index = events.iter().rposition(|e| {
+        e.kind == "task.input" && e.data.get("deliveryEventId").and_then(|v| v.as_str()) == Some(id)
+    }).ok_or_else(|| format!("未找到已接收事件 {id} 的任务输入记录"))?;
+    let after = &events[index + 1..];
+    if after.iter().any(|e| matches!(e.kind.as_str(),
+        "task.queued" | "task.started" | "task.closed" | "task.finished" | "task.stopped"))
+    {
+        return Ok(SwarmRedelivery::Received);
+    }
+    let steer = events[..index].iter().rev().any(|e| {
+        e.kind == "task.updated" && e.data.get("steerDeliveryEventId").and_then(|v| v.as_str()) == Some(id)
+    });
+    match (steer, status) {
+        (true, _) => Ok(SwarmRedelivery::FinishSteer {
+            directive: events[index].data.get("text").and_then(|v| v.as_str())
+                .ok_or_else(|| format!("转向事件 {id} 缺少原始输入"))?,
+            handed_off: after.iter().any(|e| e.kind == "task.handoff"),
+        }),
+        (false, TaskStatus::Created) => Ok(SwarmRedelivery::EnsureQueued),
+        _ => Ok(SwarmRedelivery::Received),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwarmSendTaskAction {
     /// Target is running/waiting and `deliveryMode != "queue"`: steer immediately.

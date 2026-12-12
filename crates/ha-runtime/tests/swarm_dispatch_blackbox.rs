@@ -2070,6 +2070,30 @@ async fn remediation_3_same_collab_event_redelivered_across_long_window_and_rest
     assert_eq!(inputs[1].data["isHumanOrigin"], false);
     assert!(!inputs[1].data.contains_key("rawUserText"));
 
+    // Simulate process loss after the actual public steer persisted its input,
+    // before either handoff or enqueue was durable.
+    let cut = events.iter().position(|e| e.seq == inputs[1].seq).unwrap();
+    let persisted = std::fs::read_to_string(&journal).unwrap();
+    drop(rt2);
+    std::fs::write(&journal, persisted.lines().take(cut + 1).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    let restarted = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+    })), false);
+    let caller = restarted.get_task(&exp_tid).unwrap().snapshot;
+    let retry = restarted.handle_kernel_tool(&exp_tid, &caller, &explicit_key, &ToolCall {
+        call_id: "steer-after-interruption".into(),
+        name: "swarm.send".into(),
+        arguments: mk_args(json!({
+            "taskId": imp_tid, "message": "改为验证续传",
+            "deliveryMode": "steer", "deliveryEventId": "evt-steer"
+        })),
+    }, &[]).await.unwrap();
+    assert!(retry.ok, "{}", retry.output);
+    let replay = restarted.store.replay(&journal);
+    assert_eq!(replay.iter().filter(|e| e.kind == "task.input").count(), 2);
+    assert!(replay[cut+1..].iter().any(|e| e.kind == "task.handoff"), "{}", retry.output);
+    assert!(replay[cut+1..].iter().any(|e| e.kind == "task.queued"), "{}", retry.output);
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

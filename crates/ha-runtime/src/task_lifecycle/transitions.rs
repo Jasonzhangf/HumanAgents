@@ -889,6 +889,9 @@ impl KernelRuntime {
             )),
         );
         upd.insert("stage".into(), Value::String("executing".into()));
+        if let Some(id) = delivery_event_id {
+            upd.insert("steerDeliveryEventId".into(), Value::String(id.to_owned()));
+        }
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", upd)?;
 
@@ -911,12 +914,22 @@ impl KernelRuntime {
             delivery_event_id,
         )?;
 
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+        self.finish_steer(task_id, corrected_directive, false)
+    }
+
+    pub(crate) fn finish_steer(
+        self: &Arc<Self>,
+        task_id: &str,
+        corrected_directive: &str,
+        handed_off: bool,
+    ) -> Result<ProjectedTask, KernelError> {
+        if !handed_off {
+            let rebuilt = self.store.rebuild_task_snapshot(task_id)
+                .ok_or_else(|| KernelError::UnknownTask(task_id.to_owned()))?;
             let epoch = rebuilt.owner_epoch;
             let owner = rebuilt
                 .agent_key
-                .clone()
-                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.into());
+                .ok_or_else(|| KernelError::Invalid(format!("missing steer executor: {task_id}")))?;
             task_handoff_op(
                 &self.store,
                 task_id,
@@ -927,13 +940,21 @@ impl KernelRuntime {
                 Some("steered"),
                 Some(corrected_directive),
             )?;
-            if let Some(r2) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state().tasks.insert(task_id.to_string(), r2);
-            }
+            let current = self.store.rebuild_task_snapshot(task_id)
+                .ok_or_else(|| KernelError::UnknownTask(task_id.to_owned()))?;
+            self.cache_task_snapshot(task_id, current);
         }
         let _ = self.waive_failed_depends_on(task_id, corrected_directive);
-        self.enqueue(task_id)?;
-        Ok(self.get_task(task_id).unwrap())
+        self.ensure_delivery_queued(task_id)?;
+        self.get_task(task_id).ok_or_else(|| KernelError::UnknownTask(task_id.to_owned()))
+    }
+
+    pub(crate) fn ensure_delivery_queued(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
+        if !self.enqueue_without_drain(task_id)? {
+            return Err(KernelError::Invalid(format!("任务 {task_id} 尚未确认恢复入队")));
+        }
+        self.drain_queue();
+        Ok(())
     }
 
     pub(crate) fn cache_task_snapshot(&self, task_id: &str, snapshot: TaskSnapshot) {
