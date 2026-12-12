@@ -13,12 +13,22 @@ source_paths:
 | Bug | bugId | ~/.humanagent/bugs.jsonl | ProjectedBug, Board, API /api/bugs (invalidate on bug.*) | crates/ha-runtime/src/bugs.rs | yes |
 | Ticket | ticketId | ~/.humanagent/tickets.jsonl | AgentState.tickets, Board (invalidate on ticket.*) | crates/ha-runtime/src/tickets.rs | yes |
 | Task | taskId | ~/.humanagent/tasks/<id>/journal.jsonl | RuntimeState.tasks, st.queue, st.active, tasks_version (invalidate on task.*) | crates/ha-runtime/src/task_lifecycle | yes |
-| Turn | turnId | ~/.humanagent/tasks/<id>/trace.jsonl | live-turn-context.json, active_lease (finalize_turn releases st.active) | crates/ha-runtime/src/turn_loop | yes |
+| Turn | turnId | ~/.humanagent/tasks/<id>/trace.jsonl & live-turn-context.json | LiveTurnContext, agy-session.json, active_lease (finalize_turn releases st.active) | crates/ha-runtime/src/turn_loop | yes |
 | Approval | approvalId | task journal pendingApproval | /api/approvals/inbox, TaskSnapshot.pending_approval | crates/ha-runtime/src/escalation | yes |
-| InboxItem | itemId | ~/.humanagent/inbox.jsonl | RuntimeState.agent_inbox (invalidate on inbox.*) | crates/ha-runtime/src/inbox.rs | yes |
-| DesignSession | designId | ~/.humanagent/designs/<id>.json | GET /api/query/design/list, DesignRound view | crates/ha-runtime/src/design.rs | yes |
-| MemoryEntry | id | ~/.humanagent/memory/pending.jsonl & MEMORY.md | /api/memory/pending, GET /api/query/memory/reconcile | crates/ha-runtime/src/memory | yes |
-| PatrolEvent | key | ~/.humanagent/patrol-event-pool.json | patrol-silence.json, Priority Inbox | crates/ha-runtime/src/patrol_pool.rs | yes |
-| Gateway | instanceId | ~/.humanagent/qqbot/gateway-status.json | GET /api/query/qqbot/status | crates/ha-runtime/src/qqbot_native.rs | yes |
+| InboxItem | itemId | ~/.humanagent/agent-inbox.json | RuntimeState.agent_inbox (invalidate on inbox.*) | crates/ha-runtime/src/inbox.rs | yes |
+| DesignSession | designId | ~/.humanagent/designs/<id>.json & <id>/design.md | GET /api/query/design/list, DesignRound view & revisions/v*.diff | crates/ha-runtime/src/design.rs | yes |
+| MemoryEntry | id | ~/.humanagent/memory/pending.jsonl, memory-approvals.jsonl & MEMORY.md | /api/memory/pending, GET /api/query/memory/reconcile & search-routes.json | crates/ha-runtime/src/memory | yes |
+| PatrolEvent | key | ~/.humanagent/patrol-event-pool.json & patrol-silence.json | PatrolComparator diff gate, Priority Inbox | crates/ha-runtime/src/patrol_pool.rs | yes |
+| PatrolJob | jobId | ~/.humanagent/patrol-jobs.json & patrol-subscriptions.json | RuntimeState.patrol_jobs, GET /api/query/patrol/jobs | crates/ha-runtime/src/patrol_jobs.rs | yes |
+| PendingTimer | timerId | ~/.humanagent/pending-timers.json | RuntimeState.pending_timers (fires timer.fired) | crates/ha-runtime/src/patrol_timer_runtime/timers.rs | yes |
+| WatchdogWokenState | taskOrReviewKey | ~/.humanagent/watchdog-woken-state.json | RuntimeState.patrol_woken_parents dedupe gate | crates/ha-runtime/src/patrol_timer_runtime/watchdog | yes |
+| AutoDispatchState | projectId | ~/.humanagent/auto-dispatch-state.json | GET /api/query/bug/auto-dispatch-status cooldown gate | crates/ha-runtime/src/bugs.rs | yes |
+| ClusterNodeState | nodeId | ~/.humanagent/cluster-state.json & node.json | RuntimeState.cluster, GET /api/query/cluster/status | crates/ha-runtime/src/cluster | yes |
+| PauseAndGateState | scopeKey | ~/.humanagent/inference-pause.json, paused-tasks.json & startup-history.json | RuntimeState.inference_pause & startup_inference_gate | crates/ha-runtime/src/pause_control.rs | yes |
+| QueuedPrompt | id | ~/.humanagent/queued-prompts.json | RuntimeState.queued_prompts, GET /api/query/chat/queue | crates/ha-runtime/src/workspace | yes |
+| RuntimeGovernanceState | scopeKey | ~/.humanagent/runtime-settings.json, safety-guard.json, permissions-setup.json & memory-audit/policy-mutations.jsonl | RuntimeState.{sandbox_mode,safety_guard,policy_overrides} | crates/ha-runtime/src/lib.rs | yes |
+| PowerAndMetricsState | epochMs | ~/.humanagent/power-mode.json & stats/ | RuntimeState.{power_mode,latest_system_metrics} | crates/ha-runtime/src/system_metrics.rs | yes |
+| MachineVault | deviceKey | ~/.humanagent/security/machine-vault.json | RedactedMachineVaultEntry, GET /api/query/vault/list | crates/ha-operators/src/vault_op.rs | no |
+| Gateway | instanceId | ~/.humanagent/qqbot/state/gateway-status.json | GET /api/query/qqbot/status & credentials/bot-profiles | crates/ha-runtime/src/qqbot_native.rs | yes |
 | BrowserArbitrator | sessionId | RuntimeState.browser_bridge.sessions | zterm input gate, /api/browser/nodes | crates/ha-runtime/src/browser_bridge | yes |
-| Workspace | projectId | ~/.humanagent/projects.json | RuntimeState.projects, Agent scope | crates/ha-runtime/src/workspace | no |
+| Workspace | projectId | ~/.humanagent/workspaces.json | RuntimeState.workspaces, Agent project scope | crates/ha-runtime/src/workspace | no |

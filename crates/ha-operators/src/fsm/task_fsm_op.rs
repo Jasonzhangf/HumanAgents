@@ -247,48 +247,87 @@ fn is_closed_or_terminal(snap: &TaskSnapshot) -> bool {
     snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal()
 }
 
-fn task_table_deny_reason(state: TaskLifecycleState, op: TaskOp) -> &'static str {
-    use TaskLifecycleState::*;
-    match (state, op) {
-        (Archived, TaskOp::Stop) => "任务已归档",
-        (Archived, TaskOp::Resume) => "任务已归档，请先取消归档再恢复执行",
-        (Archived, TaskOp::Reopen) => "任务已归档，请先取消归档",
-        (Archived, TaskOp::Archive) => "任务已归档",
-        (Archived, TaskOp::Audit) => "已归档任务不可发起独立 Review",
-        (Archived, TaskOp::Enqueue) => "任务已归档，禁止入队",
-        (Archived, TaskOp::StartExecution) => "任务已归档，禁止启动执行",
-        (_, TaskOp::Unarchive) => "任务未归档",
-        (ClosedSucceeded | ClosedStopped | ClosedOther | Failed | Stopped, TaskOp::Stop) => {
-            "任务已处于终态或已关闭"
-        }
-        (_, TaskOp::Stop) => "当前状态不支持停止",
-        (ClosedSucceeded, TaskOp::Reopen) => "任务已成功完成",
-        (_, TaskOp::Reopen) => "任务仍在活跃态，无需重开",
-        (_, TaskOp::Steer) => "已关闭、已归档或终态任务不可转向",
-        (Archived | ClosedSucceeded | ClosedStopped | ClosedOther | Failed | Stopped, TaskOp::Close) => {
-            "任务已关闭或已归档"
-        }
-        (_, TaskOp::Close) => "仅运行中/待验收/等待/阻塞状态支持直接验收关闭",
-        (_, TaskOp::Archive) => "仅已结束或已关闭任务可归档",
-        (_, TaskOp::InspectStall) => "仅运行中/排队态可派发卡滞检查",
-        (_, TaskOp::Audit) => "仅已结束任务可发起独立 Review",
-        (ClosedStopped | ClosedOther, TaskOp::Enqueue) => "任务已关闭，禁止入队",
-        (ClosedSucceeded | Failed, TaskOp::Enqueue) => "终态任务禁止入队",
-        (ClosedSucceeded | ClosedStopped | ClosedOther | Failed | Stopped, TaskOp::StartExecution) => {
-            "已关闭或终态任务禁止启动执行"
-        }
-        (_, TaskOp::StartExecution) => "任务当前状态不可直接启动执行",
-        (_, TaskOp::AskUser) => "已关闭或已归档任务不可向人类提问",
-        (_, TaskOp::AskAgent) => "已关闭或已归档任务不可发起内部审批/上报",
-        (Archived | ClosedSucceeded | ClosedStopped | ClosedOther | Failed | Stopped, TaskOp::ApproveApproval | TaskOp::RejectApproval) => {
-            "已关闭或已归档任务不可审批"
-        }
-        (_, TaskOp::ApproveApproval | TaskOp::RejectApproval) => "当前任务未处于等待/阻塞审批态",
-        (_, TaskOp::EscalateApproval) => "已关闭或已归档任务不可升级审批",
-        (_, TaskOp::AcceptHumanReply) => "当前任务未在等待人类回复",
-        (_, TaskOp::Resume) => "任务已关闭或终态，不可 resume，请使用 re-open 入口",
-        (_, TaskOp::Enqueue) => "当前状态禁止入队",
+#[derive(Debug, Clone, Copy)]
+struct TaskDenyReasonRow {
+    states: Option<&'static [TaskLifecycleState]>,
+    ops: &'static [TaskOp],
+    reason: &'static str,
+}
+
+const fn deny_row(
+    states: Option<&'static [TaskLifecycleState]>,
+    ops: &'static [TaskOp],
+    reason: &'static str,
+) -> TaskDenyReasonRow {
+    TaskDenyReasonRow {
+        states,
+        ops,
+        reason,
     }
+}
+
+const TERMINAL_OR_CLOSED_STATES: &[TaskLifecycleState] = &[
+    TaskLifecycleState::ClosedSucceeded,
+    TaskLifecycleState::ClosedStopped,
+    TaskLifecycleState::ClosedOther,
+    TaskLifecycleState::Failed,
+    TaskLifecycleState::Stopped,
+];
+
+const ARCHIVED_OR_TERMINAL_STATES: &[TaskLifecycleState] = &[
+    TaskLifecycleState::Archived,
+    TaskLifecycleState::ClosedSucceeded,
+    TaskLifecycleState::ClosedStopped,
+    TaskLifecycleState::ClosedOther,
+    TaskLifecycleState::Failed,
+    TaskLifecycleState::Stopped,
+];
+
+// @table:decisions module=task-lifecycle object=TaskDenyReason
+const TASK_DENY_REASON_TABLE: &[TaskDenyReasonRow] = &[
+    deny_row(Some(&[TaskLifecycleState::Archived]), &[TaskOp::Stop, TaskOp::Archive], "任务已归档"),
+    deny_row(Some(&[TaskLifecycleState::Archived]), &[TaskOp::Resume], "任务已归档，请先取消归档再恢复执行"),
+    deny_row(Some(&[TaskLifecycleState::Archived]), &[TaskOp::Reopen], "任务已归档，请先取消归档"),
+    deny_row(Some(&[TaskLifecycleState::Archived]), &[TaskOp::Audit], "已归档任务不可发起独立 Review"),
+    deny_row(Some(&[TaskLifecycleState::Archived]), &[TaskOp::Enqueue], "任务已归档，禁止入队"),
+    deny_row(Some(&[TaskLifecycleState::Archived]), &[TaskOp::StartExecution], "任务已归档，禁止启动执行"),
+    deny_row(None, &[TaskOp::Unarchive], "任务未归档"),
+    deny_row(Some(TERMINAL_OR_CLOSED_STATES), &[TaskOp::Stop], "任务已处于终态或已关闭"),
+    deny_row(None, &[TaskOp::Stop], "当前状态不支持停止"),
+    deny_row(Some(&[TaskLifecycleState::ClosedSucceeded]), &[TaskOp::Reopen], "任务已成功完成"),
+    deny_row(None, &[TaskOp::Reopen], "任务仍在活跃态，无需重开"),
+    deny_row(None, &[TaskOp::Steer], "已关闭、已归档或终态任务不可转向"),
+    deny_row(Some(ARCHIVED_OR_TERMINAL_STATES), &[TaskOp::Close], "任务已关闭或已归档"),
+    deny_row(None, &[TaskOp::Close], "仅运行中/待验收/等待/阻塞状态支持直接验收关闭"),
+    deny_row(None, &[TaskOp::Archive], "仅已结束或已关闭任务可归档"),
+    deny_row(None, &[TaskOp::InspectStall], "仅运行中/排队态可派发卡滞检查"),
+    deny_row(None, &[TaskOp::Audit], "仅已结束任务可发起独立 Review"),
+    deny_row(Some(&[TaskLifecycleState::ClosedStopped, TaskLifecycleState::ClosedOther]), &[TaskOp::Enqueue], "任务已关闭，禁止入队"),
+    deny_row(Some(&[TaskLifecycleState::ClosedSucceeded, TaskLifecycleState::Failed]), &[TaskOp::Enqueue], "终态任务禁止入队"),
+    deny_row(Some(TERMINAL_OR_CLOSED_STATES), &[TaskOp::StartExecution], "已关闭或终态任务禁止启动执行"),
+    deny_row(None, &[TaskOp::StartExecution], "任务当前状态不可直接启动执行"),
+    deny_row(None, &[TaskOp::AskUser], "已关闭或已归档任务不可向人类提问"),
+    deny_row(None, &[TaskOp::AskAgent], "已关闭或已归档任务不可发起内部审批/上报"),
+    deny_row(Some(ARCHIVED_OR_TERMINAL_STATES), &[TaskOp::ApproveApproval, TaskOp::RejectApproval], "已关闭或已归档任务不可审批"),
+    deny_row(None, &[TaskOp::ApproveApproval, TaskOp::RejectApproval], "当前任务未处于等待/阻塞审批态"),
+    deny_row(None, &[TaskOp::EscalateApproval], "已关闭或已归档任务不可升级审批"),
+    deny_row(None, &[TaskOp::AcceptHumanReply], "当前任务未在等待人类回复"),
+    deny_row(None, &[TaskOp::Resume], "任务已关闭或终态，不可 resume，请使用 re-open 入口"),
+    deny_row(None, &[TaskOp::Enqueue], "当前状态禁止入队"),
+];
+
+fn task_table_deny_reason(state: TaskLifecycleState, op: TaskOp) -> &'static str {
+    TASK_DENY_REASON_TABLE
+        .iter()
+        .find(|row| {
+            row.ops.contains(&op)
+                && row
+                    .states
+                    .map(|allowed| allowed.contains(&state))
+                    .unwrap_or(true)
+        })
+        .map(|row| row.reason)
+        .unwrap_or("当前状态不允许执行该操作")
 }
 
 /// Single authoritative execution-holder resolver shared by scheduler (`drain_queue`),

@@ -101,6 +101,110 @@ fn save_final_design_deliverable(
     Ok(path.display().to_string())
 }
 
+#[derive(Debug, Default)]
+struct DesignTurnFoldAcc {
+    current_turn_text: String,
+    last_non_empty_turn_text: String,
+    last_turn_summary: String,
+    last_closed_summary: String,
+    last_error: Option<String>,
+}
+
+struct DesignJournalReducerRow {
+    kind: &'static str,
+    apply: fn(&mut DesignTurnFoldAcc, &ha_types::JournalEntry),
+}
+
+fn reduce_design_tool_boundary(acc: &mut DesignTurnFoldAcc, _e: &ha_types::JournalEntry) {
+    if !acc.current_turn_text.trim().is_empty() {
+        acc.last_non_empty_turn_text = acc.current_turn_text.clone();
+    }
+    acc.current_turn_text.clear();
+}
+
+fn reduce_design_model_text(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
+    if let Some(t) = e.data.get("text").and_then(|v| v.as_str()) {
+        acc.current_turn_text.push_str(t);
+    }
+}
+
+fn reduce_design_turn_end(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
+    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
+        if !s.trim().is_empty() {
+            acc.last_turn_summary = s.to_string();
+        }
+    }
+}
+
+fn reduce_design_task_closed(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
+    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
+        if !s.trim().is_empty() {
+            acc.last_closed_summary = s.to_string();
+        }
+    }
+}
+
+fn reduce_design_checkpoint(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
+    if let Some(s) = e
+        .data
+        .get("compressed")
+        .and_then(|c| c.get("result"))
+        .and_then(|v| v.as_str())
+    {
+        if !s.trim().is_empty() && acc.last_closed_summary.is_empty() {
+            acc.last_closed_summary = s.to_string();
+        }
+    }
+}
+
+fn reduce_design_task_error(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
+    if let Some(m) = e
+        .data
+        .get("message")
+        .or_else(|| e.data.get("reason"))
+        .and_then(|v| v.as_str())
+    {
+        if !m.trim().is_empty() {
+            acc.last_error = Some(m.to_string());
+        }
+    }
+}
+
+// @table:reducers module=design object=DesignTurnOutput
+static DESIGN_TURN_JOURNAL_REDUCER_TABLE: &[DesignJournalReducerRow] = &[
+    DesignJournalReducerRow { kind: "tool.call", apply: reduce_design_tool_boundary },
+    DesignJournalReducerRow { kind: "tool.result", apply: reduce_design_tool_boundary },
+    DesignJournalReducerRow { kind: "model.text", apply: reduce_design_model_text },
+    DesignJournalReducerRow { kind: "tool.turn_end", apply: reduce_design_turn_end },
+    DesignJournalReducerRow { kind: "task.closed", apply: reduce_design_task_closed },
+    DesignJournalReducerRow { kind: "checkpoint", apply: reduce_design_checkpoint },
+    DesignJournalReducerRow { kind: "task.error", apply: reduce_design_task_error },
+    DesignJournalReducerRow { kind: "task.failed", apply: reduce_design_task_error },
+];
+
+fn fold_design_turn_journal(entries: &[ha_types::JournalEntry]) -> (String, Option<String>) {
+    let mut acc = DesignTurnFoldAcc::default();
+    for e in entries {
+        if let Some(row) = DESIGN_TURN_JOURNAL_REDUCER_TABLE
+            .iter()
+            .find(|r| r.kind == e.kind.as_str())
+        {
+            (row.apply)(&mut acc, e);
+        }
+    }
+    if !acc.current_turn_text.trim().is_empty() {
+        acc.last_non_empty_turn_text = acc.current_turn_text;
+    }
+    let combined_out = if !acc.last_non_empty_turn_text.trim().is_empty() {
+        acc.last_non_empty_turn_text
+    } else if !acc.last_closed_summary.trim().is_empty() {
+        acc.last_closed_summary
+    } else {
+        acc.last_turn_summary
+    };
+    (combined_out, acc.last_error)
+}
+
 impl KernelRuntime {
     fn resolve_project_workspace_cwd(&self, project_id: &str) -> Option<String> {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -996,82 +1100,12 @@ impl KernelRuntime {
             .or_else(|| self.store.rebuild_task_snapshot(&task_id));
 
         let entries = self.store.replay(&self.store.journal_path(&task_id));
-        let mut current_turn_text = String::new();
-        let mut last_non_empty_turn_text = String::new();
-        let mut last_turn_summary = String::new();
-        let mut last_closed_summary = String::new();
-        let mut last_error: Option<String> = None;
-
-        for e in &entries {
-            match e.kind.as_str() {
-                "tool.call" | "tool.result" => {
-                    if !current_turn_text.trim().is_empty() {
-                        last_non_empty_turn_text = current_turn_text.clone();
-                    }
-                    current_turn_text.clear();
-                }
-                "model.text" => {
-                    if let Some(t) = e.data.get("text").and_then(|v| v.as_str()) {
-                        current_turn_text.push_str(t);
-                    }
-                }
-                "tool.turn_end" => {
-                    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
-                        if !s.trim().is_empty() {
-                            last_turn_summary = s.to_string();
-                        }
-                    }
-                }
-                "task.closed" => {
-                    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
-                        if !s.trim().is_empty() {
-                            last_closed_summary = s.to_string();
-                        }
-                    }
-                }
-                "checkpoint" => {
-                    if let Some(s) = e
-                        .data
-                        .get("compressed")
-                        .and_then(|c| c.get("result"))
-                        .and_then(|v| v.as_str())
-                    {
-                        if !s.trim().is_empty() && last_closed_summary.is_empty() {
-                            last_closed_summary = s.to_string();
-                        }
-                    }
-                }
-                "task.error" | "task.failed" => {
-                    if let Some(m) = e
-                        .data
-                        .get("message")
-                        .or_else(|| e.data.get("reason"))
-                        .and_then(|v| v.as_str())
-                    {
-                        if !m.trim().is_empty() {
-                            last_error = Some(m.to_string());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if !current_turn_text.trim().is_empty() {
-            last_non_empty_turn_text = current_turn_text;
-        }
+        let (combined_out, last_error) = fold_design_turn_journal(&entries);
 
         let failed = snap
             .as_ref()
             .map(|s| matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped))
             .unwrap_or(false);
-
-        let combined_out = if !last_non_empty_turn_text.trim().is_empty() {
-            last_non_empty_turn_text
-        } else if !last_closed_summary.trim().is_empty() {
-            last_closed_summary
-        } else {
-            last_turn_summary
-        };
 
         if failed && combined_out.trim().is_empty() {
             return Err(last_error.unwrap_or_else(|| "推理任务执行失败".to_string()));

@@ -10,21 +10,13 @@ mod stall_detect;
 const WATCHDOG_WOKEN_STATE_FILE: &str = "watchdog-woken-state.json";
 const MAX_PERSISTED_WATCHDOG_WOKEN_ENTRIES: usize = 2_048;
 
-fn watchdog_woken_persist_lock() -> &'static std::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| std::sync::Mutex::new(()))
-}
-
 impl KernelRuntime {
     pub(crate) fn load_watchdog_woken_state(data_root: &std::path::Path) -> HashMap<String, String> {
-        let _guard = watchdog_woken_persist_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let path = data_root.join(WATCHDOG_WOKEN_STATE_FILE);
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return HashMap::new();
-        };
-        serde_json::from_str::<HashMap<String, String>>(&raw).unwrap_or_default()
+        ha_store::read_json_document::<HashMap<String, String>>(&path)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     pub(crate) fn persist_watchdog_woken_state(&self) {
@@ -49,16 +41,8 @@ impl KernelRuntime {
                     .collect()
             }
         };
-        let _guard = watchdog_woken_persist_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let path = self.config.data_root.join(WATCHDOG_WOKEN_STATE_FILE);
-        if let Ok(bytes) = serde_json::to_vec_pretty(&snapshot) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
-        }
+        let _ = ha_store::write_json_document(&path, &snapshot);
     }
 
     /// Computes the 4-step Manager Scope Diagnosis for a project (or global scope when `project_id` is None).

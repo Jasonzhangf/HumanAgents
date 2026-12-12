@@ -217,8 +217,8 @@ pub struct KernelRuntime {
     pub(crate) live_turn_contexts: std::sync::Mutex<HashMap<String, LiveTurnContext>>,
     pub(crate) live_turn_cache_cap: usize,
     pub(crate) task_live_stats: RwLock<HashMap<String, TaskLiveStats>>,
-    pub(crate) tickets_cache: RwLock<Option<((u64, u128), Vec<ha_types::TicketRecord>)>>,
-    pub(crate) bugs_cache: RwLock<Option<((u64, u128), Vec<ha_types::BugRecord>)>>,
+    pub(crate) tickets_cache: ha_store::StampedFileCache<Vec<ha_types::TicketRecord>>,
+    pub(crate) bugs_cache: ha_store::StampedFileCache<Vec<ha_types::BugRecord>>,
     event_tx: broadcast::Sender<Value>,
     pub(crate) pending_http_tunnels: std::sync::Mutex<
         HashMap<String, tokio::sync::oneshot::Sender<ha_operators::zterm_bridge_op::ZTermHttpTunnelResponse>>,
@@ -327,8 +327,8 @@ impl KernelRuntime {
             live_turn_contexts: std::sync::Mutex::new(HashMap::new()),
             live_turn_cache_cap,
             task_live_stats: RwLock::new(HashMap::new()),
-            tickets_cache: RwLock::new(None),
-            bugs_cache: RwLock::new(None),
+            tickets_cache: ha_store::StampedFileCache::new(),
+            bugs_cache: ha_store::StampedFileCache::new(),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
             sse_tunnel_tx,
@@ -515,16 +515,6 @@ impl KernelRuntime {
         entries
     }
 
-    pub(crate) fn file_stamp(path: &std::path::Path) -> Option<(u64, u128)> {
-        let meta = std::fs::metadata(path).ok()?;
-        let modified_nanos = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        Some((meta.len(), modified_nanos))
-    }
 
     pub fn tasks_version(&self) -> u64 {
         self.tasks_version
