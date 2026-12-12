@@ -1,15 +1,6 @@
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-
-static DISPATCH_LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
-fn dispatch_log_lock() -> &'static Mutex<()> {
-    DISPATCH_LOG_LOCK.get_or_init(|| Mutex::new(()))
-}
 
 /// Compact, concurrency-safe dispatch chain log event persisted under
 /// `<data_root>/logs/dispatch/YYYY-MM-DD.jsonl`.
@@ -40,7 +31,7 @@ pub struct DispatchLogEvent {
     pub summary: Option<String>,
 }
 
-/// Appends a single `DispatchLogEvent` line under a process-wide mutex so
+/// Appends a single `DispatchLogEvent` line under the shared per-path mutex so
 /// high-concurrency waves never interleave bytes on disk.
 pub fn append_dispatch_event(data_root: &Path, event: &DispatchLogEvent) {
     let dir = data_root.join("logs").join("dispatch");
@@ -50,14 +41,7 @@ pub fn append_dispatch_event(data_root: &Path, event: &DispatchLogEvent) {
         .filter(|s| s.len() == 10)
         .unwrap_or("unknown");
     let path = dir.join(format!("{day}.jsonl"));
-    let Ok(line) = serde_json::to_string(event) else {
-        return;
-    };
-    let _guard = dispatch_log_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(f, "{line}");
-    }
+    let _ = ha_types::append_jsonl_line(&path, event);
 }
 
 /// Loads recent dispatch events (newest first), optionally filtered by `root_task_id`.

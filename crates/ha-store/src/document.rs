@@ -3,23 +3,11 @@
 //! Eliminates dual-track raw JSON writes, process-global `OnceLock` mutex duplication,
 //! and orphaned `<stem>.tmp-*` files on interrupted writes (BUG-proj-787818a8-0019).
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::path::Path;
+use std::sync::RwLock;
 use std::time::UNIX_EPOCH;
 
-pub use ha_types::cleanup_stale_atomic_tmp_files;
-
-fn document_path_lock(path: &Path) -> Arc<Mutex<()>> {
-    static DOC_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let map = DOC_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        guard
-            .entry(path.to_path_buf())
-            .or_insert_with(|| Arc::new(Mutex::new(()))),
-    )
-}
+pub use ha_types::{cleanup_stale_atomic_tmp_files, with_path_lock};
 
 fn write_file_atomic_unlocked(path: &Path, content: &str) -> std::io::Result<()> {
     ha_types::atomic_write_str(path, content)
@@ -28,9 +16,7 @@ fn write_file_atomic_unlocked(path: &Path, content: &str) -> std::io::Result<()>
 /// Atomically writes UTF-8 text to `path` under a per-path mutex with `fsync` + atomic rename,
 /// automatically reaping any stale `.tmp-*` orphans for `path`.
 pub fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
-    let lock = document_path_lock(path);
-    let _write_guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    write_file_atomic_unlocked(path, content)
+    with_path_lock(path, || write_file_atomic_unlocked(path, content))
 }
 
 /// Atomically serializes `value` as pretty JSON and writes it to `path` via `ha-store`.
@@ -60,9 +46,7 @@ fn read_json_document_unlocked<T: serde::de::DeserializeOwned>(
 pub fn read_json_document<T: serde::de::DeserializeOwned>(
     path: &Path,
 ) -> std::io::Result<Option<T>> {
-    let lock = document_path_lock(path);
-    let _read_guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    read_json_document_unlocked(path)
+    with_path_lock(path, || read_json_document_unlocked(path))
 }
 
 /// Atomic read-modify-write on a JSON document under the per-path mutex (falls back to `T::default()`
@@ -75,19 +59,19 @@ pub fn mutate_json_document<T, R>(
 where
     T: serde::Serialize + serde::de::DeserializeOwned + Default,
 {
-    let lock = document_path_lock(path);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let mut state = read_json_document_unlocked::<T>(path)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let (should_write, out) = f(&mut state);
-    if should_write {
-        let raw = serde_json::to_string_pretty(&state)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        write_file_atomic_unlocked(path, &raw)?;
-    }
-    Ok(out)
+    with_path_lock(path, || {
+        let mut state = read_json_document_unlocked::<T>(path)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let (should_write, out) = f(&mut state);
+        if should_write {
+            let raw = serde_json::to_string_pretty(&state)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            write_file_atomic_unlocked(path, &raw)?;
+        }
+        Ok(out)
+    })
 }
 
 /// Computes a deterministic `(byte_len, modified_unix_nanos)` stamp for cache invalidation.
@@ -160,6 +144,7 @@ impl<T> StampedFileCache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::time::Duration;
     use serde_json::{json, Value};
 

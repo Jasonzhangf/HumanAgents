@@ -1,14 +1,76 @@
-//! Canonical zero-dependency atomic file write & stale `.tmp*` orphan reaper shared across all crates.
-//! Eliminates scattered manual `.tmp + fs::rename` implementations in `ha-config`, `ha-store`,
-//! `ha-operators`, and `ha-server` while respecting unidirectional crate layering.
+//! Canonical zero-dependency atomic file write, per-path process lock, concurrency-safe JSONL
+//! append, and stale `.tmp*` orphan reaper shared across all crates.
+//! Eliminates scattered manual `.tmp + fs::rename` implementations and module-global `OnceLock`
+//! file locks in `ha-config`, `ha-store`, `ha-operators`, `ha-runtime`, and `ha-server`.
 
+use std::collections::HashMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 pub const DEFAULT_STALE_TMP_MIN_AGE: Duration = Duration::from_secs(60);
+
+/// Returns a deterministic per-path process mutex so concurrent threads mutating or appending
+/// to the same file serialize cleanly without blocking unrelated file paths.
+pub fn path_mutex(path: &Path) -> Arc<Mutex<()>> {
+    static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = PATH_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+/// Executes `f` while holding the per-path mutex for `path`.
+pub fn with_path_lock<R>(path: &Path, f: impl FnOnce() -> R) -> R {
+    let lock = path_mutex(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
+/// Appends one serialized JSON line (`record` + `\n`) to `path` under `with_path_lock(path, ...)`,
+/// creating parent directories if needed and optionally applying `unix_mode` permissions.
+pub fn append_jsonl_line_with_mode<T: serde::Serialize + ?Sized>(
+    path: &Path,
+    record: &T,
+    unix_mode: Option<u32>,
+) -> std::io::Result<()> {
+    let mut line = serde_json::to_string(record)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    line.push('\n');
+    with_path_lock(path, || {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        f.write_all(line.as_bytes())?;
+        #[cfg(unix)]
+        if let Some(mode) = unix_mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+        }
+        #[cfg(not(unix))]
+        let _ = unix_mode;
+        Ok(())
+    })
+}
+
+pub fn append_jsonl_line<T: serde::Serialize + ?Sized>(
+    path: &Path,
+    record: &T,
+) -> std::io::Result<()> {
+    append_jsonl_line_with_mode(path, record, None)
+}
 
 /// Sweeps stale temporary sibling files (`<stem>.tmp-*` and `<file_name>.tmp*`) older than
 /// `min_age` in `path`'s parent directory so hard-killed mid-`fsync` writes never accumulate.

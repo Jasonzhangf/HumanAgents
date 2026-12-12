@@ -3,6 +3,8 @@
  * Exports the shared pure task projection primitives consumed by components and views.
  */
 import {
+  esc,
+  formatTimelineTimestamp,
   isTaskActiveRun,
   isTaskFailed,
   isTaskLiveOrReview,
@@ -11,9 +13,7 @@ import {
   isTaskWaitingOrBlocked,
 } from './op-table.js';
 
-export function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
+export { esc };
 
 export function normalizeText(raw) {
   const text = String(raw || '').trim();
@@ -102,18 +102,7 @@ export function computeProjectStats(tasks, serverStats = {}) {
 }
 
 export function formatTimelineTime(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
-  const pad = (n) => String(n).padStart(2, '0');
-  const now = new Date();
-  const sameDay = d.getFullYear() === now.getFullYear()
-    && d.getMonth() === now.getMonth()
-    && d.getDate() === now.getDate();
-  if (sameDay) {
-    return `今日 ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  }
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return formatTimelineTimestamp(iso, 'smartToday');
 }
 
 export function sortNewestFirst(list, getTs = (x) => x?.updatedAt || x?.createdAt || x?.ts, getSeq = (x) => x?.seq || 0) {

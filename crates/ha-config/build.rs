@@ -25,6 +25,7 @@ fn main() {
     let compiled_dir = out_dir.join("compiled_prompts");
     fs::create_dir_all(&compiled_dir).expect("create compiled_prompts dir");
 
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/prompt_table.rs");
     println!("cargo:rerun-if-changed=src/op_contract_table.rs");
 

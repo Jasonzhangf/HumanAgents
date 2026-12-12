@@ -4,7 +4,7 @@
 //! `call.arguments.get(...).and_then(...)` extraction chains across all 61 kernel runtime tools.
 use crate::KernelRuntime;
 use ha_types::{FileChangeRecord, TaskSnapshot, ToolCall, ToolResult, DEFAULT_GLOBAL_PROJECT_ID};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
@@ -20,91 +20,7 @@ mod task_create;
 mod task_mutate;
 mod ticket_bug;
 
-#[derive(Clone, Copy)]
-pub(super) struct ToolArgs<'a>(pub &'a BTreeMap<String, Value>);
-
-impl<'a> ToolArgs<'a> {
-    pub fn raw(&self, k: &str) -> Option<&'a Value> {
-        self.0.get(k)
-    }
-    pub fn has_any(&self, keys: &[&str]) -> bool {
-        keys.iter().any(|k| self.0.contains_key(*k))
-    }
-    pub fn str(&self, k: &str) -> Option<&'a str> {
-        self.0.get(k).and_then(Value::as_str)
-    }
-    pub fn str_or(&self, k: &str, def: &'a str) -> &'a str {
-        self.str(k).unwrap_or(def)
-    }
-    pub fn trimmed(&self, k: &str) -> Option<&'a str> {
-        self.str(k).map(str::trim).filter(|s| !s.is_empty())
-    }
-    pub fn trimmed_or(&self, k: &str, def: &'a str) -> &'a str {
-        self.trimmed(k).unwrap_or(def)
-    }
-    pub fn alias_str(&self, keys: &[&str]) -> Option<&'a str> {
-        keys.iter().find_map(|k| self.str(k))
-    }
-    pub fn alias_trimmed(&self, keys: &[&str]) -> Option<&'a str> {
-        keys.iter().find_map(|k| self.trimmed(k))
-    }
-    pub fn bool(&self, k: &str) -> Option<bool> {
-        self.0.get(k).and_then(Value::as_bool)
-    }
-    pub fn bool_or(&self, k: &str, def: bool) -> bool {
-        self.bool(k).unwrap_or(def)
-    }
-    pub fn alias_bool_or(&self, keys: &[&str], def: bool) -> bool {
-        keys.iter().find_map(|k| self.bool(k)).unwrap_or(def)
-    }
-    pub fn u64(&self, k: &str) -> Option<u64> {
-        self.0.get(k).and_then(Value::as_u64)
-    }
-    pub fn u64_or(&self, k: &str, def: u64) -> u64 {
-        self.u64(k).unwrap_or(def)
-    }
-    pub fn alias_u64(&self, keys: &[&str]) -> Option<u64> {
-        keys.iter().find_map(|k| self.u64(k))
-    }
-    pub fn str_vec(&self, k: &str) -> Vec<String> {
-        self.0
-            .get(k)
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-            .unwrap_or_default()
-    }
-    pub fn option_labels(&self, k: &str) -> Vec<String> {
-        self.0
-            .get(k)
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        item.as_str()
-                            .or_else(|| item.get("label").and_then(Value::as_str))
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-    pub fn parse<T: DeserializeOwned>(&self, k: &str) -> Option<T> {
-        self.0.get(k).and_then(|v| serde_json::from_value(v.clone()).ok())
-    }
-    pub fn parse_strict<T: DeserializeOwned>(&self, k: &str) -> Result<Option<T>, String> {
-        match self.0.get(k) {
-            Some(v) => serde_json::from_value(v.clone())
-                .map(Some)
-                .map_err(|e| format!("{k} 格式错误：{e}")),
-            None => Ok(None),
-        }
-    }
-    pub fn to_value(&self) -> Value {
-        serde_json::to_value(self.0).unwrap_or_default()
-    }
-}
+pub(super) type ToolArgs<'a> = ha_types::JsonOpArgs<'a, BTreeMap<String, Value>>;
 
 #[derive(Clone, Copy)]
 pub(super) struct KernelToolCtx<'a> {
@@ -247,7 +163,7 @@ impl KernelRuntime {
             snap,
             holder,
             call,
-            args: ToolArgs(&call.arguments),
+            args: ha_types::JsonOpArgs(&call.arguments),
             turn_file_changes,
         };
         let outcome = match *handler {

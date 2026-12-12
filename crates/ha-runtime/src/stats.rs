@@ -8,11 +8,7 @@ use ha_types::{ConsoleAgentRole, TaskSnapshot};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
-
-static USAGE_LEDGER_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,20 +106,10 @@ impl KernelRuntime {
     }
 
     pub fn load_known_cache_patterns(&self) -> Vec<KnownCachePattern> {
-        let path = self.known_cache_patterns_path();
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Vec::new();
-        };
-        serde_json::from_str::<Vec<KnownCachePattern>>(&raw).unwrap_or_default()
-    }
-
-    fn save_known_cache_patterns(&self, items: &[KnownCachePattern]) -> Result<(), String> {
-        let path = self.known_cache_patterns_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let body = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
-        std::fs::write(&path, body).map_err(|e| e.to_string())
+        ha_store::read_json_document::<Vec<KnownCachePattern>>(&self.known_cache_patterns_path())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     pub fn upsert_known_cache_pattern(
@@ -138,11 +124,6 @@ impl KernelRuntime {
         if scope.is_empty() || target_key.is_empty() {
             return Err("scope and targetKey are required".to_string());
         }
-        let _guard = USAGE_LEDGER_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut items = self.load_known_cache_patterns();
         let id = format!("{scope}:{target_key}");
         let entry = KnownCachePattern {
             id: id.clone(),
@@ -155,13 +136,18 @@ impl KernelRuntime {
             },
             created_at: Utc::now().to_rfc3339(),
         };
-        if let Some(existing) = items.iter_mut().find(|x| x.id == id) {
-            *existing = entry.clone();
-        } else {
-            items.push(entry.clone());
-        }
-        self.save_known_cache_patterns(&items)?;
-        Ok(entry)
+        ha_store::mutate_json_document::<Vec<KnownCachePattern>, KnownCachePattern>(
+            &self.known_cache_patterns_path(),
+            |items| {
+                if let Some(existing) = items.iter_mut().find(|x| x.id == id) {
+                    *existing = entry.clone();
+                } else {
+                    items.push(entry.clone());
+                }
+                (true, entry)
+            },
+        )
+        .map_err(|e| e.to_string())
     }
 
     pub fn remove_known_cache_pattern(&self, id: &str) -> Result<bool, String> {
@@ -169,18 +155,16 @@ impl KernelRuntime {
         if id.is_empty() {
             return Err("id is required".to_string());
         }
-        let _guard = USAGE_LEDGER_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut items = self.load_known_cache_patterns();
-        let before = items.len();
-        items.retain(|x| x.id != id);
-        let removed = items.len() != before;
-        if removed {
-            self.save_known_cache_patterns(&items)?;
-        }
-        Ok(removed)
+        ha_store::mutate_json_document::<Vec<KnownCachePattern>, bool>(
+            &self.known_cache_patterns_path(),
+            |items| {
+                let before = items.len();
+                items.retain(|x| x.id != id);
+                let removed = items.len() != before;
+                (removed, removed)
+            },
+        )
+        .map_err(|e| e.to_string())
     }
 
     pub fn record_model_usage(&self, rec: &UsageLedgerRecord) {
@@ -207,23 +191,7 @@ impl KernelRuntime {
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             );
         }
-        let path = self.usage_ledger_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(line) = serde_json::to_string(rec) {
-            let _guard = USAGE_LEDGER_LOCK
-                .get_or_init(|| Mutex::new(()))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-            {
-                let _ = writeln!(f, "{line}");
-            }
-        }
+        let _ = ha_types::append_jsonl_line(&self.usage_ledger_path(), rec);
     }
 
     fn load_historical_debug_records(&self, cutoff_ms: i64) -> Vec<UsageLedgerRecord> {
