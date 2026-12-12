@@ -1,17 +1,16 @@
-//! Pure Table-Driven FSM Operators for Stall Watchdog (`detect_stalled_active_tasks`)
-//! and Zombie Internal Coordination Recovery (`detect_zombie_lifecycle_tasks`).
-//!
-//! Strict separation:
-//! 1. State classification (`classify_stall_watchdog_state` / `classify_zombie_coord_state`)
-//! 2. Declarative static transition tables (`STALL_WATCHDOG_TRANSITIONS` / `ZOMBIE_COORD_TRANSITIONS`)
-//! 3. Transition evaluation strictly via `table_engine` (zero IO, fail-closed).
+//! Pure Table-Driven FSM & Decision Operators for:
+//! 1. Active Running Task Stall Watchdog (`detect_stalled_active_tasks`)
+//! 2. Zombie Internal Blocked & Non-Blocked Lifecycle Recovery (`detect_zombie_lifecycle_tasks`)
+//! 3. 5-Phase State-Anomaly & Child-Wave Settlement Sweep (`inspect_task_anomalies`)
 
 use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
 use super::EnabledOp;
+use ha_types::{TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
 
 pub const STALL_MAX_SELF_WAKES: u32 = 2;
 pub const ZOMBIE_COORD_MAX_WAKES: u32 = 2;
+pub const ANOMALY_WAVE_FRESHNESS_SECS: i64 = 86_400;
 
 // ---------------------------------------------------------------------------
 // 1. Active Running Task Stall Watchdog FSM
@@ -324,6 +323,484 @@ pub fn evaluate_zombie_coord_step(
     (state, op, next)
 }
 
+// ---------------------------------------------------------------------------
+// 3. Zombie Non-Blocked Lifecycle Recovery Table (`ReadyForReview` & `Queued`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZombieNonBlockedAction {
+    Skip,
+    WakeAliveParentForReview,
+    CoalesceExplicitHubReviewNotice,
+    CoalesceExplicitHubFailedDepNotice,
+    ReEnqueueDroppedQueuedTask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZombieNonBlockedFacts {
+    pub is_ready_for_review: bool,
+    pub is_queued: bool,
+    pub has_live_children: bool,
+    pub already_deduped: bool,
+    pub has_alive_parent: bool,
+    pub has_failed_deps: bool,
+    pub in_queue: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZombieNonBlockedRule {
+    pub is_ready_for_review: Option<bool>,
+    pub is_queued: Option<bool>,
+    pub has_live_children: Option<bool>,
+    pub already_deduped: Option<bool>,
+    pub has_alive_parent: Option<bool>,
+    pub has_failed_deps: Option<bool>,
+    pub in_queue: Option<bool>,
+    pub action: ZombieNonBlockedAction,
+}
+
+// @table:decisions object=ZombieLifecycleNonBlocked module=stall-watchdog
+pub const ZOMBIE_NON_BLOCKED_RECOVERY_TABLE: &[ZombieNonBlockedRule] = &[
+    // ReadyForReview with live children cannot close yet -> Skip.
+    ZombieNonBlockedRule {
+        is_ready_for_review: Some(true),
+        is_queued: None,
+        has_live_children: Some(true),
+        already_deduped: None,
+        has_alive_parent: None,
+        has_failed_deps: None,
+        in_queue: None,
+        action: ZombieNonBlockedAction::Skip,
+    },
+    // ReadyForReview already deduped for this updated_at -> Skip.
+    ZombieNonBlockedRule {
+        is_ready_for_review: Some(true),
+        is_queued: None,
+        has_live_children: Some(false),
+        already_deduped: Some(true),
+        has_alive_parent: None,
+        has_failed_deps: None,
+        in_queue: None,
+        action: ZombieNonBlockedAction::Skip,
+    },
+    // ReadyForReview with alive parent -> wake parent directly via append-only task.input.
+    ZombieNonBlockedRule {
+        is_ready_for_review: Some(true),
+        is_queued: None,
+        has_live_children: Some(false),
+        already_deduped: Some(false),
+        has_alive_parent: Some(true),
+        has_failed_deps: None,
+        in_queue: None,
+        action: ZombieNonBlockedAction::WakeAliveParentForReview,
+    },
+    // ReadyForReview orphan (no alive parent) -> coalesce notice onto project Explicit/CEO hub.
+    ZombieNonBlockedRule {
+        is_ready_for_review: Some(true),
+        is_queued: None,
+        has_live_children: Some(false),
+        already_deduped: Some(false),
+        has_alive_parent: Some(false),
+        has_failed_deps: None,
+        in_queue: None,
+        action: ZombieNonBlockedAction::CoalesceExplicitHubReviewNotice,
+    },
+    // Queued with failed/stopped upstream dependency, already notified -> Skip.
+    ZombieNonBlockedRule {
+        is_ready_for_review: Some(false),
+        is_queued: Some(true),
+        has_live_children: None,
+        already_deduped: Some(true),
+        has_alive_parent: None,
+        has_failed_deps: Some(true),
+        in_queue: None,
+        action: ZombieNonBlockedAction::Skip,
+    },
+    // Queued with failed/stopped upstream dependency, first time -> coalesce notice onto Explicit/CEO hub.
+    ZombieNonBlockedRule {
+        is_ready_for_review: Some(false),
+        is_queued: Some(true),
+        has_live_children: None,
+        already_deduped: Some(false),
+        has_alive_parent: None,
+        has_failed_deps: Some(true),
+        in_queue: None,
+        action: ZombieNonBlockedAction::CoalesceExplicitHubFailedDepNotice,
+    },
+    // Queued without failed dependencies and dropped from memory queue -> re-enqueue.
+    ZombieNonBlockedRule {
+        is_ready_for_review: Some(false),
+        is_queued: Some(true),
+        has_live_children: None,
+        already_deduped: None,
+        has_alive_parent: None,
+        has_failed_deps: Some(false),
+        in_queue: Some(false),
+        action: ZombieNonBlockedAction::ReEnqueueDroppedQueuedTask,
+    },
+    // Default -> Skip.
+    ZombieNonBlockedRule {
+        is_ready_for_review: None,
+        is_queued: None,
+        has_live_children: None,
+        already_deduped: None,
+        has_alive_parent: None,
+        has_failed_deps: None,
+        in_queue: None,
+        action: ZombieNonBlockedAction::Skip,
+    },
+];
+
+pub fn evaluate_zombie_non_blocked_recovery(
+    facts: ZombieNonBlockedFacts,
+) -> ZombieNonBlockedAction {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    ZOMBIE_NON_BLOCKED_RECOVERY_TABLE
+        .iter()
+        .find(|r| {
+            m(r.is_ready_for_review, facts.is_ready_for_review)
+                && m(r.is_queued, facts.is_queued)
+                && m(r.has_live_children, facts.has_live_children)
+                && m(r.already_deduped, facts.already_deduped)
+                && m(r.has_alive_parent, facts.has_alive_parent)
+                && m(r.has_failed_deps, facts.has_failed_deps)
+                && m(r.in_queue, facts.in_queue)
+        })
+        .map(|r| r.action)
+        .unwrap_or(ZombieNonBlockedAction::Skip)
+}
+
+// ---------------------------------------------------------------------------
+// 4. 5-Phase Anomaly Repair Decision Tables (`inspect_task_anomalies`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrphanLivePoolAction {
+    Skip,
+    NotifyHolderOnly,
+    NotifyHolderAndCreator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrphanLivePoolFacts {
+    pub archived: bool,
+    pub is_stage_closed: bool,
+    pub is_orphan_live_candidate: bool,
+    pub in_active_or_queue: bool,
+    pub already_notified: bool,
+    pub has_distinct_creator: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanLivePoolRule {
+    pub archived: Option<bool>,
+    pub is_stage_closed: Option<bool>,
+    pub is_orphan_live_candidate: Option<bool>,
+    pub in_active_or_queue: Option<bool>,
+    pub already_notified: Option<bool>,
+    pub has_distinct_creator: Option<bool>,
+    pub action: OrphanLivePoolAction,
+}
+
+// @table:decisions object=OrphanLivePoolAnomaly module=stall-watchdog
+pub const ORPHAN_LIVE_POOL_ANOMALY_TABLE: &[OrphanLivePoolRule] = &[
+    OrphanLivePoolRule {
+        archived: Some(false),
+        is_stage_closed: Some(false),
+        is_orphan_live_candidate: Some(true),
+        in_active_or_queue: Some(false),
+        already_notified: Some(false),
+        has_distinct_creator: Some(true),
+        action: OrphanLivePoolAction::NotifyHolderAndCreator,
+    },
+    OrphanLivePoolRule {
+        archived: Some(false),
+        is_stage_closed: Some(false),
+        is_orphan_live_candidate: Some(true),
+        in_active_or_queue: Some(false),
+        already_notified: Some(false),
+        has_distinct_creator: Some(false),
+        action: OrphanLivePoolAction::NotifyHolderOnly,
+    },
+    OrphanLivePoolRule {
+        archived: None,
+        is_stage_closed: None,
+        is_orphan_live_candidate: None,
+        in_active_or_queue: None,
+        already_notified: None,
+        has_distinct_creator: None,
+        action: OrphanLivePoolAction::Skip,
+    },
+];
+
+pub fn evaluate_orphan_live_pool_anomaly(facts: OrphanLivePoolFacts) -> OrphanLivePoolAction {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    ORPHAN_LIVE_POOL_ANOMALY_TABLE
+        .iter()
+        .find(|r| {
+            m(r.archived, facts.archived)
+                && m(r.is_stage_closed, facts.is_stage_closed)
+                && m(r.is_orphan_live_candidate, facts.is_orphan_live_candidate)
+                && m(r.in_active_or_queue, facts.in_active_or_queue)
+                && m(r.already_notified, facts.already_notified)
+                && m(r.has_distinct_creator, facts.has_distinct_creator)
+        })
+        .map(|r| r.action)
+        .unwrap_or(OrphanLivePoolAction::Skip)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbnormalChildAlertAction {
+    Skip,
+    AlertParentImmediate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbnormalChildAlertFacts {
+    pub child_archived: bool,
+    pub is_abnormal_child_status: bool,
+    pub has_open_parent: bool,
+    pub already_notified: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbnormalChildAlertRule {
+    pub child_archived: Option<bool>,
+    pub is_abnormal_child_status: Option<bool>,
+    pub has_open_parent: Option<bool>,
+    pub already_notified: Option<bool>,
+    pub action: AbnormalChildAlertAction,
+}
+
+// @table:decisions object=AbnormalChildAlert module=stall-watchdog
+pub const ABNORMAL_CHILD_ALERT_TABLE: &[AbnormalChildAlertRule] = &[
+    AbnormalChildAlertRule {
+        child_archived: Some(false),
+        is_abnormal_child_status: Some(true),
+        has_open_parent: Some(true),
+        already_notified: Some(false),
+        action: AbnormalChildAlertAction::AlertParentImmediate,
+    },
+    AbnormalChildAlertRule {
+        child_archived: None,
+        is_abnormal_child_status: None,
+        has_open_parent: None,
+        already_notified: None,
+        action: AbnormalChildAlertAction::Skip,
+    },
+];
+
+pub fn evaluate_abnormal_child_alert(facts: AbnormalChildAlertFacts) -> AbnormalChildAlertAction {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    ABNORMAL_CHILD_ALERT_TABLE
+        .iter()
+        .find(|r| {
+            m(r.child_archived, facts.child_archived)
+                && m(r.is_abnormal_child_status, facts.is_abnormal_child_status)
+                && m(r.has_open_parent, facts.has_open_parent)
+                && m(r.already_notified, facts.already_notified)
+        })
+        .map(|r| r.action)
+        .unwrap_or(AbnormalChildAlertAction::Skip)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildWaveSettlementAction {
+    Skip,
+    ScheduleActivePendingRequeue,
+    WakeAndEnqueueParent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildWaveSettlementFacts {
+    pub parent_eligible: bool,
+    pub all_children_settled: bool,
+    pub within_freshness_window: bool,
+    pub wave_already_woken: bool,
+    pub parent_in_active: bool,
+    pub parent_in_queue: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildWaveSettlementRule {
+    pub parent_eligible: Option<bool>,
+    pub all_children_settled: Option<bool>,
+    pub within_freshness_window: Option<bool>,
+    pub wave_already_woken: Option<bool>,
+    pub parent_in_active: Option<bool>,
+    pub parent_in_queue: Option<bool>,
+    pub action: ChildWaveSettlementAction,
+}
+
+// @table:decisions object=ChildWaveSettlement module=stall-watchdog
+pub const CHILD_WAVE_SETTLEMENT_TABLE: &[ChildWaveSettlementRule] = &[
+    ChildWaveSettlementRule {
+        parent_eligible: Some(true),
+        all_children_settled: Some(true),
+        within_freshness_window: Some(true),
+        wave_already_woken: Some(false),
+        parent_in_active: Some(true),
+        parent_in_queue: None,
+        action: ChildWaveSettlementAction::ScheduleActivePendingRequeue,
+    },
+    ChildWaveSettlementRule {
+        parent_eligible: Some(true),
+        all_children_settled: Some(true),
+        within_freshness_window: Some(true),
+        wave_already_woken: Some(false),
+        parent_in_active: Some(false),
+        parent_in_queue: Some(false),
+        action: ChildWaveSettlementAction::WakeAndEnqueueParent,
+    },
+    ChildWaveSettlementRule {
+        parent_eligible: None,
+        all_children_settled: None,
+        within_freshness_window: None,
+        wave_already_woken: None,
+        parent_in_active: None,
+        parent_in_queue: None,
+        action: ChildWaveSettlementAction::Skip,
+    },
+];
+
+pub fn is_parent_eligible_for_child_wave_wakeup(
+    archived: bool,
+    stage: Option<TaskStage>,
+    status: TaskStatus,
+) -> bool {
+    !archived
+        && stage != Some(TaskStage::Closed)
+        && !status.is_terminal()
+        && !matches!(
+            status,
+            TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview
+        )
+}
+
+pub fn is_child_status_settled_for_wave(status: TaskStatus) -> bool {
+    matches!(
+        status,
+        TaskStatus::Succeeded
+            | TaskStatus::ReadyForReview
+            | TaskStatus::Failed
+            | TaskStatus::Stopped
+            | TaskStatus::Blocked
+    )
+}
+
+pub fn evaluate_child_wave_settlement(
+    facts: ChildWaveSettlementFacts,
+) -> ChildWaveSettlementAction {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    CHILD_WAVE_SETTLEMENT_TABLE
+        .iter()
+        .find(|r| {
+            m(r.parent_eligible, facts.parent_eligible)
+                && m(r.all_children_settled, facts.all_children_settled)
+                && m(r.within_freshness_window, facts.within_freshness_window)
+                && m(r.wave_already_woken, facts.wave_already_woken)
+                && m(r.parent_in_active, facts.parent_in_active)
+                && m(r.parent_in_queue, facts.parent_in_queue)
+        })
+        .map(|r| r.action)
+        .unwrap_or(ChildWaveSettlementAction::Skip)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewWakeupCandidateAction {
+    Skip,
+    WakeDirectExplicitOwner,
+    HandoffAndWakeFallbackExplicitHub,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewWakeupCandidateFacts {
+    pub eligible_orphan_review_status: bool,
+    pub parent_cannot_wake: bool,
+    pub in_active_or_queue: bool,
+    pub owner_is_user_facing: bool,
+    pub is_top_level_empty_owner: bool,
+    pub within_freshness_window: bool,
+    pub already_woken_for_epoch: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewWakeupCandidateRule {
+    pub eligible_orphan_review_status: Option<bool>,
+    pub parent_cannot_wake: Option<bool>,
+    pub in_active_or_queue: Option<bool>,
+    pub owner_is_user_facing: Option<bool>,
+    pub is_top_level_empty_owner: Option<bool>,
+    pub within_freshness_window: Option<bool>,
+    pub already_woken_for_epoch: Option<bool>,
+    pub action: ReviewWakeupCandidateAction,
+}
+
+// @table:decisions object=ReviewWakeupCandidate module=stall-watchdog
+pub const REVIEW_WAKEUP_CANDIDATE_TABLE: &[ReviewWakeupCandidateRule] = &[
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(true),
+        parent_cannot_wake: Some(true),
+        in_active_or_queue: Some(false),
+        owner_is_user_facing: Some(true),
+        is_top_level_empty_owner: None,
+        within_freshness_window: Some(true),
+        already_woken_for_epoch: Some(false),
+        action: ReviewWakeupCandidateAction::WakeDirectExplicitOwner,
+    },
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(true),
+        parent_cannot_wake: Some(true),
+        in_active_or_queue: Some(false),
+        owner_is_user_facing: Some(false),
+        is_top_level_empty_owner: Some(false),
+        within_freshness_window: Some(true),
+        already_woken_for_epoch: Some(false),
+        action: ReviewWakeupCandidateAction::HandoffAndWakeFallbackExplicitHub,
+    },
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: None,
+        parent_cannot_wake: None,
+        in_active_or_queue: None,
+        owner_is_user_facing: None,
+        is_top_level_empty_owner: None,
+        within_freshness_window: None,
+        already_woken_for_epoch: None,
+        action: ReviewWakeupCandidateAction::Skip,
+    },
+];
+
+pub fn evaluate_review_wakeup_candidate(
+    facts: ReviewWakeupCandidateFacts,
+) -> ReviewWakeupCandidateAction {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    REVIEW_WAKEUP_CANDIDATE_TABLE
+        .iter()
+        .find(|r| {
+            m(
+                r.eligible_orphan_review_status,
+                facts.eligible_orphan_review_status,
+            ) && m(r.parent_cannot_wake, facts.parent_cannot_wake)
+                && m(r.in_active_or_queue, facts.in_active_or_queue)
+                && m(r.owner_is_user_facing, facts.owner_is_user_facing)
+                && m(r.is_top_level_empty_owner, facts.is_top_level_empty_owner)
+                && m(r.within_freshness_window, facts.within_freshness_window)
+                && m(r.already_woken_for_epoch, facts.already_woken_for_epoch)
+        })
+        .map(|r| r.action)
+        .unwrap_or(ReviewWakeupCandidateAction::Skip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,5 +916,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn anomaly_and_zombie_decision_tables_cover_all_combinations_deterministically() {
+        assert_eq!(
+            evaluate_orphan_live_pool_anomaly(OrphanLivePoolFacts {
+                archived: false,
+                is_stage_closed: false,
+                is_orphan_live_candidate: true,
+                in_active_or_queue: false,
+                already_notified: false,
+                has_distinct_creator: true,
+            }),
+            OrphanLivePoolAction::NotifyHolderAndCreator
+        );
+        assert_eq!(
+            evaluate_child_wave_settlement(ChildWaveSettlementFacts {
+                parent_eligible: true,
+                all_children_settled: true,
+                within_freshness_window: true,
+                wave_already_woken: false,
+                parent_in_active: true,
+                parent_in_queue: false,
+            }),
+            ChildWaveSettlementAction::ScheduleActivePendingRequeue
+        );
+        assert_eq!(
+            evaluate_child_wave_settlement(ChildWaveSettlementFacts {
+                parent_eligible: true,
+                all_children_settled: true,
+                within_freshness_window: true,
+                wave_already_woken: false,
+                parent_in_active: false,
+                parent_in_queue: false,
+            }),
+            ChildWaveSettlementAction::WakeAndEnqueueParent
+        );
+        assert_eq!(
+            evaluate_review_wakeup_candidate(ReviewWakeupCandidateFacts {
+                eligible_orphan_review_status: true,
+                parent_cannot_wake: true,
+                in_active_or_queue: false,
+                owner_is_user_facing: false,
+                is_top_level_empty_owner: false,
+                within_freshness_window: true,
+                already_woken_for_epoch: false,
+            }),
+            ReviewWakeupCandidateAction::HandoffAndWakeFallbackExplicitHub
+        );
+        assert_eq!(
+            evaluate_zombie_non_blocked_recovery(ZombieNonBlockedFacts {
+                is_ready_for_review: false,
+                is_queued: true,
+                has_live_children: false,
+                already_deduped: false,
+                has_alive_parent: false,
+                has_failed_deps: false,
+                in_queue: false,
+            }),
+            ZombieNonBlockedAction::ReEnqueueDroppedQueuedTask
+        );
     }
 }

@@ -1,7 +1,8 @@
 use ha_types::{
-    default_explicit_agent_for_project, is_global_project, sibling_agent_key, ApprovalKind,
-    ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY,
+    default_explicit_agent_for_project, is_ceo_agent, is_global_project, project_id_from_agent_key,
+    sibling_agent_key, ApprovalKind, ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY,
 };
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalNoticeTemplateRow {
@@ -59,6 +60,517 @@ pub fn format_approval_notice(
     )
 }
 
+// ---------------------------------------------------------------------------
+// 1. Declarative Manager Approver & Origin Hub Normalization Tables
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagerApproverAction {
+    KeepHuman,
+    KeepCandidate,
+    CandidateProjectExplicit,
+    FallbackProjectExplicit,
+    GlobalCeo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagerApproverFacts {
+    pub is_human_literal: bool,
+    pub is_scoped_non_framework_agent: bool,
+    pub candidate_is_explicit_or_ceo: bool,
+    pub candidate_has_non_global_project: bool,
+    pub has_non_global_fallback_project: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagerApproverRule {
+    pub is_human_literal: Option<bool>,
+    pub is_scoped_non_framework_agent: Option<bool>,
+    pub candidate_is_explicit_or_ceo: Option<bool>,
+    pub candidate_has_non_global_project: Option<bool>,
+    pub has_non_global_fallback_project: Option<bool>,
+    pub action: ManagerApproverAction,
+}
+
+// @table:decisions object=ManagerApproverNormalization module=escalation
+pub const MANAGER_APPROVER_NORMALIZATION_TABLE: &[ManagerApproverRule] = &[
+    ManagerApproverRule {
+        is_human_literal: Some(true),
+        is_scoped_non_framework_agent: None,
+        candidate_is_explicit_or_ceo: None,
+        candidate_has_non_global_project: None,
+        has_non_global_fallback_project: None,
+        action: ManagerApproverAction::KeepHuman,
+    },
+    ManagerApproverRule {
+        is_human_literal: Some(false),
+        is_scoped_non_framework_agent: Some(true),
+        candidate_is_explicit_or_ceo: Some(true),
+        candidate_has_non_global_project: None,
+        has_non_global_fallback_project: None,
+        action: ManagerApproverAction::KeepCandidate,
+    },
+    ManagerApproverRule {
+        is_human_literal: Some(false),
+        is_scoped_non_framework_agent: Some(true),
+        candidate_is_explicit_or_ceo: Some(false),
+        candidate_has_non_global_project: Some(true),
+        has_non_global_fallback_project: None,
+        action: ManagerApproverAction::CandidateProjectExplicit,
+    },
+    ManagerApproverRule {
+        is_human_literal: Some(false),
+        is_scoped_non_framework_agent: None,
+        candidate_is_explicit_or_ceo: None,
+        candidate_has_non_global_project: None,
+        has_non_global_fallback_project: Some(true),
+        action: ManagerApproverAction::FallbackProjectExplicit,
+    },
+    ManagerApproverRule {
+        is_human_literal: None,
+        is_scoped_non_framework_agent: None,
+        candidate_is_explicit_or_ceo: None,
+        candidate_has_non_global_project: None,
+        has_non_global_fallback_project: None,
+        action: ManagerApproverAction::GlobalCeo,
+    },
+];
+
+/// Normalizes any internal approver/initiator candidate to a real Manager agent
+/// (`<projectId>:explicit`, `global:ceo`, or `"human"`), driven strictly by
+/// `MANAGER_APPROVER_NORMALIZATION_TABLE`.
+pub fn normalize_manager_approver(candidate: &str, project_id: Option<&str>) -> String {
+    let c = candidate.trim();
+    let is_human_literal = c == "human";
+    let is_scoped_non_framework = c.contains(':') && !c.starts_with("framework-");
+    let role = ConsoleAgentRole::from_agent_key(c);
+    let candidate_is_explicit_or_ceo =
+        matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo);
+    let cand_pid = if is_scoped_non_framework {
+        project_id_from_agent_key(c)
+    } else {
+        ""
+    };
+    let candidate_has_non_global_project = !cand_pid.is_empty() && !is_global_project(cand_pid);
+    let fallback_pid = project_id
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !is_global_project(p));
+    let facts = ManagerApproverFacts {
+        is_human_literal,
+        is_scoped_non_framework_agent: is_scoped_non_framework,
+        candidate_is_explicit_or_ceo,
+        candidate_has_non_global_project,
+        has_non_global_fallback_project: fallback_pid.is_some(),
+    };
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let action = MANAGER_APPROVER_NORMALIZATION_TABLE
+        .iter()
+        .find(|r| {
+            m(r.is_human_literal, facts.is_human_literal)
+                && m(
+                    r.is_scoped_non_framework_agent,
+                    facts.is_scoped_non_framework_agent,
+                )
+                && m(
+                    r.candidate_is_explicit_or_ceo,
+                    facts.candidate_is_explicit_or_ceo,
+                )
+                && m(
+                    r.candidate_has_non_global_project,
+                    facts.candidate_has_non_global_project,
+                )
+                && m(
+                    r.has_non_global_fallback_project,
+                    facts.has_non_global_fallback_project,
+                )
+        })
+        .map(|r| r.action)
+        .unwrap_or(ManagerApproverAction::GlobalCeo);
+
+    match action {
+        ManagerApproverAction::KeepHuman => "human".to_string(),
+        ManagerApproverAction::KeepCandidate => c.to_string(),
+        ManagerApproverAction::CandidateProjectExplicit => {
+            default_explicit_agent_for_project(cand_pid)
+        }
+        ManagerApproverAction::FallbackProjectExplicit => {
+            default_explicit_agent_for_project(fallback_pid.unwrap())
+        }
+        ManagerApproverAction::GlobalCeo => DEFAULT_CEO_AGENT_KEY.to_string(),
+    }
+}
+
+/// Normalizes an origin ticket issuer agent key to its user-facing Explicit/CEO hub.
+pub fn normalize_origin_to_explicit_hub(agent: &str) -> String {
+    let trimmed = agent.trim();
+    if trimmed.is_empty() || trimmed == "user" || is_ceo_agent(trimmed) {
+        return DEFAULT_CEO_AGENT_KEY.to_string();
+    }
+    match ConsoleAgentRole::from_agent_key(trimmed) {
+        ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
+        ConsoleAgentRole::Explicit | ConsoleAgentRole::Patrol | ConsoleAgentRole::Auditor => {
+            trimmed.to_string()
+        }
+        ConsoleAgentRole::Implicit | ConsoleAgentRole::Memory => {
+            let pid = project_id_from_agent_key(trimmed);
+            if pid.is_empty() || is_global_project(pid) {
+                DEFAULT_CEO_AGENT_KEY.to_string()
+            } else {
+                default_explicit_agent_for_project(pid)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Unified Single-Source Lineage Return-Target & Issuer Priority Tables
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineageReturnTierKind {
+    LiveParentAgent,
+    TicketIssuerAgent,
+    TaskCreatorAgent,
+    OriginInitiatorAgent,
+    SameProjectExplicitAgent,
+    GlobalCeoFallback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineageReturnTierRule {
+    pub tier: LineageReturnTierKind,
+    pub allow_unregistered_explicit_or_ceo: bool,
+    pub rationale: &'static str,
+}
+
+// @table:decisions object=LineageReturnTarget module=escalation
+pub const LINEAGE_RETURN_TARGET_TABLE: &[LineageReturnTierRule] = &[
+    LineageReturnTierRule {
+        tier: LineageReturnTierKind::LiveParentAgent,
+        allow_unregistered_explicit_or_ceo: false,
+        rationale: "优先交回直属父任务执行侧 agent_key",
+    },
+    LineageReturnTierRule {
+        tier: LineageReturnTierKind::TicketIssuerAgent,
+        allow_unregistered_explicit_or_ceo: false,
+        rationale: "其次交回关联 Ticket 的签发方 from_agent_key",
+    },
+    LineageReturnTierRule {
+        tier: LineageReturnTierKind::TaskCreatorAgent,
+        allow_unregistered_explicit_or_ceo: true,
+        rationale: "再次交回已注册或合法显式/CEO 角色的 creator_id",
+    },
+    LineageReturnTierRule {
+        tier: LineageReturnTierKind::OriginInitiatorAgent,
+        allow_unregistered_explicit_or_ceo: false,
+        rationale: "再次回溯至血缘根发起显式/CEO Agent",
+    },
+    LineageReturnTierRule {
+        tier: LineageReturnTierKind::SameProjectExplicitAgent,
+        allow_unregistered_explicit_or_ceo: false,
+        rationale: "同项目兜底交回已注册显式入口 Agent",
+    },
+    LineageReturnTierRule {
+        tier: LineageReturnTierKind::GlobalCeoFallback,
+        allow_unregistered_explicit_or_ceo: true,
+        rationale: "最终兜底交回全局 CEO，严禁落入黑洞",
+    },
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct LineageReturnCandidates<'a> {
+    pub parent_agent_key: Option<&'a str>,
+    pub ticket_issuer_key: Option<&'a str>,
+    pub creator_id: Option<&'a str>,
+    pub origin_initiator_key: Option<&'a str>,
+    pub project_id: Option<&'a str>,
+}
+
+/// Evaluates `LINEAGE_RETURN_TARGET_TABLE` top-to-bottom to resolve the registered upward
+/// receiver for a completed non-explicit task.
+pub fn resolve_lineage_return_target(
+    candidates: &LineageReturnCandidates<'_>,
+    holder: &str,
+    registered_agents: &HashSet<String>,
+) -> String {
+    let proj_explicit = candidates
+        .project_id
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(default_explicit_agent_for_project);
+
+    for row in LINEAGE_RETURN_TARGET_TABLE {
+        let raw_opt: Option<&str> = match row.tier {
+            LineageReturnTierKind::LiveParentAgent => candidates.parent_agent_key,
+            LineageReturnTierKind::TicketIssuerAgent => candidates.ticket_issuer_key,
+            LineageReturnTierKind::TaskCreatorAgent => candidates.creator_id,
+            LineageReturnTierKind::OriginInitiatorAgent => candidates.origin_initiator_key,
+            LineageReturnTierKind::SameProjectExplicitAgent => proj_explicit.as_deref(),
+            LineageReturnTierKind::GlobalCeoFallback => return DEFAULT_CEO_AGENT_KEY.to_string(),
+        };
+        let Some(raw) = raw_opt else {
+            continue;
+        };
+        let c = raw.trim();
+        if c.is_empty() || c == "user" || c == holder {
+            continue;
+        }
+        if registered_agents.contains(c) {
+            return c.to_string();
+        }
+        if row.allow_unregistered_explicit_or_ceo
+            && matches!(
+                ConsoleAgentRole::from_agent_key(c),
+                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+            )
+        {
+            return c.to_string();
+        }
+    }
+    DEFAULT_CEO_AGENT_KEY.to_string()
+}
+
+/// Resolves the registered user-facing Explicit/CEO hub for a task (`origin` -> `<project>:explicit` -> `global:ceo`).
+pub fn resolve_registered_explicit_hub_target(
+    origin_initiator: &str,
+    project_id: Option<&str>,
+    registered_agents: &HashSet<String>,
+) -> String {
+    let origin = origin_initiator.trim();
+    if crate::status_projection_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(origin))
+        && (registered_agents.is_empty() || registered_agents.contains(origin))
+    {
+        return origin.to_string();
+    }
+    if let Some(pid) = project_id.map(str::trim).filter(|p| !p.is_empty()) {
+        let proj_exp = default_explicit_agent_for_project(pid);
+        if registered_agents.contains(&proj_exp) {
+            return proj_exp;
+        }
+    }
+    DEFAULT_CEO_AGENT_KEY.to_string()
+}
+
+/// Resolves the sole legal immediate upstream agent for `ask.agent` (`ticket_issuer` -> `parent_agent` -> `creator` -> `origin`).
+pub fn resolve_ticket_issuer_target(
+    ticket_from_agent: Option<&str>,
+    parent_agent: Option<&str>,
+    creator_id: Option<&str>,
+    origin_initiator: &str,
+) -> String {
+    for cand in [ticket_from_agent, parent_agent, creator_id]
+        .into_iter()
+        .flatten()
+    {
+        let c = cand.trim();
+        if !c.is_empty() && c != "user" {
+            return c.to_string();
+        }
+    }
+    origin_initiator.to_string()
+}
+
+// ---------------------------------------------------------------------------
+// 3. Declarative Escalation Approver Routing & Triage Hint Tables
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscalationApproverSource {
+    HumanDirect,
+    GlobalCeoDirect,
+    SiblingExplicitNormalized,
+    RawApproverNormalized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EscalationApproverFacts {
+    pub agent_only: bool,
+    pub has_human_only_capability: bool,
+    pub requester_is_user_facing: bool,
+    pub raw_approver_is_self_or_human: bool,
+    pub requester_is_explicit: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EscalationApproverRule {
+    pub agent_only: Option<bool>,
+    pub has_human_only_capability: Option<bool>,
+    pub requester_is_user_facing: Option<bool>,
+    pub raw_approver_is_self_or_human: Option<bool>,
+    pub requester_is_explicit: Option<bool>,
+    pub source: EscalationApproverSource,
+    pub requires_human: bool,
+}
+
+// @table:decisions object=EscalationApproverRouting module=escalation
+pub const ESCALATION_APPROVER_DECISION_TABLE: &[EscalationApproverRule] = &[
+    // 1. `ask.agent` (`agent_only == true`) when raw approver is self or human and requester is Explicit -> CEO.
+    EscalationApproverRule {
+        agent_only: Some(true),
+        has_human_only_capability: None,
+        requester_is_user_facing: None,
+        raw_approver_is_self_or_human: Some(true),
+        requester_is_explicit: Some(true),
+        source: EscalationApproverSource::GlobalCeoDirect,
+        requires_human: false,
+    },
+    // 2. `ask.agent` (`agent_only == true`) when raw approver is self or human and requester is non-Explicit -> sibling Explicit.
+    EscalationApproverRule {
+        agent_only: Some(true),
+        has_human_only_capability: None,
+        requester_is_user_facing: None,
+        raw_approver_is_self_or_human: Some(true),
+        requester_is_explicit: Some(false),
+        source: EscalationApproverSource::SiblingExplicitNormalized,
+        requires_human: false,
+    },
+    // 3. `ask.agent` (`agent_only == true`) with distinct upstream agent approver -> normalize raw approver.
+    EscalationApproverRule {
+        agent_only: Some(true),
+        has_human_only_capability: None,
+        requester_is_user_facing: None,
+        raw_approver_is_self_or_human: Some(false),
+        requester_is_explicit: None,
+        source: EscalationApproverSource::RawApproverNormalized,
+        requires_human: false,
+    },
+    // 4. Human-only capability (e.g. `BulkDelete`) routes straight to `"human"`.
+    EscalationApproverRule {
+        agent_only: Some(false),
+        has_human_only_capability: Some(true),
+        requester_is_user_facing: None,
+        raw_approver_is_self_or_human: None,
+        requester_is_explicit: None,
+        source: EscalationApproverSource::HumanDirect,
+        requires_human: true,
+    },
+    // 5. User-facing Explicit/CEO calling `ask.user` routes straight to `"human"`.
+    EscalationApproverRule {
+        agent_only: Some(false),
+        has_human_only_capability: Some(false),
+        requester_is_user_facing: Some(true),
+        raw_approver_is_self_or_human: None,
+        requester_is_explicit: None,
+        source: EscalationApproverSource::HumanDirect,
+        requires_human: true,
+    },
+    // 6. Internal agent permission/feedback escalation routes to normalized Manager approver (`requires_human = false`).
+    EscalationApproverRule {
+        agent_only: Some(false),
+        has_human_only_capability: Some(false),
+        requester_is_user_facing: Some(false),
+        raw_approver_is_self_or_human: None,
+        requester_is_explicit: None,
+        source: EscalationApproverSource::RawApproverNormalized,
+        requires_human: false,
+    },
+];
+
+pub fn resolve_escalation_approver_decision(
+    requested_by: &str,
+    requester_role: ConsoleAgentRole,
+    project_id: Option<&str>,
+    raw_approver: &str,
+    agent_only: bool,
+    has_human_only_capability: bool,
+) -> (String, bool) {
+    let facts = EscalationApproverFacts {
+        agent_only,
+        has_human_only_capability,
+        requester_is_user_facing: !agent_only
+            && matches!(requester_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo),
+        raw_approver_is_self_or_human: raw_approver == requested_by || raw_approver == "human",
+        requester_is_explicit: requester_role == ConsoleAgentRole::Explicit,
+    };
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let rule = ESCALATION_APPROVER_DECISION_TABLE
+        .iter()
+        .find(|r| {
+            m(r.agent_only, facts.agent_only)
+                && m(
+                    r.has_human_only_capability,
+                    facts.has_human_only_capability,
+                )
+                && m(r.requester_is_user_facing, facts.requester_is_user_facing)
+                && m(
+                    r.raw_approver_is_self_or_human,
+                    facts.raw_approver_is_self_or_human,
+                )
+                && m(r.requester_is_explicit, facts.requester_is_explicit)
+        })
+        .expect("ESCALATION_APPROVER_DECISION_TABLE must cover all boolean combinations");
+
+    let resolved = match rule.source {
+        EscalationApproverSource::HumanDirect => "human".to_string(),
+        EscalationApproverSource::GlobalCeoDirect => {
+            let mut mgr = normalize_manager_approver(DEFAULT_CEO_AGENT_KEY, project_id);
+            if mgr == requested_by {
+                mgr = DEFAULT_CEO_AGENT_KEY.to_string();
+            }
+            mgr
+        }
+        EscalationApproverSource::SiblingExplicitNormalized => {
+            let cand = sibling_agent_key(requested_by, ConsoleAgentRole::Explicit);
+            let mut mgr = normalize_manager_approver(&cand, project_id);
+            if mgr == requested_by {
+                mgr = DEFAULT_CEO_AGENT_KEY.to_string();
+            }
+            mgr
+        }
+        EscalationApproverSource::RawApproverNormalized => {
+            let mut mgr = normalize_manager_approver(raw_approver, project_id);
+            if mgr == requested_by {
+                mgr = DEFAULT_CEO_AGENT_KEY.to_string();
+            }
+            mgr
+        }
+    };
+    (resolved, rule.requires_human)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxTriageHintRow {
+    pub explicit_auto_approves_necessary_ops: Option<bool>,
+    pub non_critical_paths_writable: Option<bool>,
+    pub hint: &'static str,
+}
+
+// @table:protocols object=SandboxTriageHint module=escalation
+pub const SANDBOX_TRIAGE_HINT_TABLE: &[SandboxTriageHintRow] = &[
+    SandboxTriageHintRow {
+        explicit_auto_approves_necessary_ops: Some(true),
+        non_critical_paths_writable: None,
+        hint: "Re-Auto 安全审批模式铁律：\n1. 请安全审查下游申请的操作对当前任务是否**必要且安全**；\n2. 若确认必要且安全，立即调用 `approval.approve(taskId=..., note=...)` 自动批准放行；\n3. 若认为不必要、存在风险或你拿不准，调用 `approval.reject(...)` 拒绝或调用 `approval.escalate(taskId=..., note=...)` / `ask.user` 询问用户。\n4. 严禁静默停摆，裁决后简洁知会用户进度。",
+    },
+    SandboxTriageHintRow {
+        explicit_auto_approves_necessary_ops: Some(false),
+        non_critical_paths_writable: Some(true),
+        hint: "TURBO 模式自主裁决与零静默失败铁律：\n1. 非关键路径默认可读可写，仅拦截关键路径的批量删除与危险操作（关键路径允许单文件删除）；\n2. 所有只读与项目内工程动作在你能自主判断与处理时一律不问用户：符合目标则立刻 `approval.approve`，不符合则立刻 `approval.reject`；\n3. 裁决完成后直接落地并收口（仍有在途委派时调用 `turn.end` 待命，本裁决任务已无后续动作时调用 `task.close` 关闭），随后简洁知会用户进度；\n4. 严禁因“禁止重复提问/不要问用户”而把你无法解决的阻塞静默吞掉或停摆！当你也无法解决该阻塞（或涉及高危不可逆操作、外部凭据/人工决策缺失）时，必须立刻调用 `approval.escalate(taskId=..., note=...)` 或 `ask.user` 继续向上升级（直达人类审批）。",
+    },
+    SandboxTriageHintRow {
+        explicit_auto_approves_necessary_ops: None,
+        non_critical_paths_writable: None,
+        hint: "自主裁决与零静默失败铁律：所有只读与可自主裁决的项目内工程事项直接批准（`approval.approve`）或拒绝（`approval.reject`）；严禁把你无法解决的阻塞静默停摆，若下游已连续升级且你也无法自行解决（或涉及高危不可逆操作），必须立刻调用 `approval.escalate` 或 `ask.user` 继续向上升级。",
+    },
+];
+
+pub fn lookup_sandbox_triage_mode_hint(
+    explicit_auto_approves_necessary_ops: bool,
+    non_critical_paths_writable: bool,
+) -> &'static str {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    SANDBOX_TRIAGE_HINT_TABLE
+        .iter()
+        .find(|r| {
+            m(
+                r.explicit_auto_approves_necessary_ops,
+                explicit_auto_approves_necessary_ops,
+            ) && m(r.non_critical_paths_writable, non_critical_paths_writable)
+        })
+        .map(|r| r.hint)
+        .unwrap_or(SANDBOX_TRIAGE_HINT_TABLE[2].hint)
+}
+
 /// Extracts the root `tkt-...` identifier from arbitrary text (stripping any `.1`/`.2` sub-ticket suffix).
 pub fn extract_ticket_id_from_text(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
@@ -100,10 +612,7 @@ pub fn clean_ticket_display_title(raw: &str) -> String {
     trimmed.to_string()
 }
 
-/// Pure Explicit-First escalation chain builder:
-/// - Non-explicit requesters (`:implicit` / `:memory`) always route FIRST to their Explicit Manager / CEO
-///   with `requires_human = false`.
-/// - Explicit / CEO requesters route directly to `human` (`requires_human = true`).
+/// Pure Explicit-First escalation chain builder.
 pub fn build_escalation_chain_for_origin(
     requested_by: &str,
     project_id: Option<&str>,
@@ -134,7 +643,10 @@ pub fn build_escalation_chain_for_origin(
     let requester_role = ConsoleAgentRole::from_agent_key(requested_by);
     let (route_target, requires_human) = crate::fsm::resolve_escalation_route(
         requester_role,
-        if matches!(requester_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
+        if matches!(
+            requester_role,
+            ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+        ) {
             crate::fsm::ApprovalTrigger::AskUser
         } else {
             crate::fsm::ApprovalTrigger::AskAgent
@@ -144,13 +656,10 @@ pub fn build_escalation_chain_for_origin(
         crate::fsm::ApprovalRouteTarget::Human => "human".to_string(),
         crate::fsm::ApprovalRouteTarget::GlobalCeo => DEFAULT_CEO_AGENT_KEY.to_string(),
         _ => {
-            // Project-local Implicit/Memory/Patrol requesters route first to their OWN project's
-            // Explicit Manager (never to a foreign project's origin initiator that lacks authority
-            // over this workspace). Only global-scoped requesters fall back to origin / CEO.
             let requester_proj = project_id
                 .filter(|p| !p.trim().is_empty() && !is_global_project(p))
                 .or_else(|| {
-                    let p = ha_types::project_id_from_agent_key(requested_by);
+                    let p = project_id_from_agent_key(requested_by);
                     (!p.is_empty() && !is_global_project(p)).then_some(p)
                 });
             if let Some(proj) = requester_proj {
@@ -168,8 +677,6 @@ pub fn build_escalation_chain_for_origin(
 }
 
 /// Strictly passive pass-through normalizer for caller-supplied approval/feedback options.
-/// Trims whitespace and deduplicates non-empty entries verbatim — NEVER fabricates default
-/// clickable options or appends synthetic "其他" slots when the caller omitted them.
 pub fn normalize_approval_options(_kind: &ApprovalKind, options: &[String]) -> Vec<String> {
     let mut opts: Vec<String> = Vec::new();
     for raw in options {
@@ -184,6 +691,7 @@ pub fn normalize_approval_options(_kind: &ApprovalKind, options: &[String]) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_types::default_implicit_agent_for_project;
 
     #[test]
     fn extracts_root_ticket_id_and_cleans_title() {
@@ -199,24 +707,23 @@ mod tests {
 
     #[test]
     fn implicit_requester_routes_to_explicit_without_human_escalation() {
-        let (chain, approver, req_human) = build_escalation_chain_for_origin(
-            "proj-a:implicit",
-            Some("proj-a"),
-            "proj-a:explicit",
-            &ApprovalKind::Permission,
-        );
-        assert_eq!(approver, "proj-a:explicit");
+        let exp = default_explicit_agent_for_project("proj-a");
+        let imp = default_implicit_agent_for_project("proj-a");
+        let (chain, approver, req_human) =
+            build_escalation_chain_for_origin(&imp, Some("proj-a"), &exp, &ApprovalKind::Permission);
+        assert_eq!(approver, exp);
         assert!(!req_human);
-        assert!(chain.contains(&"proj-a:explicit".to_string()));
+        assert!(chain.contains(&exp));
         assert_eq!(chain.last().map(String::as_str), Some("human"));
     }
 
     #[test]
     fn explicit_and_ceo_requesters_route_directly_to_human_even_when_origin_is_ceo() {
+        let exp = default_explicit_agent_for_project("proj-a");
         for (req_by, origin, kind) in [
-            ("proj-a:explicit", DEFAULT_CEO_AGENT_KEY, ApprovalKind::Permission),
-            ("proj-a:explicit", DEFAULT_CEO_AGENT_KEY, ApprovalKind::Feedback),
-            ("proj-a:explicit", "proj-a:explicit", ApprovalKind::Permission),
+            (exp.as_str(), DEFAULT_CEO_AGENT_KEY, ApprovalKind::Permission),
+            (exp.as_str(), DEFAULT_CEO_AGENT_KEY, ApprovalKind::Feedback),
+            (exp.as_str(), exp.as_str(), ApprovalKind::Permission),
             (DEFAULT_CEO_AGENT_KEY, DEFAULT_CEO_AGENT_KEY, ApprovalKind::Permission),
         ] {
             let (_chain, approver, req_human) =
@@ -224,6 +731,49 @@ mod tests {
             assert_eq!(approver, "human", "req_by={req_by} origin={origin} kind={kind:?}");
             assert!(req_human, "req_by={req_by} origin={origin} kind={kind:?}");
         }
+    }
+
+    #[test]
+    fn manager_normalization_and_lineage_return_target_tables_follow_priority_order() {
+        let exp = default_explicit_agent_for_project("proj-a");
+        let imp = default_implicit_agent_for_project("proj-a");
+        assert_eq!(normalize_manager_approver("human", Some("proj-a")), "human");
+        assert_eq!(normalize_manager_approver(&imp, None), exp);
+        assert_eq!(
+            normalize_manager_approver("auto-dispatch", Some("proj-a")),
+            exp
+        );
+        assert_eq!(
+            normalize_manager_approver("framework-monitor", None),
+            DEFAULT_CEO_AGENT_KEY
+        );
+
+        let reg: HashSet<String> = [exp.clone(), DEFAULT_CEO_AGENT_KEY.to_string()]
+            .into_iter()
+            .collect();
+        // Unregistered orphan implicit creator == holder falls back to project's registered explicit
+        let cands = LineageReturnCandidates {
+            parent_agent_key: None,
+            ticket_issuer_key: None,
+            creator_id: Some(&imp),
+            origin_initiator_key: None,
+            project_id: Some("proj-a"),
+        };
+        assert_eq!(resolve_lineage_return_target(&cands, &imp, &reg), exp);
+
+        // Unregistered project falls back all the way to Global CEO
+        let orphan_imp = default_implicit_agent_for_project("proj-orphan");
+        let orphan_cands = LineageReturnCandidates {
+            parent_agent_key: None,
+            ticket_issuer_key: None,
+            creator_id: Some(&orphan_imp),
+            origin_initiator_key: None,
+            project_id: Some("proj-orphan"),
+        };
+        assert_eq!(
+            resolve_lineage_return_target(&orphan_cands, &orphan_imp, &reg),
+            DEFAULT_CEO_AGENT_KEY
+        );
     }
 
     #[test]

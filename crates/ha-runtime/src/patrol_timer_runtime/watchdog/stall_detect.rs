@@ -739,7 +739,7 @@ impl KernelRuntime {
                             cooldown_elapsed: (now_unix - last_wake_unix) >= retry_cooldown_secs,
                         },
                     );
-                    let base_owner = crate::escalation::escalate_flow::normalize_manager_approver(
+                    let base_owner = ha_operators::escalation_op::normalize_manager_approver(
                         snap.pending_approval
                             .as_ref()
                             .map(|a| a.current_approver.as_str())
@@ -819,133 +819,173 @@ impl KernelRuntime {
                     );
                     recovered.push(tid);
                 }
-                TaskStatus::ReadyForReview => {
-                    // Do not emit "ReadyForReview stale / call task.close" if this task still has
-                    // live child tasks (task.close would rightly reject closing a parent with live children).
-                    let has_live_children = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        st.tasks.values().any(|child| {
-                            child.parent_task_id.as_deref() == Some(tid.as_str())
-                                && !child.archived
-                                && child.stage != Some(TaskStage::Closed)
-                                && matches!(
-                                    child.status,
-                                    TaskStatus::Created
-                                        | TaskStatus::Queued
-                                        | TaskStatus::Running
-                                        | TaskStatus::Waiting
-                                        | TaskStatus::Blocked
-                                        | TaskStatus::ReadyForReview
-                                )
-                        })
+                TaskStatus::ReadyForReview | TaskStatus::Queued => {
+                    let is_rfr = snap.status == TaskStatus::ReadyForReview;
+                    let dedup_key = if is_rfr {
+                        format!("zombie-rfr:{tid}:{}", snap.updated_at)
+                    } else {
+                        format!("zombie-queued-dep:{tid}:{}", snap.updated_at)
                     };
-                    if has_live_children {
-                        continue;
-                    }
-                    let dedup_key = format!("zombie-rfr:{tid}:{}", snap.updated_at);
-                    {
-                        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                        if st.patrol_woken_parents.contains_key(&dedup_key) {
-                            continue;
-                        }
-                        st.patrol_woken_parents.insert(dedup_key, "woken".into());
-                    }
-                    let parent_alive = snap.parent_task_id.as_deref().and_then(|pid| {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        st.tasks.get(pid).and_then(|p| {
-                            if !p.archived && p.stage != Some(TaskStage::Closed) {
-                                Some(pid.to_string())
-                            } else {
-                                None
-                            }
-                        })
-                    });
-                    let notice = format!(
-                        "[生命周期守护 · 待验收未收口] 子任务「{}」（{tid}）已处于 ReadyForReview 达 {idle_secs} 秒尚未收口。请立即验收结果并调用 task.close 收口。",
-                        snap.title
-                    );
-                    let mut woke_parent = false;
-                    if let Some(ref pid) = parent_alive {
-                        let can_wake_parent = {
-                            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                            st.tasks.get(pid).is_some_and(|p| {
-                                !p.archived
-                                    && p.stage != Some(TaskStage::Closed)
-                                    && !matches!(p.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                    let (has_live_children, parent_alive, failed_deps, already_deduped) = {
+                        let st = self.read_state();
+                        let live_kids = is_rfr
+                            && st.tasks.values().any(|child| {
+                                child.parent_task_id.as_deref() == Some(tid.as_str())
+                                    && !child.archived
+                                    && child.stage != Some(TaskStage::Closed)
+                                    && matches!(
+                                        child.status,
+                                        TaskStatus::Created
+                                            | TaskStatus::Queued
+                                            | TaskStatus::Running
+                                            | TaskStatus::Waiting
+                                            | TaskStatus::Blocked
+                                            | TaskStatus::ReadyForReview
+                                    )
+                            });
+                        let alive_parent = if is_rfr {
+                            snap.parent_task_id.as_deref().and_then(|pid| {
+                                st.tasks.get(pid).and_then(|p| {
+                                    (!p.archived
+                                        && p.stage != Some(TaskStage::Closed)
+                                        && !matches!(
+                                            p.status,
+                                            TaskStatus::Waiting | TaskStatus::Blocked
+                                        ))
+                                    .then(|| pid.to_string())
+                                })
                             })
+                        } else {
+                            None
                         };
-                        if can_wake_parent {
-                            let progress = format!("子任务 {tid} 待验收未收口，框架已唤醒父任务验收");
-                            if let Ok(true) = self.wake_task_with_input_with_source(
-                                pid,
-                                &notice,
-                                "watchdog_zombie_ready_for_review",
-                                Some(&progress),
-                                "framework_watchdog",
-                            ) {
-                                woke_parent = true;
-                            }
-                        }
-                    }
-                    if !woke_parent {
-                        let hub = self.resolve_registered_explicit_hub(&snap);
-                        let _ = self.send_agent_comm(
-                            "framework-monitor",
-                            &hub,
-                            "孤儿待验收子任务收口提醒",
-                            &notice,
-                        );
-                        let entry = coalesced_hub_notices
-                            .entry(hub)
-                            .or_insert_with(|| (snap.project_id.clone(), Vec::new()));
-                        entry.1.push(notice);
-                    }
-                    recovered.push(tid);
-                }
-                TaskStatus::Queued => {
-                    let failed_deps: Vec<String> = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        snap.depends_on
-                            .iter()
-                            .filter(|dep| {
-                                st.tasks
-                                    .get(*dep)
-                                    .map(|d| {
+                        let failed: Vec<String> = if !is_rfr {
+                            snap.depends_on
+                                .iter()
+                                .filter(|dep| {
+                                    st.tasks.get(*dep).is_some_and(|d| {
                                         matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped)
                                     })
-                                    .unwrap_or(false)
-                            })
-                            .cloned()
-                            .collect()
+                                })
+                                .cloned()
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let deduped = st.patrol_woken_parents.contains_key(&dedup_key);
+                        (live_kids, alive_parent, failed, deduped)
                     };
-                    if !failed_deps.is_empty() {
-                        let dedup_key = format!("zombie-queued-dep:{tid}:{}", snap.updated_at);
-                        {
-                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                            if st.patrol_woken_parents.contains_key(&dedup_key) {
-                                continue;
+
+                    let action = ha_operators::fsm::evaluate_zombie_non_blocked_recovery(
+                        ha_operators::fsm::ZombieNonBlockedFacts {
+                            is_ready_for_review: is_rfr,
+                            is_queued: !is_rfr,
+                            has_live_children,
+                            already_deduped,
+                            has_alive_parent: parent_alive.is_some(),
+                            has_failed_deps: !failed_deps.is_empty(),
+                            in_queue,
+                        },
+                    );
+                    match action {
+                        ha_operators::fsm::ZombieNonBlockedAction::Skip => continue,
+                        ha_operators::fsm::ZombieNonBlockedAction::WakeAliveParentForReview => {
+                            {
+                                let mut st = self.write_state();
+                                if st.patrol_woken_parents.contains_key(&dedup_key) {
+                                    continue;
+                                }
+                                st.patrol_woken_parents.insert(dedup_key, "woken".into());
                             }
-                            st.patrol_woken_parents.insert(dedup_key, "woken".into());
+                            let pid = parent_alive
+                                .expect("guaranteed by ZOMBIE_NON_BLOCKED_RECOVERY_TABLE");
+                            let notice = format!(
+                                "[生命周期守护 · 待验收未收口] 子任务「{}」（{tid}）已处于 ReadyForReview 达 {idle_secs} 秒尚未收口。请立即验收结果并调用 task.close 收口。",
+                                snap.title
+                            );
+                            let progress =
+                                format!("子任务 {tid} 待验收未收口，框架已唤醒父任务验收");
+                            let woke_parent = matches!(
+                                self.wake_task_with_input_with_source(
+                                    &pid,
+                                    &notice,
+                                    "watchdog_zombie_ready_for_review",
+                                    Some(&progress),
+                                    "framework_watchdog",
+                                ),
+                                Ok(true)
+                            );
+                            if !woke_parent {
+                                let hub = self.resolve_registered_explicit_hub(&snap);
+                                let _ = self.send_agent_comm(
+                                    "framework-monitor",
+                                    &hub,
+                                    "孤儿待验收子任务收口提醒",
+                                    &notice,
+                                );
+                                coalesced_hub_notices
+                                    .entry(hub)
+                                    .or_insert_with(|| (snap.project_id.clone(), Vec::new()))
+                                    .1
+                                    .push(notice);
+                            }
+                            recovered.push(tid);
                         }
-                        let hub = self.resolve_registered_explicit_hub(&snap);
-                        let notice = format!(
-                            "[生命周期守护 · 依赖失败阻塞] 排队任务「{}」（{tid}）前置依赖 {:?} 已失败/取消，滞留 {idle_secs} 秒。请裁决重试上游、改派或关闭。",
-                            snap.title, failed_deps
-                        );
-                        let _ = self.send_agent_comm(
-                            "framework-monitor",
-                            &hub,
-                            "排队任务依赖失败提醒",
-                            &notice,
-                        );
-                        let entry = coalesced_hub_notices
-                            .entry(hub)
-                            .or_insert_with(|| (snap.project_id.clone(), Vec::new()));
-                        entry.1.push(notice);
-                        recovered.push(tid);
-                    } else if !in_queue {
-                        let _ = self.enqueue(&tid);
-                        recovered.push(tid);
+                        ha_operators::fsm::ZombieNonBlockedAction::CoalesceExplicitHubReviewNotice => {
+                            {
+                                let mut st = self.write_state();
+                                if st.patrol_woken_parents.contains_key(&dedup_key) {
+                                    continue;
+                                }
+                                st.patrol_woken_parents.insert(dedup_key, "woken".into());
+                            }
+                            let notice = format!(
+                                "[生命周期守护 · 待验收未收口] 子任务「{}」（{tid}）已处于 ReadyForReview 达 {idle_secs} 秒尚未收口。请立即验收结果并调用 task.close 收口。",
+                                snap.title
+                            );
+                            let hub = self.resolve_registered_explicit_hub(&snap);
+                            let _ = self.send_agent_comm(
+                                "framework-monitor",
+                                &hub,
+                                "孤儿待验收子任务收口提醒",
+                                &notice,
+                            );
+                            coalesced_hub_notices
+                                .entry(hub)
+                                .or_insert_with(|| (snap.project_id.clone(), Vec::new()))
+                                .1
+                                .push(notice);
+                            recovered.push(tid);
+                        }
+                        ha_operators::fsm::ZombieNonBlockedAction::CoalesceExplicitHubFailedDepNotice => {
+                            {
+                                let mut st = self.write_state();
+                                if st.patrol_woken_parents.contains_key(&dedup_key) {
+                                    continue;
+                                }
+                                st.patrol_woken_parents.insert(dedup_key, "woken".into());
+                            }
+                            let hub = self.resolve_registered_explicit_hub(&snap);
+                            let notice = format!(
+                                "[生命周期守护 · 依赖失败阻塞] 排队任务「{}」（{tid}）前置依赖 {:?} 已失败/取消，滞留 {idle_secs} 秒。请裁决重试上游、改派或关闭。",
+                                snap.title, failed_deps
+                            );
+                            let _ = self.send_agent_comm(
+                                "framework-monitor",
+                                &hub,
+                                "排队任务依赖失败提醒",
+                                &notice,
+                            );
+                            coalesced_hub_notices
+                                .entry(hub)
+                                .or_insert_with(|| (snap.project_id.clone(), Vec::new()))
+                                .1
+                                .push(notice);
+                            recovered.push(tid);
+                        }
+                        ha_operators::fsm::ZombieNonBlockedAction::ReEnqueueDroppedQueuedTask => {
+                            let _ = self.enqueue(&tid);
+                            recovered.push(tid);
+                        }
                     }
                 }
                 _ => {}

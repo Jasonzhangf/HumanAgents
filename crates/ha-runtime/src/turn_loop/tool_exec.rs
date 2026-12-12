@@ -1140,13 +1140,20 @@ mod tests {
     async fn worker_write_scope_extends_sandbox_beyond_workspace_cwd() {
         // Use `/Volumes/extension/playground` (outside `$HOME`, `/tmp`, and `main_ws`) so only explicit `writeScope` permits writing.
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let base_tmp = PathBuf::from(format!("/Volumes/extension/playground/ha-ws-test-{id}"));
+        let preferred_tmp = PathBuf::from(format!("/Volumes/extension/playground/ha-ws-test-{id}"));
+        let base_tmp = if std::fs::create_dir_all(&preferred_tmp).is_ok() {
+            preferred_tmp
+        } else {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target")
+                .join(format!("ha-ws-test-{id}"))
+        };
         let data_root = base_tmp.join("data");
         let main_ws = base_tmp.join("main");
         let ext_worktree = base_tmp.join("ext-worktree");
-        let _ = std::fs::create_dir_all(&data_root);
-        let _ = std::fs::create_dir_all(&main_ws);
-        let _ = std::fs::create_dir_all(&ext_worktree);
+        std::fs::create_dir_all(&data_root).unwrap();
+        std::fs::create_dir_all(&main_ws).unwrap();
+        std::fs::create_dir_all(&ext_worktree).unwrap();
 
         let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
             data_root: Some(data_root.clone()),

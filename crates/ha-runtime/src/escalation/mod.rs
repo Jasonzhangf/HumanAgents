@@ -10,7 +10,7 @@ use ha_operators::escalation_op::{
 };
 use ha_operators::task_ops::task_close_op;
 use ha_types::{
-    default_explicit_agent_for_project, is_global_project, ApprovalKind, ApprovalOutcome,
+    default_explicit_agent_for_project, ApprovalKind, ApprovalOutcome,
     CompressedCheckpoint, ImageAttachment, KernelError, PendingApproval, TaskSnapshot, TaskStatus,
     DEFAULT_CEO_AGENT_KEY,
 };

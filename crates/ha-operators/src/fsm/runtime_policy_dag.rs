@@ -807,6 +807,302 @@ pub const WORKSPACE_CREATE_DAG: DagTable<WorkspaceCreateNode, WorkspaceCreateBra
     ],
 };
 
+// ---------------------------------------------------------------------------
+// 2h. Executable DAG Table: Watchdog 5-Phase Anomaly Sweep (`WATCHDOG_ANOMALY_SWEEP_DAG`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchdogAnomalySweepNode {
+    ReconcileGlobalLedgers,
+    SweepMissingLivePoolOrphans,
+    AlertAbnormalChildrenImmediate,
+    WakeSettledChildWaves,
+    WakeReadyForReviewOwners,
+    SweepUnattendedTicketHolders,
+    PersistAndFinalizeSweep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchdogAnomalySweepBranch {
+    Next,
+}
+
+/// @table:dag object=WatchdogAnomalySweep module=watchdog
+pub const WATCHDOG_ANOMALY_SWEEP_DAG: DagTable<
+    WatchdogAnomalySweepNode,
+    WatchdogAnomalySweepBranch,
+> = DagTable {
+    id: "watchdog_anomaly_sweep",
+    title: "守护巡检 5 阶段状态异常、子任务波次收口与持票唤醒可执行 SESE DAG",
+    entry: WatchdogAnomalySweepNode::ReconcileGlobalLedgers,
+    exit: WatchdogAnomalySweepNode::PersistAndFinalizeSweep,
+    nodes: &[
+        DagNodeMeta::new(
+            WatchdogAnomalySweepNode::ReconcileGlobalLedgers,
+            "reconcile_global_ledgers",
+            "对齐全局 Ticket 与 Bug 台账守恒状态",
+        ),
+        DagNodeMeta::new(
+            WatchdogAnomalySweepNode::SweepMissingLivePoolOrphans,
+            "sweep_missing_live_pool_orphans",
+            "Phase 1：经 ORPHAN_LIVE_POOL_ANOMALY_TABLE 检测脱离活跃池的运行/排队任务",
+        ),
+        DagNodeMeta::new(
+            WatchdogAnomalySweepNode::AlertAbnormalChildrenImmediate,
+            "alert_abnormal_children_immediate",
+            "Phase 1.5：经 ABNORMAL_CHILD_ALERT_TABLE 即时上报单个失败/停止子任务",
+        ),
+        DagNodeMeta::new(
+            WatchdogAnomalySweepNode::WakeSettledChildWaves,
+            "wake_settled_child_waves",
+            "Phase 2：经 CHILD_WAVE_SETTLEMENT_TABLE 唤醒子任务波次已全部收口的父任务",
+        ),
+        DagNodeMeta::new(
+            WatchdogAnomalySweepNode::WakeReadyForReviewOwners,
+            "wake_ready_for_review_owners",
+            "Phase 3：经 REVIEW_WAKEUP_CANDIDATE_TABLE 唤醒待验收发起人或兜底显式入口",
+        ),
+        DagNodeMeta::new(
+            WatchdogAnomalySweepNode::SweepUnattendedTicketHolders,
+            "sweep_unattended_ticket_holders",
+            "Phase 4：经 TicketHolderWatchdog 合并唤醒闲置持票人或上报 Provider 熔断",
+        ),
+        DagNodeMeta::new(
+            WatchdogAnomalySweepNode::PersistAndFinalizeSweep,
+            "persist_and_finalize_sweep",
+            "按需持久化去重游标并统一输出巡检结果（单出口）",
+        ),
+    ],
+    edges: &[
+        DagEdge::new(
+            WatchdogAnomalySweepNode::ReconcileGlobalLedgers,
+            WatchdogAnomalySweepBranch::Next,
+            WatchdogAnomalySweepNode::SweepMissingLivePoolOrphans,
+            "台账对齐完成",
+        ),
+        DagEdge::new(
+            WatchdogAnomalySweepNode::SweepMissingLivePoolOrphans,
+            WatchdogAnomalySweepBranch::Next,
+            WatchdogAnomalySweepNode::AlertAbnormalChildrenImmediate,
+            "Phase 1 完成",
+        ),
+        DagEdge::new(
+            WatchdogAnomalySweepNode::AlertAbnormalChildrenImmediate,
+            WatchdogAnomalySweepBranch::Next,
+            WatchdogAnomalySweepNode::WakeSettledChildWaves,
+            "Phase 1.5 完成",
+        ),
+        DagEdge::new(
+            WatchdogAnomalySweepNode::WakeSettledChildWaves,
+            WatchdogAnomalySweepBranch::Next,
+            WatchdogAnomalySweepNode::WakeReadyForReviewOwners,
+            "Phase 2 完成",
+        ),
+        DagEdge::new(
+            WatchdogAnomalySweepNode::WakeReadyForReviewOwners,
+            WatchdogAnomalySweepBranch::Next,
+            WatchdogAnomalySweepNode::SweepUnattendedTicketHolders,
+            "Phase 3 完成",
+        ),
+        DagEdge::new(
+            WatchdogAnomalySweepNode::SweepUnattendedTicketHolders,
+            WatchdogAnomalySweepBranch::Next,
+            WatchdogAnomalySweepNode::PersistAndFinalizeSweep,
+            "Phase 4 完成收敛",
+        ),
+    ],
+};
+
+// ---------------------------------------------------------------------------
+// 2i. Executable DAG Table: Review Receipt Acceptance Gate (`REVIEW_ACCEPTANCE_GATE_DAG`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewAcceptanceGateNode {
+    EvaluateGateScope,
+    VerifySelfReceipt,
+    VerifyDirectEngineeringChildren,
+    FinalizeReviewGate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewAcceptanceGateBranch {
+    Exempt,
+    HasSelfReceipt,
+    NoSelfReceipt,
+    VerifiedOk,
+    Rejected,
+}
+
+/// @table:dag object=ReviewAcceptanceGate module=review_gate
+pub const REVIEW_ACCEPTANCE_GATE_DAG: DagTable<
+    ReviewAcceptanceGateNode,
+    ReviewAcceptanceGateBranch,
+> = DagTable {
+    id: "review_acceptance_gate",
+    title: "工程任务独立 Reviewer .md 报告与回执验收门禁可执行 SESE DAG",
+    entry: ReviewAcceptanceGateNode::EvaluateGateScope,
+    exit: ReviewAcceptanceGateNode::FinalizeReviewGate,
+    nodes: &[
+        DagNodeMeta::new(
+            ReviewAcceptanceGateNode::EvaluateGateScope,
+            "evaluate_gate_scope",
+            "经 REVIEW_GATE_POLICY_TABLE 与 REVIEW_RECEIPT_GATE_SCOPE_TABLE 判定是否需强制验收",
+        ),
+        DagNodeMeta::new(
+            ReviewAcceptanceGateNode::VerifySelfReceipt,
+            "verify_self_receipt",
+            "校验本任务最新 ReviewReceipt 结论、2 轮熔断上限与独立 .md 报告文件",
+        ),
+        DagNodeMeta::new(
+            ReviewAcceptanceGateNode::VerifyDirectEngineeringChildren,
+            "verify_direct_engineering_children",
+            "对父级编排任务逐一核验直属工程子任务的最新有效 ReviewReceipt",
+        ),
+        DagNodeMeta::new(
+            ReviewAcceptanceGateNode::FinalizeReviewGate,
+            "finalize_review_gate",
+            "统一返回已核验 ReviewReceipt、豁免放行或 ERP 门禁拒绝指引（单出口）",
+        ),
+    ],
+    edges: &[
+        DagEdge::new(
+            ReviewAcceptanceGateNode::EvaluateGateScope,
+            ReviewAcceptanceGateBranch::Exempt,
+            ReviewAcceptanceGateNode::FinalizeReviewGate,
+            "非工程任务或子代理豁免放行",
+        ),
+        DagEdge::new(
+            ReviewAcceptanceGateNode::EvaluateGateScope,
+            ReviewAcceptanceGateBranch::HasSelfReceipt,
+            ReviewAcceptanceGateNode::VerifySelfReceipt,
+            "本任务存在审查回执待验",
+        ),
+        DagEdge::new(
+            ReviewAcceptanceGateNode::EvaluateGateScope,
+            ReviewAcceptanceGateBranch::NoSelfReceipt,
+            ReviewAcceptanceGateNode::VerifyDirectEngineeringChildren,
+            "本任务无自身回执，转向核验直属工程子任务",
+        ),
+        DagEdge::new(
+            ReviewAcceptanceGateNode::VerifySelfReceipt,
+            ReviewAcceptanceGateBranch::VerifiedOk,
+            ReviewAcceptanceGateNode::FinalizeReviewGate,
+            "自身最新回执与独立 .md 报告校验通过",
+        ),
+        DagEdge::new(
+            ReviewAcceptanceGateNode::VerifySelfReceipt,
+            ReviewAcceptanceGateBranch::Rejected,
+            ReviewAcceptanceGateNode::FinalizeReviewGate,
+            "打回待返工、2 轮熔断或缺少有效 .md 报告拒绝汇聚",
+        ),
+        DagEdge::new(
+            ReviewAcceptanceGateNode::VerifyDirectEngineeringChildren,
+            ReviewAcceptanceGateBranch::VerifiedOk,
+            ReviewAcceptanceGateNode::FinalizeReviewGate,
+            "全部直属工程子任务回执校验通过",
+        ),
+        DagEdge::new(
+            ReviewAcceptanceGateNode::VerifyDirectEngineeringChildren,
+            ReviewAcceptanceGateBranch::Rejected,
+            ReviewAcceptanceGateNode::FinalizeReviewGate,
+            "缺失自身及子任务有效审查回执拒绝汇聚",
+        ),
+    ],
+};
+
+// ---------------------------------------------------------------------------
+// 2j. Executable DAG Table: Blocked / Ask Escalation Triage (`ESCALATION_TRIAGE_DAG`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscalationTriageNode {
+    ValidateEscalationTransition,
+    ResolveApproverAndChain,
+    AppendJournalAndParkActiveTurn,
+    DispatchApproverNotification,
+    FinalizeEscalation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscalationTriageBranch {
+    Next,
+    Rejected,
+}
+
+/// @table:dag object=EscalationTriageGate module=escalation
+pub const ESCALATION_TRIAGE_DAG: DagTable<EscalationTriageNode, EscalationTriageBranch> = DagTable {
+    id: "escalation_triage_gate",
+    title: "任务受阻与请示分层升级、审批路由与唤醒可执行 SESE DAG",
+    entry: EscalationTriageNode::ValidateEscalationTransition,
+    exit: EscalationTriageNode::FinalizeEscalation,
+    nodes: &[
+        DagNodeMeta::new(
+            EscalationTriageNode::ValidateEscalationTransition,
+            "validate_escalation_transition",
+            "校验任务存在性与 TaskFSM AskUser / AskAgent 角色状态合法性",
+        ),
+        DagNodeMeta::new(
+            EscalationTriageNode::ResolveApproverAndChain,
+            "resolve_approver_and_chain",
+            "经 ESCALATION_APPROVER_DECISION_TABLE 解析升级链、当前裁决者与人类审批标记",
+        ),
+        DagNodeMeta::new(
+            EscalationTriageNode::AppendJournalAndParkActiveTurn,
+            "append_journal_and_park_active_turn",
+            "落盘 task.waiting / task.blocked、中止占槽推理并重建快照",
+        ),
+        DagNodeMeta::new(
+            EscalationTriageNode::DispatchApproverNotification,
+            "dispatch_approver_notification",
+            "按需投递显式 Manager 优先收件箱唤醒或广播人类审批事件",
+        ),
+        DagNodeMeta::new(
+            EscalationTriageNode::FinalizeEscalation,
+            "finalize_escalation",
+            "统一返回升级后任务投影或结构化拒绝（单出口）",
+        ),
+    ],
+    edges: &[
+        DagEdge::new(
+            EscalationTriageNode::ValidateEscalationTransition,
+            EscalationTriageBranch::Next,
+            EscalationTriageNode::ResolveApproverAndChain,
+            "状态转移校验通过",
+        ),
+        DagEdge::new(
+            EscalationTriageNode::ValidateEscalationTransition,
+            EscalationTriageBranch::Rejected,
+            EscalationTriageNode::FinalizeEscalation,
+            "未知任务或终态不允许请示拒绝汇聚",
+        ),
+        DagEdge::new(
+            EscalationTriageNode::ResolveApproverAndChain,
+            EscalationTriageBranch::Next,
+            EscalationTriageNode::AppendJournalAndParkActiveTurn,
+            "裁决者与升级链已确定",
+        ),
+        DagEdge::new(
+            EscalationTriageNode::AppendJournalAndParkActiveTurn,
+            EscalationTriageBranch::Next,
+            EscalationTriageNode::DispatchApproverNotification,
+            "事件已落盘且活跃槽位已释放",
+        ),
+        DagEdge::new(
+            EscalationTriageNode::AppendJournalAndParkActiveTurn,
+            EscalationTriageBranch::Rejected,
+            EscalationTriageNode::FinalizeEscalation,
+            "日志落盘失败汇聚",
+        ),
+        DagEdge::new(
+            EscalationTriageNode::DispatchApproverNotification,
+            EscalationTriageBranch::Next,
+            EscalationTriageNode::FinalizeEscalation,
+            "通知与唤醒分派完成收敛",
+        ),
+    ],
+};
+
 /// Exports all live executable DAG tables (JSON + Mermaid) directly from the compiled tables.
 pub fn export_runtime_dag_tables_json() -> Value {
     json!({
@@ -821,6 +1117,9 @@ pub fn export_runtime_dag_tables_json() -> Value {
             export_dag_json(&TICKET_LIFECYCLE_DAG),
             export_dag_json(&BUG_LIFECYCLE_DAG),
             export_dag_json(&WORKSPACE_CREATE_DAG),
+            export_dag_json(&WATCHDOG_ANOMALY_SWEEP_DAG),
+            export_dag_json(&REVIEW_ACCEPTANCE_GATE_DAG),
+            export_dag_json(&ESCALATION_TRIAGE_DAG),
         ]
     })
 }
@@ -1167,9 +1466,15 @@ mod tests {
         validate_dag_table(&BUG_LIFECYCLE_DAG).expect("BUG_LIFECYCLE_DAG must be valid SESE");
         validate_dag_table(&WORKSPACE_CREATE_DAG)
             .expect("WORKSPACE_CREATE_DAG must be valid SESE");
+        validate_dag_table(&WATCHDOG_ANOMALY_SWEEP_DAG)
+            .expect("WATCHDOG_ANOMALY_SWEEP_DAG must be valid SESE");
+        validate_dag_table(&REVIEW_ACCEPTANCE_GATE_DAG)
+            .expect("REVIEW_ACCEPTANCE_GATE_DAG must be valid SESE");
+        validate_dag_table(&ESCALATION_TRIAGE_DAG)
+            .expect("ESCALATION_TRIAGE_DAG must be valid SESE");
 
         let exported = export_runtime_dag_tables_json();
-        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(8));
+        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(11));
     }
 
     #[test]

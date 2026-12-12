@@ -27,30 +27,24 @@ impl KernelRuntime {
     /// Resolve the registered user-facing Explicit/CEO agent key for a task so that terminal
     /// summaries ALWAYS advance the visible Explicit/CEO session conversation (never falling into
     /// an unregistered orphan key).
+    fn collect_registered_agent_keys(&self) -> HashSet<String> {
+        let st = self.read_state();
+        st.workspaces
+            .global_projects
+            .iter()
+            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+            .flat_map(|p| p.agents.iter().map(|a| a.key.clone()))
+            .collect()
+    }
+
     pub(crate) fn resolve_registered_explicit_hub(&self, snap: &TaskSnapshot) -> String {
-        let registered_agents: HashSet<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.workspaces
-                .global_projects
-                .iter()
-                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                .flat_map(|p| p.agents.iter().map(|a| a.key.clone()))
-                .collect()
-        };
+        let registered_agents = self.collect_registered_agent_keys();
         let origin = self.resolve_origin_initiator(snap);
-        if ha_operators::status_projection_op::is_user_facing_role(
-            ConsoleAgentRole::from_agent_key(&origin),
-        ) && (registered_agents.is_empty() || registered_agents.contains(&origin))
-        {
-            return origin;
-        }
-        if let Some(pid) = snap.project_id.as_deref() {
-            let proj_exp = ha_types::default_explicit_agent_for_project(pid);
-            if registered_agents.contains(&proj_exp) {
-                return proj_exp;
-            }
-        }
-        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+        ha_operators::escalation_op::resolve_registered_explicit_hub_target(
+            &origin,
+            snap.project_id.as_deref(),
+            &registered_agents,
+        )
     }
 
     /// Emits a formal conclusion summary into the Explicit/CEO session when a top-level task
@@ -192,65 +186,36 @@ impl KernelRuntime {
     /// NEVER fall into a black hole when `creator_id == holder` or `creator_id` is an unregistered
     /// orphan agent key. Falls back to the project's registered Explicit agent or `global:ceo`.
     fn resolve_registered_return_target(&self, snap: &TaskSnapshot, holder: &str) -> String {
-        let registered_agents: HashSet<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.workspaces
-                .global_projects
-                .iter()
-                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                .flat_map(|p| p.agents.iter().map(|a| a.key.clone()))
-                .collect()
-        };
-        let is_valid_receiver = |cand: &str| -> bool {
-            let c = cand.trim();
-            !c.is_empty() && c != "user" && c != holder && registered_agents.contains(c)
-        };
-
-        // 1. Live parent task's agent_key
-        if let Some(pid) = snap.parent_task_id.as_deref() {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(parent) = st.tasks.get(pid) {
-                if let Some(ak) = parent.agent_key.as_deref() {
-                    if is_valid_receiver(ak) {
-                        return ak.to_string();
-                    }
-                }
-            }
-        }
-        // 2. Canonical Ticket issuer (`from_agent_key`)
-        if let Some(tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            let tickets = self.list_structured_tickets(None);
-            if let Some(rec) = tickets.iter().find(|t| t.ticket_id == tkt_id) {
-                if is_valid_receiver(&rec.from_agent_key) {
-                    return rec.from_agent_key.clone();
-                }
-            }
-        }
-        // 3. Explicit creator_id if registered (or well-formed Explicit/CEO role) and distinct from holder
-        if let Some(creator) = snap.creator_id.as_deref() {
-            let c = creator.trim();
-            let is_explicit_or_ceo = matches!(
-                ConsoleAgentRole::from_agent_key(c),
-                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-            );
-            if is_valid_receiver(c) || (!c.is_empty() && c != "user" && c != holder && is_explicit_or_ceo) {
-                return c.to_string();
-            }
-        }
-        // 4. Root origin initiator (if registered and distinct from holder)
+        let registered_agents = self.collect_registered_agent_keys();
+        let parent_agent_key = snap.parent_task_id.as_deref().and_then(|pid| {
+            self.read_state()
+                .tasks
+                .get(pid)
+                .and_then(|parent| parent.agent_key.clone())
+        });
+        let ticket_issuer_key = snap
+            .ticket_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|tkt_id| {
+                self.list_structured_tickets(None)
+                    .into_iter()
+                    .find(|t| t.ticket_id == tkt_id)
+                    .map(|rec| rec.from_agent_key)
+            });
         let origin = self.resolve_origin_initiator(snap);
-        if is_valid_receiver(&origin) {
-            return origin;
-        }
-        // 5. Same project's registered Explicit agent
-        if let Some(proj_id) = snap.project_id.as_deref() {
-            let exp = ha_types::default_explicit_agent_for_project(proj_id);
-            if is_valid_receiver(&exp) {
-                return exp;
-            }
-        }
-        // 6. Guaranteed top-level fallback: Global CEO (`global:ceo`)
-        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+        let candidates = ha_operators::escalation_op::LineageReturnCandidates {
+            parent_agent_key: parent_agent_key.as_deref(),
+            ticket_issuer_key: ticket_issuer_key.as_deref(),
+            creator_id: snap.creator_id.as_deref(),
+            origin_initiator_key: Some(origin.as_str()),
+            project_id: snap.project_id.as_deref(),
+        };
+        ha_operators::escalation_op::resolve_lineage_return_target(
+            &candidates,
+            holder,
+            &registered_agents,
+        )
     }
 
     /// Walks `parent_task_id` chain up to find the root task ID for full concurrent dispatch correlation.
@@ -423,31 +388,11 @@ impl KernelRuntime {
         let has_own_write_scope_or_file_changes =
             !task.write_scope.is_empty() || has_file_changes(task);
         let has_non_exempt_engineering_child = st.tasks.values().any(|child| {
-            if child.archived || child.parent_task_id.as_deref() != Some(tid) {
-                return false;
-            }
-            // A write-scoped Worker always delivers engineering changes: its auto-derived
-            // lightweight kind (e.g. from a minted `task`/`subticket` carrier) must not exempt
-            // the parent from the independent Review gate.
-            if child.subagent_role == Some(ha_types::SubagentRole::Worker)
-                && !child.write_scope.is_empty()
-            {
-                return true;
-            }
-            if child
-                .task_kind
-                .map(|k| k.skips_plan_and_review_gate())
-                .unwrap_or(false)
-            {
-                return false;
-            }
-            child
-                .task_kind
-                .map(|k| k.requires_plan_and_review())
-                .unwrap_or(false)
-                || (child.subagent_role == Some(ha_types::SubagentRole::Worker)
-                    && !child.write_scope.is_empty())
-                || (child.subagent_role.is_none() && has_file_changes(child))
+            ha_operators::review_op::classify_non_exempt_engineering_child(
+                child,
+                tid,
+                has_file_changes(child),
+            )
         });
 
         ha_operators::review_op::evaluate_review_gate_requirement(
@@ -465,129 +410,152 @@ impl KernelRuntime {
     /// Returns `Ok(Some(receipt))` when a valid `verdict == "ok"` receipt exists, `Ok(None)` when
     /// the task is non-coding/search or when an independent reviewer exhausted all providers (3-tier fallback),
     /// or `Err(reason)` when blocked.
-    pub fn check_review_receipt_gate(&self, tid: &str) -> Result<Option<ha_types::ReviewReceipt>, String> {
-        if !self.task_requires_plan_and_review(tid) {
-            return Ok(None);
-        }
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let Some(task) = st.tasks.get(tid) else {
-            return Ok(None);
+    pub fn check_review_receipt_gate(
+        &self,
+        tid: &str,
+    ) -> Result<Option<ha_types::ReviewReceipt>, String> {
+        use ha_operators::fsm::{
+            execute_dag_sync, format_agent_error, AgentErrorCode, ReviewAcceptanceGateBranch,
+            ReviewAcceptanceGateNode, REVIEW_ACCEPTANCE_GATE_DAG,
         };
-        // Only enforce on root Implicit orchestrator tasks (not on leaf planner/worker/reviewer
-        // subagents, nor on nested child tasks whose parent is already an `:implicit` orchestrator
-        // owning the unified ReviewReceipt gate for the subtree).
-        if task.subagent_role.is_some() {
-            return Ok(None);
-        }
-        if let Some(pid) = task.parent_task_id.as_deref() {
-            if let Some(parent) = st.tasks.get(pid) {
-                let parent_is_implicit = parent
-                    .agent_key
-                    .as_deref()
-                    .map(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit)
-                    .unwrap_or(false);
-                if parent_is_implicit {
-                    return Ok(None);
-                }
-            }
-        }
-        let rejected_rounds = task
-            .review_receipts
-            .iter()
-            .filter(|r| r.verdict != "ok")
-            .count();
-        let verify_receipt = |rec: &ha_types::ReviewReceipt| -> Result<ha_types::ReviewReceipt, String> {
-            if rec.verdict != "ok" {
-                let report_hint = rec
-                    .report_path
-                    .as_deref()
-                    .map(|p| format!("（独立审查报告：`{p}`）"))
-                    .unwrap_or_default();
-                if rejected_rounds >= ha_types::MAX_REVIEW_REJECT_ROUNDS {
-                    return Err(ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                        &format!(
-                            "[ERP 验收门禁拒绝] 当前阶段：审查已累计打回 {rejected_rounds} 轮（已达 {} 轮熔断上限，禁止继续重派 Reviewer / Worker）。最新独立 Review（{} / {}）结论为 `{}`{}，未通过审查严禁标记为已解决。\n可选下一步：\n1. 调用 `turn.end(outcome=\"failed\", summary=\"...\")` 或 `ask.agent(question=\"...\")` 将核心分歧与最小可行方案交回显式 Agent / CEO 裁决；\n2. 若确认工单作废或无法继续，调用 `ticket.reject(reason=\"...\")` 退回派发者。\n（详见内置 Skill `internal-collaboration-ticket`）",
-                            ha_types::MAX_REVIEW_REJECT_ROUNDS,
-                            rec.receipt_id,
-                            rec.review_ticket_id.as_deref().unwrap_or(&rec.reviewer_task_id),
-                            rec.verdict,
-                            report_hint
-                        ),
-                    ));
-                }
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                    &format!(
-                        "[ERP 验收门禁拒绝] 当前阶段：审查打回待返工。最新独立 Review（{} / {}）结论为 `{}`{}，尚未通过。\n可选下一步：\n1. 按审查报告逐项修复问题并验证后，重新派发 `task.create(subagentRole=\"reviewer\")` 生成新的独立 `.md` 报告并取得 `verdict=\"ok\"`；\n2. 若连续 2 轮未收敛或确认无法继续，使用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", ...)` 退回派发者。\n（详见内置 Skill `internal-collaboration-ticket`）",
-                        rec.receipt_id,
-                        rec.review_ticket_id.as_deref().unwrap_or(&rec.reviewer_task_id),
-                        rec.verdict,
-                        report_hint
-                    ),
-                ));
-            }
-            let Some(rp) = rec.report_path.as_deref() else {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                    &format!(
-                        "[ERP 验收门禁拒绝] 审查回执 `{}` 缺少独立 `.md` 报告路径 `reportPath`（严禁内联文本代替报告）。\n可选下一步：\n1. 派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")`，由 Reviewer 调用 `review.write_report` 生成独立 `.md` 报告并 `turn.end(outcome=\"succeeded\", verdict=\"ok\", reportPath=\"...\")` 后重新交付；\n2. 若本单已过时/重复，改用 `ticket.reject(reason=\"...\")`。\n（详见内置 Skill `internal-collaboration-ticket`）",
-                        rec.receipt_id
-                    ),
-                ));
-            };
-            ha_operators::review_op::validate_review_report_file(rp).map_err(|e| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                    &format!(
-                        "[ERP 验收门禁拒绝] 审查回执 `{}` 的独立 `.md` 报告校验失败：{e}\n请重新派发独立 Reviewer 调用 `review.write_report` 生成有效 `.md` 报告并签发回执。",
-                        rec.receipt_id
-                    ),
-                )
-            })?;
-            Ok(rec.clone())
+        use ha_operators::review_op::{
+            evaluate_review_receipt_gate_scope, verify_review_receipt_against_table,
+            ReviewReceiptGateScope, ReviewReceiptGateScopeFacts,
         };
-        // 1) Check LATEST ReviewReceipt on the task itself (a newer `"rejected"` invalidates stale `"ok"`).
-        if let Some(latest) = task.review_receipts.last() {
-            return verify_receipt(latest).map(Some);
+
+        struct GateCtx {
+            rejected_rounds: usize,
+            self_latest: Option<ha_types::ReviewReceipt>,
+            coding_children: Vec<(String, String, Option<ha_types::ReviewReceipt>, usize)>,
+            outcome: Result<Option<ha_types::ReviewReceipt>, String>,
         }
-        // 2) For Explicit/CEO closing a parent task: verify ALL direct coding/debug/work child Implicit tasks
-        //    have their LATEST ReviewReceipt == `"ok"` WITH a verified standalone `.md` report.
-        let coding_children: Vec<&TaskSnapshot> = st
-            .tasks
-            .values()
-            .filter(|c| {
-                !c.archived
-                    && c.parent_task_id.as_deref() == Some(tid)
-                    && c.subagent_role.is_none()
-                    && c.task_kind.map(|k| k.requires_plan_and_review()).unwrap_or(false)
+
+        let mut ctx = GateCtx {
+            rejected_rounds: 0,
+            self_latest: None,
+            coding_children: Vec::new(),
+            outcome: Ok(None),
+        };
+
+        execute_dag_sync(&REVIEW_ACCEPTANCE_GATE_DAG, &mut ctx, |node, ctx| {
+            Ok::<_, String>(match node {
+                ReviewAcceptanceGateNode::EvaluateGateScope => {
+                    let requires_plan_and_review = self.task_requires_plan_and_review(tid);
+                    let st = self.read_state();
+                    let Some(task) = st.tasks.get(tid) else {
+                        ctx.outcome = Ok(None);
+                        return Ok(Some(ReviewAcceptanceGateBranch::Exempt));
+                    };
+                    let parent_is_implicit = task
+                        .parent_task_id
+                        .as_deref()
+                        .and_then(|pid| st.tasks.get(pid))
+                        .and_then(|p| p.agent_key.as_deref())
+                        .is_some_and(|k| {
+                            ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit
+                        });
+                    let scope = evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
+                        requires_plan_and_review,
+                        is_leaf_subagent: task.subagent_role.is_some(),
+                        parent_is_implicit_orchestrator: parent_is_implicit,
+                    });
+                    if scope == ReviewReceiptGateScope::Exempt {
+                        ctx.outcome = Ok(None);
+                        Some(ReviewAcceptanceGateBranch::Exempt)
+                    } else {
+                        ctx.rejected_rounds = task
+                            .review_receipts
+                            .iter()
+                            .filter(|r| r.verdict != "ok")
+                            .count();
+                        ctx.self_latest = task.review_receipts.last().cloned();
+                        if ctx.self_latest.is_some() {
+                            Some(ReviewAcceptanceGateBranch::HasSelfReceipt)
+                        } else {
+                            ctx.coding_children = st
+                                .tasks
+                                .values()
+                                .filter(|c| {
+                                    !c.archived
+                                        && c.parent_task_id.as_deref() == Some(tid)
+                                        && c.subagent_role.is_none()
+                                        && c.task_kind
+                                            .is_some_and(|k| k.requires_plan_and_review())
+                                })
+                                .map(|c| {
+                                    let child_rej = c
+                                        .review_receipts
+                                        .iter()
+                                        .filter(|r| r.verdict != "ok")
+                                        .count();
+                                    (
+                                        c.task_id.clone(),
+                                        c.title.clone(),
+                                        c.review_receipts.last().cloned(),
+                                        child_rej,
+                                    )
+                                })
+                                .collect();
+                            Some(ReviewAcceptanceGateBranch::NoSelfReceipt)
+                        }
+                    }
+                }
+                ReviewAcceptanceGateNode::VerifySelfReceipt => {
+                    let rec = ctx
+                        .self_latest
+                        .as_ref()
+                        .expect("guaranteed by HasSelfReceipt edge");
+                    match verify_review_receipt_against_table(rec, ctx.rejected_rounds) {
+                        Ok(verified) => {
+                            ctx.outcome = Ok(Some(verified));
+                            Some(ReviewAcceptanceGateBranch::VerifiedOk)
+                        }
+                        Err(err) => {
+                            ctx.outcome = Err(err);
+                            Some(ReviewAcceptanceGateBranch::Rejected)
+                        }
+                    }
+                }
+                ReviewAcceptanceGateNode::VerifyDirectEngineeringChildren => {
+                    if !ctx.coding_children.is_empty() {
+                        let mut last_verified: Option<ha_types::ReviewReceipt> = None;
+                        for (child_id, child_title, latest_opt, child_rej) in &ctx.coding_children {
+                            let Some(latest_child_rev) = latest_opt.as_ref() else {
+                                ctx.outcome = Err(format_agent_error(
+                                    AgentErrorCode::ErpReviewReceiptMissing,
+                                    &format!(
+                                        "[ERP 验收门禁拒绝] 当前阶段：等待交付验收。子任务 `{child_id}`（{child_title}）缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告。\n可选下一步：\n1. 通知隐式 Agent 或直接派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")`，完成 `review.write_report` + `turn.end(verdict=\"ok\", reportPath=\"...\")` 后再验收；\n2. 若该工单作废/重复，使用 `ticket.reject(reason=\"...\")`；\n3. 若仅关闭过程子任务，直接调用 `task.close(taskId=..., outcome=\"stopped\", summary=\"...\")`。\n（详见内置 Skill `internal-collaboration-ticket`）"
+                                    ),
+                                ));
+                                return Ok(Some(ReviewAcceptanceGateBranch::Rejected));
+                            };
+                            match verify_review_receipt_against_table(latest_child_rev, *child_rej)
+                            {
+                                Ok(v) => last_verified = Some(v),
+                                Err(err) => {
+                                    ctx.outcome = Err(err);
+                                    return Ok(Some(ReviewAcceptanceGateBranch::Rejected));
+                                }
+                            }
+                        }
+                        ctx.outcome = Ok(last_verified);
+                        Some(ReviewAcceptanceGateBranch::VerifiedOk)
+                    } else {
+                        ctx.outcome = Err(format_agent_error(
+                            AgentErrorCode::ErpReviewReceiptMissing,
+                            &format!(
+                                "[ERP 验收门禁拒绝] 当前阶段：执行完成 -> 待验收交付。任务 `{tid}` 属于需要系统性 Review 的工程任务（debug / dev / work），当前缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告路径。\n可选下一步：\n1. 正常交付：先派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\", title=\"...\", directive=\"...\")`，由 Reviewer 调用 `review.write_report` 写入独立 `.md` 报告后调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\", reportPath=\"...\", summary=\"...\")`；内核自动将回执写入本任务与 Ticket，随后即可重新 `turn.end` / `ticket.resolve`；\n2. 退回/作废：若发现重复、过时或无法交付，改用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", summary=\"...\")`。\n（详见内置 Skill `internal-collaboration-ticket`）"
+                            ),
+                        ));
+                        Some(ReviewAcceptanceGateBranch::Rejected)
+                    }
+                }
+                ReviewAcceptanceGateNode::FinalizeReviewGate => None,
             })
-            .collect();
-        if !coding_children.is_empty() {
-            let mut last_verified: Option<ha_types::ReviewReceipt> = None;
-            for child in &coding_children {
-                let Some(latest_child_rev) = child.review_receipts.last() else {
-                    return Err(ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                        &format!(
-                            "[ERP 验收门禁拒绝] 当前阶段：等待交付验收。子任务 `{}`（{}）缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告。\n可选下一步：\n1. 通知隐式 Agent 或直接派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")`，完成 `review.write_report` + `turn.end(verdict=\"ok\", reportPath=\"...\")` 后再验收；\n2. 若该工单作废/重复，使用 `ticket.reject(reason=\"...\")`；\n3. 若仅关闭过程子任务，直接调用 `task.close(taskId=..., outcome=\"stopped\", summary=\"...\")`。\n（详见内置 Skill `internal-collaboration-ticket`）",
-                            child.task_id, child.title
-                        ),
-                    ));
-                };
-                last_verified = Some(verify_receipt(latest_child_rev)?);
-            }
-            if let Some(rec) = last_verified {
-                return Ok(Some(rec));
-            }
-        }
-        // 3) Hard Acceptance Gate: no valid ReviewReceipt + standalone `.md` report -> REFUSE acceptance!
-        Err(ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-            &format!(
-                "[ERP 验收门禁拒绝] 当前阶段：执行完成 -> 待验收交付。任务 `{tid}` 属于需要系统性 Review 的工程任务（debug / dev / work），当前缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告路径。\n可选下一步：\n1. 正常交付：先派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\", title=\"...\", directive=\"...\")`，由 Reviewer 调用 `review.write_report` 写入独立 `.md` 报告后调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\", reportPath=\"...\", summary=\"...\")`；内核自动将回执写入本任务与 Ticket，随后即可重新 `turn.end` / `ticket.resolve`；\n2. 退回/作废：若发现重复、过时或无法交付，改用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", summary=\"...\")`。\n（详见内置 Skill `internal-collaboration-ticket`）"
-            ),
-        ))
+        })
+        .expect("REVIEW_ACCEPTANCE_GATE_DAG must execute cleanly as validated SESE");
+
+        ctx.outcome
     }
 
     pub fn return_ownership_to_creator(
@@ -671,22 +639,12 @@ impl KernelRuntime {
         if target.trim().is_empty() || (target == holder && !is_same_agent_subagent) {
             return None;
         }
-        // Leaf subagents (Reviewer/Worker/Planner/Auditor) and `stopped` turns transition
-        // directly to `Closed` so they never dangle in `ReadyForReview` and trigger
-        // repeated watchdog/patrol wakeups.
-        let is_reviewer_subagent = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
-        let is_same_project_leaf = snap.subagent_role.is_some();
-        let target_stage = if is_same_project_leaf || outcome == "stopped" {
-            TaskStage::Closed
-        } else {
-            TaskStage::ReadyForReview
-        };
-        let reason = match outcome {
-            "failed" if is_reviewer_subagent => "reviewer_rejected_return_to_parent",
-            "failed" => "execution_failed_return_to_creator",
-            "stopped" => "execution_stopped_return_to_creator",
-            _ => "execution_completed_return_to_creator",
-        };
+        let disposition = ha_operators::review_op::evaluate_ownership_return_disposition(
+            outcome,
+            snap.subagent_role,
+        );
+        let target_stage = disposition.target_stage;
+        let reason = disposition.handoff_reason;
         let cur_epoch = self
             .store
             .rebuild_task_snapshot(task_id)
@@ -746,11 +704,7 @@ impl KernelRuntime {
             if !has_open_parent_to_wake
                 && matches!(target_role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
             {
-                let card_status = match outcome {
-                    "failed" => "failed",
-                    "stopped" => "stopped",
-                    _ => "succeeded",
-                };
+                let card_status = disposition.delivery_card_status;
                 let project_has_other_live = snap.project_id.as_deref().map(|pid| {
                     let st = self.state.read().unwrap_or_else(|e| e.into_inner());
                     st.tasks.values().any(|t| {

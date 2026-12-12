@@ -1,35 +1,5 @@
 use super::*;
-
-/// Normalizes any internal approver/initiator candidate to a real Manager agent (`<projectId>:explicit`
-/// or `global:ceo`). Synthetic actors (`auto-dispatch`, `framework-monitor`, `user`) and non-manager
-/// roles (`:implicit`, `:reviewer`, `:planner`, `:worker`, `:auditor`, `:memory`, `:patrol`) NEVER
-/// hold approval tools and would otherwise silently drop escalation wakeups into a black hole.
-pub(crate) fn normalize_manager_approver(candidate: &str, project_id: Option<&str>) -> String {
-    let c = candidate.trim();
-    if c == "human" {
-        return "human".to_string();
-    }
-    if c.contains(':') && !c.starts_with("framework-") {
-        let role = ha_types::ConsoleAgentRole::from_agent_key(c);
-        if matches!(
-            role,
-            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-        ) {
-            return c.to_string();
-        }
-        let pid = ha_types::project_id_from_agent_key(c);
-        if !pid.is_empty() && !ha_types::is_global_project(pid) {
-            return default_explicit_agent_for_project(pid);
-        }
-    }
-    if let Some(pid) = project_id
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && !ha_types::is_global_project(p))
-    {
-        return default_explicit_agent_for_project(pid);
-    }
-    DEFAULT_CEO_AGENT_KEY.to_string()
-}
+pub(crate) use ha_operators::escalation_op::normalize_manager_approver;
 
 impl KernelRuntime {
     /// Resolve the canonical root lineage key & title for a task (root `ticket_id` if present
@@ -46,7 +16,7 @@ impl KernelRuntime {
             .or_else(|| extract_ticket_id_from_text(&snap.title));
 
         let (root_task_id, root_task_title) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_state();
             let mut cur = snap;
             let mut visited = HashSet::new();
             visited.insert(cur.task_id.clone());
@@ -96,74 +66,44 @@ impl KernelRuntime {
         (root_task_id, clean_ticket_display_title(&root_task_title))
     }
 
-    /// Resolve the SOLE legal target for an Implicit Agent's `ask.agent` call:
-    /// the immediate upstream agent that dispatched/issued this ticket or task (never `user`).
+    /// Resolve the sole legal target for an Implicit Agent's `ask.agent` call via
+    /// `ha_operators::escalation_op::resolve_ticket_issuer_target`.
     pub fn resolve_ticket_issuer(&self, snap: &TaskSnapshot) -> String {
-        if let Some(tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            let tickets = self.list_structured_tickets(None);
-            if let Some(rec) = tickets.iter().find(|t| t.ticket_id == tkt_id) {
-                let from = rec.from_agent_key.trim();
-                if !from.is_empty() && from != "user" {
-                    return from.to_string();
-                }
-            }
-        }
-        if let Some(parent_id) = snap.parent_task_id.as_deref() {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(parent) = st.tasks.get(parent_id) {
-                if let Some(ak) = parent
-                    .agent_key
-                    .as_deref()
-                    .or(parent.current_owner.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != "user")
-                {
-                    return ak.to_string();
-                }
-            }
-        }
-        if let Some(creator) = snap
-            .creator_id
+        let ticket_from = snap
+            .ticket_id
             .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "user")
-        {
-            return creator.to_string();
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|tkt_id| {
+                self.list_structured_tickets(None)
+                    .into_iter()
+                    .find(|t| t.ticket_id == tkt_id)
+                    .map(|rec| rec.from_agent_key)
+            });
+        let parent_agent = snap.parent_task_id.as_deref().and_then(|parent_id| {
+            let st = self.read_state();
+            st.tasks.get(parent_id).and_then(|parent| {
+                parent
+                    .agent_key
+                    .clone()
+                    .or_else(|| parent.current_owner.clone())
+            })
+        });
+        let fast = ha_operators::escalation_op::resolve_ticket_issuer_target(
+            ticket_from.as_deref(),
+            parent_agent.as_deref(),
+            snap.creator_id.as_deref(),
+            "",
+        );
+        if !fast.is_empty() {
+            fast
+        } else {
+            self.resolve_origin_initiator(snap)
         }
-        self.resolve_origin_initiator(snap)
     }
 
     /// Walk up the Ticket lineage (`ticket_id` -> `parent_ticket_id` -> root `from_agent_key`)
-    /// and `parent_task_id` chain to find the true root user-facing Explicit/CEO Agent:
-    /// - If the ticket originated from CEO (`gp-mvp:ceo`), ALL user interaction & approval routes to CEO.
-    /// - If the ticket originated from a project's Explicit Agent, ALL user interaction routes to that Explicit Agent.
-    /// - Non-explicit agents (`:implicit` / `:memory`) NEVER interact directly with the user.
+    /// and `parent_task_id` chain to find the true root user-facing Explicit/CEO Agent.
     pub fn resolve_origin_initiator(&self, snap: &TaskSnapshot) -> String {
-        let normalize_to_explicit = |agent: &str| -> String {
-            let trimmed = agent.trim();
-            if trimmed.is_empty() || trimmed == "user" {
-                return DEFAULT_CEO_AGENT_KEY.to_string();
-            }
-            if ha_types::is_ceo_agent(trimmed) {
-                return DEFAULT_CEO_AGENT_KEY.to_string();
-            }
-            match ha_types::ConsoleAgentRole::from_agent_key(trimmed) {
-                ha_types::ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
-                ha_types::ConsoleAgentRole::Explicit
-                | ha_types::ConsoleAgentRole::Patrol
-                | ha_types::ConsoleAgentRole::Auditor => trimmed.to_string(),
-                ha_types::ConsoleAgentRole::Implicit | ha_types::ConsoleAgentRole::Memory => {
-                    let pid = ha_types::project_id_from_agent_key(trimmed);
-                    if pid.is_empty() || is_global_project(pid) {
-                        DEFAULT_CEO_AGENT_KEY.to_string()
-                    } else {
-                        default_explicit_agent_for_project(pid)
-                    }
-                }
-            }
-        };
-
-        // 1) First check hierarchical Ticket lineage (works seamlessly across cross-project boundaries!)
         if let Some(start_tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
             let tickets = self.list_structured_tickets(None);
             let by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> =
@@ -183,7 +123,7 @@ impl KernelRuntime {
             }
             if let Some(from_k) = root_from {
                 if !from_k.trim().is_empty() && from_k != "user" {
-                    return normalize_to_explicit(from_k);
+                    return ha_operators::escalation_op::normalize_origin_to_explicit_hub(from_k);
                 }
             }
             if start_tkt_id.starts_with("tkt-ceo-") {
@@ -191,7 +131,6 @@ impl KernelRuntime {
             }
         }
 
-        // 2) Fallback: walk `parent_task_id` chain
         let st = self.read_state();
         let mut cur = snap;
         let mut visited = HashSet::new();
@@ -249,7 +188,6 @@ impl KernelRuntime {
         (chain, origin, current_approver, requires_human)
     }
 
-    /// Escalate a blocked or waiting task up the initiation chain so the initiator & human can see and act on it.
     pub fn escalate_task_blocked(
         self: &Arc<Self>,
         task_id: &str,
@@ -260,7 +198,6 @@ impl KernelRuntime {
         self.escalate_task_blocked_with_options(task_id, kind, reason, &[], requested_by)
     }
 
-    /// Escalate a blocked or waiting task with optional clickable user-choice options (for `ask.user`).
     pub fn escalate_task_blocked_with_options(
         self: &Arc<Self>,
         task_id: &str,
@@ -274,15 +211,6 @@ impl KernelRuntime {
         )
     }
 
-    /// Escalate a blocked task together with the structured capability the sandbox guard refused.
-    ///
-    /// A capability request (`BlockedCapability::BulkDelete`) is human-only: no agent-layer
-    /// `approval.approve` can grant it, so routing it to the Manager produces exactly the
-    /// "approve → retry → re-block" loop this exists to remove. The request therefore goes
-    /// straight to the human layer. The capability comes from the guard's own
-    /// `ToolSemantic::blocked_capability` field, never from re-parsing refusal prose, so an agent
-    /// cannot fabricate it — and even a fabricated capability could only route a request to the
-    /// human sooner, never grant a deletion (`approval.approve` grants nothing here).
     pub fn escalate_task_blocked_with_capability(
         self: &Arc<Self>,
         task_id: &str,
@@ -297,9 +225,6 @@ impl KernelRuntime {
         )
     }
 
-    /// Strictly Agent-to-Agent escalation used by `ask.agent`: NEVER sets `requires_human = true`,
-    /// NEVER emits `task.waiting` on `"user"`, and always routes upward to the next authoritative
-    /// Agent (`global:ceo` for Explicit; `<project>:explicit` for Implicit/subagents).
     pub fn escalate_task_agent_ask(
         self: &Arc<Self>,
         task_id: &str,
@@ -319,8 +244,6 @@ impl KernelRuntime {
         )
     }
 
-    /// Single escalation body: the one place that decides approver routing and emits the
-    /// `task.blocked` / `task.waiting` event with its pending approval.
     pub fn escalate_task_blocked_with_options_ex(
         self: &Arc<Self>,
         task_id: &str,
@@ -343,6 +266,8 @@ impl KernelRuntime {
         )
     }
 
+    /// Single escalation body executed strictly by walking `ESCALATION_TRIAGE_DAG` (SESE DAG)
+    /// and consulting `ESCALATION_APPROVER_DECISION_TABLE`.
     #[allow(clippy::too_many_arguments)]
     fn escalate_task_blocked_internal(
         self: &Arc<Self>,
@@ -355,226 +280,232 @@ impl KernelRuntime {
         capability: Option<ha_types::BlockedCapability>,
         agent_only: bool,
     ) -> Result<ProjectedTask, KernelError> {
-        let snap = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .tasks
-            .get(task_id)
-            .cloned()
-            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        use ha_operators::fsm::{
+            evaluate_task_transition, execute_dag_sync, lookup_approval_kind_event,
+            EscalationTriageBranch, EscalationTriageNode, TaskOp, TaskOpContext,
+            ESCALATION_TRIAGE_DAG,
+        };
+
+        struct EscalationCtx {
+            snap: Option<TaskSnapshot>,
+            origin_initiator: String,
+            current_approver: String,
+            requires_human: bool,
+            approval: Option<PendingApproval>,
+            normalized_options: Vec<String>,
+            outcome: Option<Result<ProjectedTask, KernelError>>,
+        }
 
         let my_role = ha_types::ConsoleAgentRole::from_agent_key(requested_by);
-        // Single authoritative FSM gate (`TaskOp::AskUser` / `TaskOp::AskAgent`):
-        // rejects escalation on archived/closed/terminal tasks and enforces role boundaries.
-        if capability.is_none() {
-            let ask_op = if agent_only {
-                ha_operators::fsm::TaskOp::AskAgent
-            } else if matches!(
-                my_role,
-                ha_types::ConsoleAgentRole::Explicit
-                    | ha_types::ConsoleAgentRole::Ceo
-                    | ha_types::ConsoleAgentRole::Auditor
-            ) {
-                ha_operators::fsm::TaskOp::AskUser
-            } else {
-                ha_operators::fsm::TaskOp::AskAgent
-            };
-            if let Err(reason) = ha_operators::fsm::evaluate_task_transition(
-                &snap,
-                ask_op,
-                &ha_operators::fsm::TaskOpContext {
-                    caller_role: Some(my_role),
-                    ..Default::default()
-                },
-            ) {
-                return Err(KernelError::Invalid(reason));
-            }
-        }
-        // Do NOT block a new task's escalation just because another (possibly stale/expired)
-        // task in the same lineage still holds a pending approval. Each task escalates cleanly
-        // to its own authoritative approver without deadlocking sibling/new tasks.
+        let mut ctx = EscalationCtx {
+            snap: None,
+            origin_initiator: String::new(),
+            current_approver: String::new(),
+            requires_human: false,
+            approval: None,
+            normalized_options: Vec::new(),
+            outcome: None,
+        };
 
-        let (chain, origin_initiator, raw_approver, _raw_requires_human) =
-            self.build_escalation_chain(&snap, requested_by, &kind);
-        // Hard Invariant: ONLY Explicit Agent or CEO (via `ask.user`, never `ask.agent`) may wait on the human user.
-        let requester_is_user_facing = !agent_only
-            && matches!(
-                my_role,
-                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-            );
-        let (current_approver, requires_human) = if agent_only {
-            let candidate_next = if raw_approver == requested_by || raw_approver == "human" {
-                if my_role == ha_types::ConsoleAgentRole::Explicit {
-                    ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
-                } else {
-                    ha_types::sibling_agent_key(
-                        requested_by,
-                        ha_types::ConsoleAgentRole::Explicit,
-                    )
-                }
-            } else {
-                raw_approver
-            };
-            let mut next_agent =
-                normalize_manager_approver(&candidate_next, snap.project_id.as_deref());
-            if next_agent == requested_by {
-                next_agent = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
-            }
-            (next_agent, false)
-        } else {
-            match capability {
-                // Deliberate, single exception to the invariant: a human-only capability has no
-                // agent-layer granter, so the human layer IS the authoritative approver.
-                Some(_) => ("human".to_string(), true),
-                None => {
-                    // When an Explicit Agent or CEO explicitly calls `ask.user` (`!agent_only`),
-                    // they have already diagnosed that human input / unblocking is required:
-                    // route directly to `"human"` regardless of whether the task originated from
-                    // a CEO Ticket or direct user chat.
-                    if requester_is_user_facing {
-                        ("human".to_string(), true)
-                    } else {
-                        let mut mgr = normalize_manager_approver(
-                            &raw_approver,
-                            snap.project_id.as_deref(),
-                        );
-                        if mgr == requested_by {
-                            mgr = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
+        execute_dag_sync(&ESCALATION_TRIAGE_DAG, &mut ctx, |node, ctx| {
+            Ok::<_, String>(match node {
+                EscalationTriageNode::ValidateEscalationTransition => {
+                    let Some(snap) = self.read_state().tasks.get(task_id).cloned() else {
+                        ctx.outcome = Some(Err(KernelError::UnknownTask(task_id.to_string())));
+                        return Ok(Some(EscalationTriageBranch::Rejected));
+                    };
+                    if capability.is_none() {
+                        let ask_op = if agent_only {
+                            TaskOp::AskAgent
+                        } else if matches!(
+                            my_role,
+                            ha_types::ConsoleAgentRole::Explicit
+                                | ha_types::ConsoleAgentRole::Ceo
+                                | ha_types::ConsoleAgentRole::Auditor
+                        ) {
+                            TaskOp::AskUser
+                        } else {
+                            TaskOp::AskAgent
+                        };
+                        if let Err(err_reason) = evaluate_task_transition(
+                            &snap,
+                            ask_op,
+                            &TaskOpContext {
+                                caller_role: Some(my_role),
+                                ..Default::default()
+                            },
+                        ) {
+                            ctx.outcome = Some(Err(KernelError::Invalid(err_reason)));
+                            return Ok(Some(EscalationTriageBranch::Rejected));
                         }
-                        (mgr, false)
                     }
+                    ctx.snap = Some(snap);
+                    Some(EscalationTriageBranch::Next)
                 }
-            }
-        };
+                EscalationTriageNode::ResolveApproverAndChain => {
+                    let snap = ctx.snap.as_ref().expect("snap set in ValidateEscalationTransition");
+                    let (chain, origin_initiator, raw_approver, _raw_requires_human) =
+                        self.build_escalation_chain(snap, requested_by, &kind);
+                    let (current_approver, requires_human) =
+                        ha_operators::escalation_op::resolve_escalation_approver_decision(
+                            requested_by,
+                            my_role,
+                            snap.project_id.as_deref(),
+                            &raw_approver,
+                            agent_only,
+                            capability.is_some(),
+                        );
+                    ctx.approval = Some(PendingApproval {
+                        approval_id: format!(
+                            "apr-{}",
+                            &uuid::Uuid::new_v4().simple().to_string()[..8]
+                        ),
+                        kind: kind.clone(),
+                        reason: reason.to_string(),
+                        requested_by: requested_by.to_string(),
+                        origin_initiator: origin_initiator.clone(),
+                        current_approver: current_approver.clone(),
+                        escalation_chain: chain,
+                        requires_human,
+                        blocked_capability: capability,
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                    });
+                    ctx.origin_initiator = origin_initiator;
+                    ctx.current_approver = current_approver;
+                    ctx.requires_human = requires_human;
+                    ctx.normalized_options = normalize_approval_options(&kind, options);
+                    Some(EscalationTriageBranch::Next)
+                }
+                EscalationTriageNode::AppendJournalAndParkActiveTurn => {
+                    let approval = ctx
+                        .approval
+                        .as_ref()
+                        .expect("approval set in ResolveApproverAndChain");
+                    let mut m = BTreeMap::new();
+                    m.insert("reason".into(), Value::String(reason.to_string()));
+                    m.insert("question".into(), Value::String(reason.to_string()));
+                    m.insert("askedBy".into(), Value::String(requested_by.to_string()));
+                    m.insert(
+                        "proxyAgent".into(),
+                        Value::String(ctx.current_approver.clone()),
+                    );
+                    if multi_select {
+                        m.insert("multiSelect".into(), Value::Bool(true));
+                    }
+                    if !ctx.normalized_options.is_empty() {
+                        let opt_vals: Vec<Value> = ctx
+                            .normalized_options
+                            .iter()
+                            .map(|s| json!({ "label": s }))
+                            .collect();
+                        if !opt_vals.is_empty() {
+                            m.insert("options".into(), Value::Array(opt_vals));
+                        }
+                    }
+                    if let Ok(v) = serde_json::to_value(approval) {
+                        m.insert("approval".into(), v);
+                    }
+                    let kind_event = lookup_approval_kind_event(kind.clone());
+                    let event_kind = if ctx.requires_human {
+                        kind_event.event_kind_on_human
+                    } else {
+                        kind_event.event_kind_on_agent
+                    };
+                    if let Err(e) =
+                        self.store
+                            .append(&self.store.journal_path(task_id), event_kind, m)
+                    {
+                        ctx.outcome = Some(Err(e));
+                        return Ok(Some(EscalationTriageBranch::Rejected));
+                    }
+                    let tx_opt = {
+                        let mut st = self.write_state();
+                        st.active.remove(task_id);
+                        st.queue.retain(|id| id != task_id);
+                        st.abort_txs.remove(task_id)
+                    };
+                    if let Some(tx) = tx_opt {
+                        let _ = tx.send(true);
+                    }
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                        self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+                    }
+                    Some(EscalationTriageBranch::Next)
+                }
+                EscalationTriageNode::DispatchApproverNotification => {
+                    let snap = ctx.snap.as_ref().expect("snap set");
+                    let approval = ctx.approval.as_ref().expect("approval set");
+                    let opts_suffix = if !ctx.normalized_options.is_empty() {
+                        format!("\n可选操作：{}", ctx.normalized_options.join(" / "))
+                    } else {
+                        String::new()
+                    };
+                    let requester_label = ha_types::display_name_for_agent_key(requested_by);
+                    let approver_label = if ctx.current_approver == "human" {
+                        "人类用户".to_string()
+                    } else {
+                        ha_types::display_name_for_agent_key(&ctx.current_approver)
+                    };
+                    let notice = ha_operators::escalation_op::format_approval_notice(
+                        ctx.requires_human,
+                        &kind,
+                        &requester_label,
+                        &approver_label,
+                        &snap.title,
+                        task_id,
+                        reason,
+                        &opts_suffix,
+                    );
+                    if !ctx.requires_human {
+                        let _ = self.send_agent_comm(
+                            requested_by,
+                            &ctx.current_approver,
+                            "下游请示待显式自主裁决",
+                            &notice,
+                        );
+                        self.wake_manager_for_approval_triage(
+                            snap,
+                            &ctx.current_approver,
+                            requested_by,
+                            reason,
+                            &opts_suffix,
+                        );
+                    }
+                    if ctx.requires_human
+                        && kind == ApprovalKind::Permission
+                        && ctx.current_approver != "human"
+                    {
+                        let _ = self.send_agent_comm(
+                            requested_by,
+                            &ctx.current_approver,
+                            "任务受阻交回待确认",
+                            &notice,
+                        );
+                    }
+                    self.broadcast_update(
+                        "task.escalation",
+                        json!({
+                            "taskId": task_id,
+                            "originInitiator": ctx.origin_initiator,
+                            "currentApprover": ctx.current_approver,
+                            "approval": approval,
+                        }),
+                    );
+                    ctx.outcome = Some(
+                        self.get_task(task_id)
+                            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string())),
+                    );
+                    Some(EscalationTriageBranch::Next)
+                }
+                EscalationTriageNode::FinalizeEscalation => None,
+            })
+        })
+        .expect("ESCALATION_TRIAGE_DAG must execute cleanly as validated SESE");
 
-        let approval = PendingApproval {
-            approval_id: format!("apr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-            kind: kind.clone(),
-            reason: reason.to_string(),
-            requested_by: requested_by.to_string(),
-            origin_initiator: origin_initiator.clone(),
-            current_approver: current_approver.clone(),
-            escalation_chain: chain,
-            requires_human,
-            blocked_capability: capability,
-            created_at: chrono::Utc::now().to_rfc3339(),
-        };
-
-        let normalized_options = normalize_approval_options(&kind, options);
-
-        let mut m = BTreeMap::new();
-        m.insert("reason".into(), Value::String(reason.to_string()));
-        m.insert("question".into(), Value::String(reason.to_string()));
-        m.insert("askedBy".into(), Value::String(requested_by.to_string()));
-        m.insert("proxyAgent".into(), Value::String(current_approver.clone()));
-        if multi_select {
-            m.insert("multiSelect".into(), Value::Bool(true));
-        }
-        if !normalized_options.is_empty() {
-            let opt_vals: Vec<Value> = normalized_options
-                .iter()
-                .map(|s| json!({ "label": s }))
-                .collect();
-            if !opt_vals.is_empty() {
-                m.insert("options".into(), Value::Array(opt_vals));
-            }
-        }
-        if let Ok(v) = serde_json::to_value(&approval) {
-            m.insert("approval".into(), v);
-        }
-
-        let kind_event = ha_operators::fsm::lookup_approval_kind_event(kind.clone());
-        let event_kind = if requires_human {
-            kind_event.event_kind_on_human
-        } else {
-            kind_event.event_kind_on_agent
-        };
-        self.store
-            .append(&self.store.journal_path(task_id), event_kind, m)?;
-
-        let tx_opt = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.active.remove(task_id);
-            st.queue.retain(|id| id != task_id);
-            st.abort_txs.remove(task_id)
-        };
-        if let Some(tx) = tx_opt {
-            let _ = tx.send(true);
-        }
-
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
-        }
-
-        let opts_suffix = if !normalized_options.is_empty() {
-            format!("\n可选操作：{}", normalized_options.join(" / "))
-        } else {
-            String::new()
-        };
-        let requester_label = ha_types::display_name_for_agent_key(requested_by);
-        let approver_label = if current_approver == "human" {
-            "人类用户".to_string()
-        } else {
-            ha_types::display_name_for_agent_key(&current_approver)
-        };
-        let notice = ha_operators::escalation_op::format_approval_notice(
-            requires_human,
-            &kind,
-            &requester_label,
-            &approver_label,
-            &snap.title,
-            task_id,
-            reason,
-            &opts_suffix,
-        );
-        if !requires_human {
-            // Explicit-First Triage: route strictly to Explicit/CEO inbox & wakeup task —
-            // never dump internal routing chatter into the human chat stream.
-            // Note: when requires_human == true, the live task card (pendingAsk/pendingApproval)
-            // and Approval Inbox are the single source of truth; do NOT duplicate stale
-            // "等待确认/验收" plain-text bubbles into chat that persist after the task closes.
-            let _ = self.send_agent_comm(
-                requested_by,
-                &current_approver,
-                "下游请示待显式自主裁决",
-                &notice,
-            );
-            self.wake_manager_for_approval_triage(
-                &snap,
-                &current_approver,
-                requested_by,
-                reason,
-                &opts_suffix,
-            );
-        }
-        if requires_human && kind == ApprovalKind::Permission && current_approver != "human" {
-            let _ = self.send_agent_comm(
-                requested_by,
-                &current_approver,
-                "任务受阻交回待确认",
-                &notice,
-            );
-        }
-        self.broadcast_update(
-            "task.escalation",
-            json!({
-                "taskId": task_id,
-                "originInitiator": origin_initiator,
-                "currentApprover": current_approver,
-                "approval": approval,
-            }),
-        );
-        Ok(self.get_task(task_id).unwrap())
+        ctx.outcome
+            .expect("ESCALATION_TRIAGE_DAG exit must populate outcome")
     }
 
-    /// Wake the Explicit Agent / CEO (`manager_key`) by spawning a dedicated, trackable
-    /// adjudication task (deduped strictly by `[snap.task_id]`) so downstream `permission.request`
-    /// and `ask.agent` escalations are NEVER silently dropped or swallowed inside another task's journal.
     pub(crate) fn wake_manager_for_approval_triage(
         self: &Arc<Self>,
         snap: &TaskSnapshot,
@@ -583,18 +514,12 @@ impl KernelRuntime {
         reason: &str,
         opts_suffix: &str,
     ) {
-        let sandbox_mode = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.sandbox_mode
-        };
+        let sandbox_mode = self.read_state().sandbox_mode;
         let mode_policy = ha_operators::fsm::lookup_sandbox_mode_policy(sandbox_mode);
-        let mode_hint = if mode_policy.explicit_auto_approves_necessary_ops {
-            "Re-Auto 安全审批模式铁律：\n1. 请安全审查下游申请的操作对当前任务是否**必要且安全**；\n2. 若确认必要且安全，立即调用 `approval.approve(taskId=..., note=...)` 自动批准放行；\n3. 若认为不必要、存在风险或你拿不准，调用 `approval.reject(...)` 拒绝或调用 `approval.escalate(taskId=..., note=...)` / `ask.user` 询问用户。\n4. 严禁静默停摆，裁决后简洁知会用户进度。"
-        } else if mode_policy.non_critical_paths_writable {
-            "TURBO 模式自主裁决与零静默失败铁律：\n1. 非关键路径默认可读可写，仅拦截关键路径的批量删除与危险操作（关键路径允许单文件删除）；\n2. 所有只读与项目内工程动作在你能自主判断与处理时一律不问用户：符合目标则立刻 `approval.approve`，不符合则立刻 `approval.reject`；\n3. 裁决完成后直接落地并收口（仍有在途委派时调用 `turn.end` 待命，本裁决任务已无后续动作时调用 `task.close` 关闭），随后简洁知会用户进度；\n4. 严禁因“禁止重复提问/不要问用户”而把你无法解决的阻塞静默吞掉或停摆！当你也无法解决该阻塞（或涉及高危不可逆操作、外部凭据/人工决策缺失）时，必须立刻调用 `approval.escalate(taskId=..., note=...)` 或 `ask.user` 继续向上升级（直达人类审批）。"
-        } else {
-            "自主裁决与零静默失败铁律：所有只读与可自主裁决的项目内工程事项直接批准（`approval.approve`）或拒绝（`approval.reject`）；严禁把你无法解决的阻塞静默停摆，若下游已连续升级且你也无法自行解决（或涉及高危不可逆操作），必须立刻调用 `approval.escalate` 或 `ask.user` 继续向上升级。"
-        };
+        let mode_hint = ha_operators::escalation_op::lookup_sandbox_triage_mode_hint(
+            mode_policy.explicit_auto_approves_necessary_ops,
+            mode_policy.non_critical_paths_writable,
+        );
         let directive = format!(
             "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\")`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",
             snap.title, snap.task_id, snap.task_id, snap.task_id, snap.task_id
@@ -607,7 +532,7 @@ impl KernelRuntime {
         }
         let target_tag = format!("[{}]", snap.task_id);
         let already_adjudicating = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_state();
             st.tasks.values().any(|t| {
                 !t.archived
                     && t.task_id != snap.task_id
@@ -632,10 +557,6 @@ impl KernelRuntime {
                 Some(p.to_string())
             }
         };
-        // Always enqueue into the manager's dedicated high-priority `Approval` (`P0`) inbox category,
-        // then wake the manager strictly via the single-exit `wake_idle_ticket_holder` operator so
-        // an already-busy or human-waiting (`Waiting`/`Blocked`) Explicit/CEO main session NEVER
-        // spawns duplicate unbound adjudication tasks.
         let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: effective_manager_key.clone(),
             project_id: target_proj.clone(),
@@ -658,13 +579,9 @@ impl KernelRuntime {
         }
     }
 
-    /// Prunes any `depends_on` entries whose upstream task is already `Failed` or `Stopped`
-    /// once a human or authorized approver explicitly approves/continues or steers the task.
-    /// Without this waiver, `drain_queue()` would immediately re-escalate the task back to
-    /// `Waiting` on the same millisecond.
     pub(crate) fn waive_failed_depends_on(&self, task_id: &str, reason: &str) -> Vec<String> {
         let (failed_deps, remaining_deps) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_state();
             let Some(snap) = st.tasks.get(task_id) else {
                 return Vec::new();
             };
@@ -677,7 +594,10 @@ impl KernelRuntime {
                 let is_failed = st
                     .tasks
                     .get(dep_id)
-                    .map(|d| ha_operators::status_projection_op::classify_task_status(d.status).is_abnormal_child_alert)
+                    .map(|d| {
+                        ha_operators::status_projection_op::classify_task_status(d.status)
+                            .is_abnormal_child_alert
+                    })
                     .unwrap_or(false);
                 if is_failed {
                     failed.push(dep_id.clone());
@@ -707,11 +627,7 @@ impl KernelRuntime {
             .store
             .append(&self.store.journal_path(task_id), "task.updated", upd);
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
+            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
         }
         failed_deps
     }

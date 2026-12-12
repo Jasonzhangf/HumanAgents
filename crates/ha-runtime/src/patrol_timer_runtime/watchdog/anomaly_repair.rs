@@ -1,68 +1,163 @@
 use super::*;
+use ha_operators::fsm::{
+    evaluate_abnormal_child_alert, evaluate_child_wave_settlement, evaluate_orphan_live_pool_anomaly,
+    evaluate_review_wakeup_candidate, evaluate_review_wakeup_route,
+    evaluate_ticket_holder_watchdog, execute_dag_sync, format_holder_wake_marker,
+    is_child_status_settled_for_wave, is_parent_eligible_for_child_wave_wakeup, is_provider_error,
+    is_ticket_terminal, parse_holder_wake_marker, AbnormalChildAlertAction,
+    AbnormalChildAlertFacts, ChildWaveSettlementAction, ChildWaveSettlementFacts,
+    OrphanLivePoolAction, OrphanLivePoolFacts, ReviewWakeupCandidateAction,
+    ReviewWakeupCandidateFacts, ReviewWakeupRouteAction, TicketHolderWatchdogFacts,
+    TicketHolderWatchdogOp, WatchdogAnomalySweepBranch, WatchdogAnomalySweepNode,
+    ANOMALY_WAVE_FRESHNESS_SECS, HOLDER_WATCHDOG_GRACE_SECS, WATCHDOG_ANOMALY_SWEEP_DAG,
+};
+
+struct ProviderErrHit {
+    task_id: String,
+    code: String,
+    message: String,
+    provider_id: String,
+    model: String,
+}
+
+#[derive(Default)]
+struct WatchdogSweepCtx {
+    reconcile: Value,
+    anomaly_ids: Vec<String>,
+    woken_parents: Vec<String>,
+    woken_reviewers: Vec<String>,
+    woken_orphan_tickets: Vec<String>,
+    reported_provider_error_tickets: Vec<String>,
+    output: Value,
+}
 
 impl KernelRuntime {
-    /// Framework state-anomaly & completion inspector:
-    /// 1) Detects tasks whose persisted status is Running/Queued but not in live active/queue
-    ///    and notifies their owner & dispatcher (does NOT blindly auto-mutate without agent awareness).
-    /// 2) Detects parents whose dispatched child wave has all reached terminal state and notifies
-    ///    the dispatcher once per wave so it never dead-waits.
+    /// Table-driven 5-phase watchdog state-anomaly & child-wave settlement sweep executed strictly
+    /// by walking `WATCHDOG_ANOMALY_SWEEP_DAG` (SESE DAG).
     pub fn inspect_task_anomalies(self: &Arc<Self>) -> Value {
-        let reconcile = self.reconcile_global_ticket_and_bug_states();
-        let mut anomaly_ids: Vec<String> = Vec::new();
-        let mut woken_parents: Vec<String> = Vec::new();
+        let mut ctx = WatchdogSweepCtx::default();
+        execute_dag_sync(&WATCHDOG_ANOMALY_SWEEP_DAG, &mut ctx, |node, ctx| {
+            Ok::<_, String>(match node {
+                WatchdogAnomalySweepNode::ReconcileGlobalLedgers => {
+                    ctx.reconcile = self.reconcile_global_ticket_and_bug_states();
+                    Some(WatchdogAnomalySweepBranch::Next)
+                }
+                WatchdogAnomalySweepNode::SweepMissingLivePoolOrphans => {
+                    self.sweep_missing_live_pool_orphans(&mut ctx.anomaly_ids);
+                    Some(WatchdogAnomalySweepBranch::Next)
+                }
+                WatchdogAnomalySweepNode::AlertAbnormalChildrenImmediate => {
+                    self.alert_abnormal_children_immediate(&mut ctx.anomaly_ids);
+                    Some(WatchdogAnomalySweepBranch::Next)
+                }
+                WatchdogAnomalySweepNode::WakeSettledChildWaves => {
+                    self.wake_settled_child_waves(&mut ctx.woken_parents);
+                    Some(WatchdogAnomalySweepBranch::Next)
+                }
+                WatchdogAnomalySweepNode::WakeReadyForReviewOwners => {
+                    self.wake_ready_for_review_owners(&mut ctx.woken_reviewers);
+                    Some(WatchdogAnomalySweepBranch::Next)
+                }
+                WatchdogAnomalySweepNode::SweepUnattendedTicketHolders => {
+                    self.sweep_unattended_ticket_holders(
+                        &mut ctx.anomaly_ids,
+                        &mut ctx.woken_orphan_tickets,
+                        &mut ctx.reported_provider_error_tickets,
+                    );
+                    Some(WatchdogAnomalySweepBranch::Next)
+                }
+                WatchdogAnomalySweepNode::PersistAndFinalizeSweep => {
+                    if !ctx.anomaly_ids.is_empty()
+                        || !ctx.woken_parents.is_empty()
+                        || !ctx.woken_reviewers.is_empty()
+                        || !ctx.woken_orphan_tickets.is_empty()
+                        || !ctx.reported_provider_error_tickets.is_empty()
+                    {
+                        self.persist_watchdog_woken_state();
+                    }
+                    ctx.output = json!({
+                        "ok": true,
+                        "reconcile": ctx.reconcile,
+                        "anomalyIds": ctx.anomaly_ids,
+                        "wokenParents": ctx.woken_parents,
+                        "wokenReviewers": ctx.woken_reviewers,
+                        "wokenOrphanTickets": ctx.woken_orphan_tickets,
+                        "reportedProviderErrorTickets": ctx.reported_provider_error_tickets,
+                    });
+                    None
+                }
+            })
+        })
+        .expect("WATCHDOG_ANOMALY_SWEEP_DAG must execute cleanly as validated SESE");
+        ctx.output
+    }
 
-        // Phase 1: detect persisted Running/Queued tasks missing from live active/queue
-        let orphans: Vec<(String, String, Option<String>, String)> = {
+    /// Phase 1 (`ORPHAN_LIVE_POOL_ANOMALY_TABLE`): detect persisted Running/Queued tasks missing
+    /// from the live active/queue pool and notify their holder & dispatcher.
+    fn sweep_missing_live_pool_orphans(&self, anomaly_ids: &mut Vec<String>) {
+        let orphans: Vec<(
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            OrphanLivePoolAction,
+        )> = {
             let st = self.read_state();
             st.tasks
                 .values()
-                .filter(|t| {
-                    !t.archived
-                        && t.stage != Some(TaskStage::Closed)
-                        && ha_operators::status_projection_op::classify_task_status(t.status)
-                            .is_orphan_live_candidate
-                        && !st.active.contains(&t.task_id)
-                        && !st.queue.iter().any(|q| q == &t.task_id)
-                })
-                .map(|t| {
+                .filter_map(|t| {
                     let holder = t
                         .current_owner
                         .clone()
                         .filter(|o| o != "user")
                         .or_else(|| t.agent_key.clone())
                         .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-                    (
-                        t.task_id.clone(),
-                        holder,
-                        t.creator_id.clone(),
-                        t.title.clone(),
-                    )
+                    let sig = format!("anomaly:{}", t.task_id);
+                    let action = evaluate_orphan_live_pool_anomaly(OrphanLivePoolFacts {
+                        archived: t.archived,
+                        is_stage_closed: t.stage == Some(TaskStage::Closed),
+                        is_orphan_live_candidate:
+                            ha_operators::status_projection_op::classify_task_status(t.status)
+                                .is_orphan_live_candidate,
+                        in_active_or_queue: st.active.contains(&t.task_id)
+                            || st.queue.iter().any(|q| q == &t.task_id),
+                        already_notified: st.patrol_woken_parents.contains_key(&sig),
+                        has_distinct_creator: t
+                            .creator_id
+                            .as_deref()
+                            .is_some_and(|c| c != holder),
+                    });
+                    match action {
+                        OrphanLivePoolAction::Skip => None,
+                        OrphanLivePoolAction::NotifyHolderOnly
+                        | OrphanLivePoolAction::NotifyHolderAndCreator => Some((
+                            t.task_id.clone(),
+                            sig,
+                            holder,
+                            t.creator_id.clone(),
+                            t.title.clone(),
+                            action,
+                        )),
+                    }
                 })
                 .collect()
         };
-        for (tid, holder, creator_opt, title) in orphans {
-            let sig = format!("anomaly:{tid}");
-            let already = self
-                .state
-                .read()
-                .unwrap()
-                .patrol_woken_parents
-                .get(&sig)
-                .is_some();
-            if already {
-                continue;
+
+        for (tid, sig, holder, creator_opt, title, action) in orphans {
+            {
+                let mut st = self.write_state();
+                if st.patrol_woken_parents.contains_key(&sig) {
+                    continue;
+                }
+                st.patrol_woken_parents.insert(sig, "notified".into());
             }
-            self.state
-                .write()
-                .unwrap()
-                .patrol_woken_parents
-                .insert(sig, "notified".into());
             let notice = format!(
                 "[任务状态异常通知] 任务「{title}」（{tid}）持久化状态为运行/排队中，但当前不在活跃执行池。请由派发者检查后决定调用 task.resume 恢复或重新派发。"
             );
             let _ = self.send_agent_comm("framework-monitor", &holder, "任务状态异常通知", &notice);
-            if let Some(creator) = creator_opt {
-                if creator != holder {
+            if action == OrphanLivePoolAction::NotifyHolderAndCreator {
+                if let Some(creator) = creator_opt {
                     let _ = self.send_agent_comm(
                         "framework-monitor",
                         &creator,
@@ -77,25 +172,35 @@ impl KernelRuntime {
             );
             anomaly_ids.push(tid);
         }
+    }
 
-        // Phase 1.5: immediately notify parent whenever ANY individual child enters Stopped/Failed
-        // (do NOT wait for all sibling tasks to finish before alerting the dispatcher).
-        let abnormal_children: Vec<(String, String, String, TaskStatus, String)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+    /// Phase 1.5 (`ABNORMAL_CHILD_ALERT_TABLE`): immediately alert parent whenever any individual
+    /// child enters Stopped/Failed without waiting for sibling tasks to finish.
+    fn alert_abnormal_children_immediate(&self, anomaly_ids: &mut Vec<String>) {
+        let abnormal_children: Vec<(String, String, String, String, TaskStatus, String)> = {
+            let st = self.read_state();
             st.tasks
                 .values()
                 .filter_map(|child| {
-                    if child.archived
-                        || !ha_operators::status_projection_op::classify_task_status(child.status)
-                            .is_abnormal_child_alert
-                    {
+                    let parent_pair = child
+                        .parent_task_id
+                        .as_ref()
+                        .and_then(|pid| st.tasks.get(pid).map(|p| (pid, p)));
+                    let has_open_parent = parent_pair
+                        .is_some_and(|(_, p)| !p.archived && p.stage != Some(TaskStage::Closed));
+                    let sig = format!("child-abnormal:{}:{:?}", child.task_id, child.status);
+                    let action = evaluate_abnormal_child_alert(AbnormalChildAlertFacts {
+                        child_archived: child.archived,
+                        is_abnormal_child_status:
+                            ha_operators::status_projection_op::classify_task_status(child.status)
+                                .is_abnormal_child_alert,
+                        has_open_parent,
+                        already_notified: st.patrol_woken_parents.contains_key(&sig),
+                    });
+                    if action != AbnormalChildAlertAction::AlertParentImmediate {
                         return None;
                     }
-                    let pid = child.parent_task_id.as_ref()?;
-                    let parent = st.tasks.get(pid)?;
-                    if parent.archived || parent.stage == Some(TaskStage::Closed) {
-                        return None;
-                    }
+                    let (pid, parent) = parent_pair?;
                     let target_agent = parent
                         .current_owner
                         .clone()
@@ -105,6 +210,7 @@ impl KernelRuntime {
                     Some((
                         child.task_id.clone(),
                         pid.clone(),
+                        sig,
                         target_agent,
                         child.status,
                         child.title.clone(),
@@ -112,11 +218,11 @@ impl KernelRuntime {
                 })
                 .collect()
         };
-        for (cid, pid, target_agent, status, title) in abnormal_children {
-            let sig = format!("child-abnormal:{cid}:{status:?}");
+
+        for (cid, pid, sig, target_agent, status, title) in abnormal_children {
             {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                if st.patrol_woken_parents.get(&sig).is_some() {
+                let mut st = self.write_state();
+                if st.patrol_woken_parents.contains_key(&sig) {
                     continue;
                 }
                 st.patrol_woken_parents.insert(sig, "notified".into());
@@ -139,82 +245,70 @@ impl KernelRuntime {
             );
             anomaly_ids.push(cid);
         }
+    }
 
-        // Phase 2: wake parents whose child wave has all finished (succeeded/failed/stopped/blocked)
+    /// Phase 2 (`CHILD_WAVE_SETTLEMENT_TABLE`): wake parents whose dispatched child wave has
+    /// completely settled once per wave signature.
+    fn wake_settled_child_waves(self: &Arc<Self>, woken_parents: &mut Vec<String>) {
         let mut active_requeue_parents: Vec<(String, String)> = Vec::new();
         let parent_candidates: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = {
             let st = self.read_state();
             let mut by_parent: HashMap<String, Vec<TaskSnapshot>> = HashMap::new();
             for t in st.tasks.values() {
-                if t.archived {
-                    continue;
-                }
-                if let Some(pid) = t.parent_task_id.as_ref() {
-                    by_parent.entry(pid.clone()).or_default().push(t.clone());
+                if !t.archived {
+                    if let Some(pid) = t.parent_task_id.as_ref() {
+                        by_parent.entry(pid.clone()).or_default().push(t.clone());
+                    }
                 }
             }
+            let now_utc = chrono::Utc::now();
             let mut out = Vec::new();
             for (pid, mut kids) in by_parent {
                 let Some(parent) = st.tasks.get(&pid) else {
                     continue;
                 };
-                if parent.archived
-                    || parent.stage == Some(TaskStage::Closed)
-                    || parent.status.is_terminal()
-                    || matches!(
-                        parent.status,
-                        TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview
-                    )
-                {
-                    continue;
-                }
-                let all_terminal = !kids.is_empty()
-                    && kids.iter().all(|k| {
-                        matches!(
-                            k.status,
-                            TaskStatus::Succeeded
-                                | TaskStatus::ReadyForReview
-                                | TaskStatus::Failed
-                                | TaskStatus::Stopped
-                                | TaskStatus::Blocked
-                        )
-                    });
-                if !all_terminal {
-                    continue;
-                }
+                let parent_eligible = is_parent_eligible_for_child_wave_wakeup(
+                    parent.archived,
+                    parent.stage,
+                    parent.status,
+                );
+                let all_children_settled =
+                    !kids.is_empty() && kids.iter().all(|k| is_child_status_settled_for_wave(k.status));
                 let newest_child_ts = kids
                     .iter()
                     .map(|k| k.updated_at.as_str())
                     .max()
                     .unwrap_or("");
-                // Only auto-wake recent waves (within 24h) so ancient historical tasks never re-trigger.
-                if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(newest_child_ts) {
-                    let age_secs =
-                        (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds();
-                    if age_secs > 86_400 {
-                        continue;
-                    }
-                }
+                let within_freshness_window = chrono::DateTime::parse_from_rfc3339(newest_child_ts)
+                    .map(|parsed_ts| {
+                        (now_utc - parsed_ts.with_timezone(&chrono::Utc)).num_seconds()
+                            <= ANOMALY_WAVE_FRESHNESS_SECS
+                    })
+                    .unwrap_or(true);
                 kids.sort_by(|a, b| a.task_id.cmp(&b.task_id));
                 let sig = kids
                     .iter()
                     .map(|k| format!("{}:{:?}:{}", k.task_id, k.status, k.owner_epoch))
                     .collect::<Vec<_>>()
                     .join("|");
-                if st.patrol_woken_parents.get(&pid).map(String::as_str) == Some(sig.as_str()) {
-                    continue;
+                let action = evaluate_child_wave_settlement(ChildWaveSettlementFacts {
+                    parent_eligible,
+                    all_children_settled,
+                    within_freshness_window,
+                    wave_already_woken: st.patrol_woken_parents.get(&pid).map(String::as_str)
+                        == Some(sig.as_str()),
+                    parent_in_active: st.active.contains(&pid),
+                    parent_in_queue: st.queue.iter().any(|q| q == &pid),
+                });
+                match action {
+                    ChildWaveSettlementAction::Skip => {}
+                    ChildWaveSettlementAction::ScheduleActivePendingRequeue => {
+                        active_requeue_parents.push((pid, sig));
+                    }
+                    ChildWaveSettlementAction::WakeAndEnqueueParent => {
+                        out.push((parent.clone(), kids, sig));
+                    }
                 }
-                if st.active.contains(&pid) {
-                    // Parent is still active (likely about to enter Delegated Standby): mark
-                    // `pending_requeue` once for this exact wave signature so it wakes once after
-                    // its current turn ends and never spins on an already-handled wave.
-                    active_requeue_parents.push((pid.clone(), sig));
-                    continue;
-                }
-                if st.queue.iter().any(|q| q == &pid) {
-                    continue;
-                }
-                out.push((parent.clone(), kids, sig));
             }
             out
         };
@@ -228,11 +322,9 @@ impl KernelRuntime {
         }
 
         for (parent, kids, sig) in parent_candidates {
-            {
-                let mut st = self.write_state();
-                st.patrol_woken_parents
-                    .insert(parent.task_id.clone(), sig.clone());
-            }
+            self.write_state()
+                .patrol_woken_parents
+                .insert(parent.task_id.clone(), sig.clone());
             let ok_cnt = kids
                 .iter()
                 .filter(|k| {
@@ -256,13 +348,21 @@ impl KernelRuntime {
                 })
                 .collect();
             let continuation_directive = format!(
-                "[子任务回执回收 · 自动唤醒继续推进]\n父任务「{}」（{}）派发的全部 {} 个子任务已全部结束（成功 {} / 异常 {}）：\n{}\n\n请立即：\n1. 按需调用 checkpoint.read 核对关键子任务细节；\n2. 调用 plan.update 勾选已完成步骤并更新后续计划；\n3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
+                "[子任务回执回收 · 自动唤醒继续推进]
+父任务「{}」（{}）派发的全部 {} 个子任务已全部结束（成功 {} / 异常 {}）：
+{}
+
+请立即：
+1. 按需调用 checkpoint.read 核对关键子任务细节；
+2. 调用 plan.update 勾选已完成步骤并更新后续计划；
+3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
                 parent.title,
                 parent.task_id,
                 kids.len(),
                 ok_cnt,
                 fail_cnt,
-                child_lines.join("\n")
+                child_lines.join("
+")
             );
             let mut wm = BTreeMap::new();
             wm.insert("signature".into(), Value::String(sig));
@@ -295,9 +395,7 @@ impl KernelRuntime {
                 upd,
             );
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&parent.task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
+                self.write_state()
                     .tasks
                     .insert(parent.task_id.clone(), rebuilt);
             }
@@ -312,8 +410,6 @@ impl KernelRuntime {
                 "子任务已全部结束·自动唤醒",
                 &continuation_directive,
             );
-            // Only emit a clean, structured human event card into the Explicit/CEO session —
-            // NEVER leak internal agent directives (`checkpoint.read`, `plan.update`, `turn.end`).
             let human_items: Vec<Value> = kids
                 .iter()
                 .map(|k| {
@@ -352,7 +448,8 @@ impl KernelRuntime {
                     format!("- {}：{}", k.title, sum)
                 })
                 .collect::<Vec<_>>()
-                .join("\n");
+                .join("
+");
             let event_card = json!({
                 "kind": "subtask_receipt",
                 "status": card_status,
@@ -382,22 +479,20 @@ impl KernelRuntime {
                     "failedCount": fail_cnt,
                 }),
             );
-            // Actually enqueue a continuation turn on the parent so it never dead-waits!
             let _ = self.enqueue(&parent.task_id);
             woken_parents.push(parent.task_id);
         }
+    }
 
-        // Phase 3: wake CEO / Explicit owner when a task enters ReadyForReview so the
-        // owner ALWAYS reports progress/results to the user and either closes or calls ask.user(options).
-        // Covers both top-level tasks and orphan child tasks whose parent is already closed/terminal/missing:
-        // if an orphan ReadyForReview child's owner is NOT Explicit/CEO (e.g. Implicit or unregistered),
-        // fall back and hand it off to the project's registered Explicit Agent so Explicit can re-dispatch
-        // to Implicit or close it cleanly.
+    /// Phase 3 (`REVIEW_WAKEUP_CANDIDATE_TABLE` + `REVIEW_WAKEUP_ROUTING_TABLE`): wake user-facing
+    /// owner or hand off orphan ReadyForReview child to the project's registered Explicit hub.
+    fn wake_ready_for_review_owners(self: &Arc<Self>, woken_reviewers: &mut Vec<String>) {
         let review_candidates: Vec<(TaskSnapshot, String, String, bool)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_state();
+            let now_utc = chrono::Utc::now();
             st.tasks
                 .values()
-                .filter(|t| {
+                .filter_map(|t| {
                     let parent_cannot_wake = match t.parent_task_id.as_deref() {
                         None => true,
                         Some(pid) => st
@@ -413,47 +508,52 @@ impl KernelRuntime {
                             })
                             .unwrap_or(true),
                     };
-                    !t.archived
+                    let eligible_orphan_review_status = !t.archived
                         && t.stage != Some(TaskStage::Closed)
                         && ha_operators::status_projection_op::classify_task_status(t.status)
-                            .is_orphan_review_candidate
-                        && parent_cannot_wake
-                        && !st.active.contains(&t.task_id)
-                        && !st.queue.iter().any(|q| q == &t.task_id)
-                })
-                .filter_map(|t| {
+                            .is_orphan_review_candidate;
+                    let in_active_or_queue = st.active.contains(&t.task_id)
+                        || st.queue.iter().any(|q| q == &t.task_id);
                     let raw_owner = t.current_owner.as_deref().unwrap_or("");
-                    let is_explicit_owner = matches!(
+                    let owner_is_user_facing = matches!(
                         ConsoleAgentRole::from_agent_key(raw_owner),
                         ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
                     );
-                    let is_orphan_fallback = !is_explicit_owner;
-                    if is_orphan_fallback && t.parent_task_id.is_none() && raw_owner.is_empty() {
-                        return None;
-                    }
-                    if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&t.updated_at) {
-                        if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc))
-                            .num_seconds()
-                            > 86_400
-                        {
-                            return None;
+                    let within_freshness_window =
+                        chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                            .map(|parsed_ts| {
+                                (now_utc - parsed_ts.with_timezone(&chrono::Utc)).num_seconds()
+                                    <= ANOMALY_WAVE_FRESHNESS_SECS
+                            })
+                            .unwrap_or(true);
+                    let sig = format!("review:{}:{}", t.task_id, t.owner_epoch);
+                    let action = evaluate_review_wakeup_candidate(ReviewWakeupCandidateFacts {
+                        eligible_orphan_review_status,
+                        parent_cannot_wake,
+                        in_active_or_queue,
+                        owner_is_user_facing,
+                        is_top_level_empty_owner: t.parent_task_id.is_none()
+                            && raw_owner.is_empty(),
+                        within_freshness_window,
+                        already_woken_for_epoch: st.patrol_woken_parents.contains_key(&sig),
+                    });
+                    match action {
+                        ReviewWakeupCandidateAction::Skip => None,
+                        ReviewWakeupCandidateAction::WakeDirectExplicitOwner => {
+                            Some((t.clone(), raw_owner.to_string(), sig, false))
+                        }
+                        ReviewWakeupCandidateAction::HandoffAndWakeFallbackExplicitHub => {
+                            Some((t.clone(), raw_owner.to_string(), sig, true))
                         }
                     }
-                    let sig = format!("review:{}:{}", t.task_id, t.owner_epoch);
-                    if st.patrol_woken_parents.get(&sig).is_some() {
-                        return None;
-                    }
-                    Some((t.clone(), raw_owner.to_string(), sig, is_orphan_fallback))
                 })
                 .collect()
         };
 
-        let mut woken_reviewers: Vec<String> = Vec::new();
         for (task, raw_owner, sig, is_orphan_fallback) in review_candidates {
-            {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                st.patrol_woken_parents.insert(sig.clone(), "woken".into());
-            }
+            self.write_state()
+                .patrol_woken_parents
+                .insert(sig.clone(), "woken".into());
             let owner = if is_orphan_fallback {
                 let fallback_hub = self.resolve_registered_explicit_hub(&task);
                 if let Ok(handed) = task_handoff_op(
@@ -470,11 +570,7 @@ impl KernelRuntime {
                     Some("orphan_subagent_fallback_to_explicit"),
                     Some("父任务已关闭或不存在，自动兜底回流给显式 Agent 核查并重派或收口"),
                 ) {
-                    self.state
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tasks
-                        .insert(task.task_id.clone(), handed);
+                    self.write_state().tasks.insert(task.task_id.clone(), handed);
                 }
                 fallback_hub
             } else {
@@ -487,12 +583,26 @@ impl KernelRuntime {
                 .unwrap_or("子执行已交回结果");
             let review_directive = if is_orphan_fallback {
                 format!(
-                    "[孤儿任务兜底 · 回流显式 Agent]\n子任务「{}」（{}）的父任务已关闭或不存在，原接收方（{}）未承接，框架已自动兜底回流给你（{}）。\n最新交回摘要：{}\n\n请立即核查并处理：\n1. 若该孤儿任务仍有未完成工作，请立即重新派发给本项目隐式 Agent（ticket.create / task.create）继续执行；\n2. 若目标已全部达成或已作废，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若确实需要用户拍板，调用 ask.user(question=\"...\", options=[...])。",
+                    "[孤儿任务兜底 · 回流显式 Agent]
+子任务「{}」（{}）的父任务已关闭或不存在，原接收方（{}）未承接，框架已自动兜底回流给你（{}）。
+最新交回摘要：{}
+
+请立即核查并处理：
+1. 若该孤儿任务仍有未完成工作，请立即重新派发给本项目隐式 Agent（ticket.create / task.create）继续执行；
+2. 若目标已全部达成或已作废，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；
+3. 若确实需要用户拍板，调用 ask.user(question=\"...\", options=[...])。",
                     task.title, task.task_id, raw_owner, owner, last_summary, task.task_id
                 )
             } else {
                 format!(
-                    "[待验收回执 · 自动唤醒发起人汇报与收口]\n任务「{}」（{}）执行已完成并将责任交回给你（{}），当前处于待验收状态。\n最新交回摘要：{}\n\n请立即完成收口：\n1. 向用户清晰汇报已完成的结果、关键产物与状态变化；\n2. 若目标已完全达成且无需用户额外确认，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若需要用户验收、确认或选择下一步，必须调用 ask.user(question=\"...\", options=[\"确认验收并关闭\", \"需要补充修改\", ...]) 向用户呈现清晰可点击的选项，严禁静默停在待验收状态。",
+                    "[待验收回执 · 自动唤醒发起人汇报与收口]
+任务「{}」（{}）执行已完成并将责任交回给你（{}），当前处于待验收状态。
+最新交回摘要：{}
+
+请立即完成收口：
+1. 向用户清晰汇报已完成的结果、关键产物与状态变化；
+2. 若目标已完全达成且无需用户额外确认，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；
+3. 若需要用户验收、确认或选择下一步，必须调用 ask.user(question=\"...\", options=[\"确认验收并关闭\", \"需要补充修改\", ...]) 向用户呈现清晰可点击的选项，严禁静默停在待验收状态。",
                     task.title, task.task_id, owner, last_summary, task.task_id
                 )
             };
@@ -513,21 +623,15 @@ impl KernelRuntime {
                 .store
                 .append(&self.store.journal_path(&task.task_id), "task.updated", upd);
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&task.task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(task.task_id.clone(), rebuilt);
+                self.write_state().tasks.insert(task.task_id.clone(), rebuilt);
             }
             self.broadcast_update(
                 "task.review_wakeup",
                 json!({ "taskId": task.task_id, "owner": owner, "orphanFallback": is_orphan_fallback }),
             );
             let runtime_holder = ha_operators::fsm::effective_execution_holder(&task);
-            match ha_operators::fsm::evaluate_review_wakeup_route(runtime_holder, &owner) {
-                ha_operators::fsm::ReviewWakeupRouteAction::EnqueueTaskDirectly => {
-                    // Append wakeup notice as append-only `task.input` instead of mutating `snap.directive`
-                    // so the task's static prefix + directive + historical checkpoints remain KV-cache warm.
+            match evaluate_review_wakeup_route(runtime_holder, &owner) {
+                ReviewWakeupRouteAction::EnqueueTaskDirectly => {
                     let _ = self.record_task_input(
                         &task.task_id,
                         &review_directive,
@@ -537,15 +641,11 @@ impl KernelRuntime {
                         false,
                     );
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(&task.task_id) {
-                        self.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
-                            .insert(task.task_id.clone(), rebuilt);
+                        self.write_state().tasks.insert(task.task_id.clone(), rebuilt);
                     }
                     let _ = self.enqueue(&task.task_id);
                 }
-                ha_operators::fsm::ReviewWakeupRouteAction::WakeTargetOwnerRuntime => {
+                ReviewWakeupRouteAction::WakeTargetOwnerRuntime => {
                     let wakeup_kind = if is_orphan_fallback {
                         "orphan_review_wakeup"
                     } else {
@@ -561,14 +661,16 @@ impl KernelRuntime {
             }
             woken_reviewers.push(task.task_id);
         }
+    }
 
-        // Phase 4: Table-driven Runtime Ticket-Holder Watchdog (anti-silent-failure).
-        // Inspects ALL unclosed non-auto-dispatched Tickets (`Open` | `Triaged` | `InProgress`)
-        // that have no live dedicated execution task and no live child ticket:
-        // - No provider error & holder idle -> actively wakes holder via single `wake_idle_ticket_holder`
-        //   (bounded cooldown & cap, merged per holder) so tickets never sit silently in Inbox.
-        // - Provider error detected (failed ticket/holder task with provider error or open provider circuit)
-        //   -> does NOT wastefully wake the broken holder; escalates directly to Active CEO.
+    /// Phase 4 (`TicketHolderWatchdog`): consolidated wakeup of idle ticket holders or direct
+    /// escalation of provider errors to Active CEO.
+    fn sweep_unattended_ticket_holders(
+        self: &Arc<Self>,
+        anomaly_ids: &mut Vec<String>,
+        woken_orphan_tickets: &mut Vec<String>,
+        reported_provider_error_tickets: &mut Vec<String>,
+    ) {
         let (auto_dispatch_enabled_projs, startup_gate_paused, default_provider_id) = {
             let st = self.read_state();
             let auto_projs: std::collections::HashSet<String> = st
@@ -585,44 +687,34 @@ impl KernelRuntime {
                 self.config.default_provider_id.clone(),
             )
         };
-        let mut woken_orphan_tickets: Vec<String> = Vec::new();
-        let mut reported_provider_error_tickets: Vec<String> = Vec::new();
         let now_utc = chrono::Utc::now();
         let now_secs = now_utc.timestamp();
         let all_tickets = self.list_structured_tickets(None);
         let active_parent_ticket_ids: std::collections::HashSet<String> = all_tickets
             .iter()
-            .filter(|c| !ha_operators::fsm::is_ticket_terminal(c.status))
+            .filter(|c| !is_ticket_terminal(c.status))
             .filter_map(|c| c.parent_ticket_id.clone())
             .collect();
         let candidate_tickets: Vec<ha_types::TicketRecord> = all_tickets
             .into_iter()
             .filter(|t| {
-                !ha_operators::fsm::is_ticket_terminal(t.status)
+                !is_ticket_terminal(t.status)
                     && !active_parent_ticket_ids.contains(&t.ticket_id)
                     && (t.bug_ids.is_empty() || !auto_dispatch_enabled_projs.contains(&t.project_id))
             })
             .collect();
 
-        struct ProviderErrHit {
-            task_id: String,
-            code: String,
-            message: String,
-            provider_id: String,
-            model: String,
-        }
-
-        let mut wake_grouped_by_holder: std::collections::BTreeMap<
+        let mut wake_grouped_by_holder: BTreeMap<
             String,
             (String, Vec<(ha_types::TicketRecord, u8)>),
-        > = std::collections::BTreeMap::new();
+        > = BTreeMap::new();
         let mut report_provider_hits: Vec<(ha_types::TicketRecord, String, ProviderErrHit)> =
             Vec::new();
 
         for tkt in candidate_tickets {
-            let has_live_linked_task = tkt.linked_task_id.as_deref().map_or(false, |ltid| {
+            let has_live_linked_task = tkt.linked_task_id.as_deref().is_some_and(|ltid| {
                 let st = self.read_state();
-                st.tasks.get(ltid).map_or(false, |snap| {
+                st.tasks.get(ltid).is_some_and(|snap| {
                     !snap.archived
                         && snap.stage != Some(TaskStage::Closed)
                         && !Self::is_shared_main_session_task(snap)
@@ -633,7 +725,6 @@ impl KernelRuntime {
                 continue;
             }
 
-            // Resolve true ticket holder (`assignee_agent_key` -> `<proj>:explicit` -> `global:ceo`).
             let holder = {
                 let raw = tkt.assignee_agent_key.trim();
                 if !raw.is_empty() && self.is_registered_agent(raw) {
@@ -656,21 +747,21 @@ impl KernelRuntime {
             };
             let age_secs = chrono::DateTime::parse_from_rfc3339(ref_ts_str)
                 .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_seconds())
-                .unwrap_or(ha_operators::fsm::HOLDER_WATCHDOG_GRACE_SECS);
+                .unwrap_or(HOLDER_WATCHDOG_GRACE_SECS);
 
-            let effective_wake_holder = if ConsoleAgentRole::from_agent_key(&holder)
-                == ConsoleAgentRole::Implicit
-            {
-                if !tkt.project_id.is_empty() && !ha_types::is_global_project(&tkt.project_id) {
-                    ha_types::agent_key_for_project(&tkt.project_id, ConsoleAgentRole::Explicit)
+            let effective_wake_holder =
+                if ConsoleAgentRole::from_agent_key(&holder) == ConsoleAgentRole::Implicit {
+                    if !tkt.project_id.is_empty() && !ha_types::is_global_project(&tkt.project_id) {
+                        ha_types::agent_key_for_project(&tkt.project_id, ConsoleAgentRole::Explicit)
+                    } else {
+                        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                    }
                 } else {
-                    ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
-                }
-            } else {
-                holder.clone()
-            };
+                    holder.clone()
+                };
 
-            let (holder_is_busy, holder_is_paused, provider_err_hit, wake_marker_raw, err_reported) = {
+            let (holder_is_busy, holder_is_paused, provider_err_hit, wake_marker_raw, err_reported) =
+            {
                 let st = self.read_state();
                 let busy_in_pool = st.active.iter().chain(st.queue.iter()).any(|tid| {
                     st.tasks.get(tid).is_some_and(|t| {
@@ -699,8 +790,6 @@ impl KernelRuntime {
                         .paused_projects
                         .contains_key(ha_types::canonical_project_id(&tkt.project_id));
 
-                // Detect recent provider error on any task bound to this ticket OR on the holder's
-                // latest failed task updated at/after ticket creation, OR an open provider circuit.
                 let failed_task_err = st
                     .tasks
                     .values()
@@ -715,7 +804,7 @@ impl KernelRuntime {
                     .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                     .and_then(|t| {
                         let err = t.error.as_ref()?;
-                        if ha_operators::fsm::is_provider_error(&err.code, &err.message) {
+                        if is_provider_error(&err.code, &err.message) {
                             Some(ProviderErrHit {
                                 task_id: t.task_id.clone(),
                                 code: err.code.clone(),
@@ -735,7 +824,10 @@ impl KernelRuntime {
                     let pid = default_provider_id.as_deref()?;
                     if Self::is_provider_circuit_open_in_state(&st, pid) {
                         Some(ProviderErrHit {
-                            task_id: tkt.linked_task_id.clone().unwrap_or_else(|| tkt.ticket_id.clone()),
+                            task_id: tkt
+                                .linked_task_id
+                                .clone()
+                                .unwrap_or_else(|| tkt.ticket_id.clone()),
                             code: "provider.circuit_open".into(),
                             message: format!(
                                 "持票 Agent `{holder}` 对应默认 Provider `{pid}` 熔断打开，工单 `{}` 无法推进",
@@ -750,9 +842,12 @@ impl KernelRuntime {
                 });
                 let wake_key = format!("orphan_ticket:{}", tkt.ticket_id);
                 let wake_marker = st.patrol_woken_parents.get(&wake_key).cloned();
-                let err_sig = provider_err
-                    .as_ref()
-                    .map(|e| format!("orphan_ticket_err:{}:{}:{}", tkt.ticket_id, e.task_id, e.code));
+                let err_sig = provider_err.as_ref().map(|e| {
+                    format!(
+                        "orphan_ticket_err:{}:{}:{}",
+                        tkt.ticket_id, e.task_id, e.code
+                    )
+                });
                 let reported = err_sig
                     .as_ref()
                     .is_some_and(|sig| st.patrol_woken_parents.contains_key(sig));
@@ -760,8 +855,8 @@ impl KernelRuntime {
             };
 
             let (wake_count, last_wake_ts) =
-                ha_operators::fsm::parse_holder_wake_marker(wake_marker_raw.as_deref());
-            let facts = ha_operators::fsm::TicketHolderWatchdogFacts {
+                parse_holder_wake_marker(wake_marker_raw.as_deref());
+            let facts = TicketHolderWatchdogFacts {
                 age_secs,
                 holder_is_busy,
                 holder_is_paused,
@@ -771,15 +866,15 @@ impl KernelRuntime {
                 secs_since_last_wake: last_wake_ts.map(|ts| now_secs.saturating_sub(ts)),
             };
 
-            match ha_operators::fsm::evaluate_ticket_holder_watchdog(&facts) {
-                Some(ha_operators::fsm::TicketHolderWatchdogOp::WakeHolder) => {
+            match evaluate_ticket_holder_watchdog(&facts) {
+                Some(TicketHolderWatchdogOp::WakeHolder) => {
                     wake_grouped_by_holder
                         .entry(holder)
                         .or_insert_with(|| (tkt.project_id.clone(), Vec::new()))
                         .1
                         .push((tkt, wake_count));
                 }
-                Some(ha_operators::fsm::TicketHolderWatchdogOp::ReportProviderErrorToCeo) => {
+                Some(TicketHolderWatchdogOp::ReportProviderErrorToCeo) => {
                     let hit = provider_err_hit.expect("guaranteed by FSM facts");
                     let err_sig = format!(
                         "orphan_ticket_err:{}:{}:{}",
@@ -790,14 +885,13 @@ impl KernelRuntime {
                         .insert(err_sig, "reported".into());
                     report_provider_hits.push((tkt, holder, hit));
                 }
-                Some(ha_operators::fsm::TicketHolderWatchdogOp::ReportUnknownState) => {
+                Some(TicketHolderWatchdogOp::ReportUnknownState) => {
                     anomaly_ids.push(format!("unknown_watchdog_state:{}", tkt.ticket_id));
                 }
                 None => {}
             }
         }
 
-        // Action 1 (No Provider Error): consolidated real wakeup per idle holder via single exit.
         let mut enqueued_holder_wake = false;
         for (holder, (proj_id, tkts)) in wake_grouped_by_holder {
             let list_block = tkts
@@ -815,17 +909,16 @@ impl KernelRuntime {
                 tkts.len(),
                 list_block
             );
-            let inbox_target = if ConsoleAgentRole::from_agent_key(&holder)
-                == ConsoleAgentRole::Implicit
-            {
-                if !proj_id.is_empty() && !ha_types::is_global_project(&proj_id) {
-                    ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit)
+            let inbox_target =
+                if ConsoleAgentRole::from_agent_key(&holder) == ConsoleAgentRole::Implicit {
+                    if !proj_id.is_empty() && !ha_types::is_global_project(&proj_id) {
+                        ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit)
+                    } else {
+                        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                    }
                 } else {
-                    ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
-                }
-            } else {
-                holder.clone()
-            };
+                    holder.clone()
+                };
             let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                 target_agent_key: inbox_target,
                 project_id: Some(proj_id.clone()),
@@ -850,10 +943,7 @@ impl KernelRuntime {
                     let wake_key = format!("orphan_ticket:{}", t.ticket_id);
                     st.patrol_woken_parents.insert(
                         wake_key,
-                        ha_operators::fsm::format_holder_wake_marker(
-                            prev_count.saturating_add(1),
-                            now_secs,
-                        ),
+                        format_holder_wake_marker(prev_count.saturating_add(1), now_secs),
                     );
                     woken_orphan_tickets.push(t.ticket_id);
                 }
@@ -863,7 +953,6 @@ impl KernelRuntime {
             self.drain_queue();
         }
 
-        // Action 2 (Provider Error Present): escalate directly to Active CEO (never empty-wake broken holder).
         for (tkt, holder, hit) in report_provider_hits {
             self.report_provider_error_to_active_ceo(crate::cluster::ProviderErrorReport {
                 source_node_id: self.local_node_id(),
@@ -881,28 +970,8 @@ impl KernelRuntime {
             });
             reported_provider_error_tickets.push(tkt.ticket_id);
         }
-
-        if !anomaly_ids.is_empty()
-            || !woken_parents.is_empty()
-            || !woken_reviewers.is_empty()
-            || !woken_orphan_tickets.is_empty()
-            || !reported_provider_error_tickets.is_empty()
-        {
-            self.persist_watchdog_woken_state();
-        }
-
-        json!({
-            "ok": true,
-            "reconcile": reconcile,
-            "anomalyIds": anomaly_ids,
-            "wokenParents": woken_parents,
-            "wokenReviewers": woken_reviewers,
-            "wokenOrphanTickets": woken_orphan_tickets,
-            "reportedProviderErrorTickets": reported_provider_error_tickets,
-        })
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
