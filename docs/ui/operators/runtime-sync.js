@@ -284,12 +284,21 @@ export function createRuntimeSyncController({
       if (loadSpec.fetchChatHistory && guard.agentKey) {
         const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null);
         if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
-        if (chatRes && !chatRes.aborted && !chatRes.unchanged) {
-          const res = commitUiStateDelta(state, 'chat_delta', {
-            messages: chatRes.messages || [],
-            tasks: chatRes.tasks || [],
+        if (chatRes && !chatRes.aborted) {
+          if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
+          const prevMeta = state.chatHistoryMetaByAgent.get(guard.agentKey) || {};
+          state.chatHistoryMetaByAgent.set(guard.agentKey, {
+            ...prevMeta,
+            hasMoreBefore: Boolean(chatRes.hasMoreBefore),
+            oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
           });
-          for (const r of res.dirtyRegions) dirty.add(r);
+          if (!chatRes.unchanged) {
+            const res = commitUiStateDelta(state, 'chat_delta', {
+              messages: chatRes.messages || [],
+              tasks: chatRes.tasks || [],
+            });
+            for (const r of res.dirtyRegions) dirty.add(r);
+          }
         }
       }
 
@@ -680,6 +689,16 @@ export function createRuntimeSyncController({
         tasksVersion,
       });
       if (chatRes && !chatRes.aborted) {
+        const targetAk = guard.agentKey || state.agentKey;
+        if (targetAk) {
+          if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
+          const prevMeta = state.chatHistoryMetaByAgent.get(targetAk) || {};
+          state.chatHistoryMetaByAgent.set(targetAk, {
+            ...prevMeta,
+            hasMoreBefore: Boolean(chatRes.hasMoreBefore),
+            oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
+          });
+        }
         commitUiStateDelta(state, 'chat_delta', { messages: chatRes.messages || [], tasks: chatRes.tasks || [] });
       }
       if (queueRes && !queueRes.aborted) {

@@ -1,104 +1,118 @@
-# 全局表化、一切皆表与跨层代码共享收敛计划 (Global Table Convergence Plan)
+# HumanAgent 从用户提交到结果交付
 
-- **建立基线**: `e38b28c38` (`v0.1.43` / `table-b1..b6` 之后)
-- **执行准则**:
-  1. **状态一定是一张表，并且是唯一的表**：持久化拓扑归口唯一 `ONTOLOGY_OBJECTS_TABLE`，状态元数据归口唯一 `*_STATUS_META_TABLE`，前端状态归口唯一 `UI_STORE_SCHEMA_TABLE`，禁绝表外黑户文件、进程全局 `OnceLock` 旁路单例与隐式动态属性挂载。
-  2. **路由是唯一的表**：HTTP 顶层协议、二级 Query/Op、ACP、CLI 客户端、Provider 端点解析与前端 API/SSE 路由均由唯一真源表驱动，禁绝表外 `.merge()` 旁路路由与过程式 `match` 拼路径。
-  3. **operation 是唯一的表**：所有跨通道操作契约、参数规范（`ParamSpec`）与权限规则归口 `ha-config` 唯一真源表，由共享校验算子驱动 Agent 工具、ACP 与 HTTP UI 入口，禁绝表外内联 tuple 特例与无权限裸路由。
-  4. **能够共享的代码就共享**：参数校验、原子写盘与 `(mtime, size)` 文件戳缓存、状态元数据导出、Provider 端点解析统一沉淀为共享算子，物理删除多处复制粘贴样板。
-- **交付纪律**: 每个 Batch 必须在独占 Git worktree 中开发并通过 Rust + UI + Arch 门禁验证，独立提交并合并入 `main`，合并后复盘检查本计划、修正后续细节并更新状态后再进入下一 Batch；不触碰正在运行的长程 Daemon。
+2026-12-11 更新。本文记录本次治理审计后的目标与验收顺序。阶段一尚未实施。旧 Wave 1–5 横向扩表安排和 Batch 7 预告停止执行。Batch 0–6 的历史记录可从本文件在本地提交 `64806b2cd` 的版本查阅，旧批次通过不等于本计划通过。
 
-## 批次进度总表
+## 一条业务主线
 
-| Batch | 分支 / Worktree 标识 | 核心收敛目标 | 关键验收门禁 | 当前状态 | 合并提交 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Batch 0** | `refactor/gt-b0-plan` | 全局审计结论与 4 批次可执行收敛计划落盘 | 计划文档结构与不变量完整落盘并合入 `main` | `COMPLETED` | `c4dcf8692` / `1c68f0f72` |
-| **Batch 1** | `refactor/gt-b1-unique-operation-table` | 全局唯一全通道 Operation & Permission 表 (`ha-config`) + 跨通道共享 `ParamSpec` / `JsonOpArgs` 算子 + 消除 `resource_op.rs` 5 条硬编码权限特例与重复 `guard`/`read_only` 列 | `HA_SYNC_TABLES=1` 零漂移；`ha-config` / `ha-runtime::dispatch` / `ha-server::{resource_op,acp}` / `ontology_gates` / `arch-gates` 全绿 | `COMPLETED` | `33f1252b3` / `905ecf0c3` |
-| **Batch 2** | `refactor/gt-b2-unique-route-table` | 协议与客户端唯一路由表（消除 `ha-server/src/lib.rs` 的 `approval_inbox_router` 旁路挂载、`cli_client.rs` 过程式 `match` 转 `CLI_CLIENT_COMMAND_TABLE` + `CLI_BUG_OP_ROUTE_TABLE`、`docs/ui/api/client.js` 绕表方法全量收编） | `arch-gates.test.mjs`（新增 `lib.rs` 零表外路由静态门禁）+ `cargo test -p ha-server --lib` + `pnpm run test:ui:syntax` | `COMPLETED` | `86f6102ef` / `f023504b8` |
-| **Batch 3** | `refactor/gt-b3-unique-state-ontology-store` | 状态对象唯一表（`ONTOLOGY_OBJECTS_TABLE` 扩编校准至 22 项真实持久化对象并同步 `.tables/*.md`）+ `ha-store` 共享原子写/孤儿清理/`StampedFileCache` 算子 + 消除 `bugs.rs` 与 `watchdog/mod.rs` 全局 `OnceLock` + `TASK_DENY_REASON_TABLE` 与 `DESIGN_TURN_JOURNAL_REDUCER_TABLE` | `HA_SYNC_TABLES=1 cargo test -p ha-config` + `ha-store` + `ha-operators::fsm` (65/65) + `ha-runtime` + `ontology_gates` + `arch-gates`/`release-gates` (19/19) 全绿 | `COMPLETED` | `bf6cb64c8` / `d37f7d01d` |
-| **Batch 4** | `refactor/gt-b4-single-schema-and-ui-tables` | 前后端唯一状态元数据真源导出（删除 `system.rs` 手写 JSON 字面量并修复 `created.queued` 漂移 + Rust/UI 1:1 零漂移门禁 + 修复 2 个存量漂移 release gate 达 21/21 全绿）+ `provider_router.rs` 端点路由表共享算子 + 前端唯一 `UI_STORE_SCHEMA_TABLE` 与 `runtime-sync.js` SSE 处理器表化 | `pnpm run test:gates` (21/21 全绿) + `pnpm run test:ui:syntax` + Rust 相关单测全绿 | `COMPLETED` | - |
+用户提交 → Explicit 理解与分类 → 按需建档或委托 → Implicit 编排执行 → 交回与验收 → Explicit 向原请求人交付。
 
-## 各批次详细实施规范
+简单问题由 Explicit 直接回答。新建表单提交即确认，用户无需填任务类型。已有任务变更目标、范围或处理方式须另行确认。只读调查保持只读。停止、撤权和 steer 走控制入口。
 
-### Batch 1：全局唯一 Operation & Permission 表与共享参数校验算子（P0-1）[已完成]
+## 四项合同
 
-1. **交付摘要（`33f1252b3` -> `905ecf0c3`）**：
-   - `crates/ha-config/src/op_contract_table.rs` 成为全仓唯一跨通道操作与权限真源：统一承载 `OPERATION_CONTRACT_TABLE`（70 条 Agent 工具）、`HTTP_UI_OP_CONTRACT_TABLE`（97 条 HTTP UI 资源操作）、`ACP_OP_CONTRACT_TABLE`（10 条 ACP JSON-RPC 方法）及 `ARCHITECTURAL_PERMISSION_LAW_TABLE`（5 条架构级 allow/deny 边界法则），并由 `build.rs` 执行编译期唯一性与非空守卫校验。
-   - `crates/ha-config/src/tools.rs` 沉淀共享 `JsonOpArgs` 提取器、`validate_op_params_value` / `validate_op_param_types_map` 参数校验算子与唯一 `render_permissions_markdown()` 渲染器。
-   - 物理删除 `ha-server/src/routes/resource_op.rs` 中 `ResourceOpRouteRow.guard` 重复列、手写参数提取样板与 53 行硬编码 `render_permissions_markdown()`；删除 `ha-server/src/acp.rs` 中 `AcpMethodRow.read_only` 重复列，并建立 1:1 双射单测门禁。
+### 1. 业务档案、协作和执行
 
-### Batch 2：协议与客户端路由唯一表收敛（P1-4）[已完成]
+Bug / Feature 记录问题与目标，可先建档，关联历史 Ticket 为 0..*。Ticket 记录有独立委托方、接收方、交付目标和验收责任的协作。它有 0..1 个当前执行负责人和 0..* 个历史执行任务。Task 记录执行，父任务为 0..1，子任务为 0..*。活跃责任必须有明确持有者。Board 只投影事实。
 
-1. **交付摘要（`86f6102ef` -> `f023504b8`）**：
-   - `crates/ha-server/src/lib.rs` 引入 `HttpRouteMount::{App, Narrow}` 与 `http_narrow_route`，将 `/api/approvals/inbox` 原生纳入唯一 `HTTP_PROTOCOL_ROUTE_TABLE`（严格保持 `ApprovalInboxQueryHandle` 窄端口隔离），物理删除表外 `approval_inbox_router` `.merge()`；并在 `tests/release/arch-gates.test.mjs` 锁死 `lib.rs` 零表外 `"/api/..."` 路由字面量。
-   - `crates/ha-server/src/cli_client.rs` 消融两层过程式 `match`，收敛为声明式 `CLI_CLIENT_COMMAND_TABLE` 与 `CLI_BUG_OP_ROUTE_TABLE` + 命令与别名唯一性单测。
-   - `docs/ui/api/client.js` 扩展表编译器支持 `PUT`、`timeoutMs`、`resolveRunner` 与 `API_ETAG_QUERY_TABLE`，将 `resolveStartupGate`、`updateSystemPowerMode`、`getChatHistory`、`getTasks` 全部收编。
+跨项目委托由目标项目 Explicit 接单。问答、只读调查、单独建档、同项目执行移交、Planner / Worker / Reviewer 子任务、答复和重试均不新开票。已有跨项目委托沿原票交付，禁止跨项目直接访问 Implicit。父子 Task 继承合法业务关联，内部工程任务无需依靠合成 Ticket 找回业务档案。
 
-### Batch 3：状态对象唯一表、`ha-store` 共享原子存储算子与声明式 FSM 表（P0-2 + P1-5）[已完成]
+同项目审查由独立 Reviewer Task 通过 `review.write_report` 写入独立 Markdown 报告。内核持久化 ReviewReceipt，关联审查者、被审交付对象和有效版本。取消内部 Review 子票及新回执对 reviewTicketId 的强依赖。保留历史票据和旧回执可读性，不重写历史 Journal。执行者不能自签。
 
-1. **交付摘要（`bf6cb64c8` -> `d37f7d01d`）**：
-   - `crates/ha-config/src/ontology_table.rs` 扩编并校准 `ONTOLOGY_OBJECTS_TABLE` 至 22 项权威状态对象（修正 `agent-inbox.json`、`workspaces.json`、`qqbot/state/gateway-status.json` 路径，收编 `PatrolJob`、`PendingTimer`、`WatchdogWokenState`、`AutoDispatchState`、`ClusterNodeState`、`PauseAndGateState`、`QueuedPrompt`、`RuntimeGovernanceState`、`PowerAndMetricsState`、`MachineVault`）与 18 条对象关系，并同步 `.tables/{objects,relations}.md`。
-   - `crates/ha-store/src/document.rs` 沉淀共享 `cleanup_stale_atomic_tmp_files`（在原子写盘时自动回收同目录过期 `.tmp-*` 孤儿）、`mutate_json_document`、`file_stamp` 与 `StampedFileCache<T>`；物理删除 `bugs.rs` 与 `watchdog/mod.rs` 两处进程全局 `OnceLock<Mutex<()>>`、物理删除 `KernelRuntime::file_stamp` 冗余包装，并统一收编 `transitions.rs`、`agy_backend/cli_args.rs`、`tickets.rs` 的重复落盘与缓存样板（严格遵守 `ha-operators` 不产生 `ha-store` 生产依赖的架构边界）。
-   - `crates/ha-operators/src/fsm/task_fsm_op.rs` 的拒绝原因收敛为 `TASK_DENY_REASON_TABLE`；`crates/ha-runtime/src/design.rs` 的日志扫描收敛为 `DESIGN_TURN_JOURNAL_REDUCER_TABLE`。
+### 2. 唯一执行负责人
 
-### Batch 4：前后端唯一状态元数据真源、Provider 路由共享与前端唯一 Store/SSE 表（P1-3 + P2-6 + P3-7）
+CEO 负责全局协调和跨项目委托。项目 Explicit 负责分类、档案核验、移交、用户问题中转与汇报。复杂工程交给单个 Implicit，作为该任务唯一 Swarm Leader，按需调用 Planner、Worker 和 Reviewer。禁止 CEO 或 Explicit 同时拆派同一项目任务。执行者交回结果，创建者按权限正式收口。交接失败时原负责人保留责任。
 
-1. **唯一 Owner**：`crates/ha-operators/src/status_projection_op.rs`、`crates/ha-server/src/routes/system.rs`、`crates/ha-runtime/src/provider_router.rs`、`docs/ui/state/store.js`、`docs/ui/operators/runtime-sync.js`、`tests/release/`。
-2. **收敛动作**：
-   - 在 `crates/ha-operators/src/status_projection_op.rs` 扩展唯一权威的 5 张实体状态元数据表（`TASK` / `BUG` / `TICKET` / `DESIGN` / `MEMORY`）及 `export_ui_status_schema_json()`，删除 `system.rs` 手写 JSON 字面量改为直接从 `ha-operators` 表序列化输出（修正 `created.queued = false`），并在 `tests/release/arch-gates.test.mjs` 建立 Rust 真源表与 `docs/ui/operators/op-table.js` 逐字段 1:1 零漂移门禁。
-   - 一并修复 `tests/release/approval-markdown-render.test.mjs` 与 `tests/release/status-selector-single-source.test.mjs` 两个历史漂移门禁测试，确保 `pnpm run test:gates` 全部测试文件全绿通过。
-   - 在 `crates/ha-runtime/src/provider_router.rs` 建立 `PROVIDER_TRANSPORT_TABLE` 与共享端点解析算子，消融 `resolve_live_intake_endpoint_with_meta` 与 `resolve_live_endpoint_with_meta_for_task` 的双份重复解析分支。
-   - 在 `docs/ui/state/store.js` 建立唯一 `UI_STORE_SCHEMA_TABLE` 派生全部初始状态字段（删除 `app.js` 隐式 `Object.assign` 扩字段与跨文件重复定义的 `MAIN_TAB_PANELS`），并将 `docs/ui/operators/runtime-sync.js` 的 SSE 增量动作收敛为声明式 `SSE_DELTA_HANDLER_TABLE` 与 `SSE_SPECIAL_EVENT_HANDLER_TABLE`。
+### 3. 派发前统一裁决
 
-## 复盘与计划修正日志
+| 类型 | 工程派发所需档案 | 独立审查 |
+|---|---|---|
+| simple、fast、search、discussion | 无 | 免 |
+| bug、debug | 同项目有效未关闭 Bug | debug 必须，bug 形成工程交付时必须 |
+| feature | 同项目有效未关闭 Feature | 形成工程交付时必须 |
+| dev、work | 同项目有效未关闭 Bug 或 Feature | 必须 |
+| 顶层缺类型、未知类型、模糊 task | 拒绝 | 不进入执行 |
 
-- **2026-12-11 (Batch 0 -> `1c68f0f72`)**: 完成全仓只读审计并落盘 4 批次 SESE 全局表化收敛计划。
-- **2026-12-11 (Batch 1 复盘修正 -> `905ecf0c3`)**:
-  1. 将共享参数校验算子精确分层为 Agent 入参类型强校验（`validate_op_param_types_map`）+ HTTP UI/ACP 必填与类型双强校验（`validate_op_params_value`），兼容运行时处理器默认值与定制 `HA-ERR-*` 错误码。
-  2. 吸收外部 `Batch 7` (`6fe6aecd0`) 变动，并将 2 个历史漂移门禁测试纳入 Batch 4 收口。
-- **2026-12-11 (Batch 2 复盘修正 -> `f023504b8`)**:
-  1. HTTP 顶层协议路由、CLI 命令路由与前端 API 路由均已归口唯一声明式表并通过 `arch-gates` 静态门禁验证。
-  2. 将 `watchdog/mod.rs` 的全局 `OnceLock` 与多处手写 `json.tmp` 纳入 Batch 3 统一委托至 `ha-store`。
-- **2026-12-11 (Batch 3 复盘修正 -> `d37f7d01d`)**:
-  1. 架构门禁校验确认 `ha-operators` 严禁引入对 `ha-store` 的生产依赖（`release-gates.test.mjs` 硬红线），故 `ha-operators` 内纯算子保持零 `ha-store` 依赖，`ha-runtime` 全量共享 `ha-store::{write_file_atomic, write_json_document, mutate_json_document, StampedFileCache}` 并彻底删除 `KernelRuntime::file_stamp` 死包装。
-  2. 期间外部提交 `Batch 8` (`8b6c471e0`) 合入 `main`（含 `cli_args.rs` 表化改动），Batch 3 已自动无冲突合入 `main` (`d37f7d01d`)；进入 Batch 4 时将连同 `8b6c471e0` 一并跑通全量测试验证。
+显式给出的无效关联必须拒绝。子任务复用父任务已验证的关联，核对作用域和有效期。角色、目标、类型、关联和依赖准入完成后才允许产生业务副作用。拒绝不得留下新票、任务或工作树。
 
+### 4. 轮次、交回与交付分开
 
-## Batch 4 终审复盘与全局收口记录 (`COMPLETED`)
+`turn.end` 检查已收口、合法交回、有效移交或可恢复等待。静态未解决档案和历史终态票不阻塞本轮。Reviewer 交回时必须提供真实结论和报告。一般轮次结束不验收整个工程。
 
-- **前后端唯一状态元数据真源闭环**：在 `crates/ha-operators/src/status_projection_op.rs` 建立 `TASK_UI_STATUS_META_TABLE`、`BUG_UI_STATUS_META_TABLE`、`TICKET_UI_STATUS_META_TABLE`、`DESIGN_UI_STATUS_META_TABLE`、`MEMORY_UI_STATUS_META_TABLE` 与 `UI_SLICE_CONTRACTS_TABLE` 并导出 `export_ui_status_schema_json()`；物理删除 `crates/ha-server/src/routes/system.rs` 中 60 行手写重复 JSON，修复 `taskStatuses.created.queued` 前后端真值漂移与 `memoryStatuses.*.badgeCls` 缺失，并由 `arch-gates.test.mjs` (`gate_ui_status_meta_single_source_parity`) 锁死 1:1 字段零漂移。
-- **Provider 协议与传输端点唯一共享算子**：在 `crates/ha-runtime/src/provider_router.rs` 建立 `PROVIDER_PROTOCOL_WIRE_TABLE` 与 `PROVIDER_TRANSPORT_TABLE`，将 Two-Tier Intake (`resolve_live_intake_endpoint_with_meta`) 与 Task 执行 (`resolve_live_endpoint_with_meta_for_task` / `resolve_live_endpoint_for_task`) 收敛至唯一共享算子 `build_endpoint_from_pool_entry`，消除双份端点构造与二次读锁重复解析。
-- **前端唯一状态表与 SSE 查表分发**：在 `docs/ui/state/store.js` 建立 `UI_STORE_SCHEMA_TABLE` (65 列完整状态 Schema)，删除 `docs/ui/app.js` 的 `Object.assign(state, ...)` 二次猴子补丁；在 `docs/ui/operators/runtime-sync.js` 建立 `SSE_DELTA_ACTION_HANDLER_TABLE` 与 `SSE_SPECIAL_EVENT_HANDLER_TABLE` 取代过程式分支，并由 `gate_ui_store_single_schema_and_sse_tables` 门禁锁死。
-- **全量门禁清零**：导出 `renderPendingMemoryGroupsHtml` 纯函数组合算子，修复存量漂移门禁测试，全仓 `npm run test:ui:syntax` 与 `node --test tests/release/*.test.mjs` 达 **24/24 全绿**，四大架构铁律（唯一状态表、唯一路由表、唯一 Operation 表、跨层共享算子）全部闭环落主线 `main`。
+运行时收集交付对象、审查要求、对应版本的最新回执及报告实际有效性。唯一零 IO 算子裁决成功验收，供 `task.close(succeeded)`、`ticket.resolve`、`system:reconcile` 和 `availableOperations` 共同消费。缺证、驳回、报告失效或版本过期均不得成功。禁止固定传入审查通过值。
 
-## Batch 5 — 全局终审收尾、唯一真源 100% 补齐与重复实现物理消融 (`COMPLETED`)
+交付结果作为迁移事实，不另建状态机。InvestigatedOnly、PlanProposed、ExecutedPendingReview 分别代表调查、方案和待审。Rejected、HandedOff 保留后续责任。仅 VerifiedDelivered 且满足对应档案验收条件时允许宣告解决。禁止从摘要关键词推断结果。
 
-- **目标 1（前端 Store 100% 单表锁死 + 零野生 `.status` + 消除重复状态徽章表）**：
-  - 将全仓所有导入 `docs/ui/state/store.js` 模块中动态写入的 22 个遗漏字段全量补入 `UI_STORE_SCHEMA_TABLE`（达 99/99 = 100% 覆盖），并在 `tests/release/arch-gates.test.mjs` 新增静态 AST/正则写门禁：任何 `state.<prop> = ...` 若未在 `UI_STORE_SCHEMA_TABLE` 声明直接阻断 CI。
-  - 将 `inspector-panels.js` 中的局部 `TICKET_STATUS_BADGE_TABLE` 与 `BUG_STATUS_LABEL_TABLE` 合并进唯一真源 `status_projection_op.rs` 与 `op-table.js`（物理删除局部重复表）；清除 `task-activity.js` 与 `runtime-sync.js` 仅剩的 2 处野生 `.status` 字面量判断并加门禁锁死。
-- **目标 2（后端 `ONTOLOGY_OBJECTS_TABLE` 实盘 100% 覆盖并同步 `.tables/*.md`）**：
-  - 补齐 `memory/reconcile.jsonl`、`memory-audit/deferred-failures.jsonl`、`qqbot/state/*` 全集、`releases/manifest.json`、`config.toml`/`internal.toml`、`index/code-intel.jsonl`、`error-samples/index.jsonl`、`agents/<key>/allowed-paths.json` 与 `node-nicknames.json` 等实盘持久化对象，通过 `HA_SYNC_TABLES=1` 自动同步 `.tables/*.md`。
-- **目标 3（跨全仓底层共享算子下沉 `ha-types` + 物理删除多份重复实现与死代码）**：
-  - 在 `crates/ha-types/src/codec.rs` 提供全局唯一零依赖表驱动 Base64 / Base64URL 编解码算子，**物理删除** `chrome_cdp_op.rs`、`codex_oauth_op.rs`、`vault_op.rs`、`qqbot.rs` 中 4 份重复手写 Base64 实现。
-  - 在 `crates/ha-types/src/atomic_fs.rs` 提供全局唯一原子文件写与 `.tmp` 孤儿清理算子，贯通 `ha-store`、`ha-config`、`ha-operators`、`ha-server` 四层复用，**物理删除**散落在各包的手写 `.tmp + fs::rename` 重复实现；删除 `crates/ha-server/src/routes/ui.rs` 死路由函数 `serve_static`。
+## 顺序与交付责任
 
-## Batch 6 — 增量编译正确性加固与全局重复设计清理 (`COMPLETED`)
+| 阶段 | 负责范围和动作 | 可验证的出口 |
+|---|---|---|
+| 一　本体与合同 | 集成负责人核对最新远端，分类整合分叉。配置、算子与运行时负责人同步项目规则、Prompt、关系基数、派发和验收，移除内部冗余票 | 问答零票，建档可不派发，非法输入零残留，无票审查可追溯，缺证时手动和巡检均拒绝，仅定位不关 Bug |
+| 二　正常执行 | 运行时与存储负责人删除空 DAG 节点和重复解析。权威写入失败显式返回，区分可重建投影。核实接收后再交权 | 并行 Worker 写域受控，交回后释放资源，中途退出恢复后无丢单、重复执行或无主任务 |
+| 三　等待与恢复 | 调度负责人联合检查依赖、父等子和队列顺序。交互负责人按原任务逐条 FIFO 接收后核销，删除默认提问，统一两轮拒审后的上交出口 | 反向依赖创建前拒绝，双任务消息不串单，缺问题不进入等待，回答恢复原任务，审查失败有接收方 |
+| 四　消融与验收 | 消费者迁移后删除 UI 合法性副本、冗余唤醒、源码字符串测试与失效映射。历史 contracts 逐项核对消费者。巡检只恢复中断、重放承诺、处理超时并报告冲突 | 复验下列业务样本，严格表审计零错误，受影响路径无未解释的绕表与覆盖缺口 |
 
-遵循「先保证 100% 正确、清理重复设计，再进入 Code Ablation」的两阶段原则，在保留外围兼容 HTTP 入口不破坏存量调用的前提下彻底消除架构内的平行重复设计：
-1. **增量编译正确性修复 (`crates/ha-config/build.rs`)**：
-   - 补齐 `println!("cargo:rerun-if-changed=build.rs");`，修复 `build.rs` 自身演进时 Cargo 因存在局部 `rerun-if-changed` 跳过重跑构建脚本、导致 `debug`/`release` 增量 `OUT_DIR/compiled_op_lists.rs` 失步的隐蔽缺陷，并由 `arch-gates.test.mjs` 静态门禁锁死。
-2. **跨层唯一参数提取设计 (`crates/ha-types/src/op_args.rs`)**：
-   - 将 `ha-config::JsonOpArgs(&Value)` 与 `ha-runtime::dispatch::ToolArgs(&BTreeMap<String, Value>)` 两套平行参数提取结构体合并为唯一的 `ha_types::op_args::JsonOpArgs<'a, M: JsonFieldMap = Value>`，物理消除 `ha-runtime` 85 行重复提取器实现并由门禁禁止全仓再定义第二个 `JsonOpArgs`/`ToolArgs` 结构体。
-3. **跨层唯一按路径进程文件锁与原子 JSONL 追加设计 (`crates/ha-types/src/atomic_fs.rs`)**：
-   - 在 `ha-types::atomic_fs` 沉淀唯一的 `with_path_lock` 与 `append_jsonl_line(_with_mode)`，统一替换 `ha-store/src/document.rs` (`DOC_LOCKS`)、`ha-operators/src/dispatch_log_op.rs` (`DISPATCH_LOG_LOCK`)、`ha-operators/src/error_sample_op.rs` (`ERROR_INDEX_LOCK` + 非原子 `fs::write`) 与 `ha-runtime/src/stats.rs` (`USAGE_LEDGER_LOCK` + 非原子 `save_known_cache_patterns`) 4 套各自为政的进程锁与追加写设计。
-4. **前端领域写操作 100% 单一协议收敛 (`API_OP_METHOD_TABLE` <-> `HTTP_UI_OP_CONTRACT_TABLE` <-> `RESOURCE_OP_ROUTES`)**：
-   - 将原先滞留在前端 `API_REST_METHOD_TABLE` 的最后 13 项领域写操作（`daemon.apply_update_restart`、`provider.upsert`、`provider.set_defaults`、`workspace.{create,update,delete,create_project}`、`project.{update,delete}`、`bug.create`、`memory.flush_rejection_reflection`、`qqbot.send`、`system.set_power_mode`）全量纳入 `HTTP_UI_OP_CONTRACT_TABLE`（扩至 110 项）与 `RESOURCE_OP_ROUTES`（零业务代码复制，直接委托同一单源处理器），前端 `API_REST_METHOD_TABLE` 清零全部 `PUT`/`PATCH`/`DELETE` 与领域写分支（仅保留 `GET` 读视图与对话入口 `POST /api/chat`），并建立前端 `API_OP_METHOD_TABLE` 到后端 `HTTP_UI_OP_CONTRACT_TABLE` 的全量跨栈门禁。
-5. **前端基础算子去重 (`docs/ui/operators/`)**：
-   - 统一 HTML 转义算子 `esc` / `escapeAttr` 至唯一真源 `docs/ui/operators/op-table.js`（消除 `task-tree.js` 与 `remote-auth-guard.js` 重复实现，并加静态门禁锁死）；将 `task-tree.js::formatTimelineTime` 统一委托至 `op-table.js::formatTimelineTimestamp(..., 'smartToday')`。
+每阶段在独占工作树以公开入口验证。工程负责人保留修前失败与修后通过的同一断言，测试员通过真实前端路径留证，重大交付集成前独立审查。按阶段记录实际回执，不凭计划更新完成状态。
 
-## 下一阶段预告：Batch 7 — 纯减法瘦身消融 (`PENDING` · 待确认启动)
+### 分叉取舍
 
-在 Batch 6 完成全部重复设计归口与 25/25 架构门禁锁死后，后续 Code Ablation 仅做确定性减法：
-1. 清理零生产调用的历史 HTTP 兼容端点与仓库根目录零引用遗留契约目录 `contracts/`（1,134 LOC TS）。
-2. 将前端剩余 `GET` 读视图按需迁入 `GET /api/query/{resource}/{view}` 并收敛历史 REST 读包装。
-3. 拆解 >1,500 LOC 巨石文件（`design.rs`、`bugs.rs`、`inspector-panels.js`）中的历史兼容冗余分支与 `qqbot-bridge.mjs` 一次性扫码子进程。
+审计时本地为 `64806b2cd`，远端为 `ff6d53b5d`。实施前重读最新状态。保留远端活跃票停机条件、项目级 Explicit 路由、Implicit 人类交互隔离、六字段审批和会话展示修复。保留本地构建重编、JsonOpArgs、编解码、原子写入与路径锁、统一 UI 写入口和 Store 表。撤销无档案工程派发和模糊类型放行，纠正对应反向断言。保留双方历史，不直接覆盖任一主线。
+
+### 最终验收样本
+
+1. 简单问答直接回复，无新增工单。
+2. 仅登记 Bug 后无未接单的虚假执行。
+3. 工程派发具有有效档案和唯一执行负责人。
+4. 关联缺失、错类、关闭或跨项目时拒绝且无残留。
+5. 并行 Worker 互不越过写域。
+6. 子任务反向依赖父任务时创建前拒绝。
+7. Worker 交回后父任务取得结果，执行资源释放。
+8. 审查驳回可修订，达到限制后向上交回。
+9. 缺失或失效的独立审查证据在所有成功入口一致拒绝。
+10. 仅定位问题不会误报解决。
+11. 不同任务的排队消息按原身份顺序投递，接收失败不丢失。
+12. 回答明确问题后恢复原任务。
+13. 跨项目委托只抵达目标 Explicit，结果沿原票返回。
+14. 派发中断恢复后无重复执行、无主任务或虚假成功。
+15. 取消后完成真实停止、checkpoint 和资源释放。
+
+保留 Crate 单向依赖检查及真实行为验证。运行 `appsdk verify .` 和 `python3 ~/.agents/skills/table-driven-architecture/scripts/table_tool.py audit --root . --live --check-code --strict`。工具抽取缺陷单独归口，不在项目复制工具或放宽断言。
+
+## 两条并发执行线
+
+2026-12-11 用户指定由自己并发派发。以下两份任务说明对应同一计划，按阶段组合验收。附件 SW-01 至 SW-08 是排查线索，数量、影响面和可达性须在实际候选上复核。先核对工作树登记、归属和上限。超限时两边并发做只读对账、验收设计和接口核对，原 owner 按项目规则处理存量。不得强删、接管他人树或绕过提交门禁。
+
+### A　Swarm 与任务派发
+
+交给提供 Swarm 审计的 Agent。你负责从已分类请求到合法执行者接收，以及内部协作结果交回。先读本计划四项合同。先做阶段一，不独立整合 main。与 B 共用同一基线，独占 A 工作树，只提交本方向候选。
+
+1. 阶段一处理 SW-01、SW-02、SW-03 的派发端。核对 task.create、swarm.spawn 和 ticket.create 的输入差异，复用唯一派发准入定义。拒绝非法 role、模糊类型、缺失或错类档案。内部子任务继承有效关联，含 Reviewer 在内均不铸子票。项目 Explicit 只移交，Implicit 唯一编排。跨项目只向目标 Explicit 委托，不绑来源父任务或目标共享会话。向 B 提供类型与关联裁决，消费 B 的验收和持久化结果。
+2. 阶段二处理 SW-03、SW-06、SW-07 的调用端。派发失败不得报告已接收。swarm.send 先取得 B 的状态裁决，再提交输入。swarm.list/read 按权威事实稳定展示操作和 checkpoint。核对协作回报的真实接收者、去重与唤醒，不自行补发业务结论。
+3. 阶段三处理 SW-04 和 SW-05 的 Agent 协作部分。用实际候选身份联合验证 dependsOn、queue 顺序和父等活跃子任务的等待边。无接收方显式失败。异步交回须有原请求关联，避免重复回传和反复唤醒。
+4. 阶段四移除已迁移的派发空节点、同义角色回退、冗余子票与重复判断。保留真实并发和恢复约束。
+
+写域为 ha-runtime/src/dispatch/task/create.rs、dispatch/context_memory.rs 的 Swarm 投影、task_lifecycle/create.rs 的派发准入、ha-operators/src/dag_sched_op.rs、fsm/dispatch_policy_op.rs 和 A 专属公开入口测试。混合文件按下节由 B 落笔。禁止另建 Review、Ticket、Task 状态机或修改用户入口、项目规则、全局工具和运行数据。
+
+公开验收主责为样本 3、4、5、6、7、13，另测无票 Reviewer、非法角色零残留、礼让后再唤醒、拒绝不留输入、协作回报只消费一次和 checkpoint 可读。使用独立测试目标 `cargo test -p ha-runtime --test swarm_dispatch_blackbox`（拟建，已有同类套件则优先复用并回传实际命令）。与 B 联验样本 9、14。回传失败和通过的同一断言、真实入口证据、改动路径、自然提交标识、未决问题和自有资源核销。不得自行合主线或发布。
+
+### B　用户入口、状态与交付验收
+
+交给此前负责整体治理的 Agent。你负责 Swarm 派发以外的主线，唯一负责分叉整合、共享文件与最终验收。先读本计划四项合同。在工作树条件满足后先分类对齐最新远端与本地候选，交给 A 同一起点和接口约定。不要先完成整个阶段一才交基线。
+
+1. 阶段一统一 AGENTS、Prompt、关系基数和 Ticket 持久化。接入 A 的唯一准入定义，移除冲突断言。负责独立 Reviewer Task、ReviewReceipt 与报告的证据关联，统一关单、巡检和 UI 裁决。turn.end 只管责任去向。删除固定审查通过值和摘要关键词判断。结果统一使用本计划的 PlanProposed、VerifiedDelivered 等六种名称。
+2. 阶段二负责 SW-03 的持久化端、SW-06/07 的状态提交和 SW-08。区分共享会话让出与正式结案。核对写入前准入、Journal 追加、折叠、队列和广播顺序，统一正常与流异常的轮次收口。提供 A 可直接调用的提交、接收和失败语义。保持旧 Journal 可读。
+3. 阶段三负责 SW-05 的人类输入、审批和回复，以及 SW-07 的审批作用域。按原会话保留人类来源，逐条 FIFO 确认后核销。内部协作不进入人类聊天，缺少问题直接拒绝。核实历史遗留项并报告，不批量清除真实数据。两轮拒审交回明确上级。
+4. 阶段四负责 UI、巡检、历史治理副本和脆弱测试的消融。确认替代行为和消费者后再删除。集成两线，复验全部 15 个样本并核对严格表审计、真实前端和独立 Review。不得修改全局 Skill 来消除项目告警。
+
+写域为项目治理、配置与 Prompt、领域类型、存储、用户入口、审批、Ticket / Bug、Review、状态提交与轮次收口、巡检、服务端和 UI。禁止另写派发分类或改 A 的独占文件。主责样本 1、2、8、9、10、11、12、14、15。复用 `cargo test -p ha-server --test bug_regression_blackbox` 及受影响公开套件，按主计划执行治理命令和 `pnpm run e2e:mia:rust`。回传集成基线、候选、实际回执、风险和资源核销。两线组合验收前不发布。
+
+### 共享文件与交接
+
+| 边界 | A 提供 | B 唯一写入或集成 |
+|---|---|---|
+| 派发分类 | 类型、角色、档案关联、作用域与拒绝原因的唯一裁决 | ticket_fsm_op.rs、dispatch/ticket_bug.rs、review_gate.rs 中的调用与旧断言迁移 |
+| Agent 通信 | 目标、请求关联、唤醒语义、协作回报测试 | dispatch/escalation_comm.rs、inbox.rs 及混合入口调用 |
+| 创建与恢复 | 创建前依赖判断与接收要求 | task_fsm_op.rs、task_lifecycle/transitions.rs、共享状态与 Journal 写入 |
+| 轮次和验收 | 子任务交回事实、Reviewer 身份及业务关联 | dispatch/task/close_turn.rs、tickets.rs、object_coupling_table.rs、http_sse.rs 与验收算子 |
+| 项目规则与共享测试 | 所需行为和公开反例 | AGENTS.md、Prompt、ontology_gates.rs、现有混合套件及组合验证 |
+
+交接只复用现有原生类型、任务记录和测试证据，不新增合同框架。B 先给共同基线，A 优先交准入定义与调用样例，B 同时实现验收与持久化。两边按上述分工各自验证，再由 B 组合验证。若需调整共享文件，先通知唯一写入方，不在两棵树重复实现。

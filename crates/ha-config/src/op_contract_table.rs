@@ -191,8 +191,8 @@ use TurnExitMode::{EndTurnAlways, EndTurnWhenSelfTask};
 
 const SRC: &str = "crates/ha-config/src/op_contract_table.rs:1";
 const PURPOSE_DESC: &str = "Optional concise human-readable purpose for this call";
-const TASK_KINDS: &[&str] = &["simple", "fast", "search", "task", "debug", "dev", "work", "coding"];
-const TICKET_KINDS: &[&str] = &["simple", "fast", "search", "discussion", "task", "bug", "debug", "feature", "dev", "work"];
+const TASK_KINDS: &[&str] = &["simple", "fast", "search", "discussion", "bug", "debug", "feature", "dev", "work", "coding"];
+const TICKET_KINDS: &[&str] = &["simple", "fast", "search", "discussion", "bug", "debug", "feature", "dev", "work"];
 const DELIVERY_MODES: &[&str] = &["parallel", "queue", "steer"];
 const BUG_KINDS: &[&str] = &["bug", "feature"];
 const BUG_SOURCES: &[&str] = &["user", "patrol", "reviewer", "test", "runtime"];
@@ -230,9 +230,9 @@ const SWARM_ROLES: &[&str] = &[
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, "Short human-readable task or subagent title."),
     req("directive", Str, "Self-contained objective, constraints, and acceptance criteria."),
-    opt("role", StrEnum(SWARM_ROLES), "Leader+Worker team role: 'worker' (parallel file-writing executor; Explicit leads directly by default), 'reviewer' (independent .md gate reviewer), 'planner' (read-only decomposition), 'auditor' (read-only audit), or 'lead' (designate a new Swarm Sub-Leader when multiple independent tasks run concurrently so it leads its own Workers and returns converged results to Explicit)."),
+    opt("role", StrEnum(SWARM_ROLES), "Subagent role under Implicit Swarm Leader: 'worker' (file-writing executor), 'reviewer' (independent .md gate reviewer), 'planner' (read-only decomposition), or 'auditor' (read-only audit). Explicit hands off complex engineering execution to Implicit as the single orchestrator."),
     opt("subagentRole", StrEnum(SWARM_ROLES), "Alias for role."),
-    opt("taskKind", StrEnum(TASK_KINDS), "Optional classification hint (never blocks dispatch; bugIds/ticketId auto-inherited if present)."),
+    opt("taskKind", StrEnum(TASK_KINDS), "Dispatch classification: simple/fast/search/discussion (no archive needed) or bug/debug/feature/dev/work (top-level requires valid open Bug/Feature; internal subtasks inherit parent context)."),
     opt("deliveryMode", StrEnum(DELIVERY_MODES), "Dispatch mode: parallel (default), queue (serialize behind active/afterTaskId), steer (preempt & redirect targetTaskId)."),
     opt("targetTaskId", Str, "Target running taskId when deliveryMode='steer'."),
     opt("afterTaskId", Str, "Optional predecessor taskId when deliveryMode='queue'."),
@@ -279,7 +279,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 2. Unified Swarm Orchestration Primitives (4 canonical model primitives + aliases)
     kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
-        "Leader+Worker Swarm dispatch: spawn a parallel `worker` / `reviewer` / `planner` / `auditor` led directly by Explicit (default), OR pass `role='lead'` to designate a new Swarm Sub-Leader for an independent concurrent task (Sub-Leader leads its own Workers and returns converged results to Explicit; max depth=2, no Lead->Lead nesting). Supports disjoint `writeScope`/worktree `workspaceCwd` and `dependsOn` with zero mandatory pre-flight bugIds/taskKind (alias: task.create).",
+        "Create a managed task or parallel subagent (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader spawning leaf `worker` / `planner` / `reviewer` tasks with optional `dependsOn` and disjoint `writeScope`.",
         SWARM_SPAWN_PARAMS),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer or message a running/paused subagent task (`taskId`, `deliveryMode`: 'steer'|'queue') OR deliver a message to another agent (`toAgentKey`, coalescing into single Explicit/CEO runtime when `wake=true`). Alias: comm.send.",
@@ -336,16 +336,16 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 5. Escalation & Single-Hop Approval (7)
     kr_mut("user.reply", R::MGR, perm("explicit", "same_channel_reply", SRC),
-        "Immediately post a concise, human-readable reply or progress update to the user in the Explicit/CEO Session chat WITHOUT ending your turn, and optionally update the live one-line focus shown in the UI. Write plain human semantics only — NEVER mention internal ticket IDs (tkt-...), task IDs, or internal tool/dispatch mechanics.",
-        &[req("message", Str, "Concise plain-language message for the user (no ticket IDs, no raw internal tool chatter)."), opt("focus", Str, "Optional short plain-language live status phrase shown in the UI while you work. No IDs or jargon."), opt("kind", StrEnum(&["ack", "progress", "update"]), "")]),
-    kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:1"),
-        "Ask the human user for a high-level decision ONLY when you genuinely cannot resolve the issue yourself (Explicit/CEO/Auditor direct user chat only). State ONLY plain abstract semantics with 2-4 high-level decision directions as clickable options.",
-        &[req("question", Str, "Concise abstract-semantics summary for the human user. No code/ticket/internal operational jargon."), req("options", StrArray, "2-4 high-level decision directions / guidance principles the user can pick."), opt("multiSelect", Bool, "")]),
+        "Immediately post a concise, human-readable reply or progress update to the user in the Explicit/CEO Session chat WITHOUT ending your turn, and optionally update the live one-line focus shown in the UI. Call this FIRST when receiving a user request to acknowledge what you know and what you are about to do, and call it again whenever you dispatch work or receive meaningful downstream progress. Write plain human semantics only — NEVER mention internal ticket IDs (tkt-...), task IDs, or internal tool/dispatch mechanics.",
+        &[req("message", Str, "Concise plain-language message for the user (no ticket IDs, no raw internal tool chatter)."), opt("focus", Str, "Optional short plain-language live status phrase shown in the UI while you work (e.g. '正在核对项目阻塞点', '正在安排后台实施'). No IDs or jargon."), opt("kind", StrEnum(&["ack", "progress", "update"]), "Message kind: ack (immediate acknowledgement before execution), progress (after dispatching or receiving downstream update), update (mid-turn status change).")]),
+    kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
+        "Ask the human user for a decision ONLY when you genuinely cannot resolve the issue yourself (Explicit/CEO/Auditor direct user chat only). You MUST fill all 6 structured fields concretely (approvalItem, background, doneSoFar, blocker, whyHumanRequired, whyAgentCannotDo) plus 2-4 concrete actionable options — vague or generic requests are rejected fail-closed by the kernel.",
+        &[req("approvalItem", Str, "1. 审批项目是什么：具体需要人类拍板什么行动项/决策目标（禁止空泛表述）。"), req("background", Str, "2. 背景是什么：当前业务背景与目标。"), req("doneSoFar", Str, "3. 做了什么：已经核实、尝试和完成的具体工作与结果。"), req("blocker", Str, "4. 阻塞是什么：当前确切卡点与客观阻碍事实。"), req("whyHumanRequired", Str, "5. 为什么必须要人类审批：为何必须人类裁决（权限边界/高危不可逆/业务方向拍板）。"), req("whyAgentCannotDo", Str, "6. 为什么 Agent 做不了：为何显式与隐式 Agent 无法自行完成。"), req("options", StrArray, "2-4 个具体可执行的裁决选项（每个选项包含明确行动项），系统自动附带自定义输入项。"), opt("question", Str, "可选的一句话总结标题；正文由上述 6 项自动结构化呈现。"), opt("multiSelect", Bool, "Set true when the user may select multiple options together (and optionally add custom text) before submitting.")]),
     kr_exit("ask.agent", EndTurnAlways, R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR), perm("implicit", "routes_to_creator_only", SRC),
-        "Ask the upstream agent that issued your ticket/task for clarification or a design decision (routes directly to your task/ticket issuer).",
-        &[req("question", Str, "Clear question for the upstream issuer."), opt("options", StrArray, "Optional 2-4 concrete candidate options.")]),
+        "Ask the upstream agent that issued your ticket/task (<projectId>:explicit or parent task) for approval, clarification, or a decision. Routes strictly to your ticket/task issuer.",
+        &[req("question", Str, "Clear factual question or decision request for your ticket/task issuer."), opt("options", StrArray, "Optional 2-4 concrete candidate options for your issuer to decide.")]),
     kr_exit("permission.request", EndTurnAlways, R::IMPLICIT.or(R::SUB_WORKER), perm("implicit", "routes_to_explicit_or_human", SRC),
-        "Request single-hop permission approval when blocked by workspace sandbox or destructive safety guard.", &[req("reason", Str, "")]),
+        "Escalate a permission block to your upstream issuer (<projectId>:explicit or parent task) for adjudication.", &[req("reason", Str, "")]),
     kr_mut("approval.approve", R::MGR.or(R::IMPLICIT), perm("explicit", "human_channel_for_human_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Approve a blocked or waiting child task if within this agent's authority and resume execution.", &[req("taskId", Str, ""), opt("note", Str, "")]),
     kr_mut("approval.reject", R::MGR.or(R::IMPLICIT), perm("explicit", "preserves_contract_for_manager", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
@@ -375,8 +375,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Update an existing Bug or Feature status (open/in_progress/resolved/closed), append evidence/notes, record resolution, or link a Ticket.",
         &[req("bugId", Str, ""), opt("status", StrEnum(&["open", "in_progress", "reopened", "resolved", "closed"]), ""), opt("note", Str, ""), opt("evidence", Str, ""), opt("resolution", Str, ""), opt("linkedTicketId", Str, "")]),
     kr_mut("ticket.create", R::MGR_PATROL, perm("explicit", "project_scoped", SRC),
-        "Create a structured cross-project or milestone Ticket (optional `bugIds` link existing BUG-.../FEAT-... items when present; never blocks dispatch when omitted).",
-        &[opt("projectId", Str, ""), req("title", Str, ""), opt("kind", StrEnum(TICKET_KINDS), "Optional ticket classification (defaults to 'work')."), req("description", Str, ""), opt("bugIds", StrArray, "Optional BUG-... / FEAT-... IDs to link for traceability."), opt("assigneeAgentKey", Str, "")]),
+        "Create an independent collaboration Ticket (strictly requires explicit `kind`; engineering kinds bug/debug/feature/dev/work require valid open `bugIds`).",
+        &[opt("projectId", Str, ""), req("title", Str, ""), req("kind", StrEnum(TICKET_KINDS), "Required classification: simple/fast/search/discussion (no archive required) or bug/debug/feature/dev/work (requires valid open bugIds)."), req("description", Str, ""), opt("bugIds", StrArray, "Required for engineering kinds: valid open BUG-... / FEAT-... IDs."), opt("assigneeAgentKey", Str, "")]),
     kr_mut("ticket.update", R::ORCH, perm("explicit", "ticket_holder_only", SRC),
         "Update a ticket's status (open/in_progress), linkedTaskId, or append a note (note-only updates are allowed on terminal tickets).",
         &[req("ticketId", Str, ""), opt("status", StrEnum(&["open", "in_progress"]), ""), opt("linkedTaskId", Str, ""), opt("note", Str, "")]),
@@ -459,8 +459,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
         "Independent Reviewer ONLY: writes your standalone Markdown review report to `~/.humanagent/reviews/<ticket-or-task>.md` and returns the verified `reportPath` required when finishing a review turn.",
         &[opt("title", Str, "Optional report heading."), req("content", Str, "Mandatory full Markdown review report (verified files, Gate 1 correctness evidence, Gate 2 plan conformance, and itemized defects if rejected).")]),
-    kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "unconditional_yield_slot", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
-        "Commit a 3-layer checkpoint and unconditionally yield the active inference slot with a non-empty summary. Subagents/Implicit automatically wake their parent/issuer upon completion (Reviewer subagents pass `reportPath` + `verdict='ok'|'rejected'` to mint an unforgeable ReviewReceipt); Explicit/CEO cleanly park to Idle while background subagents run or after replying to the user.",
+    kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
+        "Commit a 3-layer checkpoint and end the current reasoning turn once execution responsibility has a valid destination (closed, handed off, returned to creator, or in a recoverable wait). Reviewer subagents pass `reportPath` + `verdict='ok'|'rejected'` to mint a ReviewReceipt; full deliverable Review is checked at task.close(succeeded) / ticket.resolve rather than general turn.end.",
         &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)."), opt("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report."), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary committed to checkpoint / returned to issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt("userSummary", Str, "")]),
 ];
 

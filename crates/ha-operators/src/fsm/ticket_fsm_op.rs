@@ -106,7 +106,7 @@ pub const SWARM_DISPATCH_KIND_TABLE: &[TicketKindSpecRow] = &[
     TicketKindSpecRow {
         kind: "task",
         is_gate_tier_fast_alias: false,
-        allow_explicit_create: true,
+        allow_explicit_create: false,
         require_bug_ids: false,
         expected_bug_kind: None,
         requires_review: false,
@@ -152,7 +152,7 @@ pub const SWARM_DISPATCH_KIND_TABLE: &[TicketKindSpecRow] = &[
         kind: "bug",
         is_gate_tier_fast_alias: false,
         allow_explicit_create: true,
-        require_bug_ids: false,
+        require_bug_ids: true,
         expected_bug_kind: Some(BugKind::Bug),
         requires_review: true,
         default_task_kind: TaskKind::Debug,
@@ -161,7 +161,7 @@ pub const SWARM_DISPATCH_KIND_TABLE: &[TicketKindSpecRow] = &[
         kind: "debug",
         is_gate_tier_fast_alias: false,
         allow_explicit_create: true,
-        require_bug_ids: false,
+        require_bug_ids: true,
         expected_bug_kind: Some(BugKind::Bug),
         requires_review: true,
         default_task_kind: TaskKind::Debug,
@@ -170,7 +170,7 @@ pub const SWARM_DISPATCH_KIND_TABLE: &[TicketKindSpecRow] = &[
         kind: "feature",
         is_gate_tier_fast_alias: false,
         allow_explicit_create: true,
-        require_bug_ids: false,
+        require_bug_ids: true,
         expected_bug_kind: Some(BugKind::Feature),
         requires_review: true,
         default_task_kind: TaskKind::Coding,
@@ -179,7 +179,7 @@ pub const SWARM_DISPATCH_KIND_TABLE: &[TicketKindSpecRow] = &[
         kind: "dev",
         is_gate_tier_fast_alias: false,
         allow_explicit_create: true,
-        require_bug_ids: false,
+        require_bug_ids: true,
         expected_bug_kind: None,
         requires_review: true,
         default_task_kind: TaskKind::Coding,
@@ -188,7 +188,7 @@ pub const SWARM_DISPATCH_KIND_TABLE: &[TicketKindSpecRow] = &[
         kind: "coding",
         is_gate_tier_fast_alias: false,
         allow_explicit_create: true,
-        require_bug_ids: false,
+        require_bug_ids: true,
         expected_bug_kind: None,
         requires_review: true,
         default_task_kind: TaskKind::Coding,
@@ -197,7 +197,7 @@ pub const SWARM_DISPATCH_KIND_TABLE: &[TicketKindSpecRow] = &[
         kind: "work",
         is_gate_tier_fast_alias: false,
         allow_explicit_create: true,
-        require_bug_ids: false,
+        require_bug_ids: true,
         expected_bug_kind: None,
         requires_review: true,
         default_task_kind: TaskKind::Work,
@@ -210,7 +210,7 @@ pub const TICKET_KIND_SPEC_TABLE: &[TicketKindSpecRow] = SWARM_DISPATCH_KIND_TAB
 pub fn lookup_ticket_kind_spec(raw_kind: &str) -> Option<&'static TicketKindSpecRow> {
     let norm = raw_kind.trim().to_ascii_lowercase();
     if norm.is_empty() {
-        return SWARM_DISPATCH_KIND_TABLE.iter().find(|r| r.kind == "simple");
+        return None;
     }
     SWARM_DISPATCH_KIND_TABLE.iter().find(|r| r.kind == norm)
 }
@@ -325,7 +325,7 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::ExplicitLightweight,
-        action: TicketBindingAction::BindExisting,
+        action: TicketBindingAction::RejectFailClosed,
     },
     TicketBindingDecisionRow {
         engineering_task: true,
@@ -335,7 +335,7 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::BugActiveLightweight,
-        action: TicketBindingAction::BindExisting,
+        action: TicketBindingAction::RejectFailClosed,
     },
     TicketBindingDecisionRow {
         engineering_task: true,
@@ -345,7 +345,7 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::ParentLightweight,
-        action: TicketBindingAction::MintSubticket,
+        action: TicketBindingAction::RejectFailClosed,
     },
     TicketBindingDecisionRow {
         engineering_task: true,
@@ -355,7 +355,7 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::None,
-        action: TicketBindingAction::MintEngineeringTicket,
+        action: TicketBindingAction::RejectFailClosed,
     },
     TicketBindingDecisionRow {
         engineering_task: false,
@@ -412,7 +412,7 @@ pub fn resolve_ticket_binding_policy(
         .iter()
         .find(|r| r.engineering_task == engineering_task && r.source == source)
         .map(|r| r.action)
-        .unwrap_or(TicketBindingAction::MintRootTicket)
+        .unwrap_or(TicketBindingAction::RejectFailClosed)
 }
 
 pub fn ticket_binding_reject_reason(
@@ -425,18 +425,39 @@ pub fn ticket_binding_reject_reason(
     let tkt_label = rejected_ticket_kind.unwrap_or("none");
     super::error_catalog::format_agent_error(
         super::error_catalog::AgentErrorCode::SubticketRequiresEngineeringTicket,
-        &format!("[类别绑定提示] {tk_label} 关联工单类型 `{tkt_label}`。"),
+        &format!(
+            "[三层类别耦合拒绝] {tk_label} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_label}`）或缺少有效业务档案（BUG-... / FEAT-...）直接派发。"
+        ),
     )
 }
 
 /// Under Swarm post-hoc ledger tracking, pre-flight task creation never blocks on lightweight
 /// ticket coupling; independent Review is strictly enforced at `ticket.resolve` / formal `task.close`.
 pub fn validate_task_ticket_kind_coupling(
-    _task_category: TaskCategory,
-    _task_kind: Option<TaskKind>,
-    _ticket_kind: Option<&str>,
+    task_category: TaskCategory,
+    task_kind: Option<TaskKind>,
+    ticket_kind: Option<&str>,
     _ticket_has_bugs: bool,
 ) -> Result<(), String> {
+    if task_category != TaskCategory::Standard {
+        return Ok(());
+    }
+    let Some(tk) = task_kind else {
+        return Ok(());
+    };
+    if tk.requires_plan_and_review() {
+        if let Some(tkt_kind) = ticket_kind {
+            if !ticket_kind_requires_review(tkt_kind) {
+                return Err(super::error_catalog::format_agent_error(
+                    super::error_catalog::AgentErrorCode::SubticketRequiresEngineeringTicket,
+                    &format!(
+                        "[三层类别耦合拒绝] {:?} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_kind}`）下绕过业务档案与独立审查。",
+                        tk
+                    ),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -471,8 +492,19 @@ pub fn evaluate_ticket_resolve_guard(
 /// Omitted `kind` defaults cleanly to `"simple"`; `"task"` is accepted; unknown bogus strings fail closed.
 pub fn classify_ticket_dispatch_kind(raw_kind: &str) -> Result<TicketKindPolicy, String> {
     let norm = raw_kind.trim().to_ascii_lowercase();
-    let effective = if norm.is_empty() { "simple" } else { norm.as_str() };
-    match lookup_ticket_kind_spec(effective) {
+    if norm.is_empty() {
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::InvalidInput,
+            "派发契约拒绝：必须显式填写 kind 分类（简单/快速/只读用 simple / fast / search / discussion；工程开发或修复用 bug / debug / feature / dev / work 并附有效 bugIds）。",
+        ));
+    }
+    if norm == "task" {
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::InvalidInput,
+            "派发契约拒绝：禁止使用模糊类型 kind=\"task\"。请明确分类为 simple / fast / search / discussion 或 bug / debug / feature / dev / work。",
+        ));
+    }
+    match lookup_ticket_kind_spec(&norm) {
         Some(spec) if spec.allow_explicit_create => Ok(TicketKindPolicy {
             require_bug_ids: spec.require_bug_ids,
             expected_bug_kind: spec.expected_bug_kind.clone(),
@@ -481,7 +513,7 @@ pub fn classify_ticket_dispatch_kind(raw_kind: &str) -> Result<TicketKindPolicy,
         _ => Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::InvalidInput,
             &format!(
-                "派发契约拒绝：未知或内部保留 Ticket 类型 `{norm}`。合法值：simple / fast / search / discussion / task / bug / debug / feature / dev / work。"
+                "派发契约拒绝：未知或内部保留 Ticket 类型 `{norm}`。合法值：simple / fast / search / discussion（免挂单），或 bug / debug / feature / dev / work（必须挂有效未关闭 bugIds）。"
             ),
         )),
     }
@@ -1055,11 +1087,11 @@ mod tests {
     }
 
     #[test]
-    fn swarm_dispatch_kind_table_unifies_preflight_freedom_and_exit_review_gate() {
-        // Pre-flight dispatch never blocks on missing bugIds or omitted/task kind
-        assert!(!classify_ticket_dispatch_kind("").unwrap().require_bug_ids);
-        assert!(!classify_ticket_dispatch_kind("task").unwrap().require_bug_ids);
-        assert!(!classify_ticket_dispatch_kind("debug").unwrap().require_bug_ids);
+    fn swarm_dispatch_kind_table_enforces_strict_preflight_and_exit_review_gate() {
+        assert!(classify_ticket_dispatch_kind("").is_err());
+        assert!(classify_ticket_dispatch_kind("task").is_err());
+        assert!(!classify_ticket_dispatch_kind("simple").unwrap().require_bug_ids);
+        assert!(classify_ticket_dispatch_kind("debug").unwrap().require_bug_ids);
         assert!(classify_ticket_dispatch_kind("debug").unwrap().requires_review);
         assert!(classify_ticket_dispatch_kind("bogus_unknown").is_err());
 
@@ -1094,7 +1126,7 @@ mod tests {
     }
 
     #[test]
-    fn ticket_binding_policy_table_has_zero_preflight_reject_deadlocks() {
+    fn ticket_binding_policy_table_enforces_strict_engineering_archive_coupling() {
         let all_sources = [
             TicketBindingSource::ExplicitEngineering,
             TicketBindingSource::ExplicitLightweight,
@@ -1106,20 +1138,29 @@ mod tests {
             TicketBindingSource::None,
         ];
         assert_eq!(TICKET_BINDING_POLICY_TABLE.len(), 2 * all_sources.len());
-        for row in TICKET_BINDING_POLICY_TABLE {
-            assert_ne!(
-                row.action,
-                TicketBindingAction::RejectFailClosed,
-                "Swarm dispatch binding must never deadlock pre-flight: {row:?}"
-            );
-        }
+        assert_eq!(
+            resolve_ticket_binding_policy(
+                TaskCategory::Standard,
+                Some(TaskKind::Coding),
+                TicketBindingSource::ValidatedOpenBugsNoActiveTicket
+            ),
+            TicketBindingAction::MintEngineeringTicket
+        );
         assert_eq!(
             resolve_ticket_binding_policy(
                 TaskCategory::Standard,
                 Some(TaskKind::Coding),
                 TicketBindingSource::None
             ),
-            TicketBindingAction::MintEngineeringTicket
+            TicketBindingAction::RejectFailClosed
+        );
+        assert_eq!(
+            resolve_ticket_binding_policy(
+                TaskCategory::Standard,
+                Some(TaskKind::Debug),
+                TicketBindingSource::ParentLightweight
+            ),
+            TicketBindingAction::RejectFailClosed
         );
     }
 }

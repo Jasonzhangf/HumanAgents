@@ -242,6 +242,10 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         let raw_subagent_role =
                             ctx.args.alias_trimmed(&["role", "subagentRole", "subagent_role"]);
                         let is_local = !is_cross_project;
+                        let explicit_requested_reviewer = is_local
+                            && dctx.caller_is_control_plane
+                            && dctx.caller_dispatch.allows_reviewer_override_on_local
+                            && raw_subagent_role.is_some_and(|s| s.eq_ignore_ascii_case("reviewer"));
                         let strips_subagent_fields =
                             is_local && dctx.caller_dispatch.strips_subagent_fields_on_local;
                         if strips_subagent_fields {
@@ -251,7 +255,9 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         let has_explicit_write_or_worktree =
                             !dctx.write_scope.is_empty() || explicit_worktree_cwd.is_some();
                         let parsed_subagent_role: Option<ha_types::SubagentRole> =
-                            if strips_subagent_fields {
+                            if explicit_requested_reviewer {
+                                Some(ha_types::SubagentRole::Reviewer)
+                            } else if strips_subagent_fields {
                                 None
                             } else {
                                 match resolve_swarm_subagent_role(
@@ -269,10 +275,6 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                     }
                                 }
                             };
-                        let explicit_requested_reviewer = is_local
-                            && dctx.caller_is_control_plane
-                            && dctx.caller_dispatch.allows_reviewer_override_on_local
-                            && parsed_subagent_role == Some(ha_types::SubagentRole::Reviewer);
 
                         // Auto-extend `writeScope` with explicit worktree CWD for writable roles
                         if is_local {
@@ -315,6 +317,22 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             .to_string();
                         let raw_gate_tier =
                             ctx.args.alias_trimmed(&["gateTier", "taskTier", "complexity"]);
+                        let raw_task_kind_arg = ctx.args.trimmed("taskKind");
+                        if let Some(raw_tk) = raw_task_kind_arg {
+                            if raw_tk.eq_ignore_ascii_case("task")
+                                || ha_types::TaskKind::parse_loose(raw_tk).is_none()
+                            {
+                                dctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                                    &format!(
+                                        "派发契约拒绝：非法或模糊的 taskKind `{raw_tk}`（禁止使用 task 或未知类型；合法值：simple / fast / search / discussion / bug / debug / feature / dev / work）。"
+                                    ),
+                                ));
+                                return Ok(Some(
+                                    ha_operators::fsm::AgentTaskDispatchBranch::Rejected,
+                                ));
+                            }
+                        }
                         let role_default_kind = parsed_subagent_role
                             .and_then(ha_operators::fsm::lookup_subagent_role_dispatch)
                             .and_then(|r| r.default_task_kind);
@@ -322,8 +340,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             ha_operators::fsm::resolve_gate_tier_task_kind(raw_gate_tier)
                                 .or(role_default_kind)
                                 .or_else(|| {
-                                    ctx.args
-                                        .trimmed("taskKind")
+                                    raw_task_kind_arg
                                         .and_then(ha_types::TaskKind::parse_loose)
                                         .or(ctx.snap.task_kind)
                                 });
@@ -510,41 +527,95 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                     .into_iter()
                                     .find(|t| t.ticket_id == tid_ref)
                             });
+                        let is_top_level_business_dispatch = dctx
+                            .caller_dispatch
+                            .strips_subagent_fields_on_local
+                            && !dctx.explicit_requested_reviewer;
                         let canon_target =
                             ha_types::canonical_project_id(&dctx.dispatch_proj);
-                        let inherited_open_bug_ids: Vec<String> = referenced_ticket
-                            .as_ref()
-                            .map(|t| t.bug_ids.clone())
-                            .unwrap_or_else(|| ctx.rt.resolve_bug_ids_for_task(ctx.task_id))
-                            .into_iter()
-                            .filter(|bid| {
-                                ctx.rt.get_bug(bid).is_some_and(|b| {
-                                    !b.status.is_closed_like()
-                                        && (ha_types::is_global_project(&canon_target)
-                                            || ha_types::is_global_project(&b.project_id)
-                                            || ha_types::canonical_project_id(&b.project_id)
-                                                == canon_target)
-                                })
+                        let inherited_open_bug_ids: Vec<String> = if let Some(ref t) = referenced_ticket {
+                            if !is_top_level_business_dispatch || explicit_ticket_arg.is_some() {
+                                t.bug_ids.clone()
+                            } else {
+                                Vec::new()
+                            }
+                        } else if !is_top_level_business_dispatch {
+                            ctx.rt.resolve_bug_ids_for_task(ctx.task_id)
+                        } else {
+                            Vec::new()
+                        }
+                        .into_iter()
+                        .filter(|bid| {
+                            ctx.rt.get_bug(bid).is_some_and(|b| {
+                                !b.status.is_closed_like()
+                                    && (ha_types::is_global_project(&canon_target)
+                                        || ha_types::is_global_project(&b.project_id)
+                                        || ha_types::canonical_project_id(&b.project_id)
+                                            == canon_target)
                             })
-                            .collect();
-
-                        // A2: Dispatch NEVER requires pre-flight `taskKind` or `bugIds`.
-                        // If caller explicitly supplied `bugIds`, validate their existence/status/kind;
-                        // otherwise automatically inherit any open bug lineage from parent/ticket.
-                        let bug_ids = if explicit_caller_has_bugs {
-                            let expected_bug_kind = dctx
+                        })
+                        .collect();
+                        if is_top_level_business_dispatch && dctx.parsed_task_kind.is_none() {
+                            dctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                                "[ERP 派发门禁拒绝] 缺少必填分类字段 `taskKind`（简单问答/快速/只读填 simple / fast / search / discussion；工程开发或排障填 bug / debug / feature / dev / work 并关联有效未关闭 bugIds）。",
+                            ));
+                            return Ok(Some(
+                                ha_operators::fsm::AgentTaskDispatchBranch::Rejected,
+                            ));
+                        }
+                        let raw_tk_norm = ctx
+                            .args
+                            .trimmed("taskKind")
+                            .map(str::to_ascii_lowercase);
+                        let explicit_expected_bug_kind = match raw_tk_norm.as_deref() {
+                            Some("bug" | "debug") => Some(ha_types::BugKind::Bug),
+                            Some("feature") => Some(ha_types::BugKind::Feature),
+                            _ => dctx
                                 .parsed_task_kind
                                 .map(ha_operators::fsm::lookup_task_kind_dispatch)
-                                .and_then(|r| r.expected_bug_kind);
-                            let kind_label = dctx
-                                .parsed_task_kind
-                                .map(|k| ha_operators::fsm::lookup_task_kind_dispatch(k).kind_label)
-                                .unwrap_or("work");
+                                .and_then(|r| r.expected_bug_kind),
+                        };
+                        let kind_label = raw_tk_norm
+                            .as_deref()
+                            .or_else(|| {
+                                dctx.parsed_task_kind
+                                    .map(|k| ha_operators::fsm::lookup_task_kind_dispatch(k).kind_label)
+                            })
+                            .unwrap_or("unknown");
+                        let require_bug_for_task = if is_top_level_business_dispatch {
+                            dctx.parsed_task_kind
+                                .map(|k| ha_operators::fsm::lookup_task_kind_dispatch(k).require_bug_ids)
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        };
+                        let effective_raw_bug_ids = if explicit_caller_has_bugs {
+                            raw_bug_ids
+                        } else {
+                            inherited_open_bug_ids
+                        };
+                        if explicit_ticket_arg.is_some() {
+                            if let Some(ref t) = referenced_ticket {
+                                if let Err(msg) = ha_operators::fsm::validate_task_ticket_kind_coupling(
+                                    ha_types::TaskCategory::Standard,
+                                    dctx.parsed_task_kind,
+                                    Some(t.kind.as_str()),
+                                    !effective_raw_bug_ids.is_empty(),
+                                ) {
+                                    dctx.rejection = Some(msg);
+                                    return Ok(Some(
+                                        ha_operators::fsm::AgentTaskDispatchBranch::Rejected,
+                                    ));
+                                }
+                            }
+                        }
+                        let bug_ids = if explicit_caller_has_bugs || require_bug_for_task {
                             match ctx.rt.validate_dispatch_bug_ids(
                                 &dctx.dispatch_proj,
-                                expected_bug_kind,
-                                &raw_bug_ids,
-                                false,
+                                explicit_expected_bug_kind,
+                                &effective_raw_bug_ids,
+                                require_bug_for_task,
                                 kind_label,
                             ) {
                                 Ok(ids) => ids,
@@ -556,7 +627,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 }
                             }
                         } else {
-                            inherited_open_bug_ids
+                            effective_raw_bug_ids
                         };
 
                         if !bug_ids.is_empty() {

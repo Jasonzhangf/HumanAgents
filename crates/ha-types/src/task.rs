@@ -423,7 +423,7 @@ pub enum TaskKind {
 impl TaskKind {
     pub fn parse_loose(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "simple" | "simple_task" | "simple-task" => Some(Self::Simple),
+            "simple" | "simple_task" | "simple-task" | "discussion" => Some(Self::Simple),
             "fast" | "small" | "minor" | "quick" => Some(Self::Fast),
             "search" | "research" | "readonly" | "audit" => Some(Self::Search),
             "coding" | "dev" | "code" | "implement" | "refactor" | "feature" => Some(Self::Coding),

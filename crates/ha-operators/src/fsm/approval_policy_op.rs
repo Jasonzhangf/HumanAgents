@@ -350,7 +350,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             profile: RoleProfileId::Ceo,
             can_create_subtasks: true,
             blocks_cross_project_dispatch: false,
-            strips_subagent_fields_on_local: false,
+            strips_subagent_fields_on_local: true,
             allows_reviewer_override_on_local: true,
             normalizes_local_manager_target_to_implicit: true,
             default_local_subagent_role: None,
@@ -379,18 +379,18 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
+            blocks_unresolved_bug_on_turn_end: true,
             is_control_plane_slot: true,
             allows_concurrent_runtime: false,
             close_authority_scope: TaskCloseAuthorityScope::ProjectAdmin,
             tool_config_authority: ToolConfigAuthority::ProjectLocal,
-            rationale: "项目显式 Agent：对外唯一项目入口，支持直派带 writeScope/Worktree 并行 Subagent 与可选 :implicit 双车道，turn.end 无条件放行休眠",
+            rationale: "项目显式 Agent：对外唯一项目入口，负责分类、业务建档与移交 Implicit 唯一编排，活跃未结案 Ticket 受停机守恒约束",
         },
         dispatch: TaskDispatchPolicyRule {
             profile: RoleProfileId::Explicit,
             can_create_subtasks: true,
             blocks_cross_project_dispatch: false,
-            strips_subagent_fields_on_local: false,
+            strips_subagent_fields_on_local: true,
             allows_reviewer_override_on_local: true,
             normalizes_local_manager_target_to_implicit: true,
             default_local_subagent_role: None,
@@ -1201,9 +1201,13 @@ mod tests {
             assert!(!seen.contains(&row.profile), "duplicate profile {:?}", row.profile);
             assert_eq!(row.scope.profile, row.profile);
             assert_eq!(row.dispatch.profile, row.profile);
-            // A2: turn.end never blocks on review receipt or unresolved bug across any role
+            // Contract 4: turn.end is decoupled from full delivery Review across all roles;
+            // Explicit retains active-ticket driver conservation on turn.end.
             assert!(!row.scope.requires_review_receipt_on_turn_end);
-            assert!(!row.scope.blocks_unresolved_bug_on_turn_end);
+            assert_eq!(
+                row.scope.blocks_unresolved_bug_on_turn_end,
+                row.profile == RoleProfileId::Explicit
+            );
             seen.push(row.profile);
         }
         assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 12);
@@ -1212,11 +1216,11 @@ mod tests {
 
     #[test]
     fn dual_lane_dispatch_and_single_hop_human_approval_laws_hold() {
-        // A1: Explicit & CEO allow direct parallel subagent fields (do NOT strip subagentRole/writeScope/dependsOn)
+        // Contract 2: Explicit & CEO delegate project orchestration to Implicit (single execution leader)
         for mgr in [RoleProfileId::Ceo, RoleProfileId::Explicit] {
             let dp = lookup_task_dispatch_policy(mgr);
             assert!(dp.can_create_subtasks);
-            assert!(!dp.strips_subagent_fields_on_local);
+            assert!(dp.strips_subagent_fields_on_local);
             assert!(dp.allows_reviewer_override_on_local);
             assert!(dp.normalizes_local_manager_target_to_implicit);
         }

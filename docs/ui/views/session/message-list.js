@@ -26,7 +26,9 @@ import {
   isDesignRunning,
   isDesignWaitingHuman,
   resolveDesignStatusDisplay,
+  resolveLiveStreamBubbleMeta,
   resolveTaskInputMeta,
+  SESSION_HISTORY_WINDOW_POLICY,
   sortTimelineItems,
   formatTimelineTimestamp,
   filterTimelineMessages,
@@ -255,7 +257,7 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
       : (savedScroll ? savedScroll.nearBottom : true);
     const nextStreamInner = `
         <summary class="live-stream-head">
-          <span>执行过程</span>
+          <span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span><span>执行过程</span></span>
           <span class="muted live-stream-meta">${esc(metaText)}</span>
           <span class="live-stream-fold-hint" aria-hidden="true"></span>
         </summary>
@@ -286,6 +288,56 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
     }
     document.getElementById('chat-feed')?._settleSessionScroll?.();
   } catch {}
+}
+
+async function loadOlderChatMessages(agentKey, { auto = false } = {}) {
+  const key = String(agentKey || '').trim();
+  if (!key || state.agentKey !== key) return;
+  if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
+  const meta = state.chatHistoryMetaByAgent.get(key);
+  if (!meta?.hasMoreBefore || !(meta.oldestSeq > 1) || meta.loadingOlder) return;
+  meta.loadingOlder = true;
+  const chatFeedEl = document.getElementById('chat-feed');
+  const existingBtn = chatFeedEl?.querySelector(`button[data-load-older-chat="${CSS?.escape ? CSS.escape(key) : key}"]`);
+  if (existingBtn && !auto) {
+    existingBtn.disabled = true;
+    existingBtn.textContent = '正在向上加载更早消息…';
+  }
+  try {
+    const res = await apiClient.getOlderChatHistory(key, {
+      beforeSeq: meta.oldestSeq,
+      limit: SESSION_HISTORY_WINDOW_POLICY.chunkSize,
+    });
+    if (state.agentKey !== key) return;
+    meta.hasMoreBefore = Boolean(res?.hasMoreBefore) && Number(res?.addedCount || 0) > 0;
+    meta.oldestSeq = Number(res?.oldestSeq || meta.oldestSeq);
+    if (auto) meta.autoPrependedBatches = Number(meta.autoPrependedBatches || 0) + 1;
+    meta.loadingOlder = false;
+    if (Number(res?.addedCount || 0) > 0 && Array.isArray(res?.messages)) {
+      const sessionScrollEl = document.getElementById('session-scroll');
+      state.pendingPrependScroll = !state.sessionStickyBottom && sessionScrollEl
+        ? { prevScrollHeight: sessionScrollEl.scrollHeight, prevScrollTop: sessionScrollEl.scrollTop }
+        : null;
+      state.messages = res.messages;
+      const latest = chatFeedEl?._lastRenderChatArgs;
+      if (chatFeedEl && latest?.agent) {
+        renderChat(latest.agent, { chatFeedEl, activeTasksEl: latest.activeTasksEl });
+      }
+    } else if (existingBtn) {
+      existingBtn.disabled = false;
+      if (!meta.hasMoreBefore) {
+        existingBtn.closest('.session-history-top-bar')?.remove();
+      } else {
+        existingBtn.textContent = '↑ 加载更早消息';
+      }
+    }
+  } catch {
+    meta.loadingOlder = false;
+    if (existingBtn) {
+      existingBtn.disabled = false;
+      existingBtn.textContent = '加载失败，点击重试';
+    }
+  }
 }
 
 export function buildTaskJournalStreamView(focusedTask, entries = []) {
@@ -387,14 +439,15 @@ export function buildTaskJournalStreamView(focusedTask, entries = []) {
     } else if (e.kind === 'task.waiting' && String(e.data?.question || e.data?.reason || '').trim()) {
       const qText = String(e.data.question || e.data.reason).trim();
       const askTime = formatTimelineTimestamp(e.ts, 'time24');
-      rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">发起确认 / 选项提问${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
+      const bubbleMeta = resolveLiveStreamBubbleMeta('task.waiting');
+      rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(bubbleMeta.defaultLabel)}${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
     } else if (e.kind === 'task.input' && (e.data?.isHumanOrigin || e.data?.isSteer || e.data?.isAnswer || Number(e.seq || 0) > 1)) {
       const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || e.data?.directive || '').trim();
       if (rawText) {
         const steerTime = formatTimelineTimestamp(e.ts, 'time24');
         const inputMeta = resolveTaskInputMeta(e.data);
-        const tagCls = inputMeta.isInternal ? 'live-stream-steer-tag is-internal' : 'live-stream-steer-tag';
-        rows.push(`<div class="live-stream-steer"><span class="${tagCls}">${esc(inputMeta.label)}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
+        const bubbleMeta = resolveLiveStreamBubbleMeta('task.input', inputMeta);
+        rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(inputMeta.label)}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
       }
     } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
       const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;
@@ -719,7 +772,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const liveZoneHtml = boardJumpBarHtml + (hasLiveCardContent
     ? `<details class="live-zone" data-fold-key="${esc(liveZoneFoldKey)}"${liveZoneOpen ? ' open' : ''} aria-label="会话待处理项">
         <summary class="live-zone-head live-zone-toggle">
-          <span class="live-zone-head-left"><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></span>
+          <span class="live-zone-head-left"><span class="live-fold-chevron" aria-hidden="true"></span><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></span>
           <span class="live-zone-fold-hint" aria-hidden="true"></span>
         </summary>
         <div class="live-zone-body">${liveBodyHtml}</div>
@@ -749,9 +802,13 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const jstreamKey = liveJournalTask ? `jstream:${liveJournalTask.taskId}` : '';
   const shouldOpenStream = Boolean(forceOpenJournal || isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && isTaskSucceeded(focusedTask)));
   const focusedJournalPlaceholder = liveJournalTask
-    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span><span class="live-stream-fold-hint" aria-hidden="true"></span></summary><div class="live-stream-list"></div></details>`
+    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span></span><span class="muted live-stream-meta">加载中…</span><span class="live-stream-fold-hint" aria-hidden="true"></span></summary><div class="live-stream-list"></div></details>`
     : '';
-  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + queuedFeedHtml + pendingHtml + liveZoneHtml + focusedJournalPlaceholder;
+  const historyMeta = !focusedTask && agent?.key ? state.chatHistoryMetaByAgent?.get(agent.key) : null;
+  const loadOlderBarHtml = historyMeta?.hasMoreBefore
+    ? `<div class="session-history-top-bar"><button type="button" class="subtle-btn session-load-older-btn" data-load-older-chat="${esc(agent.key)}"${historyMeta.loadingOlder ? ' disabled' : ''}>${historyMeta.loadingOlder ? '正在向上加载更早消息…' : '↑ 加载更早消息'}</button></div>`
+    : '';
+  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + loadOlderBarHtml + timelineParts.join('') + queuedFeedHtml + pendingHtml + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
   // Never destroy DOM under an actively focused input/textarea or active Chinese IME composition
   // inside chatFeedEl (prevents SSE re-renders from wiping user keystrokes or aborting IME).
@@ -765,8 +822,14 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   if (enteredNewSession) {
     state.lastSessionScrollKey = sessionScrollKey;
     state.sessionStickyBottom = true;
+    state.sessionStickToBottom = true;
+    state.sessionInitialPinUntil = Date.now() + 900;
+    state.pendingPrependScroll = null;
+    if (sessionScrollEl) sessionScrollEl._userScrolled = false;
+    if (historyMeta) historyMeta.autoPrependedBatches = 0;
   } else if (typeof state.sessionStickyBottom !== 'boolean') {
     state.sessionStickyBottom = true;
+    state.sessionStickToBottom = true;
   }
   const liveIdsNow = new Set([...liveTasks, ...ownRunningTasks, ...ownWaitingTasks, ...delegatedLiveTasks].map((t) => t.taskId));
   if (!state.liveIdsBySession) state.liveIdsBySession = new Map();
@@ -790,18 +853,36 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const show = canScroll && dist > 48 && !state.sessionStickyBottom;
     scrollBottomBtn.classList.toggle('hidden', !show);
   };
+  let bottomRafId = null;
+  let bottomSettleTimer = null;
+  const applyBottomNow = () => {
+    if (!sessionScrollEl || !state.sessionStickyBottom || sessionScrollEl._userScrolled) return;
+    sessionScrollEl._programmaticUntil = Date.now() + 280;
+    sessionScrollEl.scrollTop = sessionScrollEl.scrollHeight;
+    syncScrollBottomBtn();
+  };
   const scrollSessionToBottom = (smooth = false) => {
     if (!sessionScrollEl) return;
-    sessionScrollEl._programmaticScroll = true;
+    sessionScrollEl._programmaticUntil = Date.now() + 280;
+    sessionScrollEl._userScrolled = false;
     if (smooth && typeof sessionScrollEl.scrollTo === 'function') {
       sessionScrollEl.scrollTo({ top: sessionScrollEl.scrollHeight, behavior: 'smooth' });
-    } else {
-      sessionScrollEl.scrollTop = sessionScrollEl.scrollHeight;
-    }
-    requestAnimationFrame(() => {
-      sessionScrollEl._programmaticScroll = false;
       syncScrollBottomBtn();
-    });
+      return;
+    }
+    applyBottomNow();
+    if (bottomRafId != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bottomRafId);
+    if (bottomSettleTimer != null) clearTimeout(bottomSettleTimer);
+    if (typeof requestAnimationFrame === 'function') {
+      bottomRafId = requestAnimationFrame(() => {
+        bottomRafId = null;
+        applyBottomNow();
+      });
+    }
+    bottomSettleTimer = setTimeout(() => {
+      bottomSettleTimer = null;
+      applyBottomNow();
+    }, 120);
   };
   const maxMsgSeq = () => [...chatFeedEl.querySelectorAll('.msg[data-msg-seq]')]
     .reduce((acc, el) => Math.max(acc, Number(el.getAttribute('data-msg-seq')) || 0), 0);
@@ -824,13 +905,14 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         return false;
       }
       const delta = target.getBoundingClientRect().top - sessionScrollEl.getBoundingClientRect().top;
-      sessionScrollEl._programmaticScroll = true;
+      sessionScrollEl._programmaticUntil = Date.now() + 280;
+      sessionScrollEl._userScrolled = false;
       sessionScrollEl.scrollTop += delta - 8;
       a.baseSeq = maxMsgSeq();
       const dist = sessionScrollEl.scrollHeight - sessionScrollEl.scrollTop - sessionScrollEl.clientHeight;
       state.sessionStickyBottom = dist <= 48;
+      state.sessionStickToBottom = state.sessionStickyBottom;
       requestAnimationFrame(() => {
-        sessionScrollEl._programmaticScroll = false;
         syncScrollBottomBtn();
       });
       return true;
@@ -838,11 +920,20 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     if (maxMsgSeq() > a.baseSeq || startedLiveIds.length > 0) {
       state.summaryAnchor = null;
       state.sessionStickyBottom = true;
+      state.sessionStickToBottom = true;
       return false;
     }
     return true;
   };
   const settleSessionScroll = () => {
+    if (state.pendingPrependScroll && sessionScrollEl) {
+      const { prevScrollHeight, prevScrollTop } = state.pendingPrependScroll;
+      state.pendingPrependScroll = null;
+      sessionScrollEl._programmaticUntil = Date.now() + 200;
+      sessionScrollEl.scrollTop = prevScrollTop + Math.max(0, sessionScrollEl.scrollHeight - prevScrollHeight);
+      syncScrollBottomBtn();
+      return;
+    }
     if (applySummaryAnchor()) {
       syncScrollBottomBtn();
       return;
@@ -859,17 +950,43 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   }
   if (sessionScrollEl && sessionScrollEl.dataset.stickyBottomBound !== '1') {
     sessionScrollEl.dataset.stickyBottomBound = '1';
+    const markUserScroll = () => {
+      sessionScrollEl._userScrolled = true;
+      state.sessionInitialPinUntil = 0;
+    };
+    sessionScrollEl.addEventListener('wheel', markUserScroll, { passive: true });
+    sessionScrollEl.addEventListener('touchmove', markUserScroll, { passive: true });
+    sessionScrollEl.addEventListener('pointerdown', markUserScroll, { passive: true });
     sessionScrollEl.addEventListener('scroll', () => {
-      if (sessionScrollEl._programmaticScroll) return;
+      if (Date.now() < Number(sessionScrollEl._programmaticUntil || 0) && !sessionScrollEl._userScrolled) {
+        return;
+      }
+      if (Date.now() < Number(state.sessionInitialPinUntil || 0) && !sessionScrollEl._userScrolled) {
+        state.sessionStickyBottom = true;
+        state.sessionStickToBottom = true;
+        return;
+      }
       const dist = sessionScrollEl.scrollHeight - sessionScrollEl.scrollTop - sessionScrollEl.clientHeight;
       state.sessionStickyBottom = dist <= 48;
+      state.sessionStickToBottom = state.sessionStickyBottom;
+      sessionScrollEl._userScrolled = false;
       syncScrollBottomBtn();
+      if (
+        !state.sessionStickyBottom
+        && !state.selectedTaskId
+        && sessionScrollEl.scrollTop <= SESSION_HISTORY_WINDOW_POLICY.scrollTopTriggerPx
+        && state.agentKey
+      ) {
+        void loadOlderChatMessages(state.agentKey, { auto: false });
+      }
     }, { passive: true });
   }
   if (scrollBottomBtn && scrollBottomBtn.dataset.jumpBottomBound !== '1') {
     scrollBottomBtn.dataset.jumpBottomBound = '1';
     scrollBottomBtn.addEventListener('click', () => {
       state.sessionStickyBottom = true;
+      state.sessionStickToBottom = true;
+      state.sessionInitialPinUntil = 0;
       scrollBottomBtn.classList.add('hidden');
       scrollSessionToBottom(true);
       const liveList = document.querySelector('#focused-task-journal-stream .live-stream-list');
@@ -885,23 +1002,44 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const nearBot = (prevListEl.scrollHeight - prevListEl.scrollTop - prevListEl.clientHeight) < 36;
       state.liveStreamScrollByTask.set(prevTid, { top: prevListEl.scrollTop, nearBottom: nearBot });
     }
+    if (sessionScrollEl) sessionScrollEl._programmaticUntil = Date.now() + 280;
     chatFeedEl.dataset.lastHtml = itemsHtml;
     const chatFolds = captureFoldState(chatFeedEl);
+    const shouldPreserveRootTop = !(enteredNewSession || state.sessionStickyBottom || state.pendingPrependScroll);
     const chatScroll = captureScrollState(chatFeedEl);
     chatFeedEl.innerHTML = itemsHtml;
     restoreFoldState(chatFeedEl, chatFolds);
-    restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: true });
+    restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: shouldPreserveRootTop });
     restoreWaitingInputFocus(chatFeedEl, chatFocus);
     settleSessionScroll();
-  } else if (enteredNewSession || state.summaryAnchor) {
+  } else if (enteredNewSession || state.summaryAnchor || state.pendingPrependScroll) {
     settleSessionScroll();
   } else {
     syncScrollBottomBtn();
   }
   chatFeedEl._lastRenderChatArgs = { agent, activeTasksEl };
+  if (
+    !focusedTask
+    && agent?.key
+    && state.messages.length > 0
+    && historyMeta?.hasMoreBefore
+    && !historyMeta.loadingOlder
+    && Number(historyMeta.autoPrependedBatches || 0) < SESSION_HISTORY_WINDOW_POLICY.autoPrependBatches
+  ) {
+    const targetKey = agent.key;
+    setTimeout(() => {
+      void loadOlderChatMessages(targetKey, { auto: true });
+    }, SESSION_HISTORY_WINDOW_POLICY.autoPrependDelayMs);
+  }
   if (chatFeedEl.dataset.fullDirectiveBound !== '1') {
     chatFeedEl.dataset.fullDirectiveBound = '1';
     chatFeedEl.addEventListener('click', async (ev) => {
+      const olderBtn = ev.target?.closest?.('button[data-load-older-chat]');
+      if (olderBtn) {
+        const ak = olderBtn.getAttribute('data-load-older-chat');
+        if (ak) void loadOlderChatMessages(ak, { auto: false });
+        return;
+      }
       const btn = ev.target?.closest?.('button[data-toggle-full-directive]');
       const body = !btn ? ev.target?.closest?.('[data-expand-directive-body]') : null;
       const tid = btn?.getAttribute('data-toggle-full-directive') || body?.getAttribute('data-expand-directive-body');

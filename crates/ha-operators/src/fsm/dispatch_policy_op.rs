@@ -205,7 +205,10 @@ mod tests {
         ] {
             let row = lookup_task_kind_dispatch(kind);
             assert_eq!(row.task_kind, kind);
-            assert!(!row.require_bug_ids, "pre-flight dispatch never requires bugIds");
+            assert_eq!(
+                row.require_bug_ids,
+                matches!(kind, TaskKind::Debug | TaskKind::Coding | TaskKind::Work)
+            );
         }
         assert_eq!(
             lookup_task_kind_dispatch(TaskKind::Debug).expected_bug_kind,

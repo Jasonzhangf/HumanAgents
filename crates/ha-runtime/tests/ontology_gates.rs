@@ -829,9 +829,33 @@ async fn gate_ready_for_review_wakes_creator_and_ask_user_options() {
     let report2 = rt.inspect_task_anomalies();
     assert!(report2["wokenReviewers"].as_array().unwrap().is_empty(), "review wakeup must be idempotent");
 
-    // 2. ask.user with structured options populates pendingAsk.options for clickable UI chips
+    // 2. ask.user with structured 6-field brief + options populates pendingAsk.options; vague calls without 6 fields fail closed
+    let mut vague_args = std::collections::BTreeMap::new();
+    vague_args.insert("question".into(), serde_json::Value::String("请确认？".into()));
+    let vague_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &rt.get_task(&top.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-ask-vague".into(),
+                name: "ask.user".into(),
+                arguments: vague_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!vague_res.ok, "vague ask.user without 6 structured fields must be rejected");
+
     let mut ask_args = std::collections::BTreeMap::new();
     ask_args.insert("question".into(), serde_json::Value::String("请确认是否验收通过？".into()));
+    ask_args.insert("approvalItem".into(), serde_json::Value::String("验收并关闭交付任务".into()));
+    ask_args.insert("background".into(), serde_json::Value::String("已完成需求开发与独立审查".into()));
+    ask_args.insert("doneSoFar".into(), serde_json::Value::String("全部单测与回归均已通过".into()));
+    ask_args.insert("blocker".into(), serde_json::Value::String("等待最终产品验收拍板".into()));
+    ask_args.insert("whyHumanRequired".into(), serde_json::Value::String("需由需求发起人最终确认验收".into()));
+    ask_args.insert("whyAgentCannotDo".into(), serde_json::Value::String("业务验收标准超出 Agent 自决范围".into()));
     ask_args.insert(
         "options".into(),
         serde_json::json!(["确认验收并关闭", "需要补充修改"]),
@@ -1096,7 +1120,8 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
         )
         .await
         .unwrap();
-    assert!(rejected.ok, "turn.end unconditionally yields inference slot to Idle: {}", rejected.output);
+    assert!(!rejected.ok, "turn.end with no receiver must be rejected by authority conservation");
+    assert!(rejected.output.contains("执行权守恒"));
 
     // 2. Child task in ReadyForReview is automatically cascade-closed when parent closes via task.close
     let child = rt
@@ -1301,6 +1326,12 @@ async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
         .unwrap();
     let mut ask_empty = std::collections::BTreeMap::new();
     ask_empty.insert("question".into(), serde_json::Value::String("请选择下一步".into()));
+    ask_empty.insert("approvalItem".into(), serde_json::Value::String("选择后续执行策略".into()));
+    ask_empty.insert("background".into(), serde_json::Value::String("当前分支存在多种可行方案".into()));
+    ask_empty.insert("doneSoFar".into(), serde_json::Value::String("已完成代码影响面盘点".into()));
+    ask_empty.insert("blocker".into(), serde_json::Value::String("需确定目标方案方向".into()));
+    ask_empty.insert("whyHumanRequired".into(), serde_json::Value::String("属于产品方向选择".into()));
+    ask_empty.insert("whyAgentCannotDo".into(), serde_json::Value::String("未经用户确认不得擅自决定产品方向".into()));
     let _ = rt
         .handle_kernel_tool(&t2.snapshot.task_id, &t2.snapshot, "gp-mvp:ceo", &ha_types::ToolCall { call_id: "a1".into(), name: "ask.user".into(), arguments: ask_empty }, &[])
         .await
@@ -1567,7 +1598,8 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
         )
         .await
         .unwrap();
-    assert!(rejected_user_end.ok, "turn.end unconditionally yields inference slot to Idle while task.close still blocks live children");
+    assert!(!rejected_user_end.ok, "creator_id == user must NOT allow silent turn.end bypass");
+    assert!(rejected_user_end.output.contains("执行权守恒"));
 
     // 2. Parent task with a live (Created/Running) independent review child CANNOT close as succeeded
     let parent = rt
@@ -4477,17 +4509,17 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
         v.as_object().cloned().map(|m| m.into_iter().collect()).unwrap_or_default()
     };
 
-    // 1) Explicit is default Leader: spawns Worker directly without preflight bugIds/taskKind
-    let w1 = rt
+    // 1) Explicit spawning engineering work without taskKind/bugIds is rejected fail-closed
+    let missing_kind = rt
         .handle_kernel_tool(
             &root.snapshot.task_id,
             &root.snapshot,
             &explicit_key,
             &ha_types::ToolCall {
-                call_id: "sw-w1".into(),
+                call_id: "sw-no-kind".into(),
                 name: "swarm.spawn".into(),
                 arguments: mk_args(serde_json::json!({
-                    "title": "Direct Worker A",
+                    "title": "Unclassified Worker A",
                     "directive": "Implement module A",
                     "writeScope": ["src/a.rs"],
                 })),
@@ -4496,12 +4528,22 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
         )
         .await
         .unwrap();
-    assert!(w1.ok, "Explicit default Leader spawning Worker directly must succeed: {}", w1.output);
-    let w1_val: serde_json::Value = serde_json::from_str(&w1.output).unwrap();
-    assert_eq!(w1_val["swarmRole"], "worker");
-    assert_eq!(w1_val["subagentRole"], "worker");
+    assert!(!missing_kind.ok, "Explicit swarm.spawn without taskKind must fail closed: {}", missing_kind.output);
 
-    // 2) Multi-task concurrency: Explicit designates Sub-Leader (`role="lead"`)
+    // 2) Explicit files Feature archive and hands off engineering task (`taskKind="dev"`) to single Implicit Leader
+    let feat = rt
+        .create_bug(
+            Some(&proj_id),
+            ha_types::BugKind::Feature,
+            "Feature 1",
+            "Implement feature 1",
+            Some("P1"),
+            None,
+            vec![],
+            vec![],
+            &explicit_key,
+        )
+        .unwrap();
     let lead1 = rt
         .handle_kernel_tool(
             &root.snapshot.task_id,
@@ -4511,16 +4553,17 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
                 call_id: "sw-lead1".into(),
                 name: "swarm.spawn".into(),
                 arguments: mk_args(serde_json::json!({
-                    "title": "Sub-Leader Swarm 1",
+                    "title": "Implicit Swarm Leader 1",
                     "directive": "Drive independent feature 1",
-                    "role": "lead",
+                    "taskKind": "dev",
+                    "bugIds": [feat.bug_id],
                 })),
             },
             &[],
         )
         .await
         .unwrap();
-    assert!(lead1.ok, "Explicit spawning Sub-Leader 1 must succeed: {}", lead1.output);
+    assert!(lead1.ok, "Explicit delegating classified dev task to Implicit Leader must succeed: {}", lead1.output);
     let lead1_val: serde_json::Value = serde_json::from_str(&lead1.output).unwrap();
     assert_eq!(lead1_val["swarmRole"], "lead");
     assert!(lead1_val.get("subagentRole").map_or(true, |v| v.is_null()));
@@ -4586,7 +4629,7 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
         .unwrap();
     assert!(list_res.ok, "swarm.list failed: {}", list_res.output);
     let list_val: serde_json::Value = serde_json::from_str(&list_res.output).unwrap();
-    assert_eq!(list_val["subagentCount"], 2);
+    assert_eq!(list_val["subagentCount"], 1);
 
     let read_res = rt
         .handle_kernel_tool(
