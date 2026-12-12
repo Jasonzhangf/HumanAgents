@@ -24,16 +24,15 @@ const TOKEN_URL: &str = "https://bots.qq.com/app/getAppAccessToken";
 const API_BASE: &str = "https://api.sgroup.qq.com";
 const USER_AGENT: &str = "humanagent-rs-qqbot/0.1";
 
-const FULL_INTENTS: u64 = (1 << 0) | (1 << 1) | (1 << 12) | (1 << 25) | (1 << 26) | (1 << 30);
-
-const OP_DISPATCH: u64 = 0;
-const OP_HEARTBEAT: u64 = 1;
-const OP_IDENTIFY: u64 = 2;
-const OP_RESUME: u64 = 6;
-const OP_RECONNECT: u64 = 7;
-const OP_INVALID_SESSION: u64 = 9;
-const OP_HELLO: u64 = 10;
-const OP_HEARTBEAT_ACK: u64 = 11;
+use ha_operators::qqbot_op::{
+    build_qq_scope_endpoint, classify_qq_dispatch_event, classify_qq_gateway_opcode,
+    classify_ws_frame_opcode, decide_ws_close_recovery, evaluate_qq_pairing_bind_decision,
+    format_qq_targets_reply, lookup_qq_media_upload_kind, parse_qq_leading_bracket_header,
+    parse_qq_slash_command, qq_reconnect_delay_ms, resolve_qq_attachment_ext,
+    sanitize_qq_path_segment, QqDispatchEventKind, QqGatewayOpcodeKind, QqPairingBindAction,
+    QqSlashCommandKind, QqWsFrameKind, QQ_FULL_INTENTS, QQ_HELP_TEXT, QQ_OP_HEARTBEAT,
+    QQ_OP_IDENTIFY, QQ_OP_RESUME,
+};
 
 const MAX_INBOUND_ATTACHMENT_BYTES: usize = 110 * 1024 * 1024;
 const MAX_UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
@@ -277,19 +276,11 @@ pub(crate) fn read_target(state_dir: &Path) -> Option<QqTarget> {
 }
 
 fn parse_leading_header(text: &str) -> Option<(String, String)> {
-    let trimmed = text.trim_start();
-    if !trimmed.starts_with('[') {
-        return None;
-    }
-    let close = trimmed.find(']')?;
-    if close <= 1 {
-        return None;
-    }
-    let addr = trimmed[1..close].trim();
-    if addr.is_empty() {
-        return None;
-    }
-    Some((addr.to_string(), format!("[{addr}]")))
+    let (addr, _) = parse_qq_leading_bracket_header(text);
+    addr.map(|a| {
+        let h = format!("[{a}]");
+        (a, h)
+    })
 }
 
 fn record_ref_index(state_dir: &Path, ref_idx: Option<&str>, message_id: Option<&str>, text: &str) {
@@ -457,8 +448,7 @@ pub(crate) async fn resolve_bot_profile(
 }
 
 fn qq_scope_endpoint(scope: &str, target_id: &str, resource: &str) -> String {
-    let bucket = if scope == "group" { "groups" } else { "users" };
-    format!("/v2/{bucket}/{target_id}/{resource}")
+    build_qq_scope_endpoint(scope, target_id, resource)
 }
 
 fn message_path(scope: &str, target_id: &str) -> String {
@@ -559,7 +549,7 @@ pub(crate) async fn native_send_media(
     }
     let bytes = std::fs::read(p).map_err(|e| format!("failed to read {file_path}: {e}"))?;
     let b64 = encode_base64(&bytes);
-    let file_type: u64 = if kind == "file" { 4 } else { 1 };
+    let media_spec = lookup_qq_media_upload_kind(kind);
     let fname = file_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -568,11 +558,11 @@ pub(crate) async fn native_send_media(
         .unwrap_or_else(|| "attachment.bin".to_string());
 
     let mut upload_body = json!({
-        "file_type": file_type,
+        "file_type": media_spec.file_type_code,
         "srv_send_msg": false,
         "file_data": b64,
     });
-    if file_type == 4 {
+    if media_spec.include_file_name {
         upload_body["file_name"] = Value::String(fname.clone());
     }
     let upload = api_request(
@@ -959,8 +949,8 @@ impl WssClient {
                     *b ^= m[i & 3];
                 }
             }
-            match opcode {
-                0x8 => {
+            match classify_ws_frame_opcode(opcode) {
+                Some(QqWsFrameKind::Close) => {
                     let code = if data.len() >= 2 {
                         u16::from_be_bytes([data[0], data[1]])
                     } else {
@@ -973,10 +963,10 @@ impl WssClient {
                     };
                     return Ok(WsFrame::Close(code, reason));
                 }
-                0x9 => return Ok(WsFrame::Ping(data)),
-                0xA => return Ok(WsFrame::Pong),
-                0x1 | 0x2 | 0x0 => {
-                    if first_opcode.is_none() && opcode != 0x0 {
+                Some(QqWsFrameKind::Ping) => return Ok(WsFrame::Ping(data)),
+                Some(QqWsFrameKind::Pong) => return Ok(WsFrame::Pong),
+                Some(kind @ (QqWsFrameKind::Continuation | QqWsFrameKind::TextOrBinary)) => {
+                    if first_opcode.is_none() && kind != QqWsFrameKind::Continuation {
                         first_opcode = Some(opcode);
                     }
                     acc.extend_from_slice(&data);
@@ -985,7 +975,7 @@ impl WssClient {
                         return Ok(WsFrame::Text(text));
                     }
                 }
-                _ => {}
+                None => {}
             }
         }
     }
@@ -1008,49 +998,11 @@ struct PendingBatch {
 }
 
 fn sanitize_seg(v: &str, fallback: &str) -> String {
-    let s: String = v
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(120)
-        .collect();
-    if s.is_empty() {
-        fallback.to_string()
-    } else {
-        s
-    }
+    sanitize_qq_path_segment(v, fallback)
 }
 
-const QQ_ATTACHMENT_MIME_EXT_TABLE: &[(&str, &str)] = &[
-    ("image/png", ".png"),
-    ("image/jpeg", ".jpg"),
-    ("image/gif", ".gif"),
-    ("image/webp", ".webp"),
-    ("image/bmp", ".bmp"),
-    ("application/pdf", ".pdf"),
-    ("text/plain", ".txt"),
-];
-
-fn resolve_attachment_ext<'a>(content_type: &str, filename: &'a str) -> &'static str {
-    let ct = content_type.to_ascii_lowercase();
-    let base_ct = ct.split(';').next().unwrap_or("").trim();
-    if let Some((_, ext)) = QQ_ATTACHMENT_MIME_EXT_TABLE.iter().find(|(m, _)| *m == base_ct) {
-        return ext;
-    }
-    if base_ct.starts_with("image/") {
-        return ".jpg";
-    }
-    if Path::new(filename).extension().and_then(|e| e.to_str()).is_some_and(|e| !e.is_empty() && e.len() <= 16) {
-        ""
-    } else {
-        ".bin"
-    }
+fn resolve_attachment_ext(content_type: &str, filename: &str) -> &'static str {
+    resolve_qq_attachment_ext(content_type, filename)
 }
 
 async fn download_inbound_attachment(
@@ -1115,47 +1067,6 @@ fn extract_quote_info(state_dir: &Path, msg: &Value) -> (bool, Option<String>, S
     (true, addr, preview)
 }
 
-#[derive(Clone, Copy)]
-enum QqSlashCommand {
-    ListTargets,
-    Status,
-    Help,
-}
-
-const QQ_SLASH_COMMAND_TABLE: &[(&[&str], QqSlashCommand)] = &[
-    (&["/list", "/ls", "/targets"], QqSlashCommand::ListTargets),
-    (&["/status"], QqSlashCommand::Status),
-    (&["/help"], QqSlashCommand::Help),
-];
-
-const QQ_HELP_TEXT: &str = "[CEO] QQ Bot 使用说明（哪里入哪里出）\n\
-- 直接发消息：默认发给全局 CEO\n\
-- [project] 内容：发给本机对应项目显式 Agent\n\
-- [machine.project] 内容：发给指定机器的项目显式 Agent\n\
-- 引用回复：自动解析被引用消息首行 [xxx] 发回对应 Agent\n\
-- 30 秒合并：上一条发出后 30 秒内的连续文字/图片自动合并投递\n\
-- /list：列出所有可投递对象\n\
-- /status：查看节点与网关状态";
-
-fn format_qq_targets_reply(data: &Value) -> String {
-    let mut lines = vec!["[CEO] 可用投递目标列表：".to_string()];
-    for t in data.get("targets").and_then(Value::as_array).into_iter().flatten() {
-        let busy = t.get("busy").and_then(Value::as_bool).unwrap_or(false);
-        let live = t.get("liveCount").and_then(Value::as_u64).unwrap_or(1);
-        let online = t.get("online").and_then(Value::as_bool).unwrap_or(true);
-        let badge = if busy { format!("忙碌({live})") } else if !online { "离线".into() } else { "空闲".into() };
-        let remote = t.get("remote").and_then(Value::as_bool).unwrap_or(false);
-        let mid = t.get("machineId").and_then(Value::as_str).unwrap_or("local");
-        let scope = if remote { format!("远端 {mid}") } else { "本机".into() };
-        let addr = t.get("address").and_then(Value::as_str).unwrap_or("ceo");
-        let label = t.get("label").and_then(Value::as_str).unwrap_or(addr);
-        lines.push(format!("- [{addr}] {label} ({scope} · {badge})"));
-    }
-    lines.push(String::new());
-    lines.push("用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息回复自动路由给原发件方。".into());
-    lines.join("\n")
-}
-
 async fn handle_slash_command(
     rt: &Arc<KernelRuntime>,
     creds: &QqCredentials,
@@ -1164,17 +1075,12 @@ async fn handle_slash_command(
     msg_id: &str,
     content: &str,
 ) -> bool {
-    let trimmed = content.trim();
-    if !trimmed.starts_with('/') {
-        return false;
-    }
-    let cmd = trimmed.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-    let Some((_, kind)) = QQ_SLASH_COMMAND_TABLE.iter().find(|(aliases, _)| aliases.contains(&cmd.as_str())) else {
+    let Some(kind) = parse_qq_slash_command(content) else {
         return false;
     };
     let reply = match kind {
-        QqSlashCommand::ListTargets => format_qq_targets_reply(&rt.qqbot_list_targets()),
-        QqSlashCommand::Status => {
+        QqSlashCommandKind::ListTargets => format_qq_targets_reply(&rt.qqbot_list_targets()),
+        QqSlashCommandKind::Status => {
             let q = native_qqbot_status(&rt.client, state_dir).await;
             format!(
                 "[CEO] HumanAgent 状态\n- 节点：{} (rust-native)\n- 当前机器人：{}\n- 网关状态：在线 (PID {})\n- 活跃任务数：{}",
@@ -1184,7 +1090,7 @@ async fn handle_slash_command(
                 rt.read_state().active.len()
             )
         }
-        QqSlashCommand::Help => QQ_HELP_TEXT.to_string(),
+        QqSlashCommandKind::Help => QQ_HELP_TEXT.to_string(),
     };
     let _ = native_send_text(&rt.client, creds, state_dir, "c2c", sender_id, &reply, Some(msg_id)).await;
     true
@@ -1245,8 +1151,7 @@ pub(crate) async fn native_start_gateway(
         let mut last_seq: Option<u64> = None;
         let mut force_refresh_token = false;
         let mut reconnect_attempt: usize = 0;
-        let delays_ms = [1000u64, 2000, 5000, 10000, 30000, 60000];
-        let mut seen_ids: VecDeque<String> = VecDeque::with_capacity(512);
+                let mut seen_ids: VecDeque<String> = VecDeque::with_capacity(512);
         let mut seen_set: HashSet<String> = HashSet::with_capacity(512);
         let batches: Arc<Mutex<HashMap<String, PendingBatch>>> = Arc::new(Mutex::new(HashMap::new()));
         let window_ms = std::env::var("HA_QQBOT_BATCH_WINDOW_MS")
@@ -1326,7 +1231,7 @@ pub(crate) async fn native_start_gateway(
                         &conn_flag,
                         &ev_label,
                     );
-                    let d = delays_ms[reconnect_attempt.min(delays_ms.len() - 1)];
+                    let d = qq_reconnect_delay_ms(reconnect_attempt);
                     reconnect_attempt += 1;
                     tokio::select! {
                         _ = stop_rx.changed() => break,
@@ -1338,7 +1243,7 @@ pub(crate) async fn native_start_gateway(
                 Ok(v) => match v.get("url").and_then(|u| u.as_str()).filter(|s| !s.is_empty()) {
                     Some(u) => u.to_string(),
                     None => {
-                        let d = delays_ms[reconnect_attempt.min(delays_ms.len() - 1)];
+                        let d = qq_reconnect_delay_ms(reconnect_attempt);
                         reconnect_attempt += 1;
                         tokio::select! {
                             _ = stop_rx.changed() => break,
@@ -1348,7 +1253,7 @@ pub(crate) async fn native_start_gateway(
                 },
                 Err(e) => {
                     eprintln!("[qqbot-rust] /gateway error: {e}");
-                    let d = delays_ms[reconnect_attempt.min(delays_ms.len() - 1)];
+                    let d = qq_reconnect_delay_ms(reconnect_attempt);
                     reconnect_attempt += 1;
                     tokio::select! {
                         _ = stop_rx.changed() => break,
@@ -1365,7 +1270,7 @@ pub(crate) async fn native_start_gateway(
                 Err(e) => {
                     eprintln!("[qqbot-rust] wss connect error: {e}");
                     conn_flag.store(false, std::sync::atomic::Ordering::Relaxed);
-                    let d = delays_ms[reconnect_attempt.min(delays_ms.len() - 1)];
+                    let d = qq_reconnect_delay_ms(reconnect_attempt);
                     reconnect_attempt += 1;
                     tokio::select! {
                         _ = stop_rx.changed() => break,
@@ -1384,7 +1289,7 @@ pub(crate) async fn native_start_gateway(
                         break;
                     }
                     _ = hb_interval.tick(), if hb_active => {
-                        let hb = json!({ "op": OP_HEARTBEAT, "d": last_seq });
+                        let hb = json!({ "op": QQ_OP_HEARTBEAT, "d": last_seq });
                         if ws.send_text(&hb.to_string()).await.is_err() {
                             break;
                         }
@@ -1404,12 +1309,13 @@ pub(crate) async fn native_start_gateway(
                             WsFrame::Pong => {}
                             WsFrame::Close(code, reason) => {
                                 eprintln!("[qqbot-rust] ws close {code}: {reason}");
-                                if matches!(code, 4004 | 4006 | 4007 | 4009) {
+                                let (clear_sess, refresh_tok) = decide_ws_close_recovery(code);
+                                if clear_sess {
                                     session_id = None;
                                     last_seq = None;
-                                    if code == 4004 {
-                                        force_refresh_token = true;
-                                    }
+                                }
+                                if refresh_tok {
+                                    force_refresh_token = true;
                                 }
                                 break;
                             }
@@ -1421,8 +1327,8 @@ pub(crate) async fn native_start_gateway(
                                     last_seq = Some(s);
                                 }
                                 let op = payload.get("op").and_then(|v| v.as_u64()).unwrap_or(999);
-                                match op {
-                                    OP_HELLO => {
+                                match classify_qq_gateway_opcode(op) {
+                                    Some(QqGatewayOpcodeKind::Hello) => {
                                         let hb_ms = payload
                                             .get("d")
                                             .and_then(|d| d.get("heartbeat_interval"))
@@ -1435,7 +1341,7 @@ pub(crate) async fn native_start_gateway(
                                         hb_active = true;
                                         let auth_msg = if let (Some(ref sid), Some(seq)) = (&session_id, last_seq) {
                                             json!({
-                                                "op": OP_RESUME,
+                                                "op": QQ_OP_RESUME,
                                                 "d": {
                                                     "token": format!("QQBot {token}"),
                                                     "session_id": sid,
@@ -1444,10 +1350,10 @@ pub(crate) async fn native_start_gateway(
                                             })
                                         } else {
                                             json!({
-                                                "op": OP_IDENTIFY,
+                                                "op": QQ_OP_IDENTIFY,
                                                 "d": {
                                                     "token": format!("QQBot {token}"),
-                                                    "intents": FULL_INTENTS,
+                                                    "intents": QQ_FULL_INTENTS,
                                                     "shard": [0, 1],
                                                 }
                                             })
@@ -1456,9 +1362,9 @@ pub(crate) async fn native_start_gateway(
                                             break;
                                         }
                                     }
-                                    OP_HEARTBEAT_ACK => {}
-                                    OP_RECONNECT => break,
-                                    OP_INVALID_SESSION => {
+                                    Some(QqGatewayOpcodeKind::HeartbeatAck) => {}
+                                    Some(QqGatewayOpcodeKind::Reconnect) => break,
+                                    Some(QqGatewayOpcodeKind::InvalidSession) => {
                                         let can_resume = payload.get("d").and_then(|v| v.as_bool()).unwrap_or(false);
                                         if !can_resume {
                                             session_id = None;
@@ -1467,11 +1373,11 @@ pub(crate) async fn native_start_gateway(
                                         }
                                         break;
                                     }
-                                    OP_DISPATCH => {
+                                    Some(QqGatewayOpcodeKind::Dispatch) => {
                                         let t = payload.get("t").and_then(|v| v.as_str()).unwrap_or("");
                                         let d = payload.get("d").cloned().unwrap_or(Value::Null);
-                                        match t {
-                                            "READY" => {
+                                        match classify_qq_dispatch_event(t) {
+                                            Some(QqDispatchEventKind::Ready) => {
                                                 if let Some(sid) = d.get("session_id").and_then(|v| v.as_str()) {
                                                     session_id = Some(sid.to_string());
                                                 }
@@ -1489,7 +1395,7 @@ pub(crate) async fn native_start_gateway(
                                                     "updatedAt": now_iso(),
                                                 }));
                                             }
-                                            "RESUMED" => {
+                                            Some(QqDispatchEventKind::Resumed) => {
                                                 apply_gw_op(
                                                     &mut gw_lifecycle,
                                                     ha_operators::fsm::GatewayLifecycleOp::MarkReady,
@@ -1497,7 +1403,7 @@ pub(crate) async fn native_start_gateway(
                                                     &ev_label,
                                                 );
                                             }
-                                            "C2C_MESSAGE_CREATE" => {
+                                            Some(QqDispatchEventKind::C2cMessageCreate) => {
                                                 let msg_id = d
                                                     .get("id")
                                                     .and_then(|v| v.as_str())
@@ -1529,8 +1435,8 @@ pub(crate) async fn native_start_gateway(
                                                     .trim()
                                                     .to_string();
 
-                                                // Target binding & pairing code check
-                                                let mut target = read_target(&state_dir_clone);
+                                                // Target binding & pairing code check via QQ_PAIRING_BIND_DECISION_TABLE
+                                                let target = read_target(&state_dir_clone);
                                                 let pairing = read_json_safe(&state_dir_clone.join("pairing.json"));
                                                 let active_code = pairing.as_ref().and_then(|p| {
                                                     let code = p.get("code")?.as_str()?.trim();
@@ -1545,46 +1451,43 @@ pub(crate) async fn native_start_gateway(
                                                         .unwrap_or(true);
                                                     if ok { Some(code.to_string()) } else { None }
                                                 });
-                                                let mut newly_bound = false;
-                                                if target.is_none() {
-                                                    if let Some(ref code) = active_code {
-                                                        if content != *code {
-                                                            continue;
-                                                        }
-                                                    }
-                                                    let new_t = json!({
-                                                        "scope": "c2c",
-                                                        "targetId": sender_id,
-                                                        "senderId": sender_id,
-                                                        "boundAt": now_iso(),
-                                                        "boundVia": if active_code.is_some() { "bind_code" } else { "first_c2c" },
-                                                    });
-                                                    let _ = write_json_0600(&state_dir_clone.join("target.json"), &new_t);
-                                                    if active_code.is_some() {
+                                                let sender_matches_bound = target
+                                                    .as_ref()
+                                                    .is_some_and(|t| sender_id == t.sender_id.as_deref().unwrap_or(&t.target_id));
+                                                let newly_bound = match evaluate_qq_pairing_bind_decision(
+                                                    target.is_some(),
+                                                    active_code.as_deref(),
+                                                    &content,
+                                                    sender_matches_bound,
+                                                ) {
+                                                    QqPairingBindAction::DropUnauthorizedOrUnpaired => continue,
+                                                    QqPairingBindAction::BindWithPairCodeAndAck { bound_via, ack_text }
+                                                    | QqPairingBindAction::RebindWithPairCodeAndAck { bound_via, ack_text } => {
+                                                        let new_t = json!({
+                                                            "scope": "c2c",
+                                                            "targetId": sender_id,
+                                                            "senderId": sender_id,
+                                                            "boundAt": now_iso(),
+                                                            "boundVia": bound_via,
+                                                        });
+                                                        let _ = write_json_0600(&state_dir_clone.join("target.json"), &new_t);
                                                         let _ = std::fs::remove_file(state_dir_clone.join("pairing.json"));
-                                                        let _ = native_send_text(&rt_clone.client, &creds, &state_dir_clone, "c2c", &sender_id, "[CEO] 配对成功！已绑定 HumanAgent CEO 通信通道。", Some(&msg_id)).await;
+                                                        let _ = native_send_text(&rt_clone.client, &creds, &state_dir_clone, "c2c", &sender_id, ack_text, Some(&msg_id)).await;
                                                         continue;
                                                     }
-                                                    newly_bound = true;
-                                                    target = read_target(&state_dir_clone);
-                                                } else if active_code.as_deref() == Some(content.as_str()) {
-                                                    let new_t = json!({
-                                                        "scope": "c2c",
-                                                        "targetId": sender_id,
-                                                        "senderId": sender_id,
-                                                        "boundAt": now_iso(),
-                                                        "boundVia": "bind_code_rebind",
-                                                    });
-                                                    let _ = write_json_0600(&state_dir_clone.join("target.json"), &new_t);
-                                                    let _ = std::fs::remove_file(state_dir_clone.join("pairing.json"));
-                                                    let _ = native_send_text(&rt_clone.client, &creds, &state_dir_clone, "c2c", &sender_id, "[CEO] 重新配对成功！已绑定到当前 QQ 账号。", Some(&msg_id)).await;
-                                                    continue;
-                                                } else if let Some(ref t) = target {
-                                                    let bound_sender = t.sender_id.as_deref().unwrap_or(&t.target_id);
-                                                    if sender_id != bound_sender {
-                                                        continue;
+                                                    QqPairingBindAction::AutoBindFirstC2cAndProceed { bound_via } => {
+                                                        let new_t = json!({
+                                                            "scope": "c2c",
+                                                            "targetId": sender_id,
+                                                            "senderId": sender_id,
+                                                            "boundAt": now_iso(),
+                                                            "boundVia": bound_via,
+                                                        });
+                                                        let _ = write_json_0600(&state_dir_clone.join("target.json"), &new_t);
+                                                        true
                                                     }
-                                                }
+                                                    QqPairingBindAction::AllowBoundSender => false,
+                                                };
 
                                                 if handle_slash_command(&rt_clone, &creds, &state_dir_clone, &sender_id, &msg_id, &content).await {
                                                     continue;
@@ -1673,7 +1576,7 @@ pub(crate) async fn native_start_gateway(
             if *stop_rx.borrow() {
                 break;
             }
-            let d = delays_ms[reconnect_attempt.min(delays_ms.len() - 1)];
+            let d = qq_reconnect_delay_ms(reconnect_attempt);
             reconnect_attempt += 1;
             tokio::select! {
                 _ = stop_rx.changed() => break,

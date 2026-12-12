@@ -1223,6 +1223,220 @@ pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranc
     ],
 };
 
+// ---------------------------------------------------------------------------
+// 2l. Executable DAG Table: Memory Approval & Doc Settlement (`MEMORY_APPROVAL_SETTLEMENT_DAG`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryApprovalSettlementNode {
+    ValidateApprovalTransition,
+    AppendPendingLedgerEvent,
+    SyncErpSkillLedgerAndDocs,
+    SyncStandardMemoryDoc,
+    FinalizeMemorySettlement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryApprovalSettlementBranch {
+    Denied,
+    ValidTransition,
+    NoMatchingEntry,
+    ErpSkillScope,
+    StandardDocScope,
+    Next,
+}
+
+/// @table:dag object=MemoryApprovalSettlement module=memory_approval
+pub const MEMORY_APPROVAL_SETTLEMENT_DAG: DagTable<
+    MemoryApprovalSettlementNode,
+    MemoryApprovalSettlementBranch,
+> = DagTable {
+    id: "memory_approval_settlement",
+    title: "记忆提案人类审批、ERP Skill 文档同步与两层落盘可执行 SESE DAG",
+    entry: MemoryApprovalSettlementNode::ValidateApprovalTransition,
+    exit: MemoryApprovalSettlementNode::FinalizeMemorySettlement,
+    nodes: &[
+        DagNodeMeta::new(
+            MemoryApprovalSettlementNode::ValidateApprovalTransition,
+            "validate_approval_transition",
+            "加载活跃记忆条目并经 MemoryApprovalFSM 校验人类批准/拒绝合法性",
+        ),
+        DagNodeMeta::new(
+            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
+            "append_pending_ledger_event",
+            "追加 memory.approved / memory.removed 事件并按元复盘表打标 trackReflection",
+        ),
+        DagNodeMeta::new(
+            MemoryApprovalSettlementNode::SyncErpSkillLedgerAndDocs,
+            "sync_erp_skill_ledger_and_docs",
+            "原子更新或剥离 erp-improvements.md 与目标 SKILL.md 演进区块",
+        ),
+        DagNodeMeta::new(
+            MemoryApprovalSettlementNode::SyncStandardMemoryDoc,
+            "sync_standard_memory_doc",
+            "原子更新或剥离全局/偏好/项目 Markdown 记忆文件标记区块",
+        ),
+        DagNodeMeta::new(
+            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
+            "finalize_memory_settlement",
+            "统一收敛返回记忆结算落盘结果（单出口）",
+        ),
+    ],
+    edges: &[
+        DagEdge::new(
+            MemoryApprovalSettlementNode::ValidateApprovalTransition,
+            MemoryApprovalSettlementBranch::Denied,
+            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
+            "状态机拒绝非法审批转移收敛",
+        ),
+        DagEdge::new(
+            MemoryApprovalSettlementNode::ValidateApprovalTransition,
+            MemoryApprovalSettlementBranch::ValidTransition,
+            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
+            "审批转移校验通过",
+        ),
+        DagEdge::new(
+            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
+            MemoryApprovalSettlementBranch::NoMatchingEntry,
+            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
+            "无活跃文档条目需同步直接收敛",
+        ),
+        DagEdge::new(
+            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
+            MemoryApprovalSettlementBranch::ErpSkillScope,
+            MemoryApprovalSettlementNode::SyncErpSkillLedgerAndDocs,
+            "命中 erp_skill 作用域同步 Skill 文档",
+        ),
+        DagEdge::new(
+            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
+            MemoryApprovalSettlementBranch::StandardDocScope,
+            MemoryApprovalSettlementNode::SyncStandardMemoryDoc,
+            "命中常规记忆作用域同步目标 Markdown",
+        ),
+        DagEdge::new(
+            MemoryApprovalSettlementNode::SyncErpSkillLedgerAndDocs,
+            MemoryApprovalSettlementBranch::Next,
+            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
+            "ERP 台账与 Skill 文档同步完成收敛",
+        ),
+        DagEdge::new(
+            MemoryApprovalSettlementNode::SyncStandardMemoryDoc,
+            MemoryApprovalSettlementBranch::Next,
+            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
+            "常规记忆文档同步完成收敛",
+        ),
+    ],
+};
+
+// ---------------------------------------------------------------------------
+// 2m. Executable DAG Table: QQBot Inbound Dispatch (`QQBOT_INBOUND_DISPATCH_DAG`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QqbotInboundDispatchNode {
+    ResolveInboundTarget,
+    ReplyNotFoundAndAbort,
+    RelayRemoteHttpOrZterm,
+    AssembleLocalPromptAndMedia,
+    DeliverLocalChatAndBroadcast,
+    FinalizeQqInbound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QqbotInboundDispatchBranch {
+    TargetNotFound,
+    RemoteTarget,
+    LocalTarget,
+    Next,
+}
+
+/// @table:dag object=QqbotInboundDispatch module=qqbot
+pub const QQBOT_INBOUND_DISPATCH_DAG: DagTable<
+    QqbotInboundDispatchNode,
+    QqbotInboundDispatchBranch,
+> = DagTable {
+    id: "qqbot_inbound_dispatch",
+    title: "QQBot 来信前缀/引用路由、跨机 HTTP/ZTerm 转发与本地多模态投递可执行 SESE DAG",
+    entry: QqbotInboundDispatchNode::ResolveInboundTarget,
+    exit: QqbotInboundDispatchNode::FinalizeQqInbound,
+    nodes: &[
+        DagNodeMeta::new(
+            QqbotInboundDispatchNode::ResolveInboundTarget,
+            "resolve_inbound_target",
+            "经 QQ_TARGET_ROUTE_DECISION_TABLE 解析 [project] / [machine.project] / 引用头",
+        ),
+        DagNodeMeta::new(
+            QqbotInboundDispatchNode::ReplyNotFoundAndAbort,
+            "reply_not_found_and_abort",
+            "显式目标不存在时原路提示 /list 并安全阻断错投",
+        ),
+        DagNodeMeta::new(
+            QqbotInboundDispatchNode::RelayRemoteHttpOrZterm,
+            "relay_remote_http_or_zterm",
+            "优先直连远端节点 HTTP /api/qqbot/inbound，失败回退 ZTerm 持久化队列",
+        ),
+        DagNodeMeta::new(
+            QqbotInboundDispatchNode::AssembleLocalPromptAndMedia,
+            "assemble_local_prompt_and_media",
+            "装配哪里入哪里出协议头、引用摘要与 <=4MB 图片 Base64 多模态附件",
+        ),
+        DagNodeMeta::new(
+            QqbotInboundDispatchNode::DeliverLocalChatAndBroadcast,
+            "deliver_local_chat_and_broadcast",
+            "投递本地 CEO / 项目显式 Agent 会话并广播 qqbot.inbound 事件",
+        ),
+        DagNodeMeta::new(
+            QqbotInboundDispatchNode::FinalizeQqInbound,
+            "finalize_qq_inbound",
+            "统一输出跨机/本地来信路由回执（单出口）",
+        ),
+    ],
+    edges: &[
+        DagEdge::new(
+            QqbotInboundDispatchNode::ResolveInboundTarget,
+            QqbotInboundDispatchBranch::TargetNotFound,
+            QqbotInboundDispatchNode::ReplyNotFoundAndAbort,
+            "显式地址未命中已注册项目",
+        ),
+        DagEdge::new(
+            QqbotInboundDispatchNode::ResolveInboundTarget,
+            QqbotInboundDispatchBranch::RemoteTarget,
+            QqbotInboundDispatchNode::RelayRemoteHttpOrZterm,
+            "命中远端机器项目",
+        ),
+        DagEdge::new(
+            QqbotInboundDispatchNode::ResolveInboundTarget,
+            QqbotInboundDispatchBranch::LocalTarget,
+            QqbotInboundDispatchNode::AssembleLocalPromptAndMedia,
+            "命中本机 CEO 或项目显式 Agent",
+        ),
+        DagEdge::new(
+            QqbotInboundDispatchNode::ReplyNotFoundAndAbort,
+            QqbotInboundDispatchBranch::Next,
+            QqbotInboundDispatchNode::FinalizeQqInbound,
+            "目标缺失提示已回执收敛",
+        ),
+        DagEdge::new(
+            QqbotInboundDispatchNode::RelayRemoteHttpOrZterm,
+            QqbotInboundDispatchBranch::Next,
+            QqbotInboundDispatchNode::FinalizeQqInbound,
+            "跨机转发完成收敛",
+        ),
+        DagEdge::new(
+            QqbotInboundDispatchNode::AssembleLocalPromptAndMedia,
+            QqbotInboundDispatchBranch::Next,
+            QqbotInboundDispatchNode::DeliverLocalChatAndBroadcast,
+            "提示词与多模态图片装配就绪",
+        ),
+        DagEdge::new(
+            QqbotInboundDispatchNode::DeliverLocalChatAndBroadcast,
+            QqbotInboundDispatchBranch::Next,
+            QqbotInboundDispatchNode::FinalizeQqInbound,
+            "本地投递与事件广播完成收敛",
+        ),
+    ],
+};
+
 /// Exports all live executable DAG tables (JSON + Mermaid) directly from the compiled tables.
 pub fn export_runtime_dag_tables_json() -> Value {
     json!({
@@ -1241,6 +1455,8 @@ pub fn export_runtime_dag_tables_json() -> Value {
             export_dag_json(&REVIEW_ACCEPTANCE_GATE_DAG),
             export_dag_json(&ESCALATION_TRIAGE_DAG),
             export_dag_json(&LIVE_STREAM_STEP_DAG),
+            export_dag_json(&MEMORY_APPROVAL_SETTLEMENT_DAG),
+            export_dag_json(&QQBOT_INBOUND_DISPATCH_DAG),
         ]
     })
 }
@@ -1595,9 +1811,13 @@ mod tests {
             .expect("ESCALATION_TRIAGE_DAG must be valid SESE");
         validate_dag_table(&LIVE_STREAM_STEP_DAG)
             .expect("LIVE_STREAM_STEP_DAG must be valid SESE");
+        validate_dag_table(&MEMORY_APPROVAL_SETTLEMENT_DAG)
+            .expect("MEMORY_APPROVAL_SETTLEMENT_DAG must be valid SESE");
+        validate_dag_table(&QQBOT_INBOUND_DISPATCH_DAG)
+            .expect("QQBOT_INBOUND_DISPATCH_DAG must be valid SESE");
 
         let exported = export_runtime_dag_tables_json();
-        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(12));
+        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(14));
     }
 
     #[test]
