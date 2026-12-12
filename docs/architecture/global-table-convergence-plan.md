@@ -14,8 +14,8 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Batch 0** | `refactor/gt-b0-plan` | 全局审计结论与 4 批次可执行收敛计划落盘 | 计划文档结构与不变量完整落盘并合入 `main` | `COMPLETED` | `c4dcf8692` / `1c68f0f72` |
 | **Batch 1** | `refactor/gt-b1-unique-operation-table` | 全局唯一全通道 Operation & Permission 表 (`ha-config`) + 跨通道共享 `ParamSpec` / `JsonOpArgs` 算子 + 消除 `resource_op.rs` 5 条硬编码权限特例与重复 `guard`/`read_only` 列 | `HA_SYNC_TABLES=1` 零漂移；`ha-config` / `ha-runtime::dispatch` / `ha-server::{resource_op,acp}` / `ontology_gates` / `arch-gates` 全绿 | `COMPLETED` | `33f1252b3` / `905ecf0c3` |
-| **Batch 2** | `refactor/gt-b2-unique-route-table` | 协议与客户端唯一路由表（消除 `ha-server/src/lib.rs` 的 `approval_inbox_router` 旁路挂载、`cli_client.rs` 过程式 `match` 转 `CLI_CLIENT_COMMAND_TABLE` + `CLI_BUG_OP_ROUTE_TABLE`、`docs/ui/api/client.js` 绕表方法全量收编） | `arch-gates.test.mjs`（新增 `lib.rs` 零表外路由静态门禁）+ `cargo test -p ha-server --lib` + `pnpm run test:ui:syntax` | `IN_PROGRESS` | - |
-| **Batch 3** | `refactor/gt-b3-unique-state-ontology-store` | 状态对象唯一表（`ONTOLOGY_OBJECTS_TABLE` 对齐 `~/.humanagent` 全部真实持久化文件并重同步 `.tables/*.md`）+ `ha-store` 共享原子写/孤儿清理/文件戳缓存算子 + 消除 `bugs.rs` 全局 `OnceLock` + `task_fsm_op` 拒绝原因表与 `design.rs` 折叠表 | `HA_SYNC_TABLES=1 cargo test -p ha-config` + `cargo test -p ha-store -p ha-operators -p ha-runtime` | `PENDING` | - |
+| **Batch 2** | `refactor/gt-b2-unique-route-table` | 协议与客户端唯一路由表（消除 `ha-server/src/lib.rs` 的 `approval_inbox_router` 旁路挂载、`cli_client.rs` 过程式 `match` 转 `CLI_CLIENT_COMMAND_TABLE` + `CLI_BUG_OP_ROUTE_TABLE`、`docs/ui/api/client.js` 绕表方法全量收编） | `arch-gates.test.mjs`（新增 `lib.rs` 零表外路由静态门禁）+ `cargo test -p ha-server --lib` + `pnpm run test:ui:syntax` | `COMPLETED` | `86f6102ef` / `f023504b8` |
+| **Batch 3** | `refactor/gt-b3-unique-state-ontology-store` | 状态对象唯一表（`ONTOLOGY_OBJECTS_TABLE` 对齐 `~/.humanagent` 全部真实持久化文件并重同步 `.tables/*.md`）+ `ha-store` 共享原子写/孤儿清理/文件戳算子 + 消除 `bugs.rs` 与 `watchdog/mod.rs` 全局 `OnceLock` + `task_fsm_op` 拒绝原因表与 `design.rs` 折叠表 | `HA_SYNC_TABLES=1 cargo test -p ha-config` + `cargo test -p ha-store -p ha-operators -p ha-runtime` | `IN_PROGRESS` | - |
 | **Batch 4** | `refactor/gt-b4-single-schema-and-ui-tables` | 前后端唯一状态元数据真源导出（删除 `system.rs` 手写 JSON 字面量并修复 `created.queued` 漂移 + Rust/UI 1:1 零漂移门禁 + 修复 2 个存量漂移 release gate 达 21/21 全绿）+ `provider_router.rs` 端点路由表共享算子 + 前端唯一 `UI_STORE_SCHEMA_TABLE` 与 `runtime-sync.js` SSE 处理器表化 | `pnpm run test:gates` (21/21 全绿) + `pnpm run test:ui:syntax` + Rust 相关单测全绿 | `PENDING` | - |
 
 ## 各批次详细实施规范
@@ -27,21 +27,20 @@
    - `crates/ha-config/src/tools.rs` 沉淀共享 `JsonOpArgs` 提取器、`validate_op_params_value` / `validate_op_param_types_map` 参数校验算子与唯一 `render_permissions_markdown()` 渲染器。
    - 物理删除 `ha-server/src/routes/resource_op.rs` 中 `ResourceOpRouteRow.guard` 重复列、手写参数提取样板与 53 行硬编码 `render_permissions_markdown()`；删除 `ha-server/src/acp.rs` 中 `AcpMethodRow.read_only` 重复列，并建立 1:1 双射单测门禁。
 
-### Batch 2：协议与客户端路由唯一表收敛（P1-4）
+### Batch 2：协议与客户端路由唯一表收敛（P1-4）[已完成]
 
-1. **唯一 Owner**：`crates/ha-server/src/lib.rs`、`crates/ha-server/src/cli_client.rs`、`docs/ui/api/client.js`。
-2. **收敛动作**：
-   - 升级 `HTTP_PROTOCOL_ROUTE_TABLE` 原生支持窄端口 `ApprovalInboxQueryHandle` 状态绑定（严格保持 `get_approvals_inbox` 不接收宽 `AppState`/`KernelRuntime` 的架构门禁），彻底删除 `build_router_with_options` 中表外 `approval_inbox_router` `.merge()` 与重复路径字面量；在 `tests/release/arch-gates.test.mjs` 增加静态门禁：禁止 `ha-server/src/lib.rs` 在 `HTTP_PROTOCOL_ROUTE_TABLE` 之外出现任何 `"/api/..."` 路由定义。
-   - 将 `crates/ha-server/src/cli_client.rs` 的两层过程式 `match` 重构为声明式 `CLI_CLIENT_COMMAND_TABLE` 与 `CLI_BUG_OP_ROUTE_TABLE` 查表派发 + 唯一性单测。
-   - 在 `docs/ui/api/client.js` 扩展表编译器支持 `PUT`、节点代理路由、超时信号与 `API_ETAG_QUERY_TABLE`，将 `resolveStartupGate`、`updateSystemPowerMode`、`getChatHistory`、`getTasks` 全部收编进声明式表编译器。
+1. **交付摘要（`86f6102ef` -> `f023504b8`）**：
+   - `crates/ha-server/src/lib.rs` 引入 `HttpRouteMount::{App, Narrow}` 与 `http_narrow_route`，将 `/api/approvals/inbox` 原生纳入唯一 `HTTP_PROTOCOL_ROUTE_TABLE`（严格保持 `ApprovalInboxQueryHandle` 窄端口隔离），物理删除表外 `approval_inbox_router` `.merge()`；并在 `tests/release/arch-gates.test.mjs` 锁死 `lib.rs` 零表外 `"/api/..."` 路由字面量。
+   - `crates/ha-server/src/cli_client.rs` 消融两层过程式 `match`，收敛为声明式 `CLI_CLIENT_COMMAND_TABLE` 与 `CLI_BUG_OP_ROUTE_TABLE` + 命令与别名唯一性单测。
+   - `docs/ui/api/client.js` 扩展表编译器支持 `PUT`、`timeoutMs`、`resolveRunner` 与 `API_ETAG_QUERY_TABLE`，将 `resolveStartupGate`、`updateSystemPowerMode`、`getChatHistory`、`getTasks` 全部收编。
 
 ### Batch 3：状态对象唯一表、`ha-store` 共享原子存储算子与声明式 FSM 表（P0-2 + P1-5）
 
 1. **唯一 Owner**：`crates/ha-config/src/ontology_table.rs`、`crates/ha-store`、`crates/ha-operators/src/fsm/task_fsm_op.rs`、`crates/ha-runtime/src/design.rs`。
 2. **收敛动作**：
-   - 扩编并校准 `ONTOLOGY_OBJECTS_TABLE` 覆盖 `~/.humanagent` 全部权威持久化状态对象（修正 `agent-inbox.json`、`workspaces.json`、`patrol-jobs.json` 等失配路径，收编集群/节点/暂停/定时器/权限/队列/电源/安全守卫/Vault/QQBot 状态文件），执行 `HA_SYNC_TABLES=1` 同步 `.tables/{objects,relations,events,resources}.md`（同时吸收外部 `6fe6aecd0` Batch 7 变更后的最新表快照）。
-   - 在 `crates/ha-store` 新增共享原子文件写盘（自动清扫同目录残留 `.tmp-*` 孤儿）与 `(u64, u128)` 文件戳缓存算子，共享替换 `bugs.rs`（同步移除进程级 `auto_dispatch_state_lock` 全局 `OnceLock`，收归 `KernelRuntime` 字段）、`inbox.rs`、`pause_control.rs`、`patrol_jobs.rs`、`patrol_pool.rs` 的重复落盘样板。
-   - 将 `task_fsm_op.rs` 的拒绝文案 `match (state, op)` 收敛为静态 `TASK_DENY_REASON_TABLE`；将 `design.rs` 私扫 `journal.jsonl` 的过程式 `match` 收敛为静态函数指针表 `DESIGN_JOURNAL_REDUCER_TABLE`。
+   - 扩编并校准 `ONTOLOGY_OBJECTS_TABLE` 覆盖 `~/.humanagent` 全部权威持久化状态对象（修正 `agent-inbox.json`、`workspaces.json`、`patrol-jobs.json` 等失配路径，收编集群/节点/暂停/定时器/权限/队列/电源/安全守卫/Vault/QQBot/Watchdog 状态文件），执行 `HA_SYNC_TABLES=1` 同步 `.tables/{objects,relations,events,resources}.md`（同时吸收外部 `6fe6aecd0` Batch 7 变更后的最新表快照）。
+   - 在 `crates/ha-store` 新增共享原子文件写盘同目录过期 `.tmp-*` 孤儿自动清扫算子与 `file_stamp(path)` / `StampedFileCache<T>` 共享算子，共享替换 `bugs.rs`（物理删除 `auto_dispatch_state_lock` 进程全局 `OnceLock`）、`patrol_timer_runtime/watchdog/mod.rs`（物理删除 `watchdog_woken_persist_lock` 进程全局 `OnceLock`）、`task_lifecycle/transitions.rs`、`agy_backend/cli_args.rs`、`tickets.rs` 等手写 `json.tmp` 与 `file_stamp` 重复样板。
+   - 将 `task_fsm_op.rs` 的拒绝文案 `match (state, op)` 收敛为静态 `TASK_DENY_REASON_TABLE`；将 `design.rs` 私扫 `journal.jsonl` 的过程式 `match` 收敛为静态函数指针表 `DESIGN_TURN_JOURNAL_REDUCER_TABLE`。
 
 ### Batch 4：前后端唯一状态元数据真源、Provider 路由共享与前端唯一 Store/SSE 表（P1-3 + P2-6 + P3-7）
 
@@ -59,3 +58,6 @@
   1. 校验发现 Agent 工具契约表中的 `required` 同时承担 LLM JSON Schema 强约束提示，而运行时 `dispatch/*` 处理器自身带有上下文默认值（如 `task.close` 默认当前 `ctx.task_id`、`bug.create` 默认 `kind="bug"` / `severity="p2"`、`comm.send` 支持 `to`/`toAddress` 别名）与定制 `HA-ERR-*` 错误码；据此将共享校验算子精确分层为 Agent 入参类型强校验（`validate_op_param_types_map`）+ HTTP UI/ACP 必填与类型双强校验（`validate_op_params_value`），实现零回归接入。
   2. 发现外部 `Batch 7` (`6fe6aecd0`) 已在期间合入 `main`，Batch 1 零冲突合入；在 Batch 3 增加全量 `HA_SYNC_TABLES=1` 对 `.tables/{objects,relations,events,resources}.md` 的同步以吸收外部提交变动。
   3. 发现 `tests/release/` 下存在 2 个早先 UI 重构遗留的失效测试（`approval-markdown-render.test.mjs` 与 `status-selector-single-source.test.mjs`），已纳入 Batch 4 一并收口确保 `pnpm run test:gates` 21/21 全绿。
+- **2026-12-11 (Batch 2 复盘修正 -> `f023504b8`)**:
+  1. HTTP 顶层协议路由、CLI 命令路由与前端 API 路由均已归口唯一声明式表并通过 `arch-gates` 静态门禁验证。
+  2. 进入 Batch 3 前深度扫描发现：除 `bugs.rs` 的 `auto_dispatch_state_lock` 外，`patrol_timer_runtime/watchdog/mod.rs` 亦存在同类进程全局 `OnceLock<Mutex<()>>`（`watchdog_woken_persist_lock`）+ 手写 `json.tmp` 写盘，且 `transitions.rs`、`agy_backend/cli_args.rs` 等处亦有手写 `json.tmp` 重复逻辑；一并在 Batch 3 统一收敛到 `ha-store` 共享原子写算子并增加同目录过期 `.tmp-*` 孤儿自动清扫。
