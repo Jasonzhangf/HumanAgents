@@ -918,3 +918,13 @@ export function resolveLiveStreamBubbleMeta(entryKind, inputMeta = null) {
   }
   return LIVE_STREAM_BUBBLE_ROLE_TABLE.internal_wakeup;
 }
+
+// @table:ui object=SessionHistoryWindow kind=history_window_policy module=ui
+export const SESSION_HISTORY_WINDOW_POLICY = Object.freeze({
+  initialTailLimit: 12,
+  chunkSize: 15,
+  autoPrependBatches: 2,
+  autoPrependDelayMs: 60,
+  scrollTopTriggerPx: 140,
+  maxCachedMessages: 240,
+});

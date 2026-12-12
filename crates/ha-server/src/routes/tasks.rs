@@ -522,6 +522,10 @@ pub struct ChatHistoryQuery {
     agent_key: Option<String>,
     #[serde(rename = "sinceSeq")]
     since_seq: Option<u64>,
+    #[serde(rename = "beforeSeq")]
+    before_seq: Option<u64>,
+    #[serde(rename = "limit")]
+    limit: Option<usize>,
     #[serde(rename = "activeTasksOnly")]
     active_tasks_only: Option<bool>,
     #[serde(rename = "taskLimit")]
@@ -534,7 +538,12 @@ pub async fn get_chat_history(
     Query(q): Query<ChatHistoryQuery>,
 ) -> Response {
     let raw_msgs = st.runtime.read_chat_history(q.agent_key.as_deref());
-    let mut raw_tasks = st.runtime.list_tasks_for_agent(q.agent_key.as_deref());
+    let limit = q.limit.unwrap_or(60).clamp(1, 200);
+    let mut raw_tasks = if q.before_seq.is_some() {
+        Vec::new()
+    } else {
+        st.runtime.list_tasks_for_agent(q.agent_key.as_deref())
+    };
     if q.active_tasks_only.unwrap_or(false) {
         raw_tasks.retain(|pt| task_matches_status_group(&pt.snapshot, Some("active")));
     }
@@ -545,6 +554,8 @@ pub async fn get_chat_history(
     let first_seq = raw_msgs.first().map(|m| m.seq).unwrap_or(0);
     let mut hasher = DefaultHasher::new();
     q.agent_key.hash(&mut hasher);
+    q.before_seq.hash(&mut hasher);
+    limit.hash(&mut hasher);
     raw_msgs.len().hash(&mut hasher);
     first_seq.hash(&mut hasher);
     latest_seq.hash(&mut hasher);
@@ -557,27 +568,40 @@ pub async fn get_chat_history(
         return not_modified_with_etag(&etag);
     }
 
-    let can_incremental = q
-        .since_seq
-        .map(|since| since > 0 && latest_seq >= since && (raw_msgs.is_empty() || first_seq <= since + 1))
-        .unwrap_or(false);
+    let can_incremental = q.before_seq.is_none()
+        && q.since_seq
+            .map(|since| since > 0 && latest_seq >= since && (raw_msgs.is_empty() || first_seq <= since + 1))
+            .unwrap_or(false);
 
-    let (incremental, messages): (bool, Vec<Value>) = if can_incremental {
-        let since = q.since_seq.unwrap_or(0);
-        let delta = raw_msgs
-            .iter()
-            .filter(|m| m.seq > since)
-            .map(|m| truncate_json_strings(&json!(m), 4_000))
-            .collect();
-        (true, delta)
-    } else {
-        let start = raw_msgs.len().saturating_sub(60);
-        let full = raw_msgs[start..]
-            .iter()
-            .map(|m| truncate_json_strings(&json!(m), 4_000))
-            .collect();
-        (false, full)
-    };
+    let (incremental, messages, has_more_before, oldest_seq): (bool, Vec<Value>, bool, u64) =
+        if let Some(before) = q.before_seq {
+            let older_refs: Vec<_> = raw_msgs.iter().filter(|m| m.seq < before).collect();
+            let start = older_refs.len().saturating_sub(limit);
+            let slice = &older_refs[start..];
+            let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
+            let msgs = slice
+                .iter()
+                .map(|m| truncate_json_strings(&json!(m), 4_000))
+                .collect();
+            (false, msgs, start > 0, oldest)
+        } else if can_incremental {
+            let since = q.since_seq.unwrap_or(0);
+            let delta: Vec<Value> = raw_msgs
+                .iter()
+                .filter(|m| m.seq > since)
+                .map(|m| truncate_json_strings(&json!(m), 4_000))
+                .collect();
+            (true, delta, false, first_seq)
+        } else {
+            let start = raw_msgs.len().saturating_sub(limit);
+            let slice = &raw_msgs[start..];
+            let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
+            let full = slice
+                .iter()
+                .map(|m| truncate_json_strings(&json!(m), 4_000))
+                .collect();
+            (false, full, start > 0, oldest)
+        };
 
     let tasks: Vec<Value> = raw_tasks
         .into_iter()
@@ -591,6 +615,8 @@ pub async fn get_chat_history(
         json!({
             "incremental": incremental,
             "latestSeq": latest_seq,
+            "oldestSeq": oldest_seq,
+            "hasMoreBefore": has_more_before,
             "totalMessages": raw_msgs.len(),
             "messages": messages,
             "tasks": tasks,

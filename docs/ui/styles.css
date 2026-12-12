@@ -2152,16 +2152,67 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .live-zone-toggle::-webkit-details-marker { display: none; }
 .live-zone-head-left { display: inline-flex; align-items: center; gap: 8px; }
 .live-zone-fold-hint {
+  flex: none;
   font-size: 11px;
-  padding: 2px 8px;
+  font-weight: 600;
+  padding: 3px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--muted);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
-details.live-zone:not([open]) .live-zone-fold-hint::after { content: '展开 ▸'; }
-details.live-zone[open] .live-zone-fold-hint::after { content: '收起 ▾'; }
+details.live-zone:not([open]) .live-zone-fold-hint {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+}
+details.live-zone[open] .live-zone-fold-hint {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+}
+details.live-zone:not([open]) .live-zone-fold-hint::after { content: '展开 ▾'; }
+details.live-zone[open] .live-zone-fold-hint::after { content: '收起 ▴'; }
 .live-zone-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.session-history-top-bar {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 8px;
+}
+.session-load-older-btn {
+  font-size: 11.5px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+}
+.session-load-older-btn:hover:not(:disabled) {
+  color: #dbeafe;
+  border-color: rgba(59, 130, 246, 0.6);
+  background: rgba(59, 130, 246, 0.16);
+}
+.live-fold-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1;
+  flex-shrink: 0;
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.12);
+  transition: transform 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.live-fold-chevron::before { content: '▸'; }
+details:not([open]) > summary .live-fold-chevron {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+}
+details[open] > summary .live-fold-chevron {
+  transform: rotate(90deg);
+  color: #cbd5e1;
+}
 
 .flow-diagram { display: flex; flex-direction: column; align-items: center; gap: 0; padding: 6px 2px 16px; }
 .flow-box {
@@ -2213,21 +2264,35 @@ details.live-zone[open] .live-zone-fold-hint::after { content: '收起 ▾'; }
 .flow-inline-arrow { color: var(--muted); font-weight: 700; }
 
 .task-live-stream { margin-top: 10px; background: var(--surface); border: 1px solid var(--divider); border-radius: 10px; padding: 10px 12px; display: block; }
+details.task-live-stream:not([open]) {
+  border-left: 3px solid rgba(56, 189, 248, 0.7);
+  background: rgba(56, 189, 248, 0.05);
+}
 .live-stream-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; cursor: pointer; list-style: none; gap: 8px; user-select: none; }
 .live-stream-head::-webkit-details-marker { display: none; }
+.live-stream-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: #e2e8f0; flex-shrink: 0; }
 .live-stream-head .live-stream-meta { flex: 1; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-stream-fold-hint {
   flex: none;
   font-size: 11px;
-  padding: 2px 8px;
+  font-weight: 600;
+  padding: 3px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--muted);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
-.live-stream-head:hover .live-stream-fold-hint { color: var(--text); border-color: rgba(255, 255, 255, 0.28); }
-details.task-live-stream:not([open]) .live-stream-fold-hint::after { content: '展开 ▸'; }
-details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 ▾'; }
+details.task-live-stream:not([open]) .live-stream-fold-hint {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+}
+details.task-live-stream[open] .live-stream-fold-hint {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+}
+.live-stream-head:hover .live-stream-fold-hint { filter: brightness(1.15); }
+details.task-live-stream:not([open]) .live-stream-fold-hint::after { content: '展开过程 ▾'; }
+details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 ▴'; }
 .task-live-stream[open] > .live-stream-head { padding-bottom: 6px; border-bottom: 1px solid var(--divider); margin-bottom: 8px; }
 .live-stream-list {
   display: flex;
@@ -2260,6 +2325,8 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
 }
 .live-stream-reasoning > summary { cursor: pointer; display: flex; align-items: center; gap: 6px; list-style: none; }
 .live-stream-reasoning > summary::-webkit-details-marker { display: none; }
+.live-stream-reasoning > summary::after { content: '▸'; flex-shrink: 0; margin-left: 4px; font-size: 11px; color: #94a3b8; }
+.live-stream-reasoning[open] > summary::after { content: '▾'; color: #cbd5e1; }
 .live-reasoning-tag { flex-shrink: 0; font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
 .live-reasoning-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .live-reasoning-body { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(148, 163, 184, 0.16); color: #cbd5e1; font-size: 12px; line-height: 1.5; }
@@ -2275,7 +2342,10 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
   white-space: nowrap;
 }
 .live-stream-tool { background: var(--surface-2); border: 1px solid var(--divider); border-radius: 7px; padding: 5px 8px; font-size: 11.5px; }
-.live-stream-tool > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.live-stream-tool > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; }
+.live-stream-tool > summary::-webkit-details-marker { display: none; }
+.live-stream-tool > summary::after { content: '▸'; flex-shrink: 0; margin-left: 4px; font-size: 11px; color: #94a3b8; }
+.live-stream-tool[open] > summary::after { content: '▾'; color: #cbd5e1; }
 .live-tool-dot.ok { color: #4ade80; font-weight: 700; }
 .live-tool-dot.fail { color: #f87171; font-weight: 700; }
 .live-tool-dot.running { color: #fbbf24; font-weight: 700; }

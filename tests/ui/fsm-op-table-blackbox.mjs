@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   AUTO_DISPATCH_PHASE_META,
   LIVE_STREAM_BUBBLE_ROLE_TABLE,
+  SESSION_HISTORY_WINDOW_POLICY,
   TICKET_KIND_FORM_META,
   findOpEntry,
   isBoardLaneInProgress,
@@ -178,6 +179,16 @@ assert.equal(
 assert.equal(
   resolveLiveStreamBubbleMeta('task.input', { isHumanOrigin: false, isInternal: true }),
   LIVE_STREAM_BUBBLE_ROLE_TABLE.internal_wakeup,
+);
+
+// Table 6: Session History Window Policy (latest-first tail load + progressive upward chunks)
+assert.ok(SESSION_HISTORY_WINDOW_POLICY.initialTailLimit > 0);
+assert.ok(SESSION_HISTORY_WINDOW_POLICY.chunkSize > 0);
+assert.ok(SESSION_HISTORY_WINDOW_POLICY.autoPrependBatches >= 1);
+assert.ok(
+  SESSION_HISTORY_WINDOW_POLICY.maxCachedMessages
+    >= SESSION_HISTORY_WINDOW_POLICY.initialTailLimit
+      + SESSION_HISTORY_WINDOW_POLICY.chunkSize * SESSION_HISTORY_WINDOW_POLICY.autoPrependBatches,
 );
 
 console.log(

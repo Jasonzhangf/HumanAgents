@@ -32,6 +32,8 @@ function loadPersistedChatCache(cacheKey) {
     const entry = {
       etag: parsed.etag || '',
       latestSeq: Number(parsed.latestSeq || 0),
+      oldestSeq: Number(parsed.oldestSeq || 0),
+      hasMoreBefore: Boolean(parsed.hasMoreBefore),
       msgMap,
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
     };
@@ -54,6 +56,8 @@ function savePersistedChatCache(cacheKey, entry) {
       JSON.stringify({
         etag: entry.etag || '',
         latestSeq: entry.latestSeq || 0,
+        oldestSeq: entry.oldestSeq || 0,
+        hasMoreBefore: Boolean(entry.hasMoreBefore),
         messages: ordered,
         tasks: entry.tasks || [],
       }),
@@ -495,33 +499,90 @@ export const apiClient = {
   getChatHistory: async (agentKey, opts = {}) => {
     const activeTasksOnly = opts.activeTasksOnly !== false;
     const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
+    const tailLimit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : 12;
     const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
     const cacheKey = `${baseKey}::${agentKey || '_default'}`;
     const cached = loadPersistedChatCache(cacheKey);
+    const hasCachedMsgs = Boolean(cached && cached.latestSeq > 0 && cached.msgMap.size > 0);
     const q = encodeQueryString({
       ...(agentKey ? { agentKey } : {}),
       ...(activeTasksOnly ? { activeTasksOnly: 'true' } : {}),
       ...(taskLimit > 0 ? { taskLimit } : {}),
-      ...(cached?.latestSeq > 0 && cached.msgMap.size > 0 ? { sinceSeq: cached.latestSeq } : {}),
+      ...(hasCachedMsgs ? { sinceSeq: cached.latestSeq } : { limit: tailLimit }),
     });
     const { notModified, etag, data } = await fetchWithEtag(q ? `/api/chat/history?${q}` : '/api/chat/history', cached?.etag || '');
     if (notModified && cached) {
+      const ordered = Array.from(cached.msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
       return {
-        messages: Array.from(cached.msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)),
+        messages: ordered,
         tasks: cached.tasks || [],
         unchanged: true,
+        hasMoreBefore: Boolean(cached.hasMoreBefore),
+        oldestSeq: Number(cached.oldestSeq || ordered[0]?.seq || 0),
       };
     }
     const msgMap = (data?.incremental && cached) ? new Map(cached.msgMap) : new Map();
     for (const m of (Array.isArray(data?.messages) ? data.messages : [])) {
       if (m && Number.isFinite(Number(m.seq))) msgMap.set(Number(m.seq), m);
     }
-    const ordered = Array.from(msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-80);
+    const ordered = Array.from(msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-240);
     const trimmedMap = new Map(ordered.map((m) => [Number(m.seq), m]));
     const latestSeq = Number(data?.latestSeq || ordered[ordered.length - 1]?.seq || 0);
+    const oldestSeq = Number(ordered[0]?.seq || data?.oldestSeq || 0);
+    const hasMoreBefore = data?.incremental
+      ? Boolean(cached?.hasMoreBefore ?? (oldestSeq > 1))
+      : Boolean(data?.hasMoreBefore);
     const nextTasks = Array.isArray(data?.tasks) ? data.tasks : [];
-    savePersistedChatCache(cacheKey, { etag, latestSeq, msgMap: trimmedMap, tasks: nextTasks });
-    return { messages: ordered, tasks: nextTasks, incremental: Boolean(data?.incremental) };
+    savePersistedChatCache(cacheKey, { etag, latestSeq, oldestSeq, hasMoreBefore, msgMap: trimmedMap, tasks: nextTasks });
+    return {
+      messages: ordered,
+      tasks: nextTasks,
+      incremental: Boolean(data?.incremental),
+      hasMoreBefore,
+      oldestSeq,
+      totalMessages: Number(data?.totalMessages || ordered.length),
+    };
+  },
+  getOlderChatHistory: async (agentKey, { beforeSeq, limit = 15 } = {}) => {
+    const before = Number(beforeSeq || 0);
+    if (!before || before <= 1) {
+      return { messages: [], addedCount: 0, hasMoreBefore: false, oldestSeq: before };
+    }
+    const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
+    const cacheKey = `${baseKey}::${agentKey || '_default'}`;
+    const cached = loadPersistedChatCache(cacheKey);
+    const q = encodeQueryString({
+      ...(agentKey ? { agentKey } : {}),
+      beforeSeq: before,
+      limit: Math.max(1, Math.min(200, Number(limit) || 15)),
+      activeTasksOnly: 'true',
+      taskLimit: 0,
+    });
+    const { data } = await fetchWithEtag(`/api/chat/history?${q}`, '');
+    const msgMap = cached ? new Map(cached.msgMap) : new Map();
+    const beforeSize = msgMap.size;
+    for (const m of (Array.isArray(data?.messages) ? data.messages : [])) {
+      if (m && Number.isFinite(Number(m.seq))) msgMap.set(Number(m.seq), m);
+    }
+    const ordered = Array.from(msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-240);
+    const trimmedMap = new Map(ordered.map((m) => [Number(m.seq), m]));
+    const latestSeq = Number(cached?.latestSeq || ordered[ordered.length - 1]?.seq || 0);
+    const oldestSeq = Number(ordered[0]?.seq || data?.oldestSeq || 0);
+    const hasMoreBefore = Boolean(data?.hasMoreBefore);
+    savePersistedChatCache(cacheKey, {
+      etag: cached?.etag || '',
+      latestSeq,
+      oldestSeq,
+      hasMoreBefore,
+      msgMap: trimmedMap,
+      tasks: cached?.tasks || [],
+    });
+    return {
+      messages: ordered,
+      addedCount: Math.max(0, msgMap.size - beforeSize),
+      hasMoreBefore,
+      oldestSeq,
+    };
   },
   getTasks: async (opts = {}) => {
     const statusGroup = opts.statusGroup || 'active';
