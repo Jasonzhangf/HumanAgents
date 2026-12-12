@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::future::Future;
 use std::io::{IsTerminal, Read};
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,8 +164,6 @@ pub fn ensure_explicit_only_target(raw_target: &str) -> Result<(), String> {
         return Err("必须通过 --project 指定目标项目（projectId、项目名或显式 Agent Key）。".into());
     }
     if trimmed.contains(':') {
-        // 外部通道只允许显式 Agent：形状判定必须走 fail-closed 唯一真源，
-        // 绝不复用历史兼容 fail-open 的 from_agent_key（BUG-0025 / BUG-0074）。
         let Ok(canonical) = ha_types::parse_canonical_agent_key(trimmed) else {
             return Err(format!("外部 CLI 边界拒绝：目标 Agent Key 形状不合法（{trimmed}）。"));
         };
@@ -396,118 +396,430 @@ async fn resolve_optional_project_id(client: &reqwest::Client, base_url: &str, r
     Some(target.trim().to_string())
 }
 
-async fn run_bug_subcommand(
-    client: &reqwest::Client,
-    base_url: &str,
-    sub: &str,
-    args: &[String],
-    as_json: bool,
-) -> Result<(), String> {
-    match sub {
-        "list" | "ls" | "search" => {
-            let mut qs: Vec<(String, String)> = Vec::new();
-            if let Some(pid) = resolve_optional_project_id(client, base_url, read_flag(args, "--project")).await {
-                qs.push(("projectId".into(), pid));
+#[derive(Clone, Copy)]
+pub struct CliExecCtx<'a> {
+    pub client: &'a reqwest::Client,
+    pub base_url: &'a str,
+    pub cmd: &'a str,
+    pub args: &'a [String],
+    pub as_json: bool,
+}
+
+type CliFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+pub struct CliBugOpRouteRow {
+    pub subcommand: &'static str,
+    pub aliases: &'static [&'static str],
+    pub target_endpoint: &'static str,
+    pub default_status: Option<&'static str>,
+    pub handler: for<'a> fn(CliExecCtx<'a>, Option<&'static str>) -> CliFuture<'a>,
+}
+
+pub struct CliCommandRouteRow {
+    pub command: &'static str,
+    pub aliases: &'static [&'static str],
+    pub target_endpoint: &'static str,
+    pub handler: for<'a> fn(CliExecCtx<'a>) -> CliFuture<'a>,
+}
+
+fn bug_list_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let mut qs: Vec<(String, String)> = Vec::new();
+        if let Some(pid) = resolve_optional_project_id(ctx.client, ctx.base_url, read_flag(ctx.args, "--project")).await {
+            qs.push(("projectId".into(), pid));
+        }
+        if let Some(q) = read_flag(ctx.args, "--q").or_else(|| read_flag(ctx.args, "--query")) {
+            qs.push(("q".into(), q));
+        }
+        if let Some(k) = read_flag(ctx.args, "--kind") {
+            qs.push(("kind".into(), k));
+        }
+        let include_closed = has_flag(ctx.args, "--include-closed") || has_flag(ctx.args, "--all");
+        qs.push(("includeClosed".into(), if include_closed { "true" } else { "false" }.into()));
+        let val = cli_get_json(ctx.client, &format!("{}/api/bugs", ctx.base_url), Some(&qs), "查询 Bug").await?;
+        if ctx.as_json {
+            print_json(&val);
+        } else {
+            let bugs = val.get("bugs").and_then(Value::as_array).cloned().unwrap_or_default();
+            println!("共 {} 条记录：", bugs.len());
+            for b in &bugs {
+                println!(
+                    "  - {} [{} | {} | {}] {}",
+                    b.get("bugId").and_then(Value::as_str).unwrap_or("-"),
+                    b.get("status").and_then(Value::as_str).unwrap_or("-"),
+                    b.get("severity").and_then(Value::as_str).unwrap_or("-"),
+                    b.get("projectId").and_then(Value::as_str).unwrap_or("-"),
+                    b.get("title").and_then(Value::as_str).unwrap_or(""),
+                );
             }
-            if let Some(q) = read_flag(args, "--q").or_else(|| read_flag(args, "--query")) {
-                qs.push(("q".into(), q));
+        }
+        Ok(())
+    })
+}
+
+fn bug_create_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let project_id = resolve_optional_project_id(ctx.client, ctx.base_url, read_flag(ctx.args, "--project")).await;
+        let title = read_flag(ctx.args, "--title").ok_or_else(|| "必须通过 --title 指定 Bug 标题。".to_string())?;
+        let body = json!({
+            "projectId": project_id,
+            "kind": read_flag(ctx.args, "--kind").unwrap_or_else(|| "bug".into()),
+            "title": title,
+            "description": read_flag(ctx.args, "--description").or_else(|| read_flag(ctx.args, "--desc")).unwrap_or_default(),
+            "severity": read_flag(ctx.args, "--severity").unwrap_or_else(|| "p2".into()),
+            "source": read_flag(ctx.args, "--source").unwrap_or_else(|| "cli".into()),
+            "tags": read_multi_flag(ctx.args, "--tag"),
+            "evidence": read_multi_flag(ctx.args, "--evidence"),
+        });
+        let val = cli_post_json(ctx.client, &format!("{}/api/bugs", ctx.base_url), &body, None, "创建 Bug").await?;
+        if ctx.as_json {
+            print_json(&val);
+        } else {
+            println!(
+                "已创建：{} — {}",
+                val.pointer("/bug/bugId").and_then(Value::as_str).unwrap_or("-"),
+                val.pointer("/bug/title").and_then(Value::as_str).unwrap_or("")
+            );
+        }
+        Ok(())
+    })
+}
+
+fn bug_update_handler<'a>(ctx: CliExecCtx<'a>, default_status: Option<&'static str>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let sub_label = ctx.args.get(1).map(String::as_str).unwrap_or("update");
+        let bug_id = ctx
+            .args
+            .get(2)
+            .filter(|s| !s.starts_with("--"))
+            .cloned()
+            .or_else(|| read_flag(ctx.args, "--id"))
+            .ok_or_else(|| format!("必须指定 Bug ID：humanagent-rs bug {sub_label} <BUG_ID> [--note TEXT]"))?;
+        let mut fields = serde_json::Map::new();
+        for (k, opt_v) in [
+            ("status", read_flag(ctx.args, "--status").or_else(|| default_status.map(String::from))),
+            ("note", read_flag(ctx.args, "--note")),
+            ("resolution", read_flag(ctx.args, "--resolution")),
+            ("evidence", read_flag(ctx.args, "--evidence")),
+        ] {
+            if let Some(v) = opt_v {
+                fields.insert(k.into(), Value::String(v));
             }
-            if let Some(k) = read_flag(args, "--kind") {
-                qs.push(("kind".into(), k));
+        }
+        let (url, body) = build_cli_resource_op_request(ctx.base_url, "bug", &bug_id, "update", fields);
+        let val = cli_post_json(ctx.client, &url, &body, None, "更新 Bug").await?;
+        if ctx.as_json {
+            print_json(&val);
+        } else {
+            println!("已更新 {bug_id} -> status={}", val.pointer("/bug/status").and_then(Value::as_str).unwrap_or("-"));
+        }
+        Ok(())
+    })
+}
+
+fn bug_reopen_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>) -> CliFuture<'a> {
+    Box::pin(async move {
+        let bug_id = ctx
+            .args
+            .get(2)
+            .filter(|s| !s.starts_with("--"))
+            .cloned()
+            .or_else(|| read_flag(ctx.args, "--id"))
+            .ok_or_else(|| "必须指定 Bug ID：humanagent-rs bug reopen <BUG_ID> [--reason TEXT]".to_string())?;
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "reason".into(),
+            Value::String(read_flag(ctx.args, "--reason").unwrap_or_else(|| "问题复现，重新打开".into())),
+        );
+        fields.insert("source".into(), Value::String("cli".into()));
+        if let Some(ev) = read_flag(ctx.args, "--evidence") {
+            fields.insert("evidence".into(), Value::String(ev));
+        }
+        let (url, body) = build_cli_resource_op_request(ctx.base_url, "bug", &bug_id, "reopen", fields);
+        let val = cli_post_json(ctx.client, &url, &body, None, "重开 Bug").await?;
+        if ctx.as_json {
+            print_json(&val);
+        } else {
+            println!("已重开 {bug_id}");
+        }
+        Ok(())
+    })
+}
+
+// @table:routes protocol=cli_bug_op module=cli_client
+pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
+    CliBugOpRouteRow {
+        subcommand: "list",
+        aliases: &["ls", "search"],
+        target_endpoint: "GET /api/bugs",
+        default_status: None,
+        handler: bug_list_handler,
+    },
+    CliBugOpRouteRow {
+        subcommand: "create",
+        aliases: &["report", "new"],
+        target_endpoint: "POST /api/bugs",
+        default_status: None,
+        handler: bug_create_handler,
+    },
+    CliBugOpRouteRow {
+        subcommand: "update",
+        aliases: &[],
+        target_endpoint: "POST /api/op/bug/{id}",
+        default_status: None,
+        handler: bug_update_handler,
+    },
+    CliBugOpRouteRow {
+        subcommand: "close",
+        aliases: &[],
+        target_endpoint: "POST /api/op/bug/{id}",
+        default_status: Some("closed"),
+        handler: bug_update_handler,
+    },
+    CliBugOpRouteRow {
+        subcommand: "resolve",
+        aliases: &[],
+        target_endpoint: "POST /api/op/bug/{id}",
+        default_status: Some("resolved"),
+        handler: bug_update_handler,
+    },
+    CliBugOpRouteRow {
+        subcommand: "reopen",
+        aliases: &[],
+        target_endpoint: "POST /api/op/bug/{id}",
+        default_status: None,
+        handler: bug_reopen_handler,
+    },
+];
+
+pub fn lookup_cli_bug_route(sub: &str) -> Option<&'static CliBugOpRouteRow> {
+    CLI_BUG_OP_ROUTE_TABLE
+        .iter()
+        .find(|r| r.subcommand == sub || r.aliases.contains(&sub))
+}
+
+fn cli_projects_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
+    Box::pin(async move {
+        let projects = fetch_projects(ctx.client, ctx.base_url).await?;
+        if ctx.as_json {
+            print_json(&json!({ "ok": true, "daemonUrl": ctx.base_url, "count": projects.len(), "projects": projects }));
+        } else if projects.is_empty() {
+            println!("暂无已注册项目（daemon: {}）。", ctx.base_url);
+        } else {
+            println!("已注册项目（共 {} 个，外部仅可与显式 Agent 通信）：", projects.len());
+            for p in &projects {
+                println!(
+                    "- {} | 名称: {} | 工作区: {} | 显式入口: {} | 状态: {} (在途 {}) | 目录: {}",
+                    p.project_id, p.name, p.workspace, p.explicit_agent_key, p.runtime_status, p.live_task_count, p.cwd
+                );
             }
-            let include_closed = has_flag(args, "--include-closed") || has_flag(args, "--all");
-            qs.push(("includeClosed".into(), if include_closed { "true" } else { "false" }.into()));
-            let val = cli_get_json(client, &format!("{base_url}/api/bugs"), Some(&qs), "查询 Bug").await?;
-            if as_json {
-                print_json(&val);
+        }
+        Ok(())
+    })
+}
+
+fn cli_status_or_history_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
+    Box::pin(async move {
+        let target_raw = read_flag(ctx.args, "--project")
+            .or_else(|| ctx.args.get(1).filter(|s| !s.starts_with('-')).cloned())
+            .unwrap_or_default();
+        let projects = fetch_projects(ctx.client, ctx.base_url).await?;
+        let proj = resolve_project_target(&projects, &target_raw)?;
+        let hist = fetch_history(ctx.client, ctx.base_url, &proj.explicit_agent_key).await?;
+        let all_msgs = hist.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+        if ctx.cmd == "history" {
+            let limit = read_flag(ctx.args, "--limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20)
+                .clamp(1, 100);
+            let msgs = &all_msgs[all_msgs.len().saturating_sub(limit)..];
+            if ctx.as_json {
+                print_json(&json!({ "ok": true, "project": proj, "count": msgs.len(), "messages": msgs }));
             } else {
-                let bugs = val.get("bugs").and_then(Value::as_array).cloned().unwrap_or_default();
-                println!("共 {} 条记录：", bugs.len());
-                for b in &bugs {
+                println!("项目 {} ({}) 最近 {} 条显式对话：", proj.name, proj.explicit_agent_key, msgs.len());
+                for m in msgs {
                     println!(
-                        "  - {} [{} | {} | {}] {}",
-                        b.get("bugId").and_then(Value::as_str).unwrap_or("-"),
-                        b.get("status").and_then(Value::as_str).unwrap_or("-"),
-                        b.get("severity").and_then(Value::as_str).unwrap_or("-"),
-                        b.get("projectId").and_then(Value::as_str).unwrap_or("-"),
-                        b.get("title").and_then(Value::as_str).unwrap_or(""),
+                        "[{}] ({}) {}",
+                        m.get("ts").and_then(Value::as_str).unwrap_or("-"),
+                        m.get("role").and_then(Value::as_str).unwrap_or("-"),
+                        m.get("content").and_then(Value::as_str).unwrap_or("")
                     );
                 }
             }
-            Ok(())
+            return Ok(());
         }
-        "create" | "report" | "new" => {
-            let project_id = resolve_optional_project_id(client, base_url, read_flag(args, "--project")).await;
-            let title = read_flag(args, "--title").ok_or_else(|| "必须通过 --title 指定 Bug 标题。".to_string())?;
-            let body = json!({
-                "projectId": project_id,
-                "kind": read_flag(args, "--kind").unwrap_or_else(|| "bug".into()),
-                "title": title,
-                "description": read_flag(args, "--description").or_else(|| read_flag(args, "--desc")).unwrap_or_default(),
-                "severity": read_flag(args, "--severity").unwrap_or_else(|| "p2".into()),
-                "source": read_flag(args, "--source").unwrap_or_else(|| "cli".into()),
-                "tags": read_multi_flag(args, "--tag"),
-                "evidence": read_multi_flag(args, "--evidence"),
-            });
-            let val = cli_post_json(client, &format!("{base_url}/api/bugs"), &body, None, "创建 Bug").await?;
-            if as_json {
-                print_json(&val);
-            } else {
+        let active_tasks: Vec<Value> = hist
+            .get("tasks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|t| CLI_ACTIVE_TASK_STATUSES.contains(&t.get("status").and_then(Value::as_str).unwrap_or("")))
+            .map(|t| json!({ "taskId": t.get("taskId"), "title": t.get("title"), "status": t.get("status"), "stage": t.get("stage"), "updatedAt": t.get("updatedAt") }))
+            .collect();
+        let latest_msg = all_msgs.last().cloned();
+        if ctx.as_json {
+            print_json(&json!({ "ok": true, "project": proj, "activeTaskCount": active_tasks.len(), "activeTasks": active_tasks, "latestMessage": latest_msg }));
+        } else {
+            println!("项目: {} ({}) | 显式 Agent: {} | 状态: {} | 在途任务: {}", proj.name, proj.project_id, proj.explicit_agent_key, proj.runtime_status, active_tasks.len());
+            for t in &active_tasks {
                 println!(
-                    "已创建：{} — {}",
-                    val.pointer("/bug/bugId").and_then(Value::as_str).unwrap_or("-"),
-                    val.pointer("/bug/title").and_then(Value::as_str).unwrap_or("")
+                    "  - [{}] {} ({})",
+                    t.get("status").and_then(Value::as_str).unwrap_or("-"),
+                    t.get("title").and_then(Value::as_str).unwrap_or("-"),
+                    t.get("taskId").and_then(Value::as_str).unwrap_or("-"),
                 );
             }
-            Ok(())
+            if let Some(m) = latest_msg {
+                let preview: String = m.get("content").and_then(Value::as_str).unwrap_or("").chars().take(160).collect();
+                println!("最近消息 [{} @ {}]: {preview}", m.get("role").and_then(Value::as_str).unwrap_or("-"), m.get("ts").and_then(Value::as_str).unwrap_or("-"));
+            }
         }
-        "update" | "close" | "resolve" => {
-            let bug_id = args.get(2).filter(|s| !s.starts_with("--")).cloned().or_else(|| read_flag(args, "--id"))
-                .ok_or_else(|| format!("必须指定 Bug ID：humanagent-rs bug {sub} <BUG_ID> [--note TEXT]"))?;
-            let default_status = match sub {
-                "close" => Some("closed".to_string()),
-                "resolve" => Some("resolved".to_string()),
-                _ => None,
-            };
-            let mut fields = serde_json::Map::new();
-            for (k, opt_v) in [
-                ("status", read_flag(args, "--status").or(default_status)),
-                ("note", read_flag(args, "--note")),
-                ("resolution", read_flag(args, "--resolution")),
-                ("evidence", read_flag(args, "--evidence")),
-            ] {
-                if let Some(v) = opt_v {
-                    fields.insert(k.into(), Value::String(v));
+        Ok(())
+    })
+}
+
+fn cli_send_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
+    Box::pin(async move {
+        let stdin_piped = !std::io::stdin().is_terminal();
+        let file_flag = read_flag(ctx.args, "--file").or_else(|| read_flag(ctx.args, "-f"));
+        let (target_raw, mut message) = parse_send_args(ctx.args, stdin_piped);
+        if let Some(ref file_path) = file_flag {
+            message = build_file_attachment_message(file_path, &message)?;
+        } else if message.trim().is_empty() && (has_flag(ctx.args, "--stdin") || stdin_piped) {
+            let mut buf = String::new();
+            std::io::stdin().read_to_string(&mut buf).map_err(|e| format!("读取 stdin 失败：{e}"))?;
+            message = buf;
+        }
+        let message = message.trim().to_string();
+        if message.is_empty() {
+            return Err("用法：humanagent send [项目名|ceo] \"短消息\" 或 humanagent send [项目名|ceo] --file /abs/path/doc.md [-m \"摘要\"]。".into());
+        }
+        let projects = fetch_projects(ctx.client, ctx.base_url).await?;
+        let proj = resolve_project_target(&projects, &target_raw)?;
+        let wait_reply = has_flag(ctx.args, "--wait");
+        let timeout_secs = read_flag(ctx.args, "--timeout").and_then(|s| s.parse::<u64>().ok()).unwrap_or(180).clamp(5, 1800);
+        let before_count = if wait_reply {
+            fetch_history(ctx.client, ctx.base_url, &proj.explicit_agent_key)
+                .await
+                .ok()
+                .and_then(|h| h.get("messages").and_then(Value::as_array).map(Vec::len))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let mut body = json!({ "input": message, "agentKey": proj.explicit_agent_key });
+        if let Some(pid) = read_flag(ctx.args, "--provider") {
+            body["providerId"] = Value::String(pid);
+        }
+        let resp_val = cli_post_json(
+            ctx.client,
+            &format!("{}/api/chat", ctx.base_url),
+            &body,
+            Some(Duration::from_secs(timeout_secs.max(180))),
+            "投递消息",
+        )
+        .await?;
+        let mut waited_reply: Option<String> = resp_val
+            .get("answer")
+            .or_else(|| resp_val.get("reply"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .filter(|s| !s.trim().is_empty());
+        if wait_reply && waited_reply.is_none() {
+            let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+            while Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                if let Ok(hist) = fetch_history(ctx.client, ctx.base_url, &proj.explicit_agent_key).await {
+                    if let Some(arr) = hist.get("messages").and_then(Value::as_array) {
+                        if arr.len() > before_count {
+                            if let Some(reply_msg) = arr[before_count..]
+                                .iter()
+                                .rev()
+                                .find(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+                            {
+                                waited_reply = reply_msg.get("content").and_then(Value::as_str).map(ToString::to_string);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
-            let (url, body) = build_cli_resource_op_request(base_url, "bug", &bug_id, "update", fields);
-            let val = cli_post_json(client, &url, &body, None, "更新 Bug").await?;
-            if as_json {
-                print_json(&val);
-            } else {
-                println!("已更新 {bug_id} -> status={}", val.pointer("/bug/status").and_then(Value::as_str).unwrap_or("-"));
-            }
-            Ok(())
         }
-        "reopen" => {
-            let bug_id = args.get(2).filter(|s| !s.starts_with("--")).cloned().or_else(|| read_flag(args, "--id"))
-                .ok_or_else(|| "必须指定 Bug ID：humanagent-rs bug reopen <BUG_ID> [--reason TEXT]".to_string())?;
-            let mut fields = serde_json::Map::new();
-            fields.insert("reason".into(), Value::String(read_flag(args, "--reason").unwrap_or_else(|| "问题复现，重新打开".into())));
-            fields.insert("source".into(), Value::String("cli".into()));
-            if let Some(ev) = read_flag(args, "--evidence") {
-                fields.insert("evidence".into(), Value::String(ev));
+        let result = json!({ "ok": true, "project": proj, "response": resp_val, "reply": waited_reply });
+        if ctx.as_json {
+            print_json(&result);
+        } else {
+            println!("已投递给 {}（{}），Agent 已自动拉起/唤醒推理。", proj.name, proj.explicit_agent_key);
+            if let Some(reply) = result.get("reply").and_then(Value::as_str) {
+                println!("\n回复：\n{reply}");
+            } else if wait_reply {
+                println!("（等待 {timeout_secs}s 内暂未收到最终回复，任务仍在后台推进，可用 `humanagent-rs status --project {}` 或 `humanagent-rs history --project {}` 继续查看。）", proj.project_id, proj.project_id);
             }
-            let (url, body) = build_cli_resource_op_request(base_url, "bug", &bug_id, "reopen", fields);
-            let val = cli_post_json(client, &url, &body, None, "重开 Bug").await?;
-            if as_json { print_json(&val); } else { println!("已重开 {bug_id}"); }
-            Ok(())
         }
-        other => Err(format!("未知 bug 子命令：{other}（支持：list | create | update | close | resolve | reopen）")),
-    }
+        Ok(())
+    })
+}
+
+fn cli_bug_dispatch_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
+    Box::pin(async move {
+        let sub = if ctx.cmd == "bugs" {
+            "list"
+        } else {
+            ctx.args.get(1).map(String::as_str).unwrap_or("list")
+        };
+        let Some(route) = lookup_cli_bug_route(sub) else {
+            return Err(format!(
+                "未知 bug 子命令：{sub}（支持：list | create | update | close | resolve | reopen）"
+            ));
+        };
+        (route.handler)(ctx, route.default_status).await
+    })
+}
+
+// @table:routes protocol=cli_client module=cli_client
+pub static CLI_CLIENT_COMMAND_TABLE: &[CliCommandRouteRow] = &[
+    CliCommandRouteRow {
+        command: "projects",
+        aliases: &[],
+        target_endpoint: "GET /api/workspaces",
+        handler: cli_projects_handler,
+    },
+    CliCommandRouteRow {
+        command: "status",
+        aliases: &[],
+        target_endpoint: "GET /api/chat/history",
+        handler: cli_status_or_history_handler,
+    },
+    CliCommandRouteRow {
+        command: "history",
+        aliases: &[],
+        target_endpoint: "GET /api/chat/history",
+        handler: cli_status_or_history_handler,
+    },
+    CliCommandRouteRow {
+        command: "send",
+        aliases: &[],
+        target_endpoint: "POST /api/chat",
+        handler: cli_send_handler,
+    },
+    CliCommandRouteRow {
+        command: "bug",
+        aliases: &["bugs"],
+        target_endpoint: "CLI_BUG_OP_ROUTE_TABLE",
+        handler: cli_bug_dispatch_handler,
+    },
+];
+
+pub fn lookup_cli_command_route(cmd: &str) -> Option<&'static CliCommandRouteRow> {
+    CLI_CLIENT_COMMAND_TABLE
+        .iter()
+        .find(|r| r.command == cmd || r.aliases.contains(&cmd))
 }
 
 pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
+    let Some(route) = lookup_cli_command_route(cmd) else {
+        return Err(format!("未知 CLI 子命令：{cmd}"));
+    };
     let base_url = resolve_base_url(args);
     let as_json = has_flag(args, "--json");
     let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(180));
@@ -515,149 +827,42 @@ pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String
         builder = builder.no_proxy();
     }
     let client = builder.build().map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))?;
-
-    match cmd {
-        "projects" => {
-            let projects = fetch_projects(&client, &base_url).await?;
-            if as_json {
-                print_json(&json!({ "ok": true, "daemonUrl": base_url, "count": projects.len(), "projects": projects }));
-            } else if projects.is_empty() {
-                println!("暂无已注册项目（daemon: {base_url}）。");
-            } else {
-                println!("已注册项目（共 {} 个，外部仅可与显式 Agent 通信）：", projects.len());
-                for p in &projects {
-                    println!(
-                        "- {} | 名称: {} | 工作区: {} | 显式入口: {} | 状态: {} (在途 {}) | 目录: {}",
-                        p.project_id, p.name, p.workspace, p.explicit_agent_key, p.runtime_status, p.live_task_count, p.cwd
-                    );
-                }
-            }
-            Ok(())
-        }
-        "status" | "history" => {
-            let target_raw = read_flag(args, "--project").or_else(|| args.get(1).filter(|s| !s.starts_with('-')).cloned()).unwrap_or_default();
-            let projects = fetch_projects(&client, &base_url).await?;
-            let proj = resolve_project_target(&projects, &target_raw)?;
-            let hist = fetch_history(&client, &base_url, &proj.explicit_agent_key).await?;
-            let all_msgs = hist.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
-            if cmd == "history" {
-                let limit = read_flag(args, "--limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(20).clamp(1, 100);
-                let msgs = &all_msgs[all_msgs.len().saturating_sub(limit)..];
-                if as_json {
-                    print_json(&json!({ "ok": true, "project": proj, "count": msgs.len(), "messages": msgs }));
-                } else {
-                    println!("项目 {} ({}) 最近 {} 条显式对话：", proj.name, proj.explicit_agent_key, msgs.len());
-                    for m in msgs {
-                        println!(
-                            "[{}] ({}) {}",
-                            m.get("ts").and_then(Value::as_str).unwrap_or("-"),
-                            m.get("role").and_then(Value::as_str).unwrap_or("-"),
-                            m.get("content").and_then(Value::as_str).unwrap_or("")
-                        );
-                    }
-                }
-                return Ok(());
-            }
-            let active_tasks: Vec<Value> = hist
-                .get("tasks")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|t| CLI_ACTIVE_TASK_STATUSES.contains(&t.get("status").and_then(Value::as_str).unwrap_or("")))
-                .map(|t| json!({ "taskId": t.get("taskId"), "title": t.get("title"), "status": t.get("status"), "stage": t.get("stage"), "updatedAt": t.get("updatedAt") }))
-                .collect();
-            let latest_msg = all_msgs.last().cloned();
-            if as_json {
-                print_json(&json!({ "ok": true, "project": proj, "activeTaskCount": active_tasks.len(), "activeTasks": active_tasks, "latestMessage": latest_msg }));
-            } else {
-                println!("项目: {} ({}) | 显式 Agent: {} | 状态: {} | 在途任务: {}", proj.name, proj.project_id, proj.explicit_agent_key, proj.runtime_status, active_tasks.len());
-                for t in &active_tasks {
-                    println!(
-                        "  - [{}] {} ({})",
-                        t.get("status").and_then(Value::as_str).unwrap_or("-"),
-                        t.get("title").and_then(Value::as_str).unwrap_or("-"),
-                        t.get("taskId").and_then(Value::as_str).unwrap_or("-"),
-                    );
-                }
-                if let Some(m) = latest_msg {
-                    let preview: String = m.get("content").and_then(Value::as_str).unwrap_or("").chars().take(160).collect();
-                    println!("最近消息 [{} @ {}]: {preview}", m.get("role").and_then(Value::as_str).unwrap_or("-"), m.get("ts").and_then(Value::as_str).unwrap_or("-"));
-                }
-            }
-            Ok(())
-        }
-        "send" => {
-            let stdin_piped = !std::io::stdin().is_terminal();
-            let file_flag = read_flag(args, "--file").or_else(|| read_flag(args, "-f"));
-            let (target_raw, mut message) = parse_send_args(args, stdin_piped);
-            if let Some(ref file_path) = file_flag {
-                message = build_file_attachment_message(file_path, &message)?;
-            } else if message.trim().is_empty() && (has_flag(args, "--stdin") || stdin_piped) {
-                let mut buf = String::new();
-                std::io::stdin().read_to_string(&mut buf).map_err(|e| format!("读取 stdin 失败：{e}"))?;
-                message = buf;
-            }
-            let message = message.trim().to_string();
-            if message.is_empty() {
-                return Err("用法：humanagent send [项目名|ceo] \"短消息\" 或 humanagent send [项目名|ceo] --file /abs/path/doc.md [-m \"摘要\"]。".into());
-            }
-            let projects = fetch_projects(&client, &base_url).await?;
-            let proj = resolve_project_target(&projects, &target_raw)?;
-            let wait_reply = has_flag(args, "--wait");
-            let timeout_secs = read_flag(args, "--timeout").and_then(|s| s.parse::<u64>().ok()).unwrap_or(180).clamp(5, 1800);
-            let before_count = if wait_reply {
-                fetch_history(&client, &base_url, &proj.explicit_agent_key).await.ok()
-                    .and_then(|h| h.get("messages").and_then(Value::as_array).map(Vec::len)).unwrap_or(0)
-            } else {
-                0
-            };
-            let mut body = json!({ "input": message, "agentKey": proj.explicit_agent_key });
-            if let Some(pid) = read_flag(args, "--provider") {
-                body["providerId"] = Value::String(pid);
-            }
-            let resp_val = cli_post_json(&client, &format!("{base_url}/api/chat"), &body, Some(Duration::from_secs(timeout_secs.max(180))), "投递消息").await?;
-            let mut waited_reply: Option<String> = resp_val.get("answer").or_else(|| resp_val.get("reply"))
-                .and_then(Value::as_str).map(ToString::to_string).filter(|s| !s.trim().is_empty());
-            if wait_reply && waited_reply.is_none() {
-                let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-                while Instant::now() < deadline {
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
-                    if let Ok(hist) = fetch_history(&client, &base_url, &proj.explicit_agent_key).await {
-                        if let Some(arr) = hist.get("messages").and_then(Value::as_array) {
-                            if arr.len() > before_count {
-                                if let Some(reply_msg) = arr[before_count..].iter().rev().find(|m| m.get("role").and_then(Value::as_str) == Some("assistant")) {
-                                    waited_reply = reply_msg.get("content").and_then(Value::as_str).map(ToString::to_string);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let result = json!({ "ok": true, "project": proj, "response": resp_val, "reply": waited_reply });
-            if as_json {
-                print_json(&result);
-            } else {
-                println!("已投递给 {}（{}），Agent 已自动拉起/唤醒推理。", proj.name, proj.explicit_agent_key);
-                if let Some(reply) = result.get("reply").and_then(Value::as_str) {
-                    println!("\n回复：\n{reply}");
-                } else if wait_reply {
-                    println!("（等待 {timeout_secs}s 内暂未收到最终回复，任务仍在后台推进，可用 `humanagent-rs status --project {}` 或 `humanagent-rs history --project {}` 继续查看。）", proj.project_id, proj.project_id);
-                }
-            }
-            Ok(())
-        }
-        "bug" | "bugs" => {
-            let sub = if cmd == "bugs" { "list" } else { args.get(1).map(String::as_str).unwrap_or("list") };
-            run_bug_subcommand(&client, &base_url, sub, args, as_json).await
-        }
-        _ => Err(format!("未知 CLI 子命令：{cmd}")),
-    }
+    let ctx = CliExecCtx {
+        client: &client,
+        base_url: &base_url,
+        cmd,
+        args,
+        as_json,
+    };
+    (route.handler)(ctx).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn cli_command_and_bug_route_tables_have_unique_commands_and_aliases() {
+        let mut seen_cmds = BTreeSet::new();
+        for row in CLI_CLIENT_COMMAND_TABLE {
+            assert!(seen_cmds.insert(row.command), "duplicate CLI command `{}`", row.command);
+            for alias in row.aliases {
+                assert!(seen_cmds.insert(*alias), "duplicate CLI command alias `{alias}`");
+                assert_eq!(lookup_cli_command_route(alias).unwrap().command, row.command);
+            }
+        }
+        let mut seen_bug = BTreeSet::new();
+        for row in CLI_BUG_OP_ROUTE_TABLE {
+            assert!(seen_bug.insert(row.subcommand), "duplicate bug subcommand `{}`", row.subcommand);
+            for alias in row.aliases {
+                assert!(seen_bug.insert(*alias), "duplicate bug subcommand alias `{alias}`");
+                assert_eq!(lookup_cli_bug_route(alias).unwrap().subcommand, row.subcommand);
+            }
+        }
+        assert_eq!(lookup_cli_bug_route("close").unwrap().default_status, Some("closed"));
+        assert_eq!(lookup_cli_bug_route("resolve").unwrap().default_status, Some("resolved"));
+    }
 
     #[test]
     fn cli_bug_mutations_target_unified_resource_op_endpoint() {
@@ -717,11 +922,9 @@ mod tests {
         assert_eq!(found.explicit_agent_key, "proj-rc:explicit");
         assert!(resolve_project_target(&projects, "proj-rc:implicit").is_err());
 
-        // "ceo" and "global" resolve cleanly to global CEO
         let ceo = resolve_project_target(&projects, "ceo").unwrap();
         assert_eq!(ceo.explicit_agent_key, "gp-mvp:ceo");
 
-        // One-liner positional send forms (including leading "send" subcommand passed by main.rs)
         let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(
             parse_send_args(&v(&["send", "routecodex", "检查主线"]), false),
@@ -758,21 +961,18 @@ mod tests {
 
     #[test]
     fn explicit_only_target_fails_closed_on_malformed_or_internal_keys() {
-        // 形状不合法必须 fail-closed（BUG-0074）：不得沿用 fail-open 的后缀匹配。
         for bad in ["a:b:c", "proj:", ":", "::"] {
             assert!(
                 ensure_explicit_only_target(bad).is_err(),
                 "malformed target `{bad}` must be rejected"
             );
         }
-        // 非显式角色的合法形状也必须拒绝。
         for internal in ["proj-demo:implicit", "proj-demo:memory", "p1:worker"] {
             assert!(
                 ensure_explicit_only_target(internal).is_err(),
                 "internal role target `{internal}` must be rejected"
             );
         }
-        // 显式角色与裸别名（交给项目查找）保持放行。
         for ok in ["proj-demo:explicit", "gp-mvp:ceo", "routecodex"] {
             assert!(
                 ensure_explicit_only_target(ok).is_ok(),
