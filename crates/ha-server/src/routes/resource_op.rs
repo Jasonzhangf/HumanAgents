@@ -572,14 +572,12 @@ fn op_agent_add_ticket(st: &AppState, id: &str, body: &Value) -> Result<Value, S
     let target_proj = if proj_id.is_empty() { ha_types::DEFAULT_GLOBAL_PROJECT_ID } else { proj_id };
     let title = opt_trimmed(body, "title").or_else(|| opt_trimmed(body, "ticket")).ok_or("工单标题（title）不能为空")?;
     let description = opt_trimmed(body, "description").unwrap_or(title);
-    let kind = opt_trimmed(body, "kind").unwrap_or("simple");
-    let policy = ha_operators::fsm::classify_ticket_dispatch_kind(kind)?;
+    let raw_kind = opt_trimmed(body, "kind").unwrap_or("simple");
+    let _policy = ha_operators::fsm::classify_ticket_dispatch_kind(raw_kind)?;
+    let effective_kind = if raw_kind.is_empty() { "simple" } else { raw_kind };
     let bug_ids = str_vec(body, "bugIds");
-    if policy.require_bug_ids && bug_ids.is_empty() {
-        return Err(format!("派发契约拒绝：工程类 Ticket（kind=`{kind}`）必须关联至少一个 Bug/Feature 单号（bugIds）。"));
-    }
     st.runtime
-        .create_structured_ticket_with_bugs(target_proj, kind, title, description, opt_trimmed(body, "assigneeAgentKey"), "user", None, &bug_ids)
+        .create_structured_ticket_with_bugs(target_proj, effective_kind, title, description, opt_trimmed(body, "assigneeAgentKey"), "user", None, &bug_ids)
         .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) }))
         .map_err(err_str)
 }
@@ -1109,21 +1107,36 @@ mod tests {
             auth: Arc::new(crate::auth::AllowAllPolicy),
         };
 
-        let (st_bad, body_bad) = decode_resp(
+        let (st_bad, _) = decode_resp(
             post_resource_op(
                 State(st.clone()),
                 AxumPath(("agent".into(), explicit_key.clone())),
                 Json(json!({
                     "op": "add_ticket",
-                    "kind": "feature",
-                    "title": "Unanchored feature"
+                    "kind": "bogus_unknown_kind",
+                    "title": "Invalid ticket kind"
                 })),
             )
             .await,
         )
         .await;
         assert_eq!(st_bad, StatusCode::BAD_REQUEST);
-        assert!(body_bad["error"].as_str().unwrap_or("").contains("bugIds"));
+
+        let (st_feat, body_feat) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("agent".into(), explicit_key.clone())),
+                Json(json!({
+                    "op": "add_ticket",
+                    "kind": "feature",
+                    "title": "Unanchored feature allowed preflight",
+                    "assigneeAgentKey": explicit_key
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_feat, StatusCode::OK, "{}", body_feat);
 
         let (st_ok, body_ok) = decode_resp(
             post_resource_op(

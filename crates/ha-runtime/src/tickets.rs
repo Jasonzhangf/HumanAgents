@@ -653,7 +653,12 @@ impl KernelRuntime {
                 false,
             ),
         );
-        let default_target = if !is_cross_project && caller_dispatch.strips_subagent_fields_on_local {
+        let caller_is_control_plane =
+            ha_operators::fsm::lookup_role_policy_for_key(from_agent_key, None, false)
+                .is_control_plane_slot;
+        let default_target = if !is_cross_project
+            && (caller_is_control_plane || caller_dispatch.strips_subagent_fields_on_local)
+        {
             ha_types::default_implicit_agent_for_project(target_proj)
         } else {
             default_explicit_agent_for_project(target_proj)

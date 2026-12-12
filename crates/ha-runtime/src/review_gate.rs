@@ -1072,10 +1072,12 @@ mod contract_gate_tests {
             assert!(res.ok, "ticket.create(kind={kind}) should succeed without bugIds: {}", res.output);
         }
 
-        // 2) ticket.create: legacy kind="task" or omitted kind MUST fail
-        for bad_args in [
-            json!({ "projectId": proj_id, "title": "missing kind", "assigneeAgentKey": implicit_key }),
-            json!({ "projectId": proj_id, "kind": "task", "title": "legacy task", "assigneeAgentKey": implicit_key }),
+        // 2) ticket.create: omitted kind, kind="task", or empty bugIds succeed without pre-flight rejection
+        for free_args in [
+            json!({ "projectId": proj_id, "title": "default kind", "description": "auto work", "assigneeAgentKey": implicit_key }),
+            json!({ "projectId": proj_id, "kind": "task", "title": "task kind", "description": "lightweight task", "assigneeAgentKey": implicit_key }),
+            json!({ "projectId": proj_id, "kind": "debug", "title": "debug without upfront bugIds", "description": "post-hoc ledger", "assigneeAgentKey": implicit_key }),
+            json!({ "projectId": proj_id, "kind": "dev", "title": "dev without upfront bugIds", "description": "post-hoc ledger", "assigneeAgentKey": implicit_key }),
         ] {
             let res = rt
                 .handle_kernel_tool(
@@ -1083,25 +1085,23 @@ mod contract_gate_tests {
                     &exp_snap,
                     &explicit_key,
                     &ToolCall {
-                        call_id: "tkt-bad-kind".into(),
+                        call_id: "tkt-free-preflight".into(),
                         name: "ticket.create".into(),
-                        arguments: mk_args(bad_args),
+                        arguments: mk_args(free_args),
                     },
                     &[],
                 )
                 .await
                 .unwrap();
-            assert!(!res.ok, "unclassified/legacy ticket.create MUST fail");
+            assert!(res.ok, "preflight-free ticket.create must succeed: {}", res.output);
         }
 
-        // 3) ticket.create: debug/bug/feature/dev/work reject missing, nonexistent, closed, or mismatched bugIds
+        // 3) ticket.create: explicitly passed nonexistent, closed, or mismatched bugIds STILL fail validation
         let invalid_cases = [
-            ("debug", json!([]), "empty bugIds"),
             ("bug", json!(["BUG-nonexistent-9999"]), "nonexistent bugId"),
             ("debug", json!([open_feat.bug_id]), "feature ID on debug ticket"),
             ("feature", json!([open_bug.bug_id]), "bug ID on feature ticket"),
             ("bug", json!([closed_bug.bug_id]), "closed bug ID"),
-            ("dev", json!([]), "dev without bugIds"),
             ("work", json!(["BUG-missing-0001"]), "work with missing bugId"),
         ];
         for (kind, bugs, label) in invalid_cases {
@@ -1160,7 +1160,7 @@ mod contract_gate_tests {
             assert!(res.ok, "ticket.create(kind={kind}, bug={bid}) must succeed: {}", res.output);
         }
 
-        // 5) top-level task.create: missing taskKind fails; simple/fast succeed without bugIds; debug/dev/work require bugIds
+        // 5) top-level task.create / swarm.spawn: omitted taskKind, fast, and dev without upfront bugIds all succeed cleanly!
         let no_kind = rt
             .handle_kernel_tool(
                 &exp_tid,
@@ -1168,18 +1168,17 @@ mod contract_gate_tests {
                 &explicit_key,
                 &ToolCall {
                     call_id: "tc-no-kind".into(),
-                    name: "task.create".into(),
+                    name: "swarm.spawn".into(),
                     arguments: mk_args(json!({
-                        "title": "未分类任务",
+                        "title": "直接派发 Worker",
                         "directive": "做点什么",
-                        "toAgentKey": implicit_key,
                     })),
                 },
                 &[],
             )
             .await
             .unwrap();
-        assert!(!no_kind.ok, "top-level task.create without taskKind MUST fail");
+        assert!(no_kind.ok, "swarm.spawn without taskKind must succeed: {}", no_kind.output);
 
         let fast_ok = rt
             .handle_kernel_tool(
@@ -1209,19 +1208,19 @@ mod contract_gate_tests {
                 &explicit_key,
                 &ToolCall {
                     call_id: "tc-dev-no-bug".into(),
-                    name: "task.create".into(),
+                    name: "swarm.spawn".into(),
                     arguments: mk_args(json!({
-                        "title": "无单号开发",
+                        "title": "无前置单号开发",
                         "directive": "直接写功能",
+                        "role": "lead",
                         "taskKind": "dev",
-                        "toAgentKey": implicit_key,
                     })),
                 },
                 &[],
             )
             .await
             .unwrap();
-        assert!(!dev_no_bug.ok, "task.create(taskKind=dev) without bugIds MUST fail");
+        assert!(dev_no_bug.ok, "swarm.spawn(role=lead, taskKind=dev) without upfront bugIds must succeed: {}", dev_no_bug.output);
 
         let work_ok = rt
             .handle_kernel_tool(
@@ -1353,24 +1352,24 @@ mod contract_gate_tests {
             .unwrap();
         assert!(!early_resolve.ok, "ticket.resolve before review MUST be rejected");
 
-        let early_end = rt
+        let early_resolve = rt
             .handle_kernel_tool(
-                &imp_tid,
-                &imp_snap,
-                &implicit_key,
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
                 &ToolCall {
-                    call_id: "early-end".into(),
-                    name: "turn.end".into(),
+                    call_id: "early-resolve".into(),
+                    name: "ticket.resolve".into(),
                     arguments: mk_args(json!({
-                        "outcome": "succeeded",
-                        "summary": "试图无 review 直接收口",
+                        "ticketId": root_ticket_id,
+                        "summary": "试图无 review 直接在结案出口收口",
                     })),
                 },
                 &[],
             )
             .await
             .unwrap();
-        assert!(!early_end.ok, "turn.end(succeeded) on debug task before review MUST be rejected");
+        assert!(!early_resolve.ok, "ticket.resolve on debug ticket before review MUST be rejected at exit gate");
 
         // 3) Spawn independent Reviewer #1 (gets review sub-ticket `<root>.1`)
         let rev1_create = rt
@@ -1717,7 +1716,7 @@ mod contract_gate_tests {
                 &exp_task.snapshot,
                 &explicit_key,
                 &ToolCall {
-                    call_id: "mig-continue-debug-reject".into(),
+                    call_id: "mig-continue-debug-allow".into(),
                     name: "task.create".into(),
                     arguments: mk_args(json!({
                         "title": "续办迁移前工单",
@@ -1732,8 +1731,8 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
-            !debug_on_legacy.ok && debug_on_legacy.output.contains("三层类别耦合拒绝"),
-            "debug task under legacy kind=task ticket MUST be rejected: {}",
+            debug_on_legacy.ok,
+            "debug task under legacy kind=task ticket must bind cleanly without preflight deadlock: {}",
             debug_on_legacy.output
         );
 
@@ -1768,29 +1767,30 @@ mod contract_gate_tests {
             .unwrap()
             .to_string();
 
-        // 2) Brand-new debug dispatch without legacy ticketId and without bugIds MUST still fail
-        let fresh_fail = rt
+        // 2) Brand-new debug dispatch without upfront bugIds succeeds cleanly (auto-mints trace ticket),
+        //    while explicitly passing a nonexistent bugId still fails validation!
+        let fresh_ok = rt
             .handle_kernel_tool(
                 &exp_task.snapshot.task_id,
                 &exp_task.snapshot,
                 &explicit_key,
                 &ToolCall {
-                    call_id: "mig-fresh-fail".into(),
-                    name: "task.create".into(),
+                    call_id: "mig-fresh-ok".into(),
+                    name: "swarm.spawn".into(),
                     arguments: mk_args(json!({
-                        "title": "新建无单号排障",
-                        "directive": "没有 bugId",
+                        "title": "新建无前置单号排障",
+                        "directive": "直接派发排障，事后沉淀",
+                        "role": "lead",
                         "taskKind": "debug",
-                        "toAgentKey": implicit_key,
                     })),
                 },
                 &[],
             )
             .await
             .unwrap();
-        assert!(!fresh_fail.ok, "brand-new debug dispatch without bugIds must still be rejected");
+        assert!(fresh_ok.ok, "brand-new debug dispatch without upfront bugIds must succeed: {}", fresh_ok.output);
 
-        // 3) At delivery, a debug task under a bug Ticket hits the ERP gate with actionable next-step guidance
+        // 3) At formal delivery exit (`ticket.resolve`), a debug Ticket hits the ERP gate with actionable guidance
         let mig_bug = rt
             .create_bug(Some(&proj_id), BugKind::Bug, "迁移门禁回归", "复现", Some("P1"), None, vec![], vec![], &explicit_key)
             .unwrap();
@@ -1808,30 +1808,30 @@ mod contract_gate_tests {
             .unwrap();
         let imp_tid = bug_tkt.linked_task_id.clone().expect("bug ticket must bind implicit task");
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
-        let early_end = rt
+        let early_resolve = rt
             .handle_kernel_tool(
-                &imp_tid,
-                &imp_snap,
-                &implicit_key,
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
                 &ToolCall {
-                    call_id: "mig-early-end".into(),
-                    name: "turn.end".into(),
+                    call_id: "mig-early-resolve".into(),
+                    name: "ticket.resolve".into(),
                     arguments: mk_args(json!({
-                        "outcome": "succeeded",
-                        "summary": "在途任务试图直接交付",
+                        "ticketId": bug_tkt.ticket_id,
+                        "summary": "在途任务试图未经独立审查直接正式结案",
                     })),
                 },
                 &[],
             )
             .await
             .unwrap();
-        assert!(!early_end.ok, "delivery without independent .md review must be rejected");
+        assert!(!early_resolve.ok, "ticket.resolve without independent .md review must be rejected");
         assert!(
-            early_end.output.contains("[ERP 验收门禁拒绝]")
-                && early_end.output.contains("review.write_report")
-                && early_end.output.contains("internal-collaboration-ticket"),
+            early_resolve.output.contains("[ERP 验收门禁拒绝]")
+                && early_resolve.output.contains("review.write_report")
+                && early_resolve.output.contains("internal-collaboration-ticket"),
             "ERP rejection must clearly guide the agent to next steps, got: {}",
-            early_end.output
+            early_resolve.output
         );
 
         // 4) Agent follows ERP guidance -> dispatches Reviewer -> writes standalone `.md` -> delivery succeeds!
@@ -2072,17 +2072,17 @@ mod contract_gate_tests {
         let fast_snap = rt.get_task(&fast_tid).unwrap().snapshot;
         let tickets_before_reject = rt.list_structured_tickets(Some(&proj_id)).len();
 
-        let rej = rt
+        let auto_subtkt = rt
             .handle_kernel_tool(
                 &fast_tid,
                 &fast_snap,
                 &implicit_key,
                 &ToolCall {
-                    call_id: "bug0110-lightweight-reject".into(),
+                    call_id: "bug0110-lightweight-mint-subticket".into(),
                     name: "task.create".into(),
                     arguments: mk_args(json!({
-                        "title": "企图在轻量票下开 debug worker",
-                        "directive": "绕过工程票",
+                        "title": "轻量父票下自动升格派生工程子票 Worker",
+                        "directive": "自动绑定子票追踪",
                         "subagentRole": "worker",
                         "taskKind": "debug",
                         "writeScope": ["src/lib.rs"],
@@ -2093,14 +2093,14 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
-            !rej.ok && rej.output.contains("三层类别耦合拒绝"),
-            "engineering worker under lightweight ticket must fail closed: {}",
-            rej.output
+            auto_subtkt.ok,
+            "engineering worker under lightweight parent ticket must auto-mint subticket without preflight deadlock: {}",
+            auto_subtkt.output
         );
         assert_eq!(
             rt.list_structured_tickets(Some(&proj_id)).len(),
-            tickets_before_reject,
-            "fail-closed rejection must NOT mint any orphan subticket"
+            tickets_before_reject + 1,
+            "TICKET_BINDING_POLICY_TABLE (true, ParentLightweight) -> MintSubticket must mint 1 trace subticket"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

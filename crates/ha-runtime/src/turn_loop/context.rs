@@ -422,14 +422,15 @@ impl KernelRuntime {
             }
         }
 
-        if let Some(inbox_block) = self.format_agent_inbox_prompt_section(holder) {
-            let priority_xml = format!(
-                "<agent-priority-inbox>\n{inbox_block}\n</agent-priority-inbox>"
-            );
-            if !already_has_identical_notice(&messages, &priority_xml) {
+        if let Some(inbox_block) =
+            self.drain_and_consume_agent_inbox_for_turn(holder, Some(task_id))
+        {
+            let swarm_updates_xml =
+                format!("<swarm-updates>\n{inbox_block}\n</swarm-updates>");
+            if !already_has_identical_notice(&messages, &swarm_updates_xml) {
                 messages.push(ModelMessage {
                     role: MessageRole::User,
-                    content: priority_xml,
+                    content: swarm_updates_xml,
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,

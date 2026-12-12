@@ -754,15 +754,18 @@ mod tests {
             blocked_capability: None,
             created_at: "2026-12-09T00:00:00Z".into(),
         });
-        assert!(evaluate_task_transition(
-            &s,
-            TaskOp::ApproveApproval,
-            &TaskOpContext {
-                approval_channel: Some(ApprovalChannel::Human),
-                ..Default::default()
-            }
-        )
-        .is_err());
+        assert!(
+            evaluate_task_transition(
+                &s,
+                TaskOp::ApproveApproval,
+                &TaskOpContext {
+                    approval_channel: Some(ApprovalChannel::Human),
+                    ..Default::default()
+                }
+            )
+            .is_ok(),
+            "Human channel holds universal 1-click resolution authority on any blocked task"
+        );
         assert!(evaluate_task_transition(
             &s,
             TaskOp::ApproveApproval,
@@ -773,6 +776,21 @@ mod tests {
         )
         .is_ok());
         assert!(evaluate_task_transition(&s, TaskOp::EscalateApproval, &TaskOpContext::default()).is_ok());
+
+        s.pending_approval.as_mut().unwrap().requires_human = true;
+        s.pending_approval.as_mut().unwrap().current_approver = "human".into();
+        assert!(
+            evaluate_task_transition(
+                &s,
+                TaskOp::ApproveApproval,
+                &TaskOpContext {
+                    approval_channel: Some(ApprovalChannel::Agent),
+                    ..Default::default()
+                }
+            )
+            .is_err(),
+            "Agent channel must never self-approve human-only pending approvals"
+        );
     }
 
     #[test]

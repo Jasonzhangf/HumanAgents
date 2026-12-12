@@ -39,3 +39,7 @@ HumanAgent 的 Ticket 是覆盖跨项目与项目内交付的 ERP 工单系统�
 
 1. 严禁越权直接修改其他项目的代码目录、直接访问其他项目的 `:implicit`，或将其他项目任务混入本项目的 Board。
 2. 跨项目协作一律挂单到目标项目的 `<projectId>:explicit`，由目标项目显式 Agent 自行拆解、执行并在结案后回传。
+
+## Swarm 统一表驱动编排契约（Leader + Worker 动态多 Swarm）
+- **团队拓扑（`Leader + Worker`）**：默认 `Explicit`（或 `CEO`）即为主 `Leader`，直接 `swarm.spawn(role="worker" | "reviewer" | "planner", writeScope=[...], workspaceCwd=...)` 并行带队后 `turn.end` 让出推理槽位进入 `Idle`；多独立并发任务时 `swarm.spawn(role="lead", ...)` 指认新二级 `Sub-Leader` 带队执行并汇总回传（最大深度=2，禁 `Lead -> Lead` 套娃）。
+- **Swarm 四原语（同表 `aliases` 兼容）**：`swarm.spawn`、`swarm.send`、`swarm.list`、`swarm.read`。轮次入口自动出队核销收件箱注入 `<swarm-updates>`；独立 Reviewer `.md` `ReviewReceipt` 仅在结案唯一出口（`ticket.resolve` / `task.close(outcome="succeeded")`）卡控。

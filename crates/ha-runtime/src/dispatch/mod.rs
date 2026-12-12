@@ -146,6 +146,11 @@ use KernelToolHandler::{Async, Sync};
 
 // @table:routes protocol=kernel_tool module=dispatch
 const KERNEL_TOOL_DISPATCH_TABLE: &[(&str, KernelToolHandler)] = &[
+    // Unified Swarm orchestration primitives (4 canonical + legacy aliases below)
+    ("swarm.spawn", Async(task_create::op_task_create)),
+    ("swarm.send", Async(escalation_comm::op_swarm_send)),
+    ("swarm.list", Sync(context_memory::op_swarm_list)),
+    ("swarm.read", Sync(context_memory::op_swarm_read)),
     // Task lifecycle, planning, review & turn end (9)
     ("task.create", Async(task_create::op_task_create)),
     ("task.inspect", Sync(task_mutate::op_task_inspect)),
@@ -274,7 +279,7 @@ mod tests {
         let contract_kernel: BTreeSet<&str> = OPERATION_CONTRACT_TABLE
             .iter()
             .filter(|r| r.backend == OpBackend::KernelRuntime)
-            .map(|r| r.name)
+            .flat_map(|r| std::iter::once(r.name).chain(r.aliases.iter().copied()))
             .collect();
         let mut dispatch_set = BTreeSet::new();
         for (name, _) in KERNEL_TOOL_DISPATCH_TABLE {

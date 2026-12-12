@@ -122,3 +122,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - **Android 状态栏与全面屏安全区硬约束**：`clients/android` 必须通过 `WindowCompat.setDecorFitsSystemWindows(window, false)` 与 `ViewCompat.setOnApplyWindowInsetsListener` 显式应用 `systemBars() | displayCutout()` 顶部/左右安全区以及 `navigationBars() | ime()` 底部安全区，严禁内容与系统状态栏或挖孔重叠；低频入口（切换节点、检查更新、刷新）收敛在侧栏抽屉底部通过 `HumanAgentAndroid` 触发，严禁在顶部新增常驻原生栏占用垂直空间。
 - **Android APK 签名与 OTA 发布唯一入口**：所有 Android OTA 包必须通过 `scripts/build-android-ota.sh` 构建并经 `apksigner sign --min-sdk-version 21 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true` 校验通过（必须同时满足 v1+v2+v3 且包含 `META-INF/*.RSA`），确保 HarmonyOS / 华为系统安装器不报「该安装包未包含任何证书」；每次发布必须递增 `versionCode` 并同步 `AppUpdater.kt` 去缓存下载。
 - **记忆 Agent 权限与审批分离硬约束**：记忆 Agent 为只读非破坏性角色，运行时解除工作区路径沙箱拦截（保留 `safety_guard` 破坏性命令防护），不得对记忆 Agent 弹出路径审批；审批收件箱严格区分「权限申请（路径/工具授权）」与「任务确认/方案裁决」，卡片按钮必须清晰标明授权对象并点击即刻传导后端生效。
+
+## Swarm 统一表驱动编排契约（Leader + Worker 动态多 Swarm）
+- **团队拓扑（`Leader + Worker`）**：默认 `Explicit`（或 `CEO`）即为主 `Leader`，直接 `swarm.spawn(role="worker" | "reviewer" | "planner", writeScope=[...], workspaceCwd=...)` 并行带队后 `turn.end` 让出推理槽位进入 `Idle`；多独立并发任务时 `swarm.spawn(role="lead", ...)` 指认新二级 `Sub-Leader` 带队执行并汇总回传（最大深度=2，禁 `Lead -> Lead` 套娃）。
+- **Swarm 四原语（同表 `aliases` 兼容）**：`swarm.spawn`、`swarm.send`、`swarm.list`、`swarm.read`。轮次入口自动出队核销收件箱注入 `<swarm-updates>`；独立 Reviewer `.md` `ReviewReceipt` 仅在结案唯一出口（`ticket.resolve` / `task.close(outcome="succeeded")`）卡控。

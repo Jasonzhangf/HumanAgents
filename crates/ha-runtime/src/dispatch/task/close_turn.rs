@@ -318,7 +318,6 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let mut review_breaker_escalated = false;
     if !should_rollback
         && outcome == "succeeded"
-        && holder_turn_policy.requires_review_receipt_on_turn_end
         && !ctx.rt.has_inflight_delegations(ctx.task_id)
     {
         let rejected_rounds = ctx
@@ -348,7 +347,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             if !user_summary.contains("熔断") {
                 user_summary = format!("{tag}{user_summary}");
             }
-        } else {
+        } else if holder_turn_policy.requires_review_receipt_on_turn_end {
             ctx.rt.check_review_receipt_gate(ctx.task_id)?;
         }
     }
@@ -511,6 +510,12 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 "task.updated",
                 json!({ "taskId": ctx.task_id, "standbyWaitingChildren": true }),
             );
+        } else if crate::KernelRuntime::is_shared_main_session_task(ctx.snap) {
+            ctx.rt.dequeue_task(ctx.task_id);
+            ctx.rt.broadcast_update(
+                "task.updated",
+                json!({ "taskId": ctx.task_id, "idleYielded": true }),
+            );
         } else {
             ctx.rt.dequeue_task(ctx.task_id);
             ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
@@ -544,7 +549,11 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     }
     let standby_waiting_children =
         !should_rollback && ctx.rt.has_inflight_delegations(ctx.task_id);
-    let returned_to = if !should_rollback && !standby_waiting_children {
+    let is_shared_idle_yield = !should_rollback
+        && !standby_waiting_children
+        && !holder_turn_policy.self_closes_on_turn_end
+        && crate::KernelRuntime::is_shared_main_session_task(ctx.snap);
+    let returned_to = if !should_rollback && !standby_waiting_children && !is_shared_idle_yield {
         ctx.snap.creator_id.as_deref().filter(|c| *c != ctx.holder)
     } else {
         None
@@ -552,6 +561,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     ok_json(json!({
         "committed": true,
         "outcome": outcome,
+        "idleYielded": is_shared_idle_yield,
         "reviewCircuitBreakerEscalated": review_breaker_escalated,
         "standbyWaitingChildren": standby_waiting_children,
         "returnedToCreator": returned_to,

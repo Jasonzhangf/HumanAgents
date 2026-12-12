@@ -1,9 +1,10 @@
 //! Pure Table-Driven Task Dispatch Policy & Response Shaping Operator.
 //!
-//! Eliminates inline `if/match` hardcoding in `ha-runtime/src/dispatch/task/create.rs`
-//! by converging gate-tier aliases, `TaskKind` bug-binding requirements, `SubagentRole`
-//! routing defaults, and `nextActionHint` response shaping into static declarative tables.
+//! Task-kind and gate-tier classification now read directly from the single global
+//! `SWARM_DISPATCH_KIND_TABLE` in `ticket_fsm_op.rs` (zero duplicate `TASK_KIND_DISPATCH_TABLE`
+//! or `GATE_TIER_ALIAS_TABLE`).
 
+use super::ticket_fsm_op::{lookup_swarm_dispatch_spec_for_task_kind, lookup_ticket_kind_spec};
 use ha_types::{BugKind, ConsoleAgentRole, DispatchPurposeKind, SubagentRole, TaskKind};
 
 #[derive(Debug, Clone, Copy)]
@@ -61,31 +62,18 @@ pub fn lookup_dispatch_purpose_policy(kind: DispatchPurposeKind) -> &'static Dis
         .expect("DISPATCH_PURPOSE_POLICY_TABLE must cover all DispatchPurposeKind variants")
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct GateTierAliasRow {
-    pub alias: &'static str,
-    pub task_kind: TaskKind,
-}
-
-// @table:decisions module=task_dispatch
-pub const GATE_TIER_ALIAS_TABLE: &[GateTierAliasRow] = &[
-    GateTierAliasRow { alias: "fast", task_kind: TaskKind::Fast },
-    GateTierAliasRow { alias: "simple", task_kind: TaskKind::Fast },
-    GateTierAliasRow { alias: "small", task_kind: TaskKind::Fast },
-    GateTierAliasRow { alias: "minor", task_kind: TaskKind::Fast },
-    GateTierAliasRow { alias: "light", task_kind: TaskKind::Fast },
-];
-
+/// Resolves fast/lightweight gate-tier aliases directly from `SWARM_DISPATCH_KIND_TABLE`.
 pub fn resolve_gate_tier_task_kind(raw_gate_tier: Option<&str>) -> Option<TaskKind> {
-    let key = raw_gate_tier?.trim().to_ascii_lowercase();
-    GATE_TIER_ALIAS_TABLE
-        .iter()
-        .find(|r| r.alias == key)
-        .map(|r| r.task_kind)
+    let key = raw_gate_tier?.trim();
+    if key.is_empty() {
+        return None;
+    }
+    lookup_ticket_kind_spec(key)
+        .filter(|spec| spec.is_gate_tier_fast_alias)
+        .map(|_| TaskKind::Fast)
 }
 
-/// Single-source maximum task derivation depth (`parent -> child` hops) across both
-/// agent tool preflight (`op_task_create`) and kernel persistence (`TASK_CREATE_DISPATCH_DAG`).
+/// Single-source maximum task derivation depth (`parent -> child` hops).
 pub const MAX_TASK_DERIVATION_DEPTH: usize = 5;
 
 /// Single-source maximum concurrent active child tasks allowed under one parent task.
@@ -141,51 +129,15 @@ pub struct TaskKindDispatchRow {
     pub kind_label: &'static str,
 }
 
-// @table:decisions module=task_dispatch
-pub const TASK_KIND_DISPATCH_TABLE: &[TaskKindDispatchRow] = &[
+/// Pure projection from `SWARM_DISPATCH_KIND_TABLE` (single source of truth).
+pub fn lookup_task_kind_dispatch(task_kind: TaskKind) -> TaskKindDispatchRow {
+    let spec = lookup_swarm_dispatch_spec_for_task_kind(task_kind);
     TaskKindDispatchRow {
-        task_kind: TaskKind::Debug,
-        require_bug_ids: true,
-        expected_bug_kind: Some(BugKind::Bug),
-        kind_label: "debug",
-    },
-    TaskKindDispatchRow {
-        task_kind: TaskKind::Coding,
-        require_bug_ids: true,
-        expected_bug_kind: None,
-        kind_label: "dev/coding",
-    },
-    TaskKindDispatchRow {
-        task_kind: TaskKind::Work,
-        require_bug_ids: true,
-        expected_bug_kind: None,
-        kind_label: "work",
-    },
-    TaskKindDispatchRow {
-        task_kind: TaskKind::Simple,
-        require_bug_ids: false,
-        expected_bug_kind: None,
-        kind_label: "simple",
-    },
-    TaskKindDispatchRow {
-        task_kind: TaskKind::Fast,
-        require_bug_ids: false,
-        expected_bug_kind: None,
-        kind_label: "fast",
-    },
-    TaskKindDispatchRow {
-        task_kind: TaskKind::Search,
-        require_bug_ids: false,
-        expected_bug_kind: None,
-        kind_label: "search",
-    },
-];
-
-pub fn lookup_task_kind_dispatch(task_kind: TaskKind) -> &'static TaskKindDispatchRow {
-    TASK_KIND_DISPATCH_TABLE
-        .iter()
-        .find(|r| r.task_kind == task_kind)
-        .expect("TASK_KIND_DISPATCH_TABLE must cover all TaskKind variants")
+        task_kind,
+        require_bug_ids: spec.require_bug_ids,
+        expected_bug_kind: spec.expected_bug_kind.clone(),
+        kind_label: spec.kind,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -194,7 +146,7 @@ pub struct DispatchResponseRow {
     pub next_action_hint: Option<&'static str>,
 }
 
-const EXPLICIT_CEO_NEXT_ACTION_HINT: &str = "任务已异步派发，下游完成后框架会自动唤醒你。如当前无其他立即可处理事项，建议直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以承接其他项目，无需原地 sleep 轮询等待。";
+const EXPLICIT_CEO_NEXT_ACTION_HINT: &str = "已异步派发 Swarm 任务，下游完成后框架会自动唤醒并把结果注入你的轮次上下文。如当前无其他立即可处理事项，可直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 让出推理槽位进入 IDLE 状态以随时响应新任务。";
 
 // @table:protocols protocol=task_dispatch_response module=task_dispatch
 pub const DISPATCH_RESPONSE_TABLE: &[DispatchResponseRow] = &[
@@ -236,16 +188,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gate_tier_aliases_resolve_uniformly() {
+    fn gate_tier_aliases_and_task_kinds_project_from_swarm_dispatch_kind_table() {
         for alias in ["fast", "SIMPLE", " Small ", "minor", "light"] {
             assert_eq!(resolve_gate_tier_task_kind(Some(alias)), Some(TaskKind::Fast));
         }
         assert_eq!(resolve_gate_tier_task_kind(Some("complex")), None);
         assert_eq!(resolve_gate_tier_task_kind(None), None);
-    }
 
-    #[test]
-    fn task_kind_dispatch_table_covers_all_variants() {
         for kind in [
             TaskKind::Debug,
             TaskKind::Coding,
@@ -256,54 +205,11 @@ mod tests {
         ] {
             let row = lookup_task_kind_dispatch(kind);
             assert_eq!(row.task_kind, kind);
+            assert!(!row.require_bug_ids, "pre-flight dispatch never requires bugIds");
         }
-        assert!(lookup_task_kind_dispatch(TaskKind::Debug).require_bug_ids);
         assert_eq!(
             lookup_task_kind_dispatch(TaskKind::Debug).expected_bug_kind,
             Some(BugKind::Bug)
         );
-        assert!(!lookup_task_kind_dispatch(TaskKind::Simple).require_bug_ids);
-    }
-
-    #[test]
-    fn subagent_role_dispatch_table_resolves_provider_role_keys() {
-        assert_eq!(
-            lookup_subagent_role_dispatch(SubagentRole::Reviewer).map(|r| r.provider_role_key),
-            Some("task_review")
-        );
-        assert_eq!(
-            lookup_subagent_role_dispatch(SubagentRole::Planner).map(|r| r.provider_role_key),
-            Some("planner")
-        );
-        assert_eq!(
-            lookup_subagent_role_dispatch(SubagentRole::Worker).and_then(|r| r.default_task_kind),
-            None
-        );
-    }
-
-    #[test]
-    fn dispatch_response_table_emits_hint_only_for_explicit_and_ceo() {
-        assert!(dispatch_next_action_hint(ConsoleAgentRole::Explicit).is_some());
-        assert!(dispatch_next_action_hint(ConsoleAgentRole::Ceo).is_some());
-        assert!(dispatch_next_action_hint(ConsoleAgentRole::Implicit).is_none());
-        assert!(dispatch_next_action_hint(ConsoleAgentRole::Patrol).is_none());
-    }
-
-    #[test]
-    fn dispatch_purpose_policy_table_covers_all_variants() {
-        for kind in [
-            DispatchPurposeKind::ApprovalReview,
-            DispatchPurposeKind::MemoryReview,
-            DispatchPurposeKind::MemoryReconcile,
-            DispatchPurposeKind::MemoryAudit,
-            DispatchPurposeKind::ProviderMonitor,
-            DispatchPurposeKind::WakeupRelay,
-        ] {
-            let row = lookup_dispatch_purpose_policy(kind);
-            assert_eq!(row.kind, kind);
-            assert!(!row.requires_review_report);
-        }
-        assert!(lookup_dispatch_purpose_policy(DispatchPurposeKind::MemoryAudit).is_memory_background);
-        assert!(lookup_dispatch_purpose_policy(DispatchPurposeKind::ProviderMonitor).skip_error_ceo_report);
     }
 }

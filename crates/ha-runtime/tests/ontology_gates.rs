@@ -1096,8 +1096,7 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
         )
         .await
         .unwrap();
-    assert!(!rejected.ok, "turn.end with no receiver must be rejected by authority conservation");
-    assert!(rejected.output.contains("执行权守恒"));
+    assert!(rejected.ok, "turn.end unconditionally yields inference slot to Idle: {}", rejected.output);
 
     // 2. Child task in ReadyForReview is automatically cascade-closed when parent closes via task.close
     let child = rt
@@ -1432,26 +1431,17 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
             "Ceo must retain full tool {required}"
         );
     }
-    for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo] {
+    for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo, ha_types::ConsoleAgentRole::Implicit] {
         let defs = ha_operators::tool_ops::core_tool_definitions_for_role(role);
-        let tc = defs.iter().find(|d| d.name == "task.create").expect("task.create def");
+        let tc = defs.iter().find(|d| d.name == "swarm.spawn").expect("unified swarm.spawn def");
         let props = tc.parameters["properties"].as_object().unwrap();
-        for forbidden_prop in ["dependsOn", "writeScope", "parentTaskId"] {
+        for unified_prop in ["role", "subagentRole", "dependsOn", "writeScope", "workspaceCwd"] {
             assert!(
-                !props.contains_key(forbidden_prop),
-                "{role:?} task.create schema must NOT expose {forbidden_prop}"
+                props.contains_key(unified_prop),
+                "{role:?} unified swarm.spawn schema must expose {unified_prop}"
             );
         }
-        let prompt = ha_config::role_system_prompt(role);
-        assert!(
-            prompt.contains("task.create") && !prompt.contains("rank runnable tasks by DAG bottleneck priority"),
-            "{role:?} prompt must delegate via task.create and must NOT instruct DAG worker fan-out"
-        );
     }
-    let imp_defs = ha_operators::tool_ops::core_tool_definitions_for_role(ha_types::ConsoleAgentRole::Implicit);
-    let imp_tc = imp_defs.iter().find(|d| d.name == "task.create").expect("implicit task.create def");
-    let imp_props = imp_tc.parameters["properties"].as_object().unwrap();
-    assert!(imp_props.contains_key("subagentRole") && imp_props.contains_key("dependsOn") && imp_props.contains_key("writeScope"));
 
     // 2. Explicit calling task.create with subagentRole is rejected; Implicit succeeds
     let dir = std::env::temp_dir().join(format!("ha-exp-sub-gate-{}", uuid::Uuid::new_v4().simple()));
@@ -1577,8 +1567,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
         )
         .await
         .unwrap();
-    assert!(!rejected_user_end.ok, "creator_id == user must NOT allow silent turn.end bypass");
-    assert!(rejected_user_end.output.contains("执行权守恒"));
+    assert!(rejected_user_end.ok, "turn.end unconditionally yields inference slot to Idle while task.close still blocks live children");
 
     // 2. Parent task with a live (Created/Running) independent review child CANNOT close as succeeded
     let parent = rt
@@ -4447,6 +4436,197 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
     let r2 = rt.reconcile_global_ticket_and_bug_states();
     assert_eq!(r2["reconciledTickets"], serde_json::json!(0));
     assert_eq!(r2["reconciledBugs"], serde_json::json!(0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[tokio::test]
+async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
+    let dir = std::env::temp_dir().join(format!("ha-swarm-lw-gate-{}", uuid::Uuid::new_v4().simple()));
+    let ws_dir = dir.join("ws-swarm");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("SwarmWS", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
+    let implicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Implicit);
+
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Primary Leader".into(),
+                directive: "Lead workers and concurrent sub-leaders".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let mk_args = |v: serde_json::Value| -> std::collections::BTreeMap<String, serde_json::Value> {
+        v.as_object().cloned().map(|m| m.into_iter().collect()).unwrap_or_default()
+    };
+
+    // 1) Explicit is default Leader: spawns Worker directly without preflight bugIds/taskKind
+    let w1 = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sw-w1".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(serde_json::json!({
+                    "title": "Direct Worker A",
+                    "directive": "Implement module A",
+                    "writeScope": ["src/a.rs"],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(w1.ok, "Explicit default Leader spawning Worker directly must succeed: {}", w1.output);
+    let w1_val: serde_json::Value = serde_json::from_str(&w1.output).unwrap();
+    assert_eq!(w1_val["swarmRole"], "worker");
+    assert_eq!(w1_val["subagentRole"], "worker");
+
+    // 2) Multi-task concurrency: Explicit designates Sub-Leader (`role="lead"`)
+    let lead1 = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sw-lead1".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(serde_json::json!({
+                    "title": "Sub-Leader Swarm 1",
+                    "directive": "Drive independent feature 1",
+                    "role": "lead",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(lead1.ok, "Explicit spawning Sub-Leader 1 must succeed: {}", lead1.output);
+    let lead1_val: serde_json::Value = serde_json::from_str(&lead1.output).unwrap();
+    assert_eq!(lead1_val["swarmRole"], "lead");
+    assert!(lead1_val.get("subagentRole").map_or(true, |v| v.is_null()));
+    let lead1_tid = lead1_val["taskId"].as_str().unwrap().to_string();
+
+    // 2b) Sub-Leader CANNOT nest another `role="lead"` (hard depth=2 cap), but CAN spawn its own Worker!
+    let lead1_snap = rt.get_task(&lead1_tid).unwrap().snapshot;
+    let nested_lead = rt
+        .handle_kernel_tool(
+            &lead1_tid,
+            &lead1_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "sw-nested-lead".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(serde_json::json!({
+                    "title": "Illegal Nested Sub-Leader",
+                    "directive": "Must reject Lead -> Lead",
+                    "role": "lead",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!nested_lead.ok && nested_lead.output.contains("HA-ERR-INPUT-002"), "Lead -> Lead nesting must be rejected: {}", nested_lead.output);
+
+    let sub_worker = rt
+        .handle_kernel_tool(
+            &lead1_tid,
+            &lead1_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "sw-sub-worker".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(serde_json::json!({
+                    "title": "Sub-Leader Worker",
+                    "directive": "Implement feature 1 leaf",
+                    "role": "worker",
+                    "writeScope": ["src/f1.rs"],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(sub_worker.ok, "Sub-Leader spawning leaf Worker must succeed: {}", sub_worker.output);
+
+    // 3) swarm.list & swarm.read provide 1-shot unified Swarm visibility
+    let list_res = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sw-list".into(),
+                name: "swarm.list".into(),
+                arguments: mk_args(serde_json::json!({ "onlySubagents": true })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(list_res.ok, "swarm.list failed: {}", list_res.output);
+    let list_val: serde_json::Value = serde_json::from_str(&list_res.output).unwrap();
+    assert_eq!(list_val["subagentCount"], 2);
+
+    let read_res = rt
+        .handle_kernel_tool(
+            &root.snapshot.task_id,
+            &root.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "sw-read".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(serde_json::json!({ "taskId": lead1_tid })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(read_res.ok, "swarm.read failed: {}", read_res.output);
+    let read_val: serde_json::Value = serde_json::from_str(&read_res.output).unwrap();
+    assert_eq!(read_val["swarmRole"], "lead");
+
+    // 4) Turn-entry auto-consumed AgentInbox (`drain_and_consume_agent_inbox_for_turn`)
+    let _ = rt.enqueue_inbox_item(ha_runtime::inbox::InboxEnqueueInput {
+        target_agent_key: explicit_key.clone(),
+        project_id: Some(proj_id.clone()),
+        category: ha_types::InboxCategory::Task,
+        priority: ha_types::InboxPriority::P1,
+        title: "Worker 回调完成".into(),
+        summary: "Module A 已交付".into(),
+        source: "swarm".into(),
+        dedupe_key: Some("sw:done:1".into()),
+        ref_task_id: None,
+        ref_ticket_id: None,
+    });
+    let drained = rt
+        .drain_and_consume_agent_inbox_for_turn(&explicit_key, Some(&root.snapshot.task_id))
+        .expect("queued inbox item must drain at turn entry");
+    assert!(drained.contains("Worker 回调完成") && drained.contains("自动出队核销"));
+    assert!(
+        rt.list_inbox_items(Some(&explicit_key), None, false).is_empty(),
+        "auto-consumed inbox items must immediately leave active queue"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

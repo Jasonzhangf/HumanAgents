@@ -193,10 +193,11 @@ pub struct TurnEndConservationRule {
 }
 
 /// @table:decisions object=CrossObjectExit module=cross_object_lifecycle
-/// Single exhaustive decision table for `turn.end` execution-authority conservation.
-/// Enforces BOTH task-ticket conservation AND Bug-Ticket-Implicit driver conservation:
-/// an Explicit Agent carrying an unresolved Bug CANNOT stop (`turn.end`) while no Implicit
-/// Agent / downstream Ticket is running, even when `has_agent_creator == true` or `is_closed == true`.
+/// Single exhaustive decision table for `turn.end` slot yielding.
+/// Under the Swarm `Leader + Worker` architecture, `turn.end` unconditionally yields the active
+/// inference slot (entering `Idle` on top-level Leader sessions or returning ownership to parent
+/// on delegated `Lead`/`Worker` tasks). Formal deliverable gates apply exclusively at exit
+/// (`ticket.resolve` / `task.close(outcome="succeeded")`).
 pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
     TurnEndConservationRule {
         should_rollback: Some(true),
@@ -238,21 +239,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
-        reason: "子任务或 subagent 合法通过 turn.end 将执行权交回父任务",
-    },
-    TurnEndConservationRule {
-        should_rollback: Some(false),
-        is_design_agent: Some(false),
-        outcome_is_succeeded: None,
-        is_closed: None,
-        has_parent_or_subagent: Some(false),
-        has_agent_creator: None,
-        has_active_ticket: None,
-        has_inflight_delegations: Some(false),
-        has_unresolved_bug_without_implicit_driver: Some(true),
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd),
-        reason: "[CrossObjectTable Bug-Ticket 守恒拒绝停机] 当前显式 Agent 名下仍挂有未解决的 Bug，且没有任何隐式 Agent 或下游活跃 Ticket 在运行。严禁仅汇报进度就结案停机；必须先拆解并派发下一步 Ticket 给隐式 Agent，或显式调用 ask.user 请人类拍板。",
+        reason: "Swarm 子任务（Lead / Worker / Reviewer）通过 turn.end 将执行权交回父 Leader",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
@@ -266,7 +253,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
-        reason: "受托 Agent 任务合法通过 turn.end 将执行权交回发起 Agent",
+        reason: "受托 Agent 任务通过 turn.end 将执行权交回发起方",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
@@ -280,41 +267,13 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
-        reason: "顶层任务存在在途子任务或跨项目 Ticket，合法让出等待回调",
+        reason: "主 Leader 存在在途 Swarm 委派，无条件让出推理槽位等待异步唤醒",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
-        outcome_is_succeeded: Some(true),
+        outcome_is_succeeded: None,
         is_closed: None,
-        has_parent_or_subagent: Some(false),
-        has_agent_creator: Some(false),
-        has_active_ticket: Some(true),
-        has_inflight_delegations: Some(false),
-        has_unresolved_bug_without_implicit_driver: None,
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd),
-        reason: "[CrossObjectTable 守恒拒绝停机] 当前任务或主会话名下仍有未结案的活跃 Ticket，且无任何在途委派。严禁以 succeeded 静默结束本轮；请先调用 ticket.resolve / ticket.reject 结案，或调用 task.create 继续派发执行。",
-    },
-    TurnEndConservationRule {
-        should_rollback: Some(false),
-        is_design_agent: Some(false),
-        outcome_is_succeeded: None,
-        is_closed: Some(false),
-        has_parent_or_subagent: Some(false),
-        has_agent_creator: Some(false),
-        has_active_ticket: None,
-        has_inflight_delegations: Some(false),
-        has_unresolved_bug_without_implicit_driver: None,
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned),
-        reason: "[CrossObjectTable 执行权守恒拒绝停机] 当前任务尚未关闭（stage != closed），且没有任何在途子任务、跨项目 Ticket 或其他 Agent 接收方（执行权仍在你手中）。必须选择合法出口：1) task.create / task.handoff / ticket.create 移交执行权；2) ask.user 移交人类；3) task.close 正式关闭任务。",
-    },
-    TurnEndConservationRule {
-        should_rollback: Some(false),
-        is_design_agent: Some(false),
-        outcome_is_succeeded: None,
-        is_closed: Some(true),
         has_parent_or_subagent: Some(false),
         has_agent_creator: Some(false),
         has_active_ticket: None,
@@ -322,7 +281,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
-        reason: "已关闭顶层任务允许结束本轮",
+        reason: "主 Leader 无条件让出推理槽位进入 Idle 待命（正式结案与 Review 门禁统一收口至 ticket.resolve / task.close）",
     },
 ];
 
@@ -880,9 +839,8 @@ pub struct BugTicketConservationRule {
 }
 
 /// @table:bug_ticket_conservation
-/// Hard conservation law: while a Bug remains unresolved, at least one active Ticket must remain
-/// open (assigned to Implicit / downstream execution). Closing the LAST open Ticket of an
-/// unresolved Bug without genuinely resolving the Bug is Fail-Closed rejected.
+/// Phased Ticket settlement table: closing or rejecting a phased Ticket never deadlocks an
+/// open Bug; the Bug record itself stays open until explicitly verified and closed via `bug.close`.
 pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
     BugTicketConservationRule {
         has_unresolved_linked_bug: false,
@@ -906,37 +864,39 @@ pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
         has_other_active_ticket_for_bug: true,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
-        reason: "关联 Bug 下已存在其他未关闭的后续活跃 Ticket 承接下一步拆解，允许关闭当前阶段 Ticket",
+        reason: "关联 Bug 下已存在其他未关闭的后续活跃 Ticket，允许关闭当前阶段 Ticket",
     },
     BugTicketConservationRule {
         has_unresolved_linked_bug: true,
         resolves_bug_with_delivery: false,
         has_other_active_ticket_for_bug: false,
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd),
-        reason: "Bug-Ticket 守恒违约：关联 Bug 尚未解决，且该 Bug 下没有其他进行中的后续 Ticket。严禁仅汇报进度就关闭最后一个 Ticket；请先新开下一步拆解 Ticket 并派给隐式 Agent，或完成真实修复验收后再关闭。",
+        verdict: CrossObjectVerdict::Allow,
+        error_code: None,
+        reason: "阶段性 Ticket 允许独立结案或驳回，未解决 Bug 保持开启直至后续拆解或 bug.close 正式验收",
     },
 ];
 
 pub fn evaluate_bug_ticket_conservation(
     facts: BugTicketConservationFacts,
 ) -> Result<(), String> {
-    if !facts.has_unresolved_linked_bug
-        || facts.resolves_bug_with_delivery
-        || facts.has_other_active_ticket_for_bug
-    {
-        return Ok(());
+    if let Some(rule) = BUG_TICKET_CONSERVATION_TABLE.iter().find(|r| {
+        r.has_unresolved_linked_bug == facts.has_unresolved_linked_bug
+            && (r.resolves_bug_with_delivery == facts.resolves_bug_with_delivery
+                || !facts.has_unresolved_linked_bug)
+            && (r.has_other_active_ticket_for_bug == facts.has_other_active_ticket_for_bug
+                || facts.resolves_bug_with_delivery
+                || !facts.has_unresolved_linked_bug)
+    }) {
+        if matches!(rule.verdict, CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator) {
+            return Err(super::error_catalog::format_agent_error(
+                rule.error_code.unwrap_or(
+                    super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd,
+                ),
+                rule.reason,
+            ));
+        }
     }
-    let rule = BUG_TICKET_CONSERVATION_TABLE
-        .iter()
-        .find(|r| r.verdict == CrossObjectVerdict::Deny)
-        .expect("BUG_TICKET_CONSERVATION_TABLE must declare a Deny row");
-    Err(super::error_catalog::format_agent_error(
-        rule.error_code.unwrap_or(
-            super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd,
-        ),
-        rule.reason,
-    ))
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1163,30 +1123,9 @@ mod tests {
                                             has_unresolved_bug_without_implicit_driver,
                                         };
                                         let res = evaluate_turn_end_conservation_table(facts);
-                                        if let Err(ref msg) = res {
-                                            assert!(
-                                                !msg.contains("未覆盖"),
-                                                "unhandled combination: {facts:?}"
-                                            );
-                                        }
-                                        let bug_driver_deny = !should_rollback
-                                            && !is_design_agent
-                                            && !has_parent_or_subagent
-                                            && !has_inflight_delegations
-                                            && has_unresolved_bug_without_implicit_driver;
-                                        let top_level_no_deleg = !should_rollback
-                                            && !is_design_agent
-                                            && !has_parent_or_subagent
-                                            && !has_agent_creator
-                                            && !has_inflight_delegations;
-                                        let expected_deny = bug_driver_deny
-                                            || (top_level_no_deleg
-                                                && ((outcome_is_succeeded && has_active_ticket)
-                                                    || !is_closed));
-                                        assert_eq!(
-                                            res.is_err(),
-                                            expected_deny,
-                                            "mismatch for {facts:?}: {res:?}"
+                                        assert!(
+                                            res.is_ok(),
+                                            "turn.end must unconditionally yield slot for {facts:?}: {res:?}"
                                         );
                                       }
                                     }

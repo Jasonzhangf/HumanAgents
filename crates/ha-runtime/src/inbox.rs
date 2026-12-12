@@ -426,8 +426,120 @@ impl KernelRuntime {
         reclaimed_ids.len()
     }
 
-    /// Formats an agent's current priority-sorted pending task bar (`Queued` items) for injection
-    /// into its turn context so the agent sees all queued items and decides which to claim.
+    /// Atomically drains and acknowledges all `Queued` inbox items targeting `agent_key` at turn
+    /// entry via `InboxFSM`, eliminating manual `inbox.list -> inbox.claim -> inbox.complete`
+    /// round-trips while preserving deferred-task and ticket-triage lifecycle bridges.
+    pub fn drain_and_consume_agent_inbox_for_turn(
+        &self,
+        agent_key: &str,
+        consumer_task_id: Option<&str>,
+    ) -> Option<String> {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let (mut consumed, snapshot) = {
+            let mut st = self.write_state();
+            let mut consumed = Vec::new();
+            for it in &mut st.agent_inbox {
+                if it.target_agent_key != agent_key || it.status != InboxItemStatus::Queued {
+                    continue;
+                }
+                if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                    it.status,
+                    ha_operators::fsm::InboxOp::Complete,
+                ) {
+                    it.status = next_st;
+                    if it.claimed_by_task_id.is_none() {
+                        it.claimed_by_task_id = consumer_task_id.map(ToString::to_string);
+                    }
+                    if it.claimed_at.is_none() {
+                        it.claimed_at = Some(now.clone());
+                    }
+                    it.updated_at = now.clone();
+                    consumed.push(it.clone());
+                }
+            }
+            if consumed.is_empty() {
+                return None;
+            }
+            (consumed, st.agent_inbox.clone())
+        };
+        sort_inbox_items(&mut consumed);
+        save_agent_inbox(&self.config.data_root, &snapshot);
+
+        for it in &consumed {
+            if let Some(ref tid) = it.ref_task_id {
+                if consumer_task_id != Some(tid.as_str()) {
+                    let is_created = {
+                        let st = self.read_state();
+                        st.tasks.get(tid).is_some_and(|t| {
+                            !t.archived
+                                && t.stage != Some(ha_types::TaskStage::Closed)
+                                && t.status == ha_types::TaskStatus::Created
+                        })
+                    };
+                    if is_created {
+                        let _ = self.enqueue_without_drain(tid);
+                    }
+                }
+            }
+            if let Some(ref tkt_id) = it.ref_ticket_id {
+                let is_open = self
+                    .list_structured_tickets(None)
+                    .into_iter()
+                    .any(|t| t.ticket_id == *tkt_id && t.status == ha_types::TicketStatus::Open);
+                if is_open {
+                    let _ = self.update_structured_ticket(
+                        tkt_id,
+                        agent_key,
+                        Some(ha_types::TicketStatus::Triaged),
+                        None,
+                        Some("轮次入口自动出队核销（swarm-updates）"),
+                    );
+                }
+            }
+        }
+        self.broadcast_update(
+            "inbox.updated",
+            json!({
+                "action": "auto_consumed",
+                "agentKey": agent_key,
+                "ids": consumed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            }),
+        );
+
+        let mut lines = Vec::with_capacity(consumed.len() + 2);
+        lines.push(format!(
+            "## Swarm 异步回调与通知（共 {} 项 · 已在轮次入口自动出队核销，无需调用 inbox 工具）",
+            consumed.len()
+        ));
+        for it in consumed.iter().take(24) {
+            let prio = format!("{:?}", it.priority);
+            let snippet: String = it.summary.chars().take(180).collect();
+            let mut refs = Vec::new();
+            if let Some(ref tid) = it.ref_task_id {
+                refs.push(format!("taskId={tid}"));
+            }
+            if let Some(ref tkt) = it.ref_ticket_id {
+                refs.push(format!("ticketId={tkt}"));
+            }
+            let ref_suffix = if refs.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", refs.join(", "))
+            };
+            lines.push(format!(
+                "- [{} · {}] {}{} — {}",
+                prio,
+                it.category.label(),
+                it.title,
+                ref_suffix,
+                snippet.replace('\n', " ")
+            ));
+        }
+        Some(lines.join("\n"))
+    }
+
+    /// Formats an agent's current priority-sorted pending task bar (`Queued` items) for read-only
+    /// diagnostic previews without mutating state.
     pub fn format_agent_inbox_prompt_section(&self, agent_key: &str) -> Option<String> {
         let items: Vec<AgentInboxItem> = self
             .list_inbox_items(Some(agent_key), None, false)
@@ -437,15 +549,11 @@ impl KernelRuntime {
         if items.is_empty() {
             return None;
         }
-        let mut lines = Vec::with_capacity(items.len() + 3);
+        let mut lines = Vec::with_capacity(items.len() + 2);
         lines.push(format!(
-            "## 当前任务栏待认领队列（共 {} 项 · 按优先级 P0 > P1 > P2 > P3 排序）",
+            "## 当前挂起异步事件队列（共 {} 项 · P0 > P1 > P2 > P3）",
             items.len()
         ));
-        lines.push(
-            "你可以同时查看全部待办，并自主决定先调用 `inbox.claim(ids=[...])` 认领哪一项或合并/并发认领哪几项；未认领项会继续留在任务栏等待，处理完后调用 `inbox.complete(ids=[...])` 结清。优先处理 `resource`（资源异常）和 `approval`（审批/请示）类 P0 事项。"
-                .to_string(),
-        );
         for it in items.iter().take(20) {
             let prio = format!("{:?}", it.priority);
             let snippet: String = it.summary.chars().take(120).collect();

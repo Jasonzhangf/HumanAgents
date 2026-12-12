@@ -1,14 +1,13 @@
-//! Pure Table-Driven Turn Tool Policy Operator (Single Source of Truth for Role/Turn Tool
-//! Visibility & Authorization).
+//! Pure Table-Driven Turn Tool Policy Projection (Zero Secondary `TOOL_POLICY_TABLE`).
 //!
-//! Converges three sites onto ONE static `TOOL_POLICY_TABLE`:
-//! 1. Static/debug tool schema resolution (`resolve_role_tool_definitions` / `debug_context_projection`)
-//! 2. Turn-entry tool list assembly (`resolve_turn_tool_policy` — fixed ONCE per turn to preserve KV Cache!)
-//! 3. Runtime tool-call authorization (`authorize_turn_tool_calls` in `tool_exec.rs`)
+//! Projects role, subagent, and design-agent tool schemas and runtime call authorization
+//! strictly from the global single-source `ha_config::OPERATION_CONTRACT_TABLE` (`RoleSurfaceMask`).
 
 use super::EnabledOp;
-use crate::tool_ops::core_tool_definitions_for_role;
-use ha_config::{default_allowed_tools, read_only_subagent_tools};
+use crate::tool_ops::core_tool_definitions;
+use ha_config::{
+    authorized_tools_for_mask, lookup_op_contract, model_exposed_tools_for_mask, RoleSurfaceMask,
+};
 use ha_types::{ConsoleAgentRole, SubagentRole, ToolCall, ToolDefinition, ToolResult};
 
 pub use ha_config::{
@@ -17,8 +16,6 @@ pub use ha_config::{
 };
 
 const DESIGN_WRITE_TOOLS: &[&str] = &["write_file", "edit_file", "file.write", "file.edit"];
-const AUDITOR_DENIED_TOOLS: &[&str] = &["ask.agent", "ask.user", "permission.request"];
-const REVIEWER_DENIED_TOOLS: &[&str] = &["ask.user", "permission.request"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolPolicyProfile {
@@ -30,93 +27,41 @@ pub enum ToolPolicyProfile {
     StandardRole,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ToolPolicyRule {
-    profile: ToolPolicyProfile,
-    source_role_override: Option<ConsoleAgentRole>,
-    explicit_allowed: Option<&'static [&'static str]>,
-    denied_tools: &'static [&'static str],
-    allow_ask_user_base: bool,
-}
-
-const TOOL_POLICY_TABLE: &[ToolPolicyRule] = &[
-    ToolPolicyRule {
-        profile: ToolPolicyProfile::DesignAuthor,
-        source_role_override: Some(ConsoleAgentRole::Implicit),
-        explicit_allowed: Some(DESIGN_AUTHOR_ALLOWED_TOOLS),
-        denied_tools: &[],
-        allow_ask_user_base: true,
-    },
-    ToolPolicyRule {
-        profile: ToolPolicyProfile::DesignReadOnly,
-        source_role_override: Some(ConsoleAgentRole::Implicit),
-        explicit_allowed: Some(DESIGN_READONLY_ALLOWED_TOOLS),
-        denied_tools: &[],
-        allow_ask_user_base: true,
-    },
-    ToolPolicyRule {
-        profile: ToolPolicyProfile::AuditorSubagent,
-        source_role_override: Some(ConsoleAgentRole::Implicit),
-        explicit_allowed: None,
-        denied_tools: AUDITOR_DENIED_TOOLS,
-        allow_ask_user_base: false,
-    },
-    ToolPolicyRule {
-        profile: ToolPolicyProfile::ReviewerSubagent,
-        source_role_override: Some(ConsoleAgentRole::Implicit),
-        explicit_allowed: None,
-        denied_tools: REVIEWER_DENIED_TOOLS,
-        allow_ask_user_base: false,
-    },
-    ToolPolicyRule {
-        profile: ToolPolicyProfile::PlannerSubagent,
-        source_role_override: Some(ConsoleAgentRole::Implicit),
-        explicit_allowed: None,
-        denied_tools: &[],
-        allow_ask_user_base: true,
-    },
-    ToolPolicyRule {
-        profile: ToolPolicyProfile::StandardRole,
-        source_role_override: None,
-        explicit_allowed: None,
-        denied_tools: &[],
-        allow_ask_user_base: true,
-    },
-];
-
-fn lookup_policy_rule(profile: ToolPolicyProfile) -> &'static ToolPolicyRule {
-    TOOL_POLICY_TABLE
-        .iter()
-        .find(|r| r.profile == profile)
-        .unwrap_or(&TOOL_POLICY_TABLE[TOOL_POLICY_TABLE.len() - 1])
-}
-
-fn classify_policy_profile(
+fn classify_surface_mask(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
     is_design_agent: bool,
     has_write_scope: bool,
-) -> (ToolPolicyProfile, Option<SubagentRole>) {
+) -> (ToolPolicyProfile, RoleSurfaceMask) {
     if is_design_agent {
-        let profile = if has_write_scope {
-            ToolPolicyProfile::DesignAuthor
+        return if has_write_scope {
+            (ToolPolicyProfile::DesignAuthor, RoleSurfaceMask::DESIGN_AUTHOR)
         } else {
-            ToolPolicyProfile::DesignReadOnly
+            (ToolPolicyProfile::DesignReadOnly, RoleSurfaceMask::DESIGN_READONLY)
         };
-        return (profile, None);
     }
     let effective_subagent = if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
         None
     } else {
         subagent_role
     };
-    let profile = match effective_subagent {
-        Some(SubagentRole::Auditor) => ToolPolicyProfile::AuditorSubagent,
-        Some(SubagentRole::Reviewer) => ToolPolicyProfile::ReviewerSubagent,
-        Some(SubagentRole::Planner) => ToolPolicyProfile::PlannerSubagent,
-        _ => ToolPolicyProfile::StandardRole,
-    };
-    (profile, effective_subagent)
+    match effective_subagent {
+        Some(SubagentRole::Auditor) => (ToolPolicyProfile::AuditorSubagent, RoleSurfaceMask::SUB_AUDITOR),
+        Some(SubagentRole::Reviewer) => (ToolPolicyProfile::ReviewerSubagent, RoleSurfaceMask::SUB_REVIEWER),
+        Some(SubagentRole::Planner) => (ToolPolicyProfile::PlannerSubagent, RoleSurfaceMask::SUB_PLANNER),
+        Some(SubagentRole::Worker) => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::SUB_WORKER),
+        None => {
+            let mask = match role {
+                ConsoleAgentRole::Ceo => RoleSurfaceMask::CEO,
+                ConsoleAgentRole::Explicit => RoleSurfaceMask::EXPLICIT,
+                ConsoleAgentRole::Patrol => RoleSurfaceMask::PATROL,
+                ConsoleAgentRole::Implicit => RoleSurfaceMask::IMPLICIT,
+                ConsoleAgentRole::Memory => RoleSurfaceMask::MEMORY,
+                ConsoleAgentRole::Auditor => RoleSurfaceMask::AUDITOR,
+            };
+            (ToolPolicyProfile::StandardRole, mask)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -146,55 +91,46 @@ pub enum TurnToolAuthDecision {
     Denied(ToolResult),
 }
 
-/// Pure table-driven single source of truth for resolving role/subagent tool definitions.
+/// Resolves model-visible `ToolDefinition`s directly from `OPERATION_CONTRACT_TABLE`.
 pub fn resolve_role_tool_definitions(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
 ) -> Vec<ToolDefinition> {
-    let (profile, effective_subagent) = classify_policy_profile(role, subagent_role, false, false);
-    let rule = lookup_policy_rule(profile);
-    let allowed = rule.explicit_allowed.unwrap_or_else(|| {
-        effective_subagent
-            .and_then(read_only_subagent_tools)
-            .unwrap_or_else(|| default_allowed_tools(role))
-    });
-    let tool_source_role = rule.source_role_override.unwrap_or(role);
-    core_tool_definitions_for_role(tool_source_role)
+    let (_profile, mask) = classify_surface_mask(role, subagent_role, false, false);
+    let model_visible = model_exposed_tools_for_mask(mask);
+    core_tool_definitions()
         .into_iter()
-        .filter(|t| allowed.contains(&t.name.as_str()) && !rule.denied_tools.contains(&t.name.as_str()))
+        .filter(|t| model_visible.contains(&t.name.as_str()))
         .collect()
 }
 
-/// Pure table-driven single source of truth computed ONCE at turn entry (preserves KV Cache).
+/// Computed ONCE at turn entry (preserves KV Cache), projecting model-exposed tools (`MODEL_TOOLS_*`)
+/// while retaining legacy compatibility aliases in `allowed_names` (`TOOLS_*`).
 pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPolicy {
-    let (profile, effective_subagent) = classify_policy_profile(
+    let (profile, mask) = classify_surface_mask(
         input.role,
         input.subagent_role,
         input.is_design_agent,
         !input.write_scope.is_empty(),
     );
-    let rule = lookup_policy_rule(profile);
-    let allowed_names: &'static [&'static str] = rule.explicit_allowed.unwrap_or_else(|| {
-        effective_subagent
-            .and_then(read_only_subagent_tools)
-            .unwrap_or_else(|| default_allowed_tools(input.role))
-    });
-    let tool_source_role = rule.source_role_override.unwrap_or(input.role);
-    let allow_ask_user = input.is_active_ceo_node && rule.allow_ask_user_base;
+    let allowed_names = authorized_tools_for_mask(mask);
+    let model_visible = model_exposed_tools_for_mask(mask);
+    let allow_ask_user = input.is_active_ceo_node && allowed_names.contains(&"ask.user");
 
-    let tools = core_tool_definitions_for_role(tool_source_role)
+    let tools = core_tool_definitions()
         .into_iter()
         .filter(|t| {
-            allowed_names.contains(&t.name.as_str())
-                && !rule.denied_tools.contains(&t.name.as_str())
-                && (allow_ask_user || t.name != "ask.user")
+            model_visible.contains(&t.name.as_str())
+                && (input.is_active_ceo_node
+                    || !lookup_op_contract(&t.name)
+                        .is_some_and(|r| r.requires_active_ceo_node))
         })
         .collect();
 
     TurnToolPolicy {
         profile,
         allowed_names,
-        denied_names: rule.denied_tools,
+        denied_names: &[],
         is_design_agent: input.is_design_agent,
         is_reviewer_subagent: profile == ToolPolicyProfile::ReviewerSubagent,
         is_auditor_subagent: profile == ToolPolicyProfile::AuditorSubagent,
@@ -213,7 +149,6 @@ pub fn enabled_turn_tools(policy: &TurnToolPolicy) -> Vec<EnabledOp<String>> {
 }
 
 /// Pure runtime tool-call authorization executed BEFORE parallel/sequential batch planning.
-/// Reads strictly from the resolved `TurnToolPolicy` table entry.
 pub fn authorize_turn_tool_calls(
     tool_calls: &[ToolCall],
     policy: &TurnToolPolicy,
@@ -253,9 +188,11 @@ pub fn authorize_turn_tool_calls(
                     }),
                 );
             }
+            let requires_ceo_node = lookup_op_contract(&call.name)
+                .is_some_and(|r| r.requires_active_ceo_node);
             let denied_by_table = !policy.allowed_names.contains(&call.name.as_str())
                 || policy.denied_names.contains(&call.name.as_str())
-                || (!policy.allow_ask_user && call.name == "ask.user");
+                || (!policy.allow_ask_user && (call.name == "ask.user" || requires_ceo_node));
             if denied_by_table {
                 let allowed_preview: Vec<&str> = policy.allowed_names.iter().copied().take(16).collect();
                 return (
@@ -293,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_tool_policy_converges_design_reviewer_and_remote_node_rules() {
+    fn turn_tool_policy_projects_from_single_operation_contract_table_with_alias_compat() {
         let design_ro = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Implicit,
             subagent_role: None,
@@ -342,6 +279,32 @@ mod tests {
         );
         assert!(matches!(auth_ok[0].1, TurnToolAuthDecision::Allowed(_)));
         assert!(matches!(auth_ok[1].1, TurnToolAuthDecision::Denied(_)));
+
+        // Explicit exposes canonical Swarm primitives to LLM, hides inbox.claim/task.create clutter,
+        // while runtime authorization still accepts legacy `task.create` / `inbox.claim` aliases!
+        let explicit_pol = resolve_turn_tool_policy(&TurnToolPolicyInput {
+            role: ConsoleAgentRole::Explicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+        });
+        for canonical in ["swarm.spawn", "swarm.send", "swarm.list", "swarm.read"] {
+            assert!(
+                explicit_pol.tools.iter().any(|t| t.name == canonical),
+                "Explicit LLM schema must expose `{canonical}`"
+            );
+        }
+        for hidden in ["task.create", "inbox.claim", "inbox.complete", "comm.send", "scope.status"] {
+            assert!(
+                !explicit_pol.tools.iter().any(|t| t.name == hidden),
+                "Explicit LLM schema must hide legacy/clutter tool `{hidden}`"
+            );
+            assert!(
+                explicit_pol.allowed_names.contains(&hidden),
+                "Explicit runtime authorization must still permit legacy alias `{hidden}`"
+            );
+        }
 
         let remote_explicit = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,

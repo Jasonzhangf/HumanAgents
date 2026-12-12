@@ -111,12 +111,128 @@ pub(super) fn op_comm_inbox(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     ok_json(json!({ "agentKey": ctx.holder, "count": msgs.len(), "messages": msgs }))
 }
 
+pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        if let Some(target_tid) = ctx.args.trimmed("taskId") {
+            let msg = ctx
+                .args
+                .alias_trimmed(&["message", "directive", "body"])
+                .ok_or_else(|| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "swarm.send 指定 taskId 时必须提供非空 message（或 directive/body）内容。",
+                    )
+                })?;
+            let existing = ctx.rt.get_task(target_tid).ok_or_else(|| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                    &format!("unknown task: {target_tid}"),
+                )
+            })?;
+            let delivery_mode = ctx
+                .args
+                .trimmed("deliveryMode")
+                .map(str::to_ascii_lowercase);
+            let status = existing.snapshot.status;
+            if matches!(status, ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting)
+                && target_tid != ctx.task_id
+            {
+                if delivery_mode.as_deref() == Some("queue") {
+                    let _ = ctx.rt.record_task_input(
+                        target_tid,
+                        msg,
+                        "comm_send",
+                        None,
+                        &[],
+                        false,
+                    );
+                    if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
+                        ctx.rt
+                            .write_state()
+                            .tasks
+                            .insert(target_tid.to_string(), rebuilt);
+                    }
+                    return ok_json(json!({
+                        "sent": true,
+                        "queued": true,
+                        "deliveryMode": "queue",
+                        "taskId": target_tid,
+                    }));
+                }
+                let steered = ctx
+                    .rt
+                    .steer_task(target_tid, msg, Vec::new())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return ok_json(json!({
+                    "sent": true,
+                    "steered": true,
+                    "deliveryMode": "steer",
+                    "taskId": target_tid,
+                    "task": steered,
+                }));
+            }
+            let _ = ctx.rt.record_task_input(target_tid, msg, "comm_send", None, &[], false);
+            if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
+                ctx.rt
+                    .write_state()
+                    .tasks
+                    .insert(target_tid.to_string(), rebuilt);
+            }
+            if matches!(status, ha_types::TaskStatus::Created | ha_types::TaskStatus::Queued) {
+                if status == ha_types::TaskStatus::Created {
+                    let _ = ctx.rt.enqueue(target_tid);
+                }
+                return ok_json(json!({
+                    "sent": true,
+                    "queued": true,
+                    "taskId": target_tid,
+                }));
+            }
+            let can_wake = ctx.args.bool_or("wake", true);
+            if can_wake {
+                let is_manager = ha_operators::fsm::lookup_role_policy_for_key(
+                    ctx.holder,
+                    None,
+                    false,
+                )
+                .can_force_reopen_or_resume
+                    || existing.snapshot.parent_task_id.as_deref() == Some(ctx.task_id)
+                    || existing.snapshot.creator_id.as_deref() == Some(ctx.holder);
+                if existing.snapshot.archived && is_manager {
+                    let _ = ctx.rt.set_task_archived(target_tid, false);
+                }
+                if (existing.snapshot.stage == Some(TaskStage::Closed)
+                    || existing.snapshot.status.is_terminal())
+                    && is_manager
+                {
+                    ctx.rt
+                        .reopen_task_by_actor(target_tid, ctx.holder)
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    let _ = ctx.rt.resume_task_by_actor(target_tid, ctx.holder);
+                }
+            }
+            return ok_json(json!({
+                "sent": true,
+                "resumed": can_wake,
+                "taskId": target_tid,
+            }));
+        }
+        op_comm_send(ctx).await
+    })
+}
+
 pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         let to = ctx
             .args
             .alias_str(&["toAgentKey", "toAddress", "to"])
             .unwrap_or(DEFAULT_CEO_AGENT_KEY);
+        let msg_body = ctx
+            .args
+            .alias_str(&["body", "message", "directive"])
+            .unwrap_or("");
         if let Some((remote_dev_id, remote_nick, resolved_target_key)) =
             ctx.rt.resolve_machine_workspace_address(to)
         {
@@ -124,7 +240,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "fromAgentKey": ctx.holder,
                 "toAgentKey": resolved_target_key,
                 "subject": ctx.args.str_or("subject", "跨机器消息"),
-                "body": ctx.args.str_or("body", ""),
+                "body": msg_body,
             });
             let res = ctx
                 .rt
@@ -144,7 +260,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let target_proj_str = ha_types::project_id_from_agent_key(to);
         let is_cross_proj = !target_proj_str.is_empty() && target_proj_str != caller_proj;
         let auto_fix = ctx.args.bool_or("autoFix", false);
-        let wake = ctx.args.bool_or("wake", false);
+        let wake = ctx.args.bool_or("wake", ctx.call.name == "swarm.send");
         let target_role = ha_types::ConsoleAgentRole::from_agent_key(to);
         let route_rule =
             ha_operators::fsm::evaluate_comm_send_route(is_cross_proj, target_role, auto_fix);
@@ -177,7 +293,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "toAgentKey": to,
                 "fromAgentKey": ctx.holder,
                 "subject": ctx.args.str_or("subject", "跨机器协作消息"),
-                "body": ctx.args.str_or("body", ""),
+                "body": msg_body,
             });
             let res = ctx
                 .rt
@@ -193,7 +309,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             }));
         }
         let subject = ctx.args.str_or("subject", "Agent 通知");
-        let body = ctx.args.str_or("body", "");
+        let body = msg_body;
         ctx.rt
             .send_agent_comm(ctx.holder, to, subject, body)
             .map_err(|e| e.to_string())?;

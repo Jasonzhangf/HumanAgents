@@ -1,7 +1,7 @@
 use crate::op_contract_table::{
     lookup_acp_op_contract, lookup_http_ui_op_contract, lookup_op_contract, ParamSpec, ParamType,
-    ACP_OP_CONTRACT_TABLE, ARCHITECTURAL_PERMISSION_LAW_TABLE, HTTP_UI_OP_CONTRACT_TABLE,
-    OPERATION_CONTRACT_TABLE,
+    RoleSurfaceMask, ACP_OP_CONTRACT_TABLE, ARCHITECTURAL_PERMISSION_LAW_TABLE,
+    HTTP_UI_OP_CONTRACT_TABLE, OPERATION_CONTRACT_TABLE,
 };
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde::de::DeserializeOwned;
@@ -9,6 +9,42 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 include!(concat!(env!("OUT_DIR"), "/compiled_op_lists.rs"));
+
+pub fn authorized_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static str] {
+    match bit {
+        RoleSurfaceMask::CEO => TOOLS_CEO,
+        RoleSurfaceMask::EXPLICIT => TOOLS_EXPLICIT,
+        RoleSurfaceMask::PATROL => TOOLS_PATROL,
+        RoleSurfaceMask::IMPLICIT => TOOLS_IMPLICIT,
+        RoleSurfaceMask::MEMORY => TOOLS_MEMORY,
+        RoleSurfaceMask::AUDITOR => TOOLS_AUDITOR,
+        RoleSurfaceMask::SUB_PLANNER => TOOLS_SUB_PLANNER,
+        RoleSurfaceMask::SUB_REVIEWER => TOOLS_SUB_REVIEWER,
+        RoleSurfaceMask::SUB_AUDITOR => TOOLS_SUB_AUDITOR,
+        RoleSurfaceMask::SUB_WORKER => TOOLS_SUB_WORKER,
+        RoleSurfaceMask::DESIGN_AUTHOR => TOOLS_DESIGN_AUTHOR,
+        RoleSurfaceMask::DESIGN_READONLY => TOOLS_DESIGN_READONLY,
+        _ => &[],
+    }
+}
+
+pub fn model_exposed_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static str] {
+    match bit {
+        RoleSurfaceMask::CEO => MODEL_TOOLS_CEO,
+        RoleSurfaceMask::EXPLICIT => MODEL_TOOLS_EXPLICIT,
+        RoleSurfaceMask::PATROL => MODEL_TOOLS_PATROL,
+        RoleSurfaceMask::IMPLICIT => MODEL_TOOLS_IMPLICIT,
+        RoleSurfaceMask::MEMORY => MODEL_TOOLS_MEMORY,
+        RoleSurfaceMask::AUDITOR => MODEL_TOOLS_AUDITOR,
+        RoleSurfaceMask::SUB_PLANNER => MODEL_TOOLS_SUB_PLANNER,
+        RoleSurfaceMask::SUB_REVIEWER => MODEL_TOOLS_SUB_REVIEWER,
+        RoleSurfaceMask::SUB_AUDITOR => MODEL_TOOLS_SUB_AUDITOR,
+        RoleSurfaceMask::SUB_WORKER => MODEL_TOOLS_SUB_WORKER,
+        RoleSurfaceMask::DESIGN_AUTHOR => MODEL_TOOLS_DESIGN_AUTHOR,
+        RoleSurfaceMask::DESIGN_READONLY => MODEL_TOOLS_DESIGN_READONLY,
+        _ => &[],
+    }
+}
 
 pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] {
     match role {
@@ -286,6 +322,12 @@ pub fn render_permissions_markdown() -> String {
             "| {} | agent | {} | allow | {} | {} |\n",
             row.permission.actor, row.name, row.permission.guard, row.permission.source
         ));
+        for alias in row.aliases {
+            out.push_str(&format!(
+                "| {} | agent | {} | allow | {} | {} |\n",
+                row.permission.actor, alias, row.permission.guard, row.permission.source
+            ));
+        }
     }
     for law in ARCHITECTURAL_PERMISSION_LAW_TABLE {
         out.push_str(&format!(
@@ -312,6 +354,8 @@ pub fn export_global_operation_catalog_json() -> Value {
     json!({
         "agent": OPERATION_CONTRACT_TABLE.iter().map(|r| json!({
             "name": r.name,
+            "aliases": r.aliases,
+            "exposeToModel": r.expose_to_model,
             "actor": r.permission.actor,
             "guard": r.permission.guard,
             "schema": compile_param_schema(r.params),
@@ -367,6 +411,12 @@ mod tests {
             validate_kernel_tool_args("ticket.resolve", &alias_map).is_ok(),
             "alias parameter `resolution` must pass kernel tool type check"
         );
+        // Legacy tool name alias lookup (`task.create` -> `swarm.spawn`) validates cleanly
+        let legacy_spawn_map: BTreeMap<String, Value> =
+            serde_json::from_value(json!({ "title": "sub", "directive": "run", "subagentRole": "worker" })).unwrap();
+        assert!(validate_kernel_tool_args("task.create", &legacy_spawn_map).is_ok());
+        assert!(validate_kernel_tool_args("swarm.spawn", &legacy_spawn_map).is_ok());
+
         let bad_type_map: BTreeMap<String, Value> =
             serde_json::from_value(json!({ "ticketId": 123, "summary": "fixed" })).unwrap();
         assert!(validate_kernel_tool_args("ticket.resolve", &bad_type_map).is_err());

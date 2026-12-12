@@ -231,6 +231,197 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     ok_json(json!({ "taskId": tid, "indexLayers": layers, "checkpoints": ckpts }))
 }
 
+fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
+    match snap.subagent_role {
+        Some(ha_types::SubagentRole::Worker) => "worker",
+        Some(ha_types::SubagentRole::Reviewer) => "reviewer",
+        Some(ha_types::SubagentRole::Planner) => "planner",
+        Some(ha_types::SubagentRole::Auditor) => "auditor",
+        None => {
+            let r = snap
+                .agent_key
+                .as_deref()
+                .map(ha_types::ConsoleAgentRole::from_agent_key)
+                .unwrap_or(ha_types::ConsoleAgentRole::Implicit);
+            match r {
+                ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit => "leader",
+                ha_types::ConsoleAgentRole::Implicit => "lead",
+                ha_types::ConsoleAgentRole::Patrol => "patrol",
+                ha_types::ConsoleAgentRole::Memory => "memory",
+                ha_types::ConsoleAgentRole::Auditor => "auditor",
+            }
+        }
+    }
+}
+
+pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let vis = ha_operators::fsm::lookup_scope_visibility(
+        ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+    );
+    let pid = if vis.can_query_foreign_project_scope {
+        ctx.args.trimmed("projectId").or(ctx.snap.project_id.as_deref())
+    } else {
+        ctx.snap.project_id.as_deref()
+    };
+    let only_subagents = ctx.args.bool_or("onlySubagents", false);
+    let include_tickets = ctx.args.bool_or("includeTickets", true);
+    let include_history = ctx.args.bool_or("includeHistory", false);
+    let limit = ctx.args.u64_or("limit", 40).clamp(1, 200) as usize;
+
+    let subagents: Vec<serde_json::Value> = {
+        let st = ctx.rt.read_state();
+        st.tasks
+            .values()
+            .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(ctx.task_id))
+            .take(limit)
+            .map(|c| {
+                let blocked_reason = c
+                    .pending_approval
+                    .as_ref()
+                    .map(|p| p.reason.as_str())
+                    .or_else(|| c.error.as_ref().map(|e| e.message.as_str()))
+                    .or(c.waiting_question.as_deref());
+                json!({
+                    "taskId": c.task_id,
+                    "title": c.title,
+                    "swarmRole": classify_swarm_role_label(c),
+                    "subagentRole": c.subagent_role,
+                    "agentKey": c.agent_key,
+                    "ticketId": c.ticket_id,
+                    "status": c.status,
+                    "stage": c.stage,
+                    "isActivelyRunning": st.active.contains(&c.task_id),
+                    "isQueued": st.queue.iter().any(|q| q == &c.task_id),
+                    "blockedReason": blocked_reason,
+                    "updatedAt": c.updated_at,
+                })
+            })
+            .collect()
+    };
+
+    let scope = ctx.rt.scope_status(ctx.holder, pid);
+    let mut out = json!({
+        "ok": true,
+        "projectId": pid,
+        "parentTaskId": ctx.task_id,
+        "subagentCount": subagents.len(),
+        "subagents": subagents,
+        "scope": scope,
+    });
+    if let Some(obj) = out.as_object_mut() {
+        if !only_subagents {
+            obj.insert("board".into(), ctx.rt.unified_state_snapshot(ctx.holder, pid));
+        }
+        if include_tickets {
+            let tickets: Vec<_> = ctx
+                .rt
+                .list_structured_tickets(pid)
+                .into_iter()
+                .take(limit)
+                .collect();
+            let bugs: Vec<_> = ctx
+                .rt
+                .list_bugs(pid, None, false)
+                .into_iter()
+                .take(limit)
+                .collect();
+            obj.insert("tickets".into(), json!(tickets));
+            obj.insert("openBugs".into(), json!(bugs));
+        }
+        if include_history {
+            obj.insert("sessions".into(), ctx.rt.list_agent_sessions_summary(ctx.holder, pid));
+        }
+    }
+    ok_json(out)
+}
+
+pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let explicit_task_id = ctx.args.trimmed("taskId");
+    let ticket_id_arg = ctx.args.trimmed("ticketId");
+    let ckpt_filter = ctx.args.alias_trimmed(&["checkpointId", "indexId"]);
+    let include_transcript = ctx.args.bool_or("includeTranscript", true);
+
+    if explicit_task_id.is_none() {
+        if let Some(tkt_id) = ticket_id_arg {
+            let ticket = ctx.rt.get_structured_ticket(tkt_id).ok_or_else(|| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                    &format!("unknown ticket: {tkt_id}"),
+                )
+            })?;
+            let linked_task = ticket
+                .linked_task_id
+                .as_deref()
+                .and_then(|ltid| ctx.rt.get_task(ltid));
+            return ok_json(json!({
+                "ok": true,
+                "ticket": ticket,
+                "linkedTask": linked_task,
+            }));
+        }
+    }
+
+    let tid = explicit_task_id.unwrap_or(ctx.task_id);
+    let inspect_raw = super::task_mutate::op_task_inspect(ctx)?;
+    let mut inspect_val: serde_json::Value =
+        serde_json::from_str(&inspect_raw).unwrap_or_else(|_| json!({}));
+    let snap_opt = ctx.rt.get_task(tid).map(|t| t.snapshot);
+    let layers = ctx.rt.store.get_checkpoint_index_layers(tid);
+    let mut ckpts = snap_opt
+        .as_ref()
+        .map(|s| s.checkpoints.clone())
+        .unwrap_or_default();
+    if let Some(cid) = ckpt_filter {
+        ckpts.retain(|c| c.checkpoint_id == cid);
+    }
+    let linked_ticket = ticket_id_arg
+        .or_else(|| snap_opt.as_ref().and_then(|s| s.ticket_id.as_deref()))
+        .and_then(|btid| ctx.rt.get_structured_ticket(btid));
+    if let Some(obj) = inspect_val.as_object_mut() {
+        if let Some(ref s) = snap_opt {
+            obj.insert("swarmRole".into(), json!(classify_swarm_role_label(s)));
+        }
+        obj.insert("indexLayers".into(), json!(layers));
+        obj.insert("checkpoints".into(), json!(ckpts));
+        if let Some(tkt) = linked_ticket {
+            obj.insert("ticket".into(), json!(tkt));
+        }
+        if include_transcript {
+            let transcript: Vec<serde_json::Value> = ctx
+                .rt
+                .read_task_journal_tail(tid, 60)
+                .into_iter()
+                .filter(|e| {
+                    matches!(
+                        e.kind.as_str(),
+                        "task.input"
+                            | "model.text"
+                            | "tool.call"
+                            | "tool.result"
+                            | "checkpoint.saved"
+                            | "task.blocked"
+                    )
+                })
+                .rev()
+                .take(16)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|e| {
+                    json!({
+                        "seq": e.seq,
+                        "ts": e.ts,
+                        "kind": e.kind,
+                        "data": e.data,
+                    })
+                })
+                .collect();
+            obj.insert("recentTranscript".into(), json!(transcript));
+        }
+    }
+    ok_json(inspect_val)
+}
+
 pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         struct WsCreateDagCtx<'a> {

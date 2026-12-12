@@ -1401,31 +1401,21 @@ mod tests {
         let inbox_before = rt.list_approval_inbox();
         assert_eq!(inbox_before["totalItems"].as_u64().unwrap_or(99), 0);
 
-        // Step-by-step table-driven escalation: `p2:explicit` -> `global:ceo` -> `human`.
-        let to_ceo = rt
-            .resolve_task_approval(
-                &ceo_root.snapshot.task_id,
-                "escalate",
-                "p2:explicit",
-                Some("涉及危险系统目录，需上报 CEO"),
-                ha_types::ApprovalChannel::Agent,
-            )
-            .await
-            .unwrap();
-        let ap_ceo = to_ceo.snapshot.pending_approval.as_ref().unwrap();
-        assert_eq!(ap_ceo.current_approver, "global:ceo");
-        assert!(!ap_ceo.requires_human, "one hop up the chain must not skip global:ceo");
+        // Single-hop table-driven escalation (`SWARM_ROLE_POLICY_TABLE.escalate_single_hop_to_human`):
+        // `p2:explicit` calling `escalate` jumps directly to `human` in a single hop.
         let escalated = rt
             .resolve_task_approval(
                 &ceo_root.snapshot.task_id,
                 "escalate",
-                "global:ceo",
-                Some("涉及危险系统目录，需人类最终确认"),
+                "p2:explicit",
+                Some("涉及危险系统目录，单跳上交人类最终确认"),
                 ha_types::ApprovalChannel::Agent,
             )
             .await
             .unwrap();
-        assert!(escalated.snapshot.pending_approval.as_ref().unwrap().requires_human);
+        let ap_human = escalated.snapshot.pending_approval.as_ref().unwrap();
+        assert_eq!(ap_human.current_approver, "human");
+        assert!(ap_human.requires_human);
         let inbox_after = rt.list_approval_inbox();
         assert_eq!(inbox_after["totalItems"].as_u64().unwrap_or(0), 1);
 
@@ -3053,20 +3043,41 @@ mod tests {
             "rejected reviewer MUST bounce back to parent, not block on human approval"
         );
 
-        // 3b) Now that no children are in-flight and NO `ok` ReviewReceipt exists,
-        //     attempting final `turn.end(succeeded)` on parent MUST be rejected by the hard ReviewReceipt gate!
+        // 3b) Under exit-only Review gating, `turn.end` unconditionally yields the slot without
+        //     deadlocking, whereas formal closure `task.close(outcome="succeeded")` MUST be
+        //     rejected by the hard ReviewReceipt gate while NO `ok` ReviewReceipt exists!
         let parent_after_rej = rt.get_task(&pid).unwrap().snapshot;
-        let blocked_end = rt
+        let yield_end = rt
             .handle_kernel_tool(
                 &pid,
                 &parent_after_rej,
                 "global:implicit",
                 &ha_types::ToolCall {
-                    call_id: "c-early-end".into(),
+                    call_id: "c-yield-end".into(),
                     name: "turn.end".into(),
                     arguments: mk_args(json!({
                         "outcome": "succeeded",
-                        "summary": "试图在 reviewer 驳回后直接结束",
+                        "summary": "让出推理槽位交回父 Leader",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(yield_end.ok, "turn.end must unconditionally yield slot: {}", yield_end.output);
+        let parent_for_close = rt.get_task(&pid).unwrap().snapshot;
+        let blocked_close = rt
+            .handle_kernel_tool(
+                &pid,
+                &parent_for_close,
+                "global:ceo",
+                &ha_types::ToolCall {
+                    call_id: "c-early-close".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "taskId": pid,
+                        "outcome": "succeeded",
+                        "summary": "试图在 reviewer 驳回后直接正式结案关闭",
                     })),
                 },
                 &[],
@@ -3074,13 +3085,13 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            !blocked_end.ok,
-            "turn.end MUST be rejected when latest ReviewReceipt is rejected / missing ok standalone .md report"
+            !blocked_close.ok,
+            "task.close(succeeded) MUST be rejected when latest ReviewReceipt is rejected / missing ok standalone .md report"
         );
 
         // 4) Inline-only reviewer `turn.end` without `review.write_report` MUST be rejected,
         //    and after calling `review.write_report` + `turn.end(verdict="ok", reportPath=...)`,
-        //    parent `turn.end(succeeded)` MUST pass the hard acceptance gate!
+        //    formal closure `task.close(outcome="succeeded")` MUST pass the hard acceptance gate!
         let rev_snap2 = rt.get_task(&rev_tid).unwrap().snapshot;
         let inline_rev_end = rt
             .handle_kernel_tool(
@@ -3145,15 +3156,17 @@ mod tests {
             .unwrap();
         assert!(rev_end.ok, "reviewer subagent turn.end must succeed on first try: {}", rev_end.output);
         let _ = rt.close_task_by_actor(&rev_tid, "global:implicit", Some("独立复核通过"));
-        let allowed_end = rt
+        let parent_ready = rt.get_task(&pid).unwrap().snapshot;
+        let allowed_close = rt
             .handle_kernel_tool(
                 &pid,
-                &parent.snapshot,
-                "global:implicit",
+                &parent_ready,
+                "global:ceo",
                 &ha_types::ToolCall {
-                    call_id: "c-valid-end".into(),
-                    name: "turn.end".into(),
+                    call_id: "c-valid-close".into(),
+                    name: "task.close".into(),
                     arguments: mk_args(json!({
+                        "taskId": pid,
                         "outcome": "succeeded",
                         "summary": "已完成编码与独立审查",
                     })),
@@ -3162,7 +3175,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(allowed_end.ok, "turn.end after completed reviewer must succeed: {}", allowed_end.output);
+        assert!(allowed_close.ok, "task.close after completed reviewer must succeed: {}", allowed_close.output);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
