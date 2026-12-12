@@ -2,6 +2,89 @@ use super::*;
 use ha_types::{CompressedCheckpoint, FileChangeRecord, ModelEndpointConfig, ProviderProtocol};
 use ha_operators::codex_oauth_op::CODEX_DEFAULT_BASE_URL;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProviderProtocolWireRow {
+    wire: &'static str,
+    protocol: ProviderProtocol,
+    fallback_provider_id: &'static str,
+    fallback_kind: &'static str,
+}
+
+// @table:protocols object=ProviderProtocolWire module=provider-router
+const PROVIDER_PROTOCOL_WIRE_TABLE: &[ProviderProtocolWireRow] = &[
+    ProviderProtocolWireRow {
+        wire: "anthropic",
+        protocol: ProviderProtocol::Anthropic,
+        fallback_provider_id: "rcc-anthropic",
+        fallback_kind: "http",
+    },
+    ProviderProtocolWireRow {
+        wire: "codex-responses",
+        protocol: ProviderProtocol::CodexResponses,
+        fallback_provider_id: "codex-oauth",
+        fallback_kind: "codex-oauth",
+    },
+    ProviderProtocolWireRow {
+        wire: "responses",
+        protocol: ProviderProtocol::Responses,
+        fallback_provider_id: "rcc-responses",
+        fallback_kind: "http",
+    },
+];
+
+fn resolve_wire_protocol(wire: Option<&str>, default_protocol: ProviderProtocol) -> ProviderProtocol {
+    wire.map(str::trim)
+        .and_then(|w| PROVIDER_PROTOCOL_WIRE_TABLE.iter().find(|r| r.wire == w))
+        .map(|r| r.protocol)
+        .unwrap_or(default_protocol)
+}
+
+fn fallback_provider_meta_for_protocol(protocol: ProviderProtocol) -> (&'static str, &'static str) {
+    PROVIDER_PROTOCOL_WIRE_TABLE
+        .iter()
+        .find(|r| r.protocol == protocol)
+        .map(|r| (r.fallback_provider_id, r.fallback_kind))
+        .unwrap_or(("rcc-responses", "http"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderTransportMode {
+    CodexOauth,
+    AgyCli,
+    HttpEndpoint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProviderTransportRow {
+    kind: &'static str,
+    mode: ProviderTransportMode,
+}
+
+// @table:routes object=ProviderTransport module=provider-router
+const PROVIDER_TRANSPORT_TABLE: &[ProviderTransportRow] = &[
+    ProviderTransportRow {
+        kind: "codex-oauth",
+        mode: ProviderTransportMode::CodexOauth,
+    },
+    ProviderTransportRow {
+        kind: "agy",
+        mode: ProviderTransportMode::AgyCli,
+    },
+    ProviderTransportRow {
+        kind: "http",
+        mode: ProviderTransportMode::HttpEndpoint,
+    },
+];
+
+fn resolve_provider_transport_mode(kind: &str) -> ProviderTransportMode {
+    let trimmed = kind.trim();
+    PROVIDER_TRANSPORT_TABLE
+        .iter()
+        .find(|r| r.kind == trimmed)
+        .map(|r| r.mode)
+        .unwrap_or(ProviderTransportMode::HttpEndpoint)
+}
+
 impl KernelRuntime {
     pub fn get_provider_pool_config(&self) -> Value {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -38,11 +121,9 @@ impl KernelRuntime {
             .map(ha_config::canonical_provider_id)
             .map(ToString::to_string)
             .unwrap_or_else(|| {
-                if self.config.default_endpoint.protocol == ha_types::ProviderProtocol::Anthropic {
-                    "rcc-anthropic".to_string()
-                } else {
-                    "rcc-responses".to_string()
-                }
+                fallback_provider_meta_for_protocol(self.config.default_endpoint.protocol)
+                    .0
+                    .to_string()
             });
         let default_model = st
             .default_model_id
@@ -177,6 +258,135 @@ impl KernelRuntime {
         Ok(None)
     }
 
+    /// Shared table-driven endpoint compiler for any `ProviderPoolEntry` (`codex-oauth`, `agy`, `http`).
+    /// Single point of construction for `ModelEndpointConfig` + `(provider_id, redacted_key_id)` across
+    /// Two-Tier Intake and Task Execution.
+    async fn build_endpoint_from_pool_entry(
+        &self,
+        entry: &ha_config::ProviderPoolEntry,
+        chosen_model: Option<String>,
+        effective_effort: Option<String>,
+    ) -> Result<(ModelEndpointConfig, String, String), String> {
+        let primary_model = chosen_model
+            .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+            .or_else(|| entry.models.first().cloned());
+
+        match resolve_provider_transport_mode(&entry.kind) {
+            ProviderTransportMode::CodexOauth => {
+                let token = self.get_fresh_codex_oauth_token(&entry.id).await?;
+                let account_id = token.account_id.clone().ok_or_else(|| {
+                    format!(
+                        "Codex OAuth provider '{}' 的令牌缺少 chatgpt_account_id，请重新授权。",
+                        entry.id
+                    )
+                })?;
+                let mut extra_headers = entry.headers.clone();
+                extra_headers.insert("chatgpt-account-id".to_string(), account_id.clone());
+                let model = primary_model.ok_or_else(|| {
+                    format!(
+                        "Codex OAuth provider '{}' 未配置默认模型（model / models 为空），拒绝回退到硬编码模型。",
+                        entry.id
+                    )
+                })?;
+                let base_url = entry
+                    .base_url
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| CODEX_DEFAULT_BASE_URL.to_string());
+                let key_id = ha_operators::stats_op::redact_key_identifier(
+                    &entry.kind,
+                    None,
+                    Some(&account_id),
+                );
+                Ok((
+                    ModelEndpointConfig {
+                        protocol: ProviderProtocol::CodexResponses,
+                        base_url,
+                        api_key: Some(token.access_token),
+                        model,
+                        timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                        extra_headers,
+                        reasoning_effort: effective_effort,
+                    },
+                    entry.id.clone(),
+                    key_id,
+                ))
+            }
+            ProviderTransportMode::AgyCli => {
+                let model = primary_model.ok_or_else(|| {
+                    format!(
+                        "AGY provider '{}' 未配置模型，请先拉取 `agy models` 并选择模型",
+                        entry.id
+                    )
+                })?;
+                let pm = entry
+                    .prompt_mode
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("humanagent");
+                let agy_eff = effective_effort
+                    .as_deref()
+                    .and_then(ha_operators::provider_routing_op::map_agy_thinking_effort);
+                let base_url = match agy_eff {
+                    Some(eff) => format!("agy://{pm}?effort={eff}"),
+                    None => format!("agy://{pm}"),
+                };
+                let key_id = ha_operators::stats_op::redact_key_identifier(&entry.kind, None, None);
+                Ok((
+                    ModelEndpointConfig {
+                        protocol: ProviderProtocol::Responses,
+                        base_url,
+                        api_key: None,
+                        model,
+                        timeout_ms: entry.timeout_ms,
+                        extra_headers: BTreeMap::new(),
+                        reasoning_effort: agy_eff.map(ToString::to_string),
+                    },
+                    entry.id.clone(),
+                    key_id,
+                ))
+            }
+            ProviderTransportMode::HttpEndpoint => {
+                let protocol = resolve_wire_protocol(
+                    entry.protocol.as_deref(),
+                    self.config.default_endpoint.protocol,
+                );
+                let base_url = entry
+                    .base_url
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
+                if base_url.trim().is_empty() && self.config.provider_mode != "fake" {
+                    return Err(format!(
+                        "Provider '{}' 未配置有效 baseUrl，请在系统设置中填写地址并通过 Probe 检测。",
+                        entry.id
+                    ));
+                }
+                let model = primary_model
+                    .unwrap_or_else(|| self.config.default_endpoint.model.clone());
+                let key_id = ha_operators::stats_op::redact_key_identifier(
+                    &entry.kind,
+                    entry.api_key.as_deref(),
+                    None,
+                );
+                Ok((
+                    ModelEndpointConfig {
+                        protocol,
+                        base_url,
+                        api_key: entry.api_key.clone(),
+                        model,
+                        timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                        extra_headers: entry.headers.clone(),
+                        reasoning_effort: effective_effort,
+                    },
+                    entry.id.clone(),
+                    key_id,
+                ))
+            }
+        }
+    }
+
     /// Resolves the live provider endpoint for Two-Tier Intake (`ceo` / `explicit`) directly from
     /// live `provider_pool` + `subagent_defaults` + `default_provider_id`, ensuring intake never
     /// falls back to stale `127.0.0.1:4444` or unauthenticated `codex-oauth`.
@@ -191,7 +401,7 @@ impl KernelRuntime {
         } else {
             "explicit"
         };
-        let (candidate_entry, chosen_model) = {
+        let (candidate_entry, chosen_model, role_cfg_cloned) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
@@ -229,7 +439,7 @@ impl KernelRuntime {
                     None,
                 )
             });
-            (found, model)
+            (found, model, role_cfg.cloned())
         };
 
         let entry_opt = match candidate_entry {
@@ -245,99 +455,30 @@ impl KernelRuntime {
         };
 
         if let Some((entry, model_opt)) = entry_opt {
-            if entry.kind == "http" {
-                let protocol = match entry.protocol.as_deref() {
-                    Some("anthropic") => ProviderProtocol::Anthropic,
-                    Some("responses") => ProviderProtocol::Responses,
-                    _ => self.config.default_endpoint.protocol,
-                };
-                let base_url = entry
-                    .base_url
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
-                if base_url.trim().is_empty() && self.config.provider_mode != "fake" {
-                    return Err(format!(
-                        "全局默认 Provider '{}' 未配置有效 baseUrl，请在系统设置中填写地址并通过 Probe 检测。",
-                        entry.id
-                    ));
-                }
-                let model = model_opt
-                    .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
-                    .or_else(|| entry.models.first().cloned())
-                    .unwrap_or_else(|| self.config.default_endpoint.model.clone());
-                let key_id = ha_operators::stats_op::redact_key_identifier(
-                    &entry.kind,
-                    entry.api_key.as_deref(),
-                    None,
+            let effective_effort =
+                ha_operators::provider_routing_op::resolve_effective_thinking_effort(
+                    role_key,
+                    role_cfg_cloned.as_ref(),
+                    &entry,
                 );
-                return Ok((
-                    ModelEndpointConfig {
-                        protocol,
-                        base_url,
-                        api_key: entry.api_key,
-                        model,
-                        timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
-                        extra_headers: entry.headers,
-                        reasoning_effort: ha_operators::provider_routing_op::normalize_thinking_effort(
-                            entry.effort.as_deref(),
-                        )
-                        .filter(|e| *e != "off")
-                        .map(ToString::to_string),
-                    },
-                    entry.id,
-                    key_id,
-                ));
-            }
-            if entry.kind == "codex-oauth" {
-                if let Ok(token) = self.get_fresh_codex_oauth_token(&entry.id).await {
-                    if let Some(account_id) = token.account_id.clone() {
-                        let mut extra_headers = entry.headers.clone();
-                        extra_headers.insert("chatgpt-account-id".to_string(), account_id.clone());
-                        let model = model_opt
-                            .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
-                            .or_else(|| entry.models.first().cloned())
-                            .ok_or_else(|| {
-                                format!(
-                                    "Codex OAuth provider '{}' 未配置默认模型（model / models 为空），拒绝回退到硬编码模型。",
-                                    entry.id
-                                )
-                            })?;
-                        let base_url = entry
-                            .base_url
-                            .clone()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or_else(|| CODEX_DEFAULT_BASE_URL.to_string());
-                        let key_id = ha_operators::stats_op::redact_key_identifier(
-                            &entry.kind,
-                            None,
-                            Some(&account_id),
-                        );
-                        return Ok((
-                            ModelEndpointConfig {
-                                protocol: ProviderProtocol::CodexResponses,
-                                base_url,
-                                api_key: Some(token.access_token),
-                                model,
-                                timeout_ms: entry
-                                    .timeout_ms
-                                    .or(self.config.default_endpoint.timeout_ms),
-                                extra_headers,
-                                reasoning_effort: ha_operators::provider_routing_op::normalize_thinking_effort(
-                                    entry.effort.as_deref(),
-                                )
-                                .filter(|e| *e != "off")
-                                .map(ToString::to_string),
-                            },
-                            entry.id,
-                            key_id,
-                        ));
-                    }
+            match self
+                .build_endpoint_from_pool_entry(&entry, model_opt, effective_effort)
+                .await
+            {
+                Ok(resolved) => return Ok(resolved),
+                Err(err)
+                    if resolve_provider_transport_mode(&entry.kind)
+                        != ProviderTransportMode::CodexOauth =>
+                {
+                    return Err(err);
                 }
+                Err(_) => {}
             }
         }
 
-        if self.config.provider_mode == "fake" || !self.config.default_endpoint.base_url.trim().is_empty() {
+        if self.config.provider_mode == "fake"
+            || !self.config.default_endpoint.base_url.trim().is_empty()
+        {
             let fallback_pid = self
                 .state
                 .read()
@@ -360,77 +501,9 @@ impl KernelRuntime {
         &self,
         snap: &TaskSnapshot,
     ) -> Result<(ModelEndpointConfig, String, String), String> {
-        let ep = self.resolve_live_endpoint_for_task(snap).await?;
-        let role_key = Self::role_routing_key_for_task(snap);
-        let (provider_id, kind) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
-                role_key,
-                &st.subagent_defaults,
-            );
-            // Framework-Forced Role Binding: for subagent roles (planner / reviewer / worker),
-            // configured role provider takes precedence over ad-hoc task providerId.
-            let role_provider = role_cfg
-                .and_then(|c| c.provider.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let snap_provider = snap
-                .provider_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let effective_pid = (if snap.subagent_role.is_some() {
-                role_provider.or(snap_provider)
-            } else {
-                snap_provider.or(role_provider)
-            })
-            .or_else(|| {
-                st.default_provider_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-            .map(ha_config::canonical_provider_id)
-            .unwrap_or_else(|| {
-                if ep.protocol == ProviderProtocol::Anthropic {
-                    "rcc-anthropic"
-                } else if ep.protocol == ProviderProtocol::CodexResponses {
-                    "codex-oauth"
-                } else {
-                    "rcc-responses"
-                }
-            });
-            let k = st
-                .provider_pool
-                .get(effective_pid)
-                .map(|e| e.kind.clone())
-                .unwrap_or_else(|| {
-                    if ep.protocol == ProviderProtocol::CodexResponses {
-                        "codex-oauth".to_string()
-                    } else {
-                        "http".to_string()
-                    }
-                });
-            (effective_pid.to_string(), k)
-        };
-        let acct = ep.extra_headers.get("chatgpt-account-id").map(String::as_str);
-        let key_id = ha_operators::stats_op::redact_key_identifier(
-            &kind,
-            ep.api_key.as_deref(),
-            acct,
-        );
-        Ok((ep, provider_id, key_id))
-    }
-
-    /// Single authoritative live endpoint resolver for any task turn.
-    /// Reads live `provider_pool` + `subagent_defaults` + `default_provider_id`/`default_model_id`, and resolves Codex OAuth tokens on demand.
-    pub async fn resolve_live_endpoint_for_task(
-        &self,
-        snap: &TaskSnapshot,
-    ) -> Result<ModelEndpointConfig, String> {
         let role_key = Self::role_routing_key_for_task(snap);
 
-        let (entry_opt, chosen_model, role_cfg_cloned) = {
+        let (entry_opt, effective_pid_opt, chosen_model, role_cfg_cloned) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
@@ -482,7 +555,12 @@ impl KernelRuntime {
                     snap_provider,
                 )
             });
-            (found, resolved_model, role_cfg.cloned())
+            (
+                found,
+                effective_pid.map(ha_config::canonical_provider_id).map(ToString::to_string),
+                resolved_model,
+                role_cfg.cloned(),
+            )
         };
 
         let Some(entry) = entry_opt else {
@@ -491,7 +569,7 @@ impl KernelRuntime {
             {
                 return Err("未配置全局默认 Provider，请在系统设置中配置全局默认 Provider。".to_string());
             }
-            return Ok(snap
+            let ep = snap
                 .provider_id
                 .as_deref()
                 .and_then(|pid| {
@@ -501,7 +579,16 @@ impl KernelRuntime {
                         .or_else(|| self.config.providers.get(ha_config::canonical_provider_id(pid)))
                 })
                 .cloned()
-                .unwrap_or_else(|| self.config.default_endpoint.clone()));
+                .unwrap_or_else(|| self.config.default_endpoint.clone());
+            let (fallback_pid, fallback_kind) = fallback_provider_meta_for_protocol(ep.protocol);
+            let provider_id = effective_pid_opt.unwrap_or_else(|| fallback_pid.to_string());
+            let acct = ep.extra_headers.get("chatgpt-account-id").map(String::as_str);
+            let key_id = ha_operators::stats_op::redact_key_identifier(
+                fallback_kind,
+                ep.api_key.as_deref(),
+                acct,
+            );
+            return Ok((ep, provider_id, key_id));
         };
 
         if !entry.enabled {
@@ -515,100 +602,18 @@ impl KernelRuntime {
                 &entry,
             );
 
-        if entry.kind == "codex-oauth" {
-            let token = self.get_fresh_codex_oauth_token(&entry.id).await?;
-            let account_id = token.account_id.clone().ok_or_else(|| {
-                format!(
-                    "Codex OAuth provider '{}' 的令牌缺少 chatgpt_account_id，请重新授权。",
-                    entry.id
-                )
-            })?;
-            let mut extra_headers = entry.headers.clone();
-            extra_headers.insert("chatgpt-account-id".to_string(), account_id);
-            let model = chosen_model
-                .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
-                .or_else(|| entry.models.first().cloned())
-                .ok_or_else(|| {
-                    format!(
-                        "Codex OAuth provider '{}' 未配置默认模型（model / models 为空），拒绝回退到硬编码模型。",
-                        entry.id
-                    )
-                })?;
-            let base_url = entry
-                .base_url
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| CODEX_DEFAULT_BASE_URL.to_string());
-            return Ok(ModelEndpointConfig {
-                protocol: ProviderProtocol::CodexResponses,
-                base_url,
-                api_key: Some(token.access_token),
-                model,
-                timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
-                extra_headers,
-                reasoning_effort: effective_effort,
-            });
-        }
+        self.build_endpoint_from_pool_entry(&entry, chosen_model, effective_effort)
+            .await
+    }
 
-        if entry.kind == "agy" {
-            let model = chosen_model
-                .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
-                .or_else(|| entry.models.first().cloned())
-                .ok_or_else(|| format!("AGY provider '{}' 未配置模型，请先拉取 `agy models` 并选择模型", entry.id))?;
-            let pm = entry
-                .prompt_mode
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("humanagent");
-            let agy_eff = effective_effort
-                .as_deref()
-                .and_then(ha_operators::provider_routing_op::map_agy_thinking_effort);
-            let base_url = match agy_eff {
-                Some(eff) => format!("agy://{pm}?effort={eff}"),
-                None => format!("agy://{pm}"),
-            };
-            return Ok(ModelEndpointConfig {
-                protocol: ProviderProtocol::Responses,
-                base_url,
-                api_key: None,
-                model,
-                timeout_ms: entry.timeout_ms,
-                extra_headers: BTreeMap::new(),
-                reasoning_effort: agy_eff.map(ToString::to_string),
-            });
-        }
-
-        let protocol = match entry.protocol.as_deref() {
-            Some("anthropic") => ProviderProtocol::Anthropic,
-            Some("codex-responses") => ProviderProtocol::CodexResponses,
-            Some("responses") => ProviderProtocol::Responses,
-            _ => self.config.default_endpoint.protocol,
-        };
-        let base_url = entry
-            .base_url
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
-        if base_url.trim().is_empty() && self.config.provider_mode != "fake" {
-            return Err(format!(
-                "Provider '{}' 未配置有效 baseUrl，请在系统设置中填写地址并通过 Probe 检测。",
-                entry.id
-            ));
-        }
-        let model = chosen_model
-            .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
-            .or_else(|| entry.models.first().cloned())
-            .unwrap_or_else(|| self.config.default_endpoint.model.clone());
-        Ok(ModelEndpointConfig {
-            protocol,
-            base_url,
-            api_key: entry.api_key.clone(),
-            model,
-            timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
-            extra_headers: entry.headers.clone(),
-            reasoning_effort: effective_effort,
-        })
+    /// Single authoritative live endpoint resolver for any task turn.
+    pub async fn resolve_live_endpoint_for_task(
+        &self,
+        snap: &TaskSnapshot,
+    ) -> Result<ModelEndpointConfig, String> {
+        self.resolve_live_endpoint_with_meta_for_task(snap)
+            .await
+            .map(|(ep, _, _)| ep)
     }
     /// Unified closed-loop terminal failure escalation operator.
     /// Guarantees that ANY unrecovered error (provider resolution failure, exhausted retries after failover,

@@ -16,7 +16,7 @@
 | **Batch 1** | `refactor/gt-b1-unique-operation-table` | 全局唯一全通道 Operation & Permission 表 (`ha-config`) + 跨通道共享 `ParamSpec` / `JsonOpArgs` 算子 + 消除 `resource_op.rs` 5 条硬编码权限特例与重复 `guard`/`read_only` 列 | `HA_SYNC_TABLES=1` 零漂移；`ha-config` / `ha-runtime::dispatch` / `ha-server::{resource_op,acp}` / `ontology_gates` / `arch-gates` 全绿 | `COMPLETED` | `33f1252b3` / `905ecf0c3` |
 | **Batch 2** | `refactor/gt-b2-unique-route-table` | 协议与客户端唯一路由表（消除 `ha-server/src/lib.rs` 的 `approval_inbox_router` 旁路挂载、`cli_client.rs` 过程式 `match` 转 `CLI_CLIENT_COMMAND_TABLE` + `CLI_BUG_OP_ROUTE_TABLE`、`docs/ui/api/client.js` 绕表方法全量收编） | `arch-gates.test.mjs`（新增 `lib.rs` 零表外路由静态门禁）+ `cargo test -p ha-server --lib` + `pnpm run test:ui:syntax` | `COMPLETED` | `86f6102ef` / `f023504b8` |
 | **Batch 3** | `refactor/gt-b3-unique-state-ontology-store` | 状态对象唯一表（`ONTOLOGY_OBJECTS_TABLE` 扩编校准至 22 项真实持久化对象并同步 `.tables/*.md`）+ `ha-store` 共享原子写/孤儿清理/`StampedFileCache` 算子 + 消除 `bugs.rs` 与 `watchdog/mod.rs` 全局 `OnceLock` + `TASK_DENY_REASON_TABLE` 与 `DESIGN_TURN_JOURNAL_REDUCER_TABLE` | `HA_SYNC_TABLES=1 cargo test -p ha-config` + `ha-store` + `ha-operators::fsm` (65/65) + `ha-runtime` + `ontology_gates` + `arch-gates`/`release-gates` (19/19) 全绿 | `COMPLETED` | `bf6cb64c8` / `d37f7d01d` |
-| **Batch 4** | `refactor/gt-b4-single-schema-and-ui-tables` | 前后端唯一状态元数据真源导出（删除 `system.rs` 手写 JSON 字面量并修复 `created.queued` 漂移 + Rust/UI 1:1 零漂移门禁 + 修复 2 个存量漂移 release gate 达 21/21 全绿）+ `provider_router.rs` 端点路由表共享算子 + 前端唯一 `UI_STORE_SCHEMA_TABLE` 与 `runtime-sync.js` SSE 处理器表化 | `pnpm run test:gates` (21/21 全绿) + `pnpm run test:ui:syntax` + Rust 相关单测全绿 | `IN_PROGRESS` | - |
+| **Batch 4** | `refactor/gt-b4-single-schema-and-ui-tables` | 前后端唯一状态元数据真源导出（删除 `system.rs` 手写 JSON 字面量并修复 `created.queued` 漂移 + Rust/UI 1:1 零漂移门禁 + 修复 2 个存量漂移 release gate 达 21/21 全绿）+ `provider_router.rs` 端点路由表共享算子 + 前端唯一 `UI_STORE_SCHEMA_TABLE` 与 `runtime-sync.js` SSE 处理器表化 | `pnpm run test:gates` (21/21 全绿) + `pnpm run test:ui:syntax` + Rust 相关单测全绿 | `COMPLETED` | - |
 
 ## 各批次详细实施规范
 
@@ -62,3 +62,11 @@
 - **2026-12-11 (Batch 3 复盘修正 -> `d37f7d01d`)**:
   1. 架构门禁校验确认 `ha-operators` 严禁引入对 `ha-store` 的生产依赖（`release-gates.test.mjs` 硬红线），故 `ha-operators` 内纯算子保持零 `ha-store` 依赖，`ha-runtime` 全量共享 `ha-store::{write_file_atomic, write_json_document, mutate_json_document, StampedFileCache}` 并彻底删除 `KernelRuntime::file_stamp` 死包装。
   2. 期间外部提交 `Batch 8` (`8b6c471e0`) 合入 `main`（含 `cli_args.rs` 表化改动），Batch 3 已自动无冲突合入 `main` (`d37f7d01d`)；进入 Batch 4 时将连同 `8b6c471e0` 一并跑通全量测试验证。
+
+
+## Batch 4 终审复盘与全局收口记录 (`COMPLETED`)
+
+- **前后端唯一状态元数据真源闭环**：在 `crates/ha-operators/src/status_projection_op.rs` 建立 `TASK_UI_STATUS_META_TABLE`、`BUG_UI_STATUS_META_TABLE`、`TICKET_UI_STATUS_META_TABLE`、`DESIGN_UI_STATUS_META_TABLE`、`MEMORY_UI_STATUS_META_TABLE` 与 `UI_SLICE_CONTRACTS_TABLE` 并导出 `export_ui_status_schema_json()`；物理删除 `crates/ha-server/src/routes/system.rs` 中 60 行手写重复 JSON，修复 `taskStatuses.created.queued` 前后端真值漂移与 `memoryStatuses.*.badgeCls` 缺失，并由 `arch-gates.test.mjs` (`gate_ui_status_meta_single_source_parity`) 锁死 1:1 字段零漂移。
+- **Provider 协议与传输端点唯一共享算子**：在 `crates/ha-runtime/src/provider_router.rs` 建立 `PROVIDER_PROTOCOL_WIRE_TABLE` 与 `PROVIDER_TRANSPORT_TABLE`，将 Two-Tier Intake (`resolve_live_intake_endpoint_with_meta`) 与 Task 执行 (`resolve_live_endpoint_with_meta_for_task` / `resolve_live_endpoint_for_task`) 收敛至唯一共享算子 `build_endpoint_from_pool_entry`，消除双份端点构造与二次读锁重复解析。
+- **前端唯一状态表与 SSE 查表分发**：在 `docs/ui/state/store.js` 建立 `UI_STORE_SCHEMA_TABLE` (65 列完整状态 Schema)，删除 `docs/ui/app.js` 的 `Object.assign(state, ...)` 二次猴子补丁；在 `docs/ui/operators/runtime-sync.js` 建立 `SSE_DELTA_ACTION_HANDLER_TABLE` 与 `SSE_SPECIAL_EVENT_HANDLER_TABLE` 取代过程式分支，并由 `gate_ui_store_single_schema_and_sse_tables` 门禁锁死。
+- **全量门禁清零**：导出 `renderPendingMemoryGroupsHtml` 纯函数组合算子，修复存量漂移门禁测试，全仓 `npm run test:ui:syntax` 与 `node --test tests/release/*.test.mjs` 达 **24/24 全绿**，四大架构铁律（唯一状态表、唯一路由表、唯一 Operation 表、跨层共享算子）全部闭环落主线 `main`。

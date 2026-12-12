@@ -253,72 +253,30 @@ pub async fn runtime_status(
     Json(v)
 }
 
-/// Single-source backend UI projection schema (`GET /api/system/ui-schema`).
-/// Exports status metadata and slice contracts directly from backend FSM definitions
-/// so frontend `op-table.js` hydrates from one authoritative source instead of drifting.
-pub async fn get_system_ui_schema() -> Json<Value> {
-    Json(json!({
+pub fn build_system_ui_schema_value() -> Value {
+    let mut base = json!({
         "ok": true,
         "schemaVersion": 1,
-        "taskStatuses": {
-            "running":          { "label": "运行中", "cardCls": "live", "activeRun": true,  "queued": false, "live": true,  "liveOrReview": true,  "waitingOrBlocked": false, "reopenable": false, "terminal": false },
-            "queued":           { "label": "排队中", "cardCls": "live", "activeRun": true,  "queued": true,  "live": true,  "liveOrReview": true,  "waitingOrBlocked": false, "reopenable": false, "terminal": false },
-            "created":          { "label": "已创建", "cardCls": "live", "activeRun": true,  "queued": true,  "live": true,  "liveOrReview": true,  "waitingOrBlocked": false, "reopenable": false, "terminal": false },
-            "waiting":          { "label": "等待确认", "cardCls": "idle", "activeRun": false, "queued": false, "live": true,  "liveOrReview": true,  "waitingOrBlocked": true,  "reopenable": false, "terminal": false },
-            "blocked":          { "label": "已阻塞", "cardCls": "fail", "activeRun": false, "queued": false, "live": true,  "liveOrReview": true,  "waitingOrBlocked": true,  "reopenable": false, "terminal": false },
-            "ready_for_review": { "label": "✓ 已交回待验收", "cardCls": "idle", "activeRun": false, "queued": false, "live": false, "liveOrReview": true,  "waitingOrBlocked": false, "reopenable": false, "terminal": false },
-            "succeeded":        { "label": "✓ 已完成", "cardCls": "done", "activeRun": false, "queued": false, "live": false, "liveOrReview": false, "waitingOrBlocked": false, "reopenable": false, "terminal": true  },
-            "failed":           { "label": "✕ 已失败", "cardCls": "fail", "activeRun": false, "queued": false, "live": false, "liveOrReview": false, "waitingOrBlocked": false, "reopenable": true,  "terminal": true  },
-            "stopped":          { "label": "■ 已停止", "cardCls": "idle", "activeRun": false, "queued": false, "live": false, "liveOrReview": false, "waitingOrBlocked": false, "reopenable": true,  "terminal": true  }
-        },
-        "bugStatuses": {
-            "open":        { "pending": true,  "closed": false, "dispatchable": true  },
-            "reopened":    { "pending": true,  "closed": false, "dispatchable": true  },
-            "in_progress": { "pending": false, "closed": false, "dispatchable": false },
-            "resolved":    { "pending": false, "closed": true,  "dispatchable": false },
-            "closed":      { "pending": false, "closed": true,  "dispatchable": false }
-        },
-        "ticketStatuses": {
-            "open":        { "done": false, "failed": false, "cardCls": "live" },
-            "triaged":     { "done": false, "failed": false, "cardCls": "idle" },
-            "in_progress": { "done": false, "failed": false, "cardCls": "live" },
-            "blocked":     { "done": false, "failed": true,  "cardCls": "fail" },
-            "failed":      { "done": false, "failed": true,  "cardCls": "fail" },
-            "rejected":    { "done": true,  "failed": true,  "cardCls": "fail" },
-            "resolved":    { "done": true,  "failed": false, "cardCls": "done" },
-            "closed":      { "done": true,  "failed": false, "cardCls": "done" },
-            "succeeded":   { "done": true,  "failed": false, "cardCls": "done" }
-        },
-        "designStatuses": {
-            "running":          { "running": true,  "waitingHuman": false, "active": true,  "cls": "is-running", "label": "Design 运行中", "btnText": "查看进度 →" },
-            "paused_for_human": { "running": false, "waitingHuman": true,  "active": true,  "cls": "is-waiting", "label": "等待人类介入",  "btnText": "介入讨论 →" },
-            "ready":            { "running": false, "waitingHuman": true,  "active": true,  "cls": "is-ready",   "label": "已建群 · 待启动", "btnText": "进入 Design →" },
-            "approved":         { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已完成 · 已定稿", "btnText": "查看方案 →" },
-            "completed":        { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已结束",          "btnText": "查看方案 →" },
-            "failed":           { "running": false, "waitingHuman": false, "active": false, "cls": "is-failed",  "label": "已失败停机",      "btnText": "查看详情 →" },
-            "stopped":          { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已停止",          "btnText": "查看方案 →" },
-            "rejected":         { "running": false, "waitingHuman": false, "active": false, "cls": "is-failed",  "label": "已驳回",          "btnText": "查看详情 →" },
-            "cancelled":        { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已取消",          "btnText": "查看方案 →" },
-            "closed":           { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已关闭",          "btnText": "查看方案 →" }
-        },
-        "memoryStatuses": {
-            "pending":   { "pending": true,  "approved": false, "rejected": false, "label": "待审批" },
-            "approved":  { "pending": false, "approved": true,  "rejected": false, "label": "已通过" },
-            "rejected":  { "pending": false, "approved": false, "rejected": true,  "label": "已驳回" },
-            "revising":  { "pending": true,  "approved": false, "rejected": false, "label": "修订中" }
-        },
         "operationContractCount": ha_config::OPERATION_CONTRACT_TABLE.len(),
         "resourceOperations": super::resource_op::export_resource_op_routes_json(),
         "resourceQueries": super::query_table::export_resource_query_routes_json(),
         "runtimeEvents": ha_config::export_runtime_events_json(),
         "shellGrammar": ha_operators::tool_ops::export_shell_grammar_schema_json(),
-        "sliceContracts": {
-            "tasks":     { "endpoint": "/api/tasks", "defaultStatusGroup": "active", "defaultLimit": 150, "compactSingle": "/api/tasks/{id}?view=compact" },
-            "bugs":      { "endpoint": "/api/bugs", "defaultStatusGroup": "all", "defaultLimit": 40 },
-            "dashboard": { "endpoint": "/api/dashboard", "defaultStatusGroup": "active", "defaultLimit": 150 },
-            "runtimeStatus": { "endpoint": "/api/runtime/status?includeTasks=false" }
+    });
+    let status_schema = ha_operators::status_projection_op::export_ui_status_schema_json();
+    if let (Some(dst), Some(src)) = (base.as_object_mut(), status_schema.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
         }
-    }))
+    }
+    base
+}
+
+/// Single-source backend UI projection schema (`GET /api/system/ui-schema`).
+/// Exports status metadata and slice contracts directly from `ha-operators::status_projection_op`
+/// static tables so frontend `op-table.js` hydrates from one authoritative source instead of drifting.
+pub async fn get_system_ui_schema() -> Json<Value> {
+    Json(build_system_ui_schema_value())
 }
 
 pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
@@ -642,6 +600,23 @@ pub async fn put_system_power_mode(
             Json(json!({ "ok": false, "error": err })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_ui_schema_derives_from_single_source_operator_tables() {
+        let v = build_system_ui_schema_value();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["taskStatuses"]["created"]["queued"], false);
+        assert_eq!(v["taskStatuses"]["queued"]["queued"], true);
+        assert_eq!(v["memoryStatuses"]["pending"]["badgeCls"], "is-waiting");
+        assert!(v["resourceOperations"].is_array());
+        assert!(v["resourceQueries"].is_array());
+        assert!(v["sliceContracts"]["tasks"]["endpoint"].is_string());
     }
 }
 

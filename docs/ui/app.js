@@ -75,12 +75,6 @@ const els = {
   turboModeBtn: $('turbo-mode-btn'), sidePanelEl: $('side-panel'), panelTitleEl: $('panel-title'), panelContentEl: $('panel-content'),
 };
 
-Object.assign(state, {
-  expandedProjIds: new Set(), waitingDrafts: new Map(), debug: true, debugCollapsed: false,
-  debugAgentKey: null, debugSelectedAgentKey: null, debugSelectedTaskId: null, debugScopeOverride: null,
-  debugSessionFilter: 'all', debugLocked: true, debugShowDiff: true, debugStickToBottom: false,
-  sessionStickToBottom: true, selectedUserSeq: null, selectedRequestId: null, debugReqIndex: null, rerunFromSeq: null,
-});
 const nodePool = createNodePool();
 
 function showOverviewShell(hideAgentControls = true, toggleBtnLabel = null) {

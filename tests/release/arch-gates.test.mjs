@@ -644,3 +644,159 @@ test('gate_sse_runtime_events_single_source_parity: ontology_table.rs RUNTIME_EV
     'SSE_WINDOW_EVENT_TABLE in ui-route-table.js must match RUNTIME_WINDOW_EVENTS_TABLE in ontology_table.rs 1-to-1',
   );
 });
+
+test('gate_ui_status_meta_single_source_parity: status_projection_op.rs *_UI_STATUS_META_TABLE matches op-table.js 1-to-1 and system.rs has zero hand-coded status maps', async () => {
+  const systemSrc = stripRustTests(
+    fs.readFileSync(path.join(ROOT, 'crates/ha-server/src/routes/system.rs'), 'utf8'),
+  );
+  assert.ok(
+    systemSrc.includes('export_ui_status_schema_json()'),
+    'system.rs must delegate UI status schema export to ha_operators::status_projection_op::export_ui_status_schema_json()',
+  );
+  for (const forbidden of ['"taskStatuses":', '"bugStatuses":', '"ticketStatuses":', '"designStatuses":', '"memoryStatuses":']) {
+    assert.ok(
+      !systemSrc.includes(forbidden),
+      `system.rs must not hardcode duplicate ${forbidden} JSON literals`,
+    );
+  }
+
+  const projSrc = stripRustTests(
+    fs.readFileSync(path.join(ROOT, 'crates/ha-operators/src/status_projection_op.rs'), 'utf8'),
+  );
+  const opTable = await import(new URL('../../docs/ui/operators/op-table.js', import.meta.url).href);
+
+  const extractBlock = (constName) => {
+    const m = projSrc.match(new RegExp(`pub const ${constName}:\\s*&\\[[^\\]]+\\]\\s*=\\s*&\\[([\\s\\S]*?)\\];`));
+    assert.ok(m, `status_projection_op.rs must define ${constName}`);
+    return m[1];
+  };
+  const unescapeRustStr = (s) => s.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+
+  // 1. Bug statuses 1-to-1
+  const bugMap = {};
+  for (const m of extractBlock('BUG_UI_STATUS_META_TABLE').matchAll(
+    /BugUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*pending:\s*(true|false),\s*closed:\s*(true|false),\s*dispatchable:\s*(true|false)\s*,?\s*\}/g,
+  )) {
+    bugMap[m[1]] = { pending: m[2] === 'true', closed: m[3] === 'true', dispatchable: m[4] === 'true' };
+  }
+  assert.deepEqual(bugMap, { ...opTable.BUG_STATUS_META });
+
+  // 2. Ticket statuses 1-to-1
+  const ticketMap = {};
+  for (const m of extractBlock('TICKET_UI_STATUS_META_TABLE').matchAll(
+    /TicketUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*done:\s*(true|false),\s*failed:\s*(true|false),\s*card_cls:\s*"([^"]+)"\s*,?\s*\}/g,
+  )) {
+    ticketMap[m[1]] = { done: m[2] === 'true', failed: m[3] === 'true', cardCls: m[4] };
+  }
+  assert.deepEqual(ticketMap, { ...opTable.TICKET_STATUS_META });
+
+  // 3. Design statuses 1-to-1
+  const designMap = {};
+  for (const m of extractBlock('DESIGN_UI_STATUS_META_TABLE').matchAll(
+    /DesignUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*running:\s*(true|false),\s*waiting_human:\s*(true|false),\s*active:\s*(true|false),\s*cls:\s*"([^"]+)",\s*dot:\s*"((?:\\.|[^"\\])*)",\s*label:\s*"((?:\\.|[^"\\])*)",\s*btn_text:\s*"((?:\\.|[^"\\])*)"\s*,?\s*\}/g,
+  )) {
+    designMap[m[1]] = {
+      running: m[2] === 'true',
+      waitingHuman: m[3] === 'true',
+      active: m[4] === 'true',
+      cls: m[5],
+      dot: unescapeRustStr(m[6]),
+      label: unescapeRustStr(m[7]),
+      btnText: unescapeRustStr(m[8]),
+    };
+  }
+  assert.deepEqual(designMap, { ...opTable.DESIGN_STATUS_META });
+
+  // 4. Memory statuses 1-to-1
+  const memoryMap = {};
+  for (const m of extractBlock('MEMORY_UI_STATUS_META_TABLE').matchAll(
+    /MemoryUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*pending:\s*(true|false),\s*approved:\s*(true|false),\s*rejected:\s*(true|false),\s*label:\s*"([^"]+)",\s*badge_cls:\s*"([^"]+)"\s*,?\s*\}/g,
+  )) {
+    memoryMap[m[1]] = {
+      pending: m[2] === 'true',
+      approved: m[3] === 'true',
+      rejected: m[4] === 'true',
+      label: m[5],
+      badgeCls: m[6],
+    };
+  }
+  assert.deepEqual(memoryMap, { ...opTable.MEMORY_STATUS_META });
+
+  // 5. Task statuses 1-to-1 (including created.queued === false invariant)
+  const taskMap = {};
+  for (const m of extractBlock('TASK_UI_STATUS_META_TABLE').matchAll(/TaskUiStatusMetaRow\s*\{([\s\S]*?)\}/g)) {
+    const body = m[1];
+    const strField = (f) => {
+      const fm = body.match(new RegExp(`\\b${f}:\\s*"((?:\\\\.|[^"\\\\])*)"`));
+      assert.ok(fm, `missing ${f} in TaskUiStatusMetaRow`);
+      return unescapeRustStr(fm[1]);
+    };
+    const optStrField = (f) => {
+      const sm = body.match(new RegExp(`\\b${f}:\\s*Some\\("((?:\\\\.|[^"\\\\])*)"\\)`));
+      return sm ? unescapeRustStr(sm[1]) : null;
+    };
+    const boolField = (f) => {
+      const bm = body.match(new RegExp(`\\b${f}:\\s*(true|false)`));
+      assert.ok(bm, `missing ${f} in TaskUiStatusMetaRow`);
+      return bm[1] === 'true';
+    };
+    const key = strField('key');
+    const row = {
+      dot: strField('dot'),
+      borderClass: strField('border_class'),
+      terminalLabel: strField('terminal_label'),
+      cardCls: strField('card_cls'),
+      debugCls: strField('debug_cls'),
+      shortLabel: strField('short_label'),
+      sidebarLabel: strField('sidebar_label'),
+      trackCls: strField('track_cls'),
+      trackText: strField('track_text'),
+      headerText: strField('header_text'),
+      headerCls: strField('header_cls'),
+      priorityHint: optStrField('priority_hint'),
+      activeRun: boolField('active_run'),
+      queued: boolField('queued'),
+      live: boolField('live'),
+      liveOrReview: boolField('live_or_review'),
+      waitingOrBlocked: boolField('waiting_or_blocked'),
+      reopenable: boolField('reopenable'),
+      terminal: boolField('terminal'),
+    };
+    const intCls = optStrField('internal_track_cls');
+    const intTxt = optStrField('internal_track_text');
+    if (intCls !== null) row.internalTrackCls = intCls;
+    if (intTxt !== null) row.internalTrackText = intTxt;
+    taskMap[key] = row;
+  }
+  assert.equal(taskMap.created.queued, false, 'created task status must NOT be marked queued');
+  assert.deepEqual(taskMap, { ...opTable.TASK_STATUS_META });
+});
+
+test('gate_ui_store_single_schema_and_sse_tables: UI_STORE_SCHEMA_TABLE is sole owner of UI store fields and runtime-sync SSE dispatch is table-driven', async () => {
+  const storeMod = await import(new URL('../../docs/ui/state/store.js', import.meta.url).href);
+  assert.ok(Array.isArray(storeMod.UI_STORE_SCHEMA_TABLE) && storeMod.UI_STORE_SCHEMA_TABLE.length >= 60);
+  const seenKeys = new Set();
+  for (const col of storeMod.UI_STORE_SCHEMA_TABLE) {
+    assert.ok(col.key && !seenKeys.has(col.key), `duplicate or empty UI_STORE_SCHEMA_TABLE key: ${col.key}`);
+    assert.equal(typeof col.createDefault, 'function', `UI_STORE_SCHEMA_TABLE[${col.key}] must declare createDefault`);
+    seenKeys.add(col.key);
+  }
+  const fresh = storeMod.createInitialUiStoreState();
+  assert.deepEqual(Object.keys(fresh), Array.from(seenKeys));
+
+  const appSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/app.js'), 'utf8');
+  assert.ok(
+    !appSrc.includes('Object.assign(state,'),
+    'app.js must not monkey-patch state via Object.assign(state, ...); all store fields belong in UI_STORE_SCHEMA_TABLE',
+  );
+
+  const syncSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/operators/runtime-sync.js'), 'utf8');
+  assert.ok(
+    syncSrc.includes('SSE_DELTA_ACTION_HANDLER_TABLE') && syncSrc.includes('SSE_SPECIAL_EVENT_HANDLER_TABLE'),
+    'runtime-sync.js must dispatch SSE delta actions and special events via declarative tables',
+  );
+  assert.ok(
+    !syncSrc.includes("deltaAction === 'patch_task'"),
+    'runtime-sync.js must not branch on procedural if/else deltaAction chains',
+  );
+});
