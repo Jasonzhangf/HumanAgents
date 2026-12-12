@@ -34,23 +34,131 @@ pub enum OtaDecision {
     RequiresManualConsent,
 }
 
+// @table:operators object=OpenwrtOsMarker module=ota_op
+pub const OPENWRT_OS_MARKER_TABLE: &[&str] = &["openwrt", "immortalwrt", "lede"];
+
 /// Pure classifier for OpenWrt environment markers (`/etc/openwrt_release`, `/etc/os-release`, or `procd`).
-pub fn is_openwrt_os_release(os_release_text: Option<&str>, has_openwrt_release_file: bool, has_procd: bool) -> bool {
+pub fn is_openwrt_os_release(
+    os_release_text: Option<&str>,
+    has_openwrt_release_file: bool,
+    has_procd: bool,
+) -> bool {
     if has_openwrt_release_file || has_procd {
         return true;
     }
-    if let Some(raw) = os_release_text {
-        let lower = raw.to_ascii_lowercase();
-        if lower.contains("openwrt") || lower.contains("immortalwrt") || lower.contains("lede") {
-            return true;
-        }
-    }
-    false
+    let Some(raw) = os_release_text else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    OPENWRT_OS_MARKER_TABLE.iter().any(|m| lower.contains(m))
 }
 
-/// Pure policy resolver:
-/// - Linux (systemd/generic) and OpenWrt (procd) support silent OTA updates and automatic permission reconciliation.
-/// - macOS (TCC) and Android (APK installer) require OS-enforced manual verification for permissions/installs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlatformOtaPolicyRow {
+    pub os_aliases: &'static [&'static str],
+    pub is_openwrt: Option<bool>,
+    pub has_systemd: Option<bool>,
+    pub is_root: Option<bool>,
+    pub platform_family: &'static str,
+    pub supports_silent_update: bool,
+    pub requires_manual_permission_verification: bool,
+    pub supports_auto_permission_grant: bool,
+    pub service_manager: &'static str,
+}
+
+// @table:decisions object=PlatformOtaPolicy module=ota_op
+pub const PLATFORM_OTA_POLICY_TABLE: &[PlatformOtaPolicyRow] = &[
+    PlatformOtaPolicyRow {
+        os_aliases: &["macos", "darwin"],
+        is_openwrt: None,
+        has_systemd: None,
+        is_root: None,
+        platform_family: "macos",
+        supports_silent_update: false,
+        requires_manual_permission_verification: true,
+        supports_auto_permission_grant: false,
+        service_manager: "launchd",
+    },
+    PlatformOtaPolicyRow {
+        os_aliases: &["android"],
+        is_openwrt: None,
+        has_systemd: None,
+        is_root: None,
+        platform_family: "android",
+        supports_silent_update: false,
+        requires_manual_permission_verification: true,
+        supports_auto_permission_grant: false,
+        service_manager: "apk-ota",
+    },
+    PlatformOtaPolicyRow {
+        os_aliases: &["openwrt"],
+        is_openwrt: None,
+        has_systemd: None,
+        is_root: None,
+        platform_family: "openwrt",
+        supports_silent_update: true,
+        requires_manual_permission_verification: false,
+        supports_auto_permission_grant: true,
+        service_manager: "procd",
+    },
+    PlatformOtaPolicyRow {
+        os_aliases: &["linux"],
+        is_openwrt: Some(true),
+        has_systemd: None,
+        is_root: None,
+        platform_family: "openwrt",
+        supports_silent_update: true,
+        requires_manual_permission_verification: false,
+        supports_auto_permission_grant: true,
+        service_manager: "procd",
+    },
+    PlatformOtaPolicyRow {
+        os_aliases: &["linux"],
+        is_openwrt: Some(false),
+        has_systemd: Some(true),
+        is_root: Some(true),
+        platform_family: "linux-systemd",
+        supports_silent_update: true,
+        requires_manual_permission_verification: false,
+        supports_auto_permission_grant: true,
+        service_manager: "systemd-system",
+    },
+    PlatformOtaPolicyRow {
+        os_aliases: &["linux"],
+        is_openwrt: Some(false),
+        has_systemd: Some(true),
+        is_root: Some(false),
+        platform_family: "linux-systemd",
+        supports_silent_update: true,
+        requires_manual_permission_verification: false,
+        supports_auto_permission_grant: true,
+        service_manager: "systemd-user",
+    },
+    PlatformOtaPolicyRow {
+        os_aliases: &["linux"],
+        is_openwrt: Some(false),
+        has_systemd: Some(false),
+        is_root: None,
+        platform_family: "linux-generic",
+        supports_silent_update: true,
+        requires_manual_permission_verification: false,
+        supports_auto_permission_grant: true,
+        service_manager: "direct",
+    },
+    PlatformOtaPolicyRow {
+        os_aliases: &["windows"],
+        is_openwrt: None,
+        has_systemd: None,
+        is_root: None,
+        platform_family: "windows",
+        supports_silent_update: true,
+        requires_manual_permission_verification: false,
+        supports_auto_permission_grant: true,
+        service_manager: "schtasks",
+    },
+];
+
+/// Pure table-driven platform OTA policy resolver (`PLATFORM_OTA_POLICY_TABLE`).
 pub fn resolve_platform_update_policy(
     os: &str,
     is_openwrt: bool,
@@ -58,113 +166,93 @@ pub fn resolve_platform_update_policy(
     is_root: bool,
 ) -> PlatformUpdatePolicy {
     let norm = os.trim().to_ascii_lowercase();
-    match norm.as_str() {
-        "macos" | "darwin" => PlatformUpdatePolicy {
-            platform_family: "macos".into(),
-            supports_silent_update: false,
-            requires_manual_permission_verification: true,
-            supports_auto_permission_grant: false,
-            service_manager: "launchd".into(),
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    if let Some(row) = PLATFORM_OTA_POLICY_TABLE.iter().find(|r| {
+        r.os_aliases.contains(&norm.as_str())
+            && m(r.is_openwrt, is_openwrt)
+            && m(r.has_systemd, has_systemd)
+            && m(r.is_root, is_root)
+    }) {
+        return PlatformUpdatePolicy {
+            platform_family: row.platform_family.to_string(),
+            supports_silent_update: row.supports_silent_update,
+            requires_manual_permission_verification: row.requires_manual_permission_verification,
+            supports_auto_permission_grant: row.supports_auto_permission_grant,
+            service_manager: row.service_manager.to_string(),
+        };
+    }
+    PlatformUpdatePolicy {
+        platform_family: if norm.is_empty() {
+            "unknown".to_string()
+        } else {
+            norm
         },
-        "android" => PlatformUpdatePolicy {
-            platform_family: "android".into(),
-            supports_silent_update: false,
-            requires_manual_permission_verification: true,
-            supports_auto_permission_grant: false,
-            service_manager: "apk-ota".into(),
-        },
-        "openwrt" => PlatformUpdatePolicy {
-            platform_family: "openwrt".into(),
-            supports_silent_update: true,
-            requires_manual_permission_verification: false,
-            supports_auto_permission_grant: true,
-            service_manager: "procd".into(),
-        },
-        "linux" => {
-            if is_openwrt {
-                PlatformUpdatePolicy {
-                    platform_family: "openwrt".into(),
-                    supports_silent_update: true,
-                    requires_manual_permission_verification: false,
-                    supports_auto_permission_grant: true,
-                    service_manager: "procd".into(),
-                }
-            } else if has_systemd {
-                PlatformUpdatePolicy {
-                    platform_family: "linux-systemd".into(),
-                    supports_silent_update: true,
-                    requires_manual_permission_verification: false,
-                    supports_auto_permission_grant: true,
-                    service_manager: if is_root {
-                        "systemd-system".into()
-                    } else {
-                        "systemd-user".into()
-                    },
-                }
-            } else {
-                PlatformUpdatePolicy {
-                    platform_family: "linux-generic".into(),
-                    supports_silent_update: true,
-                    requires_manual_permission_verification: false,
-                    supports_auto_permission_grant: true,
-                    service_manager: "direct".into(),
-                }
-            }
-        }
-        "windows" => PlatformUpdatePolicy {
-            platform_family: "windows".into(),
-            supports_silent_update: true,
-            requires_manual_permission_verification: false,
-            supports_auto_permission_grant: true,
-            service_manager: "schtasks".into(),
-        },
-        other => PlatformUpdatePolicy {
-            platform_family: if other.is_empty() {
-                "unknown".into()
-            } else {
-                other.to_string()
-            },
-            supports_silent_update: false,
-            requires_manual_permission_verification: true,
-            supports_auto_permission_grant: false,
-            service_manager: "direct".into(),
-        },
+        supports_silent_update: false,
+        requires_manual_permission_verification: true,
+        supports_auto_permission_grant: false,
+        service_manager: "direct".to_string(),
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtaDecisionRule {
+    pub force: Option<bool>,
+    pub is_same_version: Option<bool>,
+    pub supports_silent_update: Option<bool>,
+    pub decision: OtaDecision,
+}
+
+// @table:decisions object=OtaApplyDecision module=ota_op
+pub const OTA_DECISION_TABLE: &[OtaDecisionRule] = &[
+    OtaDecisionRule {
+        force: Some(false),
+        is_same_version: Some(true),
+        supports_silent_update: None,
+        decision: OtaDecision::SkipUpToDate,
+    },
+    OtaDecisionRule {
+        force: Some(true),
+        is_same_version: None,
+        supports_silent_update: None,
+        decision: OtaDecision::ApplySilent,
+    },
+    OtaDecisionRule {
+        force: Some(false),
+        is_same_version: Some(false),
+        supports_silent_update: Some(true),
+        decision: OtaDecision::ApplySilent,
+    },
+    OtaDecisionRule {
+        force: Some(false),
+        is_same_version: Some(false),
+        supports_silent_update: Some(false),
+        decision: OtaDecision::RequiresManualConsent,
+    },
+];
 
 /// Evaluates whether an update should be applied silently, skipped as up-to-date, or held for manual consent.
 pub fn evaluate_ota_decision(
     current_version: &str,
     available_version: Option<&str>,
-    mode: UpdateTriggerMode,
+    _mode: UpdateTriggerMode,
     force: bool,
     policy: &PlatformUpdatePolicy,
 ) -> OtaDecision {
     let cur = current_version.trim();
-    let avail = available_version.map(str::trim).filter(|s| !s.is_empty());
-    if !force {
-        if let Some(av) = avail {
-            if av == cur {
-                return OtaDecision::SkipUpToDate;
-            }
-        }
-    }
-    match mode {
-        UpdateTriggerMode::RemoteForce => {
-            if force || policy.supports_silent_update {
-                OtaDecision::ApplySilent
-            } else {
-                OtaDecision::RequiresManualConsent
-            }
-        }
-        UpdateTriggerMode::ClientPull => {
-            if force || policy.supports_silent_update {
-                OtaDecision::ApplySilent
-            } else {
-                OtaDecision::RequiresManualConsent
-            }
-        }
-    }
+    let is_same_version = available_version
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|av| av == cur);
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    OTA_DECISION_TABLE
+        .iter()
+        .find(|r| {
+            m(r.force, force)
+                && m(r.is_same_version, is_same_version)
+                && m(r.supports_silent_update, policy.supports_silent_update)
+        })
+        .map(|r| r.decision)
+        .unwrap_or(OtaDecision::RequiresManualConsent)
 }
 
 /// Renders an OpenWrt `procd` init script (`/etc/init.d/humanagent`) with automatic crash respawn.
@@ -239,8 +327,71 @@ pub struct LkgEligibility {
     pub reason: Option<&'static str>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LkgPromotionRule {
+    pub has_release_id: Option<bool>,
+    pub is_already_latest_lkg: Option<bool>,
+    pub meets_uptime_threshold: Option<bool>,
+    pub meets_request_threshold: Option<bool>,
+    pub eligibility: LkgEligibility,
+}
+
+// @table:decisions object=LkgPromotionEligibility module=ota_op
+pub const LKG_PROMOTION_TABLE: &[LkgPromotionRule] = &[
+    LkgPromotionRule {
+        has_release_id: Some(false),
+        is_already_latest_lkg: None,
+        meets_uptime_threshold: None,
+        meets_request_threshold: None,
+        eligibility: LkgEligibility {
+            eligible: false,
+            reason: None,
+        },
+    },
+    LkgPromotionRule {
+        has_release_id: Some(true),
+        is_already_latest_lkg: Some(true),
+        meets_uptime_threshold: None,
+        meets_request_threshold: None,
+        eligibility: LkgEligibility {
+            eligible: false,
+            reason: None,
+        },
+    },
+    LkgPromotionRule {
+        has_release_id: Some(true),
+        is_already_latest_lkg: Some(false),
+        meets_uptime_threshold: Some(true),
+        meets_request_threshold: None,
+        eligibility: LkgEligibility {
+            eligible: true,
+            reason: Some("uptime_24h"),
+        },
+    },
+    LkgPromotionRule {
+        has_release_id: Some(true),
+        is_already_latest_lkg: Some(false),
+        meets_uptime_threshold: Some(false),
+        meets_request_threshold: Some(true),
+        eligibility: LkgEligibility {
+            eligible: true,
+            reason: Some("ok_requests_1000"),
+        },
+    },
+    LkgPromotionRule {
+        has_release_id: None,
+        is_already_latest_lkg: None,
+        meets_uptime_threshold: None,
+        meets_request_threshold: None,
+        eligibility: LkgEligibility {
+            eligible: false,
+            reason: None,
+        },
+    },
+];
+
 /// Evaluates whether the currently running release qualifies for automatic LKG backup promotion
-/// (either >= 24h continuous uptime OR >= 1,000 successful requests, and not already the latest LKG).
+/// strictly via `LKG_PROMOTION_TABLE`.
 pub fn evaluate_lkg_promotion(
     uptime_secs: u64,
     ok_requests: u64,
@@ -248,34 +399,25 @@ pub fn evaluate_lkg_promotion(
     existing_lkg: &[LkgBackupEntry],
 ) -> LkgEligibility {
     let cur = current_release_id.trim();
-    if cur.is_empty() {
-        return LkgEligibility {
+    let has_release_id = !cur.is_empty();
+    let is_already_latest_lkg =
+        has_release_id && existing_lkg.first().map(|e| e.release_id.as_str()) == Some(cur);
+    let meets_uptime = uptime_secs >= LKG_MIN_UPTIME_SECS;
+    let meets_reqs = ok_requests >= LKG_MIN_OK_REQUESTS;
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    LKG_PROMOTION_TABLE
+        .iter()
+        .find(|r| {
+            m(r.has_release_id, has_release_id)
+                && m(r.is_already_latest_lkg, is_already_latest_lkg)
+                && m(r.meets_uptime_threshold, meets_uptime)
+                && m(r.meets_request_threshold, meets_reqs)
+        })
+        .map(|r| r.eligibility)
+        .unwrap_or(LkgEligibility {
             eligible: false,
             reason: None,
-        };
-    }
-    if existing_lkg.first().map(|e| e.release_id.as_str()) == Some(cur) {
-        return LkgEligibility {
-            eligible: false,
-            reason: None,
-        };
-    }
-    if uptime_secs >= LKG_MIN_UPTIME_SECS {
-        LkgEligibility {
-            eligible: true,
-            reason: Some("uptime_24h"),
-        }
-    } else if ok_requests >= LKG_MIN_OK_REQUESTS {
-        LkgEligibility {
-            eligible: true,
-            reason: Some("ok_requests_1000"),
-        }
-    } else {
-        LkgEligibility {
-            eligible: false,
-            reason: None,
-        }
-    }
+        })
 }
 
 /// Inserts a verified LKG backup at the front (newest first), deduplicates by `release_id`,
@@ -319,11 +461,11 @@ pub fn is_startup_crash_loop_disaster(
     threshold: usize,
 ) -> bool {
     let cutoff = now_secs.saturating_sub(window_secs);
-    let count = recent_start_epochs_secs
+    recent_start_epochs_secs
         .iter()
         .filter(|&&ts| ts >= cutoff)
-        .count();
-    count >= threshold
+        .count()
+        >= threshold
 }
 
 /// Network transport classification used to gate background OTA downloads (WiFi / wired only).
@@ -335,6 +477,32 @@ pub enum NetworkTransportKind {
     Offline,
     Unknown,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtaAutoDownloadGateRow {
+    pub transport: NetworkTransportKind,
+    pub allow_auto_download: bool,
+}
+
+// @table:decisions object=OtaAutoDownloadGate module=ota_op
+pub const OTA_AUTO_DOWNLOAD_GATE_TABLE: &[OtaAutoDownloadGateRow] = &[
+    OtaAutoDownloadGateRow {
+        transport: NetworkTransportKind::WifiOrWired,
+        allow_auto_download: true,
+    },
+    OtaAutoDownloadGateRow {
+        transport: NetworkTransportKind::CellularOrMetered,
+        allow_auto_download: false,
+    },
+    OtaAutoDownloadGateRow {
+        transport: NetworkTransportKind::Offline,
+        allow_auto_download: false,
+    },
+    OtaAutoDownloadGateRow {
+        transport: NetworkTransportKind::Unknown,
+        allow_auto_download: false,
+    },
+];
 
 /// Staged OTA release waiting on disk for the user to choose when to click "Restart to Update".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,18 +550,96 @@ fn parse_version_rank(raw: &str) -> (u64, u64, u64) {
     (major, minor, patch)
 }
 
-/// Pure gate: background OTA download runs ONLY on unmetered WiFi / wired networks and ONLY when
-/// a strictly newer candidate exists.
-pub fn should_auto_download_ota(
-    network: NetworkTransportKind,
-    has_newer_candidate: bool,
-) -> bool {
-    network == NetworkTransportKind::WifiOrWired && has_newer_candidate
+/// Pure table-driven gate (`OTA_AUTO_DOWNLOAD_GATE_TABLE`): background OTA download runs ONLY
+/// on unmetered WiFi / wired networks and ONLY when a strictly newer candidate exists.
+pub fn should_auto_download_ota(network: NetworkTransportKind, has_newer_candidate: bool) -> bool {
+    has_newer_candidate
+        && OTA_AUTO_DOWNLOAD_GATE_TABLE
+            .iter()
+            .find(|r| r.transport == network)
+            .is_some_and(|r| r.allow_auto_download)
 }
 
-/// Pure selector: given one or more upstream candidates, ALWAYS picks the single latest version
-/// (ranked by semantic version, then `published_at` timestamp) and skips it if it is already
-/// running or already staged in `pending_release`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CandidateFilterRule {
+    version_empty: Option<bool>,
+    same_running_release_id: Option<bool>,
+    already_staged_in_pending: Option<bool>,
+    older_than_pending: Option<bool>,
+    older_than_running: Option<bool>,
+    same_version_and_id_as_running: Option<bool>,
+    accept: bool,
+}
+
+// @table:decisions object=OtaCandidateEligibility module=ota_op
+const OTA_CANDIDATE_ELIGIBILITY_TABLE: &[CandidateFilterRule] = &[
+    CandidateFilterRule {
+        version_empty: Some(true),
+        same_running_release_id: None,
+        already_staged_in_pending: None,
+        older_than_pending: None,
+        older_than_running: None,
+        same_version_and_id_as_running: None,
+        accept: false,
+    },
+    CandidateFilterRule {
+        version_empty: Some(false),
+        same_running_release_id: Some(true),
+        already_staged_in_pending: None,
+        older_than_pending: None,
+        older_than_running: None,
+        same_version_and_id_as_running: None,
+        accept: false,
+    },
+    CandidateFilterRule {
+        version_empty: Some(false),
+        same_running_release_id: Some(false),
+        already_staged_in_pending: Some(true),
+        older_than_pending: None,
+        older_than_running: None,
+        same_version_and_id_as_running: None,
+        accept: false,
+    },
+    CandidateFilterRule {
+        version_empty: Some(false),
+        same_running_release_id: Some(false),
+        already_staged_in_pending: Some(false),
+        older_than_pending: Some(true),
+        older_than_running: None,
+        same_version_and_id_as_running: None,
+        accept: false,
+    },
+    CandidateFilterRule {
+        version_empty: Some(false),
+        same_running_release_id: Some(false),
+        already_staged_in_pending: Some(false),
+        older_than_pending: Some(false),
+        older_than_running: Some(true),
+        same_version_and_id_as_running: None,
+        accept: false,
+    },
+    CandidateFilterRule {
+        version_empty: Some(false),
+        same_running_release_id: Some(false),
+        already_staged_in_pending: Some(false),
+        older_than_pending: Some(false),
+        older_than_running: Some(false),
+        same_version_and_id_as_running: Some(true),
+        accept: false,
+    },
+    CandidateFilterRule {
+        version_empty: Some(false),
+        same_running_release_id: Some(false),
+        already_staged_in_pending: Some(false),
+        older_than_pending: Some(false),
+        older_than_running: Some(false),
+        same_version_and_id_as_running: Some(false),
+        accept: true,
+    },
+];
+
+/// Pure table-driven selector (`OTA_CANDIDATE_ELIGIBILITY_TABLE`): picks the single latest
+/// candidate and filters out already-running, already-staged, or older releases.
 pub fn select_latest_artifact_candidate<'a>(
     candidates: &'a [ArtifactReleaseCandidate],
     current_version: &str,
@@ -408,48 +654,48 @@ pub fn select_latest_artifact_candidate<'a>(
     })?;
 
     let best_ver = best.version.trim();
-    if best_ver.is_empty() {
-        return None;
-    }
+    let cand_rid = best
+        .release_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let cur_rid = current_release_id.map(str::trim).filter(|s| !s.is_empty());
+    let same_running_release_id =
+        matches!((cand_rid, cur_rid), (Some(cr), Some(rr)) if cr == rr);
 
-    if let (Some(cand_rid), Some(cur_rid)) = (
-        best.release_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        current_release_id.map(str::trim).filter(|s| !s.is_empty()),
-    ) {
-        if cand_rid == cur_rid {
-            return None;
+    let (already_staged_in_pending, older_than_pending) = match pending_release {
+        Some(pending) => {
+            let same_rid = cand_rid.is_some_and(|r| r == pending.release_id.trim());
+            let same_ver_and_pub = best_ver == pending.version.trim()
+                && best.published_at.unwrap_or(0) <= pending.published_at.unwrap_or(0);
+            let older = parse_version_rank(best_ver) < parse_version_rank(&pending.version);
+            (same_rid || same_ver_and_pub, older)
         }
-    }
-
-    if let Some(pending) = pending_release {
-        let same_rid = best
-            .release_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|r| r == pending.release_id.trim())
-            .unwrap_or(false);
-        let same_ver_and_pub = best_ver == pending.version.trim()
-            && best.published_at.unwrap_or(0) <= pending.published_at.unwrap_or(0);
-        if same_rid || same_ver_and_pub {
-            return None;
-        }
-        // Never downgrade a newer pending release to an older candidate.
-        if parse_version_rank(best_ver) < parse_version_rank(&pending.version) {
-            return None;
-        }
-    }
+        None => (false, false),
+    };
 
     let cur_ver = current_version.trim();
-    let best_rank = parse_version_rank(best_ver);
-    let cur_rank = parse_version_rank(cur_ver);
-    if best_rank < cur_rank {
-        return None;
-    }
-    if best_ver == cur_ver && best.release_id.as_deref().map(str::trim) == current_release_id.map(str::trim) {
-        return None;
-    }
-    Some(best)
+    let older_than_running = parse_version_rank(best_ver) < parse_version_rank(cur_ver);
+    let same_version_and_id_as_running = best_ver == cur_ver
+        && best.release_id.as_deref().map(str::trim) == current_release_id.map(str::trim);
+
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let accepted = OTA_CANDIDATE_ELIGIBILITY_TABLE
+        .iter()
+        .find(|r| {
+            m(r.version_empty, best_ver.is_empty())
+                && m(r.same_running_release_id, same_running_release_id)
+                && m(r.already_staged_in_pending, already_staged_in_pending)
+                && m(r.older_than_pending, older_than_pending)
+                && m(r.older_than_running, older_than_running)
+                && m(
+                    r.same_version_and_id_as_running,
+                    same_version_and_id_as_running,
+                )
+        })
+        .is_some_and(|r| r.accept);
+
+    accepted.then_some(best)
 }
 
 #[cfg(test)]
@@ -661,5 +907,32 @@ mod tests {
             Some(&pending_46),
         )
         .is_none());
+    }
+
+    #[test]
+    fn ota_tables_are_exhaustive_across_all_boolean_combinations() {
+        for force in [false, true] {
+            for same_ver in [false, true] {
+                for silent in [false, true] {
+                    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+                    assert!(
+                        OTA_DECISION_TABLE.iter().any(|r| {
+                            m(r.force, force)
+                                && m(r.is_same_version, same_ver)
+                                && m(r.supports_silent_update, silent)
+                        }),
+                        "unmatched OTA_DECISION_TABLE tuple: ({force}, {same_ver}, {silent})"
+                    );
+                }
+            }
+        }
+        for net in [
+            NetworkTransportKind::WifiOrWired,
+            NetworkTransportKind::CellularOrMetered,
+            NetworkTransportKind::Offline,
+            NetworkTransportKind::Unknown,
+        ] {
+            assert!(OTA_AUTO_DOWNLOAD_GATE_TABLE.iter().any(|r| r.transport == net));
+        }
     }
 }

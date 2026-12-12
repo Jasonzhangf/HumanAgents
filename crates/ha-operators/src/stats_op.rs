@@ -347,58 +347,141 @@ pub struct UsageStatsReport {
     pub cache_anomalies: CacheAnomalyReport,
 }
 
-/// Produces a safe, non-reversible redacted key identifier for statistics grouping.
-/// NEVER returns raw API keys or OAuth tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRedactionStrategy {
+    OauthAccountPrefix8,
+    OauthCodexDefault,
+    ApiKeyHeadTail4,
+    ApiKeySha256Short,
+    NoKey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeyRedactionRule {
+    is_oauth_kind: Option<bool>,
+    has_account_id: Option<bool>,
+    has_api_key: Option<bool>,
+    api_key_at_least_10_chars: Option<bool>,
+    strategy: KeyRedactionStrategy,
+}
+
+// @table:operators object=KeyRedactionRule module=stats
+const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
+    KeyRedactionRule {
+        is_oauth_kind: Some(true),
+        has_account_id: Some(true),
+        has_api_key: None,
+        api_key_at_least_10_chars: None,
+        strategy: KeyRedactionStrategy::OauthAccountPrefix8,
+    },
+    KeyRedactionRule {
+        is_oauth_kind: Some(true),
+        has_account_id: Some(false),
+        has_api_key: None,
+        api_key_at_least_10_chars: None,
+        strategy: KeyRedactionStrategy::OauthCodexDefault,
+    },
+    KeyRedactionRule {
+        is_oauth_kind: Some(false),
+        has_account_id: None,
+        has_api_key: Some(true),
+        api_key_at_least_10_chars: Some(true),
+        strategy: KeyRedactionStrategy::ApiKeyHeadTail4,
+    },
+    KeyRedactionRule {
+        is_oauth_kind: Some(false),
+        has_account_id: None,
+        has_api_key: Some(true),
+        api_key_at_least_10_chars: Some(false),
+        strategy: KeyRedactionStrategy::ApiKeySha256Short,
+    },
+    KeyRedactionRule {
+        is_oauth_kind: None,
+        has_account_id: None,
+        has_api_key: None,
+        api_key_at_least_10_chars: None,
+        strategy: KeyRedactionStrategy::NoKey,
+    },
+];
+
+// @table:protocols object=AgentCategoryLabel module=stats
+pub const AGENT_CATEGORY_LABEL_TABLE: &[(&str, &str)] = &[
+    ("ceo", "总控 CEO"),
+    ("explicit", "显式 Agent"),
+    ("implicit", "隐式编排 Agent"),
+    ("subagent", "子 Agent"),
+    ("memory", "记忆 Agent"),
+    ("auditor", "深度审计 Auditor"),
+];
+
+// @table:protocols object=WorkRoleLabel module=stats
+pub const WORK_ROLE_LABEL_TABLE: &[(&str, &str)] = &[
+    ("planner", "Planner（规划）"),
+    ("worker", "Worker（执行）"),
+    ("task_review", "Task Review（任务审查）"),
+    ("memory_review", "Memory Review（记忆审查）"),
+    ("reviewer", "Reviewer（审查）"),
+    ("orchestration", "隐式编排"),
+    ("interaction", "显式对话 / 总控"),
+    ("memory", "记忆整理"),
+];
+
+/// Produces a safe, non-reversible redacted key identifier strictly via `KEY_REDACTION_RULE_TABLE`.
 pub fn redact_key_identifier(
     kind: &str,
     api_key: Option<&str>,
     account_id: Option<&str>,
 ) -> String {
-    if kind.eq_ignore_ascii_case("codex-oauth") || kind.eq_ignore_ascii_case("codex") {
-        if let Some(acct) = account_id.map(str::trim).filter(|s| !s.is_empty()) {
-            let prefix: String = acct.chars().take(8).collect();
-            return format!("oauth:{prefix}");
+    let is_oauth = kind.eq_ignore_ascii_case("codex-oauth") || kind.eq_ignore_ascii_case("codex");
+    let acct = account_id.map(str::trim).filter(|s| !s.is_empty());
+    let key = api_key.map(str::trim).filter(|s| !s.is_empty());
+    let key_chars: Vec<char> = key.map(|s| s.chars().collect()).unwrap_or_default();
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let strategy = KEY_REDACTION_RULE_TABLE
+        .iter()
+        .find(|r| {
+            m(r.is_oauth_kind, is_oauth)
+                && m(r.has_account_id, acct.is_some())
+                && m(r.has_api_key, key.is_some())
+                && m(r.api_key_at_least_10_chars, key_chars.len() >= 10)
+        })
+        .map(|r| r.strategy)
+        .unwrap_or(KeyRedactionStrategy::NoKey);
+
+    match strategy {
+        KeyRedactionStrategy::OauthAccountPrefix8 => {
+            let prefix: String = acct.unwrap_or("").chars().take(8).collect();
+            format!("oauth:{prefix}")
         }
-        return "oauth:codex".to_string();
-    }
-    if let Some(raw) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
-        let chars: Vec<char> = raw.chars().collect();
-        if chars.len() >= 10 {
-            let head: String = chars[..4].iter().collect();
-            let tail: String = chars[chars.len() - 4..].iter().collect();
-            return format!("key:{head}…{tail}");
+        KeyRedactionStrategy::OauthCodexDefault => "oauth:codex".to_string(),
+        KeyRedactionStrategy::ApiKeyHeadTail4 => {
+            let head: String = key_chars[..4].iter().collect();
+            let tail: String = key_chars[key_chars.len() - 4..].iter().collect();
+            format!("key:{head}…{tail}")
         }
-        let digest = crate::codex_oauth_op::sha256(raw.as_bytes());
-        let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-        return format!("key:#{hex}");
+        KeyRedactionStrategy::ApiKeySha256Short => {
+            let digest = crate::codex_oauth_op::sha256(key.unwrap_or("").as_bytes());
+            let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+            format!("key:#{hex}")
+        }
+        KeyRedactionStrategy::NoKey => "no-key".to_string(),
     }
-    "no-key".to_string()
 }
 
 pub fn agent_category_label(cat: &str) -> &'static str {
-    match cat {
-        "ceo" => "总控 CEO",
-        "explicit" => "显式 Agent",
-        "implicit" => "隐式编排 Agent",
-        "subagent" => "子 Agent",
-        "memory" => "记忆 Agent",
-        "auditor" => "深度审计 Auditor",
-        _ => "其他 Agent",
-    }
+    AGENT_CATEGORY_LABEL_TABLE
+        .iter()
+        .find(|(k, _)| *k == cat)
+        .map(|(_, label)| *label)
+        .unwrap_or("其他 Agent")
 }
 
 pub fn work_role_label(role: &str) -> &'static str {
-    match role {
-        "planner" => "Planner（规划）",
-        "worker" => "Worker（执行）",
-        "task_review" => "Task Review（任务审查）",
-        "memory_review" => "Memory Review（记忆审查）",
-        "reviewer" => "Reviewer（审查）",
-        "orchestration" => "隐式编排",
-        "interaction" => "显式对话 / 总控",
-        "memory" => "记忆整理",
-        _ => "其他工作",
-    }
+    WORK_ROLE_LABEL_TABLE
+        .iter()
+        .find(|(k, _)| *k == role)
+        .map(|(_, label)| *label)
+        .unwrap_or("其他工作")
 }
 
 #[derive(Default)]
@@ -848,11 +931,126 @@ fn hit_rate_pct(r: &UsageLedgerRecord) -> f64 {
     }
 }
 
-/// Pure deterministic root-cause classifier for prompt-cache hit-rate drops.
-/// Groups filtered usage records by `task_id` in chronological order and attributes
-/// uncached tokens across concrete failure patterns (upstream route bounce, fixed system
-/// prefix floor stuck, provider/model switch, context compaction reset, idle TTL expiry,
-/// cold-start/short tasks, and other prefix misses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheDropStepFacts {
+    pub is_first_step: bool,
+    pub provider_or_model_changed: bool,
+    pub is_compaction: bool,
+    pub is_idle_ttl_expiry: bool,
+    pub is_route_bounce: bool,
+    pub is_prefix_floor_stuck: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheDropCauseSpecRow {
+    pub is_first_step: Option<bool>,
+    pub provider_or_model_changed: Option<bool>,
+    pub is_compaction: Option<bool>,
+    pub is_idle_ttl_expiry: Option<bool>,
+    pub is_route_bounce: Option<bool>,
+    pub is_prefix_floor_stuck: Option<bool>,
+    pub code: &'static str,
+    pub label: &'static str,
+    pub detail: &'static str,
+}
+
+// @table:decisions object=CacheDropCause module=stats
+pub const CACHE_DROP_CAUSE_SPEC_TABLE: &[CacheDropCauseSpecRow] = &[
+    CacheDropCauseSpecRow {
+        is_first_step: Some(true),
+        provider_or_model_changed: None,
+        is_compaction: None,
+        is_idle_ttl_expiry: None,
+        is_route_bounce: None,
+        is_prefix_floor_stuck: None,
+        code: "cold_start_short_task",
+        label: "冷启动 / 短任务首步预热",
+        detail: "新任务首步冷启动或短任务占比偏高，尚未进入多步缓存复用阶段",
+    },
+    CacheDropCauseSpecRow {
+        is_first_step: Some(false),
+        provider_or_model_changed: Some(true),
+        is_compaction: None,
+        is_idle_ttl_expiry: None,
+        is_route_bounce: None,
+        is_prefix_floor_stuck: None,
+        code: "provider_switch",
+        label: "同任务 Provider / 模型切换",
+        detail: "同一任务中途切换了 Provider 或模型，导致原有 KV 缓存前缀整体失效",
+    },
+    CacheDropCauseSpecRow {
+        is_first_step: Some(false),
+        provider_or_model_changed: Some(false),
+        is_compaction: Some(true),
+        is_idle_ttl_expiry: None,
+        is_route_bounce: None,
+        is_prefix_floor_stuck: None,
+        code: "context_compaction",
+        label: "上下文压缩 / 重置前缀",
+        detail: "单任务输入 Token 骤降（压缩或会话重建），历史前缀重置后需重新预热",
+    },
+    CacheDropCauseSpecRow {
+        is_first_step: Some(false),
+        provider_or_model_changed: Some(false),
+        is_compaction: Some(false),
+        is_idle_ttl_expiry: Some(true),
+        is_route_bounce: None,
+        is_prefix_floor_stuck: None,
+        code: "idle_ttl_expiry",
+        label: "长间隔空闲缓存过期",
+        detail: "相邻调用间隔超过 5 分钟，上游 KV 缓存因 TTL 过期重建",
+    },
+    CacheDropCauseSpecRow {
+        is_first_step: Some(false),
+        provider_or_model_changed: Some(false),
+        is_compaction: Some(false),
+        is_idle_ttl_expiry: Some(false),
+        is_route_bounce: Some(true),
+        is_prefix_floor_stuck: None,
+        code: "upstream_route_bounce",
+        label: "上游路由横跳 / 分片未命中",
+        detail: "同任务递增调用短时间内命中率骤降后立刻反弹，请求被打到不同上游账号/节点或分片未命中",
+    },
+    CacheDropCauseSpecRow {
+        is_first_step: Some(false),
+        provider_or_model_changed: Some(false),
+        is_compaction: Some(false),
+        is_idle_ttl_expiry: Some(false),
+        is_route_bounce: Some(false),
+        is_prefix_floor_stuck: Some(true),
+        code: "prefix_floor_stuck",
+        label: "固定前缀 / 断点冻结未命中",
+        detail: "输入持续增长但命中 Token 精确停留在同一数值不随新轮次前进，常见于上游固定缓存断点未滚动或前缀变动",
+    },
+    CacheDropCauseSpecRow {
+        is_first_step: None,
+        provider_or_model_changed: None,
+        is_compaction: None,
+        is_idle_ttl_expiry: None,
+        is_route_bounce: None,
+        is_prefix_floor_stuck: None,
+        code: "other_prefix_miss",
+        label: "新增上下文 / 其他前缀未命中",
+        detail: "单步新增大块文件读取或未归类的上游缓存淘汰",
+    },
+];
+
+pub fn evaluate_cache_drop_cause_row(facts: CacheDropStepFacts) -> &'static CacheDropCauseSpecRow {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    CACHE_DROP_CAUSE_SPEC_TABLE
+        .iter()
+        .find(|r| {
+            m(r.is_first_step, facts.is_first_step)
+                && m(r.provider_or_model_changed, facts.provider_or_model_changed)
+                && m(r.is_compaction, facts.is_compaction)
+                && m(r.is_idle_ttl_expiry, facts.is_idle_ttl_expiry)
+                && m(r.is_route_bounce, facts.is_route_bounce)
+                && m(r.is_prefix_floor_stuck, facts.is_prefix_floor_stuck)
+        })
+        .expect("CACHE_DROP_CAUSE_SPEC_TABLE must end with catch-all fallback row")
+}
+
+/// Pure table-driven root-cause classifier (`CACHE_DROP_CAUSE_SPEC_TABLE`) for prompt-cache hit-rate drops.
 pub fn attribute_cache_drop_causes(records: &[&UsageLedgerRecord]) -> Vec<CacheDropAttribution> {
     if records.is_empty() {
         return Vec::new();
@@ -904,50 +1102,50 @@ pub fn attribute_cache_drop_causes(records: &[&UsageLedgerRecord]) -> Vec<CacheD
             if cur_rate >= 55.0 {
                 had_high_hit_recently = true;
             }
-            if uncached < 2_000 {
-                continue;
-            }
-            if cur_rate >= 80.0 {
+            if uncached < 2_000 || cur_rate >= 80.0 {
                 continue;
             }
 
-            let code: &'static str = if i == 0 {
-                "cold_start_short_task"
+            let facts = if i == 0 {
+                CacheDropStepFacts {
+                    is_first_step: true,
+                    provider_or_model_changed: false,
+                    is_compaction: false,
+                    is_idle_ttl_expiry: false,
+                    is_route_bounce: false,
+                    is_prefix_floor_stuck: false,
+                }
             } else {
                 let prev = seq[i - 1];
                 let prev_rate = hit_rate_pct(prev);
                 let dt_ms = cur.ts_ms.saturating_sub(prev.ts_ms);
                 let next_rate = seq.get(i + 1).map(|n| hit_rate_pct(n));
-
-                if cur.provider_id != prev.provider_id || cur.model != prev.model {
-                    "provider_switch"
-                } else if prev.input_tokens >= 20_000
-                    && cur.input_tokens.saturating_mul(100) < prev.input_tokens.saturating_mul(70)
-                {
-                    "context_compaction"
-                } else if dt_ms >= 300_000 && prev_rate >= 55.0 && cur_rate + 25.0 <= prev_rate {
-                    "idle_ttl_expiry"
-                } else if (cur.input_tokens >= prev.input_tokens
-                    && prev_rate >= 55.0
-                    && cur_rate + 35.0 <= prev_rate
-                    && (next_rate.map(|nr| nr >= 55.0).unwrap_or(false)
-                        || (dt_ms <= 120_000 && cur_rate <= 15.0 && prev_rate >= 70.0)))
-                    || (had_high_hit_recently
-                        && dt_ms < 300_000
-                        && cur.input_tokens >= prev.input_tokens
-                        && cur.cached_input_tokens == 0
-                        && prev_rate <= 15.0)
-                {
-                    "upstream_route_bounce"
-                } else if cur.input_tokens > prev.input_tokens
-                    && cur.cached_input_tokens > 0
-                    && cur.cached_input_tokens.abs_diff(prev.cached_input_tokens) <= 256
-                {
-                    "prefix_floor_stuck"
-                } else {
-                    "other_prefix_miss"
+                CacheDropStepFacts {
+                    is_first_step: false,
+                    provider_or_model_changed: cur.provider_id != prev.provider_id
+                        || cur.model != prev.model,
+                    is_compaction: prev.input_tokens >= 20_000
+                        && cur.input_tokens.saturating_mul(100)
+                            < prev.input_tokens.saturating_mul(70),
+                    is_idle_ttl_expiry: dt_ms >= 300_000
+                        && prev_rate >= 55.0
+                        && cur_rate + 25.0 <= prev_rate,
+                    is_route_bounce: (cur.input_tokens >= prev.input_tokens
+                        && prev_rate >= 55.0
+                        && cur_rate + 35.0 <= prev_rate
+                        && (next_rate.is_some_and(|nr| nr >= 55.0)
+                            || (dt_ms <= 120_000 && cur_rate <= 15.0 && prev_rate >= 70.0)))
+                        || (had_high_hit_recently
+                            && dt_ms < 300_000
+                            && cur.input_tokens >= prev.input_tokens
+                            && cur.cached_input_tokens == 0
+                            && prev_rate <= 15.0),
+                    is_prefix_floor_stuck: cur.input_tokens > prev.input_tokens
+                        && cur.cached_input_tokens > 0
+                        && cur.cached_input_tokens.abs_diff(prev.cached_input_tokens) <= 256,
                 }
             };
+            let code = evaluate_cache_drop_cause_row(facts).code;
 
             let acc = buckets.entry(code).or_default();
             acc.uncached_tokens = acc.uncached_tokens.saturating_add(uncached);
@@ -964,36 +1162,14 @@ pub fn attribute_cache_drop_causes(records: &[&UsageLedgerRecord]) -> Vec<CacheD
     }
 
     let meta_for = |code: &str| -> (&'static str, &'static str) {
-        match code {
-            "upstream_route_bounce" => (
-                "上游路由横跳 / 分片未命中",
-                "同任务递增调用短时间内命中率骤降后立刻反弹，请求被打到不同上游账号/节点或分片未命中",
-            ),
-            "prefix_floor_stuck" => (
-                "固定前缀 / 断点冻结未命中",
-                "输入持续增长但命中 Token 精确停留在同一数值不随新轮次前进，常见于上游固定缓存断点未滚动或前缀变动",
-            ),
-            "provider_switch" => (
-                "同任务 Provider / 模型切换",
-                "同一任务中途切换了 Provider 或模型，导致原有 KV 缓存前缀整体失效",
-            ),
-            "context_compaction" => (
-                "上下文压缩 / 重置前缀",
-                "单任务输入 Token 骤降（压缩或会话重建），历史前缀重置后需重新预热",
-            ),
-            "idle_ttl_expiry" => (
-                "长间隔空闲缓存过期",
-                "相邻调用间隔超过 5 分钟，上游 KV 缓存因 TTL 过期重建",
-            ),
-            "cold_start_short_task" => (
-                "冷启动 / 短任务首步预热",
-                "新任务首步冷启动或短任务占比偏高，尚未进入多步缓存复用阶段",
-            ),
-            _ => (
+        CACHE_DROP_CAUSE_SPEC_TABLE
+            .iter()
+            .find(|r| r.code == code)
+            .map(|r| (r.label, r.detail))
+            .unwrap_or((
                 "新增上下文 / 其他前缀未命中",
                 "单步新增大块文件读取或未归类的上游缓存淘汰",
-            ),
-        }
+            ))
     };
 
     let mut out: Vec<CacheDropAttribution> = buckets
@@ -1335,43 +1511,36 @@ pub fn detect_cache_anomalies(
             (b.label.as_str(), (b.bucket_start_ms, end_ms))
         })
         .collect();
+    // @table:operators object=CacheAlertScopeMatch module=stats
+    const CACHE_ALERT_SCOPE_MATCH_TABLE: &[(&str, fn(&UsageLedgerRecord, &str, Option<(i64, i64)>) -> bool)] = &[
+        ("global", |_, _, _| true),
+        ("provider_model", |r, key, _| {
+            let (pid, model) = key.split_once("::").unwrap_or(("", ""));
+            r.provider_id == pid && r.model == model
+        }),
+        ("project", |r, key, _| r.project_id == key),
+        ("agent_role", |r, key, _| {
+            let (cat, role) = key.split_once("::").unwrap_or(("", ""));
+            r.agent_category == cat && r.work_role == role
+        }),
+        ("time_bucket", |r, _, range_opt| {
+            range_opt.is_some_and(|(bs, be)| r.ts_ms >= bs && r.ts_ms < be)
+        }),
+    ];
+
     for item in &mut active_alerts {
-        let matched: Vec<&UsageLedgerRecord> = match item.scope.as_str() {
-            "global" => cur_records.clone(),
-            "provider_model" => {
-                let (pid, model) = item.target_key.split_once("::").unwrap_or(("", ""));
+        let range_opt = bucket_ranges.get(item.target_key.as_str()).copied();
+        let matched: Vec<&UsageLedgerRecord> = CACHE_ALERT_SCOPE_MATCH_TABLE
+            .iter()
+            .find(|(scope, _)| *scope == item.scope.as_str())
+            .map(|(_, pred)| {
                 cur_records
                     .iter()
                     .copied()
-                    .filter(|r| r.provider_id == pid && r.model == model)
+                    .filter(|r| pred(r, &item.target_key, range_opt))
                     .collect()
-            }
-            "project" => cur_records
-                .iter()
-                .copied()
-                .filter(|r| r.project_id == item.target_key)
-                .collect(),
-            "agent_role" => {
-                let (cat, role) = item.target_key.split_once("::").unwrap_or(("", ""));
-                cur_records
-                    .iter()
-                    .copied()
-                    .filter(|r| r.agent_category == cat && r.work_role == role)
-                    .collect()
-            }
-            "time_bucket" => {
-                if let Some(&(bs, be)) = bucket_ranges.get(item.target_key.as_str()) {
-                    cur_records
-                        .iter()
-                        .copied()
-                        .filter(|r| r.ts_ms >= bs && r.ts_ms < be)
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
-        };
+            })
+            .unwrap_or_default();
         item.attributions = attribute_cache_drop_causes(&matched);
     }
 

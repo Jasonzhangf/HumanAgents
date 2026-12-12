@@ -31,6 +31,7 @@ pub mod retry_op;
 pub mod review_op;
 pub mod stats_op;
 pub mod status_projection_op;
+pub mod stream_fold_op;
 pub mod system_metrics_op;
 pub mod task_ops;
 pub mod tool_ops;
@@ -57,6 +58,7 @@ pub mod pure {
     pub use crate::provider_routing_op;
     pub use crate::retry_op;
     pub use crate::review_op;
+    pub use crate::stream_fold_op;
     pub use crate::system_metrics_op;
 }
 

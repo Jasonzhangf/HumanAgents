@@ -1,16 +1,8 @@
 use futures_util::StreamExt;
-use ha_types::{MessageRole, ModelEvent, ModelRequest, ModelUsage, ToolCall};
+use ha_types::{MessageRole, ModelEvent, ModelRequest};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::time::Duration;
-
-fn safe_json_args(raw: &str) -> BTreeMap<String, Value> {
-    match serde_json::from_str::<Value>(raw) {
-        Ok(Value::Object(map)) => map.into_iter().collect(),
-        _ => BTreeMap::new(),
-    }
-}
 
 /// Independent Anthropic Messages API (`/v1/messages`) codec with ephemeral cache breakpoints,
 /// alternating tool_result merging, and base64 vision image support.
@@ -274,56 +266,13 @@ pub async fn anthropic_codec_op(
             });
             return;
         };
-        let mut full_text = String::new();
-        let mut tool_calls = Vec::new();
-        if let Some(blocks) = data.get("content").and_then(|v| v.as_array()) {
-            for b in blocks {
-                match b.get("type").and_then(|v| v.as_str()) {
-                    Some("thinking") => {
-                        if let Some(t) = b.get("thinking").and_then(|v| v.as_str()) {
-                            if !t.is_empty() {
-                                on_event(ModelEvent::ReasoningDelta { delta: t.to_string() });
-                            }
-                        }
-                    }
-                    Some("text") => {
-                        if let Some(t) = b.get("text").and_then(|v| v.as_str()) {
-                            full_text.push_str(t);
-                            on_event(ModelEvent::TextDelta { delta: t.to_string() });
-                        }
-                    }
-                    Some("tool_use") => {
-                        let raw_name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        let call = ToolCall {
-                            call_id: b.get("id").and_then(|v| v.as_str()).unwrap_or("call").to_string(),
-                            name: crate::tool_wire_op::decode_wire_tool_name(raw_name, &wire_to_internal, true),
-                            arguments: b
-                                .get("input")
-                                .and_then(|v| v.as_object())
-                                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                                .unwrap_or_default(),
-                        };
-                        tool_calls.push(call.clone());
-                        on_event(ModelEvent::ToolCall { call });
-                    }
-                    _ => {}
-                }
-            }
+        for ev in crate::stream_fold_op::fold_anthropic_json_response(&data, &wire_to_internal) {
+            on_event(ev);
         }
-        let usage = parse_anthropic_usage(data.get("usage"));
-        on_event(ModelEvent::Completed {
-            text: full_text,
-            tool_calls,
-            usage,
-        });
         return;
     }
 
-    let mut full_text = String::new();
-    let mut tool_calls: Vec<ToolCall> = Vec::new();
-    let mut emitted_first_token = false;
-    let mut current_tool: Option<(String, String, String)> = None;
-    let mut usage: Option<ModelUsage> = None;
+    let mut acc = crate::stream_fold_op::AnthropicStreamAccumulator::new();
     let mut buf = String::new();
     let chunk_idle_timeout = Duration::from_millis(
         req.endpoint
@@ -373,110 +322,11 @@ pub async fn anthropic_codec_op(
             let Ok(evt) = serde_json::from_str::<Value>(raw) else {
                 continue;
             };
-            match evt.get("type").and_then(|v| v.as_str()) {
-                Some("message_start") => {
-                    if let Some(u) = evt.get("message").and_then(|m| m.get("usage")) {
-                        usage = parse_anthropic_usage(Some(u));
-                    }
-                }
-                Some("content_block_start") => {
-                    if let Some(cb) = evt.get("content_block") {
-                        let cb_type = cb.get("type").and_then(|v| v.as_str());
-                        if !emitted_first_token
-                            && matches!(cb_type, Some("text" | "thinking" | "tool_use"))
-                        {
-                            emitted_first_token = true;
-                            on_event(ModelEvent::FirstToken);
-                        }
-                        if cb_type == Some("tool_use") {
-                            let id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("call").to_string();
-                            let raw_name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                            let name = crate::tool_wire_op::decode_wire_tool_name(raw_name, &wire_to_internal, true);
-                            current_tool = Some((id, name, String::new()));
-                        }
-                    }
-                }
-                Some("content_block_delta") => {
-                    if let Some(delta) = evt.get("delta") {
-                        if !emitted_first_token {
-                            emitted_first_token = true;
-                            on_event(ModelEvent::FirstToken);
-                        }
-                        match delta.get("type").and_then(|v| v.as_str()) {
-                            Some("thinking_delta") => {
-                                if let Some(t) = delta.get("thinking").and_then(|v| v.as_str()) {
-                                    if !t.is_empty() {
-                                        on_event(ModelEvent::ReasoningDelta { delta: t.to_string() });
-                                    }
-                                }
-                            }
-                            Some("text_delta") => {
-                                if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
-                                    full_text.push_str(t);
-                                    on_event(ModelEvent::TextDelta { delta: t.to_string() });
-                                }
-                            }
-                            Some("input_json_delta") => {
-                                if let (Some(ct), Some(part)) = (
-                                    current_tool.as_mut(),
-                                    delta.get("partial_json").and_then(|v| v.as_str()),
-                                ) {
-                                    ct.2.push_str(part);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Some("content_block_stop") => {
-                    if let Some((id, name, raw_args)) = current_tool.take() {
-                        let call = ToolCall {
-                            call_id: id,
-                            name,
-                            arguments: safe_json_args(&raw_args),
-                        };
-                        tool_calls.push(call.clone());
-                        on_event(ModelEvent::ToolCall { call });
-                    }
-                }
-                Some("message_delta") => {
-                    if let Some(out) = evt.get("usage").and_then(|u| u.get("output_tokens")).and_then(|v| v.as_u64()) {
-                        let u = usage.get_or_insert(ModelUsage {
-                            input_tokens: None,
-                            output_tokens: None,
-                            cached_input_tokens: None,
-                            total_tokens: None,
-                        });
-                        u.output_tokens = Some(out);
-                    }
-                }
-                _ => {}
+            for ev in acc.fold_sse_event(&evt, &wire_to_internal) {
+                on_event(ev);
             }
         }
     }
 
-    on_event(ModelEvent::Completed {
-        text: full_text,
-        tool_calls,
-        usage,
-    });
-}
-
-fn parse_anthropic_usage(u: Option<&Value>) -> Option<ModelUsage> {
-    let obj = u?.as_object()?;
-    let input_tokens = obj.get("input_tokens").and_then(|v| v.as_u64());
-    let output_tokens = obj.get("output_tokens").and_then(|v| v.as_u64());
-    let cached_input_tokens = obj.get("cache_read_input_tokens").and_then(|v| v.as_u64());
-    if input_tokens.is_none() && output_tokens.is_none() {
-        return None;
-    }
-    Some(ModelUsage {
-        input_tokens,
-        output_tokens,
-        cached_input_tokens,
-        total_tokens: match (input_tokens, output_tokens) {
-            (Some(i), Some(o)) => Some(i + o),
-            _ => None,
-        },
-    })
+    on_event(acc.into_completed_event());
 }

@@ -1,8 +1,8 @@
 use futures_util::StreamExt;
-use ha_types::{MessageRole, ModelEvent, ModelRequest, ModelUsage, ProviderProtocol, ToolCall};
+use ha_types::{MessageRole, ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
@@ -11,20 +11,9 @@ fn codex_turn_state_store() -> &'static RwLock<HashMap<String, String>> {
     STORE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn safe_json_args(raw: &str) -> BTreeMap<String, Value> {
-    match serde_json::from_str::<Value>(raw) {
-        Ok(Value::Object(map)) => map.into_iter().collect(),
-        _ => {
-            let mut m = BTreeMap::new();
-            m.insert("raw".to_string(), Value::String(raw.to_string()));
-            m
-        }
-    }
-}
-
-pub(crate) use crate::tool_wire_op::{
-    build_wire_tool_name_map, decode_wire_tool_name, encode_codex_tool_name,
-};
+pub(crate) use crate::tool_wire_op::{build_wire_tool_name_map, encode_codex_tool_name};
+#[cfg(test)]
+pub(crate) use crate::tool_wire_op::decode_wire_tool_name;
 
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
 pub async fn responses_codec_op(
@@ -327,44 +316,8 @@ pub async fn responses_codec_op(
             });
             return;
         };
-        let mut full_text = String::new();
-        let mut tool_calls = Vec::new();
-        if let Some(outputs) = json_body.get("output").and_then(|v| v.as_array()) {
-            for item in outputs {
-                match item.get("type").and_then(|v| v.as_str()) {
-                    Some("message") => {
-                        if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
-                            for p in parts {
-                                if p.get("type").and_then(|v| v.as_str()) == Some("output_text") {
-                                    if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
-                                        full_text.push_str(t);
-                                        on_event(ModelEvent::TextDelta { delta: t.to_string() });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Some("function_call") => {
-                        if let (Some(call_id), Some(name)) = (
-                            item.get("call_id").and_then(|v| v.as_str()),
-                            item.get("name").and_then(|v| v.as_str()),
-                        ) {
-                            let args_raw = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
-                            let decoded_name = decode_wire_tool_name(name, &wire_to_internal, true);
-                            let call = ToolCall {
-                                call_id: call_id.to_string(),
-                                name: decoded_name,
-                                arguments: safe_json_args(args_raw),
-                            };
-                            tool_calls.push(call.clone());
-                            on_event(ModelEvent::ToolCall { call });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let usage = parse_responses_usage(json_body.get("usage"));
+        let (events, finish_reason, usage) =
+            crate::stream_fold_op::fold_responses_json_response(&json_body, &wire_to_internal);
         crate::model_sample_op::capture_model_sample_if_enabled(
             proto_label,
             &url,
@@ -375,28 +328,18 @@ pub async fn responses_codec_op(
             crate::model_sample_op::ModelSampleResponse {
                 status: status.as_u16(),
                 response_turn_state,
-                usage: usage.clone(),
-                finish_reason: Some(if tool_calls.is_empty() { "completed".into() } else { "tool_calls".into() }),
+                usage,
+                finish_reason: Some(finish_reason.to_string()),
                 error: None,
             },
         );
-        on_event(ModelEvent::Completed {
-            text: full_text,
-            tool_calls,
-            usage,
-        });
+        for ev in events {
+            on_event(ev);
+        }
         return;
     }
 
-    let mut full_text = String::new();
-    // Maps either `item_id` (official OpenAI/Codex Responses SSE key) or `call_id` -> (call_id, raw_name, args_buf).
-    let mut pending_args: BTreeMap<String, (String, String, String)> = BTreeMap::new();
-    let mut emitted_call_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut sse_tail: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(20);
-    let mut tool_calls: Vec<ToolCall> = Vec::new();
-    let mut emitted_first_token = false;
-    let mut emitted_reasoning_delta = false;
-    let mut usage: Option<ModelUsage> = None;
+    let mut acc = crate::stream_fold_op::ResponsesStreamAccumulator::new();
     let mut buf = String::new();
     let chunk_idle_timeout = Duration::from_millis(
         req.endpoint
@@ -440,213 +383,13 @@ pub async fn responses_codec_op(
             let Some(raw) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
             };
-            if raw.is_empty() || raw == "[DONE]" {
-                continue;
-            }
-            if sse_tail.len() >= 20 {
-                sse_tail.pop_front();
-            }
-            sse_tail.push_back(raw.chars().take(400).collect());
-            let Ok(evt) = serde_json::from_str::<Value>(raw) else {
-                continue;
-            };
-            match evt.get("type").and_then(|v| v.as_str()) {
-                Some("response.output_text.delta") => {
-                    if let Some(delta) = evt.get("delta").and_then(|v| v.as_str()) {
-                        if !emitted_first_token {
-                            emitted_first_token = true;
-                            on_event(ModelEvent::FirstToken);
-                        }
-                        full_text.push_str(delta);
-                        on_event(ModelEvent::TextDelta { delta: delta.to_string() });
+            match acc.fold_sse_raw_line(raw, &wire_to_internal) {
+                Ok(events) => {
+                    for ev in events {
+                        on_event(ev);
                     }
                 }
-                Some("response.reasoning_summary_text.delta")
-                | Some("response.reasoning_text.delta")
-                | Some("response.reasoning.delta") => {
-                    if !emitted_first_token {
-                        emitted_first_token = true;
-                        on_event(ModelEvent::FirstToken);
-                    }
-                    if let Some(delta) = evt.get("delta").and_then(|v| v.as_str()) {
-                        if !delta.is_empty() {
-                            emitted_reasoning_delta = true;
-                            on_event(ModelEvent::ReasoningDelta {
-                                delta: delta.to_string(),
-                            });
-                        }
-                    }
-                }
-                Some("response.output_item.added") => {
-                    if let Some(item) = evt.get("item") {
-                        let item_type = item.get("type").and_then(|v| v.as_str());
-                        if !emitted_first_token
-                            && matches!(item_type, Some("reasoning" | "function_call" | "message"))
-                        {
-                            emitted_first_token = true;
-                            on_event(ModelEvent::FirstToken);
-                        }
-                        if item_type == Some("function_call") {
-                            let call_id = item
-                                .get("call_id")
-                                .or_else(|| item.get("id"))
-                                .and_then(|v| v.as_str());
-                            let item_id = item.get("id").and_then(|v| v.as_str());
-                            let name = item.get("name").and_then(|v| v.as_str());
-                            if let (Some(cid), Some(name)) = (call_id, name) {
-                                let initial_args = item
-                                    .get("arguments")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                pending_args.insert(
-                                    cid.to_string(),
-                                    (cid.to_string(), name.to_string(), initial_args.clone()),
-                                );
-                                if let Some(iid) = item_id {
-                                    if iid != cid {
-                                        pending_args.insert(
-                                            iid.to_string(),
-                                            (cid.to_string(), name.to_string(), initial_args),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Some("response.function_call_arguments.delta") => {
-                    if !emitted_first_token {
-                        emitted_first_token = true;
-                        on_event(ModelEvent::FirstToken);
-                    }
-                    let key = evt
-                        .get("item_id")
-                        .or_else(|| evt.get("call_id"))
-                        .and_then(|v| v.as_str());
-                    if let (Some(k), Some(delta)) = (key, evt.get("delta").and_then(|v| v.as_str())) {
-                        if let Some(entry) = pending_args.get_mut(k) {
-                            entry.2.push_str(delta);
-                        }
-                    }
-                }
-                Some("response.function_call_arguments.done") => {
-                    let key = evt
-                        .get("item_id")
-                        .or_else(|| evt.get("call_id"))
-                        .and_then(|v| v.as_str());
-                    if let Some(k) = key {
-                        let entry = pending_args.remove(k);
-                        let call_id = evt
-                            .get("call_id")
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string)
-                            .or_else(|| entry.as_ref().map(|e| e.0.clone()))
-                            .unwrap_or_else(|| k.to_string());
-                        if emitted_call_ids.insert(call_id.clone()) {
-                            let raw_name = evt
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .map(ToString::to_string)
-                                .or_else(|| entry.as_ref().map(|e| e.1.clone()))
-                                .unwrap_or_else(|| "unknown".to_string());
-                            let name = decode_wire_tool_name(&raw_name, &wire_to_internal, true);
-                            let args_raw = evt
-                                .get("arguments")
-                                .and_then(|v| v.as_str())
-                                .map(ToString::to_string)
-                                .or_else(|| entry.map(|e| e.2))
-                                .unwrap_or_else(|| "{}".to_string());
-                            let call = ToolCall {
-                                call_id,
-                                name,
-                                arguments: safe_json_args(&args_raw),
-                            };
-                            tool_calls.push(call.clone());
-                            on_event(ModelEvent::ToolCall { call });
-                        }
-                    }
-                }
-                Some("response.output_item.done") => {
-                    if let Some(item) = evt.get("item") {
-                        match item.get("type").and_then(|v| v.as_str()) {
-                            Some("function_call") => {
-                                let call_id = item
-                                    .get("call_id")
-                                    .or_else(|| item.get("id"))
-                                    .and_then(|v| v.as_str())
-                                    .map(ToString::to_string);
-                                if let Some(cid) = call_id {
-                                    if emitted_call_ids.insert(cid.clone()) {
-                                        let raw_name = item
-                                            .get("name")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("unknown");
-                                        let name = decode_wire_tool_name(raw_name, &wire_to_internal, true);
-                                        let args_raw = item
-                                            .get("arguments")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("{}");
-                                        let call = ToolCall {
-                                            call_id: cid,
-                                            name,
-                                            arguments: safe_json_args(args_raw),
-                                        };
-                                        tool_calls.push(call.clone());
-                                        on_event(ModelEvent::ToolCall { call });
-                                    }
-                                }
-                            }
-                            Some("message") if full_text.is_empty() => {
-                                if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
-                                    for p in parts {
-                                        if p.get("type").and_then(|v| v.as_str()) == Some("output_text") {
-                                            if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
-                                                full_text.push_str(t);
-                                                on_event(ModelEvent::TextDelta { delta: t.to_string() });
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Some("reasoning") => {
-                                if !emitted_reasoning_delta {
-                                    if let Some(summary) = item.get("summary").and_then(|v| v.as_array()) {
-                                        for s in summary {
-                                            if let Some(t) = s.get("text").and_then(|v| v.as_str()) {
-                                                if !t.is_empty() {
-                                                    on_event(ModelEvent::ReasoningDelta { delta: t.to_string() });
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Some("response.completed") | Some("response.done") => {
-                    if let Some(resp_obj) = evt.get("response") {
-                        usage = parse_responses_usage(resp_obj.get("usage"));
-                    }
-                }
-                Some("response.failed") | Some("error") => {
-                    let msg = evt
-                        .get("response")
-                        .and_then(|r| r.get("error"))
-                        .and_then(|e| e.get("message"))
-                        .and_then(|v| v.as_str())
-                        .or_else(|| evt.get("error").and_then(|e| e.get("message")).and_then(|v| v.as_str()))
-                        .or_else(|| evt.get("message").and_then(|v| v.as_str()))
-                        .unwrap_or("Responses stream failed");
-                    let tail_note = if sse_tail.is_empty() {
-                        String::new()
-                    } else {
-                        let tail_joined = sse_tail.iter().rev().take(3).cloned().collect::<Vec<_>>().join(" | ");
-                        format!(" [sse_tail: {tail_joined}]")
-                    };
-                    let full_err = format!("{msg}{tail_note}");
+                Err(full_err) => {
                     crate::model_sample_op::capture_model_sample_if_enabled(
                         proto_label,
                         &url,
@@ -657,7 +400,7 @@ pub async fn responses_codec_op(
                         crate::model_sample_op::ModelSampleResponse {
                             status: status.as_u16(),
                             response_turn_state: response_turn_state.clone(),
-                            usage: usage.clone(),
+                            usage: acc.usage(),
                             finish_reason: Some("error".into()),
                             error: Some(full_err.clone()),
                         },
@@ -669,11 +412,11 @@ pub async fn responses_codec_op(
                     });
                     return;
                 }
-                _ => {}
             }
         }
     }
 
+    let (completed_ev, usage, finish_reason) = acc.into_completed_event();
     crate::model_sample_op::capture_model_sample_if_enabled(
         proto_label,
         &url,
@@ -684,36 +427,12 @@ pub async fn responses_codec_op(
         crate::model_sample_op::ModelSampleResponse {
             status: status.as_u16(),
             response_turn_state,
-            usage: usage.clone(),
-            finish_reason: Some(if tool_calls.is_empty() { "completed".into() } else { "tool_calls".into() }),
+            usage,
+            finish_reason: Some(finish_reason.to_string()),
             error: None,
         },
     );
-    on_event(ModelEvent::Completed {
-        text: full_text,
-        tool_calls,
-        usage,
-    });
-}
-
-fn parse_responses_usage(u: Option<&Value>) -> Option<ModelUsage> {
-    let obj = u?.as_object()?;
-    let input_tokens = obj.get("input_tokens").and_then(|v| v.as_u64());
-    let output_tokens = obj.get("output_tokens").and_then(|v| v.as_u64());
-    let total_tokens = obj.get("total_tokens").and_then(|v| v.as_u64());
-    let cached_input_tokens = obj
-        .get("input_tokens_details")
-        .and_then(|d| d.get("cached_tokens"))
-        .and_then(|v| v.as_u64());
-    if input_tokens.is_none() && output_tokens.is_none() {
-        return None;
-    }
-    Some(ModelUsage {
-        input_tokens,
-        output_tokens,
-        cached_input_tokens,
-        total_tokens,
-    })
+    on_event(completed_ev);
 }
 
 #[cfg(test)]

@@ -86,10 +86,7 @@ impl KernelRuntime {
                 ConsoleAgentRole::from_agent_key(holder),
                 ConsoleAgentRole::Ceo | ConsoleAgentRole::Memory
             );
-        let is_turbo = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.sandbox_mode == SandboxMode::Turbo
-        };
+        let is_turbo = self.read_state().sandbox_mode == SandboxMode::Turbo;
         let port = self.config.port;
 
         let full_payload = build_agy_prompt_payload(
@@ -350,8 +347,8 @@ impl KernelRuntime {
                             if let Some(cid) = v.get("conversation_id").and_then(|x| x.as_str()) {
                                 conversation_id = Some(cid.to_string());
                             }
-                            match v.get("event").and_then(|e| e.as_str()) {
-                                Some("init") => {
+                            match classify_agy_jsonl_event(&v) {
+                                Some(AgyJsonlEventKind::Init) => {
                                     if let Some(m) = v.get("init").and_then(|o| o.get("model")).and_then(|x| x.as_str()) {
                                         effective_model = m.to_string();
                                         if !effective_model.eq_ignore_ascii_case(model) {
@@ -362,7 +359,7 @@ impl KernelRuntime {
                                         }
                                     }
                                 }
-                                Some("step_update") => {
+                                Some(AgyJsonlEventKind::StepUpdate) => {
                                     if let Some(su) = v.get("step_update") {
                                         if let Some(tool_ev) = extract_agy_tool_step_event(su) {
                                             if seen_tool_calls.insert(tool_ev.call_id.clone()) {
@@ -502,7 +499,7 @@ impl KernelRuntime {
                                         }
                                     }
                                 }
-                                Some("result") => {
+                                Some(AgyJsonlEventKind::Result) => {
                                     if let Some(res) = v.get("result") {
                                         if let Some(u) = res.get("usage") {
                                             usage_acc.record_result_usage(u);

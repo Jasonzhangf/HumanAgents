@@ -1103,6 +1103,126 @@ pub const ESCALATION_TRIAGE_DAG: DagTable<EscalationTriageNode, EscalationTriage
     ],
 };
 
+// ---------------------------------------------------------------------------
+// 2k. Executable DAG Table: Live Turn Stream Step (`LIVE_STREAM_STEP_DAG`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveStreamStepNode {
+    CheckAbortOrAgyBranch,
+    PrepareClockAndCompaction,
+    InvokeModelWithRetry,
+    HandleModelOutputFsm,
+    HandleModelErrorFsm,
+    FinalizeStreamStep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveStreamStepBranch {
+    Aborted,
+    HandledByAgy,
+    HttpStream,
+    Next,
+    ModelSucceeded,
+    ModelFailed,
+}
+
+/// @table:dag object=LiveStreamStep module=turn_loop_stream
+pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranch> = DagTable {
+    id: "live_stream_step",
+    title: "实时推理单步上下文压缩、流式解码、工具门禁与故障切换可执行 SESE DAG",
+    entry: LiveStreamStepNode::CheckAbortOrAgyBranch,
+    exit: LiveStreamStepNode::FinalizeStreamStep,
+    nodes: &[
+        DagNodeMeta::new(
+            LiveStreamStepNode::CheckAbortOrAgyBranch,
+            "check_abort_or_agy_branch",
+            "检查中止信号并按协议路由托管 AGY CLI 分支或 HTTP SSE 主链",
+        ),
+        DagNodeMeta::new(
+            LiveStreamStepNode::PrepareClockAndCompaction,
+            "prepare_clock_and_compaction",
+            "按需注入 10 分钟时钟锚点并执行在线上下文窗口压缩",
+        ),
+        DagNodeMeta::new(
+            LiveStreamStepNode::InvokeModelWithRetry,
+            "invoke_model_with_retry",
+            "经流式 Codec 执行带瞬态重试与抢占监听的模型调用",
+        ),
+        DagNodeMeta::new(
+            LiveStreamStepNode::HandleModelOutputFsm,
+            "handle_model_output_fsm",
+            "记录用量与调试轨迹，执行 TurnFSM 空响应/合同纠偏/工具执行决策",
+        ),
+        DagNodeMeta::new(
+            LiveStreamStepNode::HandleModelErrorFsm,
+            "handle_model_error_fsm",
+            "执行 TurnErrorFSM 多级健康备用 Provider 故障切换或终态升级",
+        ),
+        DagNodeMeta::new(
+            LiveStreamStepNode::FinalizeStreamStep,
+            "finalize_stream_step",
+            "统一输出单步 Continue / Break 控制流收敛（单出口）",
+        ),
+    ],
+    edges: &[
+        DagEdge::new(
+            LiveStreamStepNode::CheckAbortOrAgyBranch,
+            LiveStreamStepBranch::Aborted,
+            LiveStreamStepNode::FinalizeStreamStep,
+            "任务已中止收敛",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::CheckAbortOrAgyBranch,
+            LiveStreamStepBranch::HandledByAgy,
+            LiveStreamStepNode::FinalizeStreamStep,
+            "托管 AGY 分支单轮处理完成收敛",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::CheckAbortOrAgyBranch,
+            LiveStreamStepBranch::HttpStream,
+            LiveStreamStepNode::PrepareClockAndCompaction,
+            "进入 HTTP SSE 流式单步",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::PrepareClockAndCompaction,
+            LiveStreamStepBranch::Next,
+            LiveStreamStepNode::InvokeModelWithRetry,
+            "上下文与时钟锚点就绪",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepBranch::Aborted,
+            LiveStreamStepNode::FinalizeStreamStep,
+            "流式等待期间收到中止信号收敛",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepBranch::ModelSucceeded,
+            LiveStreamStepNode::HandleModelOutputFsm,
+            "模型响应成功返回",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepBranch::ModelFailed,
+            LiveStreamStepNode::HandleModelErrorFsm,
+            "模型调用失败进入错误状态机",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::HandleModelOutputFsm,
+            LiveStreamStepBranch::Next,
+            LiveStreamStepNode::FinalizeStreamStep,
+            "TurnFSM 输出分支执行完毕收敛",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::HandleModelErrorFsm,
+            LiveStreamStepBranch::Next,
+            LiveStreamStepNode::FinalizeStreamStep,
+            "TurnErrorFSM 故障切换或终态升级完成收敛",
+        ),
+    ],
+};
+
 /// Exports all live executable DAG tables (JSON + Mermaid) directly from the compiled tables.
 pub fn export_runtime_dag_tables_json() -> Value {
     json!({
@@ -1120,6 +1240,7 @@ pub fn export_runtime_dag_tables_json() -> Value {
             export_dag_json(&WATCHDOG_ANOMALY_SWEEP_DAG),
             export_dag_json(&REVIEW_ACCEPTANCE_GATE_DAG),
             export_dag_json(&ESCALATION_TRIAGE_DAG),
+            export_dag_json(&LIVE_STREAM_STEP_DAG),
         ]
     })
 }
@@ -1472,9 +1593,11 @@ mod tests {
             .expect("REVIEW_ACCEPTANCE_GATE_DAG must be valid SESE");
         validate_dag_table(&ESCALATION_TRIAGE_DAG)
             .expect("ESCALATION_TRIAGE_DAG must be valid SESE");
+        validate_dag_table(&LIVE_STREAM_STEP_DAG)
+            .expect("LIVE_STREAM_STEP_DAG must be valid SESE");
 
         let exported = export_runtime_dag_tables_json();
-        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(11));
+        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(12));
     }
 
     #[test]
