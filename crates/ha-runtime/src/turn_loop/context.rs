@@ -220,6 +220,18 @@ impl KernelRuntime {
                         followup_images.extend(imgs);
                     }
                 }
+            } else if entry.kind == "task.stall_self_wake" {
+                if let Some(txt) = entry
+                    .data
+                    .get("nudge")
+                    .or_else(|| entry.data.get("directive"))
+                    .and_then(|v| v.as_str())
+                {
+                    let t = txt.trim();
+                    if !t.is_empty() {
+                        followup_inputs.push(format!("[框架自愈唤醒 @ {}]\n{}", entry.ts, t));
+                    }
+                }
             } else if entry.kind == "provider.escalation" {
                 let child_tid = entry
                     .data
@@ -515,5 +527,49 @@ impl KernelRuntime {
             }
         }
         (messages, live_compactions)
+    }
+
+    /// Computes the next safe `seen_journal_len` cursor when persisting `LiveTurnContext`:
+    /// advances past all journal entries emitted by the current turn (`model.*`, `tool.*`,
+    /// `checkpoint.*`), while clamping AT the first unconsumed external inbound entry
+    /// (`task.input`, `provider.escalation`, `task.stall_self_wake`) appended at or after
+    /// `consumed_journal_len` (`journal_len_at_start`) so mid-turn arrivals are NEVER skipped.
+    pub(crate) fn compute_next_seen_journal_len(
+        &self,
+        task_id: &str,
+        consumed_journal_len: usize,
+    ) -> usize {
+        let entries = self.store.replay(&self.store.journal_path(task_id));
+        let start = consumed_journal_len.min(entries.len());
+        entries[start..]
+            .iter()
+            .position(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "task.input" | "provider.escalation" | "task.stall_self_wake"
+                )
+            })
+            .map(|rel| start + rel)
+            .unwrap_or(entries.len())
+    }
+
+    /// Returns `true` iff an external inbound event (`task.input`, `provider.escalation`, or
+    /// `task.stall_self_wake`) was appended strictly AFTER the latest `task.started` entry,
+    /// proving it arrived mid-turn and has not yet been read by `assemble_turn_context`.
+    pub(crate) fn has_unconsumed_midturn_input(&self, task_id: &str) -> bool {
+        let entries = self.store.replay(&self.store.journal_path(task_id));
+        let last_started_seq = entries
+            .iter()
+            .rev()
+            .find(|e| e.kind == "task.started")
+            .map(|e| e.seq)
+            .unwrap_or(0);
+        entries.iter().any(|e| {
+            e.seq > last_started_seq
+                && matches!(
+                    e.kind.as_str(),
+                    "task.input" | "provider.escalation" | "task.stall_self_wake"
+                )
+        })
     }
 }

@@ -110,9 +110,43 @@ impl KernelRuntime {
         input_source: &str,
     ) -> Result<ProjectedTask, KernelError> {
         // Never append `task.input` onto a task currently `Blocked` or `Waiting` on an active
-        // approval/ask — `task.input` clears `pending_approval` without unblocking the task,
-        // which would orphan the approval and cause projection to synthesize a fallback card.
+        // approval/ask — `task.input` clears `pending_approval` without unblocking the task.
+        // For a shared control-plane Main Session (`Explicit` / `CEO`), durably park the incoming
+        // directive/ticket in Priority Inbox (`AgentInbox`) so zero work is lost and zero duplicate
+        // split-brain Main Sessions are spawned while waiting on human/approver resolution.
         if !existing_closed && matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
+            let parked_target = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                st.tasks.get(existing_tid).and_then(|snap| {
+                    Self::is_shared_main_session_task(snap).then(|| {
+                        (
+                            snap.agent_key
+                                .clone()
+                                .or_else(|| snap.current_owner.clone())
+                                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
+                            snap.project_id.clone(),
+                        )
+                    })
+                })
+            };
+            if let Some((target_ak, proj_id)) = parked_target {
+                let dedupe = ticket_id
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|tkt| format!("parked_ticket:{target_ak}:{tkt}"))
+                    .or_else(|| Some(format!("parked_input:{target_ak}:{}", title.trim())));
+                let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                    target_agent_key: target_ak,
+                    project_id: proj_id,
+                    category: ha_types::InboxCategory::Task,
+                    priority: ha_types::InboxPriority::P1,
+                    title: format!("[{banner_tag}] {title}"),
+                    summary: directive.chars().take(600).collect(),
+                    source: input_source.to_string(),
+                    dedupe_key: dedupe,
+                    ref_task_id: Some(existing_tid.to_string()),
+                    ref_ticket_id: ticket_id.map(ToString::to_string),
+                });
+            }
             return self
                 .get_task(existing_tid)
                 .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
@@ -365,30 +399,21 @@ impl KernelRuntime {
                                                 .map(|p| t.project_id.as_deref() == Some(p))
                                                 .unwrap_or(true)
                                     };
+                                    // Single-Main-Session Invariant: ALWAYS select the single
+                                    // open/live Main Session first (INCLUDING `Waiting | Blocked`)
+                                    // and only fall back to reopening the latest closed Main Session
+                                    // when NO open Main Session exists — never skip a `Waiting`/
+                                    // `Blocked` live Main Session to resurrect an older closed one.
                                     st.tasks
                                         .values()
                                         .filter(|t| {
-                                            is_for_target(t)
-                                                && t.stage != Some(TaskStage::Closed)
-                                                && matches!(
-                                                    t.status,
-                                                    TaskStatus::Created
-                                                        | TaskStatus::Queued
-                                                        | TaskStatus::Running
-                                                )
+                                            is_for_target(t) && t.stage != Some(TaskStage::Closed)
                                         })
                                         .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                                         .or_else(|| {
                                             st.tasks
                                                 .values()
-                                                .filter(|t| {
-                                                    is_for_target(t)
-                                                        && !matches!(
-                                                            t.status,
-                                                            TaskStatus::Waiting
-                                                                | TaskStatus::Blocked
-                                                        )
-                                                })
+                                                .filter(|t| is_for_target(t))
                                                 .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                                         })
                                         .map(|t| {
@@ -455,10 +480,19 @@ impl KernelRuntime {
                                 });
                                 let reusable = {
                                     let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                                    // Never match an Implicit session currently parked in `Waiting`
+                                    // or `Blocked` (which cannot accept `task.input` without
+                                    // clearing `pending_approval`); dispatch a fresh Implicit task
+                                    // instead so new directives are never silently dropped.
                                     let same_implicit = |t: &&TaskSnapshot| {
                                         !t.archived
                                             && t.subagent_role.is_none()
                                             && t.agent_key.as_deref() == Some(target_key)
+                                            && !(t.stage != Some(TaskStage::Closed)
+                                                && matches!(
+                                                    t.status,
+                                                    TaskStatus::Waiting | TaskStatus::Blocked
+                                                ))
                                             && target_proj
                                                 .map(|p| t.project_id.as_deref() == Some(p))
                                                 .unwrap_or(true)

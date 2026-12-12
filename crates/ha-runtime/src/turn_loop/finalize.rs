@@ -72,7 +72,7 @@ impl KernelRuntime {
         }
     }
 
-    pub(super) fn finalize_turn(
+    pub(crate) fn finalize_turn(
         self: &Arc<Self>,
         task_id: &str,
         live_turn_out: Option<crate::LiveTurnContext>,
@@ -121,11 +121,11 @@ impl KernelRuntime {
             } else if let Some(mut ctx) = live_turn_out {
                 // Non-terminal pause OR shared Explicit/CEO Main Session completing a turn
                 // (`turn.end` / `task.close` -> reopened on next chat/ticket): persist warm
-                // prefix so subsequent turns resume byte-identically (`can_resume_live = true`).
+                // prefix so subsequent turns resume byte-identically (`can_resume_live = true`),
+                // clamping `seen_journal_len` before any mid-turn external `task.input` arrival.
                 ctx.checkpoint_count = rebuilt_ckpt_count;
-                ctx.seen_journal_len = self
-                    .store
-                    .count_journal_entries(&self.store.journal_path(task_id));
+                ctx.seen_journal_len =
+                    self.compute_next_seen_journal_len(task_id, ctx.seen_journal_len);
                 self.save_live_turn_context(task_id, ctx);
             } else if ended_terminally && !retain_warm_main_ctx {
                 self.clear_live_turn_context(task_id);

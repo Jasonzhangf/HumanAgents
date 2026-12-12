@@ -673,10 +673,10 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             }
                         }
 
-                        let minted_ticket_id =
+                        let (minted_ticket_id, newly_minted) =
                             match dctx.binding_action.expect("binding_action resolved") {
                                 ha_operators::fsm::TicketBindingAction::BindExisting => {
-                                    dctx.candidate_ticket.take().map(|t| t.ticket_id)
+                                    (dctx.candidate_ticket.take().map(|t| t.ticket_id), false)
                                 }
                                 ha_operators::fsm::TicketBindingAction::MintEngineeringTicket => {
                                     let primary_bug_kind = dctx
@@ -689,7 +689,8 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                             dctx.parsed_task_kind,
                                             primary_bug_kind,
                                         );
-                                    ctx.rt
+                                    let minted = ctx
+                                        .rt
                                         .mint_engineering_ticket_with_bugs(
                                             &dctx.dispatch_proj,
                                             eng_kind,
@@ -702,38 +703,48 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                             &dctx.bug_ids,
                                         )
                                         .ok()
-                                        .map(|t| t.ticket_id)
+                                        .map(|t| t.ticket_id);
+                                    let is_new = minted.is_some();
+                                    (minted, is_new)
                                 }
-                                ha_operators::fsm::TicketBindingAction::MintSubticket => ctx
-                                    .rt
-                                    .mint_dispatch_ticket_with_bugs(
-                                        &dctx.dispatch_proj,
-                                        ctx.snap.ticket_id.as_deref(),
-                                        &dctx.title,
-                                        &dctx.effective_directive,
-                                        &dctx.creator_key,
-                                        Some(ctx.task_id),
-                                        &dctx.assignee_str,
-                                        None,
-                                        &dctx.bug_ids,
-                                    )
-                                    .ok()
-                                    .map(|t| t.ticket_id),
-                                ha_operators::fsm::TicketBindingAction::MintRootTicket => ctx
-                                    .rt
-                                    .mint_dispatch_ticket_with_bugs(
-                                        &dctx.dispatch_proj,
-                                        None,
-                                        &dctx.title,
-                                        &dctx.effective_directive,
-                                        &dctx.creator_key,
-                                        Some(ctx.task_id),
-                                        &dctx.assignee_str,
-                                        None,
-                                        &dctx.bug_ids,
-                                    )
-                                    .ok()
-                                    .map(|t| t.ticket_id),
+                                ha_operators::fsm::TicketBindingAction::MintSubticket => {
+                                    let minted = ctx
+                                        .rt
+                                        .mint_dispatch_ticket_with_bugs(
+                                            &dctx.dispatch_proj,
+                                            ctx.snap.ticket_id.as_deref(),
+                                            &dctx.title,
+                                            &dctx.effective_directive,
+                                            &dctx.creator_key,
+                                            Some(ctx.task_id),
+                                            &dctx.assignee_str,
+                                            None,
+                                            &dctx.bug_ids,
+                                        )
+                                        .ok()
+                                        .map(|t| t.ticket_id);
+                                    let is_new = minted.is_some();
+                                    (minted, is_new)
+                                }
+                                ha_operators::fsm::TicketBindingAction::MintRootTicket => {
+                                    let minted = ctx
+                                        .rt
+                                        .mint_dispatch_ticket_with_bugs(
+                                            &dctx.dispatch_proj,
+                                            None,
+                                            &dctx.title,
+                                            &dctx.effective_directive,
+                                            &dctx.creator_key,
+                                            Some(ctx.task_id),
+                                            &dctx.assignee_str,
+                                            None,
+                                            &dctx.bug_ids,
+                                        )
+                                        .ok()
+                                        .map(|t| t.ticket_id);
+                                    let is_new = minted.is_some();
+                                    (minted, is_new)
+                                }
                                 ha_operators::fsm::TicketBindingAction::RejectFailClosed => {
                                     unreachable!("handled in ResolveBugAndTicketBinding")
                                 }
@@ -774,6 +785,16 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         ) {
                             Ok(created) => created,
                             Err(e) => {
+                                if newly_minted {
+                                    if let Some(ref tid_str) = minted_ticket_id {
+                                        let _ = ctx.rt.close_sub_ticket(
+                                            tid_str,
+                                            ctx.holder,
+                                            true,
+                                            &format!("派发子任务创建失败，自动回滚新铸工单：{e}"),
+                                        );
+                                    }
+                                }
                                 dctx.rejection = Some(e.to_string());
                                 return Ok(Some(
                                     ha_operators::fsm::AgentTaskDispatchBranch::Rejected,

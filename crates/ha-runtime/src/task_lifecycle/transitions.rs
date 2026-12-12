@@ -193,13 +193,9 @@ impl KernelRuntime {
             }
         }
         struct WakeCtx {
-            is_active: bool,
             woke: bool,
         }
-        let mut ctx = WakeCtx {
-            is_active: false,
-            woke: false,
-        };
+        let mut ctx = WakeCtx { woke: false };
         let jpath = self.store.journal_path(task_id);
         ha_operators::fsm::execute_dag_sync(
             &ha_operators::fsm::TASK_WAKEUP_DAG,
@@ -214,7 +210,6 @@ impl KernelRuntime {
                         if t.archived || t.stage == Some(TaskStage::Closed) {
                             return Ok(Some(ha_operators::fsm::TaskWakeupBranch::NotWakeable));
                         }
-                        ctx.is_active = st.active.contains(task_id);
                         if t.status.is_terminal() {
                             Ok(Some(ha_operators::fsm::TaskWakeupBranch::NeedsReopen))
                         } else {
@@ -241,7 +236,7 @@ impl KernelRuntime {
                         Ok(Some(ha_operators::fsm::TaskWakeupBranch::Next))
                     }
                     ha_operators::fsm::TaskWakeupNode::EnqueueOrActive => {
-                        if ctx.is_active {
+                        if self.defer_requeue_if_active(task_id) {
                             ctx.woke = true;
                         } else {
                             let enqueued = self.enqueue_without_drain(task_id)?;

@@ -882,16 +882,30 @@ impl KernelRuntime {
         changed
     }
 
-    pub fn get_project_concurrency(&self, project_id: Option<&str>) -> ProjectConcurrencyConfig {
+    pub(crate) fn resolve_project_concurrency_in_state(
+        &self,
+        st: &crate::RuntimeState,
+        project_id: Option<&str>,
+    ) -> ProjectConcurrencyConfig {
         let global_max = self.config.max_concurrent_tasks.max(1);
         if let Some(pid) = project_id {
-            if let Some(ov) = self.read_state().project_overrides.get(pid) {
+            let canon = ha_types::canonical_project_id(pid);
+            if let Some(ov) = st
+                .project_overrides
+                .get(pid)
+                .or_else(|| st.project_overrides.get(canon))
+            {
                 return ProjectConcurrencyConfig {
                     high_concurrency: ov.high_concurrency,
                     max_concurrency: ov.max_concurrency.clamp(1, global_max),
                 };
             }
-            if let Some(cfg) = self.config.project_concurrency.get(pid) {
+            if let Some(cfg) = self
+                .config
+                .project_concurrency
+                .get(pid)
+                .or_else(|| self.config.project_concurrency.get(canon))
+            {
                 return ProjectConcurrencyConfig {
                     high_concurrency: cfg.high_concurrency,
                     max_concurrency: cfg.max_concurrency.clamp(1, global_max),
@@ -902,6 +916,11 @@ impl KernelRuntime {
             high_concurrency: self.config.default_project_high_concurrency,
             max_concurrency: self.config.default_project_max_concurrency.clamp(1, global_max),
         }
+    }
+
+    pub fn get_project_concurrency(&self, project_id: Option<&str>) -> ProjectConcurrencyConfig {
+        let st = self.read_state();
+        self.resolve_project_concurrency_in_state(&st, project_id)
     }
 
     pub fn set_project_concurrency(

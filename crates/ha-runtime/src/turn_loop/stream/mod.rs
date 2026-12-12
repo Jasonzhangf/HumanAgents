@@ -296,6 +296,7 @@ impl KernelRuntime {
                 session_id,
                 debug_path,
                 role,
+                journal_len_at_start,
             )
             .await;
         Some(crate::LiveTurnContext {

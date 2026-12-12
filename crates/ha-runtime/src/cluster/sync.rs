@@ -209,14 +209,21 @@ impl KernelRuntime {
             let rec = cluster
                 .remote_tickets
                 .get(ticket_id)
+                .or_else(|| {
+                    cluster
+                        .remote_tickets
+                        .values()
+                        .find(|r| r.local_task_id.as_deref() == Some(ticket_id))
+                })
                 .cloned()
                 .ok_or_else(|| KernelError::Invalid(format!("remote ticket not found: {ticket_id}")))?;
+            let canonical_tid = rec.ticket_id.clone();
             let msg_id = format!("ctr-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
             let report = ClusterTicketReport {
                 protocol: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
                 message_id: msg_id.clone(),
-                idempotency_key: format!("report:{ticket_id}:{status}:{}", cluster.lease_epoch),
-                ticket_id: ticket_id.to_string(),
+                idempotency_key: format!("report:{canonical_tid}:{status}:{}", cluster.lease_epoch),
+                ticket_id: canonical_tid,
                 origin_node_id: rec.issuer_node_id.clone(),
                 executor_node_id: cluster.local_node_id.clone(),
                 project_id: rec.project_id.clone(),
@@ -289,9 +296,11 @@ impl KernelRuntime {
         }))
     }
 
-    /// Receives a cross-machine Ticket return report (`completed` or `blocked`) on `ActiveCeo`.
+    /// Receives a cross-machine Ticket return report (`completed` or `blocked`) on `ActiveCeo`,
+    /// closing any local structured `originTicketId` through `resolve_or_reject_ticket` and waking
+    /// the originating task / `global:ceo` so cross-machine dispatches never hang unclosed.
     pub fn receive_cross_machine_ticket_report(
-        &self,
+        self: &Arc<Self>,
         report: ClusterTicketReport,
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
@@ -318,6 +327,7 @@ impl KernelRuntime {
             report.summary,
             reason_line
         );
+        let remote_actor = format!("remote:{}", report.executor_node_id);
         self.gateway_append_chat(
             "system",
             &report_msg,
@@ -326,16 +336,83 @@ impl KernelRuntime {
             &[],
         );
         let _ = self.send_agent_comm(
-            &format!("remote:{}", report.executor_node_id),
+            &remote_actor,
             ha_types::DEFAULT_CEO_AGENT_KEY,
             &format!("跨机器 Ticket {} {}", report.ticket_id, status_label),
             &report_msg,
         );
+        let mut local_ticket_settled = false;
+        match next_status {
+            CrossMachineTicketStatus::Completed => {
+                if self
+                    .get_structured_ticket(&report.ticket_id)
+                    .is_some_and(|t| !t.status.is_terminal())
+                {
+                    if self
+                        .resolve_or_reject_ticket(
+                            &report.ticket_id,
+                            &remote_actor,
+                            false,
+                            &report.summary,
+                        )
+                        .is_ok()
+                    {
+                        local_ticket_settled = true;
+                    }
+                }
+                if !local_ticket_settled {
+                    let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                        target_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
+                        project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+                        category: ha_types::InboxCategory::Task,
+                        priority: ha_types::InboxPriority::P1,
+                        title: format!("跨机器 Ticket {} 已完成", report.ticket_id),
+                        summary: report_msg.chars().take(600).collect(),
+                        source: remote_actor,
+                        dedupe_key: Some(format!("remote_ticket_done:{}", report.ticket_id)),
+                        ref_task_id: None,
+                        ref_ticket_id: Some(report.ticket_id.clone()),
+                    });
+                    if self.wake_idle_ticket_holder(
+                        ha_types::DEFAULT_CEO_AGENT_KEY,
+                        Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                        "cross_machine_ticket_completed",
+                        &report_msg,
+                    ) {
+                        self.drain_queue();
+                    }
+                }
+            }
+            CrossMachineTicketStatus::Blocked => {
+                let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                    target_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
+                    project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+                    category: ha_types::InboxCategory::Approval,
+                    priority: ha_types::InboxPriority::P1,
+                    title: format!("跨机器 Ticket {} 受阻待裁决", report.ticket_id),
+                    summary: report_msg.chars().take(600).collect(),
+                    source: remote_actor,
+                    dedupe_key: Some(format!("remote_ticket_blocked:{}", report.ticket_id)),
+                    ref_task_id: None,
+                    ref_ticket_id: Some(report.ticket_id.clone()),
+                });
+                if self.wake_idle_ticket_holder(
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
+                    Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                    "cross_machine_ticket_blocked",
+                    &report_msg,
+                ) {
+                    self.drain_queue();
+                }
+            }
+            _ => {}
+        }
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
         Ok(json!({
             "ok": true,
             "ticketId": report.ticket_id,
             "status": next_status,
+            "localTicketSettled": local_ticket_settled,
         }))
     }
 

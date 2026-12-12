@@ -367,7 +367,7 @@ impl KernelRuntime {
                         "[框架自愈唤醒 第 {attempt}/2 次] 当前任务「{title}」（{tid}）已停滞 {idle_secs} 秒无真实进展（最长容许 5 分钟）。请立即检查当前执行状态并继续推进，若遇到外部阻塞请按合同回报派发方。"
                     );
                     let mut upd = BTreeMap::new();
-                    upd.insert("directive".into(), Value::String(self_nudge.clone()));
+                    upd.insert("nudge".into(), Value::String(self_nudge));
                     upd.insert("attempt".into(), Value::from(attempt as u64));
                     upd.insert(
                         "progressNote".into(),
@@ -378,23 +378,20 @@ impl KernelRuntime {
                     let _ = self
                         .store
                         .append(&self.store.journal_path(&tid), "task.stall_self_wake", upd);
-                    // Actually cancel the hung HTTP/tool future so the task exits `active` and can re-enter the queue!
-                    let hung_abort_tx = {
+                    // Atomically mark `pending_requeue` BEFORE signalling `abort_tx` when active in RAM,
+                    // so `ActiveTaskGuard::drop` deterministically re-enqueues the task with zero sleep race!
+                    let (was_active, hung_abort_tx) = {
                         let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                        st.abort_txs.remove(&tid)
+                        let active_now = st.active.contains(&tid);
+                        if active_now {
+                            st.pending_requeue.insert(tid.clone());
+                        }
+                        (active_now, st.abort_txs.remove(&tid))
                     };
                     if let Some(tx) = hung_abort_tx {
                         let _ = tx.send(true);
-                        let rt_clone = Arc::clone(self);
-                        let tid_clone = tid.clone();
-                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                            handle.spawn(async move {
-                                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                                let _ = rt_clone.enqueue(&tid_clone);
-                                rt_clone.drain_queue();
-                            });
-                        }
-                    } else {
+                    }
+                    if !was_active {
                         let _ = self.enqueue(&tid);
                     }
                     self.broadcast_update(
@@ -488,41 +485,31 @@ impl KernelRuntime {
                 }),
             );
 
-            // If the parent task exists and is currently idle, wake it immediately so it can act.
+            // Route parent wakeup strictly through `TASK_WAKEUP_DAG` (`wake_task_with_input_with_source`):
+            // - NEVER overwrites `snap.directive` (preserving parent KV-cache prefix).
+            // - Automatically `task.reopened`s a Delegated-Standby (`Succeeded`, non-Closed) parent.
+            // - Schedules `pending_requeue` if parent is currently active in RAM.
             let mut woke_parent = false;
             if let Some(ref pid) = parent_tid_opt {
-                let should_wake_parent = {
+                let can_wake_parent = {
                     let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.tasks.get(pid).map(|p| {
+                    st.tasks.get(pid).is_some_and(|p| {
                         !p.archived
                             && p.stage != Some(TaskStage::Closed)
-                            && !st.active.contains(pid)
-                            && !st.queue.iter().any(|q| q == pid)
+                            && !matches!(p.status, TaskStatus::Waiting | TaskStatus::Blocked)
                     })
-                }
-                .unwrap_or(false);
-                if should_wake_parent {
-                    let mut upd = BTreeMap::new();
-                    upd.insert("directive".into(), Value::String(notice.clone()));
-                    upd.insert("stage".into(), Value::String("executing".into()));
-                    upd.insert(
-                        "progressNote".into(),
-                        Value::String(format!(
-                            "子任务 {tid} 连续自唤醒失败，框架已升级唤醒父级处理"
-                        )),
-                    );
-                    let _ = self
-                        .store
-                        .append(&self.store.journal_path(pid), "task.updated", upd);
-                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(pid) {
-                        self.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
-                            .insert(pid.clone(), rebuilt);
+                };
+                if can_wake_parent {
+                    let progress = format!("子任务 {tid} 连续自唤醒失败，框架已升级唤醒父级处理");
+                    if let Ok(true) = self.wake_task_with_input_with_source(
+                        pid,
+                        &notice,
+                        "watchdog_stall_escalated",
+                        Some(&progress),
+                        "framework_watchdog",
+                    ) {
+                        woke_parent = true;
                     }
-                    let _ = self.enqueue(pid);
-                    woke_parent = true;
                 }
             }
             if !woke_parent {
@@ -877,31 +864,30 @@ impl KernelRuntime {
                         "[生命周期守护 · 待验收未收口] 子任务「{}」（{tid}）已处于 ReadyForReview 达 {idle_secs} 秒尚未收口。请立即验收结果并调用 task.close 收口。",
                         snap.title
                     );
-                    if let Some(pid) = parent_alive {
-                        // Append notice as append-only `task.input` instead of overwriting `directive`
-                        // to preserve KV-cache prefix stability across wakeups.
-                        let _ = self.record_task_input(
-                            &pid,
-                            &notice,
-                            "framework_watchdog",
-                            None,
-                            &[],
-                            false,
-                        );
-                        let mut upd = BTreeMap::new();
-                        upd.insert("stage".into(), Value::String("executing".into()));
-                        let _ =
-                            self.store
-                                .append(&self.store.journal_path(&pid), "task.updated", upd);
-                        if let Some(rebuilt) = self.store.rebuild_task_snapshot(&pid) {
-                            self.state
-                                .write()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .tasks
-                                .insert(pid.clone(), rebuilt);
+                    let mut woke_parent = false;
+                    if let Some(ref pid) = parent_alive {
+                        let can_wake_parent = {
+                            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                            st.tasks.get(pid).is_some_and(|p| {
+                                !p.archived
+                                    && p.stage != Some(TaskStage::Closed)
+                                    && !matches!(p.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                            })
+                        };
+                        if can_wake_parent {
+                            let progress = format!("子任务 {tid} 待验收未收口，框架已唤醒父任务验收");
+                            if let Ok(true) = self.wake_task_with_input_with_source(
+                                pid,
+                                &notice,
+                                "watchdog_zombie_ready_for_review",
+                                Some(&progress),
+                                "framework_watchdog",
+                            ) {
+                                woke_parent = true;
+                            }
                         }
-                        let _ = self.enqueue(&pid);
-                    } else {
+                    }
+                    if !woke_parent {
                         let hub = self.resolve_registered_explicit_hub(&snap);
                         let _ = self.send_agent_comm(
                             "framework-monitor",

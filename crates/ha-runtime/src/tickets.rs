@@ -710,36 +710,73 @@ impl KernelRuntime {
             ha_operators::fsm::TicketParentInheritAction::Inherit => inherited_parent_ticket,
             ha_operators::fsm::TicketParentInheritAction::ClearToRoot => None,
         };
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let ticket_id = match effective_parent_ticket.as_deref() {
-            Some(pt) if !pt.trim().is_empty() => self.next_sub_ticket_id(pt),
-            _ => self.next_root_ticket_id(from_agent_key),
-        };
-        let mut rec = TicketRecord {
-            ticket_id: ticket_id.clone(),
-            parent_ticket_id: effective_parent_ticket,
-            project_id: target_proj.to_string(),
-            kind: kind.to_string(),
-            title: title.to_string(),
-            description: description.to_string(),
-            status: TicketStatus::Open,
-            assignee_agent_key: assignee.clone(),
-            from_agent_key: from_agent_key.to_string(),
-            from_project_id: if caller_proj.is_empty() {
-                None
-            } else {
-                Some(caller_proj.to_string())
-            },
-            from_task_id: from_task_id.map(ToString::to_string),
-            linked_task_id: None,
-            remote_origin,
-            bug_ids: normalized_bug_ids.clone(),
-            review_receipts: Vec::new(),
-            summary: None,
-            resolution: None,
-            created_at: now.clone(),
-            updated_at: now,
-        };
+        // Atomic Ticket Allocation & Write-Before-Dispatch Law:
+        // Perform duplicate-title check, monotonic `ticket_id` allocation, and `"ticket.created"`
+        // journal persistence strictly inside `tickets.alloc.lock` BEFORE calling `create_task`,
+        // so `ValidateTicketCoupling` immediately sees the persisted Ticket and concurrent calls
+        // can NEVER allocate colliding `tkt-*-NNNN` sequence numbers.
+        let alloc_lock = self.tickets_journal_path().with_extension("alloc.lock");
+        let mut rec = self.store.with_path_lock(&alloc_lock, || -> Result<TicketRecord, KernelError> {
+            if !norm_tkt_title.is_empty() {
+                if let Some(existing) = self
+                    .list_structured_tickets(Some(target_proj))
+                    .into_iter()
+                    .find(|t| !t.status.is_terminal() && t.title.trim().to_lowercase() == norm_tkt_title)
+                {
+                    return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        &format!(
+                            "防重复派发拦截：项目「{target_proj}」已存在相同标题的在途 Ticket（{}：「{}」）。一个任务严禁派发两次，请复用并推进现有 Ticket。",
+                            existing.ticket_id, existing.title
+                        ),
+                    )));
+                }
+            }
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let ticket_id = match effective_parent_ticket.as_deref() {
+                Some(pt) if !pt.trim().is_empty() => self.next_sub_ticket_id(pt),
+                _ => self.next_root_ticket_id(from_agent_key),
+            };
+            let rec = TicketRecord {
+                ticket_id,
+                parent_ticket_id: effective_parent_ticket.clone(),
+                project_id: target_proj.to_string(),
+                kind: kind.to_string(),
+                title: title.to_string(),
+                description: description.to_string(),
+                status: TicketStatus::Open,
+                assignee_agent_key: assignee.clone(),
+                from_agent_key: from_agent_key.to_string(),
+                from_project_id: if caller_proj.is_empty() {
+                    None
+                } else {
+                    Some(caller_proj.to_string())
+                },
+                from_task_id: from_task_id.map(ToString::to_string),
+                linked_task_id: None,
+                remote_origin: remote_origin.clone(),
+                bug_ids: normalized_bug_ids.clone(),
+                review_receipts: Vec::new(),
+                summary: None,
+                resolution: None,
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            let obj = serde_json::to_value(&rec)?;
+            let data: BTreeMap<String, Value> = obj
+                .as_object()
+                .cloned()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default();
+            self.store
+                .append(&self.tickets_journal_path(), "ticket.created", data)?;
+            Ok(rec)
+        })?;
+        let ticket_id = rec.ticket_id.clone();
+
+        // Auto-link referenced Bug/Feature records to this Ticket and advance via BugFSM table
+        // BEFORE waking/dispatching the execution task so the worker sees consistent linked Bug state.
+        self.link_bugs_to_ticket_and_advance(&normalized_bug_ids, &ticket_id, from_agent_key);
 
         // Wake target agent:
         // 1) Cross-project tickets always wake target project's Explicit Agent to triage internally.
@@ -817,30 +854,25 @@ impl KernelRuntime {
                     CreateTrustLevel::Internal,
                 ) {
                     if Self::is_dedicated_ticket_execution_task(&exec_task.snapshot, &ticket_id) {
-                        rec.linked_task_id = Some(exec_task.snapshot.task_id);
-                        if let Ok(next_st) = ha_operators::fsm::evaluate_ticket_transition(
+                        let next_st = ha_operators::fsm::evaluate_ticket_transition(
                             &rec,
                             TicketStatus::InProgress,
                             false,
+                        )
+                        .ok();
+                        if let Ok(updated_rec) = self.update_structured_ticket(
+                            &ticket_id,
+                            from_agent_key,
+                            next_st,
+                            Some(&exec_task.snapshot.task_id),
+                            None,
                         ) {
-                            rec.status = next_st;
+                            rec = updated_rec;
                         }
                     }
                 }
             }
         }
-
-        let obj = serde_json::to_value(&rec)?;
-        let data: BTreeMap<String, Value> = obj
-            .as_object()
-            .cloned()
-            .map(|m| m.into_iter().collect())
-            .unwrap_or_default();
-        self.store
-            .append(&self.tickets_journal_path(), "ticket.created", data)?;
-
-        // Auto-link referenced Bug/Feature records to this Ticket and advance via BugFSM table.
-        self.link_bugs_to_ticket_and_advance(&normalized_bug_ids, &ticket_id, from_agent_key);
 
         let notice = format!(
             "收到新 Ticket {ticket_id} [{kind}]：{title}（发起人：{from_agent_key}）\n{description}"
@@ -1222,27 +1254,41 @@ impl KernelRuntime {
             return Ok(updated);
         }
 
-        // Cross-machine return callback: use structured `remote_origin` (never string-splitting
-        // colon-delimited agent keys) and return immediately so we never spawn bogus local orphan tasks.
+        // Cross-machine return callback: route through durable `send_cross_machine_ticket_report`
+        // (`pending_outbox`-backed) first when tracked in `cluster.remote_tickets`, falling back to
+        // direct ZTerm `ticket.resolved` / `ticket.rejected` envelope for legacy ad-hoc tickets.
         if let Some(ref ro) = updated.remote_origin {
-            if !ro.node_id.is_empty()
-                && !ro.origin_ticket_id.is_empty()
-                && tokio::runtime::Handle::try_current().is_ok()
-            {
-                let rt_clone = Arc::clone(self);
-                let dev_owned = ro.node_id.clone();
-                let env_type = if rejected { "ticket.rejected" } else { "ticket.resolved" };
-                let payload = json!({
-                    "originTicketId": ro.origin_ticket_id,
-                    "remoteTicketId": ticket_id,
-                    "summary": trimmed_res,
-                    "rejected": rejected,
-                });
-                tokio::spawn(async move {
-                    let _ = rt_clone
-                        .send_remote_envelope(&dev_owned, env_type, payload, "durable_queue")
-                        .await;
-                });
+            if !ro.node_id.is_empty() && !ro.origin_ticket_id.is_empty() {
+                let cluster_status = if rejected { "blocked" } else { "completed" };
+                let block_reason = rejected.then(|| trimmed_res.to_string());
+                let reported_via_cluster = self
+                    .send_cross_machine_ticket_report(
+                        &ro.origin_ticket_id,
+                        cluster_status,
+                        trimmed_res,
+                        block_reason,
+                    )
+                    .is_ok();
+                if !reported_via_cluster && tokio::runtime::Handle::try_current().is_ok() {
+                    let rt_clone = Arc::clone(self);
+                    let dev_owned = ro.node_id.clone();
+                    let env_type = if rejected {
+                        "ticket.rejected"
+                    } else {
+                        "ticket.resolved"
+                    };
+                    let payload = json!({
+                        "originTicketId": ro.origin_ticket_id,
+                        "remoteTicketId": ticket_id,
+                        "summary": trimmed_res,
+                        "rejected": rejected,
+                    });
+                    tokio::spawn(async move {
+                        let _ = rt_clone
+                            .send_remote_envelope(&dev_owned, env_type, payload, "durable_queue")
+                            .await;
+                    });
+                }
             }
             self.broadcast_update("ticket.updated", json!({ "ticket": updated }));
             return Ok(updated);

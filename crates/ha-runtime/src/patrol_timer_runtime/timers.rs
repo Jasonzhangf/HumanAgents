@@ -119,8 +119,7 @@ impl KernelRuntime {
                     st.tasks.get(tid).map(|t| {
                         !t.archived
                             && t.stage != Some(TaskStage::Closed)
-                            && !st.active.contains(tid)
-                            && !st.queue.iter().any(|q| q == tid)
+                            && !matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
                     })
                 }
                 .unwrap_or(false);

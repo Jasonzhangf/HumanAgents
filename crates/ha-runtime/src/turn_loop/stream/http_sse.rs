@@ -19,6 +19,7 @@ impl KernelRuntime {
         session_id: Option<String>,
         debug_path: PathBuf,
         role: ConsoleAgentRole,
+        journal_len_at_start: usize,
     ) -> Vec<ModelMessage> {
         let tools = &tool_policy.tools;
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
@@ -755,6 +756,7 @@ impl KernelRuntime {
                                         turn_tool_trace,
                                         last_failed_tool,
                                         consecutive_tool_failures,
+                                        consumed_journal_len: journal_len_at_start,
                                     },
                                 )
                                 .await;

@@ -27,14 +27,28 @@ impl Drop for ActiveTaskGuard {
                 .tasks
                 .get(&self.task_id)
                 .and_then(|t| t.agent_key.clone());
-            // Single authoritative FSM gate (`TaskOp::Enqueue`): NEVER silently requeue a task
-            // that just entered `Waiting`/`Blocked(requires_human=true)`, `Closed`, terminal, or paused!
-            let can_requeue = st
-                .tasks
-                .get(&self.task_id)
-                .map(|t| {
+            let had_pending_requeue = st.pending_requeue.remove(&self.task_id);
+            // Single authoritative FSM gate (`TaskOp::Enqueue` + mid-turn wakeup Reopen):
+            // - NEVER requeue archived, paused, Failed, ReadyForReview, or Waiting/Blocked tasks.
+            // - If a mid-turn wakeup (`pending_requeue`) arrived while a shared Explicit/CEO Main
+            //   Session or Delegated-Standby parent was finishing as `Succeeded`/`Closed` (or left
+            //   an unconsumed mid-turn `task.input`), atomically `task.reopened` + `task.queued`
+            //   before admitting back into `st.queue` so mid-turn wakeups never vanish.
+            let requeued = if had_pending_requeue {
+                let decision = st.tasks.get(&self.task_id).map(|t| {
                     let is_paused = KernelRuntime::is_task_inference_paused_in_state(&st, t);
-                    ha_operators::fsm::evaluate_task_transition(
+                    let blocked_or_ineligible = t.archived
+                        || is_paused
+                        || matches!(
+                            t.status,
+                            TaskStatus::Waiting
+                                | TaskStatus::Blocked
+                                | TaskStatus::Failed
+                                | TaskStatus::ReadyForReview
+                        );
+                    if blocked_or_ineligible {
+                        (false, false)
+                    } else if ha_operators::fsm::evaluate_task_transition(
                         t,
                         ha_operators::fsm::TaskOp::Enqueue,
                         &ha_operators::fsm::TaskOpContext {
@@ -43,14 +57,44 @@ impl Drop for ActiveTaskGuard {
                         },
                     )
                     .is_ok()
-                })
-                .unwrap_or(false);
-            let requeued = if st.pending_requeue.remove(&self.task_id) {
-                if can_requeue && !st.queue.iter().any(|id| id == &self.task_id) {
-                    st.queue.push_back(self.task_id.clone());
-                    true
-                } else {
-                    false
+                    {
+                        (true, false)
+                    } else {
+                        let standby_or_shared_succeeded = t.status == TaskStatus::Succeeded
+                            && (t.stage != Some(TaskStage::Closed)
+                                || KernelRuntime::is_shared_main_session_task(t));
+                        let needs_reopen = standby_or_shared_succeeded
+                            || self.rt.has_unconsumed_midturn_input(&self.task_id);
+                        (needs_reopen, needs_reopen)
+                    }
+                });
+                match decision {
+                    Some((true, needs_reopen)) => {
+                        if needs_reopen {
+                            let jpath = self.rt.store.journal_path(&self.task_id);
+                            let mut reopen_data = BTreeMap::new();
+                            reopen_data.insert(
+                                "reason".into(),
+                                Value::String("pending_requeue_after_turn".into()),
+                            );
+                            let _ = self.rt.store.append(&jpath, "task.reopened", reopen_data);
+                            let _ = self
+                                .rt
+                                .store
+                                .append(&jpath, "task.queued", BTreeMap::new());
+                            if let Some(rebuilt) = self.rt.store.rebuild_task_snapshot(&self.task_id)
+                            {
+                                st.tasks.insert(self.task_id.clone(), rebuilt);
+                            }
+                        }
+                        if !st.queue.iter().any(|id| id == &self.task_id) {
+                            st.queue.push_back(self.task_id.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
                 }
             } else {
                 false
@@ -116,21 +160,34 @@ impl KernelRuntime {
                 // Control-plane orchestrators (CEO & Project Explicit) NEVER count toward worker
                 // concurrency caps and NEVER queue behind workers. Only count genuinely BUSY
                 // (`TaskStatus::Running`) non-control-plane tasks (never idle/waiting/blocked).
-                let worker_active_count = st
-                    .active
-                    .iter()
-                    .filter(|aid| {
-                        st.tasks
-                            .get(*aid)
-                            .map(|t| {
-                                t.status == TaskStatus::Running
-                                    && !is_control_plane_role(
-                                        ha_operators::fsm::effective_runtime_slot(t),
-                                    )
-                            })
-                            .unwrap_or(false)
-                    })
-                    .count();
+                let mut worker_active_count = 0usize;
+                let mut active_workers_by_proj: HashMap<String, usize> = HashMap::new();
+                let mut active_top_implicit_by_proj: HashMap<String, usize> = HashMap::new();
+                for aid in &st.active {
+                    if let Some(t) = st.tasks.get(aid) {
+                        if t.status == TaskStatus::Running {
+                            let slot = ha_operators::fsm::effective_runtime_slot(t);
+                            let pol = ha_operators::fsm::lookup_role_policy_for_key(
+                                slot,
+                                t.subagent_role,
+                                t.is_design_member(),
+                            );
+                            if !pol.is_control_plane_slot && !is_control_plane_role(slot) {
+                                worker_active_count += 1;
+                                let pkey = ha_types::canonical_project_id(
+                                    t.project_id
+                                        .as_deref()
+                                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                                )
+                                .to_string();
+                                *active_workers_by_proj.entry(pkey.clone()).or_insert(0) += 1;
+                                if pol.profile == ha_operators::fsm::RoleProfileId::Implicit {
+                                    *active_top_implicit_by_proj.entry(pkey).or_insert(0) += 1;
+                                }
+                            }
+                        }
+                    }
+                }
                 let at_worker_cap = worker_active_count >= effective_max;
                 if st.queue.is_empty() {
                     (None, Vec::new(), Vec::new())
@@ -213,8 +270,36 @@ impl KernelRuntime {
                         }) {
                             continue;
                         }
-                        if at_worker_cap && !is_control_plane {
-                            continue;
+                        if !is_control_plane {
+                            if at_worker_cap {
+                                continue;
+                            }
+                            let cand_proj = ha_types::canonical_project_id(
+                                snap.project_id
+                                    .as_deref()
+                                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                            );
+                            let proj_cap = self
+                                .resolve_project_concurrency_in_state(
+                                    &st,
+                                    snap.project_id.as_deref(),
+                                )
+                                .max_concurrency
+                                .max(1);
+                            if active_workers_by_proj.get(cand_proj).copied().unwrap_or(0)
+                                >= proj_cap
+                            {
+                                continue;
+                            }
+                            if eff_policy.profile == ha_operators::fsm::RoleProfileId::Implicit
+                                && active_top_implicit_by_proj
+                                    .get(cand_proj)
+                                    .copied()
+                                    .unwrap_or(0)
+                                    >= Self::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT
+                            {
+                                continue;
+                            }
                         }
                         let allows_concurrent = eff_policy.allows_concurrent_runtime;
                         if !allows_concurrent {
@@ -264,7 +349,6 @@ impl KernelRuntime {
                                 }
                             }
                         }
-                        let _ = snap.project_id.as_deref();
                         let base_score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);
                         let priority_bonus = ha_operators::fsm::resolve_explicit_queue_priority_bonus(
                             is_control_plane,
@@ -352,5 +436,831 @@ impl KernelRuntime {
                 rt.drain_queue();
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod sese_sched_recovery_ticket_regression_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+
+    fn mk_runtime(tag: &str) -> (Arc<KernelRuntime>, PathBuf) {
+        let dir = std::env::temp_dir()
+            .join(format!("ha-sese-reg-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (KernelRuntime::new(cfg, true), dir)
+    }
+
+    /// P0-1: Mid-turn external `task.input` MUST NOT be skipped by `finalize_turn`'s
+    /// `LiveTurnContext.seen_journal_len`, `TASK_WAKEUP_DAG` MUST set `pending_requeue` on active
+    /// tasks, and `ActiveTaskGuard::drop` MUST atomically `Reopen + Enqueue` a terminal/closed
+    /// session when a mid-turn wakeup arrived (while never requeuing a `Waiting`/`Blocked` session).
+    #[test]
+    fn p0_1_midturn_input_preserved_and_active_guard_reopens_closed_main_session() {
+        let (rt, dir) = mk_runtime("p0-1");
+        let explicit_key = "proj-p01:explicit".to_string();
+        let main = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "显式主会话".into(),
+                    directive: "第一轮初始请求".into(),
+                    project_id: Some("proj-p01".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = main.task_id.clone();
+        let jpath = rt.store.journal_path(&tid);
+
+        // Turn 1 starts: record `task.started` and capture `journal_len_at_start`.
+        let mut st_ev = BTreeMap::new();
+        st_ev.insert("holder".into(), Value::String(explicit_key.clone()));
+        rt.store.append(&jpath, "task.started", st_ev).unwrap();
+        let journal_len_at_start = rt.store.count_journal_entries(&jpath);
+        rt.write_state().active.insert(tid.clone());
+
+        // Mid-turn: external wakeup arrives via `wake_task_with_input_with_source` while active!
+        let woke = rt
+            .wake_task_with_input_with_source(
+                &tid,
+                "MIDTURN_EXTERNAL_CALLBACK_PAYLOAD",
+                "delegated_task_outcome",
+                Some("子任务完成回执"),
+                "comm_send",
+            )
+            .unwrap();
+        assert!(woke);
+        assert!(
+            rt.read_state().pending_requeue.contains(&tid),
+            "TASK_WAKEUP_DAG must mark pending_requeue when waking an active task"
+        );
+
+        // Turn 1 emits its own output & closes as succeeded (never having seen the mid-turn input).
+        let mut txt_ev = BTreeMap::new();
+        txt_ev.insert("text".into(), Value::String("第一轮输出".into()));
+        rt.store.append(&jpath, "model.text", txt_ev).unwrap();
+        ha_operators::task_ops::task_close_op(
+            &rt.store,
+            &tid,
+            &explicit_key,
+            &[ha_types::TaskAuthorityRole::Admin],
+            "succeeded",
+            Some("第一轮收口"),
+        )
+        .unwrap();
+
+        let warm_ctx = crate::LiveTurnContext {
+            holder: explicit_key.clone(),
+            role: ConsoleAgentRole::Explicit,
+            workspace_cwd: main.workspace_cwd.clone(),
+            checkpoint_count: 1,
+            seen_journal_len: journal_len_at_start,
+            messages: vec![
+                ha_types::ModelMessage {
+                    role: ha_types::MessageRole::System,
+                    content: "STATIC_SYS_PREFIX".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ha_types::ModelMessage {
+                    role: ha_types::MessageRole::User,
+                    content: "第一轮初始请求".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ha_types::ModelMessage {
+                    role: ha_types::MessageRole::Assistant,
+                    content: "第一轮输出".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+            ],
+        };
+        rt.finalize_turn(&tid, Some(warm_ctx));
+
+        // Simulate `ActiveTaskGuard::drop` at the exit of Turn 1 (sync test -> stays in `st.queue`).
+        drop(ActiveTaskGuard {
+            rt: Arc::clone(&rt),
+            task_id: tid.clone(),
+            done: Arc::new(Notify::new()),
+        });
+
+        let reopened_snap = rt.get_task(&tid).unwrap().snapshot;
+        assert_eq!(
+            reopened_snap.status,
+            TaskStatus::Queued,
+            "ActiveTaskGuard::drop must reopen and enqueue closed session with pending mid-turn input"
+        );
+        assert_ne!(reopened_snap.stage, Some(TaskStage::Closed));
+        assert!(rt.read_state().queue.iter().any(|q| q == &tid));
+
+        // Assemble Turn 2 context: MUST preserve warm prefix AND include mid-turn input!
+        let (assembled, _) = rt.assemble_turn_context(
+            &tid,
+            &reopened_snap,
+            &explicit_key,
+            ConsoleAgentRole::Explicit,
+        );
+        assert_eq!(assembled[0].content, "STATIC_SYS_PREFIX");
+        let joined = assembled
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("MIDTURN_EXTERNAL_CALLBACK_PAYLOAD"),
+            "mid-turn task.input must NOT be erased by finalize_turn seen_journal_len: {joined}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P0-2:
+    /// 1) When an Explicit Main Session is `Waiting` (`ask.user`) and an older closed task exists,
+    ///    incoming `create_task(auto_dispatch=true)` MUST route to the single open `Waiting` Main
+    ///    Session (parking in Priority Inbox without wiping `pending_approval`) — NEVER reopening
+    ///    the older closed task into a split-brain 2nd Main Session!
+    /// 2) Phase 4 watchdog MUST NOT burn `wake_count` while the Main Session is `Waiting` on human.
+    /// 3) When an Implicit session is `Blocked` (`ask.agent`), a new dispatch to `:implicit` MUST
+    ///    create a fresh Implicit task instead of dropping the new directive onto the blocked session.
+    #[tokio::test]
+    async fn p0_2_waiting_explicit_prevents_split_brain_and_blocked_implicit_creates_new_task() {
+        let (rt, dir) = mk_runtime("p0-2");
+        let ws = rt.create_workspace("P02WS", &dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        // Seed an older CLOSED task for `explicit_key` + a current OPEN `Waiting` Main Session.
+        let old_exp = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "旧关闭会话".into(),
+                    directive: "历史任务".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.close_task_by_actor(&old_exp.task_id, &explicit_key, Some("旧任务已关闭"))
+            .unwrap();
+
+        let cur_exp = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "当前显式主会话".into(),
+                    directive: "当前对话".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.escalate_task_blocked_with_options(
+            &cur_exp.task_id,
+            ha_types::ApprovalKind::Feedback,
+            "请确认发布窗口？",
+            &["立即发布".into()],
+            &explicit_key,
+        )
+        .unwrap();
+        assert_eq!(
+            rt.get_task(&cur_exp.task_id).unwrap().snapshot.status,
+            TaskStatus::Waiting
+        );
+
+        // Incoming cross-project ticket wakeup targeting `explicit_key`:
+        let routed = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Ticket [tkt-ext-01] 跨项目协助".into(),
+                    directive: "URGENT_CROSS_PROJECT_DIRECTIVE".into(),
+                    project_id: Some(proj_id.clone()),
+                    ticket_id: Some("tkt-ext-01".into()),
+                    creator_id: Some("global:ceo".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                true,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        assert_eq!(
+            routed.task_id, cur_exp.task_id,
+            "MUST select current open Waiting Main Session, never resurrect old closed session"
+        );
+        assert_eq!(
+            rt.get_task(&old_exp.task_id).unwrap().snapshot.stage,
+            Some(TaskStage::Closed),
+            "old closed session must remain Closed (zero split-brain)"
+        );
+        assert!(
+            routed.pending_approval.is_some(),
+            "Waiting Main Session pending_approval must stay intact"
+        );
+        let inbox = rt.list_inbox_items(Some(&explicit_key), None, true);
+        assert!(
+            inbox
+                .iter()
+                .any(|it| it.summary.contains("URGENT_CROSS_PROJECT_DIRECTIVE")),
+            "directive arriving while Main Session is Waiting must be durably parked in Priority Inbox"
+        );
+
+        // Phase 4 orphan ticket watchdog must NOT burn wake_count while Main Session is Waiting.
+        let stale_ts = (chrono::Utc::now() - chrono::Duration::minutes(10))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut tdata = BTreeMap::new();
+        tdata.insert("ticketId".into(), Value::String("tkt-wait-hold-01".into()));
+        tdata.insert("projectId".into(), Value::String(proj_id.clone()));
+        tdata.insert("kind".into(), Value::String("simple".into()));
+        tdata.insert("title".into(), Value::String("等待期间孤儿票".into()));
+        tdata.insert("description".into(), Value::String("desc".into()));
+        tdata.insert("status".into(), Value::String("open".into()));
+        tdata.insert("assigneeAgentKey".into(), Value::String(explicit_key.clone()));
+        tdata.insert("fromAgentKey".into(), Value::String("user".into()));
+        tdata.insert("createdAt".into(), Value::String(stale_ts.clone()));
+        tdata.insert("updatedAt".into(), Value::String(stale_ts));
+        rt.store
+            .append(&rt.tickets_journal_path_for_test(), "ticket.created", tdata)
+            .unwrap();
+        let rep = rt.inspect_task_anomalies();
+        assert!(rep["wokenOrphanTickets"].as_array().unwrap().is_empty());
+        assert!(
+            !rt.read_state()
+                .patrol_woken_parents
+                .contains_key("orphan_ticket:tkt-wait-hold-01"),
+            "wake_count must not increment while Explicit Main Session is Waiting on human"
+        );
+
+        // Blocked Implicit session must NOT swallow a new dispatch with the same title/ticket.
+        let imp_blocked = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "编译验证任务".into(),
+                    directive: "旧阻塞指令".into(),
+                    project_id: Some(proj_id.clone()),
+                    ticket_id: Some("tkt-imp-01".into()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.escalate_task_agent_ask(
+            &imp_blocked.task_id,
+            "内部阻塞请示",
+            &[],
+            &implicit_key,
+        )
+        .unwrap();
+
+        let imp_fresh = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "编译验证任务".into(),
+                    directive: "FRESH_IMPLICIT_DIRECTIVE".into(),
+                    project_id: Some(proj_id),
+                    ticket_id: Some("tkt-imp-01".into()),
+                    creator_id: Some(explicit_key),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key),
+                    ..Default::default()
+                },
+                true,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        assert_ne!(
+            imp_fresh.task_id, imp_blocked.task_id,
+            "dispatching to Implicit while previous session is Blocked must create a fresh task"
+        );
+        assert_eq!(imp_fresh.directive, "FRESH_IMPLICIT_DIRECTIVE");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1-1 & P1-2:
+    /// 1) Concurrent `create_structured_ticket` calls serialize under `tickets.alloc.lock` with zero
+    ///    ID collisions and persist `"ticket.created"` before `create_task`.
+    /// 2) `op_task_create` automatically rolls back a newly minted Ticket to `Rejected` when
+    ///    `create_task` fails (e.g. invalid `dependsOn`), leaving zero orphan `InProgress` tickets.
+    #[tokio::test]
+    async fn p1_1_and_p1_2_atomic_ticket_alloc_and_failed_dispatch_orphan_ticket_rollback() {
+        let (rt, dir) = mk_runtime("p1-12");
+        let ws = rt.create_workspace("P12WS", &dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+        // 1) 6 concurrent threads creating structured tickets -> 6 distinct monotonic IDs.
+        let mut handles = Vec::new();
+        for idx in 0..6 {
+            let rt_c = Arc::clone(&rt);
+            let pid_c = proj_id.clone();
+            handles.push(std::thread::spawn(move || {
+                rt_c.create_structured_ticket_with_wakeup_opt(
+                    &pid_c,
+                    "simple",
+                    &format!("并发建票测试-{idx}"),
+                    "验证 alloc.lock 互斥分配",
+                    None,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
+                    None,
+                    &[],
+                    None,
+                    true,
+                )
+                .unwrap()
+                .ticket_id
+            }));
+        }
+        let mut ids: HashSet<String> = HashSet::new();
+        for h in handles {
+            assert!(
+                ids.insert(h.join().unwrap()),
+                "concurrent create_structured_ticket must never allocate duplicate ticket_id"
+            );
+        }
+        assert_eq!(ids.len(), 6);
+
+        // 2) `op_task_create` mints a sub-ticket, then `create_task` fails on nonexistent `dependsOn`.
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+        let root_tkt = rt
+            .mint_dispatch_ticket_with_bugs(
+                &proj_id,
+                None,
+                "父级工单",
+                "desc",
+                &explicit_key,
+                None,
+                &implicit_key,
+                None,
+                &[],
+            )
+            .unwrap();
+        let parent_imp = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "隐式父任务".into(),
+                    directive: "orchestrate".into(),
+                    project_id: Some(proj_id.clone()),
+                    ticket_id: Some(root_tkt.ticket_id.clone()),
+                    creator_id: Some(explicit_key),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        let mut bad_args = BTreeMap::new();
+        bad_args.insert("title".into(), json!("依赖缺失的 Worker"));
+        bad_args.insert("directive".into(), json!("执行子任务"));
+        bad_args.insert("subagentRole".into(), json!("worker"));
+        bad_args.insert("dependsOn".into(), json!(["task-does-not-exist"]));
+        let failed_res = rt
+            .handle_kernel_tool(
+                &parent_imp.task_id,
+                &parent_imp,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "c-bad-dep".into(),
+                    name: "task.create".into(),
+                    arguments: bad_args,
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!failed_res.ok);
+
+        let sub_tkt_id = format!("{}.1", root_tkt.ticket_id);
+        let sub_tkt = rt
+            .get_structured_ticket(&sub_tkt_id)
+            .expect("minted sub-ticket must be recorded then rolled back");
+        assert_eq!(
+            sub_tkt.status,
+            ha_types::TicketStatus::Rejected,
+            "newly minted ticket must automatically roll back to Rejected when create_task fails"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1-3:
+    /// 1) Tier 1 `SelfWake` sets `pending_requeue` atomically (zero `sleep(500ms)`) and signals
+    ///    `abort_tx`, preserving `child.directive` and injecting the nudge via `assemble_turn_context`.
+    /// 2) Tier 2 `AbortAndEscalate` wakes a `Succeeded` Delegated-Standby parent via
+    ///    `wake_task_with_input_with_source` (reopening into `Queued` without overwriting `parent.directive`).
+    #[test]
+    fn p1_3_watchdog_zero_sleep_self_wake_and_standby_parent_reopen_without_directive_clobber() {
+        let (rt, dir) = mk_runtime("p1-3");
+        let implicit_key = "proj-p13:implicit".to_string();
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "待命父任务".into(),
+                    directive: "IMMUTABLE_PARENT_DIRECTIVE".into(),
+                    project_id: Some("proj-p13".into()),
+                    creator_id: Some("proj-p13:explicit".into()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "卡滞子任务".into(),
+                    directive: "IMMUTABLE_CHILD_DIRECTIVE".into(),
+                    project_id: Some("proj-p13".into()),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    creator_id: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        // Put parent into Delegated Standby (`Succeeded`, `stage != Closed`) and child into active Running.
+        ha_operators::checkpoint_op::commit_checkpoint(
+            &rt.store,
+            &parent.task_id,
+            ha_operators::checkpoint_op::CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "进入零槽位待命".into(),
+                turn_count: 1,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+        rt.store
+            .append(
+                &rt.store.journal_path(&child.task_id),
+                "task.started",
+                BTreeMap::new(),
+            )
+            .unwrap();
+        let (abort_tx, abort_rx) = watch::channel(false);
+        {
+            let p_reb = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
+            let c_reb = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+            assert_eq!(p_reb.status, TaskStatus::Succeeded);
+            let mut st = rt.write_state();
+            st.tasks.insert(parent.task_id.clone(), p_reb);
+            st.tasks.insert(child.task_id.clone(), c_reb);
+            st.active.insert(child.task_id.clone());
+            st.abort_txs.insert(child.task_id.clone(), abort_tx);
+        }
+
+        let future_now = chrono::Utc::now() + chrono::Duration::seconds(600);
+        // Attempt 1 -> Tier 1 SelfWake: immediate abort + pending_requeue (no 500ms sleep!)
+        let alerted1 = rt.detect_stalled_active_tasks_at(300, future_now);
+        assert_eq!(alerted1, vec![child.task_id.clone()]);
+        assert!(*abort_rx.borrow(), "SelfWake must cancel hung turn immediately");
+        assert!(
+            rt.read_state().pending_requeue.contains(&child.task_id),
+            "SelfWake must set pending_requeue atomically with zero sleep race"
+        );
+        let child_snap = rt.get_task(&child.task_id).unwrap().snapshot;
+        assert_eq!(child_snap.directive, "IMMUTABLE_CHILD_DIRECTIVE");
+        let (child_msgs, _) = rt.assemble_turn_context(
+            &child.task_id,
+            &child_snap,
+            &implicit_key,
+            ConsoleAgentRole::Implicit,
+        );
+        assert!(
+            child_msgs
+                .iter()
+                .any(|m| m.content.contains("框架自愈唤醒 第 1/2 次")),
+            "SelfWake nudge must reach resumed turn context"
+        );
+
+        // Attempt 2 -> SelfWake, Attempt 3 -> Tier 2 AbortAndEscalate wakes Standby Parent!
+        let _ = rt.detect_stalled_active_tasks_at(300, future_now);
+        let alerted3 = rt.detect_stalled_active_tasks_at(300, future_now);
+        assert_eq!(alerted3, vec![child.task_id.clone()]);
+
+        let woken_parent = rt.get_task(&parent.task_id).unwrap().snapshot;
+        assert_eq!(
+            woken_parent.status,
+            TaskStatus::Queued,
+            "Tier 2 stall escalation must reopen and enqueue Delegated-Standby Succeeded parent"
+        );
+        assert_eq!(
+            woken_parent.directive, "IMMUTABLE_PARENT_DIRECTIVE",
+            "Tier 2 stall escalation must NEVER clobber parent.directive"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1-4: `drain_queue` enforces per-project `max_concurrency` AND
+    /// `MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT` (8), while exempting foreground control-plane
+    /// sessions and allowing subagents under those 8 Implicit sessions to run without deadlock.
+    #[tokio::test]
+    async fn p1_4_drain_queue_enforces_project_concurrency_and_implicit_session_cap() {
+        let (rt, dir) = mk_runtime("p1-4");
+        rt.set_project_concurrency("proj-cap2", Some(false), Some(2));
+        rt.set_project_concurrency("proj-imp8", Some(true), Some(16));
+
+        // 1) Enqueue 4 Implicit tasks in `proj-cap2` (max_concurrency = 2) + 1 control-plane Explicit task.
+        let mut cap2_workers = Vec::new();
+        for i in 0..4 {
+            let t = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: format!("cap2-worker-{i}"),
+                        directive: "work".into(),
+                        project_id: Some("proj-cap2".into()),
+                        agent_key: Some("proj-cap2:implicit".into()),
+                        initial_owner: Some("proj-cap2:implicit".into()),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap()
+                .snapshot;
+            rt.enqueue_without_drain(&t.task_id).unwrap();
+            cap2_workers.push(t.task_id);
+        }
+        {
+            let mut st = rt.write_state();
+            for tid in &cap2_workers[..2] {
+                st.queue.retain(|q| q != tid);
+                st.active.insert(tid.clone());
+                st.tasks.get_mut(tid).unwrap().status = TaskStatus::Running;
+            }
+        }
+        let exp_fg = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "cap2-explicit-fg".into(),
+                    directive: "foreground".into(),
+                    project_id: Some("proj-cap2".into()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some("proj-cap2:explicit".into()),
+                    initial_owner: Some("proj-cap2:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.enqueue_without_drain(&exp_fg.task_id).unwrap();
+
+        let other_proj_worker = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "other-proj-worker".into(),
+                    directive: "work".into(),
+                    project_id: Some("proj-other".into()),
+                    agent_key: Some("proj-other:implicit".into()),
+                    initial_owner: Some("proj-other:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.enqueue_without_drain(&other_proj_worker.task_id).unwrap();
+
+        rt.drain_queue();
+        {
+            let st = rt.read_state();
+            assert!(
+                !st.active.contains(&cap2_workers[2]) && !st.active.contains(&cap2_workers[3]),
+                "3rd & 4th workers in proj-cap2 MUST stay queued when proj_cap=2 is saturated"
+            );
+            assert!(
+                st.active.contains(&exp_fg.task_id),
+                "control-plane Explicit task must bypass project worker cap"
+            );
+            assert!(
+                st.active.contains(&other_proj_worker.task_id),
+                "sibling project worker must not be blocked by proj-cap2 saturation"
+            );
+        }
+
+        // 2) `MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT` (8) vs Subagent non-starvation:
+        {
+            let mut st = rt.write_state();
+            st.active.clear();
+            st.queue.clear();
+        }
+        let mut imp8_ids = Vec::new();
+        for i in 0..9 {
+            let t = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: format!("imp8-top-{i}"),
+                        directive: "orchestrate".into(),
+                        project_id: Some("proj-imp8".into()),
+                        agent_key: Some("proj-imp8:implicit".into()),
+                        initial_owner: Some("proj-imp8:implicit".into()),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap()
+                .snapshot;
+            imp8_ids.push(t.task_id);
+        }
+        let sub_worker = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "imp8-sub-worker".into(),
+                    directive: "leaf work".into(),
+                    project_id: Some("proj-imp8".into()),
+                    parent_task_id: Some(imp8_ids[0].clone()),
+                    agent_key: Some("proj-imp8:implicit".into()),
+                    initial_owner: Some("proj-imp8:implicit".into()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        {
+            let mut st = rt.write_state();
+            for tid in &imp8_ids[..8] {
+                st.active.insert(tid.clone());
+                st.tasks.get_mut(tid).unwrap().status = TaskStatus::Running;
+            }
+        }
+        rt.enqueue_without_drain(&imp8_ids[8]).unwrap();
+        rt.enqueue_without_drain(&sub_worker.task_id).unwrap();
+
+        rt.drain_queue();
+        {
+            let st = rt.read_state();
+            assert!(
+                !st.active.contains(&imp8_ids[8]) && st.queue.iter().any(|q| q == &imp8_ids[8]),
+                "9th top-level Implicit session must be held in queue by MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT=8"
+            );
+            assert!(
+                st.active.contains(&sub_worker.task_id),
+                "leaf subagent MUST still be admitted when 8 top-level Implicit sessions are active"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1-5: Cross-machine `ClusterTicketReport` ("completed") settles the originating structured
+    /// Ticket on `ActiveCeo` via `resolve_or_reject_ticket`, and `LocalPresident` resolving its
+    /// local remote-origin ticket automatically emits a durable `ClusterTicketReport`.
+    #[tokio::test]
+    async fn p1_5_cross_machine_ticket_report_settles_origin_structured_ticket() {
+        let dir_ceo = std::env::temp_dir()
+            .join(format!("ha-sese-p15-ceo-{}", uuid::Uuid::new_v4().simple()));
+        let dir_pres = std::env::temp_dir()
+            .join(format!("ha-sese-p15-pres-{}", uuid::Uuid::new_v4().simple()));
+        let proj_dir = dir_pres.join("ws");
+        std::fs::create_dir_all(&dir_ceo).unwrap();
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::write(
+            dir_ceo.join("node.json"),
+            json!({ "nodeId": "ceo-node", "role": "active_ceo", "leaseEpoch": 3 }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir_pres.join("node.json"),
+            json!({ "nodeId": "pres-node", "role": "local_president", "leaseEpoch": 3 }).to_string(),
+        )
+        .unwrap();
+
+        let rt_ceo = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir_ceo.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let rt_pres = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir_pres.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let ws = rt_pres.create_workspace("PresWS", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+
+        let origin_tkt = rt_ceo
+            .create_structured_ticket_with_wakeup_opt(
+                ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+                "simple",
+                "跨机诊断任务",
+                "在远端机器核查构建环境",
+                Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+                "user",
+                None,
+                &[],
+                None,
+                true,
+            )
+            .unwrap();
+        let disp_res = rt_ceo
+            .dispatch_cross_machine_ticket(
+                "pres-node",
+                &proj_id,
+                &origin_tkt.title,
+                &origin_tkt.description,
+                None,
+                Some(origin_tkt.ticket_id.clone()),
+            )
+            .unwrap();
+        let dispatch: ha_operators::cluster_op::ClusterTicketDispatch =
+            serde_json::from_value(disp_res["dispatch"].clone()).unwrap();
+
+        let acc = rt_pres
+            .receive_cross_machine_ticket_dispatch(dispatch)
+            .unwrap();
+        let local_tkt_id = acc["localTicketId"].as_str().unwrap().to_string();
+
+        let explicit_pres = ha_types::default_explicit_agent_for_project(&proj_id);
+        rt_pres
+            .resolve_or_reject_ticket(&local_tkt_id, &explicit_pres, false, "远端构建环境验证全部通过")
+            .unwrap();
+        let outbox = rt_pres.cluster_status().pending_outbox;
+        assert_eq!(
+            outbox.len(),
+            1,
+            "resolving remote-origin local ticket while offline must queue ClusterTicketReport in pending_outbox"
+        );
+        let report: ha_operators::cluster_op::ClusterTicketReport =
+            serde_json::from_value(outbox[0].payload.clone()).unwrap();
+        assert_eq!(report.ticket_id, origin_tkt.ticket_id);
+        assert_eq!(report.status, "completed");
+
+        let applied = rt_ceo.receive_cross_machine_ticket_report(report).unwrap();
+        assert_eq!(applied["localTicketSettled"], json!(true));
+        let settled = rt_ceo
+            .get_structured_ticket(&origin_tkt.ticket_id)
+            .expect("origin ticket exists");
+        assert_eq!(settled.status, ha_types::TicketStatus::Resolved);
+        assert_eq!(
+            settled.resolution.as_deref(),
+            Some("远端构建环境验证全部通过")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir_ceo);
+        let _ = std::fs::remove_dir_all(&dir_pres);
     }
 }

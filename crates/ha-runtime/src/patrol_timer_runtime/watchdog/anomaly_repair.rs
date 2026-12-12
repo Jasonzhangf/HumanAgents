@@ -614,7 +614,7 @@ impl KernelRuntime {
 
         let mut wake_grouped_by_holder: std::collections::BTreeMap<
             String,
-            (String, Vec<ha_types::TicketRecord>),
+            (String, Vec<(ha_types::TicketRecord, u8)>),
         > = std::collections::BTreeMap::new();
         let mut report_provider_hits: Vec<(ha_types::TicketRecord, String, ProviderErrHit)> =
             Vec::new();
@@ -658,14 +658,36 @@ impl KernelRuntime {
                 .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_seconds())
                 .unwrap_or(ha_operators::fsm::HOLDER_WATCHDOG_GRACE_SECS);
 
+            let effective_wake_holder = if ConsoleAgentRole::from_agent_key(&holder)
+                == ConsoleAgentRole::Implicit
+            {
+                if !tkt.project_id.is_empty() && !ha_types::is_global_project(&tkt.project_id) {
+                    ha_types::agent_key_for_project(&tkt.project_id, ConsoleAgentRole::Explicit)
+                } else {
+                    ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                }
+            } else {
+                holder.clone()
+            };
+
             let (holder_is_busy, holder_is_paused, provider_err_hit, wake_marker_raw, err_reported) = {
                 let st = self.read_state();
-                let busy = st.active.iter().chain(st.queue.iter()).any(|tid| {
+                let busy_in_pool = st.active.iter().chain(st.queue.iter()).any(|tid| {
                     st.tasks.get(tid).is_some_and(|t| {
                         t.agent_key.as_deref() == Some(holder.as_str())
                             || t.current_owner.as_deref() == Some(holder.as_str())
+                            || t.agent_key.as_deref() == Some(effective_wake_holder.as_str())
+                            || t.current_owner.as_deref() == Some(effective_wake_holder.as_str())
                     })
                 });
+                let main_waiting_approval = st.tasks.values().any(|t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && t.agent_key.as_deref() == Some(effective_wake_holder.as_str())
+                        && Self::is_shared_main_session_task(t)
+                        && matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                });
+                let busy = busy_in_pool || main_waiting_approval;
                 let paused = startup_gate_paused
                     || st.inference_pause.paused_agents.contains_key(&holder)
                     || st
@@ -751,19 +773,11 @@ impl KernelRuntime {
 
             match ha_operators::fsm::evaluate_ticket_holder_watchdog(&facts) {
                 Some(ha_operators::fsm::TicketHolderWatchdogOp::WakeHolder) => {
-                    let wake_key = format!("orphan_ticket:{}", tkt.ticket_id);
-                    self.write_state().patrol_woken_parents.insert(
-                        wake_key,
-                        ha_operators::fsm::format_holder_wake_marker(
-                            wake_count.saturating_add(1),
-                            now_secs,
-                        ),
-                    );
                     wake_grouped_by_holder
                         .entry(holder)
                         .or_insert_with(|| (tkt.project_id.clone(), Vec::new()))
                         .1
-                        .push(tkt);
+                        .push((tkt, wake_count));
                 }
                 Some(ha_operators::fsm::TicketHolderWatchdogOp::ReportProviderErrorToCeo) => {
                     let hit = provider_err_hit.expect("guaranteed by FSM facts");
@@ -788,7 +802,7 @@ impl KernelRuntime {
         for (holder, (proj_id, tkts)) in wake_grouped_by_holder {
             let list_block = tkts
                 .iter()
-                .map(|t| {
+                .map(|(t, _)| {
                     format!(
                         "- {} [{:?}]：{}（指派：{}）",
                         t.ticket_id, t.status, t.title, t.assignee_agent_key
@@ -801,8 +815,19 @@ impl KernelRuntime {
                 tkts.len(),
                 list_block
             );
+            let inbox_target = if ConsoleAgentRole::from_agent_key(&holder)
+                == ConsoleAgentRole::Implicit
+            {
+                if !proj_id.is_empty() && !ha_types::is_global_project(&proj_id) {
+                    ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit)
+                } else {
+                    ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                }
+            } else {
+                holder.clone()
+            };
             let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                target_agent_key: holder.clone(),
+                target_agent_key: inbox_target,
                 project_id: Some(proj_id.clone()),
                 category: ha_types::InboxCategory::Watchdog,
                 priority: ha_types::InboxPriority::P1,
@@ -811,7 +836,7 @@ impl KernelRuntime {
                 source: "framework-monitor".into(),
                 dedupe_key: Some(format!("orphan_tickets:{holder}")),
                 ref_task_id: None,
-                ref_ticket_id: tkts.first().map(|t| t.ticket_id.clone()),
+                ref_ticket_id: tkts.first().map(|(t, _)| t.ticket_id.clone()),
             });
             if self.wake_idle_ticket_holder(
                 &holder,
@@ -820,9 +845,18 @@ impl KernelRuntime {
                 &recovery_directive,
             ) {
                 enqueued_holder_wake = true;
-            }
-            for t in tkts {
-                woken_orphan_tickets.push(t.ticket_id);
+                let mut st = self.write_state();
+                for (t, prev_count) in tkts {
+                    let wake_key = format!("orphan_ticket:{}", t.ticket_id);
+                    st.patrol_woken_parents.insert(
+                        wake_key,
+                        ha_operators::fsm::format_holder_wake_marker(
+                            prev_count.saturating_add(1),
+                            now_secs,
+                        ),
+                    );
+                    woken_orphan_tickets.push(t.ticket_id);
+                }
             }
         }
         if enqueued_holder_wake {

@@ -20,6 +20,7 @@ pub(crate) struct TurnToolState {
     pub turn_tool_trace: Vec<String>,
     pub last_failed_tool: Option<String>,
     pub consecutive_tool_failures: u8,
+    pub consumed_journal_len: usize,
 }
 
 pub(crate) struct ToolBatchOutcome {
@@ -708,7 +709,8 @@ impl KernelRuntime {
                 tool_call_id: None,
             });
         }
-        let seen_journal_len = self.store.count_journal_entries(&journal_path);
+        let seen_journal_len =
+            self.compute_next_seen_journal_len(task_id, state.consumed_journal_len);
         self.save_live_turn_context_disk_only(
             task_id,
             holder,
@@ -935,6 +937,7 @@ mod tests {
                     turn_tool_trace: Vec::new(),
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
+                    consumed_journal_len: 0,
                 },
             )
             .await;
@@ -1033,6 +1036,7 @@ mod tests {
                     turn_tool_trace: Vec::new(),
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
+                    consumed_journal_len: 0,
                 },
             )
             .await;
@@ -1116,6 +1120,7 @@ mod tests {
                     turn_tool_trace: Vec::new(),
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
+                    consumed_journal_len: 0,
                 },
             )
             .await;
@@ -1197,6 +1202,7 @@ mod tests {
                     turn_tool_trace: Vec::new(),
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
+                    consumed_journal_len: 0,
                 },
             )
             .await;
