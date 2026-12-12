@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,11 +12,6 @@ struct AutoDispatchProjectState {
     last_dispatched_count: usize,
     #[serde(default)]
     ticket_ids: Vec<String>,
-}
-
-fn auto_dispatch_state_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 impl KernelRuntime {
@@ -32,33 +26,23 @@ impl KernelRuntime {
         include_closed: bool,
     ) -> Vec<BugRecord> {
         let path = self.bugs_journal_path();
-        let Some(stamp) = Self::file_stamp(&path) else {
-            return Vec::new();
-        };
-        if let Some((cached_stamp, cached)) =
-            &*self.bugs_cache.read().unwrap_or_else(|e| e.into_inner())
-        {
-            if *cached_stamp == stamp {
-                return cached
-                    .iter()
-                    .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
-                    .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
-                    .filter(|b| include_closed || !b.status.is_closed_like())
-                    .cloned()
-                    .collect();
-            }
-        }
-        let entries = self.store.replay(&path);
-        let all = ha_operators::bug_op::fold_bug_journal(entries, None, None, true);
-        let out: Vec<BugRecord> = all
-            .iter()
-            .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
-            .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
-            .filter(|b| include_closed || !b.status.is_closed_like())
-            .cloned()
-            .collect();
-        *self.bugs_cache.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, all));
-        out
+        self.bugs_cache
+            .read_or_load_map(
+                &path,
+                |p| {
+                    let entries = self.store.replay(p);
+                    ha_operators::bug_op::fold_bug_journal(entries, None, None, true)
+                },
+                |all| {
+                    all.iter()
+                        .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
+                        .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
+                        .filter(|b| include_closed || !b.status.is_closed_like())
+                        .cloned()
+                        .collect()
+                },
+            )
+            .unwrap_or_default()
     }
 
     fn next_bug_id(&self, project_id: &str, kind: &BugKind) -> String {
@@ -1194,36 +1178,20 @@ impl KernelRuntime {
     }
 
     fn load_auto_dispatch_state(&self) -> BTreeMap<String, AutoDispatchProjectState> {
-        let _guard = auto_dispatch_state_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let path = self.auto_dispatch_state_path();
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return BTreeMap::new();
-        };
-        serde_json::from_str(&raw).unwrap_or_default()
+        ha_store::read_json_document(&self.auto_dispatch_state_path())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     fn mutate_auto_dispatch_state(
         &self,
         f: impl FnOnce(&mut BTreeMap<String, AutoDispatchProjectState>) -> bool,
     ) {
-        let _guard = auto_dispatch_state_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let path = self.auto_dispatch_state_path();
-        let mut map: BTreeMap<String, AutoDispatchProjectState> = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        if f(&mut map) {
-            if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
-                let tmp = path.with_extension("json.tmp");
-                if std::fs::write(&tmp, bytes).is_ok() {
-                    let _ = std::fs::rename(&tmp, &path);
-                }
-            }
-        }
+        let _ = ha_store::mutate_json_document(
+            &self.auto_dispatch_state_path(),
+            |map: &mut BTreeMap<String, AutoDispatchProjectState>| (f(map), ()),
+        );
     }
 
     fn record_auto_dispatch_state(

@@ -115,15 +115,7 @@ pub fn save_agy_session(
     record: &AgySessionRecord,
 ) {
     let path = agy_session_path(data_root, scope);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(payload) = serde_json::to_string_pretty(record) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, payload).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
-    }
+    let _ = ha_store::write_json_document(&path, record);
 }
 
 pub fn clear_agy_session(data_root: &std::path::Path, scope: AgySessionScope<'_>) {

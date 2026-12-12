@@ -489,12 +489,7 @@ impl KernelRuntime {
             .await;
         if !stopped.is_empty() {
             let p = self.paused_tasks_path();
-            if let Ok(raw) = serde_json::to_string_pretty(&stopped) {
-                let tmp = p.with_extension("json.tmp");
-                if std::fs::write(&tmp, raw).is_ok() {
-                    let _ = std::fs::rename(&tmp, &p);
-                }
-            }
+            let _ = ha_store::write_json_document(&p, &stopped);
         }
         self.broadcast_update(
             "runtime.emergency_stop",
@@ -565,10 +560,7 @@ impl KernelRuntime {
             messages: &messages[..end],
         };
         if let Ok(raw) = serde_json::to_string(&payload) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, raw).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+            let _ = ha_store::write_file_atomic(&path, &raw);
         }
         // Evict any stale in-RAM copy since disk is now authoritative for this running turn.
         self.live_turn_contexts
@@ -593,14 +585,8 @@ impl KernelRuntime {
             return;
         }
         let path = self.live_turn_context_path(task_id);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(raw) = serde_json::to_string(&ctx) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, raw).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+            let _ = ha_store::write_file_atomic(&path, &raw);
         }
         let cap = self.live_turn_cache_cap.max(1);
         let mut map = self.live_turn_contexts.lock().unwrap_or_else(|e| e.into_inner());

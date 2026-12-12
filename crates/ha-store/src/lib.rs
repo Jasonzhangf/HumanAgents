@@ -6,7 +6,10 @@ mod document;
 mod journal;
 mod snapshot;
 
-pub use document::{read_json_document, write_file_atomic, write_json_document};
+pub use document::{
+    cleanup_stale_atomic_tmp_files, file_stamp, mutate_json_document, read_json_document,
+    write_file_atomic, write_json_document, StampedFileCache,
+};
 pub use snapshot::{TaskJournalReducerRow, TASK_JOURNAL_REDUCER_TABLE};
 
 use std::collections::HashMap;

@@ -26,36 +26,30 @@ impl KernelRuntime {
 
     pub fn list_structured_tickets(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
         let path = self.tickets_journal_path();
-        let Some(stamp) = Self::file_stamp(&path) else {
-            return Vec::new();
-        };
-        if let Some((cached_stamp, cached)) =
-            &*self.tickets_cache.read().unwrap_or_else(|e| e.into_inner())
-        {
-            if *cached_stamp == stamp {
-                return cached
-                    .iter()
-                    .filter(|t| project_id.map(|p| t.project_id == p).unwrap_or(true))
-                    .cloned()
-                    .collect();
-            }
-        }
-        let by_id: HashMap<String, TicketRecord> =
-            self.store.replay_fold(&path, HashMap::new(), |by_id, e| {
-                apply_ticket_journal_entry(by_id, &e);
-            });
-        let mut all: Vec<TicketRecord> = by_id.into_values().collect();
-        all.sort_by(|a, b| {
-            b.updated_at
-                .cmp(&a.updated_at)
-                .then_with(|| a.ticket_id.cmp(&b.ticket_id))
-        });
-        let out = TicketProjection {
-            tickets: all.clone(),
-        }
-        .filter_by_project(project_id);
-        *self.tickets_cache.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, all));
-        out
+        self.tickets_cache
+            .read_or_load_map(
+                &path,
+                |p| {
+                    let by_id: HashMap<String, TicketRecord> =
+                        self.store.replay_fold(p, HashMap::new(), |by_id, e| {
+                            apply_ticket_journal_entry(by_id, &e);
+                        });
+                    let mut all: Vec<TicketRecord> = by_id.into_values().collect();
+                    all.sort_by(|a, b| {
+                        b.updated_at
+                            .cmp(&a.updated_at)
+                            .then_with(|| a.ticket_id.cmp(&b.ticket_id))
+                    });
+                    all
+                },
+                |all| {
+                    TicketProjection {
+                        tickets: all.clone(),
+                    }
+                    .filter_by_project(project_id)
+                },
+            )
+            .unwrap_or_default()
     }
 
     pub(crate) fn get_structured_ticket(&self, ticket_id: &str) -> Option<TicketRecord> {
@@ -64,13 +58,11 @@ impl KernelRuntime {
             return None;
         }
         let path = self.tickets_journal_path();
-        let stamp = Self::file_stamp(&path)?;
-        if let Some((cached_stamp, cached)) =
-            &*self.tickets_cache.read().unwrap_or_else(|e| e.into_inner())
+        if let Some(hit) = self
+            .tickets_cache
+            .map_if_fresh(&path, |cached| cached.iter().find(|t| t.ticket_id == needle).cloned())
         {
-            if *cached_stamp == stamp {
-                return cached.iter().find(|t| t.ticket_id == needle).cloned();
-            }
+            return hit;
         }
         self.list_structured_tickets(None)
             .into_iter()
@@ -1799,7 +1791,7 @@ mod stage2a_ticket_fold_tests {
         let pure_proj = fold_ticket_journal(&entries);
 
         // Clear cache to force a cold read, subscribe to SSE broadcast to prove zero notifications.
-        *rt.tickets_cache.write().unwrap_or_else(|e| e.into_inner()) = None;
+        rt.tickets_cache.clear();
         let meta_before = std::fs::metadata(&path).unwrap();
         let mut rx = rt.subscribe_events();
 
