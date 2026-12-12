@@ -1,6 +1,12 @@
-use crate::op_contract_table::{ParamSpec, ParamType};
+use crate::op_contract_table::{
+    lookup_acp_op_contract, lookup_http_ui_op_contract, lookup_op_contract, ParamSpec, ParamType,
+    ACP_OP_CONTRACT_TABLE, ARCHITECTURAL_PERMISSION_LAW_TABLE, HTTP_UI_OP_CONTRACT_TABLE,
+    OPERATION_CONTRACT_TABLE,
+};
 use ha_types::{ConsoleAgentRole, SubagentRole};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 include!(concat!(env!("OUT_DIR"), "/compiled_op_lists.rs"));
 
@@ -60,4 +66,309 @@ pub fn compile_param_schema(params: &[ParamSpec]) -> Value {
         root.insert("required".into(), Value::Array(required));
     }
     Value::Object(root)
+}
+
+/// Shared JSON operation argument extractor across HTTP UI, ACP, and runtime channels.
+#[derive(Clone, Copy)]
+pub struct JsonOpArgs<'a>(pub &'a Value);
+
+impl<'a> JsonOpArgs<'a> {
+    pub fn raw(&self, key: &str) -> Option<&'a Value> {
+        self.0.get(key)
+    }
+
+    pub fn opt_str(&self, key: &str) -> Option<&'a str> {
+        self.0.get(key).and_then(Value::as_str)
+    }
+
+    pub fn opt_trimmed(&self, key: &str) -> Option<&'a str> {
+        self.opt_str(key).map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    pub fn req_str(&self, key: &str) -> Result<&'a str, String> {
+        self.opt_trimmed(key)
+            .ok_or_else(|| format!("missing required `{key}` field"))
+    }
+
+    pub fn req_str_msg(&self, key: &str, msg: &str) -> Result<&'a str, String> {
+        self.req_str(key).map_err(|_| msg.to_string())
+    }
+
+    pub fn alias_trimmed(&self, keys: &[&str]) -> Option<&'a str> {
+        keys.iter().find_map(|k| self.opt_trimmed(k))
+    }
+
+    pub fn opt_bool(&self, key: &str) -> Option<bool> {
+        self.0.get(key).and_then(Value::as_bool)
+    }
+
+    pub fn opt_u64(&self, key: &str) -> Option<u64> {
+        self.0.get(key).and_then(Value::as_u64)
+    }
+
+    pub fn trimmed_str_vec(&self, key: &str) -> Vec<String> {
+        self.0
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn parse_body<T: DeserializeOwned>(&self) -> Result<T, String> {
+        serde_json::from_value(self.0.clone()).map_err(|e| e.to_string())
+    }
+}
+
+fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> Result<(), String> {
+    if val.is_null() {
+        return Ok(());
+    }
+    let ok = match spec.ty {
+        ParamType::Str | ParamType::StrEnum(_) => val.is_string(),
+        ParamType::Int => val.is_i64() || val.is_u64(),
+        ParamType::Num => val.is_number(),
+        ParamType::Bool => val.is_boolean(),
+        ParamType::StrArray => val.as_array().is_some_and(|arr| {
+            arr.iter()
+                .all(|it| it.is_string() || it.get("label").and_then(Value::as_str).is_some())
+        }),
+        ParamType::IntArray => val
+            .as_array()
+            .is_some_and(|arr| arr.iter().all(|it| it.is_i64() || it.is_u64())),
+        ParamType::BoolMap => val
+            .as_object()
+            .is_some_and(|obj| obj.values().all(Value::is_boolean)),
+        ParamType::AnyArray => val.is_array(),
+        ParamType::Obj(sub) => {
+            if !val.is_object() {
+                false
+            } else {
+                validate_op_params_value(op_name, sub, val)?;
+                true
+            }
+        }
+        ParamType::ObjArray(sub) => {
+            let Some(arr) = val.as_array() else {
+                return Err(format!(
+                    "invalid `{}` for `{op_name}`: expected array of objects",
+                    spec.name
+                ));
+            };
+            for item in arr {
+                if !item.is_object() {
+                    return Err(format!(
+                        "invalid `{}` item for `{op_name}`: expected object",
+                        spec.name
+                    ));
+                }
+                validate_op_params_value(op_name, sub, item)?;
+            }
+            true
+        }
+    };
+    if !ok {
+        return Err(format!(
+            "invalid parameter type for `{}` in `{op_name}`",
+            spec.name
+        ));
+    }
+    Ok(())
+}
+
+fn has_alias_satisfied<'a>(
+    params: &[ParamSpec],
+    primary: &str,
+    mut lookup: impl FnMut(&str) -> Option<&'a Value>,
+) -> bool {
+    params.iter().any(|cand| {
+        cand.name != primary
+            && cand.desc.contains("Alias for ")
+            && cand.desc.contains(primary)
+            && lookup(cand.name).is_some_and(|v| !v.is_null())
+    })
+}
+
+/// Shared cross-channel parameter validator driven directly by `ParamSpec`.
+pub fn validate_op_params_value(
+    op_name: &str,
+    params: &[ParamSpec],
+    args: &Value,
+) -> Result<(), String> {
+    if params.is_empty() {
+        return Ok(());
+    }
+    let Some(map) = args.as_object() else {
+        if args.is_null() && params.iter().all(|p| !p.required) {
+            return Ok(());
+        }
+        return Err(format!("invalid arguments for `{op_name}`: expected JSON object"));
+    };
+    for spec in params {
+        match map.get(spec.name) {
+            Some(v) if !v.is_null() => validate_single_param_value(op_name, spec, v)?,
+            _ if spec.required => {
+                if !has_alias_satisfied(params, spec.name, |k| map.get(k)) {
+                    return Err(format!("missing required `{}` field", spec.name));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_op_param_types_map(
+    op_name: &str,
+    params: &[ParamSpec],
+    args: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+    for spec in params {
+        if let Some(v) = args.get(spec.name) {
+            if !v.is_null() {
+                validate_single_param_value(op_name, spec, v)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_kernel_tool_args(
+    tool_name: &str,
+    args: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+    let Some(row) = lookup_op_contract(tool_name) else {
+        return Ok(());
+    };
+    validate_op_param_types_map(tool_name, row.params, args)
+}
+
+pub fn validate_http_ui_op_args(route: &str, body: &Value) -> Result<(), String> {
+    let Some(row) = lookup_http_ui_op_contract(route) else {
+        return Err(format!("unregistered HTTP UI operation contract: {route}"));
+    };
+    validate_op_params_value(route, row.params, body)
+}
+
+pub fn validate_acp_op_args(method: &str, params: &Value) -> Result<(), String> {
+    let Some(row) = lookup_acp_op_contract(method) else {
+        return Err(format!("unregistered ACP operation contract: {method}"));
+    };
+    validate_op_params_value(method, row.params, params)
+}
+
+/// Deterministic single-source renderer for `.tables/permissions.md` generated strictly from
+/// `ha-config` operation & architectural permission law tables (zero inline route hardcoding).
+pub fn render_permissions_markdown() -> String {
+    let mut out = String::from(
+        "---\n\
+         module: permissions\n\
+         mode: generated\n\
+         source_paths:\n\
+         \x20 - crates/ha-config/src/op_contract_table.rs\n\
+         \x20 - crates/ha-server/src/routes/resource_op.rs\n\
+         \x20 - crates/ha-server/src/acp.rs\n\
+         \x20 - crates/ha-operators/src/fsm/turn_tool_policy_op.rs\n\
+         \x20 - crates/ha-operators/src/fsm/task_fsm_op.rs\n\
+         ---\n\
+         # Role x Channel Permission Matrix\n\n\
+         ## Permissions\n\n\
+         | Actor | Channel | Target | Effect | Guard | Source |\n\
+         | --- | --- | --- | --- | --- | --- |\n",
+    );
+    for row in OPERATION_CONTRACT_TABLE {
+        out.push_str(&format!(
+            "| {} | agent | {} | allow | {} | {} |\n",
+            row.permission.actor, row.name, row.permission.guard, row.permission.source
+        ));
+    }
+    for law in ARCHITECTURAL_PERMISSION_LAW_TABLE {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            law.actor, law.channel, law.target, law.effect, law.guard, law.source
+        ));
+    }
+    for acp in ACP_OP_CONTRACT_TABLE {
+        out.push_str(&format!(
+            "| external_acp | acp | {} | allow | {} | {} |\n",
+            acp.method, acp.guard, acp.source
+        ));
+    }
+    for http in HTTP_UI_OP_CONTRACT_TABLE {
+        out.push_str(&format!(
+            "| human | http_ui | {} | allow | {} | {} |\n",
+            http.route, http.guard, http.source
+        ));
+    }
+    out
+}
+
+pub fn export_global_operation_catalog_json() -> Value {
+    json!({
+        "agent": OPERATION_CONTRACT_TABLE.iter().map(|r| json!({
+            "name": r.name,
+            "actor": r.permission.actor,
+            "guard": r.permission.guard,
+            "schema": compile_param_schema(r.params),
+        })).collect::<Vec<_>>(),
+        "httpUi": HTTP_UI_OP_CONTRACT_TABLE.iter().map(|r| json!({
+            "route": r.route,
+            "guard": r.guard,
+            "schema": compile_param_schema(r.params),
+        })).collect::<Vec<_>>(),
+        "acp": ACP_OP_CONTRACT_TABLE.iter().map(|r| json!({
+            "method": r.method,
+            "readOnly": r.read_only,
+            "guard": r.guard,
+            "schema": compile_param_schema(r.params),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn permissions_markdown_and_shared_param_validator_have_zero_drift() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf();
+        let perm_path = repo_root.join(".tables/permissions.md");
+        let expected = render_permissions_markdown();
+        if std::env::var("HA_SYNC_TABLES").as_deref() == Ok("1") {
+            std::fs::write(&perm_path, &expected).expect("write .tables/permissions.md");
+        }
+        let on_disk = std::fs::read_to_string(&perm_path).expect("read .tables/permissions.md");
+        assert_eq!(
+            on_disk, expected,
+            "`.tables/permissions.md` drifted from `ha_config::op_contract_table` (run with HA_SYNC_TABLES=1 to sync)"
+        );
+
+        // Shared ParamSpec validator positive, alias, and negative proofs
+        assert!(validate_acp_op_args("session/permission_response", &json!({})).is_err());
+        assert!(validate_acp_op_args(
+            "session/permission_response",
+            &json!({ "taskId": "task-1", "decision": "approve" })
+        )
+        .is_ok());
+
+        let alias_map: BTreeMap<String, Value> =
+            serde_json::from_value(json!({ "ticketId": "tkt-1", "resolution": "fixed" })).unwrap();
+        assert!(
+            validate_kernel_tool_args("ticket.resolve", &alias_map).is_ok(),
+            "alias parameter `resolution` must pass kernel tool type check"
+        );
+        let bad_type_map: BTreeMap<String, Value> =
+            serde_json::from_value(json!({ "ticketId": 123, "summary": "fixed" })).unwrap();
+        assert!(validate_kernel_tool_args("ticket.resolve", &bad_type_map).is_err());
+    }
 }
