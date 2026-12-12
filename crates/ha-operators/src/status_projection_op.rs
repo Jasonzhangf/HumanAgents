@@ -761,4 +761,104 @@ mod tests {
             TaskStatus::Succeeded
         );
     }
+
+    #[test]
+    fn explicit_hub_routing_table_blocks_cross_project_hijack() {
+        let mut reg = HashSet::new();
+        reg.insert("global:ceo".to_string());
+        reg.insert("proj-787818a8:explicit".to_string());
+        reg.insert("proj-8fc7dfb8:explicit".to_string());
+
+        // Cross-project ticket origin (proj-787818a8:explicit) MUST NOT hijack proj-8fc7dfb8's task!
+        assert_eq!(
+            resolve_project_scoped_explicit_hub(
+                Some("proj-8fc7dfb8"),
+                "proj-787818a8:explicit",
+                &reg,
+            ),
+            "proj-8fc7dfb8:explicit"
+        );
+        // Global project task may route to CEO or registered origin.
+        assert_eq!(
+            resolve_project_scoped_explicit_hub(Some("global"), "global:ceo", &reg),
+            "global:ceo"
+        );
+        // Unregistered/phantom project falls back cleanly without hijacking another project.
+        assert_eq!(
+            resolve_project_scoped_explicit_hub(Some("unknown-proj"), "unknown-proj:implicit", &reg),
+            DEFAULT_CEO_AGENT_KEY
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExplicitHubRouteSource {
+    ProjectExplicit,
+    OriginUserFacing,
+    DefaultCeo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExplicitHubRoutingRule {
+    pub has_registered_non_global_project_explicit: Option<bool>,
+    pub origin_is_registered_user_facing: Option<bool>,
+    pub route: ExplicitHubRouteSource,
+}
+
+// @table:decisions object=ExplicitHubRouting module=status-projection
+pub const EXPLICIT_HUB_ROUTING_TABLE: &[ExplicitHubRoutingRule] = &[
+    ExplicitHubRoutingRule {
+        has_registered_non_global_project_explicit: Some(true),
+        origin_is_registered_user_facing: None,
+        route: ExplicitHubRouteSource::ProjectExplicit,
+    },
+    ExplicitHubRoutingRule {
+        has_registered_non_global_project_explicit: Some(false),
+        origin_is_registered_user_facing: Some(true),
+        route: ExplicitHubRouteSource::OriginUserFacing,
+    },
+    ExplicitHubRoutingRule {
+        has_registered_non_global_project_explicit: None,
+        origin_is_registered_user_facing: None,
+        route: ExplicitHubRouteSource::DefaultCeo,
+    },
+];
+
+/// Single authoritative table-driven resolver for a task's user-facing Explicit/CEO hub.
+/// Strict Cross-Project Isolation Law: a non-global project's task ALWAYS stays within its own
+/// registered `<projectId>:explicit` hub and is NEVER hijacked by another project's `:explicit`
+/// origin from a cross-project Ticket.
+pub fn resolve_project_scoped_explicit_hub(
+    project_id: Option<&str>,
+    origin: &str,
+    registered_agents: &HashSet<String>,
+) -> String {
+    let proj_explicit = project_id
+        .map(str::trim)
+        .filter(|pid| !pid.is_empty() && !ha_types::is_global_project(pid))
+        .map(ha_types::default_explicit_agent_for_project);
+    let has_registered_non_global_project_explicit = proj_explicit.as_ref().is_some_and(|exp| {
+        registered_agents.is_empty() || registered_agents.contains(exp)
+    });
+    let origin_is_registered_user_facing =
+        is_user_facing_role(ha_types::ConsoleAgentRole::from_agent_key(origin))
+            && (registered_agents.is_empty() || registered_agents.contains(origin));
+
+    let route = EXPLICIT_HUB_ROUTING_TABLE
+        .iter()
+        .find(|rule| {
+            rule.has_registered_non_global_project_explicit
+                .map_or(true, |v| v == has_registered_non_global_project_explicit)
+                && rule
+                    .origin_is_registered_user_facing
+                    .map_or(true, |v| v == origin_is_registered_user_facing)
+        })
+        .map(|rule| rule.route)
+        .unwrap_or(ExplicitHubRouteSource::DefaultCeo);
+
+    match route {
+        ExplicitHubRouteSource::ProjectExplicit => proj_explicit.unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string()),
+        ExplicitHubRouteSource::OriginUserFacing => origin.to_string(),
+        ExplicitHubRouteSource::DefaultCeo => DEFAULT_CEO_AGENT_KEY.to_string(),
+    }
 }

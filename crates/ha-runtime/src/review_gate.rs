@@ -38,19 +38,11 @@ impl KernelRuntime {
                 .collect()
         };
         let origin = self.resolve_origin_initiator(snap);
-        if ha_operators::status_projection_op::is_user_facing_role(
-            ConsoleAgentRole::from_agent_key(&origin),
-        ) && (registered_agents.is_empty() || registered_agents.contains(&origin))
-        {
-            return origin;
-        }
-        if let Some(pid) = snap.project_id.as_deref() {
-            let proj_exp = ha_types::default_explicit_agent_for_project(pid);
-            if registered_agents.contains(&proj_exp) {
-                return proj_exp;
-            }
-        }
-        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+        ha_operators::status_projection_op::resolve_project_scoped_explicit_hub(
+            snap.project_id.as_deref(),
+            &origin,
+            &registered_agents,
+        )
     }
 
     /// Emits a formal conclusion summary into the Explicit/CEO session when a top-level task
