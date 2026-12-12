@@ -129,23 +129,56 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     &format!("unknown task: {target_tid}"),
                 )
             })?;
+            let explicit_delivery_id = ctx
+                .args
+                .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId"])
+                .filter(|s| !s.is_empty());
+            let resolved_delivery_id = ha_operators::fsm::dispatch_policy_op::resolve_collab_delivery_event_id(
+                explicit_delivery_id,
+                "comm_send",
+                None,
+            );
+            if let Some(ref eid) = resolved_delivery_id {
+                if existing
+                    .snapshot
+                    .consumed_delivery_ids
+                    .iter()
+                    .any(|x| x == eid)
+                {
+                    return ok_json(json!({
+                        "sent": true,
+                        "deduplicated": true,
+                        "deliveryEventId": explicit_delivery_id,
+                        "taskId": target_tid,
+                    }));
+                }
+            }
             let delivery_mode = ctx
                 .args
                 .trimmed("deliveryMode")
                 .map(str::to_ascii_lowercase);
-            let status = existing.snapshot.status;
-            if matches!(status, ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting)
-                && target_tid != ctx.task_id
-            {
-                if delivery_mode.as_deref() == Some("queue") {
-                    let _ = ctx.rt.record_task_input(
-                        target_tid,
-                        msg,
-                        "comm_send",
-                        None,
-                        &[],
-                        false,
-                    );
+            let can_wake = ctx.args.bool_or("wake", true);
+            let action = ha_operators::fsm::dispatch_policy_op::evaluate_swarm_send_task_admission(
+                ctx.holder,
+                ctx.task_id,
+                &existing.snapshot,
+                delivery_mode.as_deref(),
+                !msg.trim().is_empty(),
+                can_wake,
+            )?;
+            match action {
+                ha_operators::fsm::dispatch_policy_op::SwarmSendTaskAction::QueueBehindActiveTurn => {
+                    ctx.rt
+                        .record_task_input_with_delivery_id(
+                            target_tid,
+                            msg,
+                            "comm_send",
+                            None,
+                            &[],
+                            false,
+                            resolved_delivery_id.as_deref(),
+                        )
+                        .map_err(|e| e.to_string())?;
                     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
                         ctx.rt
                             .write_state()
@@ -159,65 +192,116 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         "taskId": target_tid,
                     }));
                 }
-                let steered = ctx
-                    .rt
-                    .steer_task(target_tid, msg, Vec::new())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                return ok_json(json!({
-                    "sent": true,
-                    "steered": true,
-                    "deliveryMode": "steer",
-                    "taskId": target_tid,
-                    "task": steered,
-                }));
-            }
-            let _ = ctx.rt.record_task_input(target_tid, msg, "comm_send", None, &[], false);
-            if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
-                ctx.rt
-                    .write_state()
-                    .tasks
-                    .insert(target_tid.to_string(), rebuilt);
-            }
-            if matches!(status, ha_types::TaskStatus::Created | ha_types::TaskStatus::Queued) {
-                if status == ha_types::TaskStatus::Created {
-                    let _ = ctx.rt.enqueue(target_tid);
-                }
-                return ok_json(json!({
-                    "sent": true,
-                    "queued": true,
-                    "taskId": target_tid,
-                }));
-            }
-            let can_wake = ctx.args.bool_or("wake", true);
-            if can_wake {
-                let is_manager = ha_operators::fsm::lookup_role_policy_for_key(
-                    ctx.holder,
-                    None,
-                    false,
-                )
-                .can_force_reopen_or_resume
-                    || existing.snapshot.parent_task_id.as_deref() == Some(ctx.task_id)
-                    || existing.snapshot.creator_id.as_deref() == Some(ctx.holder);
-                if existing.snapshot.archived && is_manager {
-                    let _ = ctx.rt.set_task_archived(target_tid, false);
-                }
-                if (existing.snapshot.stage == Some(TaskStage::Closed)
-                    || existing.snapshot.status.is_terminal())
-                    && is_manager
-                {
-                    ctx.rt
-                        .reopen_task_by_actor(target_tid, ctx.holder)
+                ha_operators::fsm::dispatch_policy_op::SwarmSendTaskAction::SteerRunning => {
+                    let steered = ctx
+                        .rt
+                        .steer_task(target_tid, msg, Vec::new())
+                        .await
                         .map_err(|e| e.to_string())?;
-                } else {
-                    let _ = ctx.rt.resume_task_by_actor(target_tid, ctx.holder);
+                    return ok_json(json!({
+                        "sent": true,
+                        "steered": true,
+                        "deliveryMode": "steer",
+                        "taskId": target_tid,
+                        "task": steered,
+                    }));
+                }
+                ha_operators::fsm::dispatch_policy_op::SwarmSendTaskAction::AppendAndEnsureQueued => {
+                    ctx.rt
+                        .record_task_input_with_delivery_id(
+                            target_tid,
+                            msg,
+                            "comm_send",
+                            None,
+                            &[],
+                            false,
+                            resolved_delivery_id.as_deref(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
+                        ctx.rt
+                            .write_state()
+                            .tasks
+                            .insert(target_tid.to_string(), rebuilt);
+                    }
+                    if existing.snapshot.status == ha_types::TaskStatus::Created {
+                        ctx.rt.enqueue(target_tid).map_err(|e| e.to_string())?;
+                    }
+                    return ok_json(json!({
+                        "sent": true,
+                        "queued": true,
+                        "taskId": target_tid,
+                    }));
+                }
+                ha_operators::fsm::dispatch_policy_op::SwarmSendTaskAction::RecordInputOnly => {
+                    ctx.rt
+                        .record_task_input_with_delivery_id(
+                            target_tid,
+                            msg,
+                            "comm_send",
+                            None,
+                            &[],
+                            false,
+                            resolved_delivery_id.as_deref(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
+                        ctx.rt
+                            .write_state()
+                            .tasks
+                            .insert(target_tid.to_string(), rebuilt);
+                    }
+                    return ok_json(json!({
+                        "sent": true,
+                        "resumed": false,
+                        "taskId": target_tid,
+                    }));
+                }
+                ha_operators::fsm::dispatch_policy_op::SwarmSendTaskAction::ReopenIdleYielded
+                | ha_operators::fsm::dispatch_policy_op::SwarmSendTaskAction::ReopenTerminalByManager
+                | ha_operators::fsm::dispatch_policy_op::SwarmSendTaskAction::ResumeLive => {
+                    if existing.snapshot.archived {
+                        ctx.rt
+                            .set_task_archived(target_tid, false)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    ctx.rt
+                        .record_task_input_with_delivery_id(
+                            target_tid,
+                            msg,
+                            "comm_send",
+                            None,
+                            &[],
+                            false,
+                            resolved_delivery_id.as_deref(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
+                        ctx.rt
+                            .write_state()
+                            .tasks
+                            .insert(target_tid.to_string(), rebuilt);
+                    }
+                    if matches!(
+                        action,
+                        ha_operators::fsm::dispatch_policy_op::SwarmSendTaskAction::ReopenIdleYielded
+                            | ha_operators::fsm::dispatch_policy_op::SwarmSendTaskAction::ReopenTerminalByManager
+                    ) {
+                        ctx.rt
+                            .reopen_task_by_actor(target_tid, ctx.holder)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        ctx.rt
+                            .resume_task_by_actor(target_tid, ctx.holder)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    return ok_json(json!({
+                        "sent": true,
+                        "resumed": true,
+                        "taskId": target_tid,
+                    }));
                 }
             }
-            return ok_json(json!({
-                "sent": true,
-                "resumed": can_wake,
-                "taskId": target_tid,
-            }));
         }
         op_comm_send(ctx).await
     })
@@ -405,19 +489,41 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 } else {
                     None
                 };
+                let explicit_delivery_id = ctx
+                    .args
+                    .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId"])
+                    .filter(|s| !s.is_empty());
+                let resolved_delivery_id =
+                    ha_operators::fsm::dispatch_policy_op::resolve_collab_delivery_event_id(
+                        explicit_delivery_id,
+                        "comm_send",
+                        None,
+                    );
                 if let Some((existing_tid, existing_status)) = existing_single_rt {
-                    if !matches!(
-                        existing_status,
-                        ha_types::TaskStatus::Waiting | ha_types::TaskStatus::Blocked
-                    ) {
-                        let _ = ctx.rt.record_task_input(
-                            &existing_tid,
-                            &directive,
-                            "comm_send",
-                            None,
-                            &[],
-                            false,
-                        );
+                    let already_consumed = resolved_delivery_id.as_deref().is_some_and(|eid| {
+                        ctx.rt
+                            .read_state()
+                            .tasks
+                            .get(&existing_tid)
+                            .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == eid))
+                    });
+                    if !already_consumed
+                        && !matches!(
+                            existing_status,
+                            ha_types::TaskStatus::Waiting | ha_types::TaskStatus::Blocked
+                        )
+                    {
+                        ctx.rt
+                            .record_task_input_with_delivery_id(
+                                &existing_tid,
+                                &directive,
+                                "comm_send",
+                                None,
+                                &[],
+                                false,
+                                resolved_delivery_id.as_deref(),
+                            )
+                            .map_err(|e| format!("消息写入目标会话失败：{e}"))?;
                         if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&existing_tid) {
                             ctx.rt.write_state().tasks.insert(existing_tid.clone(), rebuilt);
                         }
@@ -425,7 +531,9 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             existing_status,
                             ha_types::TaskStatus::Created | ha_types::TaskStatus::ReadyForReview
                         ) {
-                            let _ = ctx.rt.enqueue(&existing_tid);
+                            ctx.rt
+                                .enqueue(&existing_tid)
+                                .map_err(|e| format!("唤醒目标会话入队失败：{e}"))?;
                         }
                     }
                     dispatched_task_id = Some(existing_tid);
@@ -459,6 +567,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 initial_owner: Some(eff_owner.clone()),
                                 agent_key: Some(eff_owner),
                                 workspace_cwd: target_cwd,
+                                delivery_event_id: explicit_delivery_id.map(ToString::to_string),
                                 ..Default::default()
                             },
                             true,
@@ -538,9 +647,8 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ..Default::default()
         },
     )?;
-    let q = ctx.args.trimmed("question").ok_or(
-        "ask.user 缺少必填参数 question：所有人类审批/提问内容必须由显式 Agent 明确填写，框架不做自动补全。",
-    )?;
+    let formatted_q =
+        ha_operators::escalation_op::validate_and_format_human_approval_brief(ctx.args.0)?;
     let multi_select = ctx
         .args
         .alias_bool_or(&["multiSelect", "isMultiSelect", "multi_select"], false);
@@ -548,7 +656,7 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .escalate_task_blocked_with_options_ex(
             ctx.task_id,
             ha_types::ApprovalKind::Feedback,
-            q,
+            &formatted_q,
             &options,
             ctx.holder,
             multi_select,
@@ -557,7 +665,7 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     ok_json(json!({
         "waiting": true,
-        "question": q,
+        "question": formatted_q,
         "options": options,
         "multiSelect": multi_select,
     }))

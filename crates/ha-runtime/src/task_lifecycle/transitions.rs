@@ -93,6 +93,28 @@ impl KernelRuntime {
         images: &[ImageAttachment],
         use_directive_field: bool,
     ) -> Result<ha_types::JournalEntry, KernelError> {
+        self.record_task_input_with_delivery_id(
+            task_id,
+            text,
+            source,
+            raw_user_text,
+            images,
+            use_directive_field,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_task_input_with_delivery_id(
+        &self,
+        task_id: &str,
+        text: &str,
+        source: &str,
+        raw_user_text: Option<&str>,
+        images: &[ImageAttachment],
+        use_directive_field: bool,
+        delivery_event_id: Option<&str>,
+    ) -> Result<ha_types::JournalEntry, KernelError> {
         let spec = ha_operators::fsm::classify_task_input_source(
             Some(source),
             source == "steer",
@@ -103,6 +125,9 @@ impl KernelRuntime {
         inp.insert(text_key.into(), Value::String(text.to_string()));
         inp.insert("source".into(), Value::String(spec.source.to_string()));
         inp.insert("isHumanOrigin".into(), Value::Bool(spec.is_human_origin));
+        if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
+            inp.insert("deliveryEventId".into(), Value::String(eid.to_string()));
+        }
         if spec.source == "steer" {
             inp.insert("isSteer".into(), Value::Bool(true));
         } else if spec.source == "answer" {

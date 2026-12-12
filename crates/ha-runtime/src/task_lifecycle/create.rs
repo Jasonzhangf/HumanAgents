@@ -63,6 +63,142 @@ impl KernelRuntime {
     /// Maximum concurrent live Implicit Agent sessions allowed per project.
     pub const MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT: usize = 8;
 
+    /// Transitions an already-persisted `Created` task (`tasks/<tid>/journal.jsonl`) into a formal
+    /// persisted terminal `(TaskStatus::Failed, Some(TaskStage::Closed))` state (`TaskLifecycleState::ClosedOther`)
+    /// when a post-create dispatch step (such as inbound Ticket binding or `task.queued` persistence)
+    /// fails. NEVER deletes `task_id` from `st.tasks` to fake a rollback, guaranteeing 1-to-1
+    /// consistency between pre-restart memory state and post-restart journal reconstruction.
+    pub(crate) fn abort_persisted_created_task(
+        &self,
+        task_id: &str,
+        closed_by: &str,
+        error_code: &str,
+        reason: &str,
+    ) -> Result<TaskSnapshot, String> {
+        let jpath = self.store.journal_path(task_id);
+        let mut fail_data = BTreeMap::new();
+        fail_data.insert("code".into(), Value::String(error_code.to_string()));
+        fail_data.insert("message".into(), Value::String(reason.to_string()));
+        fail_data.insert("retryable".into(), Value::Bool(false));
+        if let Err(io_err) = self.store.append(&jpath, "task.failed", fail_data) {
+            if let Some(actual_on_disk) = self.store.rebuild_task_snapshot(task_id) {
+                self.write_state()
+                    .tasks
+                    .insert(task_id.to_string(), actual_on_disk);
+            }
+            return Err(io_err.to_string());
+        }
+
+        let mut close_data = BTreeMap::new();
+        close_data.insert("outcome".into(), Value::String("failed".into()));
+        close_data.insert("closedBy".into(), Value::String(closed_by.to_string()));
+        close_data.insert("summary".into(), Value::String(reason.to_string()));
+        if let Err(io_err) = self.store.append(&jpath, "task.closed", close_data) {
+            if let Some(actual_on_disk) = self.store.rebuild_task_snapshot(task_id) {
+                self.write_state()
+                    .tasks
+                    .insert(task_id.to_string(), actual_on_disk);
+            }
+            return Err(io_err.to_string());
+        }
+
+        let rebuilt = self
+            .store
+            .rebuild_task_snapshot(task_id)
+            .ok_or_else(|| format!("无法从磁盘重建失败收口任务快照：{task_id}"))?;
+        self.write_state()
+            .tasks
+            .insert(task_id.to_string(), rebuilt.clone());
+        self.broadcast_update(
+            "task.updated",
+            json!({ "taskId": task_id, "closed": true, "outcome": "failed" }),
+        );
+        Ok(rebuilt)
+    }
+
+    /// Persists `"task.queued"` with checked I/O (never swallowing `store.append` failures) before
+    /// exposing `task_id` in `st.queue`. If `"task.queued"` cannot be persisted, formally transitions
+    /// the persisted `Created` task to `(Failed, Closed)` (or preserves actual `Created` snapshot in
+    /// RAM + disk with an explicit recovery error if the journal itself is unwritable).
+    pub(crate) fn enqueue_created_task_verified(
+        self: &Arc<Self>,
+        task_id: &str,
+        abort_actor: &str,
+    ) -> Result<(), KernelError> {
+        let should_drain = {
+            let mut st = self.write_state();
+            let Some(snap) = st.tasks.get(task_id).cloned() else {
+                return Err(KernelError::UnknownTask(task_id.to_string()));
+            };
+            if st.active.contains(task_id) {
+                false
+            } else if st.queue.iter().any(|id| id == task_id) {
+                true
+            } else {
+                let is_paused = Self::is_task_inference_paused_in_state(&st, &snap);
+                if is_paused {
+                    // Legitimately paused project/agent keeps task in `Created` until resumed.
+                    false
+                } else {
+                    if let Err(fsm_err) = ha_operators::fsm::evaluate_task_transition(
+                        &snap,
+                        ha_operators::fsm::TaskOp::Enqueue,
+                        &ha_operators::fsm::TaskOpContext {
+                            is_paused: false,
+                            ..Default::default()
+                        },
+                    ) {
+                        drop(st);
+                        let reason = format!("任务入队状态机拒绝：{fsm_err}");
+                        return match self.abort_persisted_created_task(
+                            task_id,
+                            abort_actor,
+                            "dispatch_enqueue_rejected",
+                            &reason,
+                        ) {
+                            Ok(_) => Err(KernelError::Invalid(format!(
+                                "派发入队状态校验失败（{fsm_err}）；已落盘任务 `{task_id}` 已正式收敛为 Failed+Closed。"
+                            ))),
+                            Err(comp_err) => Err(KernelError::Invalid(format!(
+                                "派发入队状态校验失败（{fsm_err}），且任务 `{task_id}` 终态失败落盘亦失败（{comp_err}）；任务 `{task_id}` 仍保留在磁盘与内存快照中待恢复，严禁视为已回滚。"
+                            ))),
+                        };
+                    }
+                    if let Err(io_err) = self.store.append(
+                        &self.store.journal_path(task_id),
+                        "task.queued",
+                        BTreeMap::new(),
+                    ) {
+                        drop(st);
+                        let reason = format!("写入 task.queued 失败：{io_err}");
+                        return match self.abort_persisted_created_task(
+                            task_id,
+                            abort_actor,
+                            "dispatch_enqueue_io_failed",
+                            &reason,
+                        ) {
+                            Ok(_) => Err(KernelError::Invalid(format!(
+                                "派发入队持久化失败（{io_err}）；已落盘任务 `{task_id}` 已正式收敛为 Failed+Closed。"
+                            ))),
+                            Err(comp_err) => Err(KernelError::Invalid(format!(
+                                "派发入队持久化失败（{io_err}），且任务 `{task_id}` 终态失败落盘亦失败（{comp_err}）；任务 `{task_id}` 仍以 Created 保留在磁盘与内存快照中待恢复，严禁伪造已回滚。"
+                            ))),
+                        };
+                    }
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                        st.tasks.insert(task_id.to_string(), rebuilt);
+                    }
+                    st.queue.push_back(task_id.to_string());
+                    true
+                }
+            }
+        };
+        if should_drain {
+            self.drain_queue();
+        }
+        Ok(())
+    }
+
     /// Helper to reopen (if closed/stopped/yielded) and deliver new input into an existing session.
     #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
@@ -78,7 +214,7 @@ impl KernelRuntime {
         banner_tag: &str,
         input_source: &str,
     ) -> Result<ProjectedTask, KernelError> {
-        self.reuse_or_reopen_session_with_correlation(
+        self.reuse_or_reopen_session_with_delivery_id(
             existing_tid,
             existing_status,
             existing_closed,
@@ -93,7 +229,7 @@ impl KernelRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn reuse_or_reopen_session_with_correlation(
+    pub(crate) fn reuse_or_reopen_session_with_delivery_id(
         self: &Arc<Self>,
         existing_tid: &str,
         existing_status: TaskStatus,
@@ -104,22 +240,16 @@ impl KernelRuntime {
         images: &[ImageAttachment],
         banner_tag: &str,
         input_source: &str,
-        correlation_key: Option<&str>,
+        delivery_event_id: Option<&str>,
     ) -> Result<ProjectedTask, KernelError> {
-        // Single-consumption guard for asynchronous non-human collaboration deliveries:
-        // if an identical correlated callback/wakeup has already been recorded on this session,
-        // return the current projection idempotently without recording a second `task.input`.
-        if let Some(ck) = correlation_key.map(str::trim).filter(|s| !s.is_empty()) {
+        // Authoritative folded single-consumption guard (zero history-window limit):
+        // checks `TaskSnapshot.consumed_delivery_ids` folded directly from `task.created` / `task.input`.
+        if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
             let already_consumed = self
-                .read_task_journal_tail(existing_tid, 120)
-                .into_iter()
-                .any(|e| {
-                    (e.kind == "task.updated" || e.kind == "task.input")
-                        && e.data
-                            .get("collabCorrelationKey")
-                            .and_then(Value::as_str)
-                            == Some(ck)
-                });
+                .read_state()
+                .tasks
+                .get(existing_tid)
+                .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == eid));
             if already_consumed {
                 return self
                     .get_task(existing_tid)
@@ -147,7 +277,7 @@ impl KernelRuntime {
                 })
             };
             if let Some((target_ak, proj_id)) = parked_target {
-                let dedupe = correlation_key
+                let dedupe = delivery_event_id
                     .map(ToString::to_string)
                     .or_else(|| {
                         ticket_id
@@ -173,38 +303,132 @@ impl KernelRuntime {
                 .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
         }
 
-        if existing_closed
-            || matches!(
-                existing_status,
-                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-            )
-        {
-            let mut reopen_data = BTreeMap::new();
-            reopen_data.insert("reason".into(), Value::String(banner_tag.to_string()));
-            self.store.append(
-                &self.store.journal_path(existing_tid),
-                "task.reopened",
-                reopen_data,
+        let coalesced_note = format!("[{banner_tag} · {title}]\n{directive}");
+        if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
+            // Race-free single consumption serialized by `JsonlStore::cas_task_transition`
+            // (reusing the store's per-journal path lock + `ownerEpoch` CAS with zero extra locks):
+            // at most ONE concurrent caller wins the CAS and writes `task.input` + `deliveryEventId`,
+            // while all concurrent redeliveries observe `consumed_delivery_ids` after CasConflict
+            // and return idempotently without duplicate `task.input` or `task.reopened` entries.
+            let spec = ha_operators::fsm::classify_task_input_source(
+                Some(input_source),
+                input_source == "steer",
+                input_source == "answer",
+            );
+            let mut won_cas = false;
+            for _ in 0..16 {
+                let Some(latest) = self.store.rebuild_task_snapshot(existing_tid) else {
+                    return Err(KernelError::UnknownTask(existing_tid.to_string()));
+                };
+                if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
+                    self.write_state()
+                        .tasks
+                        .insert(existing_tid.to_string(), latest);
+                    return self
+                        .get_task(existing_tid)
+                        .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
+                }
+                let expected_ep = latest.owner_epoch;
+                let note_c = coalesced_note.clone();
+                let src_c: &'static str = spec.source;
+                let is_human_c = spec.is_human_origin;
+                let raw_c = directive.trim().to_string();
+                let eid_c = eid.to_string();
+                let imgs_val = (!images.is_empty())
+                    .then(|| serde_json::to_value(images).ok())
+                    .flatten();
+                match self.store.cas_task_transition(
+                    existing_tid,
+                    expected_ep,
+                    "task.input",
+                    move |_, _| {
+                        let mut inp = BTreeMap::new();
+                        inp.insert("text".into(), Value::String(note_c));
+                        inp.insert("source".into(), Value::String(src_c.to_string()));
+                        inp.insert("isHumanOrigin".into(), Value::Bool(is_human_c));
+                        if src_c == "steer" {
+                            inp.insert("isSteer".into(), Value::Bool(true));
+                        } else if src_c == "answer" {
+                            inp.insert("isAnswer".into(), Value::Bool(true));
+                        }
+                        if !raw_c.is_empty() {
+                            inp.insert("rawUserText".into(), Value::String(raw_c));
+                        }
+                        if let Some(iv) = imgs_val {
+                            inp.insert("images".into(), iv);
+                        }
+                        inp.insert("deliveryEventId".into(), Value::String(eid_c));
+                        inp
+                    },
+                ) {
+                    Ok((_, snap_after_input)) => {
+                        let need_reopen = snap_after_input.stage == Some(TaskStage::Closed)
+                            || matches!(
+                                snap_after_input.status,
+                                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                            );
+                        self.write_state()
+                            .tasks
+                            .insert(existing_tid.to_string(), snap_after_input);
+                        if need_reopen {
+                            let mut reopen_data = BTreeMap::new();
+                            reopen_data
+                                .insert("reason".into(), Value::String(banner_tag.to_string()));
+                            self.store.append(
+                                &self.store.journal_path(existing_tid),
+                                "task.reopened",
+                                reopen_data,
+                            )?;
+                        }
+                        won_cas = true;
+                        break;
+                    }
+                    Err(KernelError::CasConflict { .. }) => continue,
+                    Err(err) => return Err(err),
+                }
+            }
+            if !won_cas {
+                if let Some(latest) = self.store.rebuild_task_snapshot(existing_tid) {
+                    if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
+                        self.write_state()
+                            .tasks
+                            .insert(existing_tid.to_string(), latest);
+                        return self
+                            .get_task(existing_tid)
+                            .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
+                    }
+                }
+                return Err(KernelError::Invalid(format!(
+                    "并发交付事件 CAS 竞争超限：{existing_tid} ({eid})"
+                )));
+            }
+        } else {
+            if existing_closed
+                || matches!(
+                    existing_status,
+                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                )
+            {
+                let mut reopen_data = BTreeMap::new();
+                reopen_data.insert("reason".into(), Value::String(banner_tag.to_string()));
+                self.store.append(
+                    &self.store.journal_path(existing_tid),
+                    "task.reopened",
+                    reopen_data,
+                )?;
+            }
+            self.record_task_input_with_delivery_id(
+                existing_tid,
+                &coalesced_note,
+                input_source,
+                Some(directive),
+                images,
+                false,
+                None,
             )?;
         }
 
-        let coalesced_note = format!("[{banner_tag} · {title}]\n{directive}");
-        self.record_task_input(
-            existing_tid,
-            &coalesced_note,
-            input_source,
-            Some(directive),
-            images,
-            false,
-        )?;
-
         let mut meta_upd = BTreeMap::new();
-        if let Some(ck) = correlation_key.map(str::trim).filter(|s| !s.is_empty()) {
-            meta_upd.insert(
-                "collabCorrelationKey".into(),
-                Value::String(ck.to_string()),
-            );
-        }
         if let Some(incoming_tkt) = ticket_id.filter(|s| !s.trim().is_empty()) {
             let existing_bound = self
                 .read_state()
@@ -589,15 +813,12 @@ impl KernelRuntime {
                                     } else {
                                         "comm_send"
                                     };
-                                    let corr_key = ha_operators::fsm::dispatch_policy_op::compute_collab_delivery_correlation_key(
+                                    let delivery_eid = ha_operators::fsm::dispatch_policy_op::resolve_collab_delivery_event_id(
+                                        inp.delivery_event_id.as_deref(),
                                         reuse_src,
-                                        inp.creator_id.as_deref(),
-                                        inp.ticket_id.as_deref(),
-                                        inp.task_category,
                                         inp.dispatch_purpose.as_ref(),
-                                        &inp.directive,
                                     );
-                                    match self.reuse_or_reopen_session_with_correlation(
+                                    match self.reuse_or_reopen_session_with_delivery_id(
                                         &existing_tid,
                                         existing_status,
                                         existing_closed,
@@ -607,7 +828,7 @@ impl KernelRuntime {
                                         &inp.images,
                                         "复用唯一显式主 Session",
                                         reuse_src,
-                                        corr_key.as_deref(),
+                                        delivery_eid.as_deref(),
                                     ) {
                                         Ok(reused) => {
                                             ctx.result = Some(reused);
@@ -704,15 +925,12 @@ impl KernelRuntime {
                                     } else {
                                         "comm_send"
                                     };
-                                    let corr_key = ha_operators::fsm::dispatch_policy_op::compute_collab_delivery_correlation_key(
+                                    let delivery_eid = ha_operators::fsm::dispatch_policy_op::resolve_collab_delivery_event_id(
+                                        inp.delivery_event_id.as_deref(),
                                         reuse_src,
-                                        inp.creator_id.as_deref(),
-                                        inp.ticket_id.as_deref(),
-                                        inp.task_category,
                                         inp.dispatch_purpose.as_ref(),
-                                        &inp.directive,
                                     );
-                                    match self.reuse_or_reopen_session_with_correlation(
+                                    match self.reuse_or_reopen_session_with_delivery_id(
                                         &existing_tid,
                                         existing_status,
                                         existing_closed,
@@ -722,7 +940,7 @@ impl KernelRuntime {
                                         &inp.images,
                                         "复用/唤醒隐式 Session",
                                         reuse_src,
-                                        corr_key.as_deref(),
+                                        delivery_eid.as_deref(),
                                     ) {
                                         Ok(reused) => {
                                             ctx.result = Some(reused);
@@ -824,13 +1042,20 @@ impl KernelRuntime {
                     }
                     ha_operators::fsm::TaskCreateNode::EnqueueOrIdle => {
                         let tid = ctx.created_tid.as_deref().expect("created_tid present");
-                        self.broadcast_update("task.created", json!({ "taskId": tid }));
                         if auto_dispatch {
-                            if let Err(err) = self.enqueue(tid) {
+                            let abort_actor = self
+                                .read_state()
+                                .tasks
+                                .get(tid)
+                                .and_then(|s| s.creator_id.clone())
+                                .unwrap_or_else(|| "kernel".to_string());
+                            if let Err(err) = self.enqueue_created_task_verified(tid, &abort_actor)
+                            {
                                 ctx.rejection = Some(err);
                                 return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
                             }
                         }
+                        self.broadcast_update("task.created", json!({ "taskId": tid }));
                         ctx.result = self.get_task(tid);
                         Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
                     }

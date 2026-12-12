@@ -10,52 +10,10 @@ use ha_operators::fsm::{format_agent_error, AgentErrorCode};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{ConsoleAgentRole, SubagentRole, TaskStage, TaskStatus, TicketStatus};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
 
-/// Walks `task_id` and its same-project `parent_task_id` lineage to collect associated
-/// business archive IDs (`bugIds`), consulting persisted `"bugIds"` journal metadata first
-/// (supporting zero-subticket internal execution) and falling back to ticket-linked `bug_ids`.
-fn resolve_task_lineage_bug_ids(rt: &crate::KernelRuntime, start_task_id: &str) -> Vec<String> {
-    let mut visited = HashSet::new();
-    let mut cur_opt = Some(start_task_id.to_string());
-    let mut collected: Vec<String> = Vec::new();
 
-    while let Some(cur_tid) = cur_opt {
-        if !visited.insert(cur_tid.clone()) {
-            break;
-        }
-        for entry in rt.read_task_journal_tail(&cur_tid, 60).into_iter().rev() {
-            if entry.kind == "task.updated" {
-                if let Some(arr) = entry.data.get("bugIds").and_then(Value::as_array) {
-                    for item in arr {
-                        if let Some(bid) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                            if !collected.iter().any(|x| x.eq_ignore_ascii_case(bid)) {
-                                collected.push(bid.to_string());
-                            }
-                        }
-                    }
-                    if !collected.is_empty() {
-                        return collected;
-                    }
-                }
-            }
-        }
-        for bid in rt.resolve_bug_ids_for_task(&cur_tid) {
-            if !collected.iter().any(|x| x.eq_ignore_ascii_case(&bid)) {
-                collected.push(bid);
-            }
-        }
-        if !collected.is_empty() {
-            return collected;
-        }
-        cur_opt = rt
-            .read_state()
-            .tasks
-            .get(&cur_tid)
-            .and_then(|s| s.parent_task_id.clone());
-    }
-    collected
-}
+// Authoritative archive lineage is folded directly into `TaskSnapshot.bug_ids` from `task.created`
+// and resolved via `KernelRuntime::resolve_bug_ids_for_task` without any bounded journal tail scan.
 
 fn is_active_ticket_status(status: TicketStatus) -> bool {
     matches!(
@@ -208,11 +166,36 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             raw_bug_ids
         } else if let Some(ref tkt) = explicit_ticket {
             tkt.bug_ids.clone()
-        } else if !is_cross_project {
-            resolve_task_lineage_bug_ids(ctx.rt, ctx.task_id)
+        } else if !is_cross_project && parsed_subagent_role.is_some() {
+            // Only internal subtasks (`Implicit -> Planner / Worker / Reviewer / Auditor`) inherit
+            // parent archive lineage; top-level dispatches from shared Explicit/CEO sessions must
+            // never inherit unrelated historical `from_task_id` ticket archives.
+            ctx.rt.resolve_bug_ids_for_task(ctx.task_id)
         } else {
             Vec::new()
         };
+
+        let coupled_ticket_for_kind = explicit_ticket.clone().or_else(|| {
+            if !is_cross_project && !explicit_caller_has_bugs {
+                ctx.snap.ticket_id.as_deref().and_then(|ptid| {
+                    ctx.rt.get_structured_ticket(ptid).filter(|t| {
+                        is_active_ticket_status(t.status)
+                            && ha_types::canonical_project_id(&t.project_id)
+                                == ha_types::canonical_project_id(&dispatch_proj)
+                    })
+                })
+            } else {
+                None
+            }
+        });
+        if let Some(ref coupled_tkt) = coupled_ticket_for_kind {
+            ha_operators::fsm::validate_task_ticket_kind_coupling(
+                ha_types::TaskCategory::Standard,
+                Some(admission.task_kind),
+                Some(coupled_tkt.kind.as_str()),
+                !candidate_bug_ids.is_empty(),
+            )?;
+        }
 
         let mut resolved_bug_facts = Vec::new();
         let mut missing_bug_ids = Vec::new();
@@ -244,7 +227,8 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         if matches!(
             route,
             SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
-        ) && (!bug_ids.is_empty() || explicit_ticket.is_some())
+        ) && ((!bug_ids.is_empty() && admission.archive_requirement.requires_archive())
+            || explicit_ticket.is_some())
         {
             let live_implicit_ids: Vec<(String, Option<String>)> = {
                 let st = ctx.rt.read_state();
@@ -268,7 +252,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     }
                 }
                 if !bug_ids.is_empty() {
-                    let live_bugs = resolve_task_lineage_bug_ids(ctx.rt, &live_tid);
+                    let live_bugs = ctx.rt.resolve_bug_ids_for_task(&live_tid);
                     if let Some(conflict_bid) = bug_ids.iter().find(|bid| {
                         live_bugs
                             .iter()
@@ -578,11 +562,17 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     .map_err(|e| e.to_string())?;
                 (Some(created_tkt.ticket_id), true)
             }
+        } else if parsed_subagent_role.is_some() {
+            // Internal leaf subagents (`Planner`, `Worker`, `Reviewer`, `Auditor`) NEVER hold or
+            // inherit parent's inbound Ticket (`snap.ticket_id == None`); they inherit business
+            // archive association (`bugIds`) via the parent task, keeping inbound Ticket execution
+            // and closing identity exclusively on the standalone `Implicit` Leader.
+            (None, false)
         } else if let Some(t) = explicit_ticket {
             (Some(t.ticket_id), false)
         } else if !explicit_caller_has_bugs {
-            // Inherit an existing active inbound cross-project ticket if present on parent,
-            // NEVER minting a synthetic ticket or subticket for same-project execution!
+            // Standalone same-project Implicit Leader inherits an existing active inbound Ticket
+            // if present on caller, NEVER minting a synthetic ticket or subticket.
             let inherited_tkt = ctx.snap.ticket_id.as_deref().and_then(|ptid| {
                 ctx.rt.get_structured_ticket(ptid).filter(|t| {
                     is_active_ticket_status(t.status)
@@ -595,9 +585,42 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             (None, false)
         };
 
-        let created_task = match ctx.rt.create_task(
+        let explicit_delivery_id = ctx
+            .args
+            .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId"])
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let persisted_bug_ids = if is_cross_project {
+            Vec::new()
+        } else {
+            bug_ids.clone()
+        };
+
+        // Determine whether an inbound same-project ticket must be bound BEFORE enqueueing a
+        // newly created dedicated Implicit Leader task (preventing unowned queued execution if
+        // `update_structured_ticket` fails!).
+        let requires_inbound_ticket_bind = !is_cross_project
+            && parsed_subagent_role.is_none()
+            && bound_ticket_id.is_some();
+        let has_reusable_implicit_for_ticket = requires_inbound_ticket_bind && {
+            let st = ctx.rt.read_state();
+            bound_ticket_id.as_deref().is_some_and(|tkt| {
+                st.tasks.values().any(|t| {
+                    !t.archived
+                        && t.subagent_role.is_none()
+                        && t.agent_key.as_deref() == Some(assignee_agent_key.as_str())
+                        && t.stage != Some(TaskStage::Closed)
+                        && !matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                        && t.ticket_id.as_deref() == Some(tkt)
+                })
+            })
+        };
+        let hold_enqueue_until_ticket_bound =
+            requires_inbound_ticket_bind && !deferred && !has_reusable_implicit_for_ticket;
+
+        let mut created_task = match ctx.rt.create_task(
             TaskCreateInput {
-                task_id: Some(candidate_new_tid),
+                task_id: Some(candidate_new_tid.clone()),
                 title: title.clone(),
                 directive: effective_directive.clone(),
                 project_id: target_proj_id,
@@ -612,49 +635,104 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 provider_id: effective_provider_id,
                 depends_on,
                 write_scope,
+                bug_ids: persisted_bug_ids,
+                canonical_dispatch_kind: Some(admission.wire_name.to_string()),
+                delivery_event_id: explicit_delivery_id,
                 ..Default::default()
             },
-            !deferred,
+            !deferred && !hold_enqueue_until_ticket_bound,
             CreateTrustLevel::Internal,
         ) {
             Ok(c) => c,
             Err(e) => {
                 if newly_minted_cross_ticket {
                     if let Some(ref tkt_id) = bound_ticket_id {
-                        let _ = ctx.rt.resolve_or_reject_ticket(
+                        if let Err(comp_err) = ctx.rt.close_sub_ticket(
                             tkt_id,
                             ctx.holder,
                             true,
                             &format!("跨项目任务投递失败，自动回滚新建工单：{e}"),
-                        );
+                        ) {
+                            return Err(format_agent_error(
+                                AgentErrorCode::OperationFailed,
+                                &format!(
+                                    "跨项目任务投递失败（{e}），且新建工单 `{tkt_id}` 回滚补偿失败（{comp_err}）；工单 `{tkt_id}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
+                                ),
+                            ));
+                        }
                     }
                 }
                 return Err(e.to_string());
             }
         };
 
-        // Persist authoritative archive lineage (`bugIds` & `canonicalDispatchKind`) onto same-project
-        // task journal so subtasks and projections inherit without synthetic tickets, propagating any IO error!
-        if !is_cross_project && !bug_ids.is_empty() {
-            let mut meta = BTreeMap::new();
-            meta.insert("bugIds".into(), json!(bug_ids));
-            meta.insert(
-                "canonicalDispatchKind".into(),
-                Value::String(admission.wire_name.to_string()),
-            );
-            ctx.rt
-                .store
-                .append(
-                    &ctx.rt.store.journal_path(&created_task.snapshot.task_id),
-                    "task.updated",
-                    meta,
-                )
-                .map_err(|e| {
-                    format_agent_error(
-                        AgentErrorCode::OperationFailed,
-                        &format!("持久化任务业务档案关联失败：{e}"),
-                    )
-                })?;
+        // Only bind `linked_task_id` for a dedicated same-project Implicit Leader handling an
+        // already-existing inbound Ticket; NEVER bind a shared Explicit Main Session or leaf subagent!
+        if requires_inbound_ticket_bind {
+            if let Some(ref tid_str) = bound_ticket_id {
+                if !crate::KernelRuntime::is_shared_main_session_task(&created_task.snapshot) {
+                    if let Err(bind_err) = ctx.rt.update_structured_ticket(
+                        tid_str,
+                        ctx.holder,
+                        Some(TicketStatus::InProgress),
+                        Some(created_task.snapshot.task_id.as_str()),
+                        None,
+                    ) {
+                        if hold_enqueue_until_ticket_bound
+                            && created_task.snapshot.task_id == candidate_new_tid
+                        {
+                            let reason = format!(
+                                "绑定入站工单 `{tid_str}` 失败，终止未入队任务：{bind_err}"
+                            );
+                            if let Err(abort_err) = ctx.rt.abort_persisted_created_task(
+                                &candidate_new_tid,
+                                ctx.holder,
+                                "dispatch_ticket_bind_failed",
+                                &reason,
+                            ) {
+                                return Err(format_agent_error(
+                                    AgentErrorCode::OperationFailed,
+                                    &format!(
+                                        "入站工单 `{tid_str}` 绑定失败（{bind_err}），且任务 `{candidate_new_tid}` 终态失败落盘亦失败（{abort_err}）；任务 `{candidate_new_tid}` 仍以 Created 保留在磁盘与内存快照中待恢复，严禁视为已回滚。"
+                                    ),
+                                ));
+                            }
+                        }
+                        return Err(bind_err.to_string());
+                    }
+                }
+            }
+        }
+
+        if hold_enqueue_until_ticket_bound {
+            if let Err(enq_err) = ctx
+                .rt
+                .enqueue_created_task_verified(&created_task.snapshot.task_id, ctx.holder)
+            {
+                if let Some(ref tid_str) = bound_ticket_id {
+                    if let Err(rb_err) = ctx.rt.update_structured_ticket(
+                        tid_str,
+                        ctx.holder,
+                        Some(TicketStatus::Open),
+                        None,
+                        Some(&format!(
+                            "任务 `{}` 入队失败，回退入站工单状态：{enq_err}",
+                            created_task.snapshot.task_id
+                        )),
+                    ) {
+                        return Err(format_agent_error(
+                            AgentErrorCode::OperationFailed,
+                            &format!(
+                                "{enq_err}；且入站工单 `{tid_str}` 状态回退失败（{rb_err}），保留恢复责任。"
+                            ),
+                        ));
+                    }
+                }
+                return Err(enq_err.to_string());
+            }
+            if let Some(refreshed) = ctx.rt.get_task(&created_task.snapshot.task_id) {
+                created_task = refreshed;
+            }
         }
 
         if deferred {
@@ -672,24 +750,6 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         ref_task_id: Some(created_task.snapshot.task_id.clone()),
                         ref_ticket_id: bound_ticket_id.clone(),
                     });
-            }
-        }
-
-        // Only bind `linked_task_id` for a dedicated same-project Implicit Leader handling an
-        // already-existing inbound Ticket; NEVER bind a shared Explicit Main Session or leaf subagent!
-        if !is_cross_project && parsed_subagent_role.is_none() {
-            if let Some(ref tid_str) = bound_ticket_id {
-                if !crate::KernelRuntime::is_shared_main_session_task(&created_task.snapshot) {
-                    ctx.rt
-                        .update_structured_ticket(
-                            tid_str,
-                            ctx.holder,
-                            Some(TicketStatus::InProgress),
-                            Some(created_task.snapshot.task_id.as_str()),
-                            None,
-                        )
-                        .map_err(|e| e.to_string())?;
-                }
             }
         }
 

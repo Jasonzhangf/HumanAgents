@@ -47,7 +47,7 @@ source_paths:
 | explicit | agent | policy.manage | allow | explicit_or_ceo_policy | crates/ha-config/src/op_contract_table.rs:1 |
 | explicit | agent | task.close | allow | no_live_subtasks | crates/ha-operators/src/fsm/task_fsm_op.rs:297 |
 | explicit | agent | user.reply | allow | same_channel_reply | crates/ha-config/src/op_contract_table.rs:1 |
-| explicit | agent | ask.user | allow | active_ceo_node_only | crates/ha-operators/src/fsm/turn_tool_policy_op.rs:1 |
+| explicit | agent | ask.user | allow | active_ceo_node_only | crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68 |
 | implicit | agent | ask.agent | allow | routes_to_creator_only | crates/ha-config/src/op_contract_table.rs:1 |
 | implicit | agent | permission.request | allow | routes_to_explicit_or_human | crates/ha-config/src/op_contract_table.rs:1 |
 | explicit | agent | approval.approve | allow | human_channel_for_human_only | crates/ha-operators/src/fsm/task_fsm_op.rs:341 |
@@ -87,7 +87,7 @@ source_paths:
 | explicit | agent | browser.op | allow | arbitrator_agent_active | crates/ha-operators/src/browser_bridge_op.rs:332 |
 | explicit | agent | browser.takeover | allow | arbitrator_human_handoff | crates/ha-operators/src/browser_bridge_op.rs:332 |
 | reviewer | agent | review.write_report | allow | review_md_contract | crates/ha-config/src/op_contract_table.rs:1 |
-| all_agents | agent | turn.end | allow | unconditional_yield_slot | crates/ha-operators/src/fsm/object_coupling_table.rs:1 |
+| all_agents | agent | turn.end | allow | turn_end_authority_conservation | crates/ha-operators/src/fsm/object_coupling_table.rs:1 |
 | implicit | agent | task.close | deny | subagent_cannot_self_close | crates/ha-config/src/op_contract_table.rs:1 |
 | implicit | agent | ask.user | deny | implicit_must_use_ask_agent | crates/ha-operators/src/fsm/task_fsm_op.rs:341 |
 | auditor | agent | ask.agent | deny | readonly_auditor_isolation | crates/ha-operators/src/fsm/turn_tool_policy_op.rs:1 |

@@ -423,7 +423,7 @@ pub enum TaskKind {
 impl TaskKind {
     pub fn parse_loose(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "simple" | "simple_task" | "simple-task" => Some(Self::Simple),
+            "simple" | "simple_task" | "simple-task" | "discussion" => Some(Self::Simple),
             "fast" | "small" | "minor" | "quick" => Some(Self::Fast),
             "search" | "research" | "readonly" | "audit" => Some(Self::Search),
             "coding" | "dev" | "code" | "implement" | "refactor" | "feature" => Some(Self::Coding),
@@ -559,6 +559,19 @@ pub struct TaskSnapshot {
     pub review_receipts: Vec<ReviewReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_extra_paths: Vec<String>,
+    /// Authoritative business archive associations (`Bug` / `Feature` IDs) folded directly from
+    /// `task.created` / `task.updated` so ticketless execution preserves lineage across arbitrary
+    /// journal lengths and daemon restarts without bounded tail scans.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bug_ids: Vec<String>,
+    /// Authoritative wire dispatch classification (`bug` / `debug` / `feature` / `dev` / `work` /
+    /// `simple` / `fast` / `search` / `discussion`) persisted atomically in `task.created`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_dispatch_kind: Option<String>,
+    /// Consumed asynchronous collaboration delivery event identities folded atomically from
+    /// `task.created` / `task.input` (`deliveryEventId`) for window-independent idempotency.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumed_delivery_ids: Vec<String>,
     /// True iff the latest inbound turn trigger (`task.created` or `task.input`) originated
     /// directly from a human user (`user` / `human` / `steer` / `answer` / `chat_reuse`),
     /// rather than an internal background callback (`ticket_wakeup` / `framework_watchdog` / `comm_send` / `timer`).

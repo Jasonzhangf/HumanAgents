@@ -72,6 +72,9 @@ impl TaskSnapshotAcc {
                 plan_steps: Vec::new(),
                 review_receipts: Vec::new(),
                 approved_extra_paths: Vec::new(),
+                bug_ids: Vec::new(),
+                canonical_dispatch_kind: None,
+                consumed_delivery_ids: Vec::new(),
                 last_input_is_human_origin: false,
             },
         }
@@ -119,6 +122,24 @@ fn str_vec_field(d: &BTreeMap<String, Value>, k: &str) -> Option<Vec<String>> {
             .filter_map(|v| v.as_str().map(ToString::to_string))
             .collect()
     })
+}
+
+fn normalize_bug_ids_vec(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        let clean = item.trim();
+        if !clean.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(clean)) {
+            out.push(clean.to_string());
+        }
+    }
+    out
+}
+
+fn record_consumed_delivery_id(list: &mut Vec<String>, raw_id: &str) {
+    let clean = raw_id.trim();
+    if !clean.is_empty() && !list.iter().any(|x| x == clean) {
+        list.push(clean.to_string());
+    }
 }
 
 fn parse_stage(s: &str) -> Option<TaskStage> {
@@ -192,6 +213,15 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(arr) = str_vec_field(d, "writeScope") {
         s.write_scope = arr;
     }
+    if let Some(arr) = str_vec_field(d, "bugIds") {
+        s.bug_ids = normalize_bug_ids_vec(arr);
+    }
+    if let Some(v) = str_field(d, "canonicalDispatchKind").filter(|x| !x.trim().is_empty()) {
+        s.canonical_dispatch_kind = Some(v);
+    }
+    if let Some(eid) = str_field(d, "deliveryEventId") {
+        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &eid);
+    }
     if let Some(Ok(parsed)) = d.get("images").map(|v| serde_json::from_value::<Vec<ImageAttachment>>(v.clone())) {
         s.images = parsed;
     }
@@ -247,6 +277,12 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
     if let Some(arr) = str_vec_field(d, "dependsOn") {
         s.depends_on = arr;
+    }
+    if let Some(arr) = str_vec_field(d, "bugIds") {
+        s.bug_ids = normalize_bug_ids_vec(arr);
+    }
+    if let Some(v) = str_field(d, "canonicalDispatchKind").filter(|x| !x.trim().is_empty()) {
+        s.canonical_dispatch_kind = Some(v);
     }
 }
 
@@ -505,6 +541,9 @@ fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
     s.executor_notice = None;
     clear_wait_and_approval(s);
+    if let Some(eid) = str_field(&entry.data, "deliveryEventId") {
+        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &eid);
+    }
     let is_human = entry
         .data
         .get("isHumanOrigin")

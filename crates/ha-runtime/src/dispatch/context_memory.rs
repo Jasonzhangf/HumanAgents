@@ -242,29 +242,7 @@ fn load_full_task_snapshot(
 }
 
 fn resolve_projected_task_bug_ids(rt: &crate::KernelRuntime, tid: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for entry in rt.read_task_journal_tail(tid, 60).into_iter().rev() {
-        if entry.kind == "task.updated" {
-            if let Some(arr) = entry.data.get("bugIds").and_then(Value::as_array) {
-                for v in arr {
-                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(s)) {
-                            out.push(s.to_string());
-                        }
-                    }
-                }
-                if !out.is_empty() {
-                    break;
-                }
-            }
-        }
-    }
-    for bid in rt.resolve_bug_ids_for_task(tid) {
-        if !out.iter().any(|x| x.eq_ignore_ascii_case(&bid)) {
-            out.push(bid);
-        }
-    }
-    out
+    rt.resolve_bug_ids_for_task(tid)
 }
 
 pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {

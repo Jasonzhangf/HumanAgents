@@ -40,9 +40,9 @@ impl KernelRuntime {
     pub(crate) fn resolve_registered_explicit_hub(&self, snap: &TaskSnapshot) -> String {
         let registered_agents = self.collect_registered_agent_keys();
         let origin = self.resolve_origin_initiator(snap);
-        ha_operators::escalation_op::resolve_registered_explicit_hub_target(
-            &origin,
+        ha_operators::status_projection_op::resolve_project_scoped_explicit_hub(
             snap.project_id.as_deref(),
+            &origin,
             &registered_agents,
         )
     }
@@ -1072,12 +1072,12 @@ mod contract_gate_tests {
             assert!(res.ok, "ticket.create(kind={kind}) should succeed without bugIds: {}", res.output);
         }
 
-        // 2) ticket.create: omitted kind, kind="task", or empty bugIds succeed without pre-flight rejection
-        for free_args in [
-            json!({ "projectId": proj_id, "title": "default kind", "description": "auto work", "assigneeAgentKey": implicit_key }),
+        // 2) ticket.create: omitted kind, legacy kind="task", or engineering kind without bugIds MUST fail closed
+        for bad_args in [
+            json!({ "projectId": proj_id, "title": "missing kind", "description": "auto work", "assigneeAgentKey": implicit_key }),
             json!({ "projectId": proj_id, "kind": "task", "title": "task kind", "description": "lightweight task", "assigneeAgentKey": implicit_key }),
-            json!({ "projectId": proj_id, "kind": "debug", "title": "debug without upfront bugIds", "description": "post-hoc ledger", "assigneeAgentKey": implicit_key }),
-            json!({ "projectId": proj_id, "kind": "dev", "title": "dev without upfront bugIds", "description": "post-hoc ledger", "assigneeAgentKey": implicit_key }),
+            json!({ "projectId": proj_id, "kind": "debug", "title": "debug without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": implicit_key }),
+            json!({ "projectId": proj_id, "kind": "dev", "title": "dev without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": implicit_key }),
         ] {
             let res = rt
                 .handle_kernel_tool(
@@ -1085,15 +1085,15 @@ mod contract_gate_tests {
                     &exp_snap,
                     &explicit_key,
                     &ToolCall {
-                        call_id: "tkt-free-preflight".into(),
+                        call_id: "tkt-bad-preflight".into(),
                         name: "ticket.create".into(),
-                        arguments: mk_args(free_args),
+                        arguments: mk_args(bad_args),
                     },
                     &[],
                 )
                 .await
                 .unwrap();
-            assert!(res.ok, "preflight-free ticket.create must succeed: {}", res.output);
+            assert!(!res.ok, "unclassified/fuzzy/unlinked engineering ticket.create MUST fail: {}", res.output);
         }
 
         // 3) ticket.create: explicitly passed nonexistent, closed, or mismatched bugIds STILL fail validation
@@ -1160,7 +1160,7 @@ mod contract_gate_tests {
             assert!(res.ok, "ticket.create(kind={kind}, bug={bid}) must succeed: {}", res.output);
         }
 
-        // 5) top-level task.create / swarm.spawn: omitted taskKind, fast, and dev without upfront bugIds all succeed cleanly!
+        // 5) top-level task.create / swarm.spawn: omitted taskKind MUST fail; fast succeeds without bugIds; dev without bugIds MUST fail
         let no_kind = rt
             .handle_kernel_tool(
                 &exp_tid,
@@ -1170,7 +1170,7 @@ mod contract_gate_tests {
                     call_id: "tc-no-kind".into(),
                     name: "swarm.spawn".into(),
                     arguments: mk_args(json!({
-                        "title": "直接派发 Worker",
+                        "title": "未分类派发",
                         "directive": "做点什么",
                     })),
                 },
@@ -1178,7 +1178,7 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(no_kind.ok, "swarm.spawn without taskKind must succeed: {}", no_kind.output);
+        assert!(!no_kind.ok, "top-level swarm.spawn without taskKind MUST fail: {}", no_kind.output);
 
         let fast_ok = rt
             .handle_kernel_tool(
@@ -1220,7 +1220,7 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(dev_no_bug.ok, "swarm.spawn(role=lead, taskKind=dev) without upfront bugIds must succeed: {}", dev_no_bug.output);
+        assert!(!dev_no_bug.ok, "top-level swarm.spawn(taskKind=dev) without bugIds MUST fail: {}", dev_no_bug.output);
 
         let work_ok = rt
             .handle_kernel_tool(
@@ -1731,8 +1731,8 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
-            debug_on_legacy.ok,
-            "debug task under legacy kind=task ticket must bind cleanly without preflight deadlock: {}",
+            !debug_on_legacy.ok && debug_on_legacy.output.contains("三层类别耦合拒绝"),
+            "debug task under lightweight kind=task ticket without bugIds MUST fail closed: {}",
             debug_on_legacy.output
         );
 
@@ -1767,19 +1767,18 @@ mod contract_gate_tests {
             .unwrap()
             .to_string();
 
-        // 2) Brand-new debug dispatch without upfront bugIds succeeds cleanly (auto-mints trace ticket),
-        //    while explicitly passing a nonexistent bugId still fails validation!
-        let fresh_ok = rt
+        // 2) Brand-new debug dispatch without upfront bugIds MUST fail closed
+        let fresh_fail = rt
             .handle_kernel_tool(
                 &exp_task.snapshot.task_id,
                 &exp_task.snapshot,
                 &explicit_key,
                 &ToolCall {
-                    call_id: "mig-fresh-ok".into(),
+                    call_id: "mig-fresh-fail".into(),
                     name: "swarm.spawn".into(),
                     arguments: mk_args(json!({
                         "title": "新建无前置单号排障",
-                        "directive": "直接派发排障，事后沉淀",
+                        "directive": "缺少 bugId",
                         "role": "lead",
                         "taskKind": "debug",
                     })),
@@ -1788,7 +1787,7 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(fresh_ok.ok, "brand-new debug dispatch without upfront bugIds must succeed: {}", fresh_ok.output);
+        assert!(!fresh_fail.ok, "brand-new debug dispatch without upfront bugIds MUST fail: {}", fresh_fail.output);
 
         // 3) At formal delivery exit (`ticket.resolve`), a debug Ticket hits the ERP gate with actionable guidance
         let mig_bug = rt
@@ -2093,14 +2092,14 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
-            auto_subtkt.ok,
-            "engineering worker under lightweight parent ticket must auto-mint subticket without preflight deadlock: {}",
+            !auto_subtkt.ok && auto_subtkt.output.contains("三层类别耦合拒绝"),
+            "engineering worker under lightweight parent ticket without bugIds MUST fail closed: {}",
             auto_subtkt.output
         );
         assert_eq!(
             rt.list_structured_tickets(Some(&proj_id)).len(),
-            tickets_before_reject + 1,
-            "TICKET_BINDING_POLICY_TABLE (true, ParentLightweight) -> MintSubticket must mint 1 trace subticket"
+            tickets_before_reject,
+            "fail-closed rejection must NOT mint any orphan subticket"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

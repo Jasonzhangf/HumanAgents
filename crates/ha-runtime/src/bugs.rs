@@ -760,6 +760,8 @@ impl KernelRuntime {
         let mut collected_tasks: Vec<String> = Vec::new();
         let mut collected_tickets: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut bug_ids: Vec<String> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         {
             let st = self.read_state();
             let mut cur_id = Some(task_id.trim().to_string());
@@ -772,6 +774,12 @@ impl KernelRuntime {
                 }
                 collected_tasks.push(tid.clone());
                 if let Some(snap) = st.tasks.get(&tid) {
+                    for bid in &snap.bug_ids {
+                        let clean = bid.trim();
+                        if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
+                            bug_ids.push(clean.to_string());
+                        }
+                    }
                     if let Some(ref tkid) = snap.ticket_id {
                         let clean = tkid.trim();
                         if !clean.is_empty() {
@@ -784,8 +792,6 @@ impl KernelRuntime {
                 }
             }
         }
-        let mut bug_ids: Vec<String> = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let tickets = self.list_structured_tickets(None);
         for tk in &tickets {
             let task_matched = tk

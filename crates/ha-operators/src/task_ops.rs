@@ -71,6 +71,9 @@ pub struct TaskCreateInput {
     pub depends_on: Vec<String>,
     pub write_scope: Vec<String>,
     pub images: Vec<ImageAttachment>,
+    pub bug_ids: Vec<String>,
+    pub canonical_dispatch_kind: Option<String>,
+    pub delivery_event_id: Option<String>,
 }
 
 pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result<TaskSnapshot, KernelError> {
@@ -155,6 +158,42 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
             if let Ok(v) = serde_json::to_value(&input.images) {
                 m.insert("images".into(), v);
             }
+        }
+        if !input.bug_ids.is_empty() {
+            let mut norm_bugs: Vec<Value> = Vec::new();
+            let mut seen_lower: Vec<String> = Vec::new();
+            for raw in &input.bug_ids {
+                let clean = raw.trim();
+                if !clean.is_empty() {
+                    let lower = clean.to_ascii_lowercase();
+                    if !seen_lower.contains(&lower) {
+                        seen_lower.push(lower);
+                        norm_bugs.push(Value::String(clean.to_string()));
+                    }
+                }
+            }
+            if !norm_bugs.is_empty() {
+                m.insert("bugIds".into(), Value::Array(norm_bugs));
+            }
+        }
+        if let Some(cdk) = input
+            .canonical_dispatch_kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            m.insert(
+                "canonicalDispatchKind".into(),
+                Value::String(cdk.to_string()),
+            );
+        }
+        if let Some(eid) = input
+            .delivery_event_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            m.insert("deliveryEventId".into(), Value::String(eid.to_string()));
         }
         let eff_agent = input.agent_key.clone().unwrap_or_else(|| current_owner.clone());
         m.insert("agentKey".into(), Value::String(eff_agent));

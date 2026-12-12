@@ -997,10 +997,30 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
         )
         .unwrap();
     let b_main_tid = b_main.snapshot.task_id.clone();
-    let yield_b = rt
+    let prep_deleg = rt
         .handle_kernel_tool(
             &b_main_tid,
             &b_main.snapshot,
+            &b_explicit,
+            &ToolCall {
+                call_id: "b-prep-deleg".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "上报 ProjB 就绪状态",
+                    "directive": "通知全局协调会话",
+                    "toAgentKey": DEFAULT_CEO_AGENT_KEY,
+                    "taskKind": "search",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(prep_deleg.ok, "b_main prep delegation failed: {}", prep_deleg.output);
+    let yield_b = rt
+        .handle_kernel_tool(
+            &b_main_tid,
+            &rt.get_task(&b_main_tid).unwrap().snapshot,
             &b_explicit,
             &ToolCall {
                 call_id: "b-yield".into(),
@@ -1121,8 +1141,14 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
             source_task_id: Some(b_main_tid.clone()),
             target_id: Some(b_tickets[0].ticket_id.clone()),
         }),
+        delivery_event_id: Some(format!("ev:ticket_wakeup:{}:{}:seq-1", b_explicit, b_tickets[0].ticket_id)),
         ..Default::default()
     };
+    let ceo_inputs_before = rt
+        .read_task_journal_tail(&ceo_main.snapshot.task_id, 100)
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
     let r1 = rt
         .create_task(cb_input(), true, CreateTrustLevel::Internal)
         .unwrap();
@@ -1131,16 +1157,16 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
         .unwrap();
     assert_eq!(r1.snapshot.task_id, ceo_main.snapshot.task_id);
     assert_eq!(r2.snapshot.task_id, ceo_main.snapshot.task_id);
-    let ceo_inputs: Vec<_> = rt
+    let ceo_inputs_after = rt
         .read_task_journal_tail(&ceo_main.snapshot.task_id, 100)
         .into_iter()
         .filter(|e| e.kind == "task.input")
-        .collect();
+        .count();
     assert_eq!(
-        ceo_inputs.len(),
+        ceo_inputs_after - ceo_inputs_before,
         1,
-        "duplicate collaboration return for the same correlated ticket/request must be consumed ONLY ONCE, got {} inputs",
-        ceo_inputs.len()
+        "duplicate collaboration return for the same correlated ticket/request must be consumed ONLY ONCE, got {} new inputs",
+        ceo_inputs_after - ceo_inputs_before
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -1318,6 +1344,1929 @@ async fn extra_swarm_list_and_read_project_checkpoints_deterministic_order_and_a
             .and_then(Value::as_array)
             .is_some(),
         "swarm.read MUST expose availableOperations"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+fn boot_isolated_runtime_paused(tag: &str) -> (Arc<KernelRuntime>, PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-dir-a-rem-{tag}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    (KernelRuntime::new(cfg, false), dir)
+}
+
+/// Remediation Failure Mode 1:
+/// Long-horizon ticketless execution (>150 journal events, far exceeding the legacy 60-entry tail
+/// window) MUST preserve exact business archive identity (`bugIds`) across `swarm.list`, `swarm.read`,
+/// child `Worker` inheritance, and closed-archive fail-closed validation.
+#[tokio::test]
+async fn remediation_1_long_horizon_ticketless_dispatch_preserves_archive_beyond_journal_tail() {
+    let (rt, dir) = boot_isolated_runtime_paused("long-horizon");
+    let ws_dir = dir.join("ws-rem1");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("ProjRem1", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let implicit_key = default_implicit_agent_for_project(&proj_id);
+
+    let feat = rt
+        .create_bug(
+            Some(&proj_id),
+            BugKind::Feature,
+            "长程无票业务档案持久性验证",
+            "运行超过 150 条事件后仍保持业务档案归属",
+            Some("P1"),
+            Some("user"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    let exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Main".into(),
+                directive: "triage".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+
+    let handoff = rt
+        .handle_kernel_tool(
+            &exp_main.snapshot.task_id,
+            &exp_main.snapshot,
+            &explicit_key,
+            &ToolCall {
+                call_id: "rem1-handoff".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "长程 Feature 负责人",
+                    "directive": "持续推进无票 Feature 交付",
+                    "taskKind": "feature",
+                    "bugIds": [feat.bug_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(handoff.ok, "handoff failed: {}", handoff.output);
+    let hv: Value = serde_json::from_str(&handoff.output).unwrap();
+    let imp_tid = hv["snapshot"]["taskId"].as_str().unwrap().to_string();
+    let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+    assert_eq!(imp_snap.ticket_id, None, "must be ticketless execution");
+
+    let w1_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ToolCall {
+                call_id: "rem1-w1".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "wave1-worker",
+                    "directive": "实现第一阶段代码",
+                    "role": "worker",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(w1_res.ok, "wave1 worker spawn failed: {}", w1_res.output);
+    let w1_v: Value = serde_json::from_str(&w1_res.output).unwrap();
+    let w1_tid = w1_v["snapshot"]["taskId"].as_str().unwrap().to_string();
+
+    // Append 150 journal events to BOTH `imp_tid` and `w1_tid` (exceeding 60-entry & 120-entry windows)
+    for tid in [&imp_tid, &w1_tid] {
+        let jpath = rt.store.journal_path(tid);
+        for step in 0..150u32 {
+            let mut m = BTreeMap::new();
+            m.insert("text".into(), Value::String(format!("progress step {step}")));
+            rt.store.append(&jpath, "model.text", m).unwrap();
+        }
+
+    }
+
+    let imp_snap_after = rt.get_task(&imp_tid).unwrap().snapshot;
+
+    // 1) `swarm.read` and `swarm.list` MUST still project exact `bugIds` after >150 events
+    let sr = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap_after,
+            &implicit_key,
+            &ToolCall {
+                call_id: "rem1-read".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(json!({ "taskId": w1_tid })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(sr.ok, "swarm.read failed: {}", sr.output);
+    let sr_v: Value = serde_json::from_str(&sr.output).unwrap();
+    assert_eq!(
+        sr_v["bugIds"],
+        json!([feat.bug_id]),
+        "swarm.read MUST preserve ticketless bugIds after 150+ journal events, got: {}",
+        sr.output
+    );
+
+    let sl = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap_after,
+            &implicit_key,
+            &ToolCall {
+                call_id: "rem1-list".into(),
+                name: "swarm.list".into(),
+                arguments: mk_args(json!({})),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(sl.ok);
+    let sl_v: Value = serde_json::from_str(&sl.output).unwrap();
+    let w1_row = sl_v["subagents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["taskId"].as_str() == Some(w1_tid.as_str()))
+        .expect("w1 in swarm.list");
+    assert_eq!(
+        w1_row["bugIds"],
+        json!([feat.bug_id]),
+        "swarm.list MUST preserve ticketless bugIds after 150+ journal events"
+    );
+
+    // 2) Spawning wave-2 Worker without explicit `bugIds` MUST still inherit `[feat.bug_id]`
+    let w2_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap_after,
+            &implicit_key,
+            &ToolCall {
+                call_id: "rem1-w2".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "wave2-worker",
+                    "directive": "实现第二阶段代码",
+                    "role": "worker",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        w2_res.ok,
+        "wave2 worker after 150+ events MUST inherit open Feature archive, got: {}",
+        w2_res.output
+    );
+    let w2_v: Value = serde_json::from_str(&w2_res.output).unwrap();
+    assert_eq!(w2_v["inheritedBugIds"], json!([feat.bug_id]));
+
+    // 3) Once the Feature archive closes, spawning wave-3 Worker without explicit `bugIds` MUST fail closed
+    rt.update_bug(
+        &feat.bug_id,
+        Some(BugStatus::Resolved),
+        Some("交付完成"),
+        Some("e2e passed"),
+        Some("feature resolved"),
+        None,
+        "framework-reconcile",
+    )
+    .unwrap();
+    let w3_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap_after,
+            &implicit_key,
+            &ToolCall {
+                call_id: "rem1-w3-closed".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "wave3-after-close",
+                    "directive": "已关闭档案下不应允许继续派生",
+                    "role": "worker",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !w3_res.ok,
+        "spawning worker after inherited Feature closed MUST fail closed, got: {}",
+        w3_res.output
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Remediation Failure Mode 2:
+/// Creation facts (`bugIds`, `canonicalDispatchKind`) MUST be persisted atomically inside
+/// `task.created` BEFORE `task.queued` (never appended via post-enqueue `task.updated`), and
+/// daemon cold restart MUST recover ticketless business archive lineage even after >150 events
+/// and cold-task snapshot slimming.
+#[tokio::test]
+async fn remediation_2_restart_and_pre_enqueue_persistence_preserve_ticketless_archive() {
+    let (rt, dir) = boot_isolated_runtime_paused("restart-archive");
+    let ws_dir = dir.join("ws-rem2");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("ProjRem2", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let implicit_key = default_implicit_agent_for_project(&proj_id);
+
+    let bug = rt
+        .create_bug(
+            Some(&proj_id),
+            BugKind::Bug,
+            "创建入队顺序与重启恢复验证",
+            "创建事实必须在入队前完整持久化并在重启后恢复",
+            Some("P0"),
+            Some("user"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    let exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Main".into(),
+                directive: "triage".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+
+    let handoff = rt
+        .handle_kernel_tool(
+            &exp_main.snapshot.task_id,
+            &exp_main.snapshot,
+            &explicit_key,
+            &ToolCall {
+                call_id: "rem2-handoff".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "重启恢复 Implicit Leader",
+                    "directive": "修复创建与入队顺序竞态",
+                    "taskKind": "bug",
+                    "bugIds": [bug.bug_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(handoff.ok, "handoff failed: {}", handoff.output);
+    let hv: Value = serde_json::from_str(&handoff.output).unwrap();
+    let imp_tid = hv["snapshot"]["taskId"].as_str().unwrap().to_string();
+    let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+
+    let w_res = rt
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ToolCall {
+                call_id: "rem2-worker".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "restart-worker",
+                    "directive": "执行子任务验证",
+                    "role": "worker",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(w_res.ok, "worker spawn failed: {}", w_res.output);
+    let wv: Value = serde_json::from_str(&w_res.output).unwrap();
+    let w_tid = wv["snapshot"]["taskId"].as_str().unwrap().to_string();
+
+    // Requirement 3: Verify raw journal persistence ordering on BOTH leader and worker:
+    // `task.created` MUST already carry `bugIds` and `canonicalDispatchKind` BEFORE `task.queued`,
+    // with ZERO post-enqueue `task.updated` patching `bugIds`!
+    for (tid, expected_kind) in [(&imp_tid, "bug"), (&w_tid, "debug")] {
+        let entries = rt.store.replay(&rt.store.journal_path(tid));
+        let created = entries
+            .iter()
+            .find(|e| e.kind == "task.created")
+            .expect("task.created entry");
+        let queued = entries
+            .iter()
+            .find(|e| e.kind == "task.queued")
+            .expect("task.queued entry");
+        assert!(
+            created.seq < queued.seq,
+            "task.created (seq={}) must precede task.queued (seq={})",
+            created.seq,
+            queued.seq
+        );
+        assert_eq!(
+            created.data.get("bugIds"),
+            Some(&json!([bug.bug_id])),
+            "task.created for {tid} MUST atomically persist bugIds BEFORE enqueue, got: {:?}",
+            created.data
+        );
+        assert_eq!(
+            created.data.get("canonicalDispatchKind"),
+            Some(&json!(expected_kind)),
+            "task.created for {tid} MUST atomically persist canonicalDispatchKind BEFORE enqueue, got: {:?}",
+            created.data
+        );
+        let post_queue_bug_patch = entries.iter().any(|e| {
+            e.seq > queued.seq && e.kind == "task.updated" && e.data.get("bugIds").is_some()
+        });
+        assert!(
+            !post_queue_bug_patch,
+            "MUST NOT append post-enqueue task.updated to patch bugIds on {tid}"
+        );
+    }
+
+    // Append 150 events and close `w_tid` so cold-task snapshot slimming runs on daemon restart
+    for tid in [&imp_tid, &w_tid] {
+        let jpath = rt.store.journal_path(tid);
+        for step in 0..150u32 {
+            let mut m = BTreeMap::new();
+            m.insert("text".into(), Value::String(format!("turn log {step}")));
+            rt.store.append(&jpath, "model.text", m).unwrap();
+        }
+    }
+    let mut fin = BTreeMap::new();
+    fin.insert("status".into(), json!(TaskStatus::Succeeded));
+    fin.insert("summary".into(), Value::String("worker done".into()));
+    rt.store
+        .append(&rt.store.journal_path(&w_tid), "task.finished", fin)
+        .unwrap();
+    let mut cls = BTreeMap::new();
+    cls.insert("outcome".into(), Value::String("succeeded".into()));
+    cls.insert("summary".into(), Value::String("closed".into()));
+    rt.store
+        .append(&rt.store.journal_path(&w_tid), "task.closed", cls)
+        .unwrap();
+    drop(rt);
+
+    // Cold daemon restart on the same `data_root`
+    let cfg2 = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt2 = KernelRuntime::new(cfg2, false);
+
+    assert_eq!(
+        rt2.resolve_bug_ids_for_task(&imp_tid),
+        vec![bug.bug_id.clone()],
+        "restarted runtime MUST recover ticketless bugIds on Implicit Leader"
+    );
+    assert_eq!(
+        rt2.resolve_bug_ids_for_task(&w_tid),
+        vec![bug.bug_id.clone()],
+        "restarted runtime MUST recover ticketless bugIds on cold-slimmed closed Worker"
+    );
+
+    let imp_snap2 = rt2.get_task(&imp_tid).unwrap().snapshot;
+    let sr2 = rt2
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap2,
+            &implicit_key,
+            &ToolCall {
+                call_id: "rem2-read-after-restart".into(),
+                name: "swarm.read".into(),
+                arguments: mk_args(json!({ "taskId": w_tid })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(sr2.ok);
+    let sr2_v: Value = serde_json::from_str(&sr2.output).unwrap();
+    assert_eq!(sr2_v["bugIds"], json!([bug.bug_id]));
+
+    let post_restart_worker = rt2
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap2,
+            &implicit_key,
+            &ToolCall {
+                call_id: "rem2-post-restart-spawn".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "post-restart-worker",
+                    "directive": "重启后继续无票派生子任务",
+                    "role": "worker",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        post_restart_worker.ok,
+        "post-restart Implicit Leader MUST still spawn Worker inheriting original bugIds: {}",
+        post_restart_worker.output
+    );
+    let pr_v: Value = serde_json::from_str(&post_restart_worker.output).unwrap();
+    assert_eq!(pr_v["inheritedBugIds"], json!([bug.bug_id]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Remediation Failure Mode 3:
+/// Re-delivering the SAME collaboration event across >150 intervening journal events AND across
+/// a cold daemon restart MUST be consumed idempotently ONLY ONCE (both for `WakeupRelay` lifecycle
+/// callbacks and for `swarm.send` carrying a stable `deliveryEventId`).
+#[tokio::test]
+async fn remediation_3_same_collab_event_redelivered_across_long_window_and_restart_consumed_once() {
+    let (rt, dir) = boot_isolated_runtime_paused("collab-redeliver");
+    let ws_dir = dir.join("ws-rem3");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("ProjRem3", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let implicit_key = default_implicit_agent_for_project(&proj_id);
+
+    let exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Session".into(),
+                directive: "initial".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let exp_tid = exp_main.snapshot.task_id.clone();
+
+    let imp_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit Target".into(),
+                directive: "awaiting collab".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(exp_tid.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let imp_tid = imp_task.snapshot.task_id.clone();
+
+    let y1 = rt
+        .handle_kernel_tool(
+            &exp_tid,
+            &exp_main.snapshot,
+            &explicit_key,
+            &ToolCall {
+                call_id: "rem3-yield-1".into(),
+                name: "turn.end".into(),
+                arguments: mk_args(json!({
+                    "outcome": "succeeded",
+                    "summary": "idle yielded",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(y1.ok, "turn.end failed: {}", y1.output);
+
+    // 1) First delivery of WakeupRelay callback onto `exp_tid`
+    let mk_wakeup = |p: &str, ek: &str| TaskCreateInput {
+        title: "Ticket 结案回调 [tkt-9001]".into(),
+        directive: "[跨项目 Ticket 已解决 tkt-9001] 交付物已就绪".into(),
+        project_id: Some(p.to_string()),
+        creator_id: Some("proj-remote:explicit".into()),
+        initial_owner: Some(ek.to_string()),
+        agent_key: Some(ek.to_string()),
+        ticket_id: Some("tkt-9001".into()),
+        task_category: Some(TaskCategory::WakeupRelay),
+        dispatch_purpose: Some(DispatchPurpose {
+            kind: DispatchPurposeKind::WakeupRelay,
+            source_task_id: Some("task-remote-9001".into()),
+            target_id: Some("tkt-9001".into()),
+        }),
+        delivery_event_id: Some("ev:ticket_wakeup:proj-remote:tkt-9001:seq-1".into()),
+        ..Default::default()
+    };
+    rt.create_task(
+        mk_wakeup(&proj_id, &explicit_key),
+        true,
+        CreateTrustLevel::Internal,
+    )
+    .unwrap();
+
+    // 2) First delivery of `swarm.send` with stable `deliveryEventId = "evt-swarm-send-001"` onto `imp_tid`
+    let exp_snap = rt.get_task(&exp_tid).unwrap().snapshot;
+    let send1 = rt
+        .handle_kernel_tool(
+            &exp_tid,
+            &exp_snap,
+            &explicit_key,
+            &ToolCall {
+                call_id: "rem3-send-attempt-1".into(),
+                name: "swarm.send".into(),
+                arguments: mk_args(json!({
+                    "taskId": imp_tid,
+                    "message": "请补充阶段二压测证据",
+                    "deliveryMode": "queue",
+                    "deliveryEventId": "evt-swarm-send-001",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(send1.ok, "first swarm.send failed: {}", send1.output);
+
+    // Append 160 intervening events to BOTH `exp_tid` and `imp_tid` (exceeding 120-entry tail window!)
+    for tid in [&exp_tid, &imp_tid] {
+        let jpath = rt.store.journal_path(tid);
+        for step in 0..160u32 {
+            let mut m = BTreeMap::new();
+            m.insert("text".into(), Value::String(format!("intervening event {step}")));
+            rt.store.append(&jpath, "model.text", m).unwrap();
+        }
+    }
+    let mut fin2 = BTreeMap::new();
+    fin2.insert("status".into(), json!(TaskStatus::Succeeded));
+    fin2.insert("summary".into(), Value::String("yielded again".into()));
+    rt.store
+        .append(&rt.store.journal_path(&exp_tid), "task.finished", fin2)
+        .unwrap();
+    drop(rt);
+
+    // Cold daemon restart, then redeliver BOTH identical collaboration events
+    let cfg2 = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt2 = KernelRuntime::new(cfg2, false);
+
+    rt2.create_task(
+        mk_wakeup(&proj_id, &explicit_key),
+        true,
+        CreateTrustLevel::Internal,
+    )
+    .unwrap();
+
+    let exp_snap2 = rt2.get_task(&exp_tid).unwrap().snapshot;
+    let send2 = rt2
+        .handle_kernel_tool(
+            &exp_tid,
+            &exp_snap2,
+            &explicit_key,
+            &ToolCall {
+                call_id: "rem3-send-retry-after-restart".into(),
+                name: "swarm.send".into(),
+                arguments: mk_args(json!({
+                    "taskId": imp_tid,
+                    "message": "请补充阶段二压测证据",
+                    "deliveryMode": "queue",
+                    "deliveryEventId": "evt-swarm-send-001",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(send2.ok, "redelivered swarm.send failed: {}", send2.output);
+
+    let exp_inputs = rt2
+        .store
+        .replay(&rt2.store.journal_path(&exp_tid))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    assert_eq!(
+        exp_inputs, 1,
+        "same WakeupRelay event redelivered across 160+ events & restart MUST be consumed ONCE, got {exp_inputs}"
+    );
+
+    let imp_inputs = rt2
+        .store
+        .replay(&rt2.store.journal_path(&imp_tid))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    assert_eq!(
+        imp_inputs, 1,
+        "same swarm.send deliveryEventId redelivered across 160+ events & restart MUST be consumed ONCE, got {imp_inputs}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Remediation Failure Mode 4:
+/// Two independent collaboration events carrying 100% byte-for-byte identical text content MUST
+/// BOTH be received and consumed separately (directive text hashing MUST NOT conflate distinct events).
+#[tokio::test]
+async fn remediation_4_distinct_collab_events_with_identical_content_both_consumed() {
+    let (rt, dir) = boot_isolated_runtime_paused("collab-identical-text");
+    let ws_dir = dir.join("ws-rem4");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("ProjRem4", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let implicit_key = default_implicit_agent_for_project(&proj_id);
+
+    let exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Session".into(),
+                directive: "initial".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let exp_tid = exp_main.snapshot.task_id.clone();
+
+    let imp_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit Collaborator".into(),
+                directive: "running".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(exp_tid.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let imp_tid = imp_task.snapshot.task_id.clone();
+
+    let y_init = rt
+        .handle_kernel_tool(
+            &exp_tid,
+            &rt.get_task(&exp_tid).unwrap().snapshot,
+            &explicit_key,
+            &ToolCall {
+                call_id: "rem4-yield-init".into(),
+                name: "turn.end".into(),
+                arguments: mk_args(json!({
+                    "outcome": "succeeded",
+                    "summary": "idle yielded",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(y_init.ok, "turn.end failed: {}", y_init.output);
+
+    // Case A: Two independent `comm.send(wake=true)` / session-reuse collaboration events from the
+    // exact same sender to `explicit_key` with 100% identical subject & body text.
+    for call_id in ["rem4-comm-1", "rem4-comm-2"] {
+        let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+        let res = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: call_id.into(),
+                    name: "swarm.send".into(),
+                    arguments: mk_args(json!({
+                        "toAgentKey": explicit_key,
+                        "subject": "阶段核验请求",
+                        "message": "请立即复核当前阶段产物并确认是否继续",
+                        "wake": true,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(res.ok, "{call_id} failed: {}", res.output);
+        let y_loop = rt
+            .handle_kernel_tool(
+                &exp_tid,
+                &rt.get_task(&exp_tid).unwrap().snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: format!("{call_id}-yield"),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "idle yielded",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(y_loop.ok, "turn.end failed: {}", y_loop.output);
+    }
+
+    let exp_inputs = rt
+        .store
+        .replay(&rt.store.journal_path(&exp_tid))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    assert_eq!(
+        exp_inputs, 2,
+        "two distinct collaboration events with identical directive text MUST both be consumed on Explicit, got {exp_inputs}"
+    );
+
+    // Case B: Two distinct `swarm.send(taskId=imp_tid)` calls with distinct event identities and identical message text.
+    let exp_snap = rt.get_task(&exp_tid).unwrap().snapshot;
+    for (cid, eid) in [("rem4-direct-1", "evt-A"), ("rem4-direct-2", "evt-B")] {
+        let res = rt
+            .handle_kernel_tool(
+                &exp_tid,
+                &exp_snap,
+                &explicit_key,
+                &ToolCall {
+                    call_id: cid.into(),
+                    name: "swarm.send".into(),
+                    arguments: mk_args(json!({
+                        "taskId": imp_tid,
+                        "message": "请再次执行同一回归命令汇报结果",
+                        "deliveryMode": "queue",
+                        "deliveryEventId": eid,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(res.ok, "{cid} failed: {}", res.output);
+    }
+
+    let imp_inputs = rt
+        .store
+        .replay(&rt.store.journal_path(&imp_tid))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    assert_eq!(
+        imp_inputs, 2,
+        "two distinct swarm.send events with identical message text MUST both be consumed on Implicit, got {imp_inputs}"
+    );
+
+    // Case C: Two independent collaboration callbacks referencing the same active ticket (`tkt-shared-42`)
+    // with 100% identical directive text MUST BOTH be consumed (directive-text hashing MUST NOT drop event #2!).
+    let exp_inputs_before_c = rt
+        .store
+        .replay(&rt.store.journal_path(&exp_tid))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    for round in 1..=2 {
+        let cb_distinct = TaskCreateInput {
+            title: "阶段协作回报 [tkt-shared-42]".into(),
+            directive: "子阶段核验通过，请确认下一步动作".into(),
+            project_id: Some(proj_id.clone()),
+            creator_id: Some("proj-partner:explicit".into()),
+            initial_owner: Some(explicit_key.clone()),
+            agent_key: Some(explicit_key.clone()),
+            ticket_id: Some("tkt-shared-42".into()),
+            task_category: Some(TaskCategory::WakeupRelay),
+            ..Default::default()
+        };
+        rt.create_task(cb_distinct, true, CreateTrustLevel::Internal)
+            .unwrap();
+        let y_c = rt
+            .handle_kernel_tool(
+                &exp_tid,
+                &rt.get_task(&exp_tid).unwrap().snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: format!("rem4-case-c-yield-{round}"),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "idle yielded after distinct callback",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(y_c.ok, "turn.end failed: {}", y_c.output);
+    }
+    let exp_inputs_after_c = rt
+        .store
+        .replay(&rt.store.journal_path(&exp_tid))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    assert_eq!(
+        exp_inputs_after_c - exp_inputs_before_c,
+        2,
+        "two distinct collaboration callbacks on same ticket with identical directive text MUST both be consumed, got {}",
+        exp_inputs_after_c - exp_inputs_before_c
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Remediation Failure Mode 5:
+/// Critical journal/dispatch write failures MUST NEVER produce false `"ok": true` or orphan/unowned
+/// queued tasks, and cross-project ticket compensation failures MUST propagate explicitly while
+/// preserving recovery responsibility on the uncompensated ticket.
+#[cfg(unix)]
+#[tokio::test]
+async fn remediation_5_dispatch_write_or_compensation_failure_never_reports_false_success_or_orphan_task() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (rt, dir) = boot_isolated_runtime_paused("write-fail-comp");
+    let ws_a = dir.join("ws-rem5-a");
+    let ws_b = dir.join("ws-rem5-b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+    let proj_a = rt.create_workspace("ProjRem5A", &ws_a.to_string_lossy()).projects[0].id.clone();
+    let proj_b = rt.create_workspace("ProjRem5B", &ws_b.to_string_lossy()).projects[0].id.clone();
+    let a_explicit = default_explicit_agent_for_project(&proj_a);
+    let a_implicit = default_implicit_agent_for_project(&proj_a);
+    let b_explicit = default_explicit_agent_for_project(&proj_b);
+
+    let bug_a = rt
+        .create_bug(
+            Some(&proj_a),
+            BugKind::Bug,
+            "派发写入失败原子性验证",
+            "关键持久化失败不得产生伪成功或孤儿任务",
+            Some("P0"),
+            Some("user"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    let a_leader = rt
+        .create_task(
+            TaskCreateInput {
+                title: "ProjA Implicit Leader".into(),
+                directive: "execute".into(),
+                project_id: Some(proj_a.clone()),
+                creator_id: Some(a_explicit.clone()),
+                initial_owner: Some(a_implicit.clone()),
+                agent_key: Some(a_implicit.clone()),
+                task_kind: Some(TaskKind::Debug),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let a_leader_tid = a_leader.snapshot.task_id.clone();
+
+    let b_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "ProjB Explicit Main".into(),
+                directive: "idle".into(),
+                project_id: Some(proj_b.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(b_explicit.clone()),
+                agent_key: Some(b_explicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let b_main_tid = b_main.snapshot.task_id.clone();
+    let yb = rt
+        .handle_kernel_tool(
+            &b_main_tid,
+            &b_main.snapshot,
+            &b_explicit,
+            &ToolCall {
+                call_id: "rem5-close-b".into(),
+                name: "task.close".into(),
+                arguments: mk_args(json!({
+                    "outcome": "succeeded",
+                    "summary": "initial turn settled",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(yb.ok, "task.close failed: {}", yb.output);
+
+    // Subcase 5a: Same-project `swarm.spawn` critical journal write failure -> Err, 0 orphan tasks, 0 queued
+    let tasks_dir = dir.join("tasks");
+    let tasks_before = rt.list_tasks(None).len();
+    let queued_before = rt
+        .list_tasks(None)
+        .into_iter()
+        .filter(|t| t.snapshot.status == TaskStatus::Queued)
+        .count();
+    std::fs::set_permissions(&tasks_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let a_snap = rt.get_task(&a_leader_tid).unwrap().snapshot;
+    let spawn_fail = rt
+        .handle_kernel_tool(
+            &a_leader_tid,
+            &a_snap,
+            &a_implicit,
+            &ToolCall {
+                call_id: "rem5-spawn-disk-fail".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "disk-fail-worker",
+                    "directive": "写入失败时绝不能入队",
+                    "role": "worker",
+                    "bugIds": [bug_a.bug_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    std::fs::set_permissions(&tasks_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        !spawn_fail.ok,
+        "swarm.spawn MUST fail when task journal cannot be persisted: {}",
+        spawn_fail.output
+    );
+    assert_eq!(
+        rt.list_tasks(None).len(),
+        tasks_before,
+        "failed swarm.spawn MUST NOT leave any orphan task in memory state"
+    );
+    let queued_after = rt
+        .list_tasks(None)
+        .into_iter()
+        .filter(|t| t.snapshot.status == TaskStatus::Queued)
+        .count();
+    assert_eq!(
+        queued_after,
+        queued_before,
+        "failed swarm.spawn MUST NOT enqueue any unpersisted task"
+    );
+
+    // Subcase 5b: `swarm.send` critical `task.input` write failure -> MUST NOT return false `"sent": true`
+    let leader_jpath = rt.store.journal_path(&a_leader_tid);
+    std::fs::set_permissions(&leader_jpath, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let send_fail = rt
+        .handle_kernel_tool(
+            &b_main_tid,
+            &rt.get_task(&b_main_tid).unwrap().snapshot,
+            &a_explicit,
+            &ToolCall {
+                call_id: "rem5-send-disk-fail".into(),
+                name: "swarm.send".into(),
+                arguments: mk_args(json!({
+                    "taskId": a_leader_tid,
+                    "message": "关键输入写入失败时不得假报成功",
+                    "deliveryMode": "queue",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    std::fs::set_permissions(&leader_jpath, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        !send_fail.ok,
+        "swarm.send MUST propagate task.input persistence failure instead of returning false success: {}",
+        send_fail.output
+    );
+
+    // Subcase 5c: Cross-project `swarm.spawn` task delivery failure + ticket rollback compensation failure
+    // Deterministically synchronize via POSIX FIFO at `b_main_tid/journal.jsonl`:
+    // 1. `ticket.created` writes to `tickets.jsonl` normally.
+    // 2. `create_task` attempts to append `task.reopened` to `b_main_tid/journal.jsonl` (FIFO).
+    // 3. Helper thread opens FIFO read-end, flips `tickets.jsonl` to `0o444`, and drops read-end ->
+    //    `create_task` fails with `BrokenPipe`, and `resolve_or_reject_ticket` fails with `PermissionDenied`!
+    let b_jpath = rt.store.journal_path(&b_main_tid);
+    let b_jbackup = dir.join("b_main_journal.bak");
+    std::fs::rename(&b_jpath, &b_jbackup).unwrap();
+    let fifo_status = std::process::Command::new("mkfifo")
+        .arg(&b_jpath)
+        .status()
+        .expect("run mkfifo");
+    assert!(fifo_status.success(), "mkfifo must succeed");
+
+    let tickets_jpath = dir.join("tickets.jsonl");
+    let fifo_for_thread = b_jpath.clone();
+    let tickets_for_thread = tickets_jpath.clone();
+    let a_exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "ProjA Explicit Main".into(),
+                directive: "cross-project coordinator".into(),
+                project_id: Some(proj_a.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(a_explicit.clone()),
+                agent_key: Some(a_explicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let a_exp_tid = a_exp_main.snapshot.task_id.clone();
+
+    let sync_handle = std::thread::spawn(move || {
+        // Blocks until `create_task` opens `b_jpath` (`O_WRONLY`) AFTER `ticket.created` succeeded!
+        let _reader = std::fs::File::open(&fifo_for_thread).expect("open fifo read end");
+        let _ = std::fs::set_permissions(&fifo_for_thread, std::fs::Permissions::from_mode(0o444));
+        std::fs::set_permissions(&tickets_for_thread, std::fs::Permissions::from_mode(0o444))
+            .expect("set tickets.jsonl read-only before rollback");
+        // `_reader` drops immediately -> writer fails with BrokenPipe / PermissionDenied!
+    });
+
+    let xp_comp_fail = rt
+        .handle_kernel_tool(
+            &a_exp_tid,
+            &rt.get_task(&a_exp_tid).unwrap().snapshot,
+            &a_explicit,
+            &ToolCall {
+                call_id: "rem5-xp-comp-fail".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "跨项目投递与补偿双失败验证",
+                    "directive": "验证补偿失败显式传播并保留恢复责任",
+                    "taskKind": "fast",
+                    "toAgentKey": b_explicit,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    sync_handle.join().unwrap();
+
+    // Restore files & permissions immediately
+    let _ = std::fs::set_permissions(&tickets_jpath, std::fs::Permissions::from_mode(0o644));
+    let _ = std::fs::remove_file(&b_jpath);
+    let _ = std::fs::rename(&b_jbackup, &b_jpath);
+
+    assert!(
+        !xp_comp_fail.ok,
+        "cross-project dispatch with failed delivery & failed compensation MUST return ok=false"
+    );
+    let xp_tickets = rt.list_structured_tickets(Some(&proj_b));
+    assert_eq!(
+        xp_tickets.len(),
+        1,
+        "uncompensated ticket MUST remain visible on disk for recovery"
+    );
+    let uncomp_tkt = &xp_tickets[0];
+    assert_eq!(
+        uncomp_tkt.status,
+        ha_types::TicketStatus::Open,
+        "failed rollback MUST NOT falsely mark ticket as rolled back"
+    );
+    assert!(
+        xp_comp_fail.output.contains(&uncomp_tkt.ticket_id)
+            && xp_comp_fail.output.contains("回滚补偿失败"),
+        "error MUST explicitly surface uncompensated ticket `{}` and compensation failure, got: {}",
+        uncomp_tkt.ticket_id,
+        xp_comp_fail.output
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+/// Round 3 Closure 1:
+/// Internal `Planner`, `Worker`, and `Reviewer` subagents MUST NEVER hold or inherit their
+/// parent's inbound `ticket_id` (`snap.ticket_id == None`); they inherit business archive
+/// association (`bugIds`) via parent lineage, while ONLY the standalone `Implicit` Leader binds
+/// the inbound Ticket (so closing/rejecting a leaf subagent never closes parent's inbound Ticket).
+#[tokio::test]
+async fn round3_1_internal_subagents_never_bind_or_close_parent_inbound_ticket() {
+    let (rt, dir) = boot_isolated_runtime_paused("r3-subagent-no-ticket");
+    let ws_a = dir.join("ws-r3-1a");
+    let ws_b = dir.join("ws-r3-1b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+    let proj_a = rt.create_workspace("ProjR31A", &ws_a.to_string_lossy()).projects[0].id.clone();
+    let proj_b = rt.create_workspace("ProjR31B", &ws_b.to_string_lossy()).projects[0].id.clone();
+    let a_explicit = default_explicit_agent_for_project(&proj_a);
+    let b_explicit = default_explicit_agent_for_project(&proj_b);
+    let b_implicit = default_implicit_agent_for_project(&proj_b);
+
+    let bug_b = rt
+        .create_bug(
+            Some(&proj_b),
+            BugKind::Bug,
+            "入站工单仅绑定独立 Implicit 主任务",
+            "内部 Planner/Worker/Reviewer 不得直接持有入站 Ticket",
+            Some("P1"),
+            Some("user"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    let a_exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "ProjA Explicit Main".into(),
+                directive: "delegate cross-project bug".into(),
+                project_id: Some(proj_a.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(a_explicit.clone()),
+                agent_key: Some(a_explicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let b_exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "ProjB Explicit Main".into(),
+                directive: "triage inbound ticket".into(),
+                project_id: Some(proj_b.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(b_explicit.clone()),
+                agent_key: Some(b_explicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+
+    // Public cross-project `swarm.spawn` mints inbound ticket on ProjB:explicit
+    let xp_res = rt
+        .handle_kernel_tool(
+            &a_exp_main.snapshot.task_id,
+            &a_exp_main.snapshot,
+            &a_explicit,
+            &ToolCall {
+                call_id: "r3-1-xp-mint".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "跨项目入站修复委托",
+                    "directive": "请修复 ProjB 缺陷并回传",
+                    "toAgentKey": b_explicit,
+                    "taskKind": "bug",
+                    "bugIds": [bug_b.bug_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(xp_res.ok, "cross-project delegation failed: {}", xp_res.output);
+    let inbound_tkt = rt
+        .list_structured_tickets(Some(&proj_b))
+        .into_iter()
+        .next()
+        .expect("minted inbound ticket");
+
+    // ProjB:explicit hands off `inbound_tkt` to standalone `ProjB:implicit` Leader
+    let handoff = rt
+        .handle_kernel_tool(
+            &b_exp_main.snapshot.task_id,
+            &b_exp_main.snapshot,
+            &b_explicit,
+            &ToolCall {
+                call_id: "r3-1-handoff".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "Implicit 承接入站工单",
+                    "directive": "负责入站 Ticket 全流程编排",
+                    "ticketId": inbound_tkt.ticket_id,
+                    "taskKind": "bug",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(handoff.ok, "handoff failed: {}", handoff.output);
+    let hv: Value = serde_json::from_str(&handoff.output).unwrap();
+    let imp_tid = hv["snapshot"]["taskId"].as_str().unwrap().to_string();
+    let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+    assert_eq!(
+        imp_snap.ticket_id.as_deref(),
+        Some(inbound_tkt.ticket_id.as_str()),
+        "standalone Implicit Leader MUST bind inbound ticket_id"
+    );
+    let tkt_bound = rt.list_structured_tickets(Some(&proj_b)).into_iter().find(|t| t.ticket_id == inbound_tkt.ticket_id).unwrap();
+    assert_eq!(
+        tkt_bound.linked_task_id.as_deref(),
+        Some(imp_tid.as_str()),
+        "inbound ticket linked_task_id MUST point to standalone Implicit Leader"
+    );
+
+    // Implicit spawns internal Planner, Worker, and Reviewer:
+    // NONE of them may hold `ticket_id`, while ALL of them inherit `bugIds` from parent!
+    let mut leaf_ids = Vec::new();
+    for (cid, role) in [
+        ("r3-1-planner", "planner"),
+        ("r3-1-worker", "worker"),
+        ("r3-1-reviewer", "reviewer"),
+    ] {
+        let res = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &b_implicit,
+                &ToolCall {
+                    call_id: cid.into(),
+                    name: "swarm.spawn".into(),
+                    arguments: mk_args(json!({
+                        "title": format!("leaf-{role}"),
+                        "directive": format!("run {role}"),
+                        "role": role,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(res.ok, "spawning {role} failed: {}", res.output);
+        let v: Value = serde_json::from_str(&res.output).unwrap();
+        let ltid = v["snapshot"]["taskId"].as_str().unwrap().to_string();
+        let lsnap = rt.get_task(&ltid).unwrap().snapshot;
+        assert_eq!(
+            lsnap.ticket_id, None,
+            "internal `{role}` subagent MUST NOT inherit or hold parent's inbound ticket_id"
+        );
+        assert_eq!(
+            lsnap.bug_ids,
+            vec![bug_b.bug_id.clone()],
+            "internal `{role}` subagent MUST inherit business archive association via parent task"
+        );
+        leaf_ids.push((role, ltid));
+    }
+
+    // Closing leaf subagents (e.g. Round 1 Reviewer / Worker) MUST leave parent's inbound Ticket untouched (`InProgress`)
+    for (_, ltid) in &leaf_ids {
+        rt.close_task_by_actor(ltid, &b_implicit, Some("第一轮子任务收口"))
+            .unwrap();
+    }
+    let tkt_after_leaf_close = rt.list_structured_tickets(Some(&proj_b)).into_iter().find(|t| t.ticket_id == inbound_tkt.ticket_id).unwrap();
+    assert_eq!(
+        tkt_after_leaf_close.status,
+        ha_types::TicketStatus::InProgress,
+        "closing leaf subagents MUST NEVER close or mutate parent's inbound Ticket"
+    );
+    assert_eq!(
+        tkt_after_leaf_close.linked_task_id.as_deref(),
+        Some(imp_tid.as_str())
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Round 3 Closure 2:
+/// When `task.created` has already landed on disk and post-create inbound Ticket binding
+/// (`dispatch/task/create.rs:668`) or `enqueue` (`task.queued` persistence) fails:
+/// - Runtime MUST NEVER fake a rollback by deleting `st.tasks.remove(tid)` from memory cache;
+/// - Pre-restart memory state and post-restart disk-rebuilt state MUST be 100% consistent
+///   (formal terminal `(Failed, Closed)` when journal is writable, or unqueued `Created` with
+///   explicit recovery notice when journal itself is unwritable), with ZERO queued execution and
+///   ZERO zombie parent-close deadlock after restart.
+#[cfg(unix)]
+#[tokio::test]
+async fn round3_2_post_create_ticket_bind_or_enqueue_failure_never_fakes_rollback_and_recovers_consistently() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (rt, dir) = boot_isolated_runtime_paused("r3-no-fake-rollback");
+    let ws_a = dir.join("ws-r3-2a");
+    let ws_b = dir.join("ws-r3-2b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+    let proj_a = rt.create_workspace("ProjR32A", &ws_a.to_string_lossy()).projects[0].id.clone();
+    let proj_b = rt.create_workspace("ProjR32B", &ws_b.to_string_lossy()).projects[0].id.clone();
+    let a_explicit = default_explicit_agent_for_project(&proj_a);
+    let a_implicit = default_implicit_agent_for_project(&proj_a);
+    let b_explicit = default_explicit_agent_for_project(&proj_b);
+
+    let bug_a = rt
+        .create_bug(
+            Some(&proj_a),
+            BugKind::Bug,
+            "禁止删除内存缓存伪造回滚",
+            "Ticket 绑定或入队失败后内存与重启恢复语义一致",
+            Some("P0"),
+            Some("user"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    let a_exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "ProjA Explicit Main".into(),
+                directive: "triage".into(),
+                project_id: Some(proj_a.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(a_explicit.clone()),
+                agent_key: Some(a_explicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let b_exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "ProjB Explicit Main".into(),
+                directive: "delegate to ProjA".into(),
+                project_id: Some(proj_b.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(b_explicit.clone()),
+                agent_key: Some(b_explicit.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let xp_mint = rt
+        .handle_kernel_tool(
+            &b_exp_main.snapshot.task_id,
+            &b_exp_main.snapshot,
+            &b_explicit,
+            &ToolCall {
+                call_id: "r3-2-xp-mint".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "入站待绑定工单",
+                    "directive": "测试绑定失败时的正式终态落盘",
+                    "toAgentKey": a_explicit,
+                    "taskKind": "bug",
+                    "bugIds": [bug_a.bug_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(xp_mint.ok, "xp_mint failed: {}", xp_mint.output);
+    let inbound_tkt = rt
+        .list_structured_tickets(Some(&proj_a))
+        .into_iter()
+        .next()
+        .expect("minted inbound ticket on ProjA");
+    let a_exp_tid = a_exp_main.snapshot.task_id.clone();
+
+    // --- Position A: `task.created` succeeds on disk, then `update_structured_ticket` fails ---
+    let disk_ids_before_a: HashSet<String> = rt.store.list_task_ids().into_iter().collect();
+    let tickets_jpath = dir.join("tickets.jsonl");
+    std::fs::set_permissions(&tickets_jpath, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let bind_fail = rt
+        .handle_kernel_tool(
+            &a_exp_tid,
+            &rt.get_task(&a_exp_tid).unwrap().snapshot,
+            &a_explicit,
+            &ToolCall {
+                call_id: "r3-2-ticket-bind-fail".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "绑定工单失败任务",
+                    "directive": "工单绑定失败时应正式落盘为 Failed+Closed",
+                    "ticketId": inbound_tkt.ticket_id,
+                    "taskKind": "bug",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    std::fs::set_permissions(&tickets_jpath, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        !bind_fail.ok,
+        "swarm.spawn MUST fail when inbound ticket binding fails: {}",
+        bind_fail.output
+    );
+
+    let new_disk_ids_a: Vec<String> = rt
+        .store
+        .list_task_ids()
+        .into_iter()
+        .filter(|id| !disk_ids_before_a.contains(id))
+        .collect();
+    assert_eq!(
+        new_disk_ids_a.len(),
+        1,
+        "task.created was already written to disk before ticket bind failed"
+    );
+    let aborted_tid = &new_disk_ids_a[0];
+    let mem_aborted = rt
+        .get_task(aborted_tid)
+        .expect("MUST NOT delete persisted task from memory cache to fake a rollback!")
+        .snapshot;
+    assert_eq!(
+        mem_aborted.status,
+        TaskStatus::Failed,
+        "failed post-create ticket bind MUST transition persisted task to formal Failed status"
+    );
+    assert_eq!(
+        mem_aborted.stage,
+        Some(TaskStage::Closed),
+        "failed post-create ticket bind MUST close persisted task so it never blocks parent or auto-resumes"
+    );
+    assert!(mem_aborted.error.is_some());
+
+    // --- Position B: `task.created` succeeds on disk, then `enqueue` (`task.queued`) fails ---
+    // Warm `chat/<safe_implicit>.jsonl` seq_cache, then replace with FIFO to synchronize right
+    // between `task.created` and `enqueue`!
+    rt.append_chat("system", "warmup", Some(&a_implicit), None, &[]);
+    let safe_imp: String = a_implicit
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
+        .collect();
+    let imp_chat_path = dir.join("chat").join(format!("{safe_imp}.jsonl"));
+    let chat_bak = dir.join("imp_chat.bak");
+    std::fs::rename(&imp_chat_path, &chat_bak).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&imp_chat_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let disk_ids_before_b: HashSet<String> = rt.store.list_task_ids().into_iter().collect();
+    let fifo_chat = imp_chat_path.clone();
+    let tasks_root = dir.join("tasks");
+    let known_ids = disk_ids_before_b.clone();
+    let sync_enq = std::thread::spawn(move || {
+        // Writer is frozen inside `open(fifo_chat, O_WRONLY)` right AFTER `task_create_op` persisted
+        // `tasks/<new_tid>/journal.jsonl` and BEFORE `EnqueueOrIdle` runs!
+        // Flip `tasks/<new_tid>/journal.jsonl` to `0o444` FIRST, then open `fifo_chat` (`O_RDONLY`)
+        // to release `append_chat` — guaranteeing `journal.jsonl` is already `0o444` when enqueue runs!
+        let mut flipped = false;
+        for _ in 0..2000 {
+            if let Ok(rd) = std::fs::read_dir(&tasks_root) {
+                for ent in rd.flatten() {
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    if !known_ids.contains(&name) {
+                        let jp = ent.path().join("journal.jsonl");
+                        if jp.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+                            std::fs::set_permissions(&jp, std::fs::Permissions::from_mode(0o444))
+                                .expect("flip new task journal to read-only before enqueue");
+                            flipped = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if flipped {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(flipped, "new task journal must exist on disk before append_chat opens fifo");
+        let mut reader = std::fs::File::open(&fifo_chat).expect("open chat fifo to release writer");
+        let mut sink = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut reader, &mut sink);
+    });
+
+    let enq_fail = rt
+        .handle_kernel_tool(
+            &a_exp_tid,
+            &rt.get_task(&a_exp_tid).unwrap().snapshot,
+            &a_explicit,
+            &ToolCall {
+                call_id: "r3-2-enqueue-fail".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "入队落盘失败任务",
+                    "directive": "task.queued 落盘失败时严禁伪报成功或删缓存",
+                    "ticketId": inbound_tkt.ticket_id,
+                    "taskKind": "bug",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    sync_enq.join().unwrap();
+
+    let new_disk_ids_b: Vec<String> = rt
+        .store
+        .list_task_ids()
+        .into_iter()
+        .filter(|id| !disk_ids_before_b.contains(id))
+        .collect();
+    assert_eq!(new_disk_ids_b.len(), 1);
+    let unqueued_tid = &new_disk_ids_b[0];
+
+    // Restore permissions so restart can read/recover cleanly
+    let _ = std::fs::set_permissions(
+        rt.store.journal_path(unqueued_tid),
+        std::fs::Permissions::from_mode(0o644),
+    );
+    let _ = std::fs::remove_file(&imp_chat_path);
+    let _ = std::fs::rename(&chat_bak, &imp_chat_path);
+
+    assert!(
+        !enq_fail.ok,
+        "swarm.spawn MUST fail when task.queued cannot be persisted (never swallow enqueue write failure!): {}",
+        enq_fail.output
+    );
+    assert!(
+        enq_fail.output.contains(unqueued_tid),
+        "enqueue failure after task.created MUST explicitly surface unrecovered taskId `{unqueued_tid}`, got: {}",
+        enq_fail.output
+    );
+    let mem_unqueued = rt
+        .get_task(unqueued_tid)
+        .expect("MUST NOT delete on-disk task from RAM cache!")
+        .snapshot;
+    assert_ne!(
+        mem_unqueued.status,
+        TaskStatus::Queued,
+        "failed enqueue MUST NOT mark task Queued in RAM"
+    );
+    let tkt_after_enq_fail = rt
+        .list_structured_tickets(Some(&proj_a))
+        .into_iter()
+        .find(|t| t.ticket_id == inbound_tkt.ticket_id)
+        .unwrap();
+    assert_eq!(
+        tkt_after_enq_fail.status,
+        ha_types::TicketStatus::Open,
+        "failed enqueue after ticket bind MUST revert inbound ticket status back to Open"
+    );
+
+    // Cold daemon restart: verify RAM before restart == disk-recovered snapshot after restart,
+    // and ZERO orphan tasks enter running/queued execution!
+    let pre_aborted_status = mem_aborted.status;
+    let pre_aborted_stage = mem_aborted.stage;
+    let pre_unqueued_status = mem_unqueued.status;
+    drop(rt);
+
+    let cfg2 = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt2 = KernelRuntime::new(cfg2, false);
+
+    let post_aborted = rt2.get_task(aborted_tid).expect("aborted task present after restart").snapshot;
+    assert_eq!(post_aborted.status, pre_aborted_status);
+    assert_eq!(post_aborted.stage, pre_aborted_stage);
+
+    let post_unqueued = rt2.get_task(unqueued_tid).expect("unqueued task present after restart").snapshot;
+    assert_eq!(
+        post_unqueued.status, pre_unqueued_status,
+        "pre-restart RAM status and post-restart recovered status MUST match 1-to-1"
+    );
+    assert!(
+        !matches!(post_aborted.status, TaskStatus::Queued | TaskStatus::Running)
+            && !matches!(post_unqueued.status, TaskStatus::Queued | TaskStatus::Running),
+        "neither failed-bind ({:?}) nor failed-enqueue ({:?}) task may enter execution after restart",
+        post_aborted.status,
+        post_unqueued.status
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Round 3 Closure 3:
+/// Concurrent redeliveries of the SAME `deliveryEventId` (8 tasks racing simultaneously on a
+/// `Barrier`) MUST result in strictly ONE actual business consumption (`1` `task.input` entry in
+/// RAM and on disk), remaining 100% consistent after daemon cold restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn round3_3_concurrent_same_delivery_event_id_consumed_strictly_once_and_consistent_after_restart() {
+    let (rt, dir) = boot_isolated_runtime_paused("r3-concurrent-dedupe");
+    let ws_dir = dir.join("ws-r3-3");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("ProjR33", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let implicit_key = default_implicit_agent_for_project(&proj_id);
+
+    let exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Hub".into(),
+                directive: "initial".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let exp_tid = exp_main.snapshot.task_id.clone();
+
+    let imp_child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit Sender".into(),
+                directive: "work".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(exp_tid.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let imp_tid = imp_child.snapshot.task_id.clone();
+
+    // Yield `exp_tid` so concurrent deliveries race on reopening + recording `task.input`!
+    let y = rt
+        .handle_kernel_tool(
+            &exp_tid,
+            &exp_main.snapshot,
+            &explicit_key,
+            &ToolCall {
+                call_id: "r3-3-yield".into(),
+                name: "turn.end".into(),
+                arguments: mk_args(json!({
+                    "outcome": "succeeded",
+                    "summary": "yielded waiting for concurrent callbacks",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(y.ok, "turn.end failed: {}", y.output);
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for _idx in 0..8usize {
+        let rt_c = Arc::clone(&rt);
+        let bar_c = Arc::clone(&barrier);
+        let proj_c = proj_id.clone();
+        let exp_key_c = explicit_key.clone();
+        let imp_key_c = implicit_key.clone();
+        let imp_tid_c = imp_tid.clone();
+        handles.push(tokio::spawn(async move {
+            bar_c.wait().await;
+            rt_c.create_task(
+                TaskCreateInput {
+                    title: "Ticket 结案并发重投 [tkt-777]".into(),
+                    directive: "同一交付事件的 8 路并发重投只允许一次实际消费".into(),
+                    project_id: Some(proj_c),
+                    creator_id: Some(imp_key_c),
+                    initial_owner: Some(exp_key_c.clone()),
+                    agent_key: Some(exp_key_c),
+                    ticket_id: Some("tkt-777".into()),
+                    task_category: Some(TaskCategory::WakeupRelay),
+                    dispatch_purpose: Some(DispatchPurpose {
+                        kind: DispatchPurposeKind::WakeupRelay,
+                        source_task_id: Some(imp_tid_c),
+                        target_id: Some("tkt-777".into()),
+                    }),
+                    delivery_event_id: Some("ev:ticket_wakeup:imp:tkt-777:seq-3".into()),
+                    ..Default::default()
+                },
+                true,
+                CreateTrustLevel::Internal,
+            )
+        }));
+    }
+
+    for h in handles {
+        let res = h.await.expect("join task");
+        assert!(res.is_ok(), "concurrent idempotent redelivery must succeed cleanly: {res:?}");
+    }
+
+    let inputs_before_restart = rt
+        .store
+        .replay(&rt.store.journal_path(&exp_tid))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    assert_eq!(
+        inputs_before_restart, 1,
+        "8 concurrent deliveries of the SAME deliveryEventId MUST produce strictly 1 task.input, got {inputs_before_restart}"
+    );
+
+    drop(rt);
+    let cfg2 = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt2 = KernelRuntime::new(cfg2, false);
+
+    let inputs_after_restart = rt2
+        .store
+        .replay(&rt2.store.journal_path(&exp_tid))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    assert_eq!(inputs_after_restart, 1);
+    assert_eq!(
+        rt2.get_task(&exp_tid)
+            .unwrap()
+            .snapshot
+            .consumed_delivery_ids
+            .len(),
+        1,
+        "restarted snapshot MUST preserve single consumed deliveryEventId"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Round 3 Closure 4:
+/// Because Tickets and Tasks support `Reopen` across multiple rounds, `WakeupRelay` carrying the
+/// same `(source_task_id, target_id)` does NOT have a lifetime-singleton contract:
+/// - Re-delivering Round 1's producer `delivery_event_id` (`seq-10`) is consumed ONCE;
+/// - After reopen, Round 2's settlement from the SAME `(source_task_id, target_id)` (whether
+///   carrying new producer `delivery_event_id` `seq-25` OR unkeyed) MUST be consumed as a distinct
+///   2nd delivery rather than falsely dropped by `(source_task_id, target_id)` conflation!
+#[tokio::test]
+async fn round3_4_wakeup_relay_allows_multi_round_reopen_handoffs_via_producer_event_id() {
+    let (rt, dir) = boot_isolated_runtime_paused("r3-wakeup-multiround");
+    let ws_dir = dir.join("ws-r3-4");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("ProjR34", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let implicit_key = default_implicit_agent_for_project(&proj_id);
+
+    let exp_main = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Session".into(),
+                directive: "coord".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let exp_tid = exp_main.snapshot.task_id.clone();
+
+    let imp_child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit Worker".into(),
+                directive: "multi-round".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(exp_tid.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let imp_tid = imp_child.snapshot.task_id.clone();
+
+    let yield_exp = |cid: &str| {
+        let rt_ref = Arc::clone(&rt);
+        let etid = exp_tid.clone();
+        let ekey = explicit_key.clone();
+        let cid_s = cid.to_string();
+        async move {
+            let snap = rt_ref.get_task(&etid).unwrap().snapshot;
+            let res = rt_ref
+                .handle_kernel_tool(
+                    &etid,
+                    &snap,
+                    &ekey,
+                    &ToolCall {
+                        call_id: cid_s,
+                        name: "turn.end".into(),
+                        arguments: mk_args(json!({
+                            "outcome": "succeeded",
+                            "summary": "yielded",
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(res.ok, "turn.end failed: {}", res.output);
+        }
+    };
+    yield_exp("r3-4-y0").await;
+
+    let mk_relay = |ev_id: Option<&str>| TaskCreateInput {
+        title: "Ticket 结案回调 [tkt-reopen-88]".into(),
+        directive: "[Ticket 结案回执 tkt-reopen-88] 本轮交付已完成，请验收".into(),
+        project_id: Some(proj_id.clone()),
+        creator_id: Some("proj-remote:explicit".into()),
+        initial_owner: Some(explicit_key.clone()),
+        agent_key: Some(explicit_key.clone()),
+        ticket_id: Some("tkt-reopen-88".into()),
+        task_category: Some(TaskCategory::WakeupRelay),
+        dispatch_purpose: Some(DispatchPurpose {
+            kind: DispatchPurposeKind::WakeupRelay,
+            source_task_id: Some(imp_tid.clone()),
+            target_id: Some("tkt-reopen-88".into()),
+        }),
+        delivery_event_id: ev_id.map(ToString::to_string),
+        ..Default::default()
+    };
+
+    // 1) Round 1 producer event (`seq-10`) delivered twice -> consumed ONCE
+    rt.create_task(mk_relay(Some("ev:ticket_wakeup:remote:tkt-reopen-88:10")), true, CreateTrustLevel::Internal).unwrap();
+    rt.create_task(mk_relay(Some("ev:ticket_wakeup:remote:tkt-reopen-88:10")), true, CreateTrustLevel::Internal).unwrap();
+    yield_exp("r3-4-y1").await;
+
+    // 2) Ticket reopened -> Round 2 producer event (`seq-25`) with SAME (source_task_id, target_id) & identical text -> consumed as 2nd input!
+    rt.create_task(mk_relay(Some("ev:ticket_wakeup:remote:tkt-reopen-88:25")), true, CreateTrustLevel::Internal).unwrap();
+    yield_exp("r3-4-y2").await;
+
+    // 3) Unkeyed multi-round WakeupRelay (`delivery_event_id = None`) across two reopen rounds with SAME (source_task_id, target_id) -> BOTH consumed (total 4)!
+    rt.create_task(mk_relay(None), true, CreateTrustLevel::Internal).unwrap();
+    yield_exp("r3-4-y3").await;
+    rt.create_task(mk_relay(None), true, CreateTrustLevel::Internal).unwrap();
+
+    let total_inputs = rt
+        .store
+        .replay(&rt.store.journal_path(&exp_tid))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    assert_eq!(
+        total_inputs, 4,
+        "WakeupRelay MUST deduplicate same producer event ID (1) while consuming distinct reopen rounds on same (source_task_id, target_id) (1 + 1 + 2 = 4), got {total_inputs}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

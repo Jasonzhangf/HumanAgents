@@ -10,16 +10,16 @@
 //!    zero synonym role fallbacks).
 //! 3. `validate_dispatch_archive_facts`: validates explicit or parent-inherited `Bug` / `Feature` archives
 //!    for existence, same-project scope, open status, and kind match before any side effect.
-//! 4. `evaluate_swarm_send_task_admission` + `compute_collab_delivery_correlation_key`: pre-write state
+//! 4. `evaluate_swarm_send_task_admission` + `resolve_collab_delivery_event_id`: pre-write state
 //!    admission for `swarm.send` (distinguishing `IdleYielded` from `ClosedSucceeded` with zero `task.input`
-//!    side effects on rejection) and single-consumption correlation for asynchronous collaboration returns.
+//!    side effects on rejection) and content-independent event identity for collaboration idempotency.
 
 use super::approval_policy_op::{lookup_role_scope_and_tool, resolve_role_profile_id, RoleProfileId};
 use super::error_catalog::{format_agent_error, AgentErrorCode};
 use ha_types::{
     agent_key_for_project, canonical_project_id, default_explicit_agent_for_project,
     default_implicit_agent_for_project, is_global_project, parse_canonical_agent_key, BugKind,
-    ConsoleAgentRole, DispatchPurpose, DispatchPurposeKind, SubagentRole, TaskCategory, TaskKind,
+    ConsoleAgentRole, DispatchPurpose, DispatchPurposeKind, SubagentRole, TaskKind,
     TaskSnapshot, TaskStage, TaskStatus, DEFAULT_GLOBAL_PROJECT_ID,
 };
 
@@ -855,52 +855,44 @@ pub fn evaluate_swarm_send_task_admission(
     Ok(SwarmSendTaskAction::ResumeLive)
 }
 
-/// Computes a deterministic correlation key for non-human collaboration / callback deliveries so
-/// an asynchronous collaboration return tied to a request/ticket/source_task is consumed AT MOST ONCE.
-pub fn compute_collab_delivery_correlation_key(
-    input_source: &str,
-    creator_id: Option<&str>,
-    ticket_id: Option<&str>,
-    task_category: Option<TaskCategory>,
-    dispatch_purpose: Option<&DispatchPurpose>,
-    directive: &str,
+/// Builds a deterministic structural delivery event identity (zero prose text / zero prose hashing)
+/// for collaboration deliveries, ticket settlement callbacks (`event_seq_or_id = ticket_event.seq`),
+/// child returns, and inbox relays. Aligned 1-to-1 with Direction B producers.
+pub fn build_collab_delivery_event_id(
+    channel: &str,
+    sender: &str,
+    source_id: &str,
+    event_seq_or_id: &str,
+) -> String {
+    let ch = channel.trim();
+    let snd = if sender.trim().is_empty() { "-" } else { sender.trim() };
+    let src = if source_id.trim().is_empty() { "-" } else { source_id.trim() };
+    let eid = if event_seq_or_id.trim().is_empty() {
+        "0"
+    } else {
+        event_seq_or_id.trim()
+    };
+    format!("ev:{ch}:{snd}:{src}:{eid}")
+}
+
+/// Resolves a stable, content-independent delivery event identity for asynchronous collaboration
+/// and lifecycle wakeup events (zero `directive` text hashing, zero history-window dependence):
+/// - Because Tickets (`TicketOp::Reopen`) and Tasks (`TaskOp::Reopen`) legally support multiple
+///   independent settlement/handoff rounds on the same `(source_task_id, target_id)`, `(source_task_id, target_id)`
+///   is NOT a lifetime singleton and MUST NOT be synthesized into a deduplication key.
+/// - Deduplication relies strictly on producer-supplied per-emission event identity (`explicit_delivery_id`,
+///   such as `build_collab_delivery_event_id("ticket_wakeup", actor, ticket_id, &seq.to_string())`).
+pub fn resolve_collab_delivery_event_id(
+    explicit_delivery_id: Option<&str>,
+    _input_source: &str,
+    _dispatch_purpose: Option<&DispatchPurpose>,
 ) -> Option<String> {
-    let is_human = creator_id.map(str::trim) == Some("user")
-        && task_category.unwrap_or(TaskCategory::Standard).is_standard()
-        && matches!(input_source, "chat" | "chat_reuse" | "steer" | "answer");
-    if is_human {
-        return None;
+    let id = explicit_delivery_id.map(str::trim).filter(|s| !s.is_empty())?;
+    if id.starts_with("ev:") || id.starts_with("event:") {
+        Some(id.to_string())
+    } else {
+        Some(format!("event:{id}"))
     }
-    let has_collab_marker = matches!(input_source, "ticket_wakeup" | "comm_send")
-        || task_category == Some(TaskCategory::WakeupRelay)
-        || dispatch_purpose.is_some();
-    if !has_collab_marker {
-        return None;
-    }
-    let src_tid = dispatch_purpose
-        .and_then(|d| d.source_task_id.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("-");
-    let tgt_id = dispatch_purpose
-        .and_then(|d| d.target_id.as_deref())
-        .or(ticket_id)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("-");
-    let sender = creator_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("-");
-    // Compact FNV-1a 64-bit digest of trimmed directive to disambiguate distinct messages on the same ticket
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in directive.trim().as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    Some(format!(
-        "collab:{input_source}:{sender}:{src_tid}:{tgt_id}:{hash:016x}"
-    ))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1062,6 +1054,43 @@ mod tests {
                 target_project_id: "p2".into(),
                 target_explicit_key: "p2:explicit".into(),
             }
+        );
+    }
+
+    #[test]
+    fn collab_delivery_event_id_uses_stable_event_identity_never_directive_hash() {
+        assert_eq!(
+            resolve_collab_delivery_event_id(Some("evt-101"), "comm_send", None).as_deref(),
+            Some("event:evt-101")
+        );
+        assert_ne!(
+            resolve_collab_delivery_event_id(Some("evt-101"), "comm_send", None),
+            resolve_collab_delivery_event_id(Some("evt-102"), "comm_send", None)
+        );
+        assert_eq!(
+            resolve_collab_delivery_event_id(None, "comm_send", None),
+            None,
+            "unkeyed collaboration deliveries must never hash directive text or conflate distinct events"
+        );
+        let dp = DispatchPurpose {
+            kind: DispatchPurposeKind::WakeupRelay,
+            source_task_id: Some("task-src-1".into()),
+            target_id: Some("tkt-1".into()),
+        };
+        assert_eq!(
+            resolve_collab_delivery_event_id(None, "ticket_wakeup", Some(&dp)),
+            None,
+            "WakeupRelay without producer event sequence MUST NOT conflate multi-round reopens on (source_task_id, target_id)"
+        );
+        let ev1 = build_collab_delivery_event_id("ticket_wakeup", "p2:explicit", "tkt-1", "10");
+        let ev2 = build_collab_delivery_event_id("ticket_wakeup", "p2:explicit", "tkt-1", "25");
+        assert_eq!(
+            resolve_collab_delivery_event_id(Some(&ev1), "ticket_wakeup", Some(&dp)).as_deref(),
+            Some("ev:ticket_wakeup:p2:explicit:tkt-1:10")
+        );
+        assert_ne!(
+            resolve_collab_delivery_event_id(Some(&ev1), "ticket_wakeup", Some(&dp)),
+            resolve_collab_delivery_event_id(Some(&ev2), "ticket_wakeup", Some(&dp))
         );
     }
 }
