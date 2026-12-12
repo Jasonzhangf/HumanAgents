@@ -303,22 +303,11 @@ impl KernelRuntime {
         else {
             return Ok(None);
         };
-        let parent_delivery_version = reviewed_delivery_version.unwrap_or_else(|| self
-            .store
-            .rebuild_task_snapshot(parent_tid)
-            .map(|t| t.delivery_version)
-            .or_else(|| {
-                self.read_state()
-                    .tasks
-                    .get(parent_tid)
-                    .map(|t| t.delivery_version)
-            })
-            .unwrap_or(0));
         let receipt = ha_operators::review_op::build_review_receipt_versioned(
             reviewer_snap,
             reviewer_holder,
             Some(parent_tid),
-            Some(parent_delivery_version),
+            reviewed_delivery_version,
             outcome,
             explicit_verdict,
             summary_note,
@@ -438,7 +427,7 @@ impl KernelRuntime {
         &self,
         tid: &str,
         consumer: ha_operators::review_op::AcceptanceConsumer,
-        delivery_outcome: ha_types::DeliveryOutcome,
+        delivery_outcome: Option<ha_types::DeliveryOutcome>,
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         use ha_operators::review_op::{
             adjudicate_engineering_delivery_acceptance, evaluate_review_receipt_gate_scope,
@@ -517,12 +506,18 @@ impl KernelRuntime {
             };
         }
 
+        let Some(delivery_outcome) = delivery_outcome else {
+            return EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
+                reason: format!("任务 {tid} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 验收"),
+            };
+        };
         // Orchestrator parent (e.g. Explicit/CEO) without own receipts delegates acceptance
         // verification to each of its direct engineering child tasks (`Implicit`).
         if task.review_receipts.is_empty() && !direct_eng_children.is_empty() && !has_live_children_or_delegations {
             let mut last_verified = None;
             for child_id in &direct_eng_children {
-                match self.evaluate_task_delivery_acceptance(child_id, consumer, delivery_outcome) {
+                match self.evaluate_task_delivery_acceptance(child_id, consumer, Some(delivery_outcome)) {
                     EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } => {
                         if verified_receipt.is_some() {
                             last_verified = verified_receipt;
@@ -696,7 +691,7 @@ impl KernelRuntime {
         self.evaluate_task_delivery_acceptance(
             tid,
             ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
-            ha_types::DeliveryOutcome::VerifiedDelivered,
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
         )
         .into_result()
     }

@@ -3216,6 +3216,7 @@ mod tests {
                     arguments: mk_args(json!({
                         "taskId": pid,
                         "outcome": "succeeded",
+                        "deliveryOutcome": "verified_delivered",
                         "summary": "已完成编码与独立审查",
                     })),
                 },

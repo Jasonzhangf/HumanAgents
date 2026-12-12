@@ -214,8 +214,7 @@ impl KernelRuntime {
         self.evaluate_task_delivery_acceptance(
             &task.task_id,
             ha_operators::review_op::AcceptanceConsumer::AvailableOperations,
-            task.delivery_outcome
-                .unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered),
+            task.delivery_outcome,
         )
         .into_result()
         .err()

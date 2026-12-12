@@ -288,7 +288,7 @@ impl KernelRuntime {
         self.evaluate_task_delivery_acceptance(
             task_id,
             ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
-            delivery.unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered),
+            delivery,
         )
         .into_result()
         .map_err(KernelError::Invalid)?;

@@ -432,7 +432,7 @@ pub struct EngineeringDeliveryAcceptanceFacts<'a> {
     pub requires_engineering_review: bool,
     /// Review policy from Direction A's `SWARM_DISPATCH_ADMISSION_TABLE`.
     pub dispatch_review_policy: DispatchReviewPolicy,
-    /// Structured 6-value delivery outcome (`VerifiedDelivered` by default when closing as succeeded).
+    /// Structured delivery outcome supplied by the caller or recorded on the task.
     pub delivery_outcome: DeliveryOutcome,
     /// True when the task or its engineering children modified files / hold non-empty `write_scope`.
     pub has_code_or_file_changes: bool,
@@ -710,19 +710,11 @@ pub fn adjudicate_engineering_delivery_acceptance(
             let self_signed = facts
                 .target_task_id
                 .is_some_and(|tid| rec.reviewer_task_id == tid);
-            let tgt_ok = match (facts.target_task_id, rec.reviewed_task_id.as_deref()) {
-                (Some(tid), Some(rtid)) if !rtid.trim().is_empty() => rtid == tid,
-                _ => true,
-            };
+            let tgt_ok = facts.target_task_id.is_some_and(|tid| {
+                !tid.trim().is_empty() && rec.reviewed_task_id.as_deref() == Some(tid)
+            });
             let v_ok = rec.verdict == "ok";
-            // Freshness check:
-            // - When `reviewed_delivery_version` is recorded, it must be `>= current_delivery_version`.
-            // - Historical receipts without `reviewed_delivery_version` (`None`) remain readable & valid
-            //   unless `current_delivery_version` bumped above 1 after legacy migration.
-            let fresh = match rec.reviewed_delivery_version {
-                Some(rv) => rv >= facts.current_delivery_version,
-                None => true,
-            };
+            let fresh = rec.reviewed_delivery_version == Some(facts.current_delivery_version);
             (self_signed, tgt_ok, v_ok, fresh, rf.report_fact.is_valid())
         } else {
             (false, true, false, false, false)
@@ -1147,31 +1139,32 @@ mod tests {
         });
         assert!(ok_verdict.is_allowed(), "{ok_verdict:?}");
 
-        // 2) Post-review code modification (`current_delivery_version: 3 > reviewed_delivery_version: 2`) -> REJECTED!
-        let stale_verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-            consumer: AcceptanceConsumer::TicketResolve,
-            subject_label: "tkt-p1-0001",
-            target_task_id: Some("task-eng-1"),
-            requires_engineering_review: true,
-            dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
-            delivery_outcome: DeliveryOutcome::VerifiedDelivered,
-            has_code_or_file_changes: true,
-            has_live_children_or_delegations: false,
-            current_delivery_version: 3,
-            rejected_rounds: 0,
-            latest_receipt: Some(ReceiptVerificationFact {
-                receipt: mk_rec("task-rev-1", Some("task-eng-1"), Some(2), "ok"),
-                report_fact: valid_report.clone(),
-            }),
-        });
-        assert!(matches!(
-            stale_verdict,
-            EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: EngineeringAcceptanceFailureKind::StaleDeliveryVersion,
-                ..
-            }
-        ));
-
+        // A past, missing or future version cannot attest the current delivery.
+        for version in [Some(2), None, Some(4)] {
+            let stale_verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::TicketResolve,
+                subject_label: "tkt-p1-0001",
+                target_task_id: Some("task-eng-1"),
+                requires_engineering_review: true,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                delivery_outcome: DeliveryOutcome::VerifiedDelivered,
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 3,
+                rejected_rounds: 0,
+                latest_receipt: Some(ReceiptVerificationFact {
+                    receipt: mk_rec("task-rev-1", Some("task-eng-1"), version, "ok"),
+                    report_fact: valid_report.clone(),
+                }),
+            });
+            assert!(matches!(
+                stale_verdict,
+                EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: EngineeringAcceptanceFailureKind::StaleDeliveryVersion,
+                    ..
+                }
+            ));
+        }
         // 3) Executor self-sign (`reviewer_task_id == target_task_id`) -> REJECTED!
         let self_signed = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
             consumer: AcceptanceConsumer::TaskCloseSucceeded,

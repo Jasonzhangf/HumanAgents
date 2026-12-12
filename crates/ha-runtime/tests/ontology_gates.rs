@@ -4957,6 +4957,10 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
         .unwrap();
     rt.commit_task_state_and_broadcast(&task.task_id, "task.updated", serde_json::json!({}))
         .unwrap();
+    let journal = rt.store.journal_path(&task.task_id);
+    let before = std::fs::read(&journal).unwrap();
+    assert!(rt.close_task_by_actor(&task.task_id, "user", Some("accepted")).is_err());
+    assert_eq!(std::fs::read(&journal).unwrap(), before);
     rt.close_task_by_actor_with_outcome(
         &task.task_id,
         "user",

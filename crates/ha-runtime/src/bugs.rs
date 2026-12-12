@@ -394,7 +394,7 @@ impl KernelRuntime {
                                 && self.evaluate_task_delivery_acceptance(
                                     &s.task_id,
                                     ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
-                                    outcome,
+                                    Some(outcome),
                                 ).is_allowed()
                         })
                     });

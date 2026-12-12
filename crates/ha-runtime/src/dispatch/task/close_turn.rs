@@ -71,15 +71,11 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         })?),
         None => None,
     };
-    let effective_delivery_outcome = parsed_delivery_outcome.unwrap_or_else(|| {
-        if outcome == "succeeded" {
-            target_snap
-                .delivery_outcome
-                .unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered)
-        } else {
-            ha_types::DeliveryOutcome::Rejected
-        }
-    });
+    let effective_delivery_outcome = if outcome == "succeeded" {
+        parsed_delivery_outcome.or(target_snap.delivery_outcome)
+    } else {
+        Some(ha_types::DeliveryOutcome::Rejected)
+    };
     let mut verified_review_receipt_id: Option<String> = None;
     if outcome == "succeeded" {
         let live_kids = ctx.rt.live_child_ids(tid);
@@ -167,7 +163,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         close_roles,
         outcome,
         Some(raw_summary),
-        Some(effective_delivery_outcome),
+        effective_delivery_outcome,
     ) {
         Ok(s) => {
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
