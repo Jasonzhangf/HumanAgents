@@ -1,7 +1,7 @@
 /**
  * API layer: sole owner of the daemon endpoint, token, and shared HTTP client configuration.
- * Compiles domain mutations (`POST /api/op/{resource}/{id}`) and read views (`GET /api/query/{resource}/{view}`)
- * from declarative specification tables instead of hand-written per-endpoint wrapper methods.
+ * Compiles domain mutations (`POST /api/op/{resource}/{id}`), read views (`GET /api/query/{resource}/{view}`),
+ * stateless REST routes, and ETag-cached read routes strictly from declarative specification tables.
  */
 
 import {
@@ -250,6 +250,7 @@ const defaultNode = createNodeClient(null, null);
 const requestJson = (url, options = {}) => defaultNode.requestJson(url, options);
 const anchorRequestJson = (url, options = {}) => createNodeClient(getDaemonBaseUrl(), null).requestJson(url, options);
 const post = (url, body) => requestJson(url, body === undefined ? { method: 'POST' } : { method: 'POST', body: JSON.stringify(body) });
+const put = (url, body, reqFn = requestJson) => reqFn(url, body === undefined ? { method: 'PUT' } : { method: 'PUT', body: JSON.stringify(body) });
 const patch = (url, body) => requestJson(url, { method: 'PATCH', body: JSON.stringify(body) });
 const del = (url, body) => requestJson(url, body === undefined ? { method: 'DELETE' } : { method: 'DELETE', body: JSON.stringify(body) });
 
@@ -271,17 +272,17 @@ const execOp = (resource, id, op, params = {}, options = {}) => requestJson(
   `/api/op/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
   { method: 'POST', body: JSON.stringify({ op, ...params }), ...options },
 );
-const anchorExecOp = (resource, id, op, params = {}) => anchorRequestJson(
+const anchorExecOp = (resource, id, op, params = {}, options = {}) => anchorRequestJson(
   `/api/op/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
-  { method: 'POST', body: JSON.stringify({ op, ...params }) },
+  { method: 'POST', body: JSON.stringify({ op, ...params }), ...options },
 );
 const execQuery = (resource, view, params = {}) => requestJson(buildQueryPath(resource, view, params));
 const anchorExecQuery = (resource, view, params = {}) => anchorRequestJson(buildQueryPath(resource, view, params));
 
-// Declarative `POST /api/op/{resource}/{id}` specification table:
-// [methodName, resource, idOrFn, op, bodyMapper?, anchor?]
+// @table:routes protocol=http_resource_op module=api_client
+// [methodName, resource, idOrFn, op, bodyMapper?, anchorOrOpts?]
 const idArg = (id) => id;
-const API_OP_METHOD_TABLE = [
+export const API_OP_METHOD_TABLE = [
   ['updateNodeNickname', 'node', idArg, 'update_nickname', (_id, nickname) => ({ nickname: String(nickname || '') }), true],
   ['saveSecurityVaultEntry', 'vault', idArg, 'save', (_k, payload) => payload || {}, true],
   ['deleteSecurityVaultEntry', 'vault', idArg, 'delete', null, true],
@@ -352,6 +353,7 @@ const API_OP_METHOD_TABLE = [
   ['stopAgent', 'runtime', idArg, 'stop_agent', (agentKey, reason = 'agent-cascade-stop') => ({ agentKey, reason })],
   ['setRuntimeMode', 'runtime', 'global', 'set_mode', (mode) => ({ mode })],
   ['setBusyInputMode', 'runtime', 'global', 'set_busy_input_mode', (mode) => ({ mode })],
+  ['resolveStartupGate', 'runtime', 'global', 'resolve_startup_gate', (allowInference) => ({ allowInference: Boolean(allowInference) }), { timeoutMs: 8000 }],
   ['editChatQueueItem', 'chat_queue', idArg, 'edit', (_id, text) => ({ text })],
   ['deleteChatQueueItem', 'chat_queue', idArg, 'delete'],
   ['mergeChatQueueItems', 'chat_queue', (ak) => ak || 'global', 'merge', (agentKey, ids = [], text = null) => ({ agentKey, ids, ...(text ? { text } : {}) })],
@@ -378,10 +380,10 @@ const API_OP_METHOD_TABLE = [
   ['updateDesignParticipants', 'design', idArg, 'update_participants', (_id, participants) => ({ participants })],
 ];
 
-// Declarative `GET /api/query/{resource}/{view}` specification table:
+// @table:routes protocol=http_resource_query module=api_client
 // [methodName, resource, view, queryMapper?, fallbackValue?, anchor?]
 const NO_FALLBACK = Symbol('no_fallback');
-const API_QUERY_METHOD_TABLE = [
+export const API_QUERY_METHOD_TABLE = [
   ['getSecurityVault', 'vault', 'list', null, null, true],
   ['getStartupGate', 'runtime', 'startup_gate', null, null],
   ['getClusterStatus', 'cluster', 'status', null, null],
@@ -403,9 +405,9 @@ const API_QUERY_METHOD_TABLE = [
   ['listDesigns', 'design', 'list', (projectId = '') => (projectId ? { projectId } : {}), NO_FALLBACK],
 ];
 
-// Declarative stateless REST endpoint table:
+// @table:routes protocol=http_rest module=api_client
 // [methodName, verb, pathOrBuilder, payloadOrQueryMapper?, fallbackValue?, options?]
-const API_REST_METHOD_TABLE = [
+export const API_REST_METHOD_TABLE = [
   ['getHealth', 'GET', '/api/health', null, null, { fetchOpts: { cache: 'no-store', persistentRead: true } }],
   ['getDaemonMeta', 'GET', '/api/meta', null, null, { fetchOpts: { persistentRead: true } }],
   ['getAnchorWorkspaces', 'GET', '/api/workspaces', null, NO_FALLBACK, { anchor: true, fetchOpts: { persistentRead: true } }],
@@ -462,6 +464,104 @@ const API_REST_METHOD_TABLE = [
   ['getSystemMetrics', 'GET', '/api/system/metrics'],
   ['getNodesMetrics', 'GET', '/api/nodes/metrics', null, NO_FALLBACK, { anchor: true }],
   ['getProvidersHealth', 'GET', '/api/providers/health'],
+  ['updateSystemPowerMode', 'PUT', '/api/system/power-mode', (cfg) => cfg, NO_FALLBACK, {
+    resolveRunner: (_cfg, nodeId = null, isSelf = true) => {
+      if (nodeId && !isSelf) {
+        const proxyBase = [getDaemonBaseUrl(), 'api', 'nodes', encodeURIComponent(nodeId), 'proxy'].join('/');
+        return createNodeClient(proxyBase, null).requestJson;
+      }
+      return requestJson;
+    },
+  }],
+];
+
+// @table:routes protocol=http_etag_read module=api_client
+export const API_ETAG_QUERY_TABLE = [
+  {
+    name: 'getChatHistory',
+    path: '/api/chat/history',
+    prepare: (agentKey, opts = {}) => {
+      const activeTasksOnly = opts.activeTasksOnly !== false;
+      const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
+      const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
+      const cacheKey = `${baseKey}::${agentKey || '_default'}`;
+      const cached = loadPersistedChatCache(cacheKey);
+      const query = {
+        ...(agentKey ? { agentKey } : {}),
+        ...(activeTasksOnly ? { activeTasksOnly: 'true' } : {}),
+        ...(taskLimit > 0 ? { taskLimit } : {}),
+        ...(cached?.latestSeq > 0 && cached.msgMap.size > 0 ? { sinceSeq: cached.latestSeq } : {}),
+      };
+      return { cacheKey, cached, query };
+    },
+    onNotModified: (cached) => ({
+      messages: Array.from(cached.msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)),
+      tasks: cached.tasks || [],
+      unchanged: true,
+    }),
+    onFresh: ({ cacheKey, cached, etag, data }) => {
+      const msgMap = (data?.incremental && cached) ? new Map(cached.msgMap) : new Map();
+      for (const m of (Array.isArray(data?.messages) ? data.messages : [])) {
+        if (m && Number.isFinite(Number(m.seq))) msgMap.set(Number(m.seq), m);
+      }
+      const ordered = Array.from(msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-80);
+      const trimmedMap = new Map(ordered.map((m) => [Number(m.seq), m]));
+      const latestSeq = Number(data?.latestSeq || ordered[ordered.length - 1]?.seq || 0);
+      const nextTasks = Array.isArray(data?.tasks) ? data.tasks : [];
+      savePersistedChatCache(cacheKey, { etag, latestSeq, msgMap: trimmedMap, tasks: nextTasks });
+      return { messages: ordered, tasks: nextTasks, incremental: Boolean(data?.incremental) };
+    },
+    onError: null,
+  },
+  {
+    name: 'getTasks',
+    path: '/api/tasks',
+    prepare: (opts = {}) => {
+      const statusGroup = opts.statusGroup || 'active';
+      const projectId = opts.projectId || '';
+      const limit = Number.isFinite(Number(opts.limit)) ? Number(opts.limit) : (statusGroup === 'all' ? null : 150);
+      const offset = Number.isFinite(Number(opts.offset)) ? Number(opts.offset) : 0;
+      const sinceVersion = Number.isFinite(Number(opts.sinceVersion)) ? Number(opts.sinceVersion) : null;
+      const query = {
+        ...(projectId ? { projectId } : {}),
+        ...(statusGroup && statusGroup !== 'all' ? { statusGroup } : {}),
+        ...(limit !== null && limit > 0 ? { limit } : {}),
+        ...(offset > 0 ? { offset } : {}),
+        ...(sinceVersion !== null && offset === 0 ? { sinceVersion } : {}),
+      };
+      const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
+      const cacheKey = `${baseKey}::${projectId || '*'}::${statusGroup}::${limit ?? 'all'}::${offset}`;
+      return { cacheKey, cached: tasksEtagCache.get(cacheKey), query };
+    },
+    isUnchangedData: (data) => Boolean(data?.unchanged),
+    onNotModified: (cached, data) => ({
+      tasks: cached.tasks,
+      total: cached.total,
+      hasMore: cached.hasMore,
+      tasksVersion: Number(data?.tasksVersion || cached.tasksVersion || 0),
+      unchanged: true,
+    }),
+    onFresh: ({ cacheKey, etag, data }) => {
+      const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+      const entry = {
+        etag,
+        tasks,
+        total: Number.isFinite(Number(data?.total)) ? Number(data.total) : tasks.length,
+        hasMore: Boolean(data?.hasMore),
+        tasksVersion: Number(data?.tasksVersion || 0),
+      };
+      tasksEtagCache.set(cacheKey, entry);
+      return { tasks: entry.tasks, total: entry.total, hasMore: entry.hasMore, tasksVersion: entry.tasksVersion };
+    },
+    onError: (err, cached) => {
+      if (isAbortError(err)) {
+        return { tasks: [], total: 0, hasMore: false, tasksVersion: 0, aborted: true };
+      }
+      return cached
+        ? { tasks: cached.tasks, total: cached.total, hasMore: cached.hasMore, tasksVersion: cached.tasksVersion }
+        : { tasks: [], total: 0, hasMore: false, tasksVersion: 0 };
+    },
+  },
 ];
 
 function applyFallbackResult(fallback, err) {
@@ -474,11 +574,19 @@ function applyFallbackResult(fallback, err) {
 
 function compileDeclarativeApiMethods() {
   const out = {};
-  for (const [name, resource, idSpec, op, mapBody = null, isAnchor = false] of API_OP_METHOD_TABLE) {
+  for (const [name, resource, idSpec, op, mapBody = null, anchorOrOpts = false] of API_OP_METHOD_TABLE) {
+    const isAnchor = anchorOrOpts === true || Boolean(anchorOrOpts?.anchor);
+    const timeoutMs = typeof anchorOrOpts === 'object' && anchorOrOpts ? Number(anchorOrOpts.timeoutMs || 0) : 0;
     const runner = isAnchor ? anchorExecOp : execOp;
     out[name] = (...args) => {
       const targetId = typeof idSpec === 'function' ? idSpec(...args) : idSpec;
       const body = mapBody ? mapBody(...args) : {};
+      if (timeoutMs > 0) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        return runner(resource, targetId, op, body, controller ? { signal: controller.signal } : {})
+          .finally(() => { if (timer) clearTimeout(timer); });
+      }
       return runner(resource, targetId, op, body);
     };
   }
@@ -492,8 +600,10 @@ function compileDeclarativeApiMethods() {
     };
   }
   for (const [name, verb, pathSpec, mapper = null, fallback = NO_FALLBACK, opts = {}] of API_REST_METHOD_TABLE) {
-    const reqRunner = opts.anchor ? anchorRequestJson : requestJson;
     out[name] = (...args) => {
+      const reqRunner = opts.resolveRunner
+        ? opts.resolveRunner(...args)
+        : (opts.anchor ? anchorRequestJson : requestJson);
       let url = typeof pathSpec === 'function' ? pathSpec(...args) : pathSpec;
       let p;
       if (verb === 'GET') {
@@ -502,6 +612,8 @@ function compileDeclarativeApiMethods() {
         p = reqRunner(url, opts.fetchOpts || {});
       } else if (verb === 'POST') {
         p = mapper ? post(url, mapper(...args)) : post(url);
+      } else if (verb === 'PUT') {
+        p = put(url, mapper ? mapper(...args) : undefined, reqRunner);
       } else if (verb === 'PATCH') {
         p = patch(url, mapper ? mapper(...args) : {});
       } else if (verb === 'DELETE') {
@@ -514,6 +626,23 @@ function compileDeclarativeApiMethods() {
         : p.catch((err) => applyFallbackResult(fallback, err));
     };
   }
+  for (const row of API_ETAG_QUERY_TABLE) {
+    out[row.name] = async (...args) => {
+      const { cacheKey, cached, query } = row.prepare(...args);
+      const q = encodeQueryString(query);
+      const url = q ? `${row.path}?${q}` : row.path;
+      try {
+        const { notModified, etag, data } = await fetchWithEtag(url, cached?.etag || '');
+        if ((notModified || (row.isUnchangedData && row.isUnchangedData(data))) && cached) {
+          return row.onNotModified(cached, data);
+        }
+        return row.onFresh({ cacheKey, cached, etag, data });
+      } catch (err) {
+        if (row.onError) return row.onError(err, cached);
+        throw err;
+      }
+    };
+  }
   return out;
 }
 
@@ -522,96 +651,6 @@ export const apiClient = {
   execQuery,
   ...compileDeclarativeApiMethods(),
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
-  resolveStartupGate: (allowInference) => {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
-    return execOp(
-      'runtime',
-      'global',
-      'resolve_startup_gate',
-      { allowInference: Boolean(allowInference) },
-      controller ? { signal: controller.signal } : {},
-    ).finally(() => {
-      if (timer) clearTimeout(timer);
-    });
-  },
-  getChatHistory: async (agentKey, opts = {}) => {
-    const activeTasksOnly = opts.activeTasksOnly !== false;
-    const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
-    const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
-    const cacheKey = `${baseKey}::${agentKey || '_default'}`;
-    const cached = loadPersistedChatCache(cacheKey);
-    const q = encodeQueryString({
-      ...(agentKey ? { agentKey } : {}),
-      ...(activeTasksOnly ? { activeTasksOnly: 'true' } : {}),
-      ...(taskLimit > 0 ? { taskLimit } : {}),
-      ...(cached?.latestSeq > 0 && cached.msgMap.size > 0 ? { sinceSeq: cached.latestSeq } : {}),
-    });
-    const { notModified, etag, data } = await fetchWithEtag(q ? `/api/chat/history?${q}` : '/api/chat/history', cached?.etag || '');
-    if (notModified && cached) {
-      return {
-        messages: Array.from(cached.msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)),
-        tasks: cached.tasks || [],
-        unchanged: true,
-      };
-    }
-    const msgMap = (data?.incremental && cached) ? new Map(cached.msgMap) : new Map();
-    for (const m of (Array.isArray(data?.messages) ? data.messages : [])) {
-      if (m && Number.isFinite(Number(m.seq))) msgMap.set(Number(m.seq), m);
-    }
-    const ordered = Array.from(msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-80);
-    const trimmedMap = new Map(ordered.map((m) => [Number(m.seq), m]));
-    const latestSeq = Number(data?.latestSeq || ordered[ordered.length - 1]?.seq || 0);
-    const nextTasks = Array.isArray(data?.tasks) ? data.tasks : [];
-    savePersistedChatCache(cacheKey, { etag, latestSeq, msgMap: trimmedMap, tasks: nextTasks });
-    return { messages: ordered, tasks: nextTasks, incremental: Boolean(data?.incremental) };
-  },
-  getTasks: async (opts = {}) => {
-    const statusGroup = opts.statusGroup || 'active';
-    const projectId = opts.projectId || '';
-    const limit = Number.isFinite(Number(opts.limit)) ? Number(opts.limit) : (statusGroup === 'all' ? null : 150);
-    const offset = Number.isFinite(Number(opts.offset)) ? Number(opts.offset) : 0;
-    const sinceVersion = Number.isFinite(Number(opts.sinceVersion)) ? Number(opts.sinceVersion) : null;
-    const q = encodeQueryString({
-      ...(projectId ? { projectId } : {}),
-      ...(statusGroup && statusGroup !== 'all' ? { statusGroup } : {}),
-      ...(limit !== null && limit > 0 ? { limit } : {}),
-      ...(offset > 0 ? { offset } : {}),
-      ...(sinceVersion !== null && offset === 0 ? { sinceVersion } : {}),
-    });
-    const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
-    const sliceKey = `${baseKey}::${projectId || '*'}::${statusGroup}::${limit ?? 'all'}::${offset}`;
-    const cached = tasksEtagCache.get(sliceKey);
-    try {
-      const { notModified, etag, data } = await fetchWithEtag(q ? `/api/tasks?${q}` : '/api/tasks', cached?.etag || '');
-      if ((notModified || data?.unchanged) && cached) {
-        return {
-          tasks: cached.tasks,
-          total: cached.total,
-          hasMore: cached.hasMore,
-          tasksVersion: Number(data?.tasksVersion || cached.tasksVersion || 0),
-          unchanged: true,
-        };
-      }
-      const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
-      const entry = {
-        etag,
-        tasks,
-        total: Number.isFinite(Number(data?.total)) ? Number(data.total) : tasks.length,
-        hasMore: Boolean(data?.hasMore),
-        tasksVersion: Number(data?.tasksVersion || 0),
-      };
-      tasksEtagCache.set(sliceKey, entry);
-      return { tasks: entry.tasks, total: entry.total, hasMore: entry.hasMore, tasksVersion: entry.tasksVersion };
-    } catch (err) {
-      if (isAbortError(err)) {
-        return { tasks: [], total: 0, hasMore: false, tasksVersion: 0, aborted: true };
-      }
-      return cached
-        ? { tasks: cached.tasks, total: cached.total, hasMore: cached.hasMore, tasksVersion: cached.tasksVersion }
-        : { tasks: [], total: 0, hasMore: false, tasksVersion: 0 };
-    }
-  },
   requestRawJson: async (url, opts) => {
     const resolved = /^https?:\/\//i.test(String(url || '')) ? url : buildDaemonUrl(url);
     const res = await fetch(resolved, opts);
@@ -619,14 +658,6 @@ export const apiClient = {
     return { status: res.status, data };
   },
   openEventStream: (path = '/api/events') => new EventSource(buildDaemonUrl(path)),
-  updateSystemPowerMode: (cfg, nodeId = null, isSelf = true) => {
-    const opts = { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cfg) };
-    if (nodeId && !isSelf) {
-      const proxyBase = [getDaemonBaseUrl(), 'api', 'nodes', encodeURIComponent(nodeId), 'proxy'].join('/');
-      return createNodeClient(proxyBase, null).requestJson('/api/system/power-mode', opts);
-    }
-    return requestJson('/api/system/power-mode', opts);
-  },
   getDesignDocumentUrl: (designId, download = false) => buildDaemonUrl(
     `/api/designs/${encodeURIComponent(designId)}/document${download ? '?download=1' : ''}`,
   ),

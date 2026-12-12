@@ -32,16 +32,35 @@ pub fn build_headless_router(runtime: Arc<KernelRuntime>) -> Router {
     build_router_with_options(runtime, None, Arc::new(auth::AllowAllPolicy))
 }
 
+#[derive(Clone, Copy)]
+pub enum HttpRouteMount {
+    App(fn() -> axum::routing::MethodRouter<AppState>),
+    Narrow(fn(&'static str, &AppState) -> Router),
+}
+
 pub struct HttpRouteRow {
     pub path: &'static str,
-    pub router: fn() -> axum::routing::MethodRouter<AppState>,
+    pub mount: HttpRouteMount,
 }
 
 const fn http_route(
     path: &'static str,
     router: fn() -> axum::routing::MethodRouter<AppState>,
 ) -> HttpRouteRow {
-    HttpRouteRow { path, router }
+    HttpRouteRow {
+        path,
+        mount: HttpRouteMount::App(router),
+    }
+}
+
+const fn http_narrow_route(
+    path: &'static str,
+    mount: fn(&'static str, &AppState) -> Router,
+) -> HttpRouteRow {
+    HttpRouteRow {
+        path,
+        mount: HttpRouteMount::Narrow(mount),
+    }
 }
 
 // @table:routes protocol=http_gateway module=ha_server
@@ -113,6 +132,11 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     http_route("/api/agents/{key}/state", || get(routes::api::get_agent_state)),
     http_route("/api/agents/{key}/debug-context", || get(routes::api::get_agent_debug_context)),
     http_route("/api/agents/{key}/paths", || get(routes::api::get_agent_paths)),
+    http_narrow_route("/api/approvals/inbox", |path, st| {
+        Router::new()
+            .route(path, get(routes::api::get_approvals_inbox))
+            .with_state(st.runtime.approval_inbox_query_handle())
+    }),
     http_route("/api/memory/pending", || get(routes::api::get_memory_pending)),
     http_route("/api/memory/rejection-reflection/flush", || post(routes::api::post_memory_rejection_reflection_flush)),
     http_route("/api/bugs", || get(routes::api::get_bugs).post(routes::api::post_bug)),
@@ -136,23 +160,26 @@ pub fn build_router_with_options(
     ui_root: Option<PathBuf>,
     auth_policy: Arc<dyn auth::AuthPolicy>,
 ) -> Router {
-    let approval_inbox_query = runtime.approval_inbox_query_handle();
     let state = AppState {
         runtime,
         ui_root,
         auth: auth_policy,
     };
-    let approval_inbox_router = Router::new()
-        .route("/api/approvals/inbox", get(routes::api::get_approvals_inbox))
-        .with_state(approval_inbox_query);
-    let main_router = HTTP_PROTOCOL_ROUTE_TABLE
-        .iter()
-        .fold(Router::new(), |router, row| router.route(row.path, (row.router)()))
+    let mut app_router = Router::new();
+    let mut narrow_router = Router::new();
+    for row in HTTP_PROTOCOL_ROUTE_TABLE {
+        match row.mount {
+            HttpRouteMount::App(build) => app_router = app_router.route(row.path, build()),
+            HttpRouteMount::Narrow(mount) => {
+                narrow_router = narrow_router.merge(mount(row.path, &state));
+            }
+        }
+    }
+    app_router
         .fallback(routes::ui::serve_ui_fallback)
         .with_state(state.clone())
-        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
-    main_router
-        .merge(approval_inbox_router)
+        .merge(narrow_router)
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(
             tower_http::compression::CompressionLayer::new()
                 .gzip(true)

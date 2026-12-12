@@ -81,7 +81,17 @@ test('gate_ui_server_route_parity: every /api/ endpoint in docs/ui/api/client.js
     .replace(/\{\*[^}]+\}/g, '{*}')
     .replace(/\/+$/, '');
 
-  const rawServerPatterns = [...serverSrc.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => normalize(m[1]));
+  const routeTableMatch = serverSrc.match(/pub static HTTP_PROTOCOL_ROUTE_TABLE:\s*&\[HttpRouteRow\]\s*=\s*&\[([\s\S]*?)\n\];/);
+  assert.ok(routeTableMatch, 'crates/ha-server/src/lib.rs must define HTTP_PROTOCOL_ROUTE_TABLE');
+  const outsideRouteTableSrc = serverSrc.replace(routeTableMatch[0], '');
+  const outsideApiLiterals = [...outsideRouteTableSrc.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(
+    outsideApiLiterals,
+    [],
+    `crates/ha-server/src/lib.rs must not mount or hardcode /api/ routes outside HTTP_PROTOCOL_ROUTE_TABLE: ${outsideApiLiterals.join(', ')}`,
+  );
+
+  const rawServerPatterns = [...routeTableMatch[1].matchAll(/"(\/api\/[^"]+)"/g)].map((m) => normalize(m[1]));
   const splitSegs = (p) => p.split('/').filter(Boolean);
   const parsedServerRoutes = rawServerPatterns.map(splitSegs);
 
