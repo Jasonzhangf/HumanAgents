@@ -294,35 +294,35 @@ export const CIRCUIT_STATUS_META = Object.freeze({
 
 // @table:ui object=Bug kind=bug_status_meta module=ui
 export const BUG_STATUS_META = Object.freeze({
-  open: { pending: true, closed: false, dispatchable: true },
-  reopened: { pending: true, closed: false, dispatchable: true },
-  in_progress: { pending: false, closed: false, dispatchable: false },
-  resolved: { pending: false, closed: true, dispatchable: false },
-  closed: { pending: false, closed: true, dispatchable: false },
+  open:        { pending: true,  closed: false, dispatchable: true,  label: '待处理' },
+  reopened:    { pending: true,  closed: false, dispatchable: true,  label: '已重开' },
+  in_progress: { pending: false, closed: false, dispatchable: false, label: '处理中' },
+  resolved:    { pending: false, closed: true,  dispatchable: false, label: '已解决' },
+  closed:      { pending: false, closed: true,  dispatchable: false, label: '已关闭' },
 });
 
 // @table:ui object=Ticket kind=ticket_status_meta module=ui
 export const TICKET_STATUS_META = Object.freeze({
-  open: { done: false, failed: false, cardCls: 'live' },
-  triaged: { done: false, failed: false, cardCls: 'idle' },
-  in_progress: { done: false, failed: false, cardCls: 'live' },
-  blocked: { done: false, failed: true, cardCls: 'fail' },
-  failed: { done: false, failed: true, cardCls: 'fail' },
-  rejected: { done: true, failed: true, cardCls: 'fail' },
-  resolved: { done: true, failed: false, cardCls: 'done' },
-  closed: { done: true, failed: false, cardCls: 'done' },
-  succeeded: { done: true, failed: false, cardCls: 'done' },
+  open:        { done: false, failed: false, cardCls: 'live', label: '待处理', badgeCls: 'track-waiting' },
+  triaged:     { done: false, failed: false, cardCls: 'idle', label: '已分诊', badgeCls: 'track-muted' },
+  in_progress: { done: false, failed: false, cardCls: 'live', label: '进行中', badgeCls: 'track-running' },
+  blocked:     { done: false, failed: true,  cardCls: 'fail', label: '受阻',   badgeCls: 'track-blocked' },
+  failed:      { done: false, failed: true,  cardCls: 'fail', label: '失败',   badgeCls: 'track-failed' },
+  rejected:    { done: true,  failed: true,  cardCls: 'fail', label: '已驳回', badgeCls: 'track-failed' },
+  resolved:    { done: true,  failed: false, cardCls: 'done', label: '已解决', badgeCls: 'track-done' },
+  closed:      { done: true,  failed: false, cardCls: 'done', label: '已关闭', badgeCls: 'track-muted' },
+  succeeded:   { done: true,  failed: false, cardCls: 'done', label: '已完成', badgeCls: 'track-done' },
 });
 
 // @table:ui object=PlanStep kind=plan_step_status_meta module=ui
 export const PLAN_STEP_STATUS_META = Object.freeze({
-  pending:     { openOnTerminal: true,  icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
-  in_progress: { openOnTerminal: true,  icon: '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>', badge: '' },
-  edited:      { openOnTerminal: true,  icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
-  done:        { openOnTerminal: false, icon: '<span class="plan-icon done" aria-label="已完成">✓</span>', badge: '' },
-  skipped:     { openOnTerminal: false, icon: '<span class="plan-icon removed" aria-label="任务已结束">–</span>', badge: '<span class="plan-tag removed">已结束</span>' },
-  removed:     { openOnTerminal: false, icon: '<span class="plan-icon removed" aria-label="已移除">×</span>', badge: '<span class="plan-tag removed">已移除</span>' },
-  failed:      { openOnTerminal: false, icon: '<span class="plan-icon failed" aria-label="失败">!</span>', badge: '' },
+  pending:     { openOnTerminal: true,  inProgress: false, icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
+  in_progress: { openOnTerminal: true,  inProgress: true,  icon: '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>', badge: '' },
+  edited:      { openOnTerminal: true,  inProgress: false, icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
+  done:        { openOnTerminal: false, inProgress: false, icon: '<span class="plan-icon done" aria-label="已完成">✓</span>', badge: '' },
+  skipped:     { openOnTerminal: false, inProgress: false, icon: '<span class="plan-icon removed" aria-label="任务已结束">–</span>', badge: '<span class="plan-tag removed">已结束</span>' },
+  removed:     { openOnTerminal: false, inProgress: false, icon: '<span class="plan-icon removed" aria-label="已移除">×</span>', badge: '<span class="plan-tag removed">已移除</span>' },
+  failed:      { openOnTerminal: false, inProgress: false, icon: '<span class="plan-icon failed" aria-label="失败">!</span>', badge: '' },
 });
 
 // @table:ui object=Approval kind=approval_item_meta module=ui
@@ -393,6 +393,11 @@ export function isBugDispatchable(bugOrStatus) {
   return Boolean(BUG_STATUS_META[statusOf(bugOrStatus)]?.dispatchable);
 }
 
+export function resolveBugStatusLabel(bugOrStatus) {
+  const st = statusOf(bugOrStatus).toLowerCase();
+  return (liveSchemaTables.bugStatuses[st] || BUG_STATUS_META[st])?.label || st || '待处理';
+}
+
 export function isTicketDone(ticketOrStatus) {
   return Boolean(TICKET_STATUS_META[statusOf(ticketOrStatus)]?.done);
 }
@@ -403,6 +408,17 @@ export function isTicketFailed(ticketOrStatus) {
 
 export function resolveTicketCardClass(ticketOrStatus) {
   return TICKET_STATUS_META[statusOf(ticketOrStatus)]?.cardCls || 'idle';
+}
+
+export function resolveTicketStatusBadge(ticketOrStatus) {
+  const st = statusOf(ticketOrStatus).toLowerCase();
+  const row = liveSchemaTables.ticketStatuses[st] || TICKET_STATUS_META[st];
+  if (row) return [row.label, row.badgeCls];
+  return [st || '待处理', 'track-muted'];
+}
+
+export function isPlanStepInProgress(stepOrStatus) {
+  return Boolean(PLAN_STEP_STATUS_META[statusOf(stepOrStatus)]?.inProgress);
 }
 
 export function resolvePlanStepStatus(rawStatus, isTerminalTask, terminalSucceeded) {

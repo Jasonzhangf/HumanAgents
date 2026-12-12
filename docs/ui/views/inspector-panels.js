@@ -32,9 +32,11 @@ import {
   isTicketFailed,
   renderOpButtons,
   resolveAutoDispatchPhaseMeta,
+  resolveBugStatusLabel,
   resolveTaskCardStatusClass,
   resolveTicketCardClass,
   resolveTicketKindFormMeta,
+  resolveTicketStatusBadge,
 } from '../operators/op-table.js';
 import {
   isShellWrapperTool,
@@ -72,14 +74,6 @@ const TRACE_KIND_SEMANTIC_TABLE = Object.freeze({
   'turn.detail': (d) => ({ title: '保存本轮完整可展开详情', action: d.result || d.purpose || '写入轮次详情记录' }),
 });
 
-const TICKET_STATUS_BADGE_TABLE = Object.freeze({
-  open: ['待处理', 'track-waiting'],
-  in_progress: ['进行中', 'track-running'],
-  resolved: ['已解决', 'track-done'],
-  closed: ['已关闭', 'track-muted'],
-  blocked: ['受阻', 'track-blocked'],
-});
-
 const TICKET_KIND_LABEL_TABLE = Object.freeze({
   simple: '简单任务',
   simple_task: '简单任务',
@@ -93,14 +87,6 @@ const TICKET_KIND_LABEL_TABLE = Object.freeze({
   coding: '代码开发',
   work: '工程任务',
   subticket: '子工单',
-});
-
-const BUG_STATUS_LABEL_TABLE = Object.freeze({
-  open: '待处理',
-  in_progress: '处理中',
-  reopened: '已重开',
-  resolved: '已解决',
-  closed: '已关闭',
 });
 
 const BUG_AUTOMATION_GUIDE_TABLE = Object.freeze({
@@ -552,7 +538,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
   });
 
   const structuredHtml = filteredStructuredTickets.slice(0, 80).map((tk) => {
-    const [stText, stCls] = TICKET_STATUS_BADGE_TABLE[String(tk.status || '').toLowerCase()] || [tk.status || '待处理', 'track-muted'];
+    const [stText, stCls] = resolveTicketStatusBadge(tk);
     const fromLabel = formatOwnerLabel(tk.fromAgentKey || tk.createdBy || 'user');
     const toLabel = formatOwnerLabel(tk.assigneeAgentKey || agent.key || '');
     const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
@@ -974,7 +960,7 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
               <span class="bug-sev-pill is-${esc(sev)}">${esc(sev.toUpperCase())}</span>
               ${b.kind === 'feature' ? '<span class="bug-kind-pill is-feat">FEAT</span>' : '<span class="bug-kind-pill is-bug">BUG</span>'}
               <code class="bug-id-code">${esc(b.bugId)}</code>
-              <span class="bug-status-pill is-${esc(b.status)}">${esc(BUG_STATUS_LABEL_TABLE[b.status] || b.status)}</span>
+              <span class="bug-status-pill is-${esc(b.status)}">${esc(resolveBugStatusLabel(b))}</span>
               ${b.reopenCount > 0 ? `<span class="bug-reopen-pill">重开 ${b.reopenCount} 次</span>` : ''}
               <strong class="bug-card-title">${esc(b.title)}</strong>
             </div>

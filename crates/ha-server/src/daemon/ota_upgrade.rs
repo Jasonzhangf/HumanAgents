@@ -120,13 +120,10 @@ pub(super) fn write_release_manifest(
     data_root: &Path,
     manifest: &DaemonReleaseManifest,
 ) -> Result<(), String> {
-    let dir = releases_dir(data_root);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create releases dir: {e}"))?;
+    let path = releases_dir(data_root).join("manifest.json");
     let body = serde_json::to_string_pretty(manifest)
         .map_err(|e| format!("failed to serialize release manifest: {e}"))?;
-    let tmp = dir.join(format!("manifest.json.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, body).map_err(|e| format!("failed to write temp manifest: {e}"))?;
-    std::fs::rename(&tmp, dir.join("manifest.json"))
+    ha_types::atomic_write_str(&path, &body)
         .map_err(|e| format!("failed to commit release manifest: {e}"))
 }
 

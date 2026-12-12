@@ -675,18 +675,18 @@ test('gate_ui_status_meta_single_source_parity: status_projection_op.rs *_UI_STA
   // 1. Bug statuses 1-to-1
   const bugMap = {};
   for (const m of extractBlock('BUG_UI_STATUS_META_TABLE').matchAll(
-    /BugUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*pending:\s*(true|false),\s*closed:\s*(true|false),\s*dispatchable:\s*(true|false)\s*,?\s*\}/g,
+    /BugUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*pending:\s*(true|false),\s*closed:\s*(true|false),\s*dispatchable:\s*(true|false),\s*label:\s*"([^"]+)"\s*,?\s*\}/g,
   )) {
-    bugMap[m[1]] = { pending: m[2] === 'true', closed: m[3] === 'true', dispatchable: m[4] === 'true' };
+    bugMap[m[1]] = { pending: m[2] === 'true', closed: m[3] === 'true', dispatchable: m[4] === 'true', label: m[5] };
   }
   assert.deepEqual(bugMap, { ...opTable.BUG_STATUS_META });
 
   // 2. Ticket statuses 1-to-1
   const ticketMap = {};
   for (const m of extractBlock('TICKET_UI_STATUS_META_TABLE').matchAll(
-    /TicketUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*done:\s*(true|false),\s*failed:\s*(true|false),\s*card_cls:\s*"([^"]+)"\s*,?\s*\}/g,
+    /TicketUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*done:\s*(true|false),\s*failed:\s*(true|false),\s*card_cls:\s*"([^"]+)",\s*label:\s*"([^"]+)",\s*badge_cls:\s*"([^"]+)"\s*,?\s*\}/g,
   )) {
-    ticketMap[m[1]] = { done: m[2] === 'true', failed: m[3] === 'true', cardCls: m[4] };
+    ticketMap[m[1]] = { done: m[2] === 'true', failed: m[3] === 'true', cardCls: m[4], label: m[5], badgeCls: m[6] };
   }
   assert.deepEqual(ticketMap, { ...opTable.TICKET_STATUS_META });
 
@@ -799,4 +799,61 @@ test('gate_ui_store_single_schema_and_sse_tables: UI_STORE_SCHEMA_TABLE is sole 
     !syncSrc.includes("deltaAction === 'patch_task'"),
     'runtime-sync.js must not branch on procedural if/else deltaAction chains',
   );
+
+  // Enforce ZERO undeclared state.<prop> = ... mutations across all UI modules importing store.js state,
+  // and ZERO raw domain `.status === '...'` / `.status !== '...'` bypasses outside op-table.js / status-selector.js.
+  const walkDir = (dir, pred) => {
+    const out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...walkDir(full, pred));
+      else if (ent.isFile() && pred(full)) out.push(full);
+    }
+    return out;
+  };
+  const uiFiles = walkDir(path.join(ROOT, 'docs/ui'), (f) => f.endsWith('.js'));
+  const undeclaredWrites = [];
+  const rawStatusBypasses = [];
+  for (const abs of uiFiles) {
+    const rel = path.relative(ROOT, abs);
+    const txt = fs.readFileSync(abs, 'utf8');
+    if (/import\s*\{[^}]*\bstate\b[^}]*\}\s*from\s*['"][^'"]*state\/store\.js['"]/.test(txt)) {
+      for (const m of txt.matchAll(/\bstate\.([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)/g)) {
+        if (!seenKeys.has(m[1])) undeclaredWrites.push(`${rel}: state.${m[1]}`);
+      }
+    }
+    if (rel !== 'docs/ui/operators/op-table.js' && rel !== 'docs/ui/operators/status-selector.js') {
+      const lines = txt.split('\n');
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        const sm = line.match(/\.status\s*(?:===|!==)\s*['"]([a-z_]+)['"]/);
+        if (sm && sm[1] !== 'fulfilled' && sm[1] !== 'rejected') {
+          rawStatusBypasses.push(`${rel}:${i + 1}: ${line.trim()}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(
+    undeclaredWrites,
+    [],
+    `All global store mutations must be declared in UI_STORE_SCHEMA_TABLE, found undeclared writes: ${undeclaredWrites.join(', ')}`,
+  );
+  assert.deepEqual(
+    rawStatusBypasses,
+    [],
+    `All domain status checks in UI must go through op-table.js / status-selector.js predicates, found raw checks: ${rawStatusBypasses.join(' | ')}`,
+  );
+
+  // Enforce single shared Base64 implementation in crates/ha-types/src/codec.rs (zero duplicate hand-rolled base64 encoders).
+  const rustFiles = walkDir(path.join(ROOT, 'crates'), (f) => f.endsWith('.rs'));
+  const dupBase64 = [];
+  for (const abs of rustFiles) {
+    const rel = path.relative(ROOT, abs);
+    if (rel === 'crates/ha-types/src/codec.rs') continue;
+    const prod = stripRustTests(fs.readFileSync(abs, 'utf8'));
+    if (/\bfn\s+(?:encode_base64|base64_encode|base64url_encode|base64_decode|base64url_decode)\b/.test(prod)) {
+      dupBase64.push(rel);
+    }
+  }
+  assert.deepEqual(dupBase64, [], `Base64 codec must exist solely in ha-types::codec, found duplicates: ${dupBase64.join(', ')}`);
 });

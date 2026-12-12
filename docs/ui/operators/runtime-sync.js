@@ -12,6 +12,7 @@ import {
   resolveSseWindowEvent,
 } from './ui-route-table.js';
 import { isAbortError } from '../api/client.js';
+import { isSystemPermissionGranted } from './op-table.js';
 import { commitUiStateDelta } from './ui-state-dag.js';
 import { formatElapsed } from './checkpoint-view.js';
 import { tickLiveActivityTimers } from './task-activity.js';
@@ -820,7 +821,7 @@ export function createRuntimeSyncController({
       if (!hasSetupParam && Boolean(window.__HA_CLIENT_BOOTSTRAP__?.capabilities?.remoteUiOnly)) return;
       const perms = await apiClient.getDaemonPermissions().catch(() => null);
       const pendingRequiredCount = Array.isArray(perms?.items)
-        ? perms.items.filter((it) => it?.required && it?.status !== 'granted').length
+        ? perms.items.filter((it) => it?.required && !isSystemPermissionGranted(it)).length
         : (perms?.pendingSystemCount || 0);
       if (pendingRequiredCount === 0) {
         if (hasSetupParam && typeof window.history?.replaceState === 'function') {

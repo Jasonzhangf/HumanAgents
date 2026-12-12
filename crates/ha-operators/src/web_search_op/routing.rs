@@ -81,14 +81,10 @@ pub fn save_search_route_memory(
     mem: &SearchRouteMemory,
 ) -> Result<PathBuf, String> {
     let path = search_route_memory_path(data_root);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("failed to create memory dir: {e}"))?;
-    }
-    let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_string_pretty(mem)
         .map_err(|e| format!("failed to serialize search route memory: {e}"))?;
-    fs::write(&tmp, body).map_err(|e| format!("failed to write temp search route memory: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("failed to commit search route memory: {e}"))?;
+    ha_types::atomic_write_str(&path, &body)
+        .map_err(|e| format!("failed to commit search route memory: {e}"))?;
     Ok(path)
 }
 

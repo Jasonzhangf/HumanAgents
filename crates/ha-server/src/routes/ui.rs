@@ -377,10 +377,6 @@ pub fn serve_static_with_cache(
     }
 }
 
-pub fn serve_static(ui_root: &PathBuf, file: &str, content_type: &'static str) -> Response {
-    serve_static_with_cache(ui_root, file, content_type, None, false)
-}
-
 pub async fn serve_index(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
@@ -473,7 +469,7 @@ pub async fn serve_update_artifact(
     } else {
         "application/octet-stream"
     };
-    serve_static(&updates_dir, &file, content_type)
+    serve_static_with_cache(&updates_dir, &file, content_type, None, false)
 }
 
 #[cfg(test)]

@@ -29,6 +29,11 @@ source_paths:
 | RuntimeGovernanceState | scopeKey | ~/.humanagent/runtime-settings.json, safety-guard.json, permissions-setup.json & memory-audit/policy-mutations.jsonl | RuntimeState.{sandbox_mode,safety_guard,policy_overrides} | crates/ha-runtime/src/lib.rs | yes |
 | PowerAndMetricsState | epochMs | ~/.humanagent/power-mode.json & stats/ | RuntimeState.{power_mode,latest_system_metrics} | crates/ha-runtime/src/system_metrics.rs | yes |
 | MachineVault | deviceKey | ~/.humanagent/security/machine-vault.json | RedactedMachineVaultEntry, GET /api/query/vault/list | crates/ha-operators/src/vault_op.rs | no |
-| Gateway | instanceId | ~/.humanagent/qqbot/state/gateway-status.json | GET /api/query/qqbot/status & credentials/bot-profiles | crates/ha-runtime/src/qqbot_native.rs | yes |
+| Gateway | instanceId | ~/.humanagent/qqbot/state/{gateway-status,credentials,active-bot,bot-profiles,target,pairing,qr-session,ref-index}.json & {inbox,send-receipts}.jsonl | GET /api/query/qqbot/status & native WebSocket channel state | crates/ha-runtime/src/qqbot_native.rs | yes |
 | BrowserArbitrator | sessionId | RuntimeState.browser_bridge.sessions | zterm input gate, /api/browser/nodes | crates/ha-runtime/src/browser_bridge | yes |
 | Workspace | projectId | ~/.humanagent/workspaces.json | RuntimeState.workspaces, Agent project scope | crates/ha-runtime/src/workspace | no |
+| MemoryReconcileLedger | conflictId | ~/.humanagent/memory/reconcile.jsonl & memory-audit/deferred-failures.jsonl | GET /api/query/memory/reconcile conflict adjudication & deferred retries | crates/ha-runtime/src/memory/reconcile.rs | yes |
+| DaemonReleaseManifest | releaseId | ~/.humanagent/releases/manifest.json & releases/artifacts/ | GET /api/daemon/update/status, pendingRelease & LKG rollback chain | crates/ha-server/src/daemon/ota_upgrade.rs | yes |
+| KernelTomlConfig | sectionKey | ~/.humanagent/config.toml & internal.toml | RuntimeState.{provider_pool,subagent_defaults,default_provider_id} | crates/ha-config/src/loader | no |
+| CodeIntelAndErrorSamples | sampleId | ~/.humanagent/index/code-intel.jsonl & error-samples/index.jsonl | In-process code.query symbol index & redacted terminal error samples | crates/ha-operators/src/error_sample_op.rs | no |
+| AgentAllowedPathsAndNicknames | agentOrNodeKey | ~/.humanagent/agents/<key>/allowed-paths.json & node-nicknames.json | /api/agents/{key}/paths sandbox grants & cluster node labels | crates/ha-runtime/src/workspace/sync.rs | no |

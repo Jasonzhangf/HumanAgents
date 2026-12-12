@@ -69,15 +69,8 @@ pub fn save_machine_vault(data_root: &Path, store: &MachineVaultStore) -> Result
     }
     let body = serde_json::to_string_pretty(store)
         .map_err(|e| format!("failed to serialize machine vault: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, body).map_err(|e| format!("failed to write temp vault: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("failed to commit machine vault: {e}"))?;
-    Ok(())
+    ha_types::atomic_write_bytes_with_mode(&path, body.as_bytes(), Some(0o600))
+        .map_err(|e| format!("failed to commit machine vault: {e}"))
 }
 
 pub fn list_vault_entries_redacted(store: &MachineVaultStore) -> Vec<RedactedMachineVaultEntry> {
@@ -160,37 +153,7 @@ pub fn redact_secrets_from_output(output: &str, secrets: &[&str]) -> String {
     scrubbed
 }
 
-/// Zero-dependency RFC 4648 standard base64 encoder for embedding screenshot context data URLs.
-pub fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    let mut chunks = input.chunks_exact(3);
-    for chunk in &mut chunks {
-        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        out.push(TABLE[(n & 0x3f) as usize] as char);
-    }
-    match chunks.remainder() {
-        [a] => {
-            let n = (*a as u32) << 16;
-            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-            out.push('=');
-            out.push('=');
-        }
-        [a, b] => {
-            let n = ((*a as u32) << 16) | ((*b as u32) << 8);
-            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-            out.push('=');
-        }
-        _ => {}
-    }
-    out
-}
+pub use ha_types::base64_encode as encode_base64;
 
 #[cfg(test)]
 mod tests {
