@@ -648,6 +648,19 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("fs.open", "human_ui_only", &[opt("path", Str, ""), opt("cwd", Str, "")]),
     http_op("zterm.login", "human_ui_only", &[opt("relayBaseUrl", Str, ""), opt("username", Str, ""), opt("password", Str, "")]),
     http_op("zterm.logout", "human_ui_only", &[]),
+    http_op("daemon.apply_update_restart", "human_ui_only", &[]),
+    http_op("provider.upsert", "human_ui_only", &[]),
+    http_op("provider.set_defaults", "human_ui_only", &[]),
+    http_op("workspace.create", "cwd_required", &[opt("name", Str, ""), req("cwd", Str, ""), opt("machineId", Str, ""), opt("machineName", Str, ""), opt("workspaceId", Str, ""), opt("projectId", Str, ""), opt("projectName", Str, ""), opt("createIfMissing", Bool, "")]),
+    http_op("workspace.update", "human_ui_only", &[opt("name", Str, ""), opt("cwd", Str, "")]),
+    http_op("workspace.delete", "human_ui_only", &[]),
+    http_op("workspace.create_project", "human_ui_only", &[opt("name", Str, "")]),
+    http_op("project.update", "human_ui_only", &[opt("name", Str, ""), opt("cwd", Str, ""), opt("autoAuditEnabled", Bool, ""), opt("autoAuditBugThreshold", Int, ""), opt("autoDispatchBugsEnabled", Bool, ""), opt("autoDispatchIdleThreshold", Int, ""), opt("autoDispatchCooldownSecs", Int, "")]),
+    http_op("project.delete", "human_ui_only", &[]),
+    http_op("bug.create", "human_ui_only", &[opt("projectId", Str, ""), opt("kind", Str, ""), opt("title", Str, ""), opt("description", Str, ""), opt("severity", Str, ""), opt("source", Str, ""), opt("tags", StrArray, ""), opt("evidence", StrArray, "")]),
+    http_op("memory.flush_rejection_reflection", "human_only_law", &[]),
+    http_op("qqbot.send", "human_ui_only", &[opt("text", Str, ""), opt("imagePath", Str, ""), opt("filePath", Str, ""), opt("fileName", Str, "")]),
+    http_op("system.set_power_mode", "human_ui_only", &[]),
 ];
 
 /// Resolves an operation contract row by canonical `name` OR any registered legacy `aliases`.

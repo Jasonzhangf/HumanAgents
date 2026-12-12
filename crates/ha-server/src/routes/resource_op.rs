@@ -891,6 +891,99 @@ fn op_zterm_logout(st: AppState, _id: String, _body: Value) -> RouteFuture {
     })
 }
 
+fn op_daemon_apply_update_restart(st: AppState, _id: String, _body: Value) -> RouteFuture {
+    Box::pin(async move { crate::node_proxy::post_daemon_update_apply_restart(State(st)).await })
+}
+
+fn op_provider_upsert(st: &AppState, _: &str, body: &Value) -> Result<Value, String> {
+    let entry: ha_config::ProviderPoolEntry = parse_body(body)?;
+    st.runtime.upsert_provider_pool_entry(entry).map_err(err_str)
+}
+
+fn op_provider_set_defaults(st: AppState, _id: String, body: Value) -> RouteFuture {
+    Box::pin(async move {
+        let req: super::providers::ProviderDefaultsReq = match parse_body(&body) {
+            Ok(r) => r,
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
+        };
+        super::providers::post_provider_defaults(State(st), Json(req)).await
+    })
+}
+
+fn op_workspace_create(st: AppState, _id: String, body: Value) -> RouteFuture {
+    Box::pin(async move {
+        let req: super::system::CreateWorkspaceBody = match parse_body(&body) {
+            Ok(r) => r,
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
+        };
+        super::system::post_workspace(State(st), Json(req)).await
+    })
+}
+
+fn op_workspace_update(st: AppState, id: String, body: Value) -> RouteFuture {
+    Box::pin(async move {
+        let req: super::system::UpdateWorkspaceBody = match parse_body(&body) {
+            Ok(r) => r,
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
+        };
+        super::system::patch_workspace(State(st), AxumPath(id), Json(req)).await
+    })
+}
+
+fn op_workspace_delete(st: AppState, id: String, _body: Value) -> RouteFuture {
+    Box::pin(async move { super::system::delete_workspace(State(st), AxumPath(id)).await })
+}
+
+fn op_workspace_create_project(st: AppState, id: String, body: Value) -> RouteFuture {
+    Box::pin(async move {
+        let req: super::system::CreateProjectBody = match parse_body(&body) {
+            Ok(r) => r,
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
+        };
+        super::system::post_workspace_project(State(st), AxumPath(id), Json(req)).await
+    })
+}
+
+fn op_project_update(st: AppState, id: String, body: Value) -> RouteFuture {
+    Box::pin(async move {
+        let req: super::system::UpdateProjectBody = match parse_body(&body) {
+            Ok(r) => r,
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
+        };
+        super::system::patch_project(State(st), AxumPath(id), Json(req)).await
+    })
+}
+
+fn op_project_delete(st: AppState, id: String, _body: Value) -> RouteFuture {
+    Box::pin(async move { super::system::delete_project(State(st), AxumPath(id)).await })
+}
+
+fn op_bug_create_http(st: AppState, _id: String, body: Value) -> RouteFuture {
+    Box::pin(async move { super::tickets_bugs::post_bug(State(st), Json(body)).await })
+}
+
+fn op_memory_flush_rejection_reflection(st: AppState, _id: String, _body: Value) -> RouteFuture {
+    Box::pin(async move {
+        super::memory::post_memory_rejection_reflection_flush(State(st))
+            .await
+            .into_response()
+    })
+}
+
+fn op_qqbot_send_http(st: AppState, _id: String, body: Value) -> RouteFuture {
+    Box::pin(async move { super::patrol_cluster::post_qqbot_send(State(st), Json(body)).await })
+}
+
+fn op_system_set_power_mode(st: AppState, _id: String, body: Value) -> RouteFuture {
+    Box::pin(async move {
+        let cfg: ha_operators::system_metrics_op::PowerModeConfig = match parse_body(&body) {
+            Ok(r) => r,
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
+        };
+        super::system::put_system_power_mode(State(st), Json(cfg)).await
+    })
+}
+
 // @table:routes protocol=http_resource_op module=http_api
 pub static RESOURCE_OP_ROUTES: &[ResourceOpRouteRow] = &[
     op_row("task.stop", Async(op_task_stop)),
@@ -990,6 +1083,19 @@ pub static RESOURCE_OP_ROUTES: &[ResourceOpRouteRow] = &[
     op_row("fs.open", SyncResp(op_fs_open)),
     op_row("zterm.login", Async(op_zterm_login)),
     op_row("zterm.logout", Async(op_zterm_logout)),
+    op_row("daemon.apply_update_restart", Async(op_daemon_apply_update_restart)),
+    op_row("provider.upsert", SyncOk(op_provider_upsert)),
+    op_row("provider.set_defaults", Async(op_provider_set_defaults)),
+    op_row("workspace.create", Async(op_workspace_create)),
+    op_row("workspace.update", Async(op_workspace_update)),
+    op_row("workspace.delete", Async(op_workspace_delete)),
+    op_row("workspace.create_project", Async(op_workspace_create_project)),
+    op_row("project.update", Async(op_project_update)),
+    op_row("project.delete", Async(op_project_delete)),
+    op_row("bug.create", Async(op_bug_create_http)),
+    op_row("memory.flush_rejection_reflection", Async(op_memory_flush_rejection_reflection)),
+    op_row("qqbot.send", Async(op_qqbot_send_http)),
+    op_row("system.set_power_mode", Async(op_system_set_power_mode)),
 ];
 
 pub fn export_resource_op_routes_json() -> Value {
@@ -1218,6 +1324,136 @@ mod tests {
         .await;
         assert_eq!(st_bre, StatusCode::OK);
         assert_eq!(body_bre["bug"]["status"], "reopened");
+
+        // Workspace, Project, Bug create, Memory flush, and System power-mode unified /api/op end-to-end
+        let ws2_dir = dir.join("ws2");
+        std::fs::create_dir_all(&ws2_dir).unwrap();
+        let (st_wsc, body_wsc) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("workspace".into(), "new".into())),
+                Json(json!({
+                    "op": "create",
+                    "name": "Unified Op WS",
+                    "cwd": ws2_dir.to_string_lossy()
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_wsc, StatusCode::OK);
+        let ws2_id = body_wsc["workspace"]["id"].as_str().unwrap().to_string();
+
+        let (st_wsu, body_wsu) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("workspace".into(), ws2_id.clone())),
+                Json(json!({ "op": "update", "name": "Renamed Unified WS" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_wsu, StatusCode::OK);
+        assert_eq!(body_wsu["workspace"]["name"], "Renamed Unified WS");
+
+        let (st_pjc, body_pjc) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("workspace".into(), ws2_id.clone())),
+                Json(json!({ "op": "create_project", "name": "SubProj B6" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_pjc, StatusCode::OK);
+        let p2_id = body_pjc["id"].as_str().unwrap().to_string();
+
+        let (st_pju, body_pju) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("project".into(), p2_id.clone())),
+                Json(json!({ "op": "update", "name": "Renamed SubProj B6" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_pju, StatusCode::OK);
+        assert_eq!(body_pju["project"]["name"], "Renamed SubProj B6");
+
+        let (st_bgc, body_bgc) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("bug".into(), "new".into())),
+                Json(json!({
+                    "op": "create",
+                    "projectId": p2_id,
+                    "kind": "bug",
+                    "title": "Unified bug.create route check",
+                    "description": "Created via /api/op/bug/new",
+                    "severity": "p2"
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_bgc, StatusCode::OK);
+        assert_eq!(body_bgc["ok"], true);
+        assert_eq!(body_bgc["bug"]["title"], "Unified bug.create route check");
+
+        let (st_memf, body_memf) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("memory".into(), "global".into())),
+                Json(json!({ "op": "flush_rejection_reflection" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_memf, StatusCode::OK);
+        assert_eq!(body_memf["ok"], true);
+
+        let (st_pwr, body_pwr) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("system".into(), "local".into())),
+                Json(json!({
+                    "op": "set_power_mode",
+                    "enabled": true,
+                    "maxConcurrentTasks": 2,
+                    "memorySoftLimitMb": 512,
+                    "cpuSoftLimitPct": 90.0,
+                    "gpuSoftLimitPct": 90.0,
+                    "keepAliveHeartbeatMs": 15000,
+                    "pauseBackgroundPatrols": true
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_pwr, StatusCode::OK);
+        assert_eq!(body_pwr["powerMode"]["enabled"], true);
+
+        let (st_pjd, _) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("project".into(), p2_id)),
+                Json(json!({ "op": "delete" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_pjd, StatusCode::OK);
+
+        let (st_wsd, _) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("workspace".into(), ws2_id)),
+                Json(json!({ "op": "delete" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_wsd, StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

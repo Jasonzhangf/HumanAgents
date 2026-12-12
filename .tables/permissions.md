@@ -200,3 +200,16 @@ source_paths:
 | human | http_ui | fs.open | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | zterm.login | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | zterm.logout | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | daemon.apply_update_restart | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | provider.upsert | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | provider.set_defaults | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | workspace.create | allow | cwd_required | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | workspace.update | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | workspace.delete | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | workspace.create_project | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | project.update | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | project.delete | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | bug.create | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | memory.flush_rejection_reflection | allow | human_only_law | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | qqbot.send | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | system.set_power_mode | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |

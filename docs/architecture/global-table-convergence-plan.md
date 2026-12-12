@@ -81,3 +81,24 @@
 - **目标 3（跨全仓底层共享算子下沉 `ha-types` + 物理删除多份重复实现与死代码）**：
   - 在 `crates/ha-types/src/codec.rs` 提供全局唯一零依赖表驱动 Base64 / Base64URL 编解码算子，**物理删除** `chrome_cdp_op.rs`、`codex_oauth_op.rs`、`vault_op.rs`、`qqbot.rs` 中 4 份重复手写 Base64 实现。
   - 在 `crates/ha-types/src/atomic_fs.rs` 提供全局唯一原子文件写与 `.tmp` 孤儿清理算子，贯通 `ha-store`、`ha-config`、`ha-operators`、`ha-server` 四层复用，**物理删除**散落在各包的手写 `.tmp + fs::rename` 重复实现；删除 `crates/ha-server/src/routes/ui.rs` 死路由函数 `serve_static`。
+
+## Batch 6 — 增量编译正确性加固与全局重复设计清理 (`COMPLETED`)
+
+遵循「先保证 100% 正确、清理重复设计，再进入 Code Ablation」的两阶段原则，在保留外围兼容 HTTP 入口不破坏存量调用的前提下彻底消除架构内的平行重复设计：
+1. **增量编译正确性修复 (`crates/ha-config/build.rs`)**：
+   - 补齐 `println!("cargo:rerun-if-changed=build.rs");`，修复 `build.rs` 自身演进时 Cargo 因存在局部 `rerun-if-changed` 跳过重跑构建脚本、导致 `debug`/`release` 增量 `OUT_DIR/compiled_op_lists.rs` 失步的隐蔽缺陷，并由 `arch-gates.test.mjs` 静态门禁锁死。
+2. **跨层唯一参数提取设计 (`crates/ha-types/src/op_args.rs`)**：
+   - 将 `ha-config::JsonOpArgs(&Value)` 与 `ha-runtime::dispatch::ToolArgs(&BTreeMap<String, Value>)` 两套平行参数提取结构体合并为唯一的 `ha_types::op_args::JsonOpArgs<'a, M: JsonFieldMap = Value>`，物理消除 `ha-runtime` 85 行重复提取器实现并由门禁禁止全仓再定义第二个 `JsonOpArgs`/`ToolArgs` 结构体。
+3. **跨层唯一按路径进程文件锁与原子 JSONL 追加设计 (`crates/ha-types/src/atomic_fs.rs`)**：
+   - 在 `ha-types::atomic_fs` 沉淀唯一的 `with_path_lock` 与 `append_jsonl_line(_with_mode)`，统一替换 `ha-store/src/document.rs` (`DOC_LOCKS`)、`ha-operators/src/dispatch_log_op.rs` (`DISPATCH_LOG_LOCK`)、`ha-operators/src/error_sample_op.rs` (`ERROR_INDEX_LOCK` + 非原子 `fs::write`) 与 `ha-runtime/src/stats.rs` (`USAGE_LEDGER_LOCK` + 非原子 `save_known_cache_patterns`) 4 套各自为政的进程锁与追加写设计。
+4. **前端领域写操作 100% 单一协议收敛 (`API_OP_METHOD_TABLE` <-> `HTTP_UI_OP_CONTRACT_TABLE` <-> `RESOURCE_OP_ROUTES`)**：
+   - 将原先滞留在前端 `API_REST_METHOD_TABLE` 的最后 13 项领域写操作（`daemon.apply_update_restart`、`provider.upsert`、`provider.set_defaults`、`workspace.{create,update,delete,create_project}`、`project.{update,delete}`、`bug.create`、`memory.flush_rejection_reflection`、`qqbot.send`、`system.set_power_mode`）全量纳入 `HTTP_UI_OP_CONTRACT_TABLE`（扩至 110 项）与 `RESOURCE_OP_ROUTES`（零业务代码复制，直接委托同一单源处理器），前端 `API_REST_METHOD_TABLE` 清零全部 `PUT`/`PATCH`/`DELETE` 与领域写分支（仅保留 `GET` 读视图与对话入口 `POST /api/chat`），并建立前端 `API_OP_METHOD_TABLE` 到后端 `HTTP_UI_OP_CONTRACT_TABLE` 的全量跨栈门禁。
+5. **前端基础算子去重 (`docs/ui/operators/`)**：
+   - 统一 HTML 转义算子 `esc` / `escapeAttr` 至唯一真源 `docs/ui/operators/op-table.js`（消除 `task-tree.js` 与 `remote-auth-guard.js` 重复实现，并加静态门禁锁死）；将 `task-tree.js::formatTimelineTime` 统一委托至 `op-table.js::formatTimelineTimestamp(..., 'smartToday')`。
+
+## 下一阶段预告：Batch 7 — 纯减法瘦身消融 (`PENDING` · 待确认启动)
+
+在 Batch 6 完成全部重复设计归口与 25/25 架构门禁锁死后，后续 Code Ablation 仅做确定性减法：
+1. 清理零生产调用的历史 HTTP 兼容端点与仓库根目录零引用遗留契约目录 `contracts/`（1,134 LOC TS）。
+2. 将前端剩余 `GET` 读视图按需迁入 `GET /api/query/{resource}/{view}` 并收敛历史 REST 读包装。
+3. 拆解 >1,500 LOC 巨石文件（`design.rs`、`bugs.rs`、`inspector-panels.js`）中的历史兼容冗余分支与 `qqbot-bridge.mjs` 一次性扫码子进程。

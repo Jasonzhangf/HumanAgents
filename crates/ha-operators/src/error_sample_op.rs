@@ -1,11 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-
-static ERROR_INDEX_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub const MAX_ERROR_SAMPLE_INDEX_ENTRIES: usize = 500;
 
@@ -103,14 +99,6 @@ pub struct ErrorSampleIndexEntry {
     pub sample_path: String,
 }
 
-fn set_owner_only(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-}
-
 /// Redacts and saves an `ErrorSampleRecord` under `<data_root>/logs/errors/YYYY-MM-DD/<sample_id>.json`
 /// and appends an index row to `<data_root>/logs/errors/index.jsonl`. Returns the saved file path.
 pub fn save_error_sample(data_root: &Path, mut sample: ErrorSampleRecord) -> Option<String> {
@@ -140,10 +128,7 @@ pub fn save_error_sample(data_root: &Path, mut sample: ErrorSampleRecord) -> Opt
 
     let file_path: PathBuf = day_dir.join(format!("{}.json", sample.sample_id));
     let pretty = serde_json::to_string_pretty(&sample).ok()?;
-    if std::fs::write(&file_path, pretty).is_err() {
-        return None;
-    }
-    set_owner_only(&file_path);
+    ha_types::atomic_write_bytes_with_mode(&file_path, pretty.as_bytes(), Some(0o600)).ok()?;
 
     let path_str = file_path.display().to_string();
     let idx_entry = ErrorSampleIndexEntry {
@@ -160,20 +145,7 @@ pub fn save_error_sample(data_root: &Path, mut sample: ErrorSampleRecord) -> Opt
         sample_path: path_str.clone(),
     };
     let idx_path = errors_root.join("index.jsonl");
-    if let Ok(line) = serde_json::to_string(&idx_entry) {
-        let _guard = ERROR_INDEX_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&idx_path)
-        {
-            let _ = writeln!(f, "{line}");
-        }
-        set_owner_only(&idx_path);
-    }
+    let _ = ha_types::append_jsonl_line_with_mode(&idx_path, &idx_entry, Some(0o600));
     Some(path_str)
 }
 

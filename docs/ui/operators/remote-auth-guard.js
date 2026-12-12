@@ -7,6 +7,8 @@
  * so the user immediately knows the page is NOT frozen — it is waiting on authorization.
  */
 
+import { esc } from './op-table.js';
+
 export const REMOTE_AUTH_ISSUE_TABLE = Object.freeze({
   http_401: Object.freeze({
     kind: 'http_401',
@@ -120,14 +122,6 @@ export function classifyRemoteAuthFailure({
     };
   }
   return null;
-}
-
-function esc(v) {
-  return String(v ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 const modalRuntime = {

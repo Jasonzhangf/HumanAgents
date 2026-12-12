@@ -4,7 +4,6 @@ use crate::op_contract_table::{
     HTTP_UI_OP_CONTRACT_TABLE, OPERATION_CONTRACT_TABLE,
 };
 use ha_types::{ConsoleAgentRole, SubagentRole};
-use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -105,61 +104,7 @@ pub fn compile_param_schema(params: &[ParamSpec]) -> Value {
 }
 
 /// Shared JSON operation argument extractor across HTTP UI, ACP, and runtime channels.
-#[derive(Clone, Copy)]
-pub struct JsonOpArgs<'a>(pub &'a Value);
-
-impl<'a> JsonOpArgs<'a> {
-    pub fn raw(&self, key: &str) -> Option<&'a Value> {
-        self.0.get(key)
-    }
-
-    pub fn opt_str(&self, key: &str) -> Option<&'a str> {
-        self.0.get(key).and_then(Value::as_str)
-    }
-
-    pub fn opt_trimmed(&self, key: &str) -> Option<&'a str> {
-        self.opt_str(key).map(str::trim).filter(|s| !s.is_empty())
-    }
-
-    pub fn req_str(&self, key: &str) -> Result<&'a str, String> {
-        self.opt_trimmed(key)
-            .ok_or_else(|| format!("missing required `{key}` field"))
-    }
-
-    pub fn req_str_msg(&self, key: &str, msg: &str) -> Result<&'a str, String> {
-        self.req_str(key).map_err(|_| msg.to_string())
-    }
-
-    pub fn alias_trimmed(&self, keys: &[&str]) -> Option<&'a str> {
-        keys.iter().find_map(|k| self.opt_trimmed(k))
-    }
-
-    pub fn opt_bool(&self, key: &str) -> Option<bool> {
-        self.0.get(key).and_then(Value::as_bool)
-    }
-
-    pub fn opt_u64(&self, key: &str) -> Option<u64> {
-        self.0.get(key).and_then(Value::as_u64)
-    }
-
-    pub fn trimmed_str_vec(&self, key: &str) -> Vec<String> {
-        self.0
-            .get(key)
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::trim))
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn parse_body<T: DeserializeOwned>(&self) -> Result<T, String> {
-        serde_json::from_value(self.0.clone()).map_err(|e| e.to_string())
-    }
-}
+pub use ha_types::{JsonFieldMap, JsonOpArgs};
 
 fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> Result<(), String> {
     if val.is_null() {

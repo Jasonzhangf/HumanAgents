@@ -250,9 +250,6 @@ const defaultNode = createNodeClient(null, null);
 const requestJson = (url, options = {}) => defaultNode.requestJson(url, options);
 const anchorRequestJson = (url, options = {}) => createNodeClient(getDaemonBaseUrl(), null).requestJson(url, options);
 const post = (url, body) => requestJson(url, body === undefined ? { method: 'POST' } : { method: 'POST', body: JSON.stringify(body) });
-const put = (url, body, reqFn = requestJson) => reqFn(url, body === undefined ? { method: 'PUT' } : { method: 'PUT', body: JSON.stringify(body) });
-const patch = (url, body) => requestJson(url, { method: 'PATCH', body: JSON.stringify(body) });
-const del = (url, body) => requestJson(url, body === undefined ? { method: 'DELETE' } : { method: 'DELETE', body: JSON.stringify(body) });
 
 function encodeQueryString(params = {}) {
   const qs = new URLSearchParams();
@@ -268,20 +265,19 @@ function buildQueryPath(resource, view, params = {}) {
   return q ? `${base}?${q}` : base;
 }
 
-const execOp = (resource, id, op, params = {}, options = {}) => requestJson(
+const execOpWith = (reqFn, resource, id, op, params = {}, options = {}) => reqFn(
   `/api/op/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
   { method: 'POST', body: JSON.stringify({ op, ...params }), ...options },
 );
-const anchorExecOp = (resource, id, op, params = {}, options = {}) => anchorRequestJson(
-  `/api/op/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
-  { method: 'POST', body: JSON.stringify({ op, ...params }), ...options },
-);
+const execOp = (resource, id, op, params = {}, options = {}) => execOpWith(requestJson, resource, id, op, params, options);
+const anchorExecOp = (resource, id, op, params = {}, options = {}) => execOpWith(anchorRequestJson, resource, id, op, params, options);
 const execQuery = (resource, view, params = {}) => requestJson(buildQueryPath(resource, view, params));
 const anchorExecQuery = (resource, view, params = {}) => anchorRequestJson(buildQueryPath(resource, view, params));
 
 // @table:routes protocol=http_resource_op module=api_client
 // [methodName, resource, idOrFn, op, bodyMapper?, anchorOrOpts?]
 const idArg = (id) => id;
+const NO_FALLBACK = Symbol('no_fallback');
 export const API_OP_METHOD_TABLE = [
   ['updateNodeNickname', 'node', idArg, 'update_nickname', (_id, nickname) => ({ nickname: String(nickname || '') }), true],
   ['saveSecurityVaultEntry', 'vault', idArg, 'save', (_k, payload) => payload || {}, true],
@@ -290,6 +286,9 @@ export const API_OP_METHOD_TABLE = [
   ['activateDaemonPermission', 'daemon', idArg, 'permission_activate', (id) => ({ id })],
   ['completeDaemonPermissionsSetup', 'daemon', 'local', 'permissions_complete'],
   ['restartDaemon', 'daemon', 'local', 'restart'],
+  ['applyDaemonUpdateAndRestart', 'daemon', 'local', 'apply_update_restart'],
+  ['upsertProvider', 'provider', (entry) => entry?.id || 'pool', 'upsert', (entry) => entry || {}],
+  ['updateProviderDefaults', 'provider', 'defaults', 'set_defaults', (payload) => payload || {}],
   ['deleteProvider', 'provider', idArg, 'delete'],
   ['startProviderOAuth', 'provider', idArg, 'oauth_start'],
   ['importLocalCodexOAuth', 'provider', idArg, 'oauth_import_local'],
@@ -302,6 +301,16 @@ export const API_OP_METHOD_TABLE = [
   ['promoteClusterCeo', 'cluster', 'local', 'promote'],
   ['ztermLogin', 'zterm', 'global', 'login', (payload) => payload || {}],
   ['ztermLogout', 'zterm', 'global', 'logout'],
+  ['createWorkspace', 'workspace', 'new', 'create', (name, cwd, machineId = null, machineName = null) => ({
+    name,
+    cwd,
+    ...(machineId && machineId !== 'local' ? { machineId, machineName: machineName || machineId } : {}),
+  })],
+  ['updateWorkspace', 'workspace', idArg, 'update', (_wsId, payload) => payload || {}],
+  ['deleteWorkspace', 'workspace', idArg, 'delete'],
+  ['createProject', 'workspace', idArg, 'create_project', (_wsId, name) => ({ name })],
+  ['updateProject', 'project', idArg, 'update', (_projId, payload) => payload || {}],
+  ['deleteProject', 'project', idArg, 'delete'],
   ['setProjectConcurrency', 'project', idArg, 'concurrency', (_id, payload) => payload || {}],
   ['setProjectPaused', 'project', idArg, 'pause', (_id, paused) => ({ paused: Boolean(paused) })],
   ['auditApprovalTask', 'task', idArg, 'approval_audit'],
@@ -322,7 +331,9 @@ export const API_OP_METHOD_TABLE = [
   ['reviseMemory', 'memory', idArg, 'revise', (_id, comment) => ({ comment })],
   ['reviewMemory', 'memory', idArg, 'review', (_id, autoReject = false) => ({ autoReject: Boolean(autoReject) })],
   ['runMemoryReconcile', 'memory', (pid) => pid || 'global', 'reconcile_run', (pid) => (pid ? { projectId: pid } : {})],
+  ['flushMemoryRejectionReflection', 'memory', 'global', 'flush_rejection_reflection', null, { fallback: null }],
   ['resolveMemoryReconcileConflict', 'memory_conflict', idArg, 'resolve', (_id, action, note = '') => ({ action, note })],
+  ['createBug', 'bug', 'new', 'create', (payload) => payload || {}],
   ['reopenBug', 'bug', idArg, 'reopen', (_id, reason, evidence = '') => ({ reason, evidence })],
   ['auditBug', 'bug', idArg, 'audit', (_id, focus = '') => (focus ? { focus } : {})],
   ['updateBug', 'bug', idArg, 'update', (_id, payload) => payload || {}],
@@ -369,6 +380,7 @@ export const API_OP_METHOD_TABLE = [
   ['stopQqbotGateway', 'qqbot', 'global', 'gateway_stop'],
   ['selectQqbot', 'qqbot', idArg, 'select_bot', (appId) => ({ appId })],
   ['removeQqbot', 'qqbot', idArg, 'remove_bot', (appId) => ({ appId })],
+  ['sendQqbotMessage', 'qqbot', 'global', 'send', (payload) => payload || {}],
   ['createDesign', 'design', 'new', 'create', (payload) => payload || {}],
   ['deleteDesign', 'design', idArg, 'delete'],
   ['interjectDesign', 'design', idArg, 'interject', (_id, content) => ({ content })],
@@ -378,11 +390,20 @@ export const API_OP_METHOD_TABLE = [
   ['deliverDesignToTicket', 'design', idArg, 'deliver_ticket'],
   ['deliverDesignToBug', 'design', idArg, 'deliver_bug', (_id, kind = 'feature', severity = null) => ({ kind, ...(severity ? { severity } : {}) })],
   ['updateDesignParticipants', 'design', idArg, 'update_participants', (_id, participants) => ({ participants })],
+  ['updateSystemPowerMode', 'system', 'local', 'set_power_mode', (cfg) => cfg || {}, {
+    resolveOpRunner: (_cfg, nodeId = null, isSelf = true) => {
+      if (nodeId && !isSelf) {
+        const proxyBase = [getDaemonBaseUrl(), 'api', 'nodes', encodeURIComponent(nodeId), 'proxy'].join('/');
+        const remoteReq = createNodeClient(proxyBase, null).requestJson;
+        return (resource, id, op, params = {}, options = {}) => execOpWith(remoteReq, resource, id, op, params, options);
+      }
+      return execOp;
+    },
+  }],
 ];
 
 // @table:routes protocol=http_resource_query module=api_client
 // [methodName, resource, view, queryMapper?, fallbackValue?, anchor?]
-const NO_FALLBACK = Symbol('no_fallback');
 export const API_QUERY_METHOD_TABLE = [
   ['getSecurityVault', 'vault', 'list', null, null, true],
   ['getStartupGate', 'runtime', 'startup_gate', null, null],
@@ -406,30 +427,18 @@ export const API_QUERY_METHOD_TABLE = [
 ];
 
 // @table:routes protocol=http_rest module=api_client
+// Read views + conversational chat turn intake ONLY (zero domain mutations; all domain mutations live in API_OP_METHOD_TABLE).
 // [methodName, verb, pathOrBuilder, payloadOrQueryMapper?, fallbackValue?, options?]
 export const API_REST_METHOD_TABLE = [
   ['getHealth', 'GET', '/api/health', null, null, { fetchOpts: { cache: 'no-store', persistentRead: true } }],
   ['getDaemonMeta', 'GET', '/api/meta', null, null, { fetchOpts: { persistentRead: true } }],
   ['getAnchorWorkspaces', 'GET', '/api/workspaces', null, NO_FALLBACK, { anchor: true, fetchOpts: { persistentRead: true } }],
   ['getDaemonUpdateStatus', 'GET', '/api/daemon/update/status', null, null, { fetchOpts: { persistentRead: true } }],
-  ['applyDaemonUpdateAndRestart', 'POST', '/api/daemon/update/apply-restart'],
   ['getUiSchema', 'GET', '/api/system/ui-schema', null, null, { fetchOpts: { persistentRead: true } }],
   ['getRuntimeStatus', 'GET', '/api/runtime/status?includeTasks=false'],
   ['getProviders', 'GET', '/api/providers', null, () => ({ pool: [], subagentDefaults: {} }), { fetchOpts: { persistentRead: true } }],
-  ['upsertProvider', 'POST', '/api/providers', (entry) => entry],
-  ['updateProviderDefaults', 'POST', '/api/providers/defaults', (payload) => payload],
   ['getUsageStats', 'GET', '/api/stats/usage', (params = {}) => params],
   ['getWorkspaces', 'GET', '/api/workspaces'],
-  ['createWorkspace', 'POST', '/api/workspaces', (name, cwd, machineId = null, machineName = null) => ({
-    name,
-    cwd,
-    ...(machineId && machineId !== 'local' ? { machineId, machineName: machineName || machineId } : {}),
-  })],
-  ['updateWorkspace', 'PATCH', (wsId) => `/api/workspaces/${encodeURIComponent(wsId)}`, (_wsId, payload) => payload],
-  ['deleteWorkspace', 'DELETE', (wsId) => `/api/workspaces/${encodeURIComponent(wsId)}`],
-  ['createProject', 'POST', (wsId) => `/api/workspaces/${encodeURIComponent(wsId)}/projects`, (_wsId, name) => ({ name })],
-  ['updateProject', 'PATCH', (projId) => `/api/projects/${encodeURIComponent(projId)}`, (_projId, payload) => payload],
-  ['deleteProject', 'DELETE', (projId) => `/api/projects/${encodeURIComponent(projId)}`],
   ['getLiveness', 'GET', '/api/liveness'],
   ['getStateSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion = null, activeLimit = 150 } = {}) => ({
     ...(Number(sinceVersion) > 0 ? { sinceVersion: Number(sinceVersion) } : {}),
@@ -457,22 +466,10 @@ export const API_REST_METHOD_TABLE = [
     ...(Number(limit) > 0 ? { limit: Number(limit) } : {}),
     ...(Number(offset) > 0 ? { offset: Number(offset) } : {}),
   }), (err) => ({ ok: false, error: err?.message || 'failed', count: 0, total: 0, hasMore: false, bugs: [] })],
-  ['createBug', 'POST', '/api/bugs', (payload) => payload || {}],
-  ['flushMemoryRejectionReflection', 'POST', '/api/memory/rejection-reflection/flush', null, null],
   ['sendChat', 'POST', '/api/chat', (payload) => payload],
-  ['sendQqbotMessage', 'POST', '/api/qqbot/send', (payload) => payload || {}],
   ['getSystemMetrics', 'GET', '/api/system/metrics'],
   ['getNodesMetrics', 'GET', '/api/nodes/metrics', null, NO_FALLBACK, { anchor: true }],
   ['getProvidersHealth', 'GET', '/api/providers/health'],
-  ['updateSystemPowerMode', 'PUT', '/api/system/power-mode', (cfg) => cfg, NO_FALLBACK, {
-    resolveRunner: (_cfg, nodeId = null, isSelf = true) => {
-      if (nodeId && !isSelf) {
-        const proxyBase = [getDaemonBaseUrl(), 'api', 'nodes', encodeURIComponent(nodeId), 'proxy'].join('/');
-        return createNodeClient(proxyBase, null).requestJson;
-      }
-      return requestJson;
-    },
-  }],
 ];
 
 // @table:routes protocol=http_etag_read module=api_client
@@ -575,19 +572,31 @@ function applyFallbackResult(fallback, err) {
 function compileDeclarativeApiMethods() {
   const out = {};
   for (const [name, resource, idSpec, op, mapBody = null, anchorOrOpts = false] of API_OP_METHOD_TABLE) {
-    const isAnchor = anchorOrOpts === true || Boolean(anchorOrOpts?.anchor);
-    const timeoutMs = typeof anchorOrOpts === 'object' && anchorOrOpts ? Number(anchorOrOpts.timeoutMs || 0) : 0;
-    const runner = isAnchor ? anchorExecOp : execOp;
+    const isObjOpts = typeof anchorOrOpts === 'object' && anchorOrOpts !== null;
+    const isAnchor = anchorOrOpts === true || Boolean(isObjOpts && anchorOrOpts.anchor);
+    const timeoutMs = isObjOpts ? Number(anchorOrOpts.timeoutMs || 0) : 0;
+    const hasFallback = isObjOpts && Object.prototype.hasOwnProperty.call(anchorOrOpts, 'fallback');
+    const fallback = hasFallback ? anchorOrOpts.fallback : NO_FALLBACK;
+    const resolveOpRunner = isObjOpts && typeof anchorOrOpts.resolveOpRunner === 'function'
+      ? anchorOrOpts.resolveOpRunner
+      : null;
+    const defaultRunner = isAnchor ? anchorExecOp : execOp;
     out[name] = (...args) => {
+      const runner = resolveOpRunner ? resolveOpRunner(...args) : defaultRunner;
       const targetId = typeof idSpec === 'function' ? idSpec(...args) : idSpec;
       const body = mapBody ? mapBody(...args) : {};
+      let p;
       if (timeoutMs > 0) {
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-        return runner(resource, targetId, op, body, controller ? { signal: controller.signal } : {})
+        p = runner(resource, targetId, op, body, controller ? { signal: controller.signal } : {})
           .finally(() => { if (timer) clearTimeout(timer); });
+      } else {
+        p = runner(resource, targetId, op, body);
       }
-      return runner(resource, targetId, op, body);
+      return fallback === NO_FALLBACK
+        ? p
+        : p.catch((err) => applyFallbackResult(fallback, err));
     };
   }
   for (const [name, resource, view, mapQuery = null, fallback = NO_FALLBACK, isAnchor = false] of API_QUERY_METHOD_TABLE) {
@@ -601,9 +610,7 @@ function compileDeclarativeApiMethods() {
   }
   for (const [name, verb, pathSpec, mapper = null, fallback = NO_FALLBACK, opts = {}] of API_REST_METHOD_TABLE) {
     out[name] = (...args) => {
-      const reqRunner = opts.resolveRunner
-        ? opts.resolveRunner(...args)
-        : (opts.anchor ? anchorRequestJson : requestJson);
+      const reqRunner = opts.anchor ? anchorRequestJson : requestJson;
       let url = typeof pathSpec === 'function' ? pathSpec(...args) : pathSpec;
       let p;
       if (verb === 'GET') {
@@ -612,12 +619,6 @@ function compileDeclarativeApiMethods() {
         p = reqRunner(url, opts.fetchOpts || {});
       } else if (verb === 'POST') {
         p = mapper ? post(url, mapper(...args)) : post(url);
-      } else if (verb === 'PUT') {
-        p = put(url, mapper ? mapper(...args) : undefined, reqRunner);
-      } else if (verb === 'PATCH') {
-        p = patch(url, mapper ? mapper(...args) : {});
-      } else if (verb === 'DELETE') {
-        p = mapper ? del(url, mapper(...args)) : del(url);
       } else {
         p = reqRunner(url, { method: verb, ...(opts.fetchOpts || {}) });
       }

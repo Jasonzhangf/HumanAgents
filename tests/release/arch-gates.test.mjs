@@ -857,3 +857,75 @@ test('gate_ui_store_single_schema_and_sse_tables: UI_STORE_SCHEMA_TABLE is sole 
   }
   assert.deepEqual(dupBase64, [], `Base64 codec must exist solely in ha-types::codec, found duplicates: ${dupBase64.join(', ')}`);
 });
+
+test('gate_b6_build_rerun_and_single_design_dedup: build.rs self-watch, single JsonOpArgs/path-lock, single UI op mutation table, and single esc/timestamp helpers', async () => {
+  // 1. Every build.rs using cargo:rerun-if-changed must also watch build.rs itself
+  const buildRsPath = path.join(ROOT, 'crates/ha-config/build.rs');
+  const buildRsSrc = fs.readFileSync(buildRsPath, 'utf8');
+  assert.ok(
+    buildRsSrc.includes('cargo:rerun-if-changed=build.rs'),
+    'crates/ha-config/build.rs must emit cargo:rerun-if-changed=build.rs to prevent stale incremental OUT_DIR tables',
+  );
+
+  // 2. Single JsonOpArgs struct in crates/ha-types/src/op_args.rs (no duplicate struct ToolArgs / struct JsonOpArgs)
+  //    and zero ad-hoc file-append/document OnceLock mutexes outside crates/ha-types/src/atomic_fs.rs
+  const rsFiles = walkFiles(path.join(ROOT, 'crates'), ['.rs']);
+  const dupArgStructs = [];
+  const dupFileLocks = [];
+  for (const abs of rsFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, '/');
+    const prod = stripRustTests(fs.readFileSync(abs, 'utf8'));
+    if (rel !== 'crates/ha-types/src/op_args.rs' && /\bstruct\s+(?:JsonOpArgs|ToolArgs)\b/.test(prod)) {
+      dupArgStructs.push(rel);
+    }
+    if (rel !== 'crates/ha-types/src/atomic_fs.rs' && /\b(?:DOC_LOCKS|DISPATCH_LOG_LOCK|ERROR_INDEX_LOCK|USAGE_LEDGER_LOCK)\b/.test(prod)) {
+      dupFileLocks.push(rel);
+    }
+  }
+  assert.deepEqual(dupArgStructs, [], `JsonOpArgs must be defined solely in ha-types::op_args, found duplicates: ${dupArgStructs.join(', ')}`);
+  assert.deepEqual(dupFileLocks, [], `Per-path file locks & JSONL appends must route through ha-types::atomic_fs, found duplicates: ${dupFileLocks.join(', ')}`);
+
+  // 3. 100% of UI domain mutations live in API_OP_METHOD_TABLE (API_REST_METHOD_TABLE has zero PUT/PATCH/DELETE and only sendChat POST),
+  //    and every [resource, op] in API_OP_METHOD_TABLE is declared in ha-config::HTTP_UI_OP_CONTRACT_TABLE
+  const apiMod = await import(new URL('../../docs/ui/api/client.js', import.meta.url).href);
+  const restWriteLeaks = apiMod.API_REST_METHOD_TABLE
+    .filter(([, verb, pathSpec]) => !(verb === 'GET' || (verb === 'POST' && pathSpec === '/api/chat')))
+    .map(([name, verb, pathSpec]) => `${name} (${verb} ${typeof pathSpec === 'function' ? '<fn>' : pathSpec})`);
+  assert.deepEqual(
+    restWriteLeaks,
+    [],
+    `All UI domain mutations must live in API_OP_METHOD_TABLE (POST /api/op/{resource}/{id}); found REST write leaks: ${restWriteLeaks.join(', ')}`,
+  );
+
+  const opContractSrc = stripRustTests(
+    fs.readFileSync(path.join(ROOT, 'crates/ha-config/src/op_contract_table.rs'), 'utf8'),
+  );
+  const declaredHttpUiOps = new Set(
+    [...opContractSrc.matchAll(/\bhttp_op\(\s*"([^"]+)"/g)].map((m) => m[1]),
+  );
+  const missingContracts = [];
+  for (const [methodName, resource, , op] of apiMod.API_OP_METHOD_TABLE) {
+    const key = `${resource}.${op}`;
+    if (!declaredHttpUiOps.has(key)) {
+      missingContracts.push(`${methodName} -> ${key}`);
+    }
+  }
+  assert.deepEqual(
+    missingContracts,
+    [],
+    `Every API_OP_METHOD_TABLE entry must exist in ha-config::HTTP_UI_OP_CONTRACT_TABLE; missing: ${missingContracts.join(', ')}`,
+  );
+
+  // 4. Single HTML-escape (`function esc`) implementation across docs/ui/ (solely in docs/ui/operators/op-table.js)
+  const uiFiles = walkFiles(path.join(ROOT, 'docs/ui'), ['.js']);
+  const dupEsc = [];
+  for (const abs of uiFiles) {
+    const rel = path.relative(ROOT, abs).replace(/\\/g, '/');
+    if (rel === 'docs/ui/operators/op-table.js') continue;
+    const txt = fs.readFileSync(abs, 'utf8');
+    if (/\bfunction\s+(?:esc|escapeAttr|escapeHtml)\s*\(/.test(txt)) {
+      dupEsc.push(rel);
+    }
+  }
+  assert.deepEqual(dupEsc, [], `HTML escaping function must exist solely in docs/ui/operators/op-table.js, found duplicates: ${dupEsc.join(', ')}`);
+});

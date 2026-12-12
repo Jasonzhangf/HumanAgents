@@ -27,13 +27,16 @@ export function getOpDisabledReason(entity, opName) {
   return String(entry.reason || '');
 }
 
-function escapeAttr(val) {
+export function esc(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
+
+export const escapeAttr = esc;
 
 /**
  * Renders action buttons strictly by looking up `entity.availableOperations` against a static UI table.
@@ -851,7 +854,9 @@ export function sortTimelineItems(items) {
 export function formatTimelineTimestamp(ts, mode = 'time24') {
   if (!ts) return '';
   const d = ts instanceof Date ? ts : new Date(ts);
-  if (Number.isNaN(d.getTime())) return '';
+  if (Number.isNaN(d.getTime())) {
+    return mode === 'smartToday' ? String(ts).slice(0, 16) : '';
+  }
   const pad = (n) => String(n).padStart(2, '0');
   const yyyy = d.getFullYear();
   const mm = pad(d.getMonth() + 1);
@@ -859,6 +864,13 @@ export function formatTimelineTimestamp(ts, mode = 'time24') {
   const hh = pad(d.getHours());
   const min = pad(d.getMinutes());
   const sec = pad(d.getSeconds());
+  if (mode === 'smartToday') {
+    const now = new Date();
+    const sameDay = yyyy === now.getFullYear()
+      && d.getMonth() === now.getMonth()
+      && d.getDate() === now.getDate();
+    return sameDay ? `今日 ${hh}:${min}:${sec}` : `${mm}-${dd} ${hh}:${min}`;
+  }
   if (mode === 'full') return `${yyyy}-${mm}-${dd} ${hh}:${min}:${sec}`;
   if (mode === 'dateMinute') return `${mm}-${dd} ${hh}:${min}`;
   return `${hh}:${min}:${sec}`;
