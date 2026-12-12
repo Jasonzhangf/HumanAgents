@@ -1,6 +1,7 @@
 use super::{ok_json, BoxToolFuture, KernelToolCtx};
-use ha_types::DEFAULT_GLOBAL_PROJECT_ID;
-use serde_json::json;
+use ha_types::{ApprovalChannel, TaskStage, DEFAULT_GLOBAL_PROJECT_ID};
+use serde_json::{json, Value};
+use std::collections::HashSet;
 
 pub(super) fn op_scope_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let vis = ha_operators::fsm::lookup_scope_visibility(
@@ -224,10 +225,54 @@ pub(super) fn op_checkpoint_prune(ctx: &KernelToolCtx<'_>) -> Result<String, Str
     Ok(res.to_string())
 }
 
+fn load_full_task_snapshot(
+    rt: &crate::KernelRuntime,
+    tid: &str,
+) -> Option<ha_types::TaskSnapshot> {
+    let cached = rt.read_state().tasks.get(tid).cloned()?;
+    let needs_disk_reload = cached.checkpoints.is_empty()
+        || cached.archived
+        || cached.stage == Some(TaskStage::Closed)
+        || cached.status.is_terminal();
+    if needs_disk_reload {
+        rt.store.rebuild_task_snapshot(tid).or(Some(cached))
+    } else {
+        Some(cached)
+    }
+}
+
+fn resolve_projected_task_bug_ids(rt: &crate::KernelRuntime, tid: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in rt.read_task_journal_tail(tid, 60).into_iter().rev() {
+        if entry.kind == "task.updated" {
+            if let Some(arr) = entry.data.get("bugIds").and_then(Value::as_array) {
+                for v in arr {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(s)) {
+                            out.push(s.to_string());
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    for bid in rt.resolve_bug_ids_for_task(tid) {
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(&bid)) {
+            out.push(bid);
+        }
+    }
+    out
+}
+
 pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
     let layers = ctx.rt.store.get_checkpoint_index_layers(tid);
-    let ckpts = ctx.rt.get_task(tid).map(|t| t.snapshot.checkpoints).unwrap_or_default();
+    let ckpts = load_full_task_snapshot(ctx.rt, tid)
+        .map(|s| s.checkpoints)
+        .unwrap_or_default();
     ok_json(json!({ "taskId": tid, "indexLayers": layers, "checkpoints": ckpts }))
 }
 
@@ -254,6 +299,35 @@ fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
     }
 }
 
+fn compute_task_available_ops_in_state(
+    st: &crate::RuntimeState,
+    snap: &ha_types::TaskSnapshot,
+    actor: &str,
+) -> Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>> {
+    let eff_status = crate::KernelRuntime::effective_task_status_in_state(st, snap);
+    let mut eff_snap = snap.clone();
+    eff_snap.status = eff_status;
+    let is_paused = crate::KernelRuntime::is_task_inference_paused_in_state(st, snap);
+    let has_live_children = st.tasks.values().any(|child| {
+        !child.archived
+            && child.parent_task_id.as_deref() == Some(snap.task_id.as_str())
+            && child.stage != Some(TaskStage::Closed)
+            && !crate::KernelRuntime::effective_task_status_in_state(st, child).is_terminal()
+    });
+    let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(actor, None, false);
+    ha_operators::fsm::enabled_task_operations(
+        &eff_snap,
+        &ha_operators::fsm::TaskOpContext {
+            is_paused,
+            is_agent_issued: true,
+            has_live_subtasks: has_live_children,
+            waiting_on_timer: false,
+            caller_role: Some(holder_policy.base_role),
+            approval_channel: Some(ApprovalChannel::Agent),
+        },
+    )
+}
+
 pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let vis = ha_operators::fsm::lookup_scope_visibility(
         ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
@@ -268,36 +342,78 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let include_history = ctx.args.bool_or("includeHistory", false);
     let limit = ctx.args.u64_or("limit", 40).clamp(1, 200) as usize;
 
-    let subagents: Vec<serde_json::Value> = {
+    let (raw_subagents, live_task_ids): (Vec<(String, Value)>, HashSet<String>) = {
         let st = ctx.rt.read_state();
-        st.tasks
+        let live_ids: HashSet<String> = st
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.stage != Some(TaskStage::Closed)
+                    && crate::KernelRuntime::effective_task_status_in_state(&st, t).is_in_flight()
+            })
+            .map(|t| t.task_id.clone())
+            .collect();
+
+        let mut matched: Vec<&ha_types::TaskSnapshot> = st
+            .tasks
             .values()
             .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(ctx.task_id))
+            .collect();
+        // Deterministic ordering: updated_at DESC, task_id ASC tie-breaker
+        matched.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+
+        let items = matched
+            .into_iter()
             .take(limit)
             .map(|c| {
+                let eff_status = crate::KernelRuntime::effective_task_status_in_state(&st, c);
+                let ops = compute_task_available_ops_in_state(&st, c, ctx.holder);
                 let blocked_reason = c
                     .pending_approval
                     .as_ref()
                     .map(|p| p.reason.as_str())
                     .or_else(|| c.error.as_ref().map(|e| e.message.as_str()))
                     .or(c.waiting_question.as_deref());
-                json!({
-                    "taskId": c.task_id,
-                    "title": c.title,
-                    "swarmRole": classify_swarm_role_label(c),
-                    "subagentRole": c.subagent_role,
-                    "agentKey": c.agent_key,
-                    "ticketId": c.ticket_id,
-                    "status": c.status,
-                    "stage": c.stage,
-                    "isActivelyRunning": st.active.contains(&c.task_id),
-                    "isQueued": st.queue.iter().any(|q| q == &c.task_id),
-                    "blockedReason": blocked_reason,
-                    "updatedAt": c.updated_at,
-                })
+                (
+                    c.task_id.clone(),
+                    json!({
+                        "taskId": c.task_id,
+                        "title": c.title,
+                        "swarmRole": classify_swarm_role_label(c),
+                        "subagentRole": c.subagent_role,
+                        "taskKind": c.task_kind,
+                        "agentKey": c.agent_key,
+                        "ticketId": c.ticket_id,
+                        "status": eff_status,
+                        "persistedStatus": c.status,
+                        "stage": c.stage,
+                        "isActivelyRunning": st.active.contains(&c.task_id),
+                        "isQueued": st.queue.iter().any(|q| q == &c.task_id),
+                        "blockedReason": blocked_reason,
+                        "checkpoint": c.checkpoint,
+                        "availableOperations": ops,
+                        "updatedAt": c.updated_at,
+                    }),
+                )
             })
-            .collect()
+            .collect();
+        (items, live_ids)
     };
+
+    let subagents: Vec<Value> = raw_subagents
+        .into_iter()
+        .map(|(tid, mut v)| {
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("bugIds".into(), json!(resolve_projected_task_bug_ids(ctx.rt, &tid)));
+            }
+            v
+        })
+        .collect();
 
     let scope = ctx.rt.scope_status(ctx.holder, pid);
     let mut out = json!({
@@ -313,17 +429,35 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             obj.insert("board".into(), ctx.rt.unified_state_snapshot(ctx.holder, pid));
         }
         if include_tickets {
-            let tickets: Vec<_> = ctx
-                .rt
-                .list_structured_tickets(pid)
+            let mut raw_tickets = ctx.rt.list_structured_tickets(pid);
+            raw_tickets.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.ticket_id.cmp(&b.ticket_id))
+            });
+            let tickets: Vec<Value> = raw_tickets
                 .into_iter()
                 .take(limit)
+                .map(|t| ctx.rt.project_ticket_with_ops(&t, &live_task_ids))
                 .collect();
-            let bugs: Vec<_> = ctx
-                .rt
-                .list_bugs(pid, None, false)
+
+            let mut raw_bugs = ctx.rt.list_bugs(pid, None, false);
+            raw_bugs.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.bug_id.cmp(&b.bug_id))
+            });
+            let bugs: Vec<Value> = raw_bugs
                 .into_iter()
                 .take(limit)
+                .map(|b| {
+                    let ops = ha_operators::fsm::enabled_bug_operations(&b);
+                    let mut bv = json!(b);
+                    if let Some(bobj) = bv.as_object_mut() {
+                        bobj.insert("availableOperations".into(), json!(ops));
+                    }
+                    bv
+                })
                 .collect();
             obj.insert("tickets".into(), json!(tickets));
             obj.insert("openBugs".into(), json!(bugs));
@@ -352,10 +486,10 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             let linked_task = ticket
                 .linked_task_id
                 .as_deref()
-                .and_then(|ltid| ctx.rt.get_task(ltid));
+                .and_then(|ltid| ctx.rt.get_task_full(ltid));
             return ok_json(json!({
                 "ok": true,
-                "ticket": ticket,
+                "ticket": ctx.rt.project_single_ticket(&ticket),
                 "linkedTask": linked_task,
             }));
         }
@@ -363,11 +497,11 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
     let tid = explicit_task_id.unwrap_or(ctx.task_id);
     let inspect_raw = super::task_mutate::op_task_inspect(ctx)?;
-    let mut inspect_val: serde_json::Value =
+    let mut inspect_val: Value =
         serde_json::from_str(&inspect_raw).unwrap_or_else(|_| json!({}));
-    let snap_opt = ctx.rt.get_task(tid).map(|t| t.snapshot);
+    let full_snap_opt = load_full_task_snapshot(ctx.rt, tid);
     let layers = ctx.rt.store.get_checkpoint_index_layers(tid);
-    let mut ckpts = snap_opt
+    let mut ckpts = full_snap_opt
         .as_ref()
         .map(|s| s.checkpoints.clone())
         .unwrap_or_default();
@@ -375,21 +509,78 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ckpts.retain(|c| c.checkpoint_id == cid);
     }
     let linked_ticket = ticket_id_arg
-        .or_else(|| snap_opt.as_ref().and_then(|s| s.ticket_id.as_deref()))
+        .or_else(|| full_snap_opt.as_ref().and_then(|s| s.ticket_id.as_deref()))
         .and_then(|btid| ctx.rt.get_structured_ticket(btid));
+
+    let (eff_status_opt, avail_ops_opt, sorted_children): (
+        Option<ha_types::TaskStatus>,
+        Option<Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>>>,
+        Vec<Value>,
+    ) = {
+        let st = ctx.rt.read_state();
+        let (es, ao) = if let Some(ref s) = full_snap_opt {
+            (
+                Some(crate::KernelRuntime::effective_task_status_in_state(&st, s)),
+                Some(compute_task_available_ops_in_state(&st, s, ctx.holder)),
+            )
+        } else {
+            (None, None)
+        };
+        let mut kids: Vec<&ha_types::TaskSnapshot> = st
+            .tasks
+            .values()
+            .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(tid))
+            .collect();
+        kids.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        let kid_vals = kids
+            .into_iter()
+            .map(|c| {
+                let k_eff = crate::KernelRuntime::effective_task_status_in_state(&st, c);
+                let k_ops = compute_task_available_ops_in_state(&st, c, ctx.holder);
+                json!({
+                    "taskId": c.task_id,
+                    "title": c.title,
+                    "swarmRole": classify_swarm_role_label(c),
+                    "subagentRole": c.subagent_role,
+                    "status": k_eff,
+                    "stage": c.stage,
+                    "checkpoint": c.checkpoint,
+                    "availableOperations": k_ops,
+                    "updatedAt": c.updated_at,
+                })
+            })
+            .collect();
+        (es, ao, kid_vals)
+    };
+
     if let Some(obj) = inspect_val.as_object_mut() {
-        if let Some(ref s) = snap_opt {
+        if let Some(ref s) = full_snap_opt {
             obj.insert("swarmRole".into(), json!(classify_swarm_role_label(s)));
+            if obj.get("checkpoint").is_none() || obj.get("checkpoint") == Some(&Value::Null) {
+                obj.insert("checkpoint".into(), json!(s.checkpoint));
+            }
         }
+        if let Some(es) = eff_status_opt {
+            obj.insert("status".into(), json!(es));
+        }
+        if let Some(ops) = avail_ops_opt {
+            obj.insert("availableOperations".into(), json!(ops));
+        }
+        obj.insert("bugIds".into(), json!(resolve_projected_task_bug_ids(ctx.rt, tid)));
+        obj.insert("children".into(), json!(sorted_children));
         obj.insert("indexLayers".into(), json!(layers));
         obj.insert("checkpoints".into(), json!(ckpts));
         if let Some(tkt) = linked_ticket {
-            obj.insert("ticket".into(), json!(tkt));
+            obj.insert("ticket".into(), ctx.rt.project_single_ticket(&tkt));
         }
         if include_transcript {
-            let transcript: Vec<serde_json::Value> = ctx
+            let transcript: Vec<Value> = ctx
                 .rt
-                .read_task_journal_tail(tid, 60)
+                .read_task_journal_tail(tid, 80)
                 .into_iter()
                 .filter(|e| {
                     matches!(
@@ -398,12 +589,15 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                             | "model.text"
                             | "tool.call"
                             | "tool.result"
+                            | "checkpoint"
                             | "checkpoint.saved"
+                            | "checkpoint.rollback"
+                            | "checkpoint.edited"
                             | "task.blocked"
                     )
                 })
                 .rev()
-                .take(16)
+                .take(20)
                 .collect::<Vec<_>>()
                 .into_iter()
                 .rev()

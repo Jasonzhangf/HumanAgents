@@ -93,8 +93,127 @@ pub fn write_scopes_conflict(a: &[String], b: &[String]) -> bool {
     write_scopes_conflict_in_workspaces(None, a, None, b)
 }
 
+/// Unified pre-creation Wait-For Graph admission check (Contract 4 / Direction A Responsibility 7):
+/// Unifies THREE execution/acceptance wait edges into one directed Wait-For Graph (`A -> B` means `A` waits on `B`):
+/// 1. Explicit execution dependency edges: `T -> dep` for every `dep` in `T.depends_on` (including
+///    `deliveryMode="queue"` order dependencies already lowered into `depends_on`) on non-archived,
+///    non-closed, non-terminal tasks, plus `new_task_id -> depends_on`.
+/// 2. Reverse parent-acceptance wait edges: `Parent -> Child` for every non-archived, non-closed `Parent`
+///    and every non-archived, non-closed, non-terminal `Child` (`Parent` cannot settle/close while `Child`
+///    is in flight), plus `parent_task_id -> new_task_id`.
+/// 3. Self-loop and missing-target guards on `depends_on`.
+///
+/// Rejects any mutual wait cycle (1-hop `Child dependsOn Parent`, N-hop `Child dependsOn Ancestor`,
+/// `queue` `afterTaskId` pointing to `Parent`/`Ancestor`, or general multi-task cycle) BEFORE task creation.
+pub fn validate_task_wait_graph_admission(
+    new_task_id: &str,
+    parent_task_id: Option<&str>,
+    depends_on: &[String],
+    existing: &HashMap<String, TaskSnapshot>,
+) -> Result<(), String> {
+    let tid = new_task_id.trim();
+    for dep in depends_on {
+        if !tid.is_empty() && dep == tid {
+            return Err(format!(
+                "等待图死锁拒绝：任务 {tid} 不能依赖自身（self-dependency cycle）"
+            ));
+        }
+        if !existing.contains_key(dep) {
+            return Err(format!("DAG 依赖目标不存在：{dep}"));
+        }
+    }
+    if let Some(pid) = parent_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if !tid.is_empty() && pid == tid {
+            return Err(format!(
+                "等待图死锁拒绝：任务 {tid} 的 parentTaskId 不能指向自身"
+            ));
+        }
+    }
+    if depends_on.is_empty() && parent_task_id.is_none() {
+        return Ok(());
+    }
+
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (id, snap) in existing {
+        if snap.archived || snap.stage == Some(TaskStage::Closed) {
+            continue;
+        }
+        if !snap.status.is_terminal() {
+            for dep in &snap.depends_on {
+                if let Some(dep_snap) = existing.get(dep) {
+                    if !dep_snap.archived
+                        && dep_snap.stage != Some(TaskStage::Closed)
+                        && !dep_snap.status.is_terminal()
+                    {
+                        adj.entry(id.as_str()).or_default().push(dep.as_str());
+                    }
+                }
+            }
+            // Active child holds a reverse acceptance wait edge from its open parent (`Parent -> Child`)
+            if let Some(pid) = snap.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(parent_snap) = existing.get(pid) {
+                    if !parent_snap.archived && parent_snap.stage != Some(TaskStage::Closed) {
+                        adj.entry(pid).or_default().push(id.as_str());
+                    }
+                }
+            }
+        }
+    }
+
+    let candidate_id = if tid.is_empty() { "__candidate_new_task__" } else { tid };
+    for dep in depends_on {
+        adj.entry(candidate_id).or_default().push(dep.as_str());
+    }
+    if let Some(pid) = parent_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if existing
+            .get(pid)
+            .map(|p| !p.archived && p.stage != Some(TaskStage::Closed))
+            .unwrap_or(true)
+        {
+            adj.entry(pid).or_default().push(candidate_id);
+        }
+    }
+
+    // Verify `candidate_id` does not participate in any directed Wait-For cycle.
+    let outgoing = adj.get(candidate_id).cloned().unwrap_or_default();
+    for start in outgoing {
+        if start == candidate_id {
+            return Err(format!(
+                "等待图环路拒绝：新建任务 {candidate_id} 与 {start} 形成直接相互等待"
+            ));
+        }
+        let mut stack: Vec<(&str, Vec<&str>)> =
+            vec![(start, vec![candidate_id, start])];
+        let mut visited: HashSet<&str> = HashSet::new();
+        while let Some((cur, path)) = stack.pop() {
+            if !visited.insert(cur) {
+                continue;
+            }
+            if let Some(nexts) = adj.get(cur) {
+                for &nxt in nexts {
+                    if nxt == candidate_id {
+                        let mut cycle = path;
+                        cycle.push(candidate_id);
+                        return Err(format!(
+                            "等待图环路拒绝：检测到父子验收/依赖/排队顺序相互等待死锁环（{}）",
+                            cycle.join(" -> ")
+                        ));
+                    }
+                    if !visited.contains(nxt) {
+                        let mut next_path = path.clone();
+                        next_path.push(nxt);
+                        stack.push((nxt, next_path));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Validates that all `depends_on` references exist and adding `new_task_id -> depends_on`
-/// introduces no cycle in the task DAG.
+/// introduces no cycle in the unified task Wait-For Graph.
 pub fn validate_dag_dependencies(
     new_task_id: Option<&str>,
     depends_on: &[String],
@@ -103,35 +222,15 @@ pub fn validate_dag_dependencies(
     if depends_on.is_empty() {
         return Ok(());
     }
-    for dep in depends_on {
-        if let Some(tid) = new_task_id {
-            if dep == tid {
-                return Err(format!("DAG cycle detected: task {tid} cannot depend on itself"));
-            }
-        }
-        if !existing.contains_key(dep) {
-            return Err(format!("DAG dependency not found: {dep}"));
-        }
-    }
-    // Check if any dependency can transitively reach `new_task_id`
-    if let Some(tid) = new_task_id {
-        let mut visited = HashSet::new();
-        let mut q: VecDeque<String> = depends_on.iter().cloned().collect();
-        while let Some(cur) = q.pop_front() {
-            if cur == tid {
-                return Err(format!("DAG cycle detected involving task {tid}"));
-            }
-            if !visited.insert(cur.clone()) {
-                continue;
-            }
-            if let Some(snap) = existing.get(&cur) {
-                for next in &snap.depends_on {
-                    q.push_back(next.clone());
-                }
-            }
-        }
-    }
-    Ok(())
+    let parent_for_existing = new_task_id
+        .and_then(|tid| existing.get(tid))
+        .and_then(|s| s.parent_task_id.as_deref());
+    validate_task_wait_graph_admission(
+        new_task_id.unwrap_or(""),
+        parent_for_existing,
+        depends_on,
+        existing,
+    )
 }
 
 /// Computes direct + transitive downstream dependent count for `task_id` (bottleneck priority weight).
@@ -581,7 +680,7 @@ fn target_is_dead_for_signal(status: TaskStatus, signal: WaitSignalKind) -> bool
 /// Deadlock-free Wait-Subscription & Zero-Slot Standby operator.
 ///
 /// Guarantees:
-/// 1. Unified Wait-For Graph (static `depends_on` ∪ active `subscriptions`) stays strictly acyclic.
+/// 1. Unified Wait-For Graph (static `depends_on` ∪ parent-waits-on-child ∪ active `subscriptions`) stays strictly acyclic.
 /// 2. Atomic check-before-sleep eliminates lost wakeups when targets already started/completed.
 /// 3. Terminal failure/stop propagation wakes subscribers immediately instead of eternal sleep.
 /// 4. Standby tasks release their concurrency slot immediately (zero-slot standby), preventing
@@ -597,13 +696,27 @@ pub fn validate_and_evaluate_wait_subscription(
         };
     }
 
-    // 1. Unified Wait-For Graph cycle check (static depends_on + existing subscriptions + proposed edges)
+    // 1. Unified Wait-For Graph cycle check (static depends_on + reverse parent->child + existing subscriptions + proposed edges)
     let mut adj: HashMap<String, Vec<String>> = HashMap::new();
     for (tid, snap) in tasks {
-        if !snap.depends_on.is_empty() {
-            adj.entry(tid.clone())
-                .or_default()
-                .extend(snap.depends_on.iter().cloned());
+        if snap.archived || snap.stage == Some(TaskStage::Closed) {
+            continue;
+        }
+        if !snap.status.is_terminal() {
+            if !snap.depends_on.is_empty() {
+                adj.entry(tid.clone())
+                    .or_default()
+                    .extend(snap.depends_on.iter().cloned());
+            }
+            if let Some(ref pid) = snap.parent_task_id {
+                if tasks
+                    .get(pid)
+                    .map(|p| !p.archived && p.stage != Some(TaskStage::Closed))
+                    .unwrap_or(false)
+                {
+                    adj.entry(pid.clone()).or_default().push(tid.clone());
+                }
+            }
         }
     }
     for existing in active_subscriptions {
@@ -726,6 +839,46 @@ mod tests {
         snap.status = status;
         snap.stage = stage;
         snap
+    }
+
+    #[test]
+    fn unified_wait_graph_rejects_child_reverse_depending_on_parent_or_ancestor() {
+        let mut tasks = HashMap::new();
+        let root = make_task("t-root", TaskStatus::Running, Some(TaskStage::Executing));
+        let mut parent = make_task("t-parent", TaskStatus::Running, Some(TaskStage::Executing));
+        parent.parent_task_id = Some("t-root".into());
+        let mut sibling = make_task("t-sibling", TaskStatus::Queued, Some(TaskStage::Executing));
+        sibling.parent_task_id = Some("t-parent".into());
+        tasks.insert(root.task_id.clone(), root);
+        tasks.insert(parent.task_id.clone(), parent);
+        tasks.insert(sibling.task_id.clone(), sibling);
+
+        // Direct child -> parent cycle rejected
+        assert!(validate_task_wait_graph_admission(
+            "t-child",
+            Some("t-parent"),
+            &["t-parent".into()],
+            &tasks,
+        )
+        .is_err());
+
+        // 2-hop child -> root ancestor cycle rejected
+        assert!(validate_task_wait_graph_admission(
+            "t-child",
+            Some("t-parent"),
+            &["t-root".into()],
+            &tasks,
+        )
+        .is_err());
+
+        // Valid sibling dependency allowed
+        assert!(validate_task_wait_graph_admission(
+            "t-child",
+            Some("t-parent"),
+            &["t-sibling".into()],
+            &tasks,
+        )
+        .is_ok());
     }
 
     #[test]

@@ -5,44 +5,20 @@ use super::*;
 /// 唯一任务创建入口 [`KernelRuntime::create_task`] 要求调用方**显式声明**自己来自哪一侧信任
 /// 边界，把「是否外部」从注释约定升级为类型系统强制：
 /// - [`CreateTrustLevel::External`]：外部信任边界（HTTP / ACP / CLI 等非受信调用者）。运行时
-///   据此只放行 `<project>:explicit` 与 `global:ceo` 目标，禁止直接创建 `implicit` / `memory` /
-///   `patrol` 内部执行角色任务。
+///   据此只放行显式主入口与全局协调入口目标，禁止直接创建内部执行角色任务。
 /// - [`CreateTrustLevel::Internal`]：项目内部受信自治组件（memory / watchdog / patrol / tickets /
 ///   dispatch / intake 等）。其目标由内部编排规则约束（跨项目红线在 `dispatch/task/create.rs`
-///   已先行校验），入口本身不再重复判角色；这是有意为之 —— 生产内部调用的 `creator_id` 形状
-///   极不统一且不可解析（`framework-memory-auditor`、`framework-monitor`、
-///   `framework-memory-reconciler:{run}:{scope}` 多冒号 key、裸 `"user"` 等），任何启发式身份
-///   解析都会误杀内部自治调用。
-///
-/// 因此「唯一不可绕过」由唯一入口 + 必填类型化信任级别共同保证，而非依赖调用方自觉。
+///   已先行校验）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateTrustLevel {
     External,
     Internal,
 }
 
-/// 外部入站允许的目标角色真源已统一收口至 `ha_operators::fsm::ROLE_SCOPE_AND_TOOL_TABLE`
-///（`is_external_inbound_role_allowed`）：跨项目封装红线规定外部颗粒度止步于
-/// `<project>:explicit` 与全局 `global:ceo`。
-
-/// 把 `AgentKeyParseError.reason` 投影为人类可读中文文案（`BUG-0025`）。
-///
-/// 形状判据与文案的唯一真源都是 [`ha_types::parse_canonical_agent_key`] 及其
-/// [`ha_types::AgentKeyParseReason`] 的 `Display`：这里只做「枚举 -> 文案」的无损投影，
-/// **不**重新判断形状（不再 trim / split / 判空），也**不**自写第二份文案，否则规范会立刻
-/// 漂移成两份。
 fn describe_parse_reason(reason: ha_types::AgentKeyParseReason) -> String {
     reason.to_string()
 }
 
-/// Fail-closed 校验「单个」外部入站目标字段（`BUG-0025`）。
-///
-/// 放行条件有且仅有两条：
-/// 1. 形状合规，且角色属于 [`EXTERNAL_ALLOWED_ROLES`]；
-/// 2. `ceo` 必须落在全局项目（`canonical.is_global`，`gp-mvp:ceo` 已被归一为 `global:ceo`）。
-///    `<project>:ceo` 一律拒绝 —— 跨项目封装红线规定 CEO 颗粒度是 `global:ceo`。
-///
-/// 形状判定再次重申只有唯一真源 [`ha_types::parse_canonical_agent_key`]。
 fn assert_external_target_field(field: &str, raw_target: &str) -> Result<(), KernelError> {
     let canonical = ha_types::parse_canonical_agent_key(raw_target).map_err(|e| {
         KernelError::InboundRoleForbidden {
@@ -53,32 +29,24 @@ fn assert_external_target_field(field: &str, raw_target: &str) -> Result<(), Ker
     if !ha_operators::fsm::is_external_inbound_role_allowed(canonical.role) {
         return Err(KernelError::InboundRoleForbidden {
             target: raw_target.to_string(),
-            reason: format!("{field}：外部入口仅允许 <project>:explicit 与 global:ceo 目标"),
+            reason: format!(
+                "{field}：外部入口仅允许项目显式主角色与 {} 目标",
+                ha_types::DEFAULT_CEO_AGENT_KEY
+            ),
         });
     }
     if canonical.role == ConsoleAgentRole::Ceo && !canonical.is_global {
         return Err(KernelError::InboundRoleForbidden {
             target: raw_target.to_string(),
             reason: format!(
-                "{field}：ceo 目标必须是全局项目 global:ceo，禁止跨项目 <project>:ceo 寻址"
+                "{field}：ceo 目标必须是全局作用域 {}，禁止项目级寻址",
+                ha_types::DEFAULT_CEO_AGENT_KEY
             ),
         });
     }
     Ok(())
 }
 
-/// Fail-closed 判定外部入站目标是否被允许（`BUG-0025`）。
-///
-/// **两个目标字段各自都要单独校验**：`agent_key` 与 `initial_owner` 在实际建单路径上并不等价
-/// 互斥，任一字段都会参与 `task_create_op` 的 `current_owner` / `agent_key` 回落
-/// （`initial_owner.or(agent_key)` 决定执行者 owner，`agent_key.or(current_owner)` 决定
-/// `agentKey`），而 `turn_loop` 取 `current_owner` 作为执行 holder。因此只看其一必然错位：
-/// `agent_key="p:explicit"` + `initial_owner="p:implicit"` 会放行守卫却让内部 implicit 实际执行。
-/// 这里对每个已给出的字段分别严格校验，任一违规即拒绝。
-///
-/// 唯一的放行情形是「目标缺省」（`agent_key` 与 `initial_owner` 均为 `None`）——此时按既有
-/// 默认 CEO 语义建单。一旦调用方显式给了目标字符串，哪怕只是空白，都必须严格解析：空白不是
-/// "没给"，否则 `agentKey: ""` 会带着空串进入回落，语义不可控。
 fn assert_external_target_allowed(input: &TaskCreateInput) -> Result<(), KernelError> {
     for (field, raw_target) in [
         ("agent_key", input.agent_key.as_deref()),
@@ -95,7 +63,8 @@ impl KernelRuntime {
     /// Maximum concurrent live Implicit Agent sessions allowed per project.
     pub const MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT: usize = 8;
 
-    /// Helper to reopen (if closed/stopped) and deliver new input into an existing session.
+    /// Helper to reopen (if closed/stopped/yielded) and deliver new input into an existing session.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn reuse_or_reopen_session(
         self: &Arc<Self>,
@@ -109,14 +78,62 @@ impl KernelRuntime {
         banner_tag: &str,
         input_source: &str,
     ) -> Result<ProjectedTask, KernelError> {
+        self.reuse_or_reopen_session_with_correlation(
+            existing_tid,
+            existing_status,
+            existing_closed,
+            title,
+            directive,
+            ticket_id,
+            images,
+            banner_tag,
+            input_source,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reuse_or_reopen_session_with_correlation(
+        self: &Arc<Self>,
+        existing_tid: &str,
+        existing_status: TaskStatus,
+        existing_closed: bool,
+        title: &str,
+        directive: &str,
+        ticket_id: Option<&str>,
+        images: &[ImageAttachment],
+        banner_tag: &str,
+        input_source: &str,
+        correlation_key: Option<&str>,
+    ) -> Result<ProjectedTask, KernelError> {
+        // Single-consumption guard for asynchronous non-human collaboration deliveries:
+        // if an identical correlated callback/wakeup has already been recorded on this session,
+        // return the current projection idempotently without recording a second `task.input`.
+        if let Some(ck) = correlation_key.map(str::trim).filter(|s| !s.is_empty()) {
+            let already_consumed = self
+                .read_task_journal_tail(existing_tid, 120)
+                .into_iter()
+                .any(|e| {
+                    (e.kind == "task.updated" || e.kind == "task.input")
+                        && e.data
+                            .get("collabCorrelationKey")
+                            .and_then(Value::as_str)
+                            == Some(ck)
+                });
+            if already_consumed {
+                return self
+                    .get_task(existing_tid)
+                    .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
+            }
+        }
+
         // Never append `task.input` onto a task currently `Blocked` or `Waiting` on an active
         // approval/ask — `task.input` clears `pending_approval` without unblocking the task.
         // For a shared control-plane Main Session (`Explicit` / `CEO`), durably park the incoming
-        // directive/ticket in Priority Inbox (`AgentInbox`) so zero work is lost and zero duplicate
-        // split-brain Main Sessions are spawned while waiting on human/approver resolution.
+        // directive/ticket in Priority Inbox (`AgentInbox`) and propagate any persistence failure.
         if !existing_closed && matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
             let parked_target = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_state();
                 st.tasks.get(existing_tid).and_then(|snap| {
                     Self::is_shared_main_session_task(snap).then(|| {
                         (
@@ -130,11 +147,15 @@ impl KernelRuntime {
                 })
             };
             if let Some((target_ak, proj_id)) = parked_target {
-                let dedupe = ticket_id
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|tkt| format!("parked_ticket:{target_ak}:{tkt}"))
+                let dedupe = correlation_key
+                    .map(ToString::to_string)
+                    .or_else(|| {
+                        ticket_id
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|tkt| format!("parked_ticket:{target_ak}:{tkt}"))
+                    })
                     .or_else(|| Some(format!("parked_input:{target_ak}:{}", title.trim())));
-                let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                     target_agent_key: target_ak,
                     project_id: proj_id,
                     category: ha_types::InboxCategory::Task,
@@ -151,6 +172,7 @@ impl KernelRuntime {
                 .get_task(existing_tid)
                 .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
         }
+
         if existing_closed
             || matches!(
                 existing_status,
@@ -159,29 +181,33 @@ impl KernelRuntime {
         {
             let mut reopen_data = BTreeMap::new();
             reopen_data.insert("reason".into(), Value::String(banner_tag.to_string()));
-            let _ = self.store.append(
+            self.store.append(
                 &self.store.journal_path(existing_tid),
                 "task.reopened",
                 reopen_data,
-            );
+            )?;
         }
+
         let coalesced_note = format!("[{banner_tag} · {title}]\n{directive}");
-        let _ = self.record_task_input(
+        self.record_task_input(
             existing_tid,
             &coalesced_note,
             input_source,
             Some(directive),
             images,
             false,
-        );
+        )?;
+
+        let mut meta_upd = BTreeMap::new();
+        if let Some(ck) = correlation_key.map(str::trim).filter(|s| !s.is_empty()) {
+            meta_upd.insert(
+                "collabCorrelationKey".into(),
+                Value::String(ck.to_string()),
+            );
+        }
         if let Some(incoming_tkt) = ticket_id.filter(|s| !s.trim().is_empty()) {
-            // Preserve an existing STILL-ACTIVE ticket_id on the reused Main Session so concurrent
-            // live tickets do not clobber earlier active lineage, while advancing `ticketId` cleanly
-            // once any previous bound ticket has already reached a terminal state.
             let existing_bound = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .read_state()
                 .tasks
                 .get(existing_tid)
                 .and_then(|t| t.ticket_id.clone())
@@ -193,17 +219,19 @@ impl KernelRuntime {
                         .is_some_and(|t| !t.status.is_terminal())
             });
             if !already_has_active_tkt {
-                let mut upd = BTreeMap::new();
-                upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
-                let _ =
-                    self.store
-                        .append(&self.store.journal_path(existing_tid), "task.updated", upd);
+                meta_upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
             }
         }
+        if !meta_upd.is_empty() {
+            self.store.append(
+                &self.store.journal_path(existing_tid),
+                "task.updated",
+                meta_upd,
+            )?;
+        }
+
         let prev_was_human = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .read_state()
             .tasks
             .get(existing_tid)
             .map(|t| t.last_input_is_human_origin)
@@ -215,9 +243,7 @@ impl KernelRuntime {
         )
         .is_human_origin;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(existing_tid) {
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
+            self.write_state()
                 .tasks
                 .insert(existing_tid.to_string(), rebuilt);
         }
@@ -240,7 +266,7 @@ impl KernelRuntime {
                 let _ = tx.send(true);
             }
             if !is_active {
-                let _ = self.enqueue(existing_tid);
+                self.enqueue(existing_tid)?;
             }
         }
         self.broadcast_update(
@@ -287,6 +313,35 @@ impl KernelRuntime {
                     }
                     ha_operators::fsm::TaskCreateNode::ValidateTicketCoupling => {
                         let inp = ctx.input.as_mut().expect("input present");
+                        // Pre-allocate deterministic candidate task_id and normalize bare `:role`
+                        // keys BEFORE any session reuse or disk write so all wait-graph, lineage,
+                        // and authority checks fail closed with zero side effects.
+                        let candidate_tid = inp
+                            .task_id
+                            .clone()
+                            .unwrap_or_else(|| {
+                                format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+                            });
+                        inp.task_id = Some(candidate_tid.clone());
+                        if let Some(proj_id) = inp
+                            .project_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                        {
+                            if let Some(ak) = inp.agent_key.as_deref() {
+                                if ak.starts_with(':') {
+                                    inp.agent_key = Some(format!("{proj_id}{ak}"));
+                                }
+                            }
+                            if let Some(owner) = inp.initial_owner.as_deref() {
+                                if owner.starts_with(':') {
+                                    inp.initial_owner = Some(format!("{proj_id}{owner}"));
+                                }
+                            }
+                        }
+
                         let effective_category = inp
                             .task_category
                             .unwrap_or(ha_types::TaskCategory::Standard);
@@ -342,7 +397,7 @@ impl KernelRuntime {
                                 .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
                             let is_design =
                                 effective_category == ha_types::TaskCategory::DesignMember
-                                    || eff_holder.starts_with("design:");
+                                    || ha_types::is_design_agent_key(eff_holder);
                             if let Err(msg) = ha_operators::fsm::validate_lease_write_authority(
                                 eff_holder,
                                 inp.subagent_role,
@@ -353,251 +408,49 @@ impl KernelRuntime {
                                 return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
                             }
                         }
-                        Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
-                    }
-                    ha_operators::fsm::TaskCreateNode::RouteSession => {
-                        let inp = ctx.input.as_ref().expect("input present");
-                        if auto_dispatch && inp.subagent_role.is_none() {
-                            let raw_target_key = inp
-                                .agent_key
-                                .as_deref()
-                                .or(inp.initial_owner.as_deref())
-                                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-                            let canonical_target_owned = if raw_target_key.starts_with("remote:") {
-                                inp.project_id
-                                    .as_deref()
-                                    .filter(|p| {
-                                        !p.trim().is_empty()
-                                            && *p != ha_types::DEFAULT_GLOBAL_PROJECT_ID
-                                    })
-                                    .map(|pid| ha_types::default_explicit_agent_for_project(pid))
-                                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string())
-                            } else {
-                                raw_target_key.to_string()
-                            };
-                            let target_key = canonical_target_owned.as_str();
-                            let target_policy = ha_operators::fsm::lookup_role_policy_for_key(
-                                target_key,
-                                inp.subagent_role,
-                                false,
-                            );
-                            if target_policy.is_control_plane_slot {
-                                let target_proj = inp.project_id.as_deref().or_else(|| {
-                                    let p = ha_types::project_id_from_agent_key(target_key);
-                                    if p.is_empty() {
-                                        None
-                                    } else {
-                                        Some(p)
-                                    }
-                                });
-                                let existing_main = {
-                                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                                    let is_for_target = |t: &&TaskSnapshot| {
-                                        !t.archived
-                                            && t.agent_key.as_deref() == Some(target_key)
-                                            && target_proj
-                                                .map(|p| t.project_id.as_deref() == Some(p))
-                                                .unwrap_or(true)
-                                    };
-                                    // Single-Main-Session Invariant: ALWAYS select the single
-                                    // open/live Main Session first (INCLUDING `Waiting | Blocked`)
-                                    // and only fall back to reopening the latest closed Main Session
-                                    // when NO open Main Session exists — never skip a `Waiting`/
-                                    // `Blocked` live Main Session to resurrect an older closed one.
-                                    st.tasks
-                                        .values()
-                                        .filter(|t| {
-                                            is_for_target(t) && t.stage != Some(TaskStage::Closed)
-                                        })
-                                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                                        .or_else(|| {
-                                            st.tasks
-                                                .values()
-                                                .filter(|t| is_for_target(t))
-                                                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                                        })
-                                        .map(|t| {
-                                            (
-                                                t.task_id.clone(),
-                                                t.status,
-                                                t.stage == Some(TaskStage::Closed),
-                                            )
-                                        })
-                                };
-                                if let Some((existing_tid, existing_status, existing_closed)) =
-                                    existing_main
-                                {
-                                    let is_human_create = inp.creator_id.as_deref() == Some("user")
-                                        && inp
-                                            .task_category
-                                            .unwrap_or(ha_types::TaskCategory::Standard)
-                                            .is_standard();
-                                    let reuse_src = if is_human_create {
-                                        "chat_reuse"
-                                    } else if inp.ticket_id.is_some() {
-                                        "ticket_wakeup"
-                                    } else {
-                                        "comm_send"
-                                    };
-                                    match self.reuse_or_reopen_session(
-                                        &existing_tid,
-                                        existing_status,
-                                        existing_closed,
-                                        &inp.title,
-                                        &inp.directive,
-                                        inp.ticket_id.as_deref(),
-                                        &inp.images,
-                                        "复用唯一显式主 Session",
-                                        reuse_src,
-                                    ) {
-                                        Ok(reused) => {
-                                            ctx.result = Some(reused);
-                                            return Ok(Some(
-                                                ha_operators::fsm::TaskCreateBranch::ReuseExisting,
-                                            ));
-                                        }
-                                        Err(err) => {
-                                            ctx.rejection = Some(err);
-                                            return Ok(Some(
-                                                ha_operators::fsm::TaskCreateBranch::Rejected,
-                                            ));
-                                        }
-                                    }
-                                }
-                            } else if target_policy.profile
-                                == ha_operators::fsm::RoleProfileId::Implicit
-                            {
-                                let today_prefix =
-                                    chrono::Utc::now().format("%Y-%m-%d").to_string();
-                                let norm_title = inp.title.trim().to_lowercase();
-                                let target_proj = inp.project_id.as_deref().or_else(|| {
-                                    let p = ha_types::project_id_from_agent_key(target_key);
-                                    if p.is_empty() {
-                                        None
-                                    } else {
-                                        Some(p)
-                                    }
-                                });
-                                let reusable = {
-                                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                                    // Never match an Implicit session currently parked in `Waiting`
-                                    // or `Blocked` (which cannot accept `task.input` without
-                                    // clearing `pending_approval`); dispatch a fresh Implicit task
-                                    // instead so new directives are never silently dropped.
-                                    let same_implicit = |t: &&TaskSnapshot| {
-                                        !t.archived
-                                            && t.subagent_role.is_none()
-                                            && t.agent_key.as_deref() == Some(target_key)
-                                            && !(t.stage != Some(TaskStage::Closed)
-                                                && matches!(
-                                                    t.status,
-                                                    TaskStatus::Waiting | TaskStatus::Blocked
-                                                ))
-                                            && target_proj
-                                                .map(|p| t.project_id.as_deref() == Some(p))
-                                                .unwrap_or(true)
-                                    };
-                                    let by_ticket = inp.ticket_id.as_deref().and_then(|tkt| {
-                                        st.tasks
-                                            .values()
-                                            .filter(|t| {
-                                                same_implicit(t)
-                                                    && t.ticket_id.as_deref() == Some(tkt)
-                                                    && ha_operators::fsm::evaluate_task_ticket_reuse(
-                                                        ha_operators::fsm::TaskTicketReuseFacts {
-                                                            candidate_is_closed: t.stage
-                                                                == Some(TaskStage::Closed),
-                                                            kind_mismatch: inp.task_kind.is_some()
-                                                                && t.task_kind != inp.task_kind,
-                                                            parent_mismatch: t.parent_task_id
-                                                                != inp.parent_task_id,
-                                                        },
-                                                    ) == ha_operators::fsm::TaskTicketReuseAction::ReuseExisting
-                                            })
-                                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                                    });
-                                    let by_today = if by_ticket.is_none() && !norm_title.is_empty()
-                                    {
-                                        st.tasks
-                                            .values()
-                                            .filter(|t| {
-                                                same_implicit(t)
-                                                    && t.title.trim().to_lowercase() == norm_title
-                                                    && (t.stage != Some(TaskStage::Closed)
-                                                        || t.updated_at.starts_with(&today_prefix)
-                                                        || t.created_at.starts_with(&today_prefix))
-                                            })
-                                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                                    } else {
-                                        None
-                                    };
-                                    by_ticket.or(by_today).map(|t| {
-                                        (
-                                            t.task_id.clone(),
-                                            t.status,
-                                            t.stage == Some(TaskStage::Closed),
-                                        )
-                                    })
-                                };
-                                if let Some((existing_tid, existing_status, existing_closed)) =
-                                    reusable
-                                {
-                                    let reuse_src = if inp.ticket_id.is_some() {
-                                        "ticket_wakeup"
-                                    } else {
-                                        "comm_send"
-                                    };
-                                    match self.reuse_or_reopen_session(
-                                        &existing_tid,
-                                        existing_status,
-                                        existing_closed,
-                                        &inp.title,
-                                        &inp.directive,
-                                        inp.ticket_id.as_deref(),
-                                        &inp.images,
-                                        "复用/唤醒隐式 Session",
-                                        reuse_src,
-                                    ) {
-                                        Ok(reused) => {
-                                            ctx.result = Some(reused);
-                                            return Ok(Some(
-                                                ha_operators::fsm::TaskCreateBranch::ReuseExisting,
-                                            ));
-                                        }
-                                        Err(err) => {
-                                            ctx.rejection = Some(err);
-                                            return Ok(Some(
-                                                ha_operators::fsm::TaskCreateBranch::Rejected,
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Ok(Some(ha_operators::fsm::TaskCreateBranch::CreateNew))
-                    }
-                    ha_operators::fsm::TaskCreateNode::PersistAndRegisterWorktree => {
-                        let mut inp = ctx.input.take().expect("input present");
+
+                        // Pre-write Unified Wait-For Graph & Parent Lineage Admission:
+                        // rejects mutual wait cycles (`depends_on`, `queue` order, and `parent -> child`),
+                        // closed/terminal parents, derivation depth overflow, and active-children overflow
+                        // BEFORE `RouteSession` or `PersistAndRegisterWorktree`.
                         {
-                            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                            if !inp.depends_on.is_empty() {
-                                if let Err(msg) =
-                                    ha_operators::dag_sched_op::validate_dag_dependencies(
-                                        None,
-                                        &inp.depends_on,
-                                        &st.tasks,
-                                    )
-                                {
-                                    ctx.rejection = Some(KernelError::Invalid(
-                                        ha_operators::fsm::format_agent_error(
-                                            ha_operators::fsm::AgentErrorCode::InvalidInput,
-                                            &msg,
-                                        ),
-                                    ));
-                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
-                                }
+                            let st = self.read_state();
+                            if let Err(msg) =
+                                ha_operators::dag_sched_op::validate_task_wait_graph_admission(
+                                    &candidate_tid,
+                                    inp.parent_task_id.as_deref(),
+                                    &inp.depends_on,
+                                    &st.tasks,
+                                )
+                            {
+                                ctx.rejection = Some(KernelError::Invalid(
+                                    ha_operators::fsm::format_agent_error(
+                                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                                        &msg,
+                                    ),
+                                ));
+                                return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
                             }
                             if let Some(ref pid) = inp.parent_task_id {
+                                if let Some(parent) = st.tasks.get(pid) {
+                                    if parent.archived
+                                        || parent.stage == Some(ha_types::TaskStage::Closed)
+                                        || parent.status.is_terminal()
+                                    {
+                                        ctx.rejection = Some(KernelError::Invalid(
+                                            ha_operators::fsm::format_agent_error(
+                                                ha_operators::fsm::AgentErrorCode::TaskTerminalMutationForbidden,
+                                                &format!(
+                                                    "父任务 {pid} 已终态/关闭（status={:?}），拒绝派生新子任务",
+                                                    parent.status
+                                                ),
+                                            ),
+                                        ));
+                                        return Ok(Some(
+                                            ha_operators::fsm::TaskCreateBranch::Rejected,
+                                        ));
+                                    }
+                                }
                                 let mut depth = 1usize;
                                 let mut cur = Some(pid.as_str());
                                 let mut seen = HashSet::new();
@@ -654,6 +507,243 @@ impl KernelRuntime {
                                 }
                             }
                         }
+
+                        Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
+                    }
+                    ha_operators::fsm::TaskCreateNode::RouteSession => {
+                        let inp = ctx.input.as_ref().expect("input present");
+                        if auto_dispatch && inp.subagent_role.is_none() {
+                            let raw_target_key = inp
+                                .agent_key
+                                .as_deref()
+                                .or(inp.initial_owner.as_deref())
+                                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                            let canonical_target_owned = if raw_target_key.starts_with("remote:") {
+                                inp.project_id
+                                    .as_deref()
+                                    .filter(|p| {
+                                        !p.trim().is_empty()
+                                            && *p != ha_types::DEFAULT_GLOBAL_PROJECT_ID
+                                    })
+                                    .map(ha_types::default_explicit_agent_for_project)
+                                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string())
+                            } else {
+                                raw_target_key.to_string()
+                            };
+                            let target_key = canonical_target_owned.as_str();
+                            let target_policy = ha_operators::fsm::lookup_role_policy_for_key(
+                                target_key,
+                                inp.subagent_role,
+                                false,
+                            );
+                            if target_policy.is_control_plane_slot {
+                                let target_proj = inp.project_id.as_deref().or_else(|| {
+                                    let p = ha_types::project_id_from_agent_key(target_key);
+                                    if p.is_empty() {
+                                        None
+                                    } else {
+                                        Some(p)
+                                    }
+                                });
+                                let existing_main = {
+                                    let st = self.read_state();
+                                    let is_for_target = |t: &&TaskSnapshot| {
+                                        !t.archived
+                                            && t.agent_key.as_deref() == Some(target_key)
+                                            && target_proj
+                                                .map(|p| t.project_id.as_deref() == Some(p))
+                                                .unwrap_or(true)
+                                    };
+                                    st.tasks
+                                        .values()
+                                        .filter(|t| {
+                                            is_for_target(t) && t.stage != Some(TaskStage::Closed)
+                                        })
+                                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                        .or_else(|| {
+                                            st.tasks
+                                                .values()
+                                                .filter(|t| is_for_target(t))
+                                                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                        })
+                                        .map(|t| {
+                                            (
+                                                t.task_id.clone(),
+                                                t.status,
+                                                t.stage == Some(TaskStage::Closed),
+                                            )
+                                        })
+                                };
+                                if let Some((existing_tid, existing_status, existing_closed)) =
+                                    existing_main
+                                {
+                                    let is_human_create = inp.creator_id.as_deref() == Some("user")
+                                        && inp
+                                            .task_category
+                                            .unwrap_or(ha_types::TaskCategory::Standard)
+                                            .is_standard();
+                                    let reuse_src = if is_human_create {
+                                        "chat_reuse"
+                                    } else if inp.ticket_id.is_some() {
+                                        "ticket_wakeup"
+                                    } else {
+                                        "comm_send"
+                                    };
+                                    let corr_key = ha_operators::fsm::dispatch_policy_op::compute_collab_delivery_correlation_key(
+                                        reuse_src,
+                                        inp.creator_id.as_deref(),
+                                        inp.ticket_id.as_deref(),
+                                        inp.task_category,
+                                        inp.dispatch_purpose.as_ref(),
+                                        &inp.directive,
+                                    );
+                                    match self.reuse_or_reopen_session_with_correlation(
+                                        &existing_tid,
+                                        existing_status,
+                                        existing_closed,
+                                        &inp.title,
+                                        &inp.directive,
+                                        inp.ticket_id.as_deref(),
+                                        &inp.images,
+                                        "复用唯一显式主 Session",
+                                        reuse_src,
+                                        corr_key.as_deref(),
+                                    ) {
+                                        Ok(reused) => {
+                                            ctx.result = Some(reused);
+                                            return Ok(Some(
+                                                ha_operators::fsm::TaskCreateBranch::ReuseExisting,
+                                            ));
+                                        }
+                                        Err(err) => {
+                                            ctx.rejection = Some(err);
+                                            return Ok(Some(
+                                                ha_operators::fsm::TaskCreateBranch::Rejected,
+                                            ));
+                                        }
+                                    }
+                                }
+                            } else if target_policy.profile
+                                == ha_operators::fsm::RoleProfileId::Implicit
+                            {
+                                let norm_title = inp.title.trim().to_lowercase();
+                                let target_proj = inp.project_id.as_deref().or_else(|| {
+                                    let p = ha_types::project_id_from_agent_key(target_key);
+                                    if p.is_empty() {
+                                        None
+                                    } else {
+                                        Some(p)
+                                    }
+                                });
+                                let reusable = {
+                                    let st = self.read_state();
+                                    let same_implicit = |t: &&TaskSnapshot| {
+                                        !t.archived
+                                            && t.subagent_role.is_none()
+                                            && t.agent_key.as_deref() == Some(target_key)
+                                            && t.stage != Some(TaskStage::Closed)
+                                            && !matches!(
+                                                t.status,
+                                                TaskStatus::Waiting | TaskStatus::Blocked
+                                            )
+                                            && target_proj
+                                                .map(|p| t.project_id.as_deref() == Some(p))
+                                                .unwrap_or(true)
+                                    };
+                                    let by_ticket = inp.ticket_id.as_deref().and_then(|tkt| {
+                                        st.tasks
+                                            .values()
+                                            .filter(|t| {
+                                                same_implicit(t)
+                                                    && t.ticket_id.as_deref() == Some(tkt)
+                                                    && ha_operators::fsm::evaluate_task_ticket_reuse(
+                                                        ha_operators::fsm::TaskTicketReuseFacts {
+                                                            candidate_is_closed: t.stage
+                                                                == Some(TaskStage::Closed),
+                                                            kind_mismatch: inp.task_kind.is_some()
+                                                                && t.task_kind.is_some()
+                                                                && t.task_kind != inp.task_kind,
+                                                            parent_mismatch: t
+                                                                .parent_task_id
+                                                                .is_some()
+                                                                && t.parent_task_id
+                                                                    != inp.parent_task_id,
+                                                        },
+                                                    ) == ha_operators::fsm::TaskTicketReuseAction::ReuseExisting
+                                            })
+                                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                    });
+                                    let by_open_same_title = if by_ticket.is_none()
+                                        && inp.ticket_id.is_none()
+                                        && !norm_title.is_empty()
+                                    {
+                                        st.tasks
+                                            .values()
+                                            .filter(|t| {
+                                                same_implicit(t)
+                                                    && t.parent_task_id == inp.parent_task_id
+                                                    && t.title.trim().to_lowercase() == norm_title
+                                            })
+                                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                    } else {
+                                        None
+                                    };
+                                    by_ticket.or(by_open_same_title).map(|t| {
+                                        (
+                                            t.task_id.clone(),
+                                            t.status,
+                                            t.stage == Some(TaskStage::Closed),
+                                        )
+                                    })
+                                };
+                                if let Some((existing_tid, existing_status, existing_closed)) =
+                                    reusable
+                                {
+                                    let reuse_src = if inp.ticket_id.is_some() {
+                                        "ticket_wakeup"
+                                    } else {
+                                        "comm_send"
+                                    };
+                                    let corr_key = ha_operators::fsm::dispatch_policy_op::compute_collab_delivery_correlation_key(
+                                        reuse_src,
+                                        inp.creator_id.as_deref(),
+                                        inp.ticket_id.as_deref(),
+                                        inp.task_category,
+                                        inp.dispatch_purpose.as_ref(),
+                                        &inp.directive,
+                                    );
+                                    match self.reuse_or_reopen_session_with_correlation(
+                                        &existing_tid,
+                                        existing_status,
+                                        existing_closed,
+                                        &inp.title,
+                                        &inp.directive,
+                                        inp.ticket_id.as_deref(),
+                                        &inp.images,
+                                        "复用/唤醒隐式 Session",
+                                        reuse_src,
+                                        corr_key.as_deref(),
+                                    ) {
+                                        Ok(reused) => {
+                                            ctx.result = Some(reused);
+                                            return Ok(Some(
+                                                ha_operators::fsm::TaskCreateBranch::ReuseExisting,
+                                            ));
+                                        }
+                                        Err(err) => {
+                                            ctx.rejection = Some(err);
+                                            return Ok(Some(
+                                                ha_operators::fsm::TaskCreateBranch::Rejected,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Ok(Some(ha_operators::fsm::TaskCreateBranch::CreateNew))
+                    }
+                    ha_operators::fsm::TaskCreateNode::PersistAndRegisterWorktree => {
+                        let inp = ctx.input.take().expect("input present");
                         if let Some(proj_id) = inp
                             .project_id
                             .as_deref()
@@ -661,16 +751,6 @@ impl KernelRuntime {
                             .filter(|s| !s.is_empty())
                             .map(ToString::to_string)
                         {
-                            if let Some(ak) = inp.agent_key.as_deref() {
-                                if ak.starts_with(':') {
-                                    inp.agent_key = Some(format!("{proj_id}{ak}"));
-                                }
-                            }
-                            if let Some(owner) = inp.initial_owner.as_deref() {
-                                if owner.starts_with(':') {
-                                    inp.initial_owner = Some(format!("{proj_id}{owner}"));
-                                }
-                            }
                             if let Some(wt_cwd) = inp
                                 .workspace_cwd
                                 .as_deref()
@@ -786,7 +866,6 @@ mod tests {
         (KernelRuntime::new(cfg, false), dir)
     }
 
-    /// Build a create input that targets `agent_key` verbatim (including empty / whitespace).
     fn input_with_target(agent_key: Option<&str>, initial_owner: Option<&str>) -> TaskCreateInput {
         TaskCreateInput {
             title: "Inbound gate probe".into(),
@@ -798,9 +877,6 @@ mod tests {
         }
     }
 
-    /// The reported fail-open: `agentKey: ""` and `agentKey: "   "` must be REJECTED, not treated
-    /// as "target omitted". An empty string becomes a real `agent_key` in `task_create_op`, so
-    /// passing it through makes `creator_id` / `current_owner` fallback semantics unpredictable.
     #[tokio::test]
     async fn external_gate_rejects_empty_and_whitespace_agent_key() {
         let (rt, dir) = isolated_runtime();
@@ -828,8 +904,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `initial_owner` is the documented fallback target, so the same fail-closed rule applies
-    /// when only `initial_owner` carries the empty value.
     #[tokio::test]
     async fn external_gate_rejects_empty_initial_owner_fallback() {
         let (rt, dir) = isolated_runtime();
@@ -848,8 +922,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `None` / `None` is the ONLY allowed bypass: it is genuinely "target omitted" and keeps the
-    /// pre-existing default-CEO creation semantics.
     #[tokio::test]
     async fn external_gate_allows_omitted_target_only() {
         let (rt, dir) = isolated_runtime();
@@ -860,7 +932,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// External callers may only address `<project>:explicit` and `global:ceo`.
     #[tokio::test]
     async fn external_gate_allows_only_explicit_and_ceo_roles() {
         let (rt, dir) = isolated_runtime();
@@ -875,28 +946,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Blocking #1: the gate must validate the SAME object that actually executes.
-    ///
-    /// `task_create_op` computes `current_owner = initial_owner.or(agent_key)` and `turn_loop` takes
-    /// `current_owner` as the execution holder, so `initial_owner` wins over `agent_key`. A guard
-    /// that only inspects `agent_key` therefore lets `agent_key="p1:explicit"` +
-    /// `initial_owner="p1:implicit"` through while the internal `implicit` role actually executes.
-    /// Both fields are validated independently, so either direction is rejected.
     #[tokio::test]
     async fn external_gate_rejects_either_field_targeting_internal_role() {
         let (rt, dir) = isolated_runtime();
         for (agent_key, initial_owner) in [
-            // agent_key looks external, but initial_owner silently wins the executor slot
             (Some("p1:explicit"), Some("p1:implicit")),
-            // the reverse direction must not be treated as "agent_key is the only target"
             (Some("p1:implicit"), Some("p1:explicit")),
-            // internal role smuggled through either single field
             (None, Some("p1:implicit")),
             (Some("p1:implicit"), None),
-            // memory / patrol must be equally unreachable from either field
             (Some("p1:explicit"), Some("p1:memory")),
             (Some("p1:explicit"), Some("p1:patrol")),
-            // malformed / empty value on the secondary field must not be ignored either
             (Some("p1:explicit"), Some("")),
             (Some("p1:explicit"), Some("   ")),
             (Some("p1:explicit"), Some("p1:")),
@@ -927,8 +986,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The mirror case: when BOTH fields name an allowed external target, creation must succeed —
-    /// the per-field validation must not degenerate into "any second field is suspicious".
     #[tokio::test]
     async fn external_gate_allows_both_fields_when_both_are_external() {
         let (rt, dir) = isolated_runtime();
@@ -947,9 +1004,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Blocking #2: the cross-project encapsulation redline puts CEO at `global:ceo` only, so a
-    /// `<project>:ceo` target must be rejected — while the legacy `gp-mvp:ceo` alias (normalized
-    /// to `global:ceo` by the canonical parser) stays legal.
     #[tokio::test]
     async fn external_gate_rejects_project_scoped_ceo() {
         let (rt, dir) = isolated_runtime();
@@ -972,7 +1026,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `gp-mvp:ceo` and `global:ceo` both resolve to the global CEO and stay allowed.
     #[tokio::test]
     async fn external_gate_allows_global_ceo_aliases() {
         let (rt, dir) = isolated_runtime();
@@ -987,9 +1040,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Surrounding whitespace around an otherwise canonical key is normalized by
-    /// `ha_types::parse_canonical_agent_key` (it trims by design), so `" p1:explicit "` is a legal
-    /// external target. This pins that intentional behaviour so a future trim removal is caught.
     #[tokio::test]
     async fn external_gate_normalizes_surrounding_whitespace() {
         let (rt, dir) = isolated_runtime();
@@ -1002,26 +1052,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Every non-conforming or internal-execution target is rejected fail-closed.
     #[tokio::test]
     async fn external_gate_rejects_non_explicit_targets() {
         let (rt, dir) = isolated_runtime();
         let rejected = [
-            // bare aliases (no colon)
             "implicit",
             "memory",
             "worker",
             "ceo",
-            // internal execution roles
             "p1:implicit",
             "p1:memory",
             "p1:patrol",
-            // unknown / mis-cased roles
             "p1:worker",
             "p1:unknown",
             "p1:Implicit",
             "p1:EXPLICIT",
-            // malformed shapes
             "p1:",
             ":explicit",
             "p1:explicit:extra",
@@ -1048,10 +1093,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Blocking #3: the rejection `reason` must be a direct projection of
-    /// `AgentKeyParseError.reason` — the gate must not carry a second, hand-rolled shape
-    /// classifier (the removed `raw_target.trim().is_empty()` branch). Each malformed shape is
-    /// first classified by the canonical parser, so the reason text tracks the parser's own enum.
     #[tokio::test]
     async fn external_gate_projects_parser_reason_for_malformed_shapes() {
         let (rt, dir) = isolated_runtime();
@@ -1076,7 +1117,6 @@ mod tests {
                 panic!("{raw:?}: must be typed InboundRoleForbidden");
             };
             assert_eq!(target, raw, "rejection must carry the offending target verbatim");
-            // The message is the parser reason's own text, proving a single source of truth.
             assert!(
                 msg.contains(&reason.to_string()),
                 "{raw:?}: rejection reason must be projected from AgentKeyParseReason::{reason:?} \
@@ -1088,8 +1128,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Blocking #5: the only bypass is genuinely "target omitted" (`None` on both fields), and the
-    /// plain external `explicit` target stays allowed.
     #[tokio::test]
     async fn external_gate_allows_omitted_or_explicit_target() {
         let (rt, dir) = isolated_runtime();
@@ -1104,8 +1142,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Internal autonomous components keep their pre-existing freedom: `:implicit` targets stay
-    /// legal so memory / watchdog / patrol / ticket orchestration is never falsely killed.
     #[tokio::test]
     async fn internal_trust_does_not_check_target_role() {
         let (rt, dir) = isolated_runtime();
@@ -1118,9 +1154,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Regression test: internal task creation with bare `:implicit` + valid `project_id` MUST
-    /// normalize to `<project_id>:implicit` so usage stats and prompt_cache_key never fall into
-    /// empty `未归属项目`.
     #[tokio::test]
     async fn internal_create_normalizes_bare_colon_agent_key_using_project_id() {
         let (rt, dir) = isolated_runtime();
@@ -1140,9 +1173,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Regression test: an internal `:implicit` task escalated (`Blocked`) to `:explicit` must
-    /// NEVER lose its `pending_approval` on `reuse_or_reopen_session` AND projection fallback
-    /// must NEVER fabricate `requires_human = true` when `current_owner` is `:explicit`.
     #[tokio::test]
     async fn blocked_implicit_task_never_fabricates_human_approval_or_wipes_pending_approval() {
         let (rt, dir) = isolated_runtime();
@@ -1160,7 +1190,6 @@ mod tests {
             .expect("create implicit task");
         let tid = created.snapshot.task_id.clone();
 
-        // Escalate via agent-to-agent `ask.agent` -> Blocked, current_owner = explicit, requires_human = false
         let blocked = rt
             .escalate_task_agent_ask(&tid, "内部方案阻塞，请显式 Manager 协调", &[], &implicit_key)
             .expect("escalate agent ask");
@@ -1168,7 +1197,6 @@ mod tests {
         assert!(!ap_before.requires_human);
         assert_eq!(ap_before.current_approver, explicit_key);
 
-        // Reusing the blocked implicit session MUST NOT wipe `pending_approval` via `task.input`
         let reused = rt
             .reuse_or_reopen_session(
                 &tid,
@@ -1186,11 +1214,8 @@ mod tests {
         assert_eq!(ap_after.approval_id, ap_before.approval_id);
         assert!(!ap_after.requires_human);
 
-        // Passive Projection Invariant: if a snapshot has `status == Blocked` and
-        // `pending_approval == None`, read-only projection MUST NEVER fabricate a synthetic
-        // `PendingApproval` or mark it as requiring human approval.
         {
-            let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut st = rt.write_state();
             if let Some(s) = st.tasks.get_mut(&tid) {
                 s.pending_approval = None;
                 s.current_owner = Some(explicit_key.clone());
@@ -1208,8 +1233,6 @@ mod tests {
             "task without explicit PendingApproval must NEVER require human approval"
         );
 
-        // Passive Escalation Invariant: `approval.escalate` on a task with `pending_approval == None`
-        // MUST fail explicitly rather than fabricating a new PendingApproval.
         let esc_err = rt
             .resolve_task_approval(
                 &tid,
