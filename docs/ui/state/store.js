@@ -5,50 +5,109 @@
 
 export const MAIN_TAB_PANELS = new Set(['board', 'tickets', 'design', 'inbox', 'patrol', 'bugs', 'browser']);
 
-export const state = {
-  globalProjects: [],
-  workspaces: [],
-  messages: [],
-  tasks: [],
-  allTasks: [],
-  viewMode: 'agent', // 'project' | 'agent' | 'history' | 'memory-approvals' | 'global-dashboard'
-  scopeType: 'global',
-  projId: null,
-  agentKey: null,
-  selectedTaskId: null,
-  selectedSeq: null,
-  selectedTurnIdx: null,
-  debugShowDiff: false,
-  pinnedTaskId: null,
-  pinnedReqId: null,
-  debugOpen: true,
-  activePanel: 'board',
-  activeDesignId: null,
-  pendingIntakeStartedAt: null,
-  pendingText: null,
-  openPillTaskId: null,
-  openTopDockTab: null,
-  taskPillBarExpanded: false,
-  stickToBottom: true,
-  pillStickToBottom: true,
-  sandboxMode: 'turbo',
-  busyInputMode: 'steer',
-  queuedPrompts: [],
-  editingQueueId: null,
-  attachments: [],
-  navStack: [],
-  historyScope: null,
-  memoryApprovalProjId: null,
-  archiveSearchQuery: '',
-  customAskOpenTaskIds: new Set(),
-  clusterStatus: null,
-  clusterNodes: [],
-  activeNodeId: null,
-  expandedRemoteNodes: new Set(),
-  remoteNodeSnapshots: {},
-  localGlobalProjects: [],
-  localWorkspaces: [],
-};
+// @table:ui object=UiStore kind=store_schema module=ui
+export const UI_STORE_SCHEMA_TABLE = Object.freeze([
+  // Core domain collections & backend authoritative projection
+  { key: 'globalProjects', group: 'domain', createDefault: () => [] },
+  { key: 'workspaces', group: 'domain', createDefault: () => [] },
+  { key: 'messages', group: 'domain', createDefault: () => [] },
+  { key: 'tasks', group: 'domain', createDefault: () => [] },
+  { key: 'allTasks', group: 'domain', createDefault: () => [] },
+  { key: 'tasksVersion', group: 'domain', createDefault: () => 0 },
+  { key: 'authoritativeProjection', group: 'domain', createDefault: () => null },
+  { key: 'designsByProject', group: 'domain', createDefault: () => new Map() },
+
+  // Navigation, scope & view routing
+  { key: 'viewMode', group: 'navigation', createDefault: () => 'agent' }, // 'project' | 'agent' | 'history' | 'memory-approvals' | 'global-dashboard'
+  { key: 'scopeType', group: 'navigation', createDefault: () => 'global' },
+  { key: 'projId', group: 'navigation', createDefault: () => null },
+  { key: 'agentKey', group: 'navigation', createDefault: () => null },
+  { key: 'navEpoch', group: 'navigation', createDefault: () => 0 },
+  { key: 'navStack', group: 'navigation', createDefault: () => [] },
+  { key: 'historyScope', group: 'navigation', createDefault: () => null },
+  { key: 'expandedProjIds', group: 'navigation', createDefault: () => new Set() },
+
+  // Active panel, task focus & session timeline UI state
+  { key: 'activePanel', group: 'session', createDefault: () => 'board' },
+  { key: 'activeDesignId', group: 'session', createDefault: () => null },
+  { key: 'activeDocPreview', group: 'session', createDefault: () => null },
+  { key: 'selectedTaskId', group: 'session', createDefault: () => null },
+  { key: 'selectedSeq', group: 'session', createDefault: () => null },
+  { key: 'selectedTurnIdx', group: 'session', createDefault: () => null },
+  { key: 'selectedUserSeq', group: 'session', createDefault: () => null },
+  { key: 'selectedRequestId', group: 'session', createDefault: () => null },
+  { key: 'rerunFromSeq', group: 'session', createDefault: () => null },
+  { key: 'pinnedTaskId', group: 'session', createDefault: () => null },
+  { key: 'pinnedReqId', group: 'session', createDefault: () => null },
+  { key: 'pendingIntakeStartedAt', group: 'session', createDefault: () => null },
+  { key: 'pendingText', group: 'session', createDefault: () => null },
+  { key: 'openPillTaskId', group: 'session', createDefault: () => null },
+  { key: 'openTopDockTab', group: 'session', createDefault: () => null },
+  { key: 'taskPillBarExpanded', group: 'session', createDefault: () => false },
+  { key: 'stickToBottom', group: 'session', createDefault: () => true },
+  { key: 'pillStickToBottom', group: 'session', createDefault: () => true },
+  { key: 'sessionStickToBottom', group: 'session', createDefault: () => true },
+  { key: 'liveStreamOpenFolds', group: 'session', createDefault: () => new Set() },
+
+  // Input queue, approvals & ledger selections
+  { key: 'sandboxMode', group: 'runtime', createDefault: () => 'turbo' },
+  { key: 'runtimeMode', group: 'runtime', createDefault: () => 'turbo' },
+  { key: 'roleRouting', group: 'runtime', createDefault: () => null },
+  { key: 'ztermInfo', group: 'runtime', createDefault: () => null },
+  { key: 'busyInputMode', group: 'composer', createDefault: () => 'steer' },
+  { key: 'queuedPrompts', group: 'composer', createDefault: () => [] },
+  { key: 'editingQueueId', group: 'composer', createDefault: () => null },
+  { key: 'attachments', group: 'composer', createDefault: () => [] },
+  { key: 'waitingDrafts', group: 'composer', createDefault: () => new Map() },
+  { key: 'customAskOpenTaskIds', group: 'composer', createDefault: () => new Set() },
+  { key: 'selectedBugIds', group: 'ledger', createDefault: () => new Set() },
+  { key: 'archiveSearchQuery', group: 'ledger', createDefault: () => '' },
+
+  // Memory approvals center
+  { key: 'memoryApprovalProjId', group: 'memory', createDefault: () => null },
+  { key: 'hasUnflushedMemoryRejections', group: 'memory', createDefault: () => false },
+  { key: 'memoryCenterTab', group: 'memory', createDefault: () => 'pending' },
+  { key: 'memoryCenterSearch', group: 'memory', createDefault: () => '' },
+  { key: 'selectedPendingMemoryId', group: 'memory', createDefault: () => null },
+  { key: 'selectedStoredMemoryId', group: 'memory', createDefault: () => null },
+  { key: 'lastMemoryCenterFlatIds', group: 'memory', createDefault: () => [] },
+  { key: 'selectedMemoryReviewIds', group: 'memory', createDefault: () => new Set() },
+  { key: 'pendingMemoryTotal', group: 'memory', createDefault: () => 0 },
+  { key: 'pendingMemoryByProject', group: 'memory', createDefault: () => new Map() },
+
+  // Debug inspector pane
+  { key: 'debug', group: 'debug', createDefault: () => true },
+  { key: 'debugOpen', group: 'debug', createDefault: () => true },
+  { key: 'debugCollapsed', group: 'debug', createDefault: () => false },
+  { key: 'debugAgentKey', group: 'debug', createDefault: () => null },
+  { key: 'debugSelectedAgentKey', group: 'debug', createDefault: () => null },
+  { key: 'debugSelectedTaskId', group: 'debug', createDefault: () => null },
+  { key: 'debugScopeOverride', group: 'debug', createDefault: () => null },
+  { key: 'debugSessionFilter', group: 'debug', createDefault: () => 'all' },
+  { key: 'debugLocked', group: 'debug', createDefault: () => true },
+  { key: 'debugShowDiff', group: 'debug', createDefault: () => true },
+  { key: 'debugStickToBottom', group: 'debug', createDefault: () => false },
+  { key: 'debugReqIndex', group: 'debug', createDefault: () => null },
+
+  // Multi-node cluster federation
+  { key: 'clusterStatus', group: 'cluster', createDefault: () => null },
+  { key: 'clusterNodes', group: 'cluster', createDefault: () => [] },
+  { key: 'activeNodeId', group: 'cluster', createDefault: () => null },
+  { key: 'expandedRemoteNodes', group: 'cluster', createDefault: () => new Set() },
+  { key: 'remoteNodeSnapshots', group: 'cluster', createDefault: () => ({}) },
+  { key: 'localGlobalProjects', group: 'cluster', createDefault: () => [] },
+  { key: 'localWorkspaces', group: 'cluster', createDefault: () => [] },
+]);
+
+export function createInitialUiStoreState() {
+  const initial = {};
+  for (const col of UI_STORE_SCHEMA_TABLE) {
+    initial[col.key] = col.createDefault();
+  }
+  return initial;
+}
+
+export const state = createInitialUiStoreState();
 
 export function enforceExclusiveSpacePanel(keepPanel) {
   if (keepPanel !== 'pillBar' && keepPanel !== 'pillPopover') {

@@ -701,6 +701,495 @@ pub fn project_authoritative_status_snapshot_with_active(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskUiStatusMetaRow {
+    pub key: &'static str,
+    pub dot: &'static str,
+    pub border_class: &'static str,
+    pub terminal_label: &'static str,
+    pub card_cls: &'static str,
+    pub debug_cls: &'static str,
+    pub short_label: &'static str,
+    pub sidebar_label: &'static str,
+    pub track_cls: &'static str,
+    pub track_text: &'static str,
+    pub internal_track_cls: Option<&'static str>,
+    pub internal_track_text: Option<&'static str>,
+    pub header_text: &'static str,
+    pub header_cls: &'static str,
+    pub priority_hint: Option<&'static str>,
+    pub active_run: bool,
+    pub queued: bool,
+    pub live: bool,
+    pub live_or_review: bool,
+    pub waiting_or_blocked: bool,
+    pub reopenable: bool,
+    pub terminal: bool,
+}
+
+// @table:ui object=Task kind=task_ui_status_meta module=status-projection
+pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
+    TaskUiStatusMetaRow {
+        key: "running",
+        dot: "<span class=\"pulse-dot\"></span>",
+        border_class: "active-run",
+        terminal_label: "运行中",
+        card_cls: "live",
+        debug_cls: "running",
+        short_label: "运行",
+        sidebar_label: "忙碌",
+        track_cls: "track-running",
+        track_text: "运行中",
+        internal_track_cls: None,
+        internal_track_text: None,
+        header_text: "运行中",
+        header_cls: "is-running",
+        priority_hint: None,
+        active_run: true,
+        queued: false,
+        live: true,
+        live_or_review: true,
+        waiting_or_blocked: false,
+        reopenable: false,
+        terminal: false,
+    },
+    TaskUiStatusMetaRow {
+        key: "queued",
+        dot: "<span class=\"step-dot\"></span>",
+        border_class: "",
+        terminal_label: "排队中",
+        card_cls: "live",
+        debug_cls: "queued",
+        short_label: "排队",
+        sidebar_label: "排队中",
+        track_cls: "track-muted",
+        track_text: "○ 排队中",
+        internal_track_cls: None,
+        internal_track_text: None,
+        header_text: "排队中",
+        header_cls: "is-queued",
+        priority_hint: None,
+        active_run: true,
+        queued: true,
+        live: true,
+        live_or_review: true,
+        waiting_or_blocked: false,
+        reopenable: false,
+        terminal: false,
+    },
+    TaskUiStatusMetaRow {
+        key: "created",
+        dot: "<span class=\"step-dot\"></span>",
+        border_class: "",
+        terminal_label: "已创建",
+        card_cls: "live",
+        debug_cls: "queued",
+        short_label: "待跑",
+        sidebar_label: "待启动",
+        track_cls: "track-muted",
+        track_text: "○ 待执行",
+        internal_track_cls: None,
+        internal_track_text: None,
+        header_text: "待执行",
+        header_cls: "is-queued",
+        priority_hint: None,
+        active_run: true,
+        queued: false,
+        live: true,
+        live_or_review: true,
+        waiting_or_blocked: false,
+        reopenable: false,
+        terminal: false,
+    },
+    TaskUiStatusMetaRow {
+        key: "waiting",
+        dot: "<span class=\"step-dot\"></span>",
+        border_class: "",
+        terminal_label: "等待确认",
+        card_cls: "idle",
+        debug_cls: "waiting",
+        short_label: "待审",
+        sidebar_label: "待审批",
+        track_cls: "track-waiting",
+        track_text: "⏳ 等待输入",
+        internal_track_cls: Some("track-muted"),
+        internal_track_text: Some("⇄ 内部协调中"),
+        header_text: "等待输入",
+        header_cls: "is-waiting",
+        priority_hint: None,
+        active_run: false,
+        queued: false,
+        live: true,
+        live_or_review: true,
+        waiting_or_blocked: true,
+        reopenable: false,
+        terminal: false,
+    },
+    TaskUiStatusMetaRow {
+        key: "blocked",
+        dot: "<span class=\"step-dot fail\"></span>",
+        border_class: "failed",
+        terminal_label: "已阻塞",
+        card_cls: "fail",
+        debug_cls: "waiting",
+        short_label: "待审",
+        sidebar_label: "受阻待审",
+        track_cls: "track-blocked",
+        track_text: "⚠ 受阻 (Blocked)",
+        internal_track_cls: Some("track-muted"),
+        internal_track_text: Some("⇄ 内部协调中"),
+        header_text: "受阻",
+        header_cls: "is-blocked",
+        priority_hint: Some("P0"),
+        active_run: false,
+        queued: false,
+        live: true,
+        live_or_review: true,
+        waiting_or_blocked: true,
+        reopenable: false,
+        terminal: false,
+    },
+    TaskUiStatusMetaRow {
+        key: "ready_for_review",
+        dot: "<span class=\"step-dot ok\"></span>",
+        border_class: "",
+        terminal_label: "✓ 已交回待验收",
+        card_cls: "idle",
+        debug_cls: "waiting",
+        short_label: "待验",
+        sidebar_label: "待验收",
+        track_cls: "track-waiting",
+        track_text: "◎ 待 Agent 验收",
+        internal_track_cls: None,
+        internal_track_text: None,
+        header_text: "待验收",
+        header_cls: "is-waiting",
+        priority_hint: None,
+        active_run: false,
+        queued: false,
+        live: false,
+        live_or_review: true,
+        waiting_or_blocked: false,
+        reopenable: false,
+        terminal: false,
+    },
+    TaskUiStatusMetaRow {
+        key: "succeeded",
+        dot: "<span class=\"step-dot ok\"></span>",
+        border_class: "succeeded",
+        terminal_label: "✓ 已完成",
+        card_cls: "done",
+        debug_cls: "ok",
+        short_label: "完成",
+        sidebar_label: "已完成",
+        track_cls: "track-done",
+        track_text: "✓ 已完成",
+        internal_track_cls: None,
+        internal_track_text: None,
+        header_text: "已完成",
+        header_cls: "is-done",
+        priority_hint: None,
+        active_run: false,
+        queued: false,
+        live: false,
+        live_or_review: false,
+        waiting_or_blocked: false,
+        reopenable: false,
+        terminal: true,
+    },
+    TaskUiStatusMetaRow {
+        key: "failed",
+        dot: "<span class=\"step-dot fail\"></span>",
+        border_class: "failed",
+        terminal_label: "✕ 已失败",
+        card_cls: "fail",
+        debug_cls: "fail",
+        short_label: "失败",
+        sidebar_label: "已失败",
+        track_cls: "track-failed",
+        track_text: "✕ 已失败",
+        internal_track_cls: None,
+        internal_track_text: None,
+        header_text: "已失败",
+        header_cls: "is-failed",
+        priority_hint: Some("P1"),
+        active_run: false,
+        queued: false,
+        live: false,
+        live_or_review: false,
+        waiting_or_blocked: false,
+        reopenable: true,
+        terminal: true,
+    },
+    TaskUiStatusMetaRow {
+        key: "stopped",
+        dot: "<span class=\"step-dot\"></span>",
+        border_class: "",
+        terminal_label: "■ 已停止",
+        card_cls: "idle",
+        debug_cls: "muted",
+        short_label: "已停",
+        sidebar_label: "已停止",
+        track_cls: "track-muted",
+        track_text: "■ 已停止",
+        internal_track_cls: None,
+        internal_track_text: None,
+        header_text: "已停止",
+        header_cls: "is-stopped",
+        priority_hint: None,
+        active_run: false,
+        queued: false,
+        live: false,
+        live_or_review: false,
+        waiting_or_blocked: false,
+        reopenable: true,
+        terminal: true,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugUiStatusMetaRow {
+    pub key: &'static str,
+    pub pending: bool,
+    pub closed: bool,
+    pub dispatchable: bool,
+}
+
+// @table:ui object=Bug kind=bug_ui_status_meta module=status-projection
+pub const BUG_UI_STATUS_META_TABLE: &[BugUiStatusMetaRow] = &[
+    BugUiStatusMetaRow { key: "open", pending: true, closed: false, dispatchable: true },
+    BugUiStatusMetaRow { key: "reopened", pending: true, closed: false, dispatchable: true },
+    BugUiStatusMetaRow { key: "in_progress", pending: false, closed: false, dispatchable: false },
+    BugUiStatusMetaRow { key: "resolved", pending: false, closed: true, dispatchable: false },
+    BugUiStatusMetaRow { key: "closed", pending: false, closed: true, dispatchable: false },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketUiStatusMetaRow {
+    pub key: &'static str,
+    pub done: bool,
+    pub failed: bool,
+    pub card_cls: &'static str,
+}
+
+// @table:ui object=Ticket kind=ticket_ui_status_meta module=status-projection
+pub const TICKET_UI_STATUS_META_TABLE: &[TicketUiStatusMetaRow] = &[
+    TicketUiStatusMetaRow { key: "open", done: false, failed: false, card_cls: "live" },
+    TicketUiStatusMetaRow { key: "triaged", done: false, failed: false, card_cls: "idle" },
+    TicketUiStatusMetaRow { key: "in_progress", done: false, failed: false, card_cls: "live" },
+    TicketUiStatusMetaRow { key: "blocked", done: false, failed: true, card_cls: "fail" },
+    TicketUiStatusMetaRow { key: "failed", done: false, failed: true, card_cls: "fail" },
+    TicketUiStatusMetaRow { key: "rejected", done: true, failed: true, card_cls: "fail" },
+    TicketUiStatusMetaRow { key: "resolved", done: true, failed: false, card_cls: "done" },
+    TicketUiStatusMetaRow { key: "closed", done: true, failed: false, card_cls: "done" },
+    TicketUiStatusMetaRow { key: "succeeded", done: true, failed: false, card_cls: "done" },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesignUiStatusMetaRow {
+    pub key: &'static str,
+    pub running: bool,
+    pub waiting_human: bool,
+    pub active: bool,
+    pub cls: &'static str,
+    pub dot: &'static str,
+    pub label: &'static str,
+    pub btn_text: &'static str,
+}
+
+// @table:ui object=DesignStatus kind=design_ui_status_meta module=status-projection
+pub const DESIGN_UI_STATUS_META_TABLE: &[DesignUiStatusMetaRow] = &[
+    DesignUiStatusMetaRow { key: "running", running: true, waiting_human: false, active: true, cls: "is-running", dot: "<span class=\"pulse-dot\"></span>", label: "Design 运行中", btn_text: "查看进度 →" },
+    DesignUiStatusMetaRow { key: "paused_for_human", running: false, waiting_human: true, active: true, cls: "is-waiting", dot: "<span class=\"step-dot\"></span>", label: "等待人类介入", btn_text: "介入讨论 →" },
+    DesignUiStatusMetaRow { key: "ready", running: false, waiting_human: true, active: true, cls: "is-ready", dot: "<span class=\"step-dot\"></span>", label: "已建群 · 待启动", btn_text: "进入 Design →" },
+    DesignUiStatusMetaRow { key: "approved", running: false, waiting_human: false, active: false, cls: "is-done", dot: "<span class=\"step-dot ok\"></span>", label: "已完成 · 已定稿", btn_text: "查看方案 →" },
+    DesignUiStatusMetaRow { key: "completed", running: false, waiting_human: false, active: false, cls: "is-done", dot: "<span class=\"step-dot\"></span>", label: "已结束", btn_text: "查看方案 →" },
+    DesignUiStatusMetaRow { key: "failed", running: false, waiting_human: false, active: false, cls: "is-failed", dot: "<span class=\"step-dot fail\"></span>", label: "已失败停机", btn_text: "查看详情 →" },
+    DesignUiStatusMetaRow { key: "stopped", running: false, waiting_human: false, active: false, cls: "is-done", dot: "<span class=\"step-dot\"></span>", label: "已停止", btn_text: "查看方案 →" },
+    DesignUiStatusMetaRow { key: "rejected", running: false, waiting_human: false, active: false, cls: "is-failed", dot: "<span class=\"step-dot fail\"></span>", label: "已驳回", btn_text: "查看详情 →" },
+    DesignUiStatusMetaRow { key: "cancelled", running: false, waiting_human: false, active: false, cls: "is-done", dot: "<span class=\"step-dot\"></span>", label: "已取消", btn_text: "查看方案 →" },
+    DesignUiStatusMetaRow { key: "closed", running: false, waiting_human: false, active: false, cls: "is-done", dot: "<span class=\"step-dot\"></span>", label: "已关闭", btn_text: "查看方案 →" },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryUiStatusMetaRow {
+    pub key: &'static str,
+    pub pending: bool,
+    pub approved: bool,
+    pub rejected: bool,
+    pub label: &'static str,
+    pub badge_cls: &'static str,
+}
+
+// @table:ui object=Memory kind=memory_ui_status_meta module=status-projection
+pub const MEMORY_UI_STATUS_META_TABLE: &[MemoryUiStatusMetaRow] = &[
+    MemoryUiStatusMetaRow { key: "pending", pending: true, approved: false, rejected: false, label: "待审批", badge_cls: "is-waiting" },
+    MemoryUiStatusMetaRow { key: "revising", pending: true, approved: false, rejected: false, label: "修订中", badge_cls: "is-waiting" },
+    MemoryUiStatusMetaRow { key: "approved", pending: false, approved: true, rejected: false, label: "已通过", badge_cls: "is-done" },
+    MemoryUiStatusMetaRow { key: "rejected", pending: false, approved: false, rejected: true, label: "已驳回", badge_cls: "is-failed" },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiSliceContractRow {
+    pub key: &'static str,
+    pub endpoint: &'static str,
+    pub default_status_group: Option<&'static str>,
+    pub default_limit: Option<usize>,
+    pub compact_single: Option<&'static str>,
+}
+
+// @table:protocols object=UiSliceContract module=status-projection
+pub const UI_SLICE_CONTRACTS_TABLE: &[UiSliceContractRow] = &[
+    UiSliceContractRow {
+        key: "tasks",
+        endpoint: "/api/tasks",
+        default_status_group: Some("active"),
+        default_limit: Some(150),
+        compact_single: Some("/api/tasks/{id}?view=compact"),
+    },
+    UiSliceContractRow {
+        key: "bugs",
+        endpoint: "/api/bugs",
+        default_status_group: Some("all"),
+        default_limit: Some(40),
+        compact_single: None,
+    },
+    UiSliceContractRow {
+        key: "dashboard",
+        endpoint: "/api/dashboard",
+        default_status_group: Some("active"),
+        default_limit: Some(150),
+        compact_single: None,
+    },
+    UiSliceContractRow {
+        key: "runtimeStatus",
+        endpoint: "/api/runtime/status?includeTasks=false",
+        default_status_group: None,
+        default_limit: None,
+        compact_single: None,
+    },
+];
+
+/// Single-source compiler exporting canonical UI status metadata and slice contracts
+/// for `GET /api/system/ui-schema`, eliminating duplicate hand-coded JSON in `ha-server`.
+pub fn export_ui_status_schema_json() -> serde_json::Value {
+    use serde_json::{json, Map, Value};
+
+    let mut task_statuses = Map::new();
+    for row in TASK_UI_STATUS_META_TABLE {
+        let mut obj = Map::new();
+        obj.insert("dot".into(), Value::String(row.dot.into()));
+        obj.insert("borderClass".into(), Value::String(row.border_class.into()));
+        obj.insert("label".into(), Value::String(row.terminal_label.into()));
+        obj.insert("terminalLabel".into(), Value::String(row.terminal_label.into()));
+        obj.insert("cardCls".into(), Value::String(row.card_cls.into()));
+        obj.insert("debugCls".into(), Value::String(row.debug_cls.into()));
+        obj.insert("shortLabel".into(), Value::String(row.short_label.into()));
+        obj.insert("sidebarLabel".into(), Value::String(row.sidebar_label.into()));
+        obj.insert("trackCls".into(), Value::String(row.track_cls.into()));
+        obj.insert("trackText".into(), Value::String(row.track_text.into()));
+        if let Some(cls) = row.internal_track_cls {
+            obj.insert("internalTrackCls".into(), Value::String(cls.into()));
+        }
+        if let Some(txt) = row.internal_track_text {
+            obj.insert("internalTrackText".into(), Value::String(txt.into()));
+        }
+        obj.insert("headerText".into(), Value::String(row.header_text.into()));
+        obj.insert("headerCls".into(), Value::String(row.header_cls.into()));
+        obj.insert(
+            "priorityHint".into(),
+            row.priority_hint.map(|s| Value::String(s.into())).unwrap_or(Value::Null),
+        );
+        obj.insert("activeRun".into(), Value::Bool(row.active_run));
+        obj.insert("queued".into(), Value::Bool(row.queued));
+        obj.insert("live".into(), Value::Bool(row.live));
+        obj.insert("liveOrReview".into(), Value::Bool(row.live_or_review));
+        obj.insert("waitingOrBlocked".into(), Value::Bool(row.waiting_or_blocked));
+        obj.insert("reopenable".into(), Value::Bool(row.reopenable));
+        obj.insert("terminal".into(), Value::Bool(row.terminal));
+        task_statuses.insert(row.key.to_string(), Value::Object(obj));
+    }
+
+    let mut bug_statuses = Map::new();
+    for row in BUG_UI_STATUS_META_TABLE {
+        bug_statuses.insert(
+            row.key.to_string(),
+            json!({
+                "pending": row.pending,
+                "closed": row.closed,
+                "dispatchable": row.dispatchable,
+            }),
+        );
+    }
+
+    let mut ticket_statuses = Map::new();
+    for row in TICKET_UI_STATUS_META_TABLE {
+        ticket_statuses.insert(
+            row.key.to_string(),
+            json!({
+                "done": row.done,
+                "failed": row.failed,
+                "cardCls": row.card_cls,
+            }),
+        );
+    }
+
+    let mut design_statuses = Map::new();
+    for row in DESIGN_UI_STATUS_META_TABLE {
+        design_statuses.insert(
+            row.key.to_string(),
+            json!({
+                "running": row.running,
+                "waitingHuman": row.waiting_human,
+                "active": row.active,
+                "cls": row.cls,
+                "dot": row.dot,
+                "label": row.label,
+                "btnText": row.btn_text,
+            }),
+        );
+    }
+
+    let mut memory_statuses = Map::new();
+    for row in MEMORY_UI_STATUS_META_TABLE {
+        memory_statuses.insert(
+            row.key.to_string(),
+            json!({
+                "pending": row.pending,
+                "approved": row.approved,
+                "rejected": row.rejected,
+                "label": row.label,
+                "badgeCls": row.badge_cls,
+            }),
+        );
+    }
+
+    let mut slice_contracts = Map::new();
+    for row in UI_SLICE_CONTRACTS_TABLE {
+        let mut entry = Map::new();
+        entry.insert("endpoint".to_string(), Value::String(row.endpoint.to_string()));
+        if let Some(group) = row.default_status_group {
+            entry.insert("defaultStatusGroup".to_string(), Value::String(group.to_string()));
+        }
+        if let Some(limit) = row.default_limit {
+            entry.insert("defaultLimit".to_string(), json!(limit));
+        }
+        if let Some(compact) = row.compact_single {
+            entry.insert("compactSingle".to_string(), Value::String(compact.to_string()));
+        }
+        slice_contracts.insert(row.key.to_string(), Value::Object(entry));
+    }
+
+    json!({
+        "taskStatuses": task_statuses,
+        "bugStatuses": bug_statuses,
+        "ticketStatuses": ticket_statuses,
+        "designStatuses": design_statuses,
+        "memoryStatuses": memory_statuses,
+        "sliceContracts": slice_contracts,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,6 +1248,22 @@ mod tests {
         assert_eq!(
             resolve_effective_task_status(TaskStatus::Succeeded, false, false),
             TaskStatus::Succeeded
+        );
+    }
+
+    #[test]
+    fn exported_ui_status_schema_preserves_created_not_queued_invariant() {
+        let schema = export_ui_status_schema_json();
+        assert_eq!(schema["taskStatuses"]["queued"]["queued"], true);
+        assert_eq!(schema["taskStatuses"]["created"]["queued"], false);
+        assert_eq!(schema["taskStatuses"]["running"]["activeRun"], true);
+        assert_eq!(schema["bugStatuses"]["open"]["dispatchable"], true);
+        assert_eq!(schema["ticketStatuses"]["resolved"]["done"], true);
+        assert_eq!(schema["designStatuses"]["running"]["running"], true);
+        assert_eq!(schema["memoryStatuses"]["pending"]["badgeCls"], "is-waiting");
+        assert_eq!(
+            schema["sliceContracts"]["tasks"]["endpoint"],
+            "/api/tasks"
         );
     }
 }

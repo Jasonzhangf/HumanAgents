@@ -480,6 +480,63 @@ export function createRuntimeSyncController({
       scheduleFastChatFlush(isLagged ? 60 : 200);
     });
 
+    // @table:routes object=SseDeltaActionHandler module=runtime-sync
+    const SSE_DELTA_ACTION_HANDLER_TABLE = Object.freeze({
+      patch_task: ({ parsed }) => {
+        const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
+        if (tid) pendingSseTaskIds.add(tid);
+        else pendingSseNeedsActiveSlice = true;
+        scheduleSseDeltaFlush(250);
+      },
+      refresh_chat: ({ kind, parsed }) => {
+        const evAgent = String(parsed?.data?.agentKey || '').trim();
+        if (!evAgent || !state.agentKey || evAgent === state.agentKey) {
+          pendingSseNeedsChat = true;
+          scheduleFastChatFlush(100);
+        }
+        if (kind === 'comm.message' && state.activePanel === 'inbox') {
+          pendingSseNeedsActiveModule = true;
+          scheduleSseDeltaFlush(220);
+        }
+      },
+      refresh_live_journal: ({ parsed }) => {
+        const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
+        pendingSseJournalTaskIds.add(tid || '*');
+        scheduleLiveJournalFlush(260);
+      },
+      refresh_chat_queue: () => {
+        pendingSseNeedsChatQueue = true;
+        scheduleFastChatFlush(120);
+      },
+      refresh_active_module: () => {
+        pendingSseNeedsActiveSlice = true;
+        pendingSseNeedsActiveModule = true;
+        scheduleSseDeltaFlush(300);
+      },
+      refresh_workspaces: () => {
+        pendingSseNeedsWorkspaces = true;
+        pendingSseNeedsActiveSlice = true;
+        scheduleSseDeltaFlush(320);
+      },
+    });
+
+    // @table:routes object=SseSpecialEventHandler module=runtime-sync
+    const SSE_SPECIAL_EVENT_HANDLER_TABLE = Object.freeze({
+      'vault.credential_required': ({ parsed }) => {
+        const p = parsed?.data;
+        if (!p) return;
+        void openVaultModal({
+          deviceKey: p.deviceKey || '',
+          machineName: p.machineName || '',
+          username: p.username || '',
+          credentialKind: p.credentialKind || 'sudo',
+          reason: p.reason || '',
+          screenshotDataUrl: p.screenshotDataUrl || '',
+          onSaved: () => { void refreshAll(); },
+        });
+      },
+    });
+
     sse.addEventListener('update', (ev) => {
       if (activeSse !== sse) return;
       lastSseActivityAt = Date.now();
@@ -490,54 +547,15 @@ export function createRuntimeSyncController({
         const kind = String(parsed?.kind || '');
         const deltaAction = resolveSseDeltaAction(kind);
         if (!document.hidden && deltaAction) {
-          if (deltaAction === 'patch_task') {
-            const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
-            if (tid) pendingSseTaskIds.add(tid);
-            else pendingSseNeedsActiveSlice = true;
-            scheduleSseDeltaFlush(250);
-          } else if (deltaAction === 'refresh_chat') {
-            const evAgent = String(parsed?.data?.agentKey || '').trim();
-            if (!evAgent || !state.agentKey || evAgent === state.agentKey) {
-              pendingSseNeedsChat = true;
-              scheduleFastChatFlush(100);
-            }
-            if (kind === 'comm.message' && state.activePanel === 'inbox') {
-              pendingSseNeedsActiveModule = true;
-              scheduleSseDeltaFlush(220);
-            }
-          } else if (deltaAction === 'refresh_live_journal') {
-            const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
-            pendingSseJournalTaskIds.add(tid || '*');
-            scheduleLiveJournalFlush(260);
-          } else if (deltaAction === 'refresh_chat_queue') {
-            pendingSseNeedsChatQueue = true;
-            scheduleFastChatFlush(120);
-          } else if (deltaAction === 'refresh_active_module') {
-            pendingSseNeedsActiveSlice = true;
-            pendingSseNeedsActiveModule = true;
-            scheduleSseDeltaFlush(300);
-          } else if (deltaAction === 'refresh_workspaces') {
-            pendingSseNeedsWorkspaces = true;
-            pendingSseNeedsActiveSlice = true;
-            scheduleSseDeltaFlush(320);
-          }
+          const deltaHandler = SSE_DELTA_ACTION_HANDLER_TABLE[deltaAction];
+          if (deltaHandler) deltaHandler({ kind, parsed });
         }
         const customWinEvent = resolveSseWindowEvent(kind);
         if (customWinEvent) {
           window.dispatchEvent(new CustomEvent(customWinEvent, { detail: parsed?.data || {} }));
         }
-        if (kind === 'vault.credential_required' && parsed?.data) {
-          const p = parsed.data;
-          void openVaultModal({
-            deviceKey: p.deviceKey || '',
-            machineName: p.machineName || '',
-            username: p.username || '',
-            credentialKind: p.credentialKind || 'sudo',
-            reason: p.reason || '',
-            screenshotDataUrl: p.screenshotDataUrl || '',
-            onSaved: () => { void refreshAll(); },
-          });
-        }
+        const specialHandler = SSE_SPECIAL_EVENT_HANDLER_TABLE[kind];
+        if (specialHandler) specialHandler({ kind, parsed });
       } catch {}
     });
 

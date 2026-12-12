@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  attributeTaskScope,
   computeStatusSnapshot,
   selectProjectStatus,
   selectAgentStatus,
@@ -40,7 +41,6 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
   ];
 
   const allTasks = [
-    // Parent already succeeded, but child R3-B is STILL running with an unregistered projectId
     {
       taskId: 'task-parent-done',
       title: '审计重构后 ontology',
@@ -70,9 +70,29 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
     },
   ];
 
-  const snap = computeStatusSnapshot(allTasks, globalProjects, workspaces);
+  // 0. Fail-Closed Zero Client Fallback when backend authoritativeProjection is absent
+  const unhydratedSnap = computeStatusSnapshot(allTasks, globalProjects, workspaces, null);
+  assert.equal(unhydratedSnap.fromBackendProjection, false);
+  assert.equal(unhydratedSnap.globalLiveCount, 0, 'client must refuse local live-count re-aggregation when backend projection is absent');
 
-  // 1. Strict conservation: global === sum(projects) === sum(agents)
+  // 1. Single-exit backend authoritativeProjection conservation: global === sum(projects) === sum(agents)
+  const authoritativeProjection = {
+    tasksVersion: 42,
+    global: { liveCount: 2, waitingCount: 0, activeProjectCount: 2 },
+    projects: {
+      'gp-mvp': { liveCount: 1, waitingCount: 0, isBusy: true },
+      'proj-rc': { liveCount: 1, waitingCount: 0, isBusy: true },
+    },
+    agents: {
+      'gp-mvp:ceo': { liveCount: 0, reasoningCount: 0, waitingCount: 0, runtimeStatus: 'idle', activeTaskIds: [] },
+      'gp-mvp:implicit': { liveCount: 1, reasoningCount: 1, waitingCount: 0, runtimeStatus: 'busy', activeTaskIds: ['task-r3b-live'] },
+      'proj-rc:explicit': { liveCount: 0, reasoningCount: 0, waitingCount: 0, runtimeStatus: 'idle', activeTaskIds: [] },
+      'proj-rc:implicit': { liveCount: 1, reasoningCount: 0, waitingCount: 0, runtimeStatus: 'idle', activeTaskIds: ['task-rc-queued'] },
+    },
+  };
+  const snap = computeStatusSnapshot(allTasks, globalProjects, workspaces, authoritativeProjection);
+  assert.equal(snap.fromBackendProjection, true);
+
   const sumProjLive = Array.from(snap.projectLive.values()).reduce((a, b) => a + b, 0);
   const sumAgentLive = Array.from(snap.agentLive.values()).reduce((a, b) => a + b, 0);
   assert.equal(snap.globalLiveCount, 2);
@@ -94,11 +114,12 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
   assert.equal(treeStatus.isLive, true);
   assert.equal(treeStatus.liveDescendantCount, 1);
 
-  // 4. Static single-entry check: app.js, sidebar-view.js, session-view.js must all import status-selector.js
+  // 4. Static single-entry check: app.js, sidebar-view.js, and session/* subviews must all import status-selector.js
   for (const rel of [
     'docs/ui/app.js',
     'docs/ui/views/sidebar-view.js',
-    'docs/ui/views/session-view.js',
+    'docs/ui/views/session/task-header.js',
+    'docs/ui/views/session/message-list.js',
   ]) {
     const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.ok(
@@ -126,77 +147,51 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
     'styles.css must define pulsing flash animation for waiting-approval items',
   );
 
-  // 7. Explicit delegated parent (not reasoning) must show idle, while Implicit holding a waiting ticket MUST stay busy
-  const delegatedTasks = [
-    {
-      taskId: 't-exp-parent',
-      title: 'Explicit delegated parent',
-      status: 'running',
-      activeLease: null,
-      projectId: 'proj-rc',
-      agentKey: 'proj-rc:explicit',
-      currentOwner: 'proj-rc:explicit',
-    },
-    {
-      taskId: 't-imp-child',
-      parentTaskId: 't-exp-parent',
-      title: 'Implicit held waiting ticket',
-      status: 'waiting',
-      projectId: 'proj-rc',
-      agentKey: 'proj-rc:implicit',
-      currentOwner: 'proj-rc:implicit',
-    },
-  ];
-  const delSnap = computeStatusSnapshot(delegatedTasks, globalProjects, workspaces);
+  // 7. Strict Inference-Only Busy Law: delegated parent / waiting / timer-waiting are idle; active inference is busy
   const rcExpAgent = workspaces[0].projects[0].agents.find((a) => a.role === 'explicit');
   const rcImpAgent = workspaces[0].projects[0].agents.find((a) => a.role === 'implicit');
-  assert.equal(selectAgentStatus(delSnap, rcExpAgent).runtimeStatus, 'idle', 'delegated explicit not reasoning must be idle');
-  assert.equal(selectAgentStatus(delSnap, rcImpAgent).runtimeStatus, 'idle', 'implicit waiting without active inference must be idle');
+  assert.equal(selectAgentStatus(snap, rcExpAgent).runtimeStatus, 'idle', 'delegated explicit not reasoning must be idle');
+  assert.equal(selectAgentStatus(snap, rcImpAgent).runtimeStatus, 'idle', 'queued/timer-waiting implicit without active inference must be idle');
 
-  // 6. Timer-waiting task is NOT busy; active inference (request/response/tool) IS busy.
-  const timerSnap = computeStatusSnapshot([
+  const inferSnap = computeStatusSnapshot(
+    [
+      {
+        taskId: 't-imp-infer',
+        title: 'Actively running inference',
+        status: 'running',
+        projectId: 'proj-rc',
+        agentKey: 'proj-rc:implicit',
+        currentOwner: 'proj-rc:implicit',
+      },
+    ],
+    globalProjects,
+    workspaces,
     {
-      taskId: 't-imp-timer',
-      title: 'Waiting on built-in timer',
-      status: 'running',
-      runtimeStatus: 'idle',
-      waitingOnTimer: true,
-      projectId: 'proj-rc',
-      agentKey: 'proj-rc:implicit',
-      currentOwner: 'proj-rc:implicit',
+      tasksVersion: 43,
+      global: { liveCount: 1, waitingCount: 0, activeProjectCount: 1 },
+      projects: { 'proj-rc': { liveCount: 1, waitingCount: 0, isBusy: true } },
+      agents: {
+        'proj-rc:implicit': { liveCount: 1, reasoningCount: 1, waitingCount: 0, runtimeStatus: 'busy', activeTaskIds: ['t-imp-infer'] },
+      },
     },
-  ], globalProjects, workspaces);
-  assert.equal(selectAgentStatus(timerSnap, rcImpAgent).runtimeStatus, 'idle', 'implicit waiting on timer must NOT be busy');
-
-  const inferSnap = computeStatusSnapshot([
-    {
-      taskId: 't-imp-infer',
-      title: 'Actively running inference',
-      status: 'running',
-      runtimeStatus: 'busy',
-      waitingOnTimer: false,
-      projectId: 'proj-rc',
-      agentKey: 'proj-rc:implicit',
-      currentOwner: 'proj-rc:implicit',
-    },
-  ], globalProjects, workspaces);
+  );
   assert.equal(selectAgentStatus(inferSnap, rcImpAgent).runtimeStatus, 'busy', 'implicit actively doing inference must be busy');
 
-  // 7. Unregistered-project implicit subagent MUST fall back to gp-mvp:implicit, NEVER gp-mvp:ceo.
-  const orphanSubSnap = computeStatusSnapshot([
+  // 8. Unregistered-project implicit subagent MUST fall back to gp-mvp:implicit, NEVER gp-mvp:ceo
+  const knownProjects = new Set(['gp-mvp', 'proj-rc']);
+  const knownAgents = new Set(['gp-mvp:ceo', 'gp-mvp:implicit', 'proj-rc:explicit', 'proj-rc:implicit']);
+  const attributed = attributeTaskScope(
     {
       taskId: 't-orphan-worker',
       title: 'D2 worker from removed project',
       status: 'running',
-      runtimeStatus: 'busy',
       subagentRole: 'worker',
       projectId: 'proj-removed-old',
       agentKey: 'proj-removed-old:implicit',
       currentOwner: 'proj-removed-old:implicit',
     },
-  ], globalProjects, workspaces);
-  const ceoAgent = globalProjects[0].agents.find((a) => a.role === 'ceo');
-  const globalImpAgent = globalProjects[0].agents.find((a) => a.role === 'implicit');
-  assert.equal(selectAgentStatus(orphanSubSnap, ceoAgent).runtimeStatus, 'idle', 'CEO must NEVER inherit orphan implicit subagents');
-  assert.equal(selectAgentStatus(orphanSubSnap, globalImpAgent).runtimeStatus, 'busy', 'orphan implicit subagent must attribute to gp-mvp:implicit');
+    knownProjects,
+    knownAgents,
+  );
+  assert.deepEqual(attributed, { projectId: 'gp-mvp', agentKey: 'gp-mvp:implicit' });
 });

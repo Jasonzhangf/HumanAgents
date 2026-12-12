@@ -42,6 +42,10 @@ test('renderPendingMemoryGroupsHtml renders Rust /api/memory/pending schema with
           scope: 'project_memory',
           taskId: 'task-0062f312',
           createdAt: '2026-12-04T16:52:31.637365+00:00',
+          availableOperations: [
+            { op: 'human_approve', enabled: true },
+            { op: 'human_reject', enabled: true },
+          ],
         },
       ],
     },
