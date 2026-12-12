@@ -6,6 +6,8 @@
 import { resolveProjectAgentKey } from '../state/store.js';
 import { esc, formatOwnerLabel } from './task-tree.js';
 import {
+  isPlanStepInProgress,
+  isTaskActiveRun,
   isTaskQueued,
   isTaskTerminal,
   resolveBoardLane,
@@ -13,7 +15,6 @@ import {
 export { resolveBoardLane };
 
 export const STALL_SUSPECT_SECS = 300;
-const LIVE_STATUSES = new Set(['running', 'queued', 'created']);
 
 function parseTsMs(iso) {
   if (!iso) return NaN;
@@ -79,7 +80,7 @@ function inferStuckStep(task) {
     return '排队等待执行槽位';
   }
   const planSteps = Array.isArray(task.planSteps) ? task.planSteps : [];
-  const activeStep = planSteps.find((s) => s?.status === 'in_progress');
+  const activeStep = planSteps.find((s) => isPlanStepInProgress(s));
   if (activeStep?.title) return `计划步骤：${String(activeStep.title).trim()}`;
   if (task.liveStats?.lastStepLabel) return String(task.liveStats.lastStepLabel).trim();
   if (task.checkpoint?.title) return `最近阶段：${String(task.checkpoint.title).trim()}`;
@@ -97,7 +98,7 @@ export function resolveTaskLastActivityAt(task, allTasks = []) {
     while (queue.length > 0) {
       const pid = queue.shift();
       for (const c of allTasks) {
-        if (!c || c.archived || c.parentTaskId !== pid || !LIVE_STATUSES.has(c.status)) continue;
+        if (!c || c.archived || c.parentTaskId !== pid || !isTaskActiveRun(c)) continue;
         if (seen.has(c.taskId)) continue;
         seen.add(c.taskId);
         queue.push(c.taskId);
@@ -114,7 +115,7 @@ export function resolveTaskLastActivityAt(task, allTasks = []) {
 }
 
 export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL_SUSPECT_SECS) {
-  if (!task || !LIVE_STATUSES.has(task.status) || task.waitingOnTimer) return null;
+  if (!task || !isTaskActiveRun(task) || task.waitingOnTimer) return null;
   const deps = Array.isArray(task.dependsOn) ? task.dependsOn : [];
   if (isTaskQueued(task) && deps.length > 0 && Array.isArray(allTasks) && allTasks.length > 0) {
     const hasLiveDep = deps.some((depId) => {
@@ -172,7 +173,7 @@ export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL
 }
 
 export function renderLastActivitySpanHtml(task, allTasks = [], opts = {}) {
-  if (!task || !LIVE_STATUSES.has(task.status)) return '';
+  if (!task || !isTaskActiveRun(task)) return '';
   const iso = resolveTaskLastActivityAt(task, allTasks);
   if (!iso) return '';
   const prefix = opts.prefix ?? '最近执行 ';

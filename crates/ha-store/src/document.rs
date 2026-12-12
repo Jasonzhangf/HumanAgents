@@ -4,12 +4,11 @@
 //! and orphaned `<stem>.tmp-*` files on interrupted writes (BUG-proj-787818a8-0019).
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
-const DEFAULT_STALE_TMP_MIN_AGE: Duration = Duration::from_secs(60);
+pub use ha_types::cleanup_stale_atomic_tmp_files;
 
 fn document_path_lock(path: &Path) -> Arc<Mutex<()>> {
     static DOC_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -22,70 +21,8 @@ fn document_path_lock(path: &Path) -> Arc<Mutex<()>> {
     )
 }
 
-/// Sweeps stale temporary sibling files (`<stem>.tmp-*` and `<file_name>.tmp*`) older than
-/// `min_age` in `path`'s parent directory so hard-killed mid-`fsync` writes never accumulate.
-pub fn cleanup_stale_atomic_tmp_files(path: &Path, min_age: Duration) -> usize {
-    let Some(parent) = path.parent() else {
-        return 0;
-    };
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    if stem.is_empty() && file_name.is_empty() {
-        return 0;
-    }
-    let stem_prefix = format!("{stem}.tmp-");
-    let full_prefix = format!("{file_name}.tmp");
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return 0;
-    };
-    let now = SystemTime::now();
-    let mut removed = 0usize;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let matches_prefix = (!stem.is_empty() && name.starts_with(&stem_prefix))
-            || (!file_name.is_empty() && name.starts_with(&full_prefix));
-        if !matches_prefix {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let is_stale = meta
-            .modified()
-            .ok()
-            .and_then(|m| now.duration_since(m).ok())
-            .map(|age| age >= min_age)
-            .unwrap_or(false);
-        if is_stale && std::fs::remove_file(&p).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
-}
-
 fn write_file_atomic_unlocked(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let _ = cleanup_stale_atomic_tmp_files(path, DEFAULT_STALE_TMP_MIN_AGE);
-    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
-    let mut f = std::fs::File::create(&tmp)?;
-    if let Err(e) = f.write_all(content.as_bytes()).and_then(|_| f.sync_all()) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    drop(f);
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    ha_types::atomic_write_str(path, content)
 }
 
 /// Atomically writes UTF-8 text to `path` under a per-path mutex with `fsync` + atomic rename,
@@ -223,6 +160,7 @@ impl<T> StampedFileCache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use serde_json::{json, Value};
 
     #[test]

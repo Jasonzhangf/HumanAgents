@@ -43,12 +43,10 @@ fn write_config_toml_atomic(
     data_root: &Path,
     root: &BTreeMap<String, Value>,
 ) -> Result<(), String> {
-    let _ = fs::create_dir_all(data_root);
     let path = data_root.join("config.toml");
-    let tmp = data_root.join(format!("config.toml.tmp.{}", std::process::id()));
     let body = serialize_simple_toml(root);
-    fs::write(&tmp, body).map_err(|e| format!("failed to write temp config.toml: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("failed to commit config.toml: {e}"))
+    ha_types::atomic_write_str(&path, &body)
+        .map_err(|e| format!("failed to commit config.toml: {e}"))
 }
 
 pub fn sanitize_provider_id(raw: &str) -> Result<String, String> {

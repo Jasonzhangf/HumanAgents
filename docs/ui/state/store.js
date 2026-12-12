@@ -26,6 +26,8 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'navStack', group: 'navigation', createDefault: () => [] },
   { key: 'historyScope', group: 'navigation', createDefault: () => null },
   { key: 'expandedProjIds', group: 'navigation', createDefault: () => new Set() },
+  { key: 'collapsedProjIds', group: 'navigation', createDefault: () => new Set() },
+  { key: 'pinnedWorkspaceIds', group: 'navigation', createDefault: () => null },
 
   // Active panel, task focus & session timeline UI state
   { key: 'activePanel', group: 'session', createDefault: () => 'board' },
@@ -47,19 +49,36 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'stickToBottom', group: 'session', createDefault: () => true },
   { key: 'pillStickToBottom', group: 'session', createDefault: () => true },
   { key: 'sessionStickToBottom', group: 'session', createDefault: () => true },
+  { key: 'sessionStickyBottom', group: 'session', createDefault: () => true },
+  { key: 'lastSessionScrollKey', group: 'session', createDefault: () => null },
   { key: 'liveStreamOpenFolds', group: 'session', createDefault: () => new Set() },
+  { key: 'liveStreamScrollByTask', group: 'session', createDefault: () => new Map() },
+  { key: 'focusedJournalHtmlByTask', group: 'session', createDefault: () => new Map() },
+  { key: 'liveIdsBySession', group: 'session', createDefault: () => new Map() },
+  { key: 'summaryAnchor', group: 'session', createDefault: () => null },
 
-  // Input queue, approvals & ledger selections
+  // Runtime & model provider bar
   { key: 'sandboxMode', group: 'runtime', createDefault: () => 'turbo' },
   { key: 'runtimeMode', group: 'runtime', createDefault: () => 'turbo' },
   { key: 'roleRouting', group: 'runtime', createDefault: () => null },
   { key: 'ztermInfo', group: 'runtime', createDefault: () => null },
+  { key: 'providers', group: 'runtime', createDefault: () => [] },
+  { key: 'defaultProvider', group: 'runtime', createDefault: () => '' },
+  { key: 'selectedProviderId', group: 'runtime', createDefault: () => '' },
+  { key: 'contextWindowTokens', group: 'runtime', createDefault: () => 262144 },
+
+  // Input queue, approvals & ledger selections
   { key: 'busyInputMode', group: 'composer', createDefault: () => 'steer' },
   { key: 'queuedPrompts', group: 'composer', createDefault: () => [] },
   { key: 'editingQueueId', group: 'composer', createDefault: () => null },
   { key: 'attachments', group: 'composer', createDefault: () => [] },
   { key: 'waitingDrafts', group: 'composer', createDefault: () => new Map() },
   { key: 'customAskOpenTaskIds', group: 'composer', createDefault: () => new Set() },
+  { key: 'askMultiSelectedByTask', group: 'composer', createDefault: () => new Map() },
+  { key: 'inboxDrafts', group: 'approvals', createDefault: () => new Map() },
+  { key: 'inboxCategoryFilter', group: 'approvals', createDefault: () => 'all' },
+  { key: 'selectedInboxTicketKey', group: 'approvals', createDefault: () => null },
+  { key: 'lastApprovalInboxData', group: 'approvals', createDefault: () => null },
   { key: 'selectedBugIds', group: 'ledger', createDefault: () => new Set() },
   { key: 'archiveSearchQuery', group: 'ledger', createDefault: () => '' },
 
@@ -88,12 +107,17 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'debugShowDiff', group: 'debug', createDefault: () => true },
   { key: 'debugStickToBottom', group: 'debug', createDefault: () => false },
   { key: 'debugReqIndex', group: 'debug', createDefault: () => null },
+  { key: 'debugPaneMode', group: 'debug', createDefault: () => 'callchain' },
+  { key: 'debugPaneModeForAgentKey', group: 'debug', createDefault: () => '' },
+  { key: 'debugFollowLatest', group: 'debug', createDefault: () => true },
 
   // Multi-node cluster federation
   { key: 'clusterStatus', group: 'cluster', createDefault: () => null },
   { key: 'clusterNodes', group: 'cluster', createDefault: () => [] },
   { key: 'activeNodeId', group: 'cluster', createDefault: () => null },
   { key: 'expandedRemoteNodes', group: 'cluster', createDefault: () => new Set() },
+  { key: 'collapsedRemoteNodes', group: 'cluster', createDefault: () => new Set() },
+  { key: 'collapsedRemoteAgents', group: 'cluster', createDefault: () => new Set() },
   { key: 'remoteNodeSnapshots', group: 'cluster', createDefault: () => ({}) },
   { key: 'localGlobalProjects', group: 'cluster', createDefault: () => [] },
   { key: 'localWorkspaces', group: 'cluster', createDefault: () => [] },

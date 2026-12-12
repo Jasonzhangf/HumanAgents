@@ -106,63 +106,7 @@ pub fn resolve_codex_responses_url(base_url: &str) -> String {
     }
 }
 
-/// Pure RFC 4648 base64url encoder (no padding).
-pub fn base64url_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
-    let mut i = 0;
-    while i < input.len() {
-        let b0 = input[i];
-        let b1 = if i + 1 < input.len() { input[i + 1] } else { 0 };
-        let b2 = if i + 2 < input.len() { input[i + 2] } else { 0 };
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if i + 1 < input.len() {
-            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        }
-        if i + 2 < input.len() {
-            out.push(TABLE[(b2 & 0x3f) as usize] as char);
-        }
-        i += 3;
-    }
-    out
-}
-
-/// Pure base64 / base64url decoder (padding optional).
-pub fn base64url_decode(input: &str) -> Result<Vec<u8>, String> {
-    let mut vals = Vec::with_capacity(input.len());
-    for b in input.bytes() {
-        if b == b'=' || b.is_ascii_whitespace() {
-            continue;
-        }
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'-' | b'+' => 62,
-            b'_' | b'/' => 63,
-            _ => return Err("invalid base64 character".into()),
-        };
-        vals.push(v);
-    }
-    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
-    let mut i = 0;
-    while i + 1 < vals.len() {
-        let a = vals[i];
-        let b = vals[i + 1];
-        out.push((a << 2) | (b >> 4));
-        if i + 2 < vals.len() {
-            let c = vals[i + 2];
-            out.push((b << 4) | (c >> 2));
-            if i + 3 < vals.len() {
-                let d = vals[i + 3];
-                out.push((c << 6) | d);
-            }
-        }
-        i += 4;
-    }
-    Ok(out)
-}
+pub use ha_types::{base64url_decode, base64url_encode};
 
 /// Minimal zero-dependency FIPS 180-4 SHA-256 implementation for PKCE S256 challenges.
 pub fn sha256(data: &[u8]) -> [u8; 32] {

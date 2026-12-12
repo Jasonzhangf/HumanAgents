@@ -5,57 +5,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-const BASE64_TABLE: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-pub fn base64_encode(input: &[u8]) -> String {
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(BASE64_TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(BASE64_TABLE[((n >> 12) & 63) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(BASE64_TABLE[((n >> 6) & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(BASE64_TABLE[(n & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
-    let mut val = 0u32;
-    let mut bits = 0i32;
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    for b in input.bytes() {
-        if b.is_ascii_whitespace() || b == b'=' {
-            continue;
-        }
-        let d = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return Err(format!("invalid base64 byte: {b}")),
-        };
-        val = (val << 6) | (d as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((val >> bits) & 0xff) as u8);
-        }
-    }
-    Ok(out)
-}
+pub use ha_types::{base64_decode, base64_encode};
 
 fn parse_ws_url(ws_url: &str) -> Result<(String, String), String> {
     let stripped = ws_url

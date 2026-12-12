@@ -953,15 +953,16 @@ pub struct BugUiStatusMetaRow {
     pub pending: bool,
     pub closed: bool,
     pub dispatchable: bool,
+    pub label: &'static str,
 }
 
 // @table:ui object=Bug kind=bug_ui_status_meta module=status-projection
 pub const BUG_UI_STATUS_META_TABLE: &[BugUiStatusMetaRow] = &[
-    BugUiStatusMetaRow { key: "open", pending: true, closed: false, dispatchable: true },
-    BugUiStatusMetaRow { key: "reopened", pending: true, closed: false, dispatchable: true },
-    BugUiStatusMetaRow { key: "in_progress", pending: false, closed: false, dispatchable: false },
-    BugUiStatusMetaRow { key: "resolved", pending: false, closed: true, dispatchable: false },
-    BugUiStatusMetaRow { key: "closed", pending: false, closed: true, dispatchable: false },
+    BugUiStatusMetaRow { key: "open", pending: true, closed: false, dispatchable: true, label: "待处理" },
+    BugUiStatusMetaRow { key: "reopened", pending: true, closed: false, dispatchable: true, label: "已重开" },
+    BugUiStatusMetaRow { key: "in_progress", pending: false, closed: false, dispatchable: false, label: "处理中" },
+    BugUiStatusMetaRow { key: "resolved", pending: false, closed: true, dispatchable: false, label: "已解决" },
+    BugUiStatusMetaRow { key: "closed", pending: false, closed: true, dispatchable: false, label: "已关闭" },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -970,19 +971,21 @@ pub struct TicketUiStatusMetaRow {
     pub done: bool,
     pub failed: bool,
     pub card_cls: &'static str,
+    pub label: &'static str,
+    pub badge_cls: &'static str,
 }
 
 // @table:ui object=Ticket kind=ticket_ui_status_meta module=status-projection
 pub const TICKET_UI_STATUS_META_TABLE: &[TicketUiStatusMetaRow] = &[
-    TicketUiStatusMetaRow { key: "open", done: false, failed: false, card_cls: "live" },
-    TicketUiStatusMetaRow { key: "triaged", done: false, failed: false, card_cls: "idle" },
-    TicketUiStatusMetaRow { key: "in_progress", done: false, failed: false, card_cls: "live" },
-    TicketUiStatusMetaRow { key: "blocked", done: false, failed: true, card_cls: "fail" },
-    TicketUiStatusMetaRow { key: "failed", done: false, failed: true, card_cls: "fail" },
-    TicketUiStatusMetaRow { key: "rejected", done: true, failed: true, card_cls: "fail" },
-    TicketUiStatusMetaRow { key: "resolved", done: true, failed: false, card_cls: "done" },
-    TicketUiStatusMetaRow { key: "closed", done: true, failed: false, card_cls: "done" },
-    TicketUiStatusMetaRow { key: "succeeded", done: true, failed: false, card_cls: "done" },
+    TicketUiStatusMetaRow { key: "open", done: false, failed: false, card_cls: "live", label: "待处理", badge_cls: "track-waiting" },
+    TicketUiStatusMetaRow { key: "triaged", done: false, failed: false, card_cls: "idle", label: "已分诊", badge_cls: "track-muted" },
+    TicketUiStatusMetaRow { key: "in_progress", done: false, failed: false, card_cls: "live", label: "进行中", badge_cls: "track-running" },
+    TicketUiStatusMetaRow { key: "blocked", done: false, failed: true, card_cls: "fail", label: "受阻", badge_cls: "track-blocked" },
+    TicketUiStatusMetaRow { key: "failed", done: false, failed: true, card_cls: "fail", label: "失败", badge_cls: "track-failed" },
+    TicketUiStatusMetaRow { key: "rejected", done: true, failed: true, card_cls: "fail", label: "已驳回", badge_cls: "track-failed" },
+    TicketUiStatusMetaRow { key: "resolved", done: true, failed: false, card_cls: "done", label: "已解决", badge_cls: "track-done" },
+    TicketUiStatusMetaRow { key: "closed", done: true, failed: false, card_cls: "done", label: "已关闭", badge_cls: "track-muted" },
+    TicketUiStatusMetaRow { key: "succeeded", done: true, failed: false, card_cls: "done", label: "已完成", badge_cls: "track-done" },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1118,6 +1121,7 @@ pub fn export_ui_status_schema_json() -> serde_json::Value {
                 "pending": row.pending,
                 "closed": row.closed,
                 "dispatchable": row.dispatchable,
+                "label": row.label,
             }),
         );
     }
@@ -1130,6 +1134,8 @@ pub fn export_ui_status_schema_json() -> serde_json::Value {
                 "done": row.done,
                 "failed": row.failed,
                 "cardCls": row.card_cls,
+                "label": row.label,
+                "badgeCls": row.badge_cls,
             }),
         );
     }

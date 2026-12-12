@@ -70,3 +70,14 @@
 - **Provider 协议与传输端点唯一共享算子**：在 `crates/ha-runtime/src/provider_router.rs` 建立 `PROVIDER_PROTOCOL_WIRE_TABLE` 与 `PROVIDER_TRANSPORT_TABLE`，将 Two-Tier Intake (`resolve_live_intake_endpoint_with_meta`) 与 Task 执行 (`resolve_live_endpoint_with_meta_for_task` / `resolve_live_endpoint_for_task`) 收敛至唯一共享算子 `build_endpoint_from_pool_entry`，消除双份端点构造与二次读锁重复解析。
 - **前端唯一状态表与 SSE 查表分发**：在 `docs/ui/state/store.js` 建立 `UI_STORE_SCHEMA_TABLE` (65 列完整状态 Schema)，删除 `docs/ui/app.js` 的 `Object.assign(state, ...)` 二次猴子补丁；在 `docs/ui/operators/runtime-sync.js` 建立 `SSE_DELTA_ACTION_HANDLER_TABLE` 与 `SSE_SPECIAL_EVENT_HANDLER_TABLE` 取代过程式分支，并由 `gate_ui_store_single_schema_and_sse_tables` 门禁锁死。
 - **全量门禁清零**：导出 `renderPendingMemoryGroupsHtml` 纯函数组合算子，修复存量漂移门禁测试，全仓 `npm run test:ui:syntax` 与 `node --test tests/release/*.test.mjs` 达 **24/24 全绿**，四大架构铁律（唯一状态表、唯一路由表、唯一 Operation 表、跨层共享算子）全部闭环落主线 `main`。
+
+## Batch 5 — 全局终审收尾、唯一真源 100% 补齐与重复实现物理消融 (`COMPLETED`)
+
+- **目标 1（前端 Store 100% 单表锁死 + 零野生 `.status` + 消除重复状态徽章表）**：
+  - 将全仓所有导入 `docs/ui/state/store.js` 模块中动态写入的 22 个遗漏字段全量补入 `UI_STORE_SCHEMA_TABLE`（达 99/99 = 100% 覆盖），并在 `tests/release/arch-gates.test.mjs` 新增静态 AST/正则写门禁：任何 `state.<prop> = ...` 若未在 `UI_STORE_SCHEMA_TABLE` 声明直接阻断 CI。
+  - 将 `inspector-panels.js` 中的局部 `TICKET_STATUS_BADGE_TABLE` 与 `BUG_STATUS_LABEL_TABLE` 合并进唯一真源 `status_projection_op.rs` 与 `op-table.js`（物理删除局部重复表）；清除 `task-activity.js` 与 `runtime-sync.js` 仅剩的 2 处野生 `.status` 字面量判断并加门禁锁死。
+- **目标 2（后端 `ONTOLOGY_OBJECTS_TABLE` 实盘 100% 覆盖并同步 `.tables/*.md`）**：
+  - 补齐 `memory/reconcile.jsonl`、`memory-audit/deferred-failures.jsonl`、`qqbot/state/*` 全集、`releases/manifest.json`、`config.toml`/`internal.toml`、`index/code-intel.jsonl`、`error-samples/index.jsonl`、`agents/<key>/allowed-paths.json` 与 `node-nicknames.json` 等实盘持久化对象，通过 `HA_SYNC_TABLES=1` 自动同步 `.tables/*.md`。
+- **目标 3（跨全仓底层共享算子下沉 `ha-types` + 物理删除多份重复实现与死代码）**：
+  - 在 `crates/ha-types/src/codec.rs` 提供全局唯一零依赖表驱动 Base64 / Base64URL 编解码算子，**物理删除** `chrome_cdp_op.rs`、`codex_oauth_op.rs`、`vault_op.rs`、`qqbot.rs` 中 4 份重复手写 Base64 实现。
+  - 在 `crates/ha-types/src/atomic_fs.rs` 提供全局唯一原子文件写与 `.tmp` 孤儿清理算子，贯通 `ha-store`、`ha-config`、`ha-operators`、`ha-server` 四层复用，**物理删除**散落在各包的手写 `.tmp + fs::rename` 重复实现；删除 `crates/ha-server/src/routes/ui.rs` 死路由函数 `serve_static`。
