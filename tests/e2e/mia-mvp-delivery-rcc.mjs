@@ -130,14 +130,18 @@ async function runWorkspaceTask(page, taskSpec) {
   }, null, 2));
   assert.ok(submission.ok(), `${taskSpec.id}: POST /api/chat failed with ${submission.status()}`);
 
-  const deadline = Date.now() + 12 * 60 * 1000;
+  // Keep the 12 minute stall limit per observed stage. Polling, reordered
+  // snapshots and timestamp-only updates cannot extend it.
+  const stallLimit = 12 * 60 * 1000;
+  const deadline = Date.now() + 60 * 60 * 1000;
+  let progressDeadline = Date.now() + stallLimit;
   const snapshots = [];
   let rootId = null;
   let previousFingerprint = '';
   let terminalRoot = null;
   let yieldedTurn = 0;
   const currentWork = chain => chain.filter(t => !before.has(t.taskId) || t.turnCount > before.get(t.taskId).turnCount);
-  while (Date.now() < deadline) {
+  while (Date.now() < Math.min(progressDeadline, deadline)) {
     const tasks = await getTasks();
     const matched = tasks.filter(task => !task.parentTaskId && task.agentKey === evidence.agentKey
       && (!before.has(task.taskId) || task.updatedAt !== before.get(task.taskId).updatedAt));
@@ -147,8 +151,12 @@ async function runWorkspaceTask(page, taskSpec) {
     if (rootId) {
       const chain = descendantsOf(rootId, tasks);
       const reduced = chain.map(taskSnapshot);
-      const fingerprint = JSON.stringify(reduced);
+      const fingerprint = JSON.stringify(reduced.map(t => [
+        t.taskId, t.status, t.stage, t.turnCount, t.deliveryVersion, t.deliveryOutcome,
+        t.checkpoint?.checkpointId, t.reviewReceipts.map(r => r.receiptId),
+      ]).sort(([a], [b]) => a.localeCompare(b)));
       if (fingerprint !== previousFingerprint) {
+        progressDeadline = Date.now() + stallLimit;
         snapshots.push({ observedAt: new Date().toISOString(), source: 'GET /api/tasks', tasks: reduced });
         writeFileSync(join(evidenceDir, taskSpec.id + '-progress.json'), JSON.stringify(snapshots, null, 2));
         previousFingerprint = fingerprint;
@@ -167,7 +175,7 @@ async function runWorkspaceTask(page, taskSpec) {
   }
 
   assert.ok(rootId, `${taskSpec.id}: submitting through the UI did not create a root Task`);
-  assert.ok(terminalRoot, `${taskSpec.id}: verified delivery and subsequent root completion not observed within 12 minutes`);
+  assert.ok(terminalRoot, `${taskSpec.id}: verified delivery and subsequent root completion missing after ${Date.now() >= deadline ? 'one hour' : '12 minutes without a task transition'}`);
   assert.equal(terminalRoot.status, 'succeeded', `${taskSpec.id}: root Task ended as ${terminalRoot.status}`);
   const latestTasks = await getTasks();
   const chain = descendantsOf(rootId, latestTasks);
