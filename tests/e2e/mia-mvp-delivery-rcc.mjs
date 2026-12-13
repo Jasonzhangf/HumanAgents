@@ -116,7 +116,19 @@ async function runWorkspaceTask(page, taskSpec) {
   const historyBefore = await historyBeforeResponse.json();
   await page.fill('#chat-input', taskSpec.prompt);
   await page.screenshot({ path: join(evidenceDir, `${taskSpec.id}-input.png`), fullPage: true });
-  await page.click('#send-btn');
+  const [submission] = await Promise.all([
+    page.waitForResponse(response => response.url() === `${baseUrl}/api/chat`
+      && response.request().method() === 'POST', { timeout: 12 * 60 * 1000 }),
+    page.click('#send-btn'),
+  ]);
+  const submitted = await submission.json();
+  writeFileSync(join(evidenceDir, taskSpec.id + '-submission.json'), JSON.stringify({
+    status: submission.status(),
+    decision: submitted.decision?.kind,
+    taskId: submitted.task?.snapshot?.taskId ?? submitted.task?.taskId,
+    error: submitted.error,
+  }, null, 2));
+  assert.ok(submission.ok(), `${taskSpec.id}: POST /api/chat failed with ${submission.status()}`);
 
   const deadline = Date.now() + 12 * 60 * 1000;
   const snapshots = [];
