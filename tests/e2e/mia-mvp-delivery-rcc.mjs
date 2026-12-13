@@ -91,11 +91,20 @@ function taskSnapshot(task) {
     stage: task.stage || null,
     semanticStage: task.semanticStage || null,
     deliveryOutcome: task.deliveryOutcome || null,
+    deliveryVersion: task.deliveryVersion,
     turnCount: task.turnCount ?? null,
     updatedAt: task.updatedAt || null,
     reviewReceipts: task.reviewReceipts || [],
     checkpoint: task.checkpoint || null,
   };
+}
+
+function verifiedDelivery(current) {
+  return current.find(t => t.status === 'succeeded' && t.deliveryOutcome === 'verified_delivered'
+    && t.reviewReceipts?.some(r => r.verdict === 'ok' && r.reviewedTaskId === t.taskId
+      && r.reviewedDeliveryVersion === t.deliveryVersion && r.reportPath
+      && current.some(child => child.taskId === r.reviewerTaskId && child.parentTaskId === t.taskId
+        && child.subagentRole === 'reviewer')));
 }
 
 async function runWorkspaceTask(page, taskSpec) {
@@ -113,6 +122,8 @@ async function runWorkspaceTask(page, taskSpec) {
   let rootId = null;
   let previousFingerprint = '';
   let terminalRoot = null;
+  let yieldedTurn = 0;
+  const currentWork = chain => chain.filter(t => !before.has(t.taskId) || t.turnCount > before.get(t.taskId).turnCount);
   while (Date.now() < deadline) {
     const tasks = await getTasks();
     const matched = tasks.filter(task => !task.parentTaskId && task.agentKey === evidence.agentKey
@@ -130,8 +141,11 @@ async function runWorkspaceTask(page, taskSpec) {
         previousFingerprint = fingerprint;
       }
       const root = tasks.find((task) => task.taskId === rootId);
-      if (root && ['succeeded', 'failed', 'cancelled', 'closed'].includes(root.status)
-          && (root.status !== 'succeeded' || root.turnCount > (before.get(rootId)?.turnCount ?? 0))) {
+      if (root?.status === 'succeeded' && !verifiedDelivery(currentWork(chain))) {
+        // A shared session can yield while a delegated task is still running.
+        yieldedTurn = Math.max(yieldedTurn, root.turnCount);
+      } else if (root && (['failed', 'cancelled', 'closed', 'stopped'].includes(root.status)
+          || (root.status === 'succeeded' && root.turnCount > Math.max(yieldedTurn, before.get(rootId)?.turnCount ?? 0)))) {
         terminalRoot = root;
         break;
       }
@@ -140,22 +154,18 @@ async function runWorkspaceTask(page, taskSpec) {
   }
 
   assert.ok(rootId, `${taskSpec.id}: submitting through the UI did not create a root Task`);
-  assert.ok(terminalRoot, `${taskSpec.id}: root Task did not reach a terminal state within 12 minutes`);
+  assert.ok(terminalRoot, `${taskSpec.id}: verified delivery and subsequent root completion not observed within 12 minutes`);
   assert.equal(terminalRoot.status, 'succeeded', `${taskSpec.id}: root Task ended as ${terminalRoot.status}`);
   const latestTasks = await getTasks();
   const chain = descendantsOf(rootId, latestTasks);
-  const current = chain.filter(t => !before.has(t.taskId) || t.turnCount > before.get(t.taskId).turnCount);
+  const current = currentWork(chain);
   const roles = new Set(current.map((task) => String(task.subagentRole || '').toLowerCase()));
   assert.ok(roles.has('worker') || roles.has('implicit'), `${taskSpec.id}: no Implicit/Worker child visible in task tree`);
   assert.ok(roles.has('reviewer'), `${taskSpec.id}: no independent Reviewer child visible in task tree`);
 
   const detail = await getTaskDetail(rootId);
   const latestRoot = detail.task;
-  const delivery = current.find(t => t.status === 'succeeded' && t.deliveryOutcome === 'verified_delivered'
-    && t.reviewReceipts?.some(r => r.verdict === 'ok' && r.reviewedTaskId === t.taskId
-      && r.reviewedDeliveryVersion === t.deliveryVersion && r.reportPath
-      && current.some(child => child.taskId === r.reviewerTaskId && child.parentTaskId === t.taskId
-        && child.subagentRole === 'reviewer')));
+  const delivery = verifiedDelivery(current);
   assert.ok(delivery, `${taskSpec.id}: missing verified delivery with a current independent review`);
   const receipts = delivery.reviewReceipts;
 
