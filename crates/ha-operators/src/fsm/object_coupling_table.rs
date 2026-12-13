@@ -273,7 +273,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: Some(false),
         verdict: CrossObjectVerdict::Deny,
         error_code: Some(super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned),
-        reason: "当前任务尚未关闭且没有执行权接收方。请先移交执行权、按需询问用户或通过 task.close 正式关闭任务。",
+        reason: "执行权守恒要求未关闭的任务有明确接收方。请先移交执行权、按需询问用户或通过 task.close 正式关闭任务。",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),

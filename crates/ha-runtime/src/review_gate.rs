@@ -726,6 +726,9 @@ impl KernelRuntime {
                 lease.turn_count_at_start == snap.turn_count
                     && snap.turn_count.checked_add(1) == Some(current.turn_count)
             });
+        if current.turn_count != snap.turn_count && !acquired_for_turn {
+            return Err(KernelError::Invalid(format!("任务 {task_id} 的执行轮次已更换。")));
+        }
         if current.owner_epoch != snap.owner_epoch && !acquired_for_turn {
             return Err(KernelError::CasConflict {
                 task_id: task_id.into(), expected: snap.owner_epoch, actual: current.owner_epoch,
@@ -752,6 +755,9 @@ impl KernelRuntime {
         let current = self.store.rebuild_task_snapshot(id)
             .ok_or_else(|| KernelError::UnknownTask(id.clone()))?;
         let Some(event) = self.store.replay(&self.store.journal_path(id)).into_iter().rev()
+            // A reopened reviewer can start a new round without changing owner.
+            // Earlier handoffs cannot publish a receipt for this round.
+            .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
             .find(|e| e.kind == "task.handoff"
                 && e.data.get("ownerEpoch").and_then(Value::as_u64) == Some(current.owner_epoch))
         else { return Ok(None) };
