@@ -91,17 +91,9 @@ impl KernelRuntime {
                         {
                             if agy_request.is_none() {
                                 turn.transition(TurnOp::CompactContext)?;
-                                let mut outgoing;
-                                let rows = if let Some(input) = &prompt {
-                                    outgoing = messages.clone();
-                                    outgoing.push(input.message());
-                                    &mut outgoing
-                                } else {
-                                    &mut messages
-                                };
                                 match self.prepare_agy_context(
                                     task_id, snap, holder, &resolved_provider_id, &endpoint,
-                                    &agy_prompt_mode, &layout, rows,
+                                    &agy_prompt_mode, &layout, &mut messages, prompt.as_ref(),
                                 ) {
                                     Ok(input) => agy_request = Some(input),
                                     Err(reason) => {

@@ -27,6 +27,35 @@ fn call(id: &str, name: &str, args: Value) -> Value {
     json!({"type":"function_call","call_id":id,"name":name,"arguments":args.to_string()})
 }
 
+async fn read_request(socket: tokio::net::TcpStream) -> (BufReader<tokio::net::TcpStream>, Value) {
+    let mut socket = BufReader::new(socket);
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+            length = Some(n.trim().parse::<usize>().unwrap());
+        }
+    }
+    let mut bytes = vec![0; length.unwrap()];
+    socket.read_exact(&mut bytes).await.unwrap();
+    (socket, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn respond(mut socket: BufReader<tokio::net::TcpStream>, reply: Value) {
+    let status = if reply.is_null() {
+        "500 Server Error"
+    } else {
+        "200 OK"
+    };
+    let body = reply.to_string();
+    let http = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    socket.write_all(http.as_bytes()).await.unwrap();
+}
+
 // A null reply simulates a transient provider error. Inspect the warm resume file
 // while the next request is in flight, before finalization removes it.
 async fn run(script: Vec<Value>) -> (Vec<Value>, Vec<Vec<ModelMessage>>) {
@@ -86,21 +115,8 @@ async fn run_with_first_reply(
                     }
                 } => panic!("task terminated before request {}", requests.len() + 1),
             };
-            let mut socket = BufReader::new(socket);
-            let mut length = None;
-            loop {
-                let mut line = String::new();
-                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
-                    length = Some(n.trim().parse::<usize>().unwrap());
-                }
-            }
-            let mut bytes = vec![0; length.unwrap()];
-            socket.read_exact(&mut bytes).await.unwrap();
-            requests.push(serde_json::from_slice(&bytes).unwrap());
+            let (socket, request) = read_request(socket).await;
+            requests.push(request);
             let reply = match (first, requests.len()) {
                 (Some(build), 1) => build(&requests[0], &budget),
                 _ => reply,
@@ -110,14 +126,7 @@ async fn run_with_first_reply(
                     serde_json::from_slice(&std::fs::read(&live).unwrap()).unwrap();
                 snapshots.push(serde_json::from_value(saved["messages"].take()).unwrap());
             }
-            let status = if reply.is_null() {
-                "500 Server Error"
-            } else {
-                "200 OK"
-            };
-            let body = reply.to_string();
-            let http = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            socket.write_all(http.as_bytes()).await.unwrap();
+            respond(socket, reply).await;
         }
         loop {
             let status = rt.get_task(id).unwrap().snapshot.status;
@@ -145,6 +154,143 @@ fn count(request: &Value, text: &str) -> usize {
         .iter()
         .filter(|m| m["role"] == "user" && m["content"] == text)
         .count()
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn http_reminder_retries_on_agy_without_entering_the_next_conversation() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let root = Root(std::env::temp_dir().join(format!("ha-agy-prompt-{}", uuid::Uuid::new_v4())));
+    fs::create_dir(&root.0).unwrap();
+    let bin = root.0.join("agy");
+    // A resumed CLI sees all prior inputs, even those received before a failed exit.
+    fs::write(&bin, r#"#!/bin/sh
+set -eu
+cid=$$
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --conversation ]; then cid=$2; break; fi
+    shift
+done
+cat > "$0.current"
+cat "$0.current" >> "$0.inputs"
+cat "$0.current" >> "$0.session-$cid"
+cp "$0.session-$cid" "$0.visible"
+if grep -q SWITCH_GOAL "$0.current" && [ ! -f "$0.retried" ]; then
+    touch "$0.retried"
+    echo "HTTP 503" >&2
+    exit 1
+fi
+printf '{"event":"result","conversation_id":"%s","result":{"status":"SUCCESS","response":"done","usage":{"input_tokens":1234}}}\n' "$cid"
+"#).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    struct RestoreBin(Option<std::ffi::OsString>);
+    impl Drop for RestoreBin {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(path) => std::env::set_var("HUMANAGENT_AGY_BIN", path),
+                None => std::env::remove_var("HUMANAGENT_AGY_BIN"),
+            }
+        }
+    }
+    let _restore = RestoreBin(std::env::var_os("HUMANAGENT_AGY_BIN"));
+    std::env::set_var("HUMANAGENT_AGY_BIN", &bin);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        model: Some("gpt-transient".into()),
+        ..Default::default()
+    }));
+    cfg.context_window_tokens = 131072;
+    cfg.provider_pool.insert(
+        "standby".into(),
+        serde_json::from_value(json!({
+            "id":"standby", "kind":"agy", "model":"gemini-test", "promptMode":"humanagent"
+        }))
+        .unwrap(),
+    );
+    cfg.subagent_defaults
+        .entry("explicit".into())
+        .or_default()
+        .fallback_provider = Some("standby".into());
+    let rt = KernelRuntime::new(cfg, true);
+    let cwd = root.0.to_str().unwrap();
+    let project = rt.create_workspace("isolation", cwd).projects[0].id.clone();
+    let key = ha_types::default_explicit_agent_for_project(&project);
+    for (directive, agy) in [
+        ("CLEAN_GOAL", true),
+        ("SWITCH_GOAL", false),
+        ("NEXT_GOAL", true),
+    ] {
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: directive.into(),
+                    directive: directive.into(),
+                    agent_key: Some(key.clone()),
+                    creator_id: Some(key.clone()),
+                    project_id: Some(project.clone()),
+                    workspace_cwd: Some(cwd.into()),
+                    provider_id: agy.then(|| "standby".into()),
+                    model_override: agy.then(|| "gemini-test".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let id = &task.snapshot.task_id;
+        rt.enqueue(id).unwrap();
+        let mut http_calls = 0;
+        // Advance retry backoffs on Tokio's clock, but bound the external CLI by wall time.
+        let started = std::time::Instant::now();
+        loop {
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "{directive}, {http_calls} HTTP calls, events {:?}",
+                rt.store
+                    .replay(&rt.store.journal_path(id))
+                    .iter()
+                    .rev()
+                    .take(12)
+                    .map(|e| (&e.kind, e.data.get("error")))
+                    .collect::<Vec<_>>()
+            );
+            let status = rt.get_task(id).unwrap().snapshot.status;
+            if status.is_terminal() {
+                assert_eq!(status, TaskStatus::Succeeded, "{directive}");
+                break;
+            }
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (socket, request) = read_request(accepted.unwrap().0).await;
+                    assert_eq!(count(&request, EXPLICIT_EXIT_NUDGE_TEXT), usize::from(http_calls > 0));
+                    let reply = if http_calls == 0 { response("work in progress") } else { Value::Null };
+                    respond(socket, reply).await;
+                    http_calls += 1;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
+        assert_eq!(http_calls, if agy { 0 } else { 5 });
+    }
+    let sent = fs::read_to_string(root.0.join("agy.inputs")).unwrap();
+    let inputs: Vec<_> = sent.lines().collect();
+    assert_eq!(inputs.len(), 4);
+    assert!(inputs[1].contains("SWITCH_GOAL") && inputs[1].contains(EXPLICIT_EXIT_NUDGE_TEXT));
+    assert_eq!(
+        inputs[1], inputs[2],
+        "AGY retry changed the admitted prompt"
+    );
+    let visible = fs::read_to_string(root.0.join("agy.visible")).unwrap();
+    assert!(visible.contains("NEXT_GOAL"));
+    assert!(
+        !visible.contains(EXPLICIT_EXIT_NUDGE_TEXT),
+        "AGY retained the HTTP reminder on resume"
+    );
+    assert!(visible.contains("CLEAN_GOAL"), "lost the clean AGY session");
 }
 
 #[tokio::test]

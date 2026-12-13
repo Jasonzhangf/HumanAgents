@@ -53,6 +53,7 @@ pub(crate) struct AgyRequest {
     pub cwd: PathBuf,
     pub readonly: bool,
     pub payload: String,
+    pub session_path: Option<PathBuf>,
     pub resume: Option<AgySessionRecord>,
 }
 
@@ -77,11 +78,11 @@ impl KernelRuntime {
             &bin, &request.cwd, task_id, snap, holder, provider_id, model, effort,
             request.readonly, is_turbo, prompt_mode, conversation, &request.payload, abort_rx,
         ).await?;
-        if let Some(cid) = out.conversation_id.as_ref().filter(|id| !id.trim().is_empty()) {
-            let scope = resolve_agy_session_scope(
-                holder, task_id, snap.parent_task_id.is_some(), snap.subagent_role,
-            );
-            save_agy_session(&self.config.data_root, scope, &AgySessionRecord {
+        if let (Some(path), Some(cid)) = (
+            &request.session_path,
+            out.conversation_id.as_ref().filter(|id| !id.trim().is_empty()),
+        ) {
+            ha_store::write_json_document(path, &AgySessionRecord {
                 conversation_id: cid.clone(),
                 model: out.effective_model.clone(),
                 prompt_mode: prompt_mode.to_string(),
@@ -92,6 +93,9 @@ impl KernelRuntime {
                 last_task_id: Some(task_id.to_string()),
                 provider_id: provider_id.to_owned(),
                 readonly: request.readonly,
+            }).unwrap_or_else(|err| {
+                // The CLI has already completed. Replaying it could duplicate tool effects.
+                eprintln!("保存 AGY 会话失败 ({task_id}): {err}");
             });
         }
         Ok(out)
@@ -734,13 +738,13 @@ mod tests {
             updated_at: "2026-12-06T00:00:00Z".into(),
             last_task_id: Some("task-1".into()),
         };
-        save_agy_session(&dir, ceo_scope, &rec);
+        let path = agy_session_path(&dir, ceo_scope);
+        ha_store::write_json_document(&path, &rec).unwrap();
 
         // Next task on the same CEO agent resolves to the same persistent Agent scope and reuses cid-abc.
         let ceo_next_task_scope = resolve_agy_session_scope("global:ceo", "task-2", false, None);
         let loaded = load_reusable_agy_session(
-            &dir,
-            ceo_next_task_scope,
+            &agy_session_path(&dir, ceo_next_task_scope),
             "gemini-4-hydrogen-medium",
             "native",
             "/tmp/repo",
@@ -749,15 +753,15 @@ mod tests {
 
         // Model/mode/cwd drift must rotate (return None).
         assert_eq!(
-            load_reusable_agy_session(&dir, ceo_scope, "claude-opus-5-5-medium", "native", "/tmp/repo"),
+            load_reusable_agy_session(&path, "claude-opus-5-5-medium", "native", "/tmp/repo"),
             None
         );
         assert_eq!(
-            load_reusable_agy_session(&dir, ceo_scope, "gemini-4-hydrogen-medium", "humanagent", "/tmp/repo"),
+            load_reusable_agy_session(&path, "gemini-4-hydrogen-medium", "humanagent", "/tmp/repo"),
             None
         );
         assert_eq!(
-            load_reusable_agy_session(&dir, ceo_scope, "gemini-4-hydrogen-medium", "native", "/tmp/other"),
+            load_reusable_agy_session(&path, "gemini-4-hydrogen-medium", "native", "/tmp/other"),
             None
         );
 

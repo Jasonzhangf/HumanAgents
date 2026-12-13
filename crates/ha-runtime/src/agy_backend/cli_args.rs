@@ -6,7 +6,7 @@ pub use ha_operators::stream_fold_op::{
     AGY_READONLY_SETTINGS_JSON,
 };
 use ha_types::{ConsoleAgentRole, FileChangeRecord, SubagentRole};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
 
@@ -15,6 +15,20 @@ use tokio::process::Command;
 pub enum AgySessionScope<'a> {
     Agent(&'a str),
     Task(&'a str),
+}
+
+/// AGY retains stdin in its conversation, including on a failed attempt.
+/// Only requests without a transient prompt can read or update a binding.
+#[derive(Clone, Copy)]
+pub(crate) enum AgySessionPolicy {
+    Reusable,
+    Isolated,
+}
+
+pub(crate) fn agy_session_policy(has_transient_prompt: bool) -> AgySessionPolicy {
+    use AgySessionPolicy::*;
+    const POLICY: [AgySessionPolicy; 2] = [Reusable, Isolated];
+    POLICY[usize::from(has_transient_prompt)]
 }
 
 pub fn resolve_agy_session_scope<'a>(
@@ -86,13 +100,11 @@ pub fn agy_session_path(data_root: &std::path::Path, scope: AgySessionScope<'_>)
 }
 
 pub fn load_reusable_agy_session(
-    data_root: &std::path::Path,
-    scope: AgySessionScope<'_>,
+    path: &Path,
     model: &str,
     prompt_mode: &str,
     cwd: &str,
 ) -> Option<AgySessionRecord> {
-    let path = agy_session_path(data_root, scope);
     let raw = std::fs::read_to_string(path).ok()?;
     let rec: AgySessionRecord = serde_json::from_str(&raw).ok()?;
     if rec.conversation_id.trim().is_empty() {
@@ -105,15 +117,6 @@ pub fn load_reusable_agy_session(
         return None;
     }
     Some(rec)
-}
-
-pub fn save_agy_session(
-    data_root: &std::path::Path,
-    scope: AgySessionScope<'_>,
-    record: &AgySessionRecord,
-) {
-    let path = agy_session_path(data_root, scope);
-    let _ = ha_store::write_json_document(&path, record);
 }
 
 pub fn clear_agy_session(data_root: &std::path::Path, scope: AgySessionScope<'_>) {
