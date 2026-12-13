@@ -37,6 +37,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install the pinned AppSDK Table Engine v1 CLI
+        run: python3 scripts/install-appsdk-table-engine.py
+
       - name: Run affected-module CI
         run: |
           BASE_REF="${{ github.event.pull_request.base.sha || github.event.before }}"

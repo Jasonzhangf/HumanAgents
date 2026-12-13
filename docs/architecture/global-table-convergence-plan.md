@@ -4,11 +4,11 @@
 
 ## 表规则的唯一求值边界
 
-业务 owner 声明静态规则，消费者采集当前事实并调用同一 Table Engine；谓词只按声明比较事实，不预选候选、不补表外规则、不在结果返回后改判。Rust 工作区当前唯一求值实现是本地叶子 crate `crates/routecodex-v3-fsm`，按 RouteCodex V3 开发版公开接口实现：`select` 用于至多一个结果并拒绝多重命中，`ordered` 只用于声明顺序本身就是优先级的表，`matching` 用于保留声明顺序的多行结果。事实采集、错误传播和业务副作用仍由 HumanAgent 的既有 owner 承担。
+HumanAgent 的唯一表裁决依赖为 AppSDK Table Engine v1。Rust crate 名为 `appsdk-table-engine`，默认导入名为 `appsdk_table_engine`；Cargo 来源为 `https://github.com/Jasonzhangf/routecodex.git`，固定 rev `ae45194cbfd7a55b6878e9078e9730a4e0630902`。非 Rust 消费者使用 `appsdk-table-engine` CLI。旧包名和旧 CLI 不作为兼容路径保留，禁止双轨求值。版本身份以 Cargo 声明为准，不以本机 checkout 推断。
 
-`crates/ha-operators/src/fsm/table_engine.rs` 不是第二个引擎；它只适配 HumanAgent 的迁移行和现有投影类型，并通过上述公开 API 求值。已迁移的配置、算子和运行时决策共享此求值实现。当前 `cargo tree -i routecodex-v3-fsm` 可见该 crate 被 `ha-config`、`ha-operators` 和 `ha-runtime` 依赖；这只证明依赖接线，不证明所有决策路径已完成迁移。根 `Cargo.toml` 目前指向本仓叶子 crate。RouteCodex 全局包可用后，只切换该 workspace dependency 的来源，不另建 HumanAgent 引擎。
+Rust 消费者直接使用 `decide`、`authorize`、`transition`、`execute`、`find_rule` 与 `TableFsmSpec` 等正式 API。CLI 使用同一库的 `decide_json` 决策合同。消费者提供完整声明、当前事实和纯投影；不得自行预选、复制求值、在引擎外补规则或二次改判。事实采集、错误传播和业务副作用仍由 HumanAgent 的既有 owner 承担。
 
-验收逐条核对声明、事实、求值调用和行为消费者。纯表用例确认单值歧义拒绝、优先顺序及多行匹配；真实受影响入口确认只改变规则行即可改变最终动作与副作用，拒绝无副作用且无关路径不变。CI、测试和正式业务 binding 必须调用同一引擎 API；表扫描、依赖树或中间投影断言不能单独作为接管证据。当前依赖接线已存在，具体业务路径的迁移和真实入口覆盖仍按本计划各阶段逐项验收，不据此宣称全仓或跨项目唯一化已完成。
+根 `Cargo.toml` 的 `[workspace.dependencies].appsdk_table_engine` 是 Rust 与 CI CLI 的来源、版本和包名真源。CLI 安装与 Rust 消费者必须取自同一固定 rev，不保留旧包名或旧 CLI 的兼容路径。CLI 版本检查与 Cargo 来源核对分别证明各自事实；全仓接管仍按本计划各阶段的实际入口证据验收。
 
 ## 一条业务主线
 

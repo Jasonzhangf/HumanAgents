@@ -2,26 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-
-const CRATE_REVERSE_DEPS = {
-  'ha-types': [
-    'ha-types',
-    'ha-config',
-    'ha-store',
-    'ha-code-intel',
-    'ha-operators',
-    'ha-runtime',
-    'ha-server',
-    'ha-client-core',
-  ],
-  'ha-config': ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-store': ['ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-code-intel': ['ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-operators': ['ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-runtime': ['ha-runtime', 'ha-server'],
-  'ha-server': ['ha-server'],
-  'ha-client-core': ['ha-client-core'],
-};
+import { pathToFileURL } from 'node:url';
+import { decide } from './table-engine.mjs';
 
 function parseArgs(argv) {
   const opts = {
@@ -158,58 +140,70 @@ function planFullCi(opts) {
   return steps;
 }
 
-function planAffectedCi(changedFiles, opts) {
+// Each declaration maps path facts to the complete affected checks. `ordered`
+// is intentional: the first matching row is the declared path priority.
+export const AFFECTED_CI_RULES = [
+  { when: { path: 'Cargo.toml' }, plan: { rustAll: true, gates: true } },
+  { when: { path: 'Cargo.lock' }, plan: { rustAll: true, gates: true } },
+  { when: { path: 'package.json' }, plan: { gates: true, uiSyntax: true, dagpipe: true } },
+  { when: { path: 'scripts/run-ci.mjs' }, plan: { gates: true, uiSyntax: true, dagpipe: true } },
+  { when: { first: '.github' }, plan: { gates: true } },
+  { when: { first: 'crates', second: 'ha-types' }, plan: { rustPackages: ['ha-types', 'ha-config', 'ha-store', 'ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server', 'ha-client-core'], gates: true } },
+  { when: { first: 'crates', second: 'ha-config' }, plan: { rustPackages: ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'], gates: true } },
+  { when: { first: 'crates', second: 'ha-store' }, plan: { rustPackages: ['ha-store', 'ha-operators', 'ha-runtime', 'ha-server'], gates: true } },
+  { when: { first: 'crates', second: 'ha-code-intel' }, plan: { rustPackages: ['ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'], gates: true } },
+  { when: { first: 'crates', second: 'ha-operators' }, plan: { rustPackages: ['ha-operators', 'ha-runtime', 'ha-server'], gates: true } },
+  { when: { first: 'crates', second: 'ha-runtime' }, plan: { rustPackages: ['ha-runtime', 'ha-server'], gates: true } },
+  { when: { first: 'crates', second: 'ha-server' }, plan: { rustPackages: ['ha-server'], gates: true } },
+  { when: { first: 'crates', second: 'ha-client-core' }, plan: { rustPackages: ['ha-client-core'], gates: true } },
+  { when: { first: 'crates' }, plan: { rustAll: true, gates: true } },
+  { when: { first: 'docs', second: 'ui' }, plan: { uiSyntax: true, gates: true } },
+  { when: { first: 'clients', second: 'shared-bridge' }, plan: { uiSyntax: true, gates: true } },
+  { when: { first: 'tests', second: 'release' }, plan: { gates: true } },
+  { when: { first: '.appsdk' }, plan: { gates: true } },
+  { when: { first: 'docs', second: 'dagpipe' }, plan: { dagpipe: true, gates: true } },
+  { when: { first: 'scripts', namePrefix: 'dagpipe' }, plan: { dagpipe: true, gates: true } },
+  { when: { first: 'clients', second: 'macos' }, plan: { macos: true } },
+  { when: { first: 'clients', second: 'android' }, plan: { android: true } },
+  { when: { path: 'tests/e2e/mia-mvp-5-gates.mjs' }, plan: { e2eMia: true } },
+  { when: {}, plan: {} },
+];
+
+function pathFacts(file) {
+  const segments = file.split('/');
+  const basename = segments.at(-1) || '';
+  return {
+    path: file,
+    first: segments[0] || '',
+    second: segments[1] || '',
+    namePrefix: basename.split('-')[0],
+  };
+}
+
+export function planAffectedCi(changedFiles, opts) {
   if (changedFiles.length === 0) return [];
 
-  const affectedCrates = new Set();
-  let runAllRust = false;
-  let runGates = false;
-  let runUiSyntax = false;
-  let runDagpipe = false;
-  let runE2eMia = false;
-  let runMacos = false;
-  let runAndroid = false;
-
-  for (const file of changedFiles) {
-    if (file === 'Cargo.toml' || file === 'Cargo.lock') {
-      runAllRust = true;
-      runGates = true;
-    } else if (file.startsWith('crates/')) {
-      const crateName = file.split('/')[1];
-      const closure = CRATE_REVERSE_DEPS[crateName];
-      if (closure) {
-        for (const c of closure) affectedCrates.add(c);
-      } else {
-        runAllRust = true;
-      }
-      runGates = true;
-    } else if (file.startsWith('docs/ui/') || file.startsWith('clients/shared-bridge/')) {
-      runUiSyntax = true;
-      runGates = true;
-    } else if (file.startsWith('tests/release/') || file.startsWith('.appsdk/')) {
-      runGates = true;
-    } else if (file.startsWith('docs/dagpipe/') || file.startsWith('scripts/dagpipe-')) {
-      runDagpipe = true;
-      runGates = true;
-    } else if (file.startsWith('clients/macos/')) {
-      runMacos = true;
-    } else if (file.startsWith('clients/android/')) {
-      runAndroid = true;
-    } else if (file === 'tests/e2e/mia-mvp-5-gates.mjs') {
-      runE2eMia = true;
-    } else if (file === 'package.json' || file === 'scripts/run-ci.mjs') {
-      runGates = true;
-      runUiSyntax = true;
-      runDagpipe = true;
-    }
-  }
+  const selected = changedFiles.map((file) => decide({
+    mode: 'ordered',
+    facts: pathFacts(file),
+    rules: AFFECTED_CI_RULES,
+  }));
+  const affectedCrates = new Set(selected.flatMap((plan) => plan.rustPackages || []));
+  const runAllRust = selected.some((plan) => plan.rustAll);
+  const runGates = selected.some((plan) => plan.gates);
+  const runUiSyntax = selected.some((plan) => plan.uiSyntax);
+  const runDagpipe = selected.some((plan) => plan.dagpipe);
+  const runE2eMia = selected.some((plan) => plan.e2eMia);
+  const runMacos = selected.some((plan) => plan.macos);
+  const runAndroid = selected.some((plan) => plan.android);
 
   const steps = [];
   if (runAllRust) {
     steps.push({ name: 'test:rust', cmd: 'pnpm', args: ['run', 'test:rust'] });
   } else if (affectedCrates.size > 0) {
-    const pkgArgs = Array.from(affectedCrates).sort().flatMap((c) => ['-p', c]);
-    steps.push({ name: `test:rust(${Array.from(affectedCrates).sort().join(',')})`, cmd: 'cargo', args: ['test', ...pkgArgs] });
+    const crates = Array.from(affectedCrates).sort();
+    const pkgArgs = crates.flatMap((c) => ['-p', c]);
+    steps.push({ name: `test:rust(${crates.join(',')})`, cmd: 'cargo', args: ['test', ...pkgArgs] });
   }
   if (runGates) steps.push({ name: 'test:gates', cmd: 'pnpm', args: ['run', 'test:gates'] });
   if (runDagpipe) steps.push({ name: 'dagpipe:validate', cmd: 'pnpm', args: ['run', 'dagpipe:validate'] });
@@ -221,43 +215,47 @@ function planAffectedCi(changedFiles, opts) {
   return steps;
 }
 
-const opts = parseArgs(process.argv.slice(2));
-let changedFiles = [];
-if (opts.mode !== 'full') {
-  if (opts.files !== null) {
-    changedFiles = opts.files;
-  } else {
-    try {
-      changedFiles = detectChangedFiles(opts.projectRoot, opts.base);
-    } catch (err) {
-      console.error(`[ci] error: ${err.message}; refusing to treat empty plan as pass.`);
-      process.exit(1);
+function runCi() {
+  const opts = parseArgs(process.argv.slice(2));
+  let changedFiles = [];
+  if (opts.mode !== 'full') {
+    if (opts.files !== null) {
+      changedFiles = opts.files;
+    } else {
+      try {
+        changedFiles = detectChangedFiles(opts.projectRoot, opts.base);
+      } catch (err) {
+        console.error(`[ci] error: ${err.message}; refusing to treat empty plan as pass.`);
+        process.exit(1);
+      }
+    }
+  }
+  const steps = opts.mode === 'full' ? planFullCi(opts) : planAffectedCi(changedFiles, opts);
+
+  console.log(`[ci] mode=${opts.mode}${opts.dryRun ? ' (dry-run)' : ''}`);
+  if (opts.mode !== 'full') {
+    console.log(`[ci] changed files (${changedFiles.length}): ${changedFiles.slice(0, 10).join(', ')}${changedFiles.length > 10 ? ', ...' : ''}`);
+  }
+
+  if (steps.length === 0) {
+    console.log('[ci] no affected CI modules detected; skipping.');
+    process.exit(0);
+  }
+
+  for (const step of steps) {
+    if (step.skipReason) {
+      console.log(`[ci] skip ${step.name}: ${step.skipReason}`);
+      continue;
+    }
+    console.log(`[ci] > ${step.name}: ${step.cmd} ${step.args.join(' ')}`);
+    if (!opts.dryRun) {
+      execFileSync(step.cmd, step.args, {
+        cwd: step.cwd || opts.projectRoot,
+        env: step.env || process.env,
+        stdio: 'inherit',
+      });
     }
   }
 }
-const steps = opts.mode === 'full' ? planFullCi(opts) : planAffectedCi(changedFiles, opts);
 
-console.log(`[ci] mode=${opts.mode}${opts.dryRun ? ' (dry-run)' : ''}`);
-if (opts.mode !== 'full') {
-  console.log(`[ci] changed files (${changedFiles.length}): ${changedFiles.slice(0, 10).join(', ')}${changedFiles.length > 10 ? ', ...' : ''}`);
-}
-
-if (steps.length === 0) {
-  console.log('[ci] no affected CI modules detected; skipping.');
-  process.exit(0);
-}
-
-for (const step of steps) {
-  if (step.skipReason) {
-    console.log(`[ci] skip ${step.name}: ${step.skipReason}`);
-    continue;
-  }
-  console.log(`[ci] > ${step.name}: ${step.cmd} ${step.args.join(' ')}`);
-  if (!opts.dryRun) {
-    execFileSync(step.cmd, step.args, {
-      cwd: step.cwd || opts.projectRoot,
-      env: step.env || process.env,
-      stdio: 'inherit',
-    });
-  }
-}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) runCi();
