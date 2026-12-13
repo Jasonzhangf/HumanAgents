@@ -138,7 +138,7 @@ impl KernelRuntime {
                     LiveStreamStepNode::PrepareClockAndCompaction => {
                         turn.transition(TurnOp::CompactContext)?;
                         let step_index = turn.request_index();
-                        if turn.retries == 0 && step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
+                        if turn.step_retries == 0 && step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
                             let step_iso = chrono::Utc::now()
                                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                             let anchor = ha_operators::context_op::build_step_clock_anchor(
@@ -167,7 +167,10 @@ impl KernelRuntime {
                         let prepare = async {
                             let reminder = prompt.as_ref().map(TransientPrompt::message);
                             let folded = self
-                                .compact_turn_context(task_id, &resolved_provider_id, snap, &mut layout, &mut req, reminder.as_ref())
+                                .compact_turn_context(
+                                    task_id, &resolved_provider_id, snap, &mut layout,
+                                    &mut req, reminder.as_ref(), &mut turn.retry_budget,
+                                )
                                 .await?;
                             if folded {
                                 messages = req.messages.clone();
@@ -934,20 +937,10 @@ impl KernelRuntime {
         turn.transition(op)?;
         let step_index = turn.step_index;
         if matches!(decision, Decision::Retry | Decision::Failover { .. }) {
-            use ha_operators::retry_op::{retry_delay_ms, MAX_TRANSIENT_RETRIES};
-            let delay_ms = retry_delay_ms(turn.retries, 2_000);
-            let mut receipt = BTreeMap::from([
-                ("attempt".to_string(), json!(turn.retries)),
-                ("maxRetries".into(), json!(MAX_TRANSIENT_RETRIES)),
-                ("delayMs".into(), json!(delay_ms)),
-                ("errorCode".into(), json!(err.code)),
-                ("errorKind".into(), json!(error_kind)),
-                ("error".into(), json!(err.message)),
-            ]);
-            self.store.append(&self.store.journal_path(task_id), "task.retry", receipt.clone())
+            let attempt = turn.retry_budget.used();
+            let delay_ms = ha_operators::retry_op::retry_delay_ms(attempt, 2_000);
+            self.record_turn_retry(task_id, attempt, delay_ms, &err)
                 .map_err(|e| e.to_string())?;
-            receipt.insert("taskId".into(), json!(task_id));
-            self.broadcast_update("task.retry", json!(receipt));
             tokio::select! {
                 biased;
                 _ = abort_rx.wait_for(|aborted| *aborted) => {
