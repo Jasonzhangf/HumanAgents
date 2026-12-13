@@ -431,6 +431,115 @@ impl TurnEndEffect {
     }
 }
 
+/// A plain reply still needs an exit contract. A completed external run can
+/// additionally request automatic closure under the holder's authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputContract {
+    PlainText,
+    CompletedRun,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputEffect {
+    RecordOnly,
+    WaitForDelegations { display: bool },
+    DisplayShared,
+    WaitForTimer,
+    CloseAsHolder,
+    CloseAsCoordinator,
+    ReturnToCreator,
+    RejectUnverifiedEngineering,
+    RequireExit { worker: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputFacts {
+    pub disposition: OutputDisposition,
+    pub authority: BackendAutoCloseFacts,
+    pub is_design_agent: bool,
+    pub shared: bool,
+    pub has_agent_creator: bool,
+    pub has_pending_timer: bool,
+    pub is_engineering_work: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputDisposition {
+    Preserve,
+    FinishDelegated,
+    CheckAuthority,
+}
+
+pub fn output_disposition(
+    snap: &ha_types::TaskSnapshot,
+    holder: &str,
+    inflight: bool,
+) -> OutputDisposition {
+    use ha_types::{TaskStage, TaskStatus};
+    use OutputDisposition::*;
+    let changed = snap.current_owner.as_deref().map(str::trim)
+        .is_some_and(|owner| !owner.is_empty() && owner != holder);
+    let rules = [
+        (snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal(), Preserve),
+        (matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview), Preserve),
+        (changed, Preserve),
+        (inflight, FinishDelegated),
+        (!inflight, CheckAuthority),
+    ];
+    rules.into_iter().find(|row| row.0).expect("complete output disposition").1
+}
+
+impl OutputFacts {
+    pub fn from_task(
+        snap: &ha_types::TaskSnapshot,
+        holder: &str,
+        shared: bool,
+        inflight: bool,
+        has_pending_timer: bool,
+    ) -> Self {
+        Self {
+            disposition: output_disposition(snap, holder, inflight),
+            authority: BackendAutoCloseFacts {
+                role: ConsoleAgentRole::from_agent_key(holder),
+                has_parent_task: snap.parent_task_id.is_some() || snap.subagent_role.is_some(),
+            },
+            is_design_agent: snap.is_design_member(),
+            shared,
+            has_agent_creator: snap.creator_id.as_deref().map(str::trim)
+                .is_some_and(|c| !c.is_empty() && c != holder && c != "user"),
+            has_pending_timer,
+            is_engineering_work: snap.task_kind.is_some_and(ha_types::TaskKind::requires_plan_and_review),
+        }
+    }
+
+    pub fn resolve(self, contract: OutputContract) -> OutputEffect {
+        use OutputDisposition::*;
+        use OutputEffect::*;
+        let policy = lookup_role_policy(self.authority.role, None, self.is_design_agent);
+        let display = self.shared && policy.can_emit_user_chat;
+        let plain = contract == OutputContract::PlainText;
+        let worker = self.authority.role == ConsoleAgentRole::Implicit;
+        let authority = evaluate_backend_auto_close_table(self.authority);
+        // Priority is significant: a stale reply never releases a lease, and
+        // an outstanding delegation takes precedence over all close grants.
+        let rules = [
+            (self.disposition == Preserve, RecordOnly),
+            (self.disposition == FinishDelegated, WaitForDelegations { display }),
+            (self.is_design_agent && self.is_engineering_work, RejectUnverifiedEngineering),
+            (self.is_design_agent && policy.self_closes_on_turn_end, CloseAsCoordinator),
+            (plain && worker && !self.has_pending_timer, RequireExit { worker: true }),
+            (plain && !self.has_agent_creator, RequireExit { worker: false }),
+            (self.has_pending_timer && !display, WaitForTimer),
+            (display, DisplayShared),
+            (policy.self_closes_on_turn_end, CloseAsCoordinator),
+            (authority == CrossObjectVerdict::ReturnToCreator, ReturnToCreator),
+            (authority == CrossObjectVerdict::Allow && !plain, CloseAsHolder),
+            (authority == CrossObjectVerdict::Allow && plain, ReturnToCreator),
+        ];
+        rules.into_iter().find(|row| row.0).expect("complete model output policy").1
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendAutoCloseFacts {
     pub role: ConsoleAgentRole,

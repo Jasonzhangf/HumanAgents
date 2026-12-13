@@ -147,6 +147,103 @@ fn close() -> Value {
     json!({"status":"completed","output":[call("close","task.close",json!({"summary":"done"}))]})
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ExitCase { Shared, Delegated, Waiting, Closed, DesignWork }
+
+async fn plain_exit(case: ExitCase) {
+    use ha_types::{TaskKind, TaskStage, DEFAULT_CEO_AGENT_KEY};
+    use ExitCase::*;
+    let root = Root(std::env::temp_dir().join(format!("ha-output-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        model: Some("fixture".into()),
+        ..Default::default()
+    })), true);
+    let holder = match case {
+        Delegated => "exit:patrol",
+        DesignWork => "design:exit:member",
+        _ => DEFAULT_CEO_AGENT_KEY,
+    };
+    let creator = if matches!(case, Delegated) { DEFAULT_CEO_AGENT_KEY } else { "exit:explicit" };
+    let task = rt.create_task(TaskCreateInput {
+        title: "terminal response".into(),
+        directive: "report".into(),
+        initial_owner: Some(holder.into()),
+        agent_key: Some(holder.into()),
+        creator_id: Some(creator.into()),
+        workspace_cwd: Some(root.0.display().to_string()),
+        task_kind: matches!(case, DesignWork).then_some(TaskKind::Work),
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap();
+    let id = &task.snapshot.task_id;
+    if matches!(case, Waiting) {
+        rt.mint_dispatch_ticket_with_bugs("other", None, "question", "reply", holder,
+            Some(id), "other:explicit", None, &[]).unwrap();
+    }
+    let mut events = rt.subscribe_events();
+    rt.enqueue(id).unwrap();
+    let mut standby = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+        let mut length = None;
+        loop {
+            let mut line = String::new();
+            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" { break; }
+            if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                length = Some(n.trim().parse::<usize>().unwrap());
+            }
+        }
+        stream.read_exact(&mut vec![0; length.unwrap()]).await.unwrap();
+        if matches!(case, Closed) {
+            ha_operators::task_ops::task_close_op(&rt.store, id, "admin", &[], "failed", Some("prior")).unwrap();
+        }
+        let body = response("plain result").to_string();
+        let http = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        stream.write_all(http.as_bytes()).await.unwrap();
+        loop {
+            let e = events.recv().await.unwrap();
+            if e["kind"] != "task.updated" || e["data"]["taskId"] != id.as_str() { continue; }
+            standby |= e["data"]["standbyWaitingChildren"] == true;
+            if e["data"] == json!({"taskId":id}) && rt.store.replay(&rt.store.journal_path(id))
+                .iter().any(|e| e.kind == "model.text") { break; }
+        }
+    }).await.unwrap();
+    let snap = rt.store.rebuild_task_snapshot(id).unwrap();
+    let journal = rt.store.replay(&rt.store.journal_path(id));
+    let count = |kind: &str| journal.iter().filter(|e| e.kind == kind).count();
+    let visible = rt.read_chat_history(Some(holder)).iter()
+        .filter(|e| e.data["content"] == "plain result").count();
+    assert_eq!(count("task.handoff"), usize::from(matches!(case, Delegated)), "{case:?}");
+    let expected_owner = match case { Delegated => creator, Closed => "admin", _ => holder };
+    assert_eq!(snap.current_owner.as_deref(), Some(expected_owner));
+    assert_eq!(standby, matches!(case, Waiting));
+    assert_eq!(visible, usize::from(matches!(case, Shared | Waiting)));
+    assert_eq!(count("task.closed"), usize::from(matches!(case, Closed)));
+    assert_eq!(snap.stage == Some(TaskStage::Closed), matches!(case, Closed));
+    assert_eq!(count("checkpoint"), usize::from(!matches!(case, Closed)));
+    assert_eq!(count("task.failed"), usize::from(matches!(case, DesignWork)));
+    if matches!(case, DesignWork) {
+        assert!(journal.iter().any(|e| e.kind == "task.failed" && e.data["message"].as_str().unwrap().contains("deliveryOutcome")));
+        assert_eq!(snap.checkpoint.unwrap().outcome, "failed");
+    }
+}
+
+#[tokio::test]
+async fn plain_exit_returns_to_creator() { plain_exit(ExitCase::Delegated).await; }
+#[tokio::test]
+async fn plain_exit_preserves_shared_chat() { plain_exit(ExitCase::Shared).await; }
+#[tokio::test]
+async fn plain_exit_waits_for_delegation() { plain_exit(ExitCase::Waiting).await; }
+#[tokio::test]
+async fn plain_exit_preserves_closed_result() { plain_exit(ExitCase::Closed).await; }
+#[tokio::test]
+async fn plain_exit_rejects_unverified_design_work() { plain_exit(ExitCase::DesignWork).await; }
+
 fn count(request: &Value, text: &str) -> usize {
     request["input"]
         .as_array()

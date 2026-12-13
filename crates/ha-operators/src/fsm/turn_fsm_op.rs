@@ -9,6 +9,7 @@
 //! Zero IO, zero async, zero KV-cache mutations. Preserves append-only messages and fixed per-turn tool prefix.
 
 use super::error_fsm_op::{classify_error_kind, ErrorKind};
+use super::object_coupling_table::{OutputContract, OutputEffect, OutputFacts};
 use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use serde::{Deserialize, Serialize};
@@ -79,14 +80,9 @@ pub struct TurnStepCounters {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnModelOutputContext {
+    pub output_facts: OutputFacts,
     pub has_tool_calls: bool,
     pub has_text: bool,
-    pub is_design_agent: bool,
-    pub is_non_explicit_worker: bool,
-    pub has_agent_creator: bool,
-    pub is_already_closed: bool,
-    pub has_inflight_delegations: bool,
-    pub has_pending_timer: bool,
     pub is_ceo_emergency_pool: bool,
 }
 
@@ -114,7 +110,7 @@ pub enum TurnStepDecision {
     /// Exhausted exit-contract nudges -> explicit `missing_exit_contract` failure (never synthetic approval).
     FailMissingExitContract { for_non_explicit: bool },
     /// Legal plain-text completion (Design panelist, already-closed task, or active delegation/timer holder).
-    CompletePlainText,
+    CompletePlainText(OutputEffect),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,22 +219,16 @@ pub fn evaluate_empty_response_retry(counters: &TurnStepCounters) -> TurnStepDec
 }
 
 #[derive(Clone, Copy)]
-enum OutputAction { Tools, Empty, Switch, Nudge(bool), MissingExit(bool), Complete }
+enum OutputAction { Tools, Empty, Switch, ResolveExit }
 
 /// First matching row wins. Delegation, timer and creator facts are distinct
 /// because a worker cannot stop solely because it has a creator.
 const OUTPUT_RULES: &[(fn(&TurnStepCounters, &TurnModelOutputContext) -> bool, OutputAction)] = &[
     (|_, f| f.has_tool_calls, OutputAction::Tools),
-    (|s, f| !f.has_text && s.empty_nudge_count >= 2 && !f.is_design_agent
+    (|s, f| !f.has_text && s.empty_nudge_count >= 2 && !f.output_facts.is_design_agent
         && (!s.used_failover || (f.is_ceo_emergency_pool && s.tried_provider_count < 16)), OutputAction::Switch),
     (|_, f| !f.has_text, OutputAction::Empty),
-    (|_, f| f.is_already_closed || f.has_inflight_delegations || f.is_design_agent, OutputAction::Complete),
-    (|s, f| f.is_non_explicit_worker && !f.has_pending_timer
-        && s.authority_nudge_count >= MAX_AUTHORITY_NUDGES, OutputAction::MissingExit(true)),
-    (|_, f| f.is_non_explicit_worker && !f.has_pending_timer, OutputAction::Nudge(true)),
-    (|_, f| f.has_agent_creator, OutputAction::Complete),
-    (|s, _| s.authority_nudge_count >= MAX_AUTHORITY_NUDGES, OutputAction::MissingExit(false)),
-    (|_, f| !f.has_agent_creator, OutputAction::Nudge(false)),
+    (|_, f| f.has_text, OutputAction::ResolveExit),
 ];
 
 pub fn evaluate_turn_model_output(
@@ -251,15 +241,16 @@ pub fn evaluate_turn_model_output(
         Tools => TurnStepDecision::ExecuteToolCalls,
         Empty => evaluate_empty_response_retry(counters),
         Switch => TurnStepDecision::TryFailoverOnEmptyResponse,
-        Complete => TurnStepDecision::CompletePlainText,
-        MissingExit(for_non_explicit) => TurnStepDecision::FailMissingExitContract { for_non_explicit },
-        Nudge(for_non_explicit) => {
-            TurnStepDecision::NudgeExitContract {
+        ResolveExit => match ctx.output_facts.resolve(OutputContract::PlainText) {
+            OutputEffect::RequireExit { worker } if counters.authority_nudge_count >= MAX_AUTHORITY_NUDGES =>
+                TurnStepDecision::FailMissingExitContract { for_non_explicit: worker },
+            OutputEffect::RequireExit { worker } => TurnStepDecision::NudgeExitContract {
                 next_authority_count: counters.authority_nudge_count + 1,
-                for_non_explicit,
-                nudge_text: if for_non_explicit { NON_EXPLICIT_EXIT_NUDGE_TEXT } else { EXPLICIT_EXIT_NUDGE_TEXT },
-            }
-        }
+                for_non_explicit: worker,
+                nudge_text: if worker { NON_EXPLICIT_EXIT_NUDGE_TEXT } else { EXPLICIT_EXIT_NUDGE_TEXT },
+            },
+            effect => TurnStepDecision::CompletePlainText(effect),
+        },
     }
 }
 
@@ -272,7 +263,7 @@ impl TurnStepDecision {
             ExecuteToolCalls => TurnOp::ExecuteTools,
             NudgeExitContract { .. } => TurnOp::Nudge,
             FailTerminalEmptyResponse { .. } | FailMissingExitContract { .. } => TurnOp::Fail,
-            CompletePlainText => TurnOp::Finish,
+            CompletePlainText(_) => TurnOp::Finish,
         }
     }
 }
@@ -444,17 +435,21 @@ pub fn detect_runaway_tool_spin(events: &[ToolExecution]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fsm::object_coupling_table::{BackendAutoCloseFacts, OutputDisposition};
+    use ha_types::ConsoleAgentRole;
 
     fn base_ctx() -> TurnModelOutputContext {
         TurnModelOutputContext {
+            output_facts: OutputFacts {
+                disposition: OutputDisposition::CheckAuthority,
+                authority: BackendAutoCloseFacts {
+                    role: ConsoleAgentRole::Explicit, has_parent_task: false,
+                },
+                is_design_agent: false, shared: false, has_agent_creator: false,
+                has_pending_timer: false,
+            },
             has_tool_calls: false,
             has_text: false,
-            is_design_agent: false,
-            is_non_explicit_worker: false,
-            has_agent_creator: false,
-            is_already_closed: false,
-            has_inflight_delegations: false,
-            has_pending_timer: false,
             is_ceo_emergency_pool: false,
         }
     }
@@ -545,17 +540,18 @@ mod tests {
         );
 
         // With active inflight delegation -> plain text completes cleanly (no spurious failure)
-        explicit_ctx.has_inflight_delegations = true;
+        explicit_ctx.output_facts.disposition = OutputDisposition::FinishDelegated;
+        explicit_ctx.output_facts.shared = true;
         assert_eq!(
             evaluate_turn_model_output(&c, &explicit_ctx),
-            TurnStepDecision::CompletePlainText
+            TurnStepDecision::CompletePlainText(OutputEffect::WaitForDelegations { display: true })
         );
 
         // Implicit worker without delegation or timer -> non-explicit nudge/fail
         let mut implicit_ctx = base_ctx();
         implicit_ctx.has_text = true;
-        implicit_ctx.is_non_explicit_worker = true;
-        implicit_ctx.has_agent_creator = true;
+        implicit_ctx.output_facts.authority.role = ConsoleAgentRole::Implicit;
+        implicit_ctx.output_facts.has_agent_creator = true;
         c.authority_nudge_count = 0;
         assert!(matches!(
             evaluate_turn_model_output(&c, &implicit_ctx),
@@ -566,10 +562,10 @@ mod tests {
             }
         ));
         // With pending timer -> completes cleanly
-        implicit_ctx.has_pending_timer = true;
+        implicit_ctx.output_facts.has_pending_timer = true;
         assert_eq!(
             evaluate_turn_model_output(&c, &implicit_ctx),
-            TurnStepDecision::CompletePlainText
+            TurnStepDecision::CompletePlainText(OutputEffect::WaitForTimer)
         );
     }
 

@@ -532,37 +532,29 @@ impl KernelRuntime {
                 .append(&self.store.journal_path(task_id), "model.text", tm);
         }
 
-        let is_design_agent = tool_policy.is_design_agent;
-        let has_agent_creator = snap
-            .creator_id
-            .as_deref()
-            .is_some_and(|c| !c.trim().is_empty() && c != holder && c != "user");
-        let is_already_closed = tool_calls.is_empty()
-            && !text.trim().is_empty()
-            && self
-                .get_task(task_id)
-                .is_some_and(|t| t.snapshot.stage == Some(ha_types::TaskStage::Closed));
-        let is_non_explicit_worker = !is_design_agent
-            && matches!(
-                ConsoleAgentRole::from_agent_key(holder),
-                ConsoleAgentRole::Implicit
-            );
-        let has_inflight_delegations =
-            tool_calls.is_empty() && !text.trim().is_empty() && self.has_inflight_delegations(task_id);
+        let Some(output_snap) = self.store.rebuild_task_snapshot(task_id) else {
+            self.report_turn_failure(task_id, "turn.snapshot_missing", "无法读取本轮任务快照，拒绝猜测输出出口。");
+            return Ok(ControlFlow::Break(()));
+        };
+        let has_inflight_delegations = tool_calls.is_empty() && !text.trim().is_empty()
+            && self.has_inflight_delegations(task_id);
         let has_pending_timer =
             tool_calls.is_empty() && !text.trim().is_empty() && self.has_pending_timer(task_id);
+        let output_facts = ha_operators::fsm::object_coupling_table::OutputFacts::from_task(
+            &output_snap,
+            holder,
+            ha_types::ConsoleAgentRole::from_agent_key(holder).eq(&ConsoleAgentRole::Ceo)
+                || ha_types::ConsoleAgentRole::from_agent_key(holder).eq(&ConsoleAgentRole::Explicit),
+            has_inflight_delegations,
+            has_pending_timer,
+        );
 
         turn.tried_provider_count = tried_providers.len();
         let step_index = turn.step_index;
         let output_ctx = ha_operators::fsm::TurnModelOutputContext {
+            output_facts,
             has_tool_calls: !tool_calls.is_empty(),
             has_text: !text.trim().is_empty(),
-            is_design_agent,
-            is_non_explicit_worker,
-            has_agent_creator,
-            is_already_closed,
-            has_inflight_delegations,
-            has_pending_timer,
             is_ceo_emergency_pool,
         };
         let mut decision = ha_operators::fsm::evaluate_turn_model_output(turn, &output_ctx);
@@ -764,7 +756,7 @@ impl KernelRuntime {
                 }
                 ControlFlow::Break(())
             }
-            ha_operators::fsm::TurnStepDecision::CompletePlainText => {
+            ha_operators::fsm::TurnStepDecision::CompletePlainText(effect) => {
                 messages.push(ModelMessage {
                     role: MessageRole::Assistant,
                     content: text.clone(),
@@ -787,11 +779,15 @@ impl KernelRuntime {
                     )
                 };
                 let summary: String = text.chars().take(240).collect();
+                if matches!(effect, ha_operators::fsm::object_coupling_table::OutputEffect::RecordOnly) {
+                    return ControlFlow::Break(());
+                }
+                let outcome = if tool_policy.is_design_agent { "failed" } else { "succeeded" };
                 if let Err(err) = commit_checkpoint(
                     &self.store,
                     task_id,
                     CommitCheckpointInput {
-                        outcome: "succeeded".into(),
+                        outcome: outcome.into(),
                         summary: summary.clone(),
                         turn_count: snap.turn_count,
                         compressed: Some(CompressedCheckpoint {
@@ -817,16 +813,25 @@ impl KernelRuntime {
                 ) {
                     eprintln!("checkpoint index {task_id}: {err}");
                 }
-                // Plain text records a turn result. Only a Design member has
-                // an explicit self-close contract here. No handoff is implied.
-                if is_design_agent && !has_inflight_delegations && !is_already_closed {
-                    if let Err(err) = self.close_completed_turn(
-                        task_id, "admin", "succeeded", &summary,
-                    ) {
-                        self.report_turn_failure(task_id, "task.close_failed", &err);
+                use ha_operators::fsm::object_coupling_table::OutputEffect::*;
+                match effect {
+                    DisplayShared => self.append_chat("assistant", &text, Some(holder), Some(task_id), &[]),
+                    WaitForDelegations { display } => {
+                        if display { self.append_chat("assistant", &text, Some(holder), Some(task_id), &[]); }
+                        self.broadcast_update("task.updated", json!({ "taskId": task_id, "standbyWaitingChildren": true }));
                     }
-                } else if !is_design_agent && matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
-                    self.append_chat("assistant", &text, Some(holder), Some(task_id), &[]);
+                    WaitForTimer => self.broadcast_update("task.updated", json!({ "taskId": task_id, "waitingForTimer": true })),
+                    ReturnToCreator => {
+                        if let Err(err) = self.finish_delegated_turn(snap, holder, &summary, &turn_file_changes) {
+                            self.report_turn_failure(task_id, "turn.return_failed", &err);
+                        }
+                    }
+                    CloseAsHolder | CloseAsCoordinator => {
+                        if let Err(err) = self.close_completed_turn(task_id, holder, outcome, &summary) {
+                            self.report_turn_failure(task_id, "task.close_failed", &err);
+                        }
+                    }
+                    RecordOnly | RequireExit { .. } => {}
                 }
                 ControlFlow::Break(())
             }
