@@ -494,6 +494,7 @@ mod tests {
 
     #[test]
     fn should_auto_close_respects_kernel_tool_transitions_and_live_children() {
+        use ha_operators::fsm::object_coupling_table::{output_disposition, OutputDisposition};
         let dir = std::env::temp_dir().join(format!(
             "ha-agy-close-test-{}",
             uuid::Uuid::new_v4().simple()
@@ -519,12 +520,12 @@ mod tests {
         snap.status = TaskStatus::Running;
         snap.current_owner = Some("gp-mvp:ceo".to_string());
 
-        assert_eq!(agy_turn_action(&snap, "gp-mvp:ceo", false), AgyTurnAction::CheckAuthority);
-        assert_eq!(agy_turn_action(&snap, "gp-mvp:ceo", true), AgyTurnAction::FinishDelegated);
+        assert_eq!(output_disposition(&snap, "gp-mvp:ceo", false), OutputDisposition::CheckAuthority);
+        assert_eq!(output_disposition(&snap, "gp-mvp:ceo", true), OutputDisposition::FinishDelegated);
 
         let mut handed_off = snap.clone();
         handed_off.current_owner = Some("proj-a:explicit".to_string());
-        assert_eq!(agy_turn_action(&handed_off, "gp-mvp:ceo", false), AgyTurnAction::Preserve);
+        assert_eq!(output_disposition(&handed_off, "gp-mvp:ceo", false), OutputDisposition::Preserve);
 
         for non_closing_status in [
             TaskStatus::Waiting,
@@ -536,8 +537,8 @@ mod tests {
         ] {
             let mut s = snap.clone();
             s.status = non_closing_status;
-            assert_eq!(agy_turn_action(&s, "gp-mvp:ceo", false), AgyTurnAction::Preserve);
-            assert_eq!(agy_turn_action(&s, "gp-mvp:ceo", true), AgyTurnAction::Preserve);
+            assert_eq!(output_disposition(&s, "gp-mvp:ceo", false), OutputDisposition::Preserve);
+            assert_eq!(output_disposition(&s, "gp-mvp:ceo", true), OutputDisposition::Preserve);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

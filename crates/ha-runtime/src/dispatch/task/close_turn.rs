@@ -63,13 +63,15 @@ fn parse_delivery_outcome(raw: Option<&str>) -> Result<Option<ha_types::Delivery
 }
 
 impl crate::KernelRuntime {
-    /// AGY supplies a result, never a review verdict or delivery classification.
+    /// A provider reply supplies a result, never a review verdict or delivery classification.
     /// Reuse the same conservation, checkpoint and receiver contract as turn.end.
     pub(crate) fn finish_delegated_turn(
         self: &std::sync::Arc<Self>,
         snap: &ha_types::TaskSnapshot,
         holder: &str,
         summary: &str,
+        result: &str,
+        process: &str,
         changes: &[ha_types::FileChangeRecord],
     ) -> Result<(), String> {
         let call = ha_types::ToolCall {
@@ -78,8 +80,8 @@ impl crate::KernelRuntime {
             arguments: BTreeMap::from([
                 ("summary".into(), json!(summary)),
                 ("purpose".into(), json!(snap.title)),
-                ("process".into(), json!("AGY 单轮执行")),
-                ("result".into(), json!(summary)),
+                ("process".into(), json!(process)),
+                ("result".into(), json!(result)),
             ]),
         };
         op_turn_end(&KernelToolCtx {
@@ -93,7 +95,7 @@ impl crate::KernelRuntime {
         }).map(|_| ())
     }
 
-    fn admit_task_close(
+    pub(crate) fn admit_task_close(
         &self,
         target_snap: &ha_types::TaskSnapshot,
         closing_self: bool,
@@ -158,23 +160,7 @@ impl crate::KernelRuntime {
         ).into_result().map(|receipt| receipt.map(|r| r.receipt_id))
     }
 
-    pub(crate) fn close_completed_turn(
-        &self,
-        tid: &str,
-        actor: &str,
-        outcome: &str,
-        summary: &str,
-    ) -> Result<(), String> {
-        let mut st = self.write_state();
-        let snap = self.store.with_task_journal(tid, |journal| {
-            let snapshot = journal.rebuild_task_snapshot(tid)
-                .ok_or_else(|| ha_types::KernelError::UnknownTask(tid.into()))?;
-            st.tasks.insert(tid.into(), snapshot.clone());
-            Ok(snapshot)
-        }).and_then(|r| r).map_err(|e| e.to_string())?;
-        drop(st);
-        self.close_turn_at_epoch(&snap, actor, outcome, summary)
-    }
+
 
     fn close_turn_at_epoch(
         &self,
@@ -183,8 +169,18 @@ impl crate::KernelRuntime {
         outcome: &str,
         summary: &str,
     ) -> Result<(), String> {
-        let tid = &snap.task_id;
         self.admit_task_close(snap, true, outcome, snap.delivery_outcome)?;
+        self.commit_admitted_close(snap, actor, outcome, summary)
+    }
+
+    pub(crate) fn commit_admitted_close(
+        &self,
+        snap: &ha_types::TaskSnapshot,
+        actor: &str,
+        outcome: &str,
+        summary: &str,
+    ) -> Result<(), String> {
+        let tid = &snap.task_id;
         self.commit_turn_transition(tid, |journal| {
             ha_operators::task_ops::task_close_at_snapshot_op(
                 journal, snap, actor, &[], outcome, Some(summary), snap.delivery_outcome,

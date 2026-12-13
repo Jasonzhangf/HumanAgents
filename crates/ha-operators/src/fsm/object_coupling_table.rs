@@ -448,7 +448,6 @@ pub enum OutputEffect {
     CloseAsHolder,
     CloseAsCoordinator,
     ReturnToCreator,
-    RejectUnverifiedEngineering,
     RequireExit { worker: bool },
 }
 
@@ -460,7 +459,6 @@ pub struct OutputFacts {
     pub shared: bool,
     pub has_agent_creator: bool,
     pub has_pending_timer: bool,
-    pub is_engineering_work: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,7 +506,6 @@ impl OutputFacts {
             has_agent_creator: snap.creator_id.as_deref().map(str::trim)
                 .is_some_and(|c| !c.is_empty() && c != holder && c != "user"),
             has_pending_timer,
-            is_engineering_work: snap.task_kind.is_some_and(ha_types::TaskKind::requires_plan_and_review),
         }
     }
 
@@ -525,12 +522,11 @@ impl OutputFacts {
         let rules = [
             (self.disposition == Preserve, RecordOnly),
             (self.disposition == FinishDelegated, WaitForDelegations { display }),
-            (self.is_design_agent && self.is_engineering_work, RejectUnverifiedEngineering),
-            (self.is_design_agent && policy.self_closes_on_turn_end, CloseAsCoordinator),
+            (self.is_design_agent, CloseAsCoordinator),
             (plain && worker && !self.has_pending_timer, RequireExit { worker: true }),
             (plain && !self.has_agent_creator, RequireExit { worker: false }),
             (self.has_pending_timer && !display, WaitForTimer),
-            (display, DisplayShared),
+            (plain && display, DisplayShared),
             (policy.self_closes_on_turn_end, CloseAsCoordinator),
             (authority == CrossObjectVerdict::ReturnToCreator, ReturnToCreator),
             (authority == CrossObjectVerdict::Allow && !plain, CloseAsHolder),

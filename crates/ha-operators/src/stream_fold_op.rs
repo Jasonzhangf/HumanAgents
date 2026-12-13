@@ -12,7 +12,7 @@ use crate::fsm::{table_evaluate_transition, TransitionRule};
 use crate::retry_op::RetryError;
 use crate::tool_wire_op::decode_wire_tool_name;
 use ha_types::{
-    ConsoleAgentRole, ModelEvent, ModelUsage, SubagentRole, TaskSnapshot, TaskStatus, ToolCall,
+    ConsoleAgentRole, ModelEvent, ModelUsage, SubagentRole, ToolCall,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -1475,88 +1475,7 @@ pub fn classify_agy_error_message(msg: &str, aborted: bool) -> RetryError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgyTurnAction {
-    Preserve,
-    FinishDelegated,
-    CheckAuthority,
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgyAutoCloseRule {
-    pub is_terminal_status: Option<bool>,
-    pub is_parked_status: Option<bool>,
-    pub owner_changed_from_holder: Option<bool>,
-    pub has_live_children: Option<bool>,
-    pub action: AgyTurnAction,
-}
-
-// @table:decisions object=AgyAutoCloseRule module=stream_fold_op
-pub const AGY_AUTO_CLOSE_DECISION_TABLE: &[AgyAutoCloseRule] = &[
-    AgyAutoCloseRule {
-        is_terminal_status: Some(true),
-        is_parked_status: None,
-        owner_changed_from_holder: None,
-        has_live_children: None,
-        action: AgyTurnAction::Preserve,
-    },
-    AgyAutoCloseRule {
-        is_terminal_status: Some(false),
-        is_parked_status: Some(true),
-        owner_changed_from_holder: None,
-        has_live_children: None,
-        action: AgyTurnAction::Preserve,
-    },
-    AgyAutoCloseRule {
-        is_terminal_status: Some(false),
-        is_parked_status: Some(false),
-        owner_changed_from_holder: Some(true),
-        has_live_children: None,
-        action: AgyTurnAction::Preserve,
-    },
-    AgyAutoCloseRule {
-        is_terminal_status: Some(false),
-        is_parked_status: Some(false),
-        owner_changed_from_holder: Some(false),
-        has_live_children: Some(true),
-        action: AgyTurnAction::FinishDelegated,
-    },
-    AgyAutoCloseRule {
-        is_terminal_status: Some(false),
-        is_parked_status: Some(false),
-        owner_changed_from_holder: Some(false),
-        has_live_children: Some(false),
-        action: AgyTurnAction::CheckAuthority,
-    },
-];
-
-pub fn agy_turn_action(
-    latest_snap: &TaskSnapshot,
-    holder: &str,
-    has_live_children: bool,
-) -> AgyTurnAction {
-    let is_terminal = latest_snap.status.is_terminal();
-    let is_parked = matches!(
-        latest_snap.status,
-        TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview
-    );
-    let owner_changed = latest_snap
-        .current_owner
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|owner| owner != holder);
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    AGY_AUTO_CLOSE_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_terminal_status, is_terminal)
-                && m(r.is_parked_status, is_parked)
-                && m(r.owner_changed_from_holder, owner_changed)
-                && m(r.has_live_children, has_live_children)
-        })
-        .expect("complete AGY turn disposition table").action
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgyQuotaFamilySpecRow {

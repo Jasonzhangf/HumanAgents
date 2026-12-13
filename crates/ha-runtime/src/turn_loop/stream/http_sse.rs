@@ -543,8 +543,7 @@ impl KernelRuntime {
         let output_facts = ha_operators::fsm::object_coupling_table::OutputFacts::from_task(
             &output_snap,
             holder,
-            ha_types::ConsoleAgentRole::from_agent_key(holder).eq(&ConsoleAgentRole::Ceo)
-                || ha_types::ConsoleAgentRole::from_agent_key(holder).eq(&ConsoleAgentRole::Explicit),
+            Self::is_shared_main_session_task(&output_snap),
             has_inflight_delegations,
             has_pending_timer,
         );
@@ -778,61 +777,7 @@ impl KernelRuntime {
                             .join(" → ")
                     )
                 };
-                let summary: String = text.chars().take(240).collect();
-                if matches!(effect, ha_operators::fsm::object_coupling_table::OutputEffect::RecordOnly) {
-                    return ControlFlow::Break(());
-                }
-                let outcome = if tool_policy.is_design_agent { "failed" } else { "succeeded" };
-                if let Err(err) = commit_checkpoint(
-                    &self.store,
-                    task_id,
-                    CommitCheckpointInput {
-                        outcome: outcome.into(),
-                        summary: summary.clone(),
-                        turn_count: snap.turn_count,
-                        compressed: Some(CompressedCheckpoint {
-                            summary: summary.clone(),
-                            purpose: Some(snap.title.clone()),
-                            process: Some(process_text),
-                            result: Some(text.clone()),
-                            key_facts: Vec::new(),
-                            artifacts: Vec::new(),
-                            file_changes: turn_file_changes.clone(),
-                        }),
-                        recovery_state: None,
-                    },
-                ) {
-                    self.report_checkpoint_failure(task_id, &err);
-                    return ControlFlow::Break(());
-                }
-                let est_tokens = messages.iter().map(|m| m.content.len() / 4).sum();
-                if let Err(err) = self.store.ensure_hierarchical_checkpoint_index(
-                    task_id,
-                    est_tokens,
-                    self.config.context_window_tokens,
-                ) {
-                    eprintln!("checkpoint index {task_id}: {err}");
-                }
-                use ha_operators::fsm::object_coupling_table::OutputEffect::*;
-                match effect {
-                    DisplayShared => self.append_chat("assistant", &text, Some(holder), Some(task_id), &[]),
-                    WaitForDelegations { display } => {
-                        if display { self.append_chat("assistant", &text, Some(holder), Some(task_id), &[]); }
-                        self.broadcast_update("task.updated", json!({ "taskId": task_id, "standbyWaitingChildren": true }));
-                    }
-                    WaitForTimer => self.broadcast_update("task.updated", json!({ "taskId": task_id, "waitingForTimer": true })),
-                    ReturnToCreator => {
-                        if let Err(err) = self.finish_delegated_turn(snap, holder, &summary, &turn_file_changes) {
-                            self.report_turn_failure(task_id, "turn.return_failed", &err);
-                        }
-                    }
-                    CloseAsHolder | CloseAsCoordinator => {
-                        if let Err(err) = self.close_completed_turn(task_id, holder, outcome, &summary) {
-                            self.report_turn_failure(task_id, "task.close_failed", &err);
-                        }
-                    }
-                    RecordOnly | RequireExit { .. } => {}
-                }
+                self.execute_turn_output(snap, holder, effect, &text, &process_text, turn_file_changes);
                 ControlFlow::Break(())
             }
             ha_operators::fsm::TurnStepDecision::ExecuteToolCalls => {
