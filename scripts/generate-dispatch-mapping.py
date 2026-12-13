@@ -28,7 +28,14 @@ def render_rows():
     rows = tool.parse_row_items(block)
     if not rows:
         raise ValueError("Empty admission table")
-    fields = {"canonical_kind", "wire_name", "task_kind", "archive_requirement", "review_policy"}
+    fields = {
+        "canonical_kind",
+        "wire_name",
+        "task_kind",
+        "default_for_task_kind",
+        "archive_requirement",
+        "review_policy",
+    }
     seen = set()
     lines = []
     for offset, args, row in rows:
@@ -37,7 +44,15 @@ def render_rows():
         if row["wire_name"] in seen:
             raise ValueError(f"Duplicate wire kind: {row['wire_name']}")
         seen.add(row["wire_name"])
-        policy = "; ".join(f"{key}={row[key]}" for key in ("task_kind", "archive_requirement", "review_policy"))
+        policy = "; ".join(
+            f"{key}={row[key]}"
+            for key in (
+                "task_kind",
+                "default_for_task_kind",
+                "archive_requirement",
+                "review_policy",
+            )
+        )
         line = source[:opening + 1].count("\n") + 1 + offset
         cells = ["SwarmDispatchAdmission", row["canonical_kind"], row["wire_name"], policy, "none", f"{SOURCE}:{line}"]
         if any("|" in cell or "\n" in cell for cell in cells):

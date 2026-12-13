@@ -123,6 +123,117 @@ pub struct TaskOpContext {
     pub engineering_delivery_blocked_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskOperationCondition {
+    EngineeringDeliveryBlocked,
+    CallerIsManager,
+    AgentIssuedToNonManager,
+    HasLiveSubtasks,
+    WaitingOnTimer,
+    AuditorSubtask,
+    Paused,
+    WaitingForHumanApproval,
+    AskUserForbidden,
+    AskUserSystemDiagnostic,
+    ApprovalResolutionForbidden,
+    MissingPendingApproval,
+    NotWaitingForHumanReply,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TaskOperationOutcome {
+    Allow,
+    Deny(&'static str),
+    DenySystemDiagnostic,
+    DenyEngineeringDelivery,
+    DenyApprovalResolution,
+}
+
+struct TaskOperationGuardRow {
+    op: TaskOp,
+    condition: TaskOperationCondition,
+    outcome: TaskOperationOutcome,
+}
+
+// @table:decisions object=TaskOperationContext module=task-lifecycle
+const TASK_OPERATION_GUARDS: &[TaskOperationGuardRow] = &[
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::EngineeringDeliveryBlocked,
+        outcome: TaskOperationOutcome::DenyEngineeringDelivery,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::CallerIsManager,
+        outcome: TaskOperationOutcome::Allow,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::AgentIssuedToNonManager,
+        outcome: TaskOperationOutcome::Deny("由上级 Agent 派发的任务应交回派发者验收关闭"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::HasLiveSubtasks,
+        outcome: TaskOperationOutcome::Deny("仍有运行中的子任务尚未收口"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::InspectStall,
+        condition: TaskOperationCondition::WaitingOnTimer,
+        outcome: TaskOperationOutcome::Deny("任务正在等待定时唤醒，非卡滞"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Audit,
+        condition: TaskOperationCondition::AuditorSubtask,
+        outcome: TaskOperationOutcome::Deny("审计子任务自身不重复发起独立 Review"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Enqueue,
+        condition: TaskOperationCondition::Paused,
+        outcome: TaskOperationOutcome::Deny("所属项目或 Agent 已暂停推理，禁止入队"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Enqueue,
+        condition: TaskOperationCondition::WaitingForHumanApproval,
+        outcome: TaskOperationOutcome::Deny("任务正在等待人类确认，禁止自动入队"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::StartExecution,
+        condition: TaskOperationCondition::Paused,
+        outcome: TaskOperationOutcome::Deny("所属项目或 Agent 已暂停推理，禁止启动执行"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::AskUser,
+        condition: TaskOperationCondition::AskUserForbidden,
+        outcome: TaskOperationOutcome::Deny("角色边界红线：非显式 Agent（隐式/记忆/审计 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::AskUser,
+        condition: TaskOperationCondition::AskUserSystemDiagnostic,
+        outcome: TaskOperationOutcome::DenySystemDiagnostic,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::ApproveApproval,
+        condition: TaskOperationCondition::ApprovalResolutionForbidden,
+        outcome: TaskOperationOutcome::DenyApprovalResolution,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::RejectApproval,
+        condition: TaskOperationCondition::ApprovalResolutionForbidden,
+        outcome: TaskOperationOutcome::DenyApprovalResolution,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::EscalateApproval,
+        condition: TaskOperationCondition::MissingPendingApproval,
+        outcome: TaskOperationOutcome::Deny("当前任务不存在待处理的审批请求，框架拒绝凭空补造审批"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::AcceptHumanReply,
+        condition: TaskOperationCondition::NotWaitingForHumanReply,
+        outcome: TaskOperationOutcome::Deny("当前任务未在等待人类回复"),
+    },
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskTransitionPlan {
     pub op: TaskOp,
@@ -381,17 +492,15 @@ const TASK_DENY_REASON_TABLE: &[TaskDenyReasonRow] = &[
 ];
 
 fn task_table_deny_reason(state: TaskLifecycleState, op: TaskOp) -> &'static str {
-    TASK_DENY_REASON_TABLE
-        .iter()
-        .find(|row| {
-            row.ops.contains(&op)
-                && row
-                    .states
-                    .map(|allowed| allowed.contains(&state))
-                    .unwrap_or(true)
-        })
-        .map(|row| row.reason)
-        .unwrap_or("当前状态不允许执行该操作")
+    routecodex_v3_fsm::ordered(TASK_DENY_REASON_TABLE, |row| {
+        row.ops.contains(&op)
+            && row
+                .states
+                .map(|allowed| allowed.contains(&state))
+                .unwrap_or(true)
+    })
+    .map(|row| row.reason)
+    .unwrap_or("当前状态不允许执行该操作")
 }
 
 pub fn effective_execution_holder(snap: &TaskSnapshot) -> &str {
@@ -478,136 +587,132 @@ pub fn enabled_task_operations(
     );
 
     for entry in &mut ops {
-        match entry.op {
-            TaskOp::Resume if !entry.enabled && !snap.archived && is_closed_or_terminal(snap) => {
+        if !entry.enabled {
+            if entry.op == TaskOp::Resume && !snap.archived && is_closed_or_terminal(snap) {
                 entry.reason = Some(format!(
                     "任务 {} 已关闭（stage={:?}, status={:?}），已关闭任务不可 resume，请使用 re-open 入口",
                     snap.task_id, snap.stage, snap.status
                 ));
             }
-            TaskOp::Close if entry.enabled => {
-                let owner_is_manager = snap.current_owner.as_deref().is_some_and(|o| {
-                    matches!(
-                        ConsoleAgentRole::from_agent_key(o),
-                        ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-                    )
-                });
-                let caller_is_manager = matches!(
-                    ctx.caller_role,
-                    Some(ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
-                );
-                if let Some(ref delivery_block) = ctx.engineering_delivery_blocked_reason {
-                    *entry = EnabledOp::deny(TaskOp::Close, delivery_block.clone());
-                } else if caller_is_manager {
-                    // Explicit Agent & CEO hold close authority across states once acceptance is satisfied.
-                } else if ctx.is_agent_issued && !owner_is_manager {
-                    *entry = EnabledOp::deny(
-                        TaskOp::Close,
-                        "由上级 Agent 派发的任务应交回派发者验收关闭",
-                    );
-                } else if ctx.has_live_subtasks {
-                    *entry = EnabledOp::deny(TaskOp::Close, "仍有运行中的子任务尚未收口");
-                }
+            if entry.op == TaskOp::StartExecution && !snap.archived && !is_closed_or_terminal(snap) {
+                entry.reason = Some(format!("任务当前处于 {:?} 状态，不可直接启动执行", snap.status));
             }
-            TaskOp::InspectStall if entry.enabled && ctx.waiting_on_timer => {
-                *entry = EnabledOp::deny(TaskOp::InspectStall, "任务正在等待定时唤醒，非卡滞");
+            continue;
+        }
+        let owner_is_manager = snap.current_owner.as_deref().is_some_and(|owner| {
+            matches!(
+                ConsoleAgentRole::from_agent_key(owner),
+                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+            )
+        });
+        let caller_is_manager = matches!(
+            ctx.caller_role,
+            Some(ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
+        );
+        let mut facts = Vec::new();
+        if ctx.engineering_delivery_blocked_reason.is_some() {
+            facts.push(TaskOperationCondition::EngineeringDeliveryBlocked);
+        }
+        if caller_is_manager {
+            facts.push(TaskOperationCondition::CallerIsManager);
+        }
+        if ctx.is_agent_issued && !owner_is_manager {
+            facts.push(TaskOperationCondition::AgentIssuedToNonManager);
+        }
+        if ctx.has_live_subtasks {
+            facts.push(TaskOperationCondition::HasLiveSubtasks);
+        }
+        if ctx.waiting_on_timer {
+            facts.push(TaskOperationCondition::WaitingOnTimer);
+        }
+        if snap.subagent_role == Some(SubagentRole::Auditor) {
+            facts.push(TaskOperationCondition::AuditorSubtask);
+        }
+        if ctx.is_paused {
+            facts.push(TaskOperationCondition::Paused);
+        }
+        if matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
+            && snap.pending_approval.as_ref().is_some_and(|approval| approval.requires_human)
+        {
+            facts.push(TaskOperationCondition::WaitingForHumanApproval);
+        }
+        if let Some(role) = ctx.caller_role {
+            let (route, _) = super::approval_policy_op::resolve_escalation_route(
+                role,
+                super::approval_policy_op::ApprovalTrigger::AskUser,
+            );
+            if route == super::approval_policy_op::ApprovalRouteTarget::Forbidden {
+                facts.push(TaskOperationCondition::AskUserForbidden);
             }
-            TaskOp::Audit if entry.enabled && snap.subagent_role == Some(SubagentRole::Auditor) => {
-                *entry = EnabledOp::deny(TaskOp::Audit, "审计子任务自身不重复发起独立 Review");
+            if role == ConsoleAgentRole::Explicit
+                && (snap.is_system_diagnostic()
+                    || snap.creator_id.as_deref() == Some("framework-monitor"))
+            {
+                facts.push(TaskOperationCondition::AskUserSystemDiagnostic);
             }
-            TaskOp::Enqueue if entry.enabled => {
-                if ctx.is_paused {
-                    *entry = EnabledOp::deny(
-                        TaskOp::Enqueue,
-                        "所属项目或 Agent 已暂停推理，禁止入队",
-                    );
-                } else if matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
-                    && snap
-                        .pending_approval
-                        .as_ref()
-                        .is_some_and(|ap| ap.requires_human)
-                {
-                    *entry = EnabledOp::deny(
-                        TaskOp::Enqueue,
-                        "任务正在等待人类确认，禁止自动入队",
-                    );
-                }
-            }
-            TaskOp::StartExecution => {
-                if entry.enabled && ctx.is_paused {
-                    *entry = EnabledOp::deny(
-                        TaskOp::StartExecution,
-                        "所属项目或 Agent 已暂停推理，禁止启动执行",
-                    );
-                } else if !entry.enabled && !snap.archived && !is_closed_or_terminal(snap) {
-                    entry.reason = Some(format!(
-                        "任务当前处于 {:?} 状态，不可直接启动执行",
-                        snap.status
-                    ));
-                }
-            }
-            TaskOp::AskUser if entry.enabled => {
-                if let Some(role) = ctx.caller_role {
-                    let (route, _) = super::approval_policy_op::resolve_escalation_route(
-                        role,
-                        super::approval_policy_op::ApprovalTrigger::AskUser,
-                    );
-                    if route == super::approval_policy_op::ApprovalRouteTarget::Forbidden {
-                        *entry = EnabledOp::deny(
-                            TaskOp::AskUser,
-                            "角色边界红线：非显式 Agent（隐式/记忆/审计 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。",
-                        );
-                    } else if role == ConsoleAgentRole::Explicit
-                        && (snap.is_system_diagnostic()
-                            || snap.creator_id.as_deref() == Some("framework-monitor"))
-                    {
-                        *entry = EnabledOp::deny(
-                            TaskOp::AskUser,
-                            format!(
-                                "内部系统诊断红线：系统巡检/守护任务禁止通过 ask.user 打扰人类，请直接自主收口或调用 ask.agent 上报 CEO（{}）。",
-                                ha_types::DEFAULT_CEO_AGENT_KEY
-                            ),
-                        );
-                    }
-                }
-            }
-            TaskOp::ApproveApproval | TaskOp::RejectApproval if entry.enabled => {
-                if let (Some(ch), Some(ap)) = (ctx.approval_channel, snap.pending_approval.as_ref())
-                {
-                    let decision = if entry.op == TaskOp::RejectApproval {
-                        "reject"
-                    } else {
-                        "approve"
-                    };
-                    if let Err(reason) = super::approval_policy_op::authorize_approval_resolution(
-                        ch,
+        }
+        let mut approval_resolution_error = None;
+        if matches!(entry.op, TaskOp::ApproveApproval | TaskOp::RejectApproval) {
+            if let (Some(channel), Some(approval)) =
+                (ctx.approval_channel, snap.pending_approval.as_ref())
+            {
+                let decision = if entry.op == TaskOp::RejectApproval {
+                    "reject"
+                } else {
+                    "approve"
+                };
+                approval_resolution_error =
+                    super::approval_policy_op::authorize_approval_resolution(
+                        channel,
                         decision,
-                        ap.requires_human,
-                        &ap.current_approver,
-                        &ap.requested_by,
-                        ap.blocked_capability,
-                    ) {
+                        approval.requires_human,
+                        &approval.current_approver,
+                        &approval.requested_by,
+                        approval.blocked_capability,
+                    )
+                    .err();
+                if approval_resolution_error.is_some() {
+                    facts.push(TaskOperationCondition::ApprovalResolutionForbidden);
+                }
+            }
+        }
+        if snap.pending_approval.is_none() {
+            facts.push(TaskOperationCondition::MissingPendingApproval);
+        }
+        let waiting_on_human = snap.pending_approval.as_ref()
+            .map(|approval| approval.requires_human || approval.current_approver == "human")
+            .unwrap_or(snap.status == TaskStatus::Waiting);
+        if !waiting_on_human {
+            facts.push(TaskOperationCondition::NotWaitingForHumanReply);
+        }
+
+        if let Some(rule) = routecodex_v3_fsm::ordered(TASK_OPERATION_GUARDS, |rule| {
+            rule.op == entry.op && facts.contains(&rule.condition)
+        }) {
+            match rule.outcome {
+                TaskOperationOutcome::Allow => {}
+                TaskOperationOutcome::Deny(reason) => *entry = EnabledOp::deny(entry.op, reason),
+                TaskOperationOutcome::DenySystemDiagnostic => {
+                    *entry = EnabledOp::deny(
+                        entry.op,
+                        format!(
+                            "内部系统诊断红线：系统巡检/守护任务禁止通过 ask.user 打扰人类，请直接自主收口或调用 ask.agent 上报 CEO（{}）。",
+                            ha_types::DEFAULT_CEO_AGENT_KEY
+                        ),
+                    );
+                }
+                TaskOperationOutcome::DenyEngineeringDelivery => {
+                    *entry = EnabledOp::deny(
+                        entry.op,
+                        ctx.engineering_delivery_blocked_reason.clone().unwrap_or_default(),
+                    );
+                }
+                TaskOperationOutcome::DenyApprovalResolution => {
+                    if let Some(reason) = approval_resolution_error {
                         *entry = EnabledOp::deny(entry.op, reason);
                     }
                 }
             }
-            TaskOp::EscalateApproval if entry.enabled && snap.pending_approval.is_none() => {
-                *entry = EnabledOp::deny(
-                    TaskOp::EscalateApproval,
-                    "当前任务不存在待处理的审批请求，框架拒绝凭空补造审批",
-                );
-            }
-            TaskOp::AcceptHumanReply if entry.enabled => {
-                let waiting_on_human = snap
-                    .pending_approval
-                    .as_ref()
-                    .map(|ap| ap.requires_human || ap.current_approver == "human")
-                    .unwrap_or(snap.status == TaskStatus::Waiting);
-                if !waiting_on_human {
-                    *entry = EnabledOp::deny(TaskOp::AcceptHumanReply, "当前任务未在等待人类回复");
-                }
-            }
-            _ => {}
         }
     }
 
@@ -624,18 +729,18 @@ pub fn evaluate_task_transition(
     ctx: &TaskOpContext,
 ) -> Result<TaskTransitionPlan, String> {
     let ops = enabled_task_operations(snap, ctx);
-    let entry = ops
-        .into_iter()
-        .find(|o| o.op == op)
+    let entry = routecodex_v3_fsm::select(&ops, |o| o.op == op)
+        .cloned()
         .ok_or_else(|| format!("任务 {} 的操作 {:?} 未在使能表中注册，拒绝执行", snap.task_id, op))?;
     if !entry.enabled {
         return Err(entry
             .reason
             .unwrap_or_else(|| format!("任务 {} 当前状态不允许执行 {:?}", snap.task_id, op)));
     }
-    let &(_, next_status, next_stage, event_kind) = TASK_OP_EFFECTS
-        .iter()
-        .find(|(row_op, _, _, _)| *row_op == op)
+    let &(_, next_status, next_stage, event_kind) = routecodex_v3_fsm::select(
+        TASK_OP_EFFECTS,
+        |(row_op, _, _, _)| *row_op == op,
+    )
         .ok_or_else(|| format!("任务 {} 未配置操作 {:?} 的迁移表项", snap.task_id, op))?;
     Ok(TaskTransitionPlan {
         op,
@@ -746,6 +851,35 @@ mod tests {
         };
         assert!(!is_task_op_enabled(
             &enabled_task_operations(&rfr, &unreviewed_ctx),
+            TaskOp::Close
+        ));
+        assert_eq!(
+            enabled_task_operations(&rfr, &unreviewed_ctx)
+                .into_iter()
+                .find(|op| op.op == TaskOp::Close)
+                .and_then(|op| op.reason),
+            Some("缺失独立 .md ReviewReceipt".into())
+        );
+
+        let delegated = TaskOpContext {
+            is_agent_issued: true,
+            has_live_subtasks: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            enabled_task_operations(&rfr, &delegated)
+                .into_iter()
+                .find(|op| op.op == TaskOp::Close)
+                .and_then(|op| op.reason),
+            Some("由上级 Agent 派发的任务应交回派发者验收关闭".into())
+        );
+        let manager = TaskOpContext {
+            caller_role: Some(ConsoleAgentRole::Explicit),
+            has_live_subtasks: true,
+            ..Default::default()
+        };
+        assert!(is_task_op_enabled(
+            &enabled_task_operations(&rfr, &manager),
             TaskOp::Close
         ));
     }

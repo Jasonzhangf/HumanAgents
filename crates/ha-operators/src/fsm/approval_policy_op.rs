@@ -7,6 +7,7 @@
 //! `SANDBOX_MODE_POLICY_TABLE`.
 
 use ha_types::{ApprovalChannel, BlockedCapability, ConsoleAgentRole, SandboxMode, SubagentRole};
+use routecodex_v3_fsm::select;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -741,33 +742,29 @@ pub fn resolve_role_profile_id(
     is_design_agent: bool,
     has_write_scope: bool,
 ) -> RoleProfileId {
-    if is_design_agent {
-        return if has_write_scope {
-            RoleProfileId::DesignAuthor
+    let design_profile = if has_write_scope {
+        RoleProfileId::DesignAuthor
+    } else {
+        RoleProfileId::DesignReadOnly
+    };
+    select(&SWARM_ROLE_POLICY_TABLE, |row| {
+        if is_design_agent {
+            row.profile == design_profile
         } else {
-            RoleProfileId::DesignReadOnly
-        };
-    }
-    match role {
-        ConsoleAgentRole::Ceo => RoleProfileId::Ceo,
-        ConsoleAgentRole::Explicit => RoleProfileId::Explicit,
-        ConsoleAgentRole::Memory => RoleProfileId::Memory,
-        ConsoleAgentRole::Patrol => RoleProfileId::Patrol,
-        ConsoleAgentRole::Auditor => RoleProfileId::AuditorRole,
-        ConsoleAgentRole::Implicit => match subagent_role {
-            Some(SubagentRole::Worker) => RoleProfileId::Worker,
-            Some(SubagentRole::Planner) => RoleProfileId::Planner,
-            Some(SubagentRole::Reviewer) => RoleProfileId::Reviewer,
-            Some(SubagentRole::Auditor) => RoleProfileId::AuditorSubagent,
-            None => RoleProfileId::Implicit,
-        },
-    }
+            row.scope.base_role == role
+                && (role != ConsoleAgentRole::Implicit || row.scope.subagent_role == subagent_role)
+                && !matches!(
+                    row.profile,
+                    RoleProfileId::DesignAuthor | RoleProfileId::DesignReadOnly
+                )
+        }
+    })
+    .map(|row| row.profile)
+    .expect("SWARM_ROLE_POLICY_TABLE must uniquely resolve every role profile")
 }
 
 pub fn lookup_swarm_role_policy(profile: RoleProfileId) -> &'static SwarmRolePolicyRow {
-    SWARM_ROLE_POLICY_TABLE
-        .iter()
-        .find(|r| r.profile == profile)
+    select(&SWARM_ROLE_POLICY_TABLE, |r| r.profile == profile)
         .expect("SWARM_ROLE_POLICY_TABLE covers every RoleProfileId")
 }
 
@@ -1092,9 +1089,7 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
 ];
 
 pub fn lookup_sandbox_mode_policy(mode: SandboxMode) -> &'static SandboxModePolicyRule {
-    SANDBOX_MODE_POLICY_TABLE
-        .iter()
-        .find(|r| r.mode == mode)
+    select(&SANDBOX_MODE_POLICY_TABLE, |r| r.mode == mode)
         .expect("SANDBOX_MODE_POLICY_TABLE covers every SandboxMode")
 }
 
@@ -1121,9 +1116,7 @@ pub const APPROVAL_KIND_EVENT_TABLE: &[ApprovalKindEventRow] = &[
 ];
 
 pub fn lookup_approval_kind_event(kind: ha_types::ApprovalKind) -> &'static ApprovalKindEventRow {
-    APPROVAL_KIND_EVENT_TABLE
-        .iter()
-        .find(|r| r.kind == kind)
+    select(&APPROVAL_KIND_EVENT_TABLE, |r| r.kind == kind)
         .expect("APPROVAL_KIND_EVENT_TABLE must cover all ApprovalKind variants")
 }
 

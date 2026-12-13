@@ -429,6 +429,88 @@ fn ticket_deny_reason(_status: TicketStatus, op: TicketOp) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TicketOperationPlan {
+    KeepBaseDecision,
+    Allow,
+    Deny(&'static str),
+    DenyReviewReceipt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TicketOperationDecisionRule {
+    op: Option<TicketOp>,
+    transition_enabled: bool,
+    has_live_linked_task: Option<bool>,
+    needs_review: Option<bool>,
+    has_valid_ok_review: Option<bool>,
+    plan: TicketOperationPlan,
+}
+
+/// Context guards are ordered by specificity. The shared engine selects the final plan;
+/// optional columns are declarative wildcards over facts collected by the caller.
+const TICKET_OPERATION_DECISION_TABLE: &[TicketOperationDecisionRule] = &[
+    TicketOperationDecisionRule {
+        op: Some(TicketOp::DispatchTask),
+        transition_enabled: true,
+        has_live_linked_task: Some(true),
+        needs_review: None,
+        has_valid_ok_review: None,
+        plan: TicketOperationPlan::Deny("工单已绑定运行中的执行任务，禁止重复派单"),
+    },
+    TicketOperationDecisionRule {
+        op: Some(TicketOp::Resolve),
+        transition_enabled: true,
+        has_live_linked_task: None,
+        needs_review: Some(true),
+        has_valid_ok_review: Some(false),
+        plan: TicketOperationPlan::DenyReviewReceipt,
+    },
+    TicketOperationDecisionRule {
+        op: None,
+        transition_enabled: false,
+        has_live_linked_task: None,
+        needs_review: None,
+        has_valid_ok_review: None,
+        plan: TicketOperationPlan::KeepBaseDecision,
+    },
+    TicketOperationDecisionRule {
+        op: None,
+        transition_enabled: true,
+        has_live_linked_task: None,
+        needs_review: None,
+        has_valid_ok_review: None,
+        plan: TicketOperationPlan::Allow,
+    },
+];
+
+#[derive(Debug, Clone, Copy)]
+struct TicketOperationDecisionFacts {
+    op: TicketOp,
+    transition_enabled: bool,
+    has_live_linked_task: bool,
+    needs_review: bool,
+    has_valid_ok_review: bool,
+}
+
+fn ticket_operation_plan(facts: TicketOperationDecisionFacts) -> TicketOperationPlan {
+    routecodex_v3_fsm::ordered(TICKET_OPERATION_DECISION_TABLE, |rule| {
+        rule.op.map_or(true, |op| op == facts.op)
+            && rule.transition_enabled == facts.transition_enabled
+            && rule
+                .has_live_linked_task
+                .map_or(true, |value| value == facts.has_live_linked_task)
+            && rule
+                .needs_review
+                .map_or(true, |value| value == facts.needs_review)
+            && rule
+                .has_valid_ok_review
+                .map_or(true, |value| value == facts.has_valid_ok_review)
+    })
+    .map(|rule| rule.plan)
+    .expect("Ticket operation decision table must cover enabled and denied operations")
+}
+
 /// Pure table-driven operation-enablement query for `Ticket`.
 pub fn enabled_ticket_operations(
     rec: &TicketRecord,
@@ -450,20 +532,22 @@ pub fn enabled_ticket_operations_with_reason(
     table_enabled_operations(rec.status, ALL_TICKET_OPS, TICKET_TRANSITIONS, ticket_deny_reason)
         .into_iter()
         .map(|entry| {
-            if !entry.enabled {
-                return entry;
-            }
-            match entry.op {
-                TicketOp::DispatchTask if has_live_linked_task => {
-                    EnabledOp::deny(TicketOp::DispatchTask, "工单已绑定运行中的执行任务，禁止重复派单")
-                }
-                TicketOp::Resolve if needs_review && !has_valid_ok_review => EnabledOp::deny(
-                    TicketOp::Resolve,
+            let plan = ticket_operation_plan(TicketOperationDecisionFacts {
+                op: entry.op,
+                transition_enabled: entry.enabled,
+                has_live_linked_task,
+                needs_review,
+                has_valid_ok_review,
+            });
+            match plan {
+                TicketOperationPlan::KeepBaseDecision | TicketOperationPlan::Allow => entry,
+                TicketOperationPlan::Deny(reason) => EnabledOp::deny(entry.op, reason),
+                TicketOperationPlan::DenyReviewReceipt => EnabledOp::deny(
+                    entry.op,
                     review_denial_reason.unwrap_or(
                         "工程类工单必须先由独立 Reviewer 生成 .md 审查报告并签发 verdict=\"ok\" 的 ReviewReceipt 后才可 resolve",
                     ),
                 ),
-                _ => entry,
             }
         })
         .collect()
@@ -479,10 +563,12 @@ pub fn evaluate_ticket_transition(
     if rec.status == target {
         return Ok(target);
     }
-    let allowed_by_table = TICKET_TRANSITIONS
-        .iter()
-        .any(|r| r.from == rec.status && r.to == target);
-    if !allowed_by_table {
+    let has_transition = routecodex_v3_fsm::matching(TICKET_TRANSITIONS, |r| {
+        r.from == rec.status && r.to == target
+    })
+    .next()
+    .is_some();
+    if !has_transition {
         if is_ticket_terminal(rec.status) {
             return Err(super::error_catalog::format_agent_error(
                 super::error_catalog::AgentErrorCode::TicketTerminalNoRollback,
@@ -1139,6 +1225,55 @@ mod tests {
         // Legacy persisted ticket records stay readable
         assert_eq!(default_task_kind_for_ticket("task").unwrap(), TaskKind::Fast);
         assert!(default_task_kind_for_ticket("typo_unknown_kind").is_err());
+    }
+
+    #[test]
+    fn ticket_context_table_selects_final_guards_and_keeps_same_target_operations() {
+        let ticket = mk_ticket("debug", TicketStatus::Open);
+        let review_denial = "delivery version is missing its valid reviewer receipt";
+        let operations =
+            enabled_ticket_operations_with_reason(&ticket, true, false, Some(review_denial));
+
+        let dispatch = operations
+            .iter()
+            .find(|entry| entry.op == TicketOp::DispatchTask)
+            .unwrap();
+        assert!(!dispatch.enabled);
+        assert_eq!(
+            dispatch.reason.as_deref(),
+            Some("工单已绑定运行中的执行任务，禁止重复派单")
+        );
+
+        let resolve = operations
+            .iter()
+            .find(|entry| entry.op == TicketOp::Resolve)
+            .unwrap();
+        assert!(!resolve.enabled);
+        assert_eq!(resolve.reason.as_deref(), Some(review_denial));
+
+        let allowed = enabled_ticket_operations(&ticket, false, true);
+        assert!(
+            allowed
+                .iter()
+                .find(|entry| entry.op == TicketOp::StartProgress)
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            allowed
+                .iter()
+                .find(|entry| entry.op == TicketOp::DispatchTask)
+                .unwrap()
+                .enabled
+        );
+        assert_eq!(
+            routecodex_v3_fsm::matching(TICKET_TRANSITIONS, |rule| {
+                rule.from == TicketStatus::Open && rule.to == TicketStatus::InProgress
+            })
+            .count(),
+            2,
+            "StartProgress and DispatchTask must both remain valid for the same target state"
+        );
     }
 
     #[test]
