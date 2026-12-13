@@ -1,7 +1,4 @@
-//! Generic Zero-IO Declarative Table-Driven FSM Engine.
-//!
-//! Replaces repetitive hand-written `match` / `if` boilerplate across FSM operators with
-//! pure static `const TRANSITIONS: &[TransitionRule<State, Op>]` data tables.
+//! HumanAgent transition rows and projections for the shared table engine.
 
 use super::EnabledOp;
 
@@ -33,7 +30,7 @@ where
     all_ops
         .iter()
         .map(|&op| {
-            if rules.iter().any(|r| r.from == state && r.op == op) {
+            if table_is_op_enabled(state, op, rules) {
                 EnabledOp::allow(op)
             } else {
                 EnabledOp::deny(op, deny_reason(state, op))
@@ -54,11 +51,15 @@ where
     Op: Copy + Eq,
     F: Fn(S, Op) -> &'static str,
 {
-    if let Some(rule) = rules.iter().find(|r| r.from == state && r.op == op) {
-        Ok(rule.to)
-    } else {
-        Err(deny_reason(state, op).to_string())
-    }
+    transition(state, op, rules).ok_or_else(|| deny_reason(state, op).to_string())
+}
+
+fn transition<S: Copy + Eq, Op: Copy + Eq>(
+    state: S,
+    op: Op,
+    rules: &[TransitionRule<S, Op>],
+) -> Option<S> {
+    routecodex_v3_fsm::select(rules, |r| r.from == state && r.op == op).map(|r| r.to)
 }
 
 /// Zero-allocation check whether `(state, op)` is allowed by a declarative rule table.
@@ -67,7 +68,7 @@ pub fn table_is_op_enabled<S: Copy + Eq, Op: Copy + Eq>(
     op: Op,
     rules: &[TransitionRule<S, Op>],
 ) -> bool {
-    rules.iter().any(|r| r.from == state && r.op == op)
+    transition(state, op, rules).is_some()
 }
 
 /// Static table integrity validator (used by unit tests across all FSM operators):
@@ -92,7 +93,7 @@ where
         if !all_ops.contains(&rule.op) {
             return Err(format!("rule[{idx}]: unregistered op {:?}", rule.op));
         }
-        if rules[..idx].iter().any(|prev| prev.from == rule.from && prev.op == rule.op) {
+        if !table_is_op_enabled(rule.from, rule.op, rules) {
             return Err(format!(
                 "rule[{idx}]: duplicate transition key ({:?}, {:?})",
                 rule.from, rule.op
@@ -199,6 +200,17 @@ mod tests {
     enum S { A, B, Unknown }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum O { Go, Reset }
+
+    #[test]
+    fn ambiguous_transition_is_neither_advertised_nor_executable() {
+        let rows = [
+            TransitionRule::new(S::A, O::Go, S::B),
+            TransitionRule::new(S::A, O::Go, S::Unknown),
+        ];
+        assert!(!table_is_op_enabled(S::A, O::Go, &rows));
+        assert!(!table_enabled_operations(S::A, &[O::Go], &rows, |_, _| "denied")[0].enabled);
+        assert!(table_evaluate_transition(S::A, O::Go, &rows, |_, _| "denied").is_err());
+    }
 
     #[test]
     fn validate_transition_table_rejects_duplicate_and_unregistered_entries() {

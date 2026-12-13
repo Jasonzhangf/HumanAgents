@@ -55,7 +55,7 @@ pub struct DagTable<N: Copy + Eq + 'static, C: Copy + Eq + 'static> {
 }
 
 fn node_index<N: Copy + Eq>(nodes: &[DagNodeMeta<N>], target: N) -> Option<usize> {
-    nodes.iter().position(|n| n.id == target)
+    routecodex_v3_fsm::position(nodes, |n| n.id == target)
 }
 
 /// Fail-closed lookup of the next DAG node for `(current, branch)`.
@@ -64,10 +64,7 @@ where
     N: Copy + Eq + std::fmt::Debug,
     C: Copy + Eq + std::fmt::Debug,
 {
-    table
-        .edges
-        .iter()
-        .find(|e| e.from == current && e.when == cond)
+    routecodex_v3_fsm::select(table.edges, |e| e.from == current && e.when == cond)
         .map(|e| e.to)
         .ok_or_else(|| {
             format!(
