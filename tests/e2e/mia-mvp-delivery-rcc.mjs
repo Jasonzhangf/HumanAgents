@@ -191,7 +191,16 @@ async function runWorkspaceTask(page, taskSpec) {
   const latestTasks = await getTasks();
   const chain = descendantsOf(rootId, latestTasks);
   const current = currentWork(chain);
-  const roles = new Set(current.map((task) => String(task.subagentRole || '').toLowerCase()));
+  // Implicit is a project agent role. Worker and Reviewer are task roles,
+  // and can share the same agent key. Never count the root or a Reviewer as the executor.
+  const registry = await fetch(`${baseUrl}/api/workspaces`, { signal: AbortSignal.timeout(10000) });
+  assert.equal(registry.status, 200, 'cannot verify project agent roles');
+  const projects = (await registry.json()).workspaces.flatMap(ws => ws.projects)
+    .filter(p => p.agents.some(a => a.key === evidence.agentKey));
+  assert.equal(projects.length, 1, 'session must belong to one registered workspace project');
+  const agentRoles = new Map(projects[0].agents.map(a => [a.key, a.role]));
+  const roles = new Set(current.filter(t => t.taskId !== rootId)
+    .map(t => t.subagentRole ?? agentRoles.get(t.agentKey)).filter(Boolean));
   assert.ok(roles.has('worker') || roles.has('implicit'), `${taskSpec.id}: no Implicit/Worker child visible in task tree`);
   assert.ok(roles.has('reviewer'), `${taskSpec.id}: no independent Reviewer child visible in task tree`);
 
