@@ -20,6 +20,38 @@ impl std::error::Error for RetryError {}
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
 pub const MAX_TRANSIENT_RETRIES: usize = 10;
 
+/// One submission owns this budget. A new model step or an auxiliary call
+/// borrows the same counter, including for its backoff ordinal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryBudget {
+    used: usize,
+    limit: usize,
+}
+
+impl Default for RetryBudget {
+    fn default() -> Self {
+        Self { used: 0, limit: MAX_TRANSIENT_RETRIES }
+    }
+}
+
+impl RetryBudget {
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
+    pub fn exhausted(&self) -> bool {
+        self.used >= self.limit
+    }
+
+    pub(crate) fn consume(&mut self) -> Option<usize> {
+        if self.exhausted() {
+            return None;
+        }
+        self.used += 1;
+        Some(self.used)
+    }
+}
+
 pub fn retry_delay_ms(attempt: usize, base_delay_ms: u64) -> u64 {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -71,8 +103,8 @@ where
 pub async fn run_with_retry_cancelable<T, F, Fut, OnRetry>(
     max_retries: usize,
     base_delay_ms: u64,
-    mut abort_rx: Option<watch::Receiver<bool>>,
-    mut op: F,
+    abort_rx: Option<watch::Receiver<bool>>,
+    op: F,
     mut on_retry: OnRetry,
 ) -> Result<T, RetryError>
 where
@@ -80,12 +112,30 @@ where
     Fut: Future<Output = Result<T, RetryError>>,
     OnRetry: FnMut(usize, u64, &RetryError),
 {
+    let mut budget = RetryBudget { used: 0, limit: max_retries };
+    run_with_retry_budget(&mut budget, base_delay_ms, abort_rx, op, |attempt, delay, err| {
+        on_retry(attempt, delay, err);
+        Ok(())
+    }).await
+}
+
+pub async fn run_with_retry_budget<T, F, Fut, OnRetry>(
+    budget: &mut RetryBudget,
+    base_delay_ms: u64,
+    mut abort_rx: Option<watch::Receiver<bool>>,
+    mut op: F,
+    mut on_retry: OnRetry,
+) -> Result<T, RetryError>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: Future<Output = Result<T, RetryError>>,
+    OnRetry: FnMut(usize, u64, &RetryError) -> Result<(), RetryError>,
+{
     let aborted_err = || RetryError {
         code: "task.aborted".into(),
         message: "task cancelled".into(),
         retryable: false,
     };
-    let mut attempt = 0usize;
     loop {
         if abort_rx.as_ref().map(|rx| *rx.borrow()).unwrap_or(false) {
             return Err(aborted_err());
@@ -100,21 +150,23 @@ where
                         }
                     }
                 } => return Err(aborted_err()),
-                res = op(attempt) => res,
+                res = op(budget.used()) => res,
             }
         } else {
-            op(attempt).await
+            op(budget.used()).await
         };
 
         match op_res {
             Ok(val) => return Ok(val),
             Err(err) => {
-                if !err.retryable || attempt >= max_retries {
+                if !err.retryable {
                     return Err(err);
                 }
-                attempt += 1;
+                let Some(attempt) = budget.consume() else {
+                    return Err(err);
+                };
                 let delay_ms = retry_delay_ms(attempt, base_delay_ms);
-                on_retry(attempt, delay_ms, &err);
+                on_retry(attempt, delay_ms, &err)?;
                 if let Some(ref mut rx) = abort_rx {
                     tokio::select! {
                         biased;

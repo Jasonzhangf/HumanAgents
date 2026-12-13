@@ -609,6 +609,7 @@ impl KernelRuntime {
         layout: &mut TurnLayout,
         request: &mut ModelRequest,
         prompt: Option<&ModelMessage>,
+        retries: &mut RetryBudget,
     ) -> Result<bool, RetryError> {
         use ha_operators::context_op::budget::*;
         let budget = Budget::new(
@@ -626,7 +627,7 @@ impl KernelRuntime {
         let through = layout.fold_history(snap, &mut request.messages);
         let folded = budget.tokens_with_prompt(&request.messages, prompt);
         if budget.decide(Stage::Folded, folded) == Action::Summarize {
-            self.summarize_live_work(request, provider_id, layout, snap, &budget)
+            self.summarize_live_work(request, provider_id, layout, snap, &budget, retries)
                 .await?;
             layout.has_handoff = true;
         }
@@ -665,6 +666,7 @@ impl KernelRuntime {
         layout: &TurnLayout,
         snap: &TaskSnapshot,
         budget: &ha_operators::context_op::budget::Budget,
+        retries: &mut RetryBudget,
     ) -> Result<(), RetryError> {
         use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
         let tail = &request.messages[layout.frozen_len..];
@@ -748,8 +750,9 @@ impl KernelRuntime {
             compact.messages[recent_start..recent_start + recent.len()].clone_from_slice(&recent);
         }
         let (summary, _) = self
-            .invoke_model_single_turn(&compact, provider_id, "context_compact")
-            .await?;
+            .invoke_auxiliary_model(&compact, provider_id, "context_compact", Some(&snap.task_id), retries)
+            .await
+            .map_err(|err| RetryError { retryable: false, ..err })?;
         if summary.trim().is_empty() {
             return Err(context_error(
                 "context.budget.empty_handoff",

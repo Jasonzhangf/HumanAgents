@@ -3,7 +3,7 @@
 //! Strictly separates:
 //! 1. `enabled_turn_operations(state)` — which runtime step operations are legal in each turn phase
 //! 2. `evaluate_turn_model_output(counters, ctx)` — pure deterministic step transition after a model response
-//! 3. `TurnStepCounters::error_decision` — request-scoped retry and provider selection
+//! 3. `TurnStepCounters::error_decision` — submission retry budget and per-step provider selection
 //! 4. Pure safety circuit breakers (`check_anti_spin_breaker`, `detect_runaway_tool_spin`)
 //!
 //! Zero IO, zero async, zero KV-cache mutations. Preserves append-only messages and fixed per-turn tool prefix.
@@ -68,7 +68,8 @@ pub enum TurnOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TurnStepCounters {
     pub phase: TurnLoopState,
-    pub retries: usize,
+    pub retry_budget: crate::retry_op::RetryBudget,
+    pub step_retries: usize,
     pub step_index: usize,
     pub empty_nudge_count: u8,
     pub authority_nudge_count: u8,
@@ -296,14 +297,14 @@ impl TurnStepCounters {
     pub fn error_decision(&self, kind: ErrorKind, retryable: bool, design: bool, backup: bool) -> TurnErrorDecision {
         use super::error_fsm_op::{evaluate_retry_policy, ErrorRetryDecision::*};
         use TurnErrorDecision as D;
-        let attempt = self.retries.saturating_add(1);
+        let attempt = self.step_retries.saturating_add(1);
         let policy = evaluate_retry_policy(kind, attempt, self.used_failover, design);
-        let can_switch = backup && !design && self.retries < crate::retry_op::MAX_TRANSIENT_RETRIES;
+        let can_switch = backup && !design;
         let can_retry = matches!(policy, Retry { .. }) && (retryable || (design && kind == ErrorKind::Client4xx));
-        let switch_due = self.retries >= compute_transient_retry_limit(self.used_failover);
+        let switch_due = self.step_retries >= compute_transient_retry_limit(self.used_failover);
         let actions = [
             (matches!(policy, Abort), D::Abort),
-            (matches!(policy, Exhausted { .. }), D::FailTerminal),
+            (self.retry_budget.exhausted() || matches!(policy, Exhausted { .. }), D::FailTerminal),
             (can_retry && !(switch_due && can_switch), D::Retry),
             (!can_retry || switch_due, evaluate_turn_error_transition(kind, can_switch)),
         ];
@@ -319,7 +320,8 @@ impl TurnStepCounters {
         // part of the same request and never replenish transient retries.
         match op {
             Retry | Failover => {
-                self.retries += 1;
+                self.retry_budget.consume().ok_or("本次提交的暂态重试额度已用完")?;
+                self.step_retries += 1;
                 self.used_failover |= op == Failover;
             }
             SwitchEmpty => {
@@ -329,7 +331,7 @@ impl TurnStepCounters {
             Empty => self.empty_nudge_count += 1,
             ExecuteTools | Nudge | Finish => {
                 self.empty_nudge_count = 0;
-                self.retries = 0;
+                self.step_retries = 0;
                 self.authority_nudge_count = if op == Nudge { self.authority_nudge_count + 1 } else { 0 };
             }
             CallModel => self.step_index = self.request_index(),

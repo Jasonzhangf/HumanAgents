@@ -5,7 +5,7 @@
 use crate::KernelRuntime;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
-use ha_operators::retry_op::{run_with_retry, RetryError};
+use ha_operators::retry_op::{run_with_retry_budget, RetryBudget, RetryError};
 use ha_operators::fsm::task_fsm_op::StartFailure;
 use ha_operators::fsm::{evaluate_task_transition, resolve_and_validate_execution_lease, TaskOp, TaskOpContext};
 use ha_operators::task_ops::{task_start_op, task_close_op};

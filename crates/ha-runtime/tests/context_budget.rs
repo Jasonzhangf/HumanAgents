@@ -87,6 +87,7 @@ async fn run_http(window: usize, backup: bool, mut respond: impl FnMut(&Value) -
             .into(),
         )
         .unwrap();
+    let original_tasks = rt.store.list_task_ids();
     rt.enqueue(id).unwrap();
     let mut requests = vec![];
     let server = async {
@@ -124,6 +125,9 @@ async fn run_http(window: usize, backup: bool, mut respond: impl FnMut(&Value) -
                 }
                 assert_eq!(session, Some(format!("ha-task-{id}")));
             }
+            // A retry must never create a replacement task. The separate CEO
+            // notification above can only occur after terminal failure.
+            assert_eq!(rt.store.list_task_ids(), original_tasks);
             let reply_body = respond(&body);
             let status = if reply_body.is_null() {
                 "500 Server Error"
@@ -166,6 +170,16 @@ async fn run_http(window: usize, backup: bool, mut respond: impl FnMut(&Value) -
     assert!(result.is_ok(),
             "turn did not finalize: {:?}, events: {:?}", rt.get_task(id).unwrap().snapshot.status,
             rt.store.replay(&path).iter().rev().take(10).map(|e| &e.kind).collect::<Vec<_>>());
+    let rebuilt = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert_eq!(&rebuilt.task_id, id);
+    assert_eq!(rebuilt.directive, "OLD_GOAL");
+    assert!(rt.store.replay(&path).iter().any(|e| e.kind == "task.input" && e.data["text"] == "NEW_GOAL"));
+    if rebuilt.status == TaskStatus::Failed {
+        let checkpoint = rebuilt.checkpoint.as_ref().unwrap();
+        assert_eq!(checkpoint.outcome, "failed");
+        assert_ne!(checkpoint.checkpoint_id, "error-probe");
+        assert_eq!(rebuilt.resume_checkpoint_id.as_ref(), Some(&checkpoint.checkpoint_id));
+    }
     (requests, std::fs::read_to_string(path).unwrap(), rt.get_provider_health_report())
 }
 
@@ -174,9 +188,15 @@ fn response(text: &str) -> Value {
 }
 
 fn assert_terminal(journal: &str, code: &str, retries: usize) {
+    assert_terminal_event(journal, "task.error", code, retries);
+}
+
+fn assert_terminal_event(journal: &str, kind: &str, code: &str, retries: usize) {
     let events = journal.lines().map(|line| serde_json::from_str::<ha_types::JournalEntry>(line).unwrap())
         .collect::<Vec<_>>();
-    let errors = events.iter().filter(|e| e.kind == "task.error").collect::<Vec<_>>();
+    assert_eq!(events.iter().filter(|e| e.kind == "task.created").count(), 1);
+    assert!(!events.iter().any(|e| e.kind == "task.closed"));
+    let errors = events.iter().filter(|e| e.kind == kind).collect::<Vec<_>>();
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].data["code"], code);
     assert_eq!(errors[0].data["retryable"], false);
@@ -221,9 +241,14 @@ async fn turn_retry_handoff_failure_counts_against_the_selected_backup() {
             Value::Null
         }
     }).await;
-    assert_eq!(requests.len(), 16);
+    // Four retries reach standby. Only six remain for the handoff.
+    assert_eq!(requests.len(), 12);
+    assert_eq!(requests[4]["model"], "gpt-standby");
     assert!(requests[5..].iter().all(|r| r["stream"] == false && r["model"] == "gpt-standby"));
-    assert!(journal.contains("task.failed") && journal.contains("provider.500"));
+    assert!(requests[5..].iter().all(|r| r == &requests[5]));
+    assert!(requests[5]["input"].to_string().contains("NEW_GOAL"));
+    assert!(!journal.contains("turn.compacted"));
+    assert_terminal_event(&journal, "task.failed", "provider.500", 10);
     let backup = health["providers"].as_array().unwrap().iter()
         .find(|row| row["providerId"] == "standby").unwrap();
     assert_eq!(backup["totalFailures"], 1);
@@ -231,7 +256,7 @@ async fn turn_retry_handoff_failure_counts_against_the_selected_backup() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn turn_retry_resets_after_tool_step() {
+async fn turn_retry_shares_budget_across_tool_steps() {
     let mut n = 0;
     let (requests, journal) = run(131072, |_| {
         n += 1;
@@ -241,10 +266,10 @@ async fn turn_retry_resets_after_tool_step() {
             _ => Value::Null,
         }
     }).await;
-    assert_eq!(requests.len(), 14);
-    assert_eq!(journal.matches("task.retry").count(), 12);
-    assert!(!journal.contains("task.failed") && !journal.contains("task.error"));
-    assert!(journal.contains("task.closed"));
+    assert_eq!(requests.len(), 12);
+    assert_terminal(&journal, "provider.500", 10);
+    assert!(requests[7..].iter().all(|r| r["input"] == requests[7]["input"]));
+    assert!(requests[7]["input"].to_string().contains("NEW_GOAL"));
     assert!(requests[7]["input"].to_string().contains("function_call_output"));
 }
 
@@ -357,7 +382,7 @@ async fn unusable_summary_never_releases_the_original_or_oversize_request() {
 
 #[tokio::test(start_paused = true)]
 async fn handoff_retries_preserve_provider_identity_and_do_not_release_unfolded_input() {
-    for failures in [3, 11] {
+    for failures in [3, 10, 11] {
         let mut attempts = 0;
         let (requests, journal) = run(131072, |req| {
             if req["stream"] == false {
@@ -369,6 +394,10 @@ async fn handoff_retries_preserve_provider_identity_and_do_not_release_unfolded_
                 }
             } else if attempts == 0 {
                 work(1)
+            } else if failures == 10 {
+                // The successful handoff spent the last retry. The next
+                // model step can start, but cannot retry its own failure.
+                Value::Null
             } else {
                 json!({"status":"completed","output":[call("close","task.close",json!({"summary":"complete"}))]})
             }
@@ -376,11 +405,17 @@ async fn handoff_retries_preserve_provider_identity_and_do_not_release_unfolded_
         .await;
         assert_eq!(attempts, (failures + 1).min(11));
         assert!(requests[1..=attempts].windows(2).all(|w| w[0] == w[1]));
-        if failures == 3 {
+        if failures <= 10 {
             assert!(requests.last().unwrap()["input"]
                 .to_string()
                 .contains("RECOVERED"));
             assert_eq!(journal.matches("turn.compacted").count(), 1);
+            if failures == 10 {
+                assert_eq!(requests.len(), 13);
+                assert_terminal(&journal, "provider.500", 10);
+            } else {
+                assert!(journal.contains("task.closed"));
+            }
         } else {
             assert_eq!(requests.len(), 12);
             assert!(journal.contains("provider.500") && journal.contains("task.failed"));

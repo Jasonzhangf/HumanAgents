@@ -36,17 +36,23 @@ fn alternating_backends_and_empty_results_do_not_refill_the_request() {
             state.transition(TurnOp::CallModel).unwrap();
         }
         assert_eq!(state.step_index, 1);
-        assert_eq!(state.retries, attempt);
+        assert_eq!(state.retry_budget.used(), attempt);
     }
     assert_eq!(state.error_decision(ErrorKind::Unknown, true, false, true), TurnErrorDecision::FailTerminal);
     assert_eq!(state.error_decision(ErrorKind::Aborted, true, false, true), TurnErrorDecision::Abort);
     state.transition(TurnOp::ExecuteTools).unwrap();
     state.after_output(false, false).unwrap();
     state.transition(TurnOp::CallModel).unwrap();
-    assert_eq!((state.retries, state.empty_nudge_count, state.step_index), (0, 0, 2));
+    assert_eq!((state.retry_budget.used(), state.empty_nudge_count, state.step_index), (10, 0, 2));
+    assert_eq!(state.step_retries, 0);
+    assert_eq!(state.error_decision(ErrorKind::Upstream5xx, true, false, true), TurnErrorDecision::FailTerminal);
     state.transition(TurnOp::Nudge).unwrap();
     state.transition(TurnOp::CallModel).unwrap();
     assert_eq!(state.authority_nudge_count, 1);
+    assert_eq!(state.step_index, 3);
+    assert_eq!(state.error_decision(ErrorKind::Upstream5xx, true, true, true), TurnErrorDecision::FailTerminal);
+    assert!(state.transition(TurnOp::Retry).is_err());
+    assert!(state.transition(TurnOp::Failover).is_err());
     state.transition(TurnOp::ExecuteTools).unwrap();
     assert_eq!(state.authority_nudge_count, 0);
     state.after_output(true, true).unwrap();
@@ -57,9 +63,19 @@ fn alternating_backends_and_empty_results_do_not_refill_the_request() {
 
 #[test]
 fn design_pin_and_cancel_take_precedence_over_routing() {
-    let state = TurnStepCounters { retries: 3, ..Default::default() };
+    let mut state = TurnStepCounters::default();
+    state.transition(TurnOp::CallModel).unwrap();
+    for _ in 0..3 {
+        state.transition(TurnOp::Retry).unwrap();
+    }
     assert_eq!(state.error_decision(ErrorKind::Upstream5xx, true, true, true), TurnErrorDecision::Retry);
     assert_eq!(state.error_decision(ErrorKind::Client4xx, false, true, true), TurnErrorDecision::FailTerminal);
     assert_eq!(state.error_decision(ErrorKind::Aborted, false, false, true), TurnErrorDecision::Abort);
+    state.transition(TurnOp::Nudge).unwrap();
+    state.transition(TurnOp::CallModel).unwrap();
+    assert_eq!(state.retry_budget.used(), 3);
+    assert_eq!(state.error_decision(ErrorKind::Upstream5xx, true, false, true), TurnErrorDecision::Retry);
+    state.transition(TurnOp::Finish).unwrap();
+    assert_eq!(state.retry_budget.used(), 3);
     assert_eq!(classify_turn_error_kind("", "Responses HTTP 404"), ErrorKind::Unknown);
 }
