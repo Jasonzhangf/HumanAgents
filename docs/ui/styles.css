@@ -246,7 +246,20 @@ html[data-button-style="raised"] button:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }
-button[data-set-button-style] { min-height: 44px; }
+button[data-set-button-style] {
+  width: auto;
+  min-width: 76px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 16px;
+  line-height: 22px;
+}
+button[data-set-button-style][aria-pressed="true"] {
+  background-color: #2563eb;
+  border: 1px solid #60a5fa;
+  color: #ffffff;
+  font-weight: 650;
+}
 @media (prefers-reduced-motion: reduce) {
   html[data-button-style="raised"] button:not(.pill-task-row) { transition: none; }
 }
@@ -4222,6 +4235,13 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 .prov-route-quota { font-size: 11px; padding-left: 156px; }
 
 @media (max-width: 759px) {
+  button[data-set-button-style] {
+    min-width: 84px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0 18px;
+    line-height: 42px;
+  }
   .settings-modal-dialog { height: 88dvh; max-height: 88dvh !important; overflow: hidden !important; }
   .settings-modal-body { padding: 10px 4px 20px !important; }
   .prov-pool-list { max-height: none; overflow: visible; }
