@@ -2,6 +2,14 @@
 
 2026-12-11 更新。本文记录本次治理审计后的目标与验收顺序。阶段一尚未实施。旧 Wave 1–5 横向扩表安排和 Batch 7 预告停止执行。Batch 0–6 的历史记录可从本文件在本地提交 `64806b2cd` 的版本查阅，旧批次通过不等于本计划通过。
 
+## 表规则的唯一求值边界
+
+业务 owner 声明静态规则，消费者采集当前事实并调用同一 Table Engine；谓词只按声明比较事实，不预选候选、不补表外规则、不在结果返回后改判。Rust 工作区当前唯一求值实现是本地叶子 crate `crates/routecodex-v3-fsm`，按 RouteCodex V3 开发版公开接口实现：`select` 用于至多一个结果并拒绝多重命中，`ordered` 只用于声明顺序本身就是优先级的表，`matching` 用于保留声明顺序的多行结果。事实采集、错误传播和业务副作用仍由 HumanAgent 的既有 owner 承担。
+
+`crates/ha-operators/src/fsm/table_engine.rs` 不是第二个引擎；它只适配 HumanAgent 的迁移行和现有投影类型，并通过上述公开 API 求值。已迁移的配置、算子和运行时决策共享此求值实现。当前 `cargo tree -i routecodex-v3-fsm` 可见该 crate 被 `ha-config`、`ha-operators` 和 `ha-runtime` 依赖；这只证明依赖接线，不证明所有决策路径已完成迁移。根 `Cargo.toml` 目前指向本仓叶子 crate。RouteCodex 全局包可用后，只切换该 workspace dependency 的来源，不另建 HumanAgent 引擎。
+
+验收逐条核对声明、事实、求值调用和行为消费者。纯表用例确认单值歧义拒绝、优先顺序及多行匹配；真实受影响入口确认只改变规则行即可改变最终动作与副作用，拒绝无副作用且无关路径不变。CI、测试和正式业务 binding 必须调用同一引擎 API；表扫描、依赖树或中间投影断言不能单独作为接管证据。当前依赖接线已存在，具体业务路径的迁移和真实入口覆盖仍按本计划各阶段逐项验收，不据此宣称全仓或跨项目唯一化已完成。
+
 ## 一条业务主线
 
 用户提交 → Explicit 理解与分类 → 按需建档或委托 → Implicit 编排执行 → 交回与验收 → Explicit 向原请求人交付。
