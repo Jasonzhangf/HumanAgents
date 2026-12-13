@@ -55,6 +55,14 @@ export function postBridgeCommand(command) {
     window.HumanAgentAndroid.postCommand(payload);
     return true;
   }
+  // Harmony ArkWeb bridge
+  if (typeof window.HumanAgentHarmony?.postCommand === 'function') {
+    if (command.action !== 'openEndpointPicker') {
+      throw new Error(`Unsupported Harmony bridge command: ${command.action}`);
+    }
+    window.HumanAgentHarmony.postCommand(payload);
+    return true;
+  }
   return false;
 }
 
