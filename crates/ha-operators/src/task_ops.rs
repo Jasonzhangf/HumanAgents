@@ -244,6 +244,24 @@ pub fn task_acquire_lease_op(
     Ok(snap)
 }
 
+/// Acquires the task execution lease and durably records the start before Runtime work begins.
+/// A lease conflict or either journal write failure is returned to the caller.
+pub fn task_start_execution_op(
+    store: &dyn JournalSink,
+    task_id: &str,
+    holder: &str,
+    expected_epoch: u64,
+    recovered: bool,
+) -> Result<TaskSnapshot, KernelError> {
+    task_acquire_lease_op(store, task_id, holder, expected_epoch, recovered)?;
+    let mut started = BTreeMap::new();
+    started.insert("holder".into(), Value::String(holder.to_string()));
+    store.append(&store.journal_path(task_id), "task.started", started)?;
+    store
+        .rebuild_task_snapshot(task_id)
+        .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
+}
+
 pub fn task_handoff_op(
     store: &dyn JournalSink,
     task_id: &str,

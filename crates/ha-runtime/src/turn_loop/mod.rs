@@ -6,7 +6,7 @@ use crate::KernelRuntime;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
 use ha_operators::retry_op::{run_with_retry, RetryError};
-use ha_operators::task_ops::{task_acquire_lease_op, task_close_op};
+use ha_operators::task_ops::{task_close_op, task_start_execution_op};
 use ha_operators::tool_ops::{
     parse_shell_tool_call, run_tool_operator, ToolContext,
 };
@@ -181,21 +181,37 @@ impl KernelRuntime {
             self.finalize_turn(task_id, None);
             return;
         }
-        if let Ok(leased) =
-            task_acquire_lease_op(&self.store, task_id, &holder, snap.owner_epoch, false)
-        {
-            self.write_state().tasks.insert(task_id.to_string(), leased);
-        }
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "task.started", {
-                let mut m = BTreeMap::new();
-                m.insert("holder".into(), Value::String(holder.clone()));
-                m
-            });
-        if let Some(r) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), r);
-        }
+        let started = match task_start_execution_op(
+            &self.store,
+            task_id,
+            &holder,
+            snap.owner_epoch,
+            false,
+        ) {
+            Ok(started) => started,
+            Err(err) => {
+                if let Some(current) = self.store.rebuild_task_snapshot(task_id) {
+                    self.write_state().tasks.insert(task_id.to_string(), current);
+                }
+                {
+                    let mut st = self.write_state();
+                    st.active.remove(task_id);
+                    st.abort_txs.remove(task_id);
+                }
+                let message = err.to_string();
+                eprintln!("[ha-runtime] task start persistence failed for {task_id}: {message}");
+                self.broadcast_update(
+                    "task.state_anomaly",
+                    json!({
+                        "taskId": task_id,
+                        "reason": "runtime.task_start_persistence_failed",
+                        "message": message,
+                    }),
+                );
+                return;
+            }
+        };
+        self.write_state().tasks.insert(task_id.to_string(), started);
         self.broadcast_update("task.started", json!({ "taskId": task_id }));
 
         let _ = self.store.ensure_hierarchical_checkpoint_index(
@@ -378,6 +394,161 @@ mod tests {
             rt.get_task(&task_id).unwrap().snapshot.status,
             ha_types::TaskStatus::Queued,
             "the existing pause gate must remain authoritative after the breaker"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_lease_epoch_does_not_persist_start_or_run_fake_turn() {
+        use crate::{CreateTrustLevel, KernelRuntime};
+        use ha_config::{resolve_kernel_config, ConfigOverrides};
+        use ha_operators::task_ops::{task_acquire_lease_op, TaskCreateInput};
+
+        struct TestDataDir(PathBuf);
+        impl Drop for TestDataDir {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+
+        let data_dir = TestDataDir(std::env::temp_dir().join(format!(
+            "ha-lease-conflict-{}",
+            uuid::Uuid::new_v4().simple()
+        )));
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(data_dir.0.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "stale lease must not start".into(),
+                    directive: "must not execute after a lease conflict".into(),
+                    project_id: Some("p-lease".into()),
+                    agent_key: Some("p-lease:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.enqueue_without_drain(&created.task_id).unwrap();
+        let queued = rt.get_task(&created.task_id).unwrap().snapshot;
+        task_acquire_lease_op(
+            &rt.store,
+            &created.task_id,
+            "p-lease:implicit",
+            queued.owner_epoch,
+            false,
+        )
+        .unwrap();
+
+        let (_tx, abort_rx) = watch::channel(false);
+        rt.run_task_with_abort(&created.task_id, abort_rx).await;
+
+        let journal = rt.store.replay(&rt.store.journal_path(&created.task_id));
+        assert_eq!(journal.iter().filter(|e| e.kind == "task.lease_acquired").count(), 1);
+        assert!(!journal.iter().any(|e| e.kind == "task.started"));
+        assert!(!journal.iter().any(|e| e.kind == "model.text" || e.kind == "checkpoint"));
+        assert_eq!(
+            rt.get_task(&created.task_id).unwrap().snapshot.owner_epoch,
+            queued.owner_epoch + 1,
+            "the already-persisted lease remains the current recovery fact"
+        );
+    }
+
+    #[tokio::test]
+    async fn lease_journal_write_failure_releases_reservation_and_surfaces_recovery_fact() {
+        use crate::{CreateTrustLevel, KernelRuntime};
+        use ha_config::{resolve_kernel_config, ConfigOverrides};
+        use ha_operators::task_ops::TaskCreateInput;
+
+        struct TestDataDir(PathBuf);
+        impl Drop for TestDataDir {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+        struct RestorePermissions {
+            path: PathBuf,
+            original: std::fs::Permissions,
+        }
+        impl Drop for RestorePermissions {
+            fn drop(&mut self) {
+                std::fs::set_permissions(&self.path, self.original.clone()).unwrap();
+            }
+        }
+
+        let data_dir = TestDataDir(std::env::temp_dir().join(format!(
+            "ha-lease-write-failure-{}",
+            uuid::Uuid::new_v4().simple()
+        )));
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(data_dir.0.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "lease journal failure remains recoverable".into(),
+                    directive: "must not execute when lease cannot persist".into(),
+                    project_id: Some("p-lease-io".into()),
+                    agent_key: Some("p-lease-io:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.enqueue_without_drain(&created.task_id).unwrap();
+        let journal_path = rt.store.journal_path(&created.task_id);
+        let original = std::fs::metadata(&journal_path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&journal_path, readonly).unwrap();
+        let restore_permissions = RestorePermissions {
+            path: journal_path.clone(),
+            original,
+        };
+        let mut events = rt.subscribe_events();
+        let (abort_tx, abort_rx) = watch::channel(false);
+        {
+            let mut state = rt.write_state();
+            state.active.insert(created.task_id.clone());
+            state.abort_txs.insert(created.task_id.clone(), abort_tx);
+        }
+
+        rt.run_task_with_abort(&created.task_id, abort_rx).await;
+        drop(restore_permissions);
+
+        let journal = rt.store.replay(&journal_path);
+        assert!(!journal.iter().any(|entry| entry.kind == "task.started"));
+        assert!(!journal.iter().any(|entry| entry.kind == "model.text" || entry.kind == "checkpoint"));
+        let mut saw_start_failure = false;
+        let mut saw_started_broadcast = false;
+        while let Ok(event) = events.try_recv() {
+            saw_start_failure |= event["kind"] == "task.state_anomaly"
+                && event["data"]["reason"] == "runtime.task_start_persistence_failed";
+            saw_started_broadcast |= event["kind"] == "task.started";
+        }
+        assert!(saw_start_failure, "startup persistence failure must be visible to observers");
+        assert!(!saw_started_broadcast, "failed startup must not be broadcast as started");
+        let state = rt.read_state();
+        assert!(!state.active.contains(&created.task_id));
+        assert!(!state.abort_txs.contains_key(&created.task_id));
+        assert_eq!(
+            state.tasks[&created.task_id].status,
+            ha_types::TaskStatus::Queued,
+            "the current owner retains a queued task for explicit recovery"
         );
     }
 }
