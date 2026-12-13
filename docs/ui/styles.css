@@ -8,7 +8,20 @@
   --divider: rgba(255, 255, 255, 0.08);
   --ok-border: #22c55e;
   --fail-border: #ef4444;
+  --button-depth-shadow: none;
 }
+
+html[data-button-style="flat"] { --button-depth-shadow: none; }
+html[data-button-style="raised"] {
+  --button-depth-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 2px 3px rgba(0, 0, 0, 0.2);
+}
+html[data-button-style="raised"] button:not(.pill-task-row):hover:not(:disabled) {
+  --button-depth-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 6px rgba(0, 0, 0, 0.24);
+}
+html[data-button-style="raised"] button:not(.pill-task-row):active:not(:disabled) {
+  --button-depth-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.24);
+}
+html[data-button-style="raised"] button:not(.pill-task-row):disabled { --button-depth-shadow: none; }
 
 * { box-sizing: border-box; }
 
@@ -63,11 +76,9 @@ body {
   letter-spacing: 0.01em;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35);
-  transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
+  transition: filter 0.14s ease, box-shadow 120ms ease;
 }
-.ota-restart-pill:hover:not(:disabled) { filter: brightness(1.1); box-shadow: 0 3px 14px rgba(59, 130, 246, 0.5); transform: translateY(-0.5px); }
-.ota-restart-pill:active:not(:disabled) { transform: translateY(0); }
+.ota-restart-pill:hover:not(:disabled) { filter: brightness(1.1); }
 .ota-restart-pill:disabled { opacity: 0.72; cursor: wait; }
 .ota-restart-pill.hidden { display: none !important; }
 
@@ -221,9 +232,24 @@ button {
   cursor: pointer;
   font-family: inherit;
 }
+button:not(.pill-task-row) {
+  box-shadow: var(--button-depth-shadow);
+  transition: box-shadow 120ms ease;
+}
 button:hover { background: var(--surface-2); }
 button.active { background: var(--text); color: var(--bg); font-weight: 500; }
 .subtle-btn { color: var(--muted); font-size: 12px; }
+
+/* Depth uses one shadow value. Button geometry, color, and image remain owned by their component rules. */
+html[data-button-style="flat"] button:focus-visible,
+html[data-button-style="raised"] button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+button[data-set-button-style] { min-height: 44px; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-button-style="raised"] button:not(.pill-task-row) { transition: none; }
+}
 
 .task-pill-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; position: relative; max-width: 100%; }
 .task-pill {
@@ -460,9 +486,8 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(8px);
-  transition: background 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
+  transition: background 0.15s ease, transform 0.15s ease, border-color 0.15s ease, box-shadow 120ms ease;
 }
 .scroll-to-bottom-btn:hover { background: rgba(38, 45, 58, 0.96); border-color: rgba(255, 255, 255, 0.32); transform: translateX(-50%) translateY(-1px); }
 .scroll-to-bottom-btn:active { transform: translateX(-50%) translateY(0); }
@@ -3664,10 +3689,9 @@ html[data-ui-density="tablet"] .inbox-item-card, html[data-ui-density="tablet"] 
   line-height: 1.4;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 120ms ease;
 }
 .rt-badge-toggle:hover { border-color: rgba(129, 140, 248, 0.55); background: rgba(129, 140, 248, 0.16); }
-.rt-badge-toggle:active { transform: scale(0.96); }
 .rt-badge-toggle.rt-badge-offline { background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.28); opacity: 1; }
 .rt-badge-toggle.rt-badge-offline:hover { background: rgba(34, 197, 94, 0.18); border-color: rgba(74, 222, 128, 0.5); color: #86efac; }
 .rt-badge-toggle.rt-badge-idle { background: rgba(34, 197, 94, 0.12); color: #86efac; border-color: rgba(74, 222, 128, 0.3); }

@@ -36,6 +36,7 @@ import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
 import { syncStartupGateModal } from './components/startup-gate-modal.js';
 import { initOtaUpdater } from './operators/ota-updater.js';
+import { applyButtonStyle } from './operators/button-style.js';
 import {
   isTaskActiveRun,
   isTaskWaiting,
@@ -54,6 +55,7 @@ const lazyOpenSettingsModal = async (...args) => (await loadChunk('./components/
 const lazyOpenVaultModal = async (...args) => (await loadChunk('./components/vault-modal.js')).openVaultModal(...args);
 
 window.__HA_APP_BOOTED__ = true;
+applyButtonStyle();
 void apiClient.getUiSchema().then((schema) => {
   if (schema?.ok) {
     hydrateUiSchemaFromBackend(schema);
