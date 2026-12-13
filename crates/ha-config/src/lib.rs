@@ -53,6 +53,47 @@ mod tests {
     }
 
     #[test]
+    fn install_builtin_skills_preserves_user_managed_global_skill() {
+        const CHILD_HOME_ENV: &str = "HA_CONFIG_SKILL_INSTALL_TEST_HOME";
+        if let Some(home) = std::env::var_os(CHILD_HOME_ENV) {
+            let home = std::path::PathBuf::from(home);
+            let global_skill =
+                home.join(".agents/skills/fsm-operator-architecture/SKILL.md");
+            fs::create_dir_all(global_skill.parent().unwrap()).unwrap();
+            let user_content = "user-managed global skill\n";
+            fs::write(&global_skill, user_content).unwrap();
+
+            install_builtin_skills(&home.join(".humanagent"));
+
+            assert_eq!(fs::read_to_string(&global_skill).unwrap(), user_content);
+            let installed = fs::read_to_string(
+                home.join(".humanagent/skills/fsm-operator-architecture/SKILL.md"),
+            )
+            .unwrap();
+            assert_eq!(
+                installed,
+                include_str!("../skills/fsm-operator-architecture/SKILL.md")
+            );
+            return;
+        }
+
+        let home = std::env::temp_dir().join(format!("ha-skill-global-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::install_builtin_skills_preserves_user_managed_global_skill",
+            ])
+            .env(CHILD_HOME_ENV, &home)
+            .env("HOME", &home)
+            .status()
+            .unwrap();
+        let _ = fs::remove_dir_all(&home);
+        assert!(status.success(), "isolated install subprocess failed: {status}");
+    }
+
+    #[test]
     fn leaf_worker_tool_allowlist_excludes_orchestration_and_subworker_spawning() {
         let worker_tools = read_only_subagent_tools(SubagentRole::Worker)
             .expect("Worker must have an explicit leaf tool allowlist");

@@ -9,9 +9,8 @@ pub(super) fn user_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Installs/refreshes built-in HumanAgent skills into `<data_root>/skills/` and
-/// `~/.agents/skills/` (when running against the user's real HOME) so both HumanAgent
-/// agents and external host agents on the installed machine can immediately discover them.
+/// Installs/refreshes built-in HumanAgent skills under `<data_root>/skills/`.
+/// User-managed global skills are outside HumanAgent's distribution boundary.
 pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
     &[
         ("ceo-explicit-routing", BUILTIN_SKILL_CEO_EXPLICIT_ROUTING),
@@ -75,8 +74,6 @@ pub fn builtin_skill_variant_content(rel_path: &str) -> Option<&'static str> {
 
 pub fn install_builtin_skills(data_root: &Path) {
     let builtin_skills = builtin_skill_entries();
-    let home = user_home();
-    let default_data_root = home.join(".humanagent");
     let write_merged = |path: PathBuf, content: &str| {
         let existing = fs::read_to_string(&path).ok();
         let merged = merge_builtin_skill_preserving_approved_updates(content, existing.as_deref());
@@ -86,14 +83,9 @@ pub fn install_builtin_skills(data_root: &Path) {
         }
     };
     for (name, content) in builtin_skills {
-        let mut targets = vec![data_root.join("skills").join(name)];
-        if data_root == default_data_root {
-            targets.push(home.join(".agents").join("skills").join(name));
-        }
-        for dir in targets {
-            if fs::create_dir_all(&dir).is_ok() {
-                write_merged(dir.join("SKILL.md"), content);
-            }
+        let dir = data_root.join("skills").join(name);
+        if fs::create_dir_all(&dir).is_ok() {
+            write_merged(dir.join("SKILL.md"), content);
         }
     }
     for variant in crate::prompt_table::SKILL_ROLE_VARIANT_TABLE {
@@ -103,14 +95,9 @@ pub fn install_builtin_skills(data_root: &Path) {
         let Some(file_name) = Path::new(variant.rel_path).file_name() else {
             continue;
         };
-        let mut targets = vec![data_root.join("skills").join(variant.skill_name)];
-        if data_root == default_data_root {
-            targets.push(home.join(".agents").join("skills").join(variant.skill_name));
-        }
-        for dir in targets {
-            if fs::create_dir_all(&dir).is_ok() {
-                write_merged(dir.join(file_name), content);
-            }
+        let dir = data_root.join("skills").join(variant.skill_name);
+        if fs::create_dir_all(&dir).is_ok() {
+            write_merged(dir.join(file_name), content);
         }
     }
 }
