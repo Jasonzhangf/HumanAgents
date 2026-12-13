@@ -5956,6 +5956,21 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
         )
         .unwrap();
     let delivery_id = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id);
+    // Failure likelihood: observed projection-before-acceptance bug. Losing either target
+    // or FIFO order discards user input. Extend this existing local fixture at low cost.
+    let second = rt.create_task(TaskCreateInput {
+        title: "Second FIFO target".into(), directive: "await second answer".into(),
+        project_id: Some("fifo-approval".into()),
+        creator_id: Some("fifo-approval:explicit".into()),
+        agent_key: Some("fifo-approval:explicit".into()),
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap();
+    let second_id = second.snapshot.task_id;
+    rt.escalate_task_blocked(&second_id, ha_types::ApprovalKind::Feedback,
+        "Second question", "fifo-approval:explicit").unwrap();
+    let second_queued = rt.enqueue_user_prompt("fifo-approval:explicit", "second answer",
+        Vec::new(), None, Some(&second_id)).unwrap();
+    let second_delivery = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&second_queued.id);
 
     // Fail the target task journal after the session projection can be written.
     let journal = rt.store.journal_path(&task_id);
@@ -5963,7 +5978,11 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
     std::fs::rename(&journal, &saved_journal).unwrap();
     std::fs::create_dir(&journal).unwrap();
     rt.flush_queued_prompts_if_agent_idle("fifo-approval:explicit").await;
-    assert_eq!(rt.list_queued_prompts(Some("fifo-approval:explicit")).len(), 1);
+    let pending = rt.list_queued_prompts(Some("fifo-approval:explicit"));
+    assert_eq!(pending.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+        vec![queued.id.as_str(), second_queued.id.as_str()]);
+    assert!(!rt.get_task(&second_id).unwrap().snapshot.consumed_delivery_ids.contains(&second_delivery),
+        "second target cannot receive before the first target accepts");
     assert!(
         !rt.is_user_fifo_item_already_delivered("fifo-approval:explicit", &queued.id),
         "chat projection alone must not acknowledge a reply for a still-pending approval"
@@ -5972,12 +5991,33 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
 
     std::fs::remove_dir(&journal).unwrap();
     std::fs::rename(&saved_journal, &journal).unwrap();
+    let second_journal = rt.store.journal_path(&second_id);
+    let saved_second = second_journal.with_extension("jsonl.saved");
+    drop(rt);
     let restarted = ha_runtime::KernelRuntime::new(cfg(), false);
+    std::fs::rename(&second_journal, &saved_second).unwrap();
+    std::fs::create_dir(&second_journal).unwrap();
     restarted
         .flush_queued_prompts_if_agent_idle("fifo-approval:explicit")
         .await;
-    assert!(restarted.list_queued_prompts(Some("fifo-approval:explicit")).is_empty());
+    let remaining = restarted.list_queued_prompts(Some("fifo-approval:explicit"));
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, second_queued.id);
     assert!(restarted.get_task(&task_id).unwrap().snapshot.pending_approval.is_none());
+    assert!(restarted.get_task(&second_id).unwrap().snapshot.pending_approval.is_some());
+    std::fs::remove_dir(&second_journal).unwrap();
+    std::fs::rename(&saved_second, &second_journal).unwrap();
+    drop(restarted);
+    let restarted = ha_runtime::KernelRuntime::new(cfg(), false);
+    restarted.flush_queued_prompts_if_agent_idle("fifo-approval:explicit").await;
+    assert!(restarted.list_queued_prompts(Some("fifo-approval:explicit")).is_empty());
+    assert!(restarted.get_task(&second_id).unwrap().snapshot.pending_approval.is_none());
+    for (target, expected, forbidden) in [(&task_id, &delivery_id, &second_delivery),
+        (&second_id, &second_delivery, &delivery_id)] {
+        let snapshot = restarted.get_task(target).unwrap().snapshot;
+        assert_eq!(snapshot.consumed_delivery_ids.iter().filter(|id| *id == expected).count(), 1);
+        assert!(!snapshot.consumed_delivery_ids.contains(forbidden));
+    }
     let journal_text = std::fs::read_to_string(&journal).unwrap();
     assert_eq!(
         journal_text
@@ -5993,7 +6033,10 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
         })
         .count();
     assert_eq!(chat_count, 1, "retry must not duplicate the chat projection");
-    let _ = std::fs::remove_dir_all(&dir);
+    let second_text = std::fs::read_to_string(&second_journal).unwrap();
+    assert_eq!(second_text.matches(&format!("\"deliveryEventId\":\"{second_delivery}\"")).count(), 2);
+    drop(restarted);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // Failure impact: a session projection can discard queued task input, or chat can grant a
