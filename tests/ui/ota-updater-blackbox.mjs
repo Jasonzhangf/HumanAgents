@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
+import { setActiveRouteBaseUrl } from '../../docs/ui/api/client.js';
 
 class Element extends EventTarget {
   classList = { add() {}, remove() {} };
@@ -21,7 +22,9 @@ class Element extends EventTarget {
   }
 }
 
-async function open(t) {
+async function open(t, target = '') {
+  setActiveRouteBaseUrl(target);
+  t.after(() => setActiveRouteBaseUrl(''));
   const button = new Element();
   const dialogs = new Set();
   const posts = [];
@@ -40,9 +43,15 @@ async function open(t) {
     delete globalThis.window;
     delete globalThis.document;
   });
-  t.mock.method(globalThis, 'fetch', async (path, options) => {
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url, window.location.origin).pathname;
+    node.onRequest?.(url);
     if (options.method === 'POST') {
-      posts.push([path, JSON.parse(options.body)]);
+      const body = JSON.parse(options.body);
+      posts.push([url, body]);
+      if (node.replacement && body.expectedReleaseId !== node.replacement) {
+        return Response.json({ error: '待更新版本已变更，请重新确认。' }, { status: 409 });
+      }
       node.current = 'activated';
       return Response.json(node.rejection || {
         ok: true, restarting: true, restart: { ok: true },
@@ -104,7 +113,7 @@ test('old health at 1.2 s, outage, new runtime and matching activated release', 
   assert.match(n.button.textContent, /更新成功/);
   await n.tick(1500);
   assert.equal(n.reloads, 1);
-  assert.deepEqual(n.posts, [['/api/op/daemon/local', { op: 'apply_update_restart' }]]);
+  assert.deepEqual(n.posts, [['/api/op/daemon/local', { op: 'apply_update_restart', expectedReleaseId: 'pending' }]]);
 });
 
 test('explicit confirmation is required, repeated taps and cancellation send nothing', async t => {
@@ -131,6 +140,44 @@ test('a replacement staged while the dialog is open requires fresh confirmation'
   assert.equal(n.posts.length, 0);
   assert.match(n.dialog().querySelector('[role="status"]').textContent, /重新确认/);
 });
+
+test('replacement without SSE rejects the original confirmation once at the write boundary', async t => {
+  const n = await open(t);
+  n.replacement = 'replacement';
+  n.dialog().querySelector('.send-btn').click();
+  await flush();
+  assert.match(n.dialog().querySelector('[role="status"]').textContent, /待更新版本已变更，请重新确认/);
+  assert.deepEqual(n.posts, [['/api/op/daemon/local', { op: 'apply_update_restart', expectedReleaseId: 'pending' }]]);
+  assert.equal(n.current, 'old');
+  assert.equal(n.reloads, 0);
+});
+
+for (const phase of ['liveness', 'status', 'reload']) {
+  test('switching nodes during ' + phase + ' stops recovery without refreshing the new node', async t => {
+    const target = 'https://original.invalid';
+    const n = await open(t, target);
+    n.boot = 100;
+    n.dialog().querySelector('.send-btn').click();
+    await flush();
+    const reads = [];
+    n.onRequest = url => {
+      reads.push(url);
+      if (url.endsWith('/' + phase)) setActiveRouteBaseUrl('https://other.invalid');
+    };
+    await n.tick(1200);
+    if (phase === 'reload') {
+      assert.match(n.button.textContent, /更新成功/);
+      setActiveRouteBaseUrl('https://other.invalid');
+    }
+    await n.tick(1500);
+    assert.equal(n.reloads, 0);
+    assert.deepEqual(reads, phase === 'liveness' ? [target + '/api/liveness']
+      : [target + '/api/liveness', target + '/api/daemon/update/status']);
+    assert.match(n.dialog().querySelector('[role="status"]').textContent, /节点已切换.*原节点/);
+    assert.doesNotMatch(n.button.textContent, /成功/);
+    assert.deepEqual(n.posts, [[target + '/api/op/daemon/local', { op: 'apply_update_restart', expectedReleaseId: 'pending' }]]);
+  });
+}
 
 test('rejected restart is visible and never resubmitted', async t => {
   const n = await open(t);
