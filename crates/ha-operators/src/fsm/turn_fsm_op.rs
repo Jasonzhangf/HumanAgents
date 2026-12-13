@@ -386,33 +386,57 @@ pub fn check_anti_spin_breaker(
     }
 }
 
-/// Pure runaway in-turn tool-spin detector (`task.create <-> task.close` 3x ping-pong).
-pub fn detect_runaway_tool_spin(trace: &[String]) -> Option<String> {
-    if trace.len() < 6 {
-        return None;
+/// One completed call. Display text, provider call IDs and error prose are not work identity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolExecution {
+    operation: &'static str,
+    target: std::collections::BTreeMap<String, serde_json::Value>,
+    ok: bool,
+}
+
+impl ToolExecution {
+    pub fn participates(name: &str) -> bool {
+        ha_config::lookup_op_contract(name)
+            .is_some_and(|row| SPIN_PAIRS.iter().any(|pair| pair.0 == row.name))
     }
-    let tail = &trace[trace.len() - 6..];
-    let is_create = |s: &str| s.starts_with("task.create(") || s.starts_with("task.create:");
-    let is_close = |s: &str| s.starts_with("task.close(") || s.starts_with("task.close:");
-    let create_close_pingpong = (is_create(&tail[0])
-        && is_close(&tail[1])
-        && is_create(&tail[2])
-        && is_close(&tail[3])
-        && is_create(&tail[4])
-        && is_close(&tail[5]))
-        || (is_close(&tail[0])
-            && is_create(&tail[1])
-            && is_close(&tail[2])
-            && is_create(&tail[3])
-            && is_close(&tail[4])
-            && is_create(&tail[5]));
-    if create_close_pingpong {
-        return Some(
-            "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。"
-                .to_string(),
-        );
+
+    pub fn from_call(call: &ha_types::ToolCall, ok: bool) -> Option<Self> {
+        let operation = ha_config::lookup_op_contract(&call.name)?.name;
+        let target = if Self::participates(operation) {
+            call.arguments.iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "purpose" | "summary"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        } else {
+            Default::default()
+        };
+        Some(Self { operation, target, ok })
     }
-    None
+
+    pub fn record(window: &mut Vec<Self>, event: Option<Self>) {
+        if let Some(event) = event.filter(|e| Self::participates(e.operation)) {
+            if window.len() == SPIN_WINDOW {
+                window.remove(0);
+            }
+            window.push(event);
+        } else {
+            window.clear();
+        }
+    }
+}
+
+const SPIN_PAIRS: &[(&str, &str)] = &[
+    ("swarm.spawn", "task.close"),
+    ("task.close", "swarm.spawn"),
+];
+const SPIN_WINDOW: usize = 6;
+
+/// Three identical cycles (including outcomes) in either direction, within one turn.
+pub fn detect_runaway_tool_spin(events: &[ToolExecution]) -> Option<String> {
+    let tail = events.get(events.len().checked_sub(SPIN_WINDOW)?..)?;
+    let pair = (tail[0].operation, tail[1].operation);
+    (SPIN_PAIRS.contains(&pair) && tail.chunks_exact(2).all(|chunk| chunk == &tail[..2]))
+        .then(|| "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。".to_string())
 }
 
 #[cfg(test)]

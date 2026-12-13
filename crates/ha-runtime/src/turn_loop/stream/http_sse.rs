@@ -41,6 +41,7 @@ impl KernelRuntime {
         let tools = &tool_policy.tools;
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut turn_tool_trace: Vec<String> = Vec::new();
+        let mut tool_progress = Vec::new();
         let mut committed = TurnStepCounters { used_failover, ..Default::default() };
         let mut last_clock_at = std::time::Instant::now();
         let mut last_failed_tool: Option<String> = None;
@@ -250,6 +251,7 @@ impl KernelRuntime {
                                 journal_len_at_start,
                                 &mut turn_file_changes,
                                 &mut turn_tool_trace,
+                                &mut tool_progress,
                                 &mut last_failed_tool,
                                 &mut consecutive_tool_failures,
                                 &stat_project_id,
@@ -425,6 +427,7 @@ impl KernelRuntime {
         journal_len_at_start: usize,
         turn_file_changes: &mut Vec<FileChangeRecord>,
         turn_tool_trace: &mut Vec<String>,
+        tool_progress: &mut Vec<ha_operators::fsm::turn_fsm_op::ToolExecution>,
         last_failed_tool: &mut Option<String>,
         consecutive_tool_failures: &mut u8,
         stat_project_id: &str,
@@ -863,6 +866,7 @@ impl KernelRuntime {
                             messages: std::mem::take(messages),
                             turn_file_changes: std::mem::take(turn_file_changes),
                             turn_tool_trace: std::mem::take(turn_tool_trace),
+                            progress: std::mem::take(tool_progress),
                             last_failed_tool: last_failed_tool.take(),
                             consecutive_tool_failures: *consecutive_tool_failures,
                             consumed_journal_len: journal_len_at_start,
@@ -874,6 +878,7 @@ impl KernelRuntime {
                 *messages = batch_outcome.state.messages;
                 *turn_file_changes = batch_outcome.state.turn_file_changes;
                 *turn_tool_trace = batch_outcome.state.turn_tool_trace;
+                *tool_progress = batch_outcome.state.progress;
                 *last_failed_tool = batch_outcome.state.last_failed_tool;
                 *consecutive_tool_failures = batch_outcome.state.consecutive_tool_failures;
                 if turn_ended {

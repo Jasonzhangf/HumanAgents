@@ -16,8 +16,8 @@ pub fn core_tool_definitions() -> Vec<ToolDefinition> {
         .collect()
 }
 
-pub fn core_tool_definitions_for_role(_role: ConsoleAgentRole) -> Vec<ToolDefinition> {
-    core_tool_definitions()
+pub fn core_tool_definitions_for_role(role: ConsoleAgentRole) -> Vec<ToolDefinition> {
+    crate::fsm::turn_tool_policy_op::resolve_role_tool_definitions(role, None)
 }
 
 pub fn is_pure_readonly_tool(name: &str) -> bool {
@@ -30,18 +30,5 @@ pub fn is_pure_readonly_tool(name: &str) -> bool {
 }
 
 pub fn is_permission_block_error(res: &ToolResult) -> bool {
-    if res
-        .semantic
-        .as_ref()
-        .map(|s| s.permission_blocked)
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    let lower = res.output.to_ascii_lowercase();
-    lower.starts_with("sandbox:")
-        || lower.starts_with("safety guard")
-        || lower.starts_with("turbo safety guard")
-        || lower.contains("permission denied (os error 13)")
-        || lower.contains("eacces")
+    !res.ok && res.semantic.as_ref().is_some_and(|s| s.permission_blocked)
 }
