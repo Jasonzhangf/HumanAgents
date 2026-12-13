@@ -294,10 +294,50 @@ impl KernelRuntime {
                     eprintln!("ERROR: completed delegated task {} has no checkpoint delivery identity", snap.task_id);
                     return;
                 };
-                let notice = format!(
-                    "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}\n请立即核对结果：若已完成请总结交付并向用户交代；若失败/受阻/停止请决定重试改派或向用户清晰说明原因与下一步。",
-                    snap.title, snap.task_id, holder, status_label, detail
-                );
+                let notice = if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+                    let current_receipt = if bucket
+                        == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
+                    {
+                        snap.parent_task_id
+                            .as_deref()
+                            .and_then(|parent_id| {
+                                self.store
+                                    .rebuild_task_snapshot(parent_id)
+                                    .map(|parent| (parent_id, parent))
+                            })
+                            .and_then(|(parent_id, parent)| {
+                                parent.review_receipts.last().cloned().and_then(|receipt| {
+                                    (receipt.reviewer_task_id == snap.task_id
+                                        && receipt.reviewed_task_id.as_deref()
+                                            == Some(parent_id)
+                                        && receipt.reviewed_delivery_version
+                                            == Some(parent.delivery_version))
+                                    .then_some((parent.delivery_version, receipt))
+                                })
+                            })
+                    } else {
+                        None
+                    };
+                    match current_receipt {
+                        Some((current_version, receipt)) => json!({
+                            "kind": "review_handoff",
+                            "reviewerTaskId": snap.task_id,
+                            "currentDeliveryVersion": current_version,
+                            "reviewedDeliveryVersion": receipt.reviewed_delivery_version,
+                            "receipt": receipt,
+                        })
+                        .to_string(),
+                        None => format!(
+                            "[派发任务结果通知]\nReviewer 子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}",
+                            snap.title, snap.task_id, holder, status_label, detail
+                        ),
+                    }
+                } else {
+                    format!(
+                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}\n请立即核对结果：若已完成请总结交付并向用户交代；若失败/受阻/停止请决定重试改派或向用户清晰说明原因与下一步。",
+                        snap.title, snap.task_id, holder, status_label, detail
+                    )
+                };
                 let mut woken = false;
                 let parent_id = snap
                     .parent_task_id
@@ -425,6 +465,111 @@ impl KernelRuntime {
 mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[tokio::test]
+    async fn reviewer_turn_end_returns_receipt_facts_in_parent_task_input() {
+        struct TestRoot(std::path::PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).expect("remove review context runtime");
+            }
+        }
+        let dir = TestRoot(
+            std::env::temp_dir().join(format!("ha-review-context-{}", uuid::Uuid::new_v4())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.0.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let ws = rt.create_workspace("review context", &dir.0.to_string_lossy());
+        let project = &ws.projects[0].id;
+        let explicit = ha_types::default_explicit_agent_for_project(project);
+        let implicit = ha_types::default_implicit_agent_for_project(project);
+        let parent = rt.create_task(crate::TaskCreateInput {
+            title: "Reviewed delivery".into(), directive: "Deliver and review this change".into(),
+            project_id: Some(project.clone()), creator_id: Some(explicit),
+            agent_key: Some(implicit.clone()), initial_owner: Some(implicit.clone()),
+            task_kind: Some(ha_types::TaskKind::Work), ..Default::default()
+        }, false, crate::CreateTrustLevel::Internal).unwrap().snapshot;
+        rt.store.append(&rt.store.journal_path(&parent.task_id), "task.updated",
+            BTreeMap::from([("deliveryVersion".into(), Value::from(1))])).unwrap();
+
+        let reviewer_created = rt.handle_kernel_tool(&parent.task_id, &parent, &implicit, &ha_types::ToolCall {
+            call_id: "spawn-reviewer".into(), name: "task.create".into(),
+            arguments: BTreeMap::from([
+                ("title".into(), json!("Independent review")),
+                ("directive".into(), json!("Review version one")),
+                ("subagentRole".into(), json!("reviewer")),
+            ]),
+        }, &[]).await.unwrap();
+        assert!(reviewer_created.ok, "{}", reviewer_created.output);
+        let reviewer_id = serde_json::from_str::<Value>(&reviewer_created.output).unwrap()["taskId"]
+            .as_str().unwrap().to_string();
+        let reviewer = rt.store.rebuild_task_snapshot(&reviewer_id).unwrap();
+
+        let standby = rt.handle_kernel_tool(&parent.task_id, &parent, &implicit, &ha_types::ToolCall {
+            call_id: "parent-standby".into(), name: "turn.end".into(),
+            arguments: BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("summary".into(), json!("等待独立审查")),
+            ]),
+        }, &[]).await.unwrap();
+        assert!(standby.ok, "{}", standby.output);
+
+        let report = rt.handle_kernel_tool(&reviewer_id, &reviewer, &implicit, &ha_types::ToolCall {
+            call_id: "review-report".into(), name: "review.write_report".into(),
+            arguments: BTreeMap::from([("content".into(), json!("# Review\\n\\nRequired behavior passed. Verdict: ok."))]),
+        }, &[]).await.unwrap();
+        assert!(report.ok, "{}", report.output);
+        let report_path = serde_json::from_str::<Value>(&report.output).unwrap()["reportPath"]
+            .as_str().unwrap().to_string();
+        let ended = rt.handle_kernel_tool(&reviewer_id, &reviewer, &implicit, &ha_types::ToolCall {
+            call_id: "review-end".into(), name: "turn.end".into(),
+            arguments: BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("deliveryOutcome".into(), json!("verified_delivered")),
+                ("verdict".into(), json!("ok")),
+                ("reportPath".into(), json!(report_path)),
+                ("summary".into(), json!("Required behavior passed.")),
+            ]),
+        }, &[]).await.unwrap();
+        assert!(ended.ok, "{}", ended.output);
+        rt.ensure_terminal_checkpoint_and_summary(&reviewer_id, "succeeded", Some("Required behavior passed."), "test", &[]);
+        rt.finalize_turn(&reviewer_id, None);
+
+        assert!(
+            rt.store
+                .replay(&rt.store.journal_path(&parent.task_id))
+                .iter()
+                .any(|event| event.kind == "task.input"),
+            "review completion must persist a parent input"
+        );
+        let input_text = rt.store.replay(&rt.store.journal_path(&parent.task_id)).into_iter()
+            .find(|event| event.kind == "task.input")
+            .and_then(|event| event.data.get("text").and_then(Value::as_str).map(str::to_owned))
+            .unwrap();
+        let projection: Value = serde_json::from_str(&input_text).unwrap();
+        let resumed_parent = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
+        let (messages, _) = rt.assemble_turn_context(
+            &parent.task_id,
+            &resumed_parent,
+            &implicit,
+            ConsoleAgentRole::Implicit,
+        );
+        assert!(messages.iter().any(|message| message.content.contains(&input_text)),
+            "structured review handoff must reach resumed context");
+        let receipt = resumed_parent.review_receipts.last().unwrap();
+        assert_eq!(projection["receipt"], serde_json::to_value(receipt).unwrap());
+        assert_eq!(projection["reviewerTaskId"], reviewer_id);
+        assert_eq!(projection["currentDeliveryVersion"], 1);
+        assert_eq!(projection["reviewedDeliveryVersion"], 1);
+        assert_eq!(receipt.report_path.as_deref(), Some(report_path.as_str()));
+    }
 
     #[tokio::test]
     async fn standby_parent_finalizes_without_notifying_ancestor_and_child_return_wakes_it() {
