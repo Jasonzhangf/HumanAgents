@@ -2840,7 +2840,7 @@ mod contract_gate_tests {
         );
 
         // `turn.end(outcome="succeeded", ...)` MUST NOT deadlock on HA-ERR-GATE-006:
-        // it escalates cleanly as `failed` back to Explicit, rejects the Ticket, and keeps Bugs open!
+        // It returns the failure to Explicit without exercising ticket authority.
         let turn_end_escalated = rt
             .handle_kernel_tool(
                 &imp_tid,
@@ -2867,10 +2867,15 @@ mod contract_gate_tests {
         assert_eq!(end_val["outcome"], json!("failed"));
         assert_eq!(end_val["reviewCircuitBreakerEscalated"], json!(true));
         let tkt_after_escalate = rt.get_structured_ticket(&minted_tkt_id).unwrap();
+        assert_eq!(tkt_after_escalate.status, ha_types::TicketStatus::InProgress);
+        assert!(!rt.get_bug(&b1.bug_id).unwrap().status.is_closed_like());
+        let rejected = rt.resolve_or_reject_ticket(
+            &minted_tkt_id, &implicit_key, true, "两轮审查未通过，退回发起方裁决",
+        ).unwrap();
         assert_eq!(
-            tkt_after_escalate.status,
+            rejected.status,
             ha_types::TicketStatus::Rejected,
-            "unapproved engineering ticket must never be marked Resolved on breaker escalation"
+            "only the explicit ticket decision may reject unapproved work"
         );
         assert!(
             !rt.get_bug(&b1.bug_id).unwrap().status.is_closed_like(),
