@@ -284,11 +284,9 @@ const CHAT_MODES: &[ModeRule] = &[
 
 pub fn chat_route(mode: Option<&str>, busy: bool) -> Result<ChatRoute, IntakeFailure> {
     let key = mode.unwrap_or_default().trim();
-    CHAT_MODES
-        .iter()
-        .find(|row| row.state.eq_ignore_ascii_case(key) && row.fact == busy)
-        .map(|row| row.op)
-        .ok_or(IntakeFailure::InvalidMode)
+    routecodex_v3_fsm::decide(CHAT_MODES,
+        |row| row.state.eq_ignore_ascii_case(key) && row.fact == busy, |row| row.op)
+        .map_err(|_| IntakeFailure::InvalidMode)
 }
 
 pub fn can_steer(agent: &CanonicalAgentKey, task: &TaskSnapshot) -> bool {
@@ -301,14 +299,11 @@ pub fn allow_project_route(
     project: &str,
     registered: bool,
 ) -> Result<(), IntakeFailure> {
-    if registered
-        && !ha_types::is_global_project(project)
-        && fsm::lookup_scope_visibility(agent.role).can_route_cross_project
-    {
-        Ok(())
-    } else {
-        Err(IntakeFailure::Forbidden)
-    }
+    const PROJECT_ROUTES: &[(bool, bool, bool)] = &[(true, false, true)];
+    let facts = (registered, ha_types::is_global_project(project),
+        fsm::lookup_scope_visibility(agent.role).can_route_cross_project);
+    routecodex_v3_fsm::decide(PROJECT_ROUTES, |row| *row == facts, |_| ())
+        .map_err(|_| IntakeFailure::Forbidden)
 }
 
 /// Admission uses the role policy and task FSM, never a model-supplied permission.

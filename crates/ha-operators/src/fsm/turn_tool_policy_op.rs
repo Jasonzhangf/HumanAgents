@@ -66,9 +66,7 @@ fn classify_surface_mask(
         ),
     ];
     let id = super::resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
-    let &(_, profile, mask) = SURFACES
-        .iter()
-        .find(|row| row.0 == id)
+    let &(_, profile, mask) = routecodex_v3_fsm::select(SURFACES, |row| row.0 == id)
         .expect("each role profile has a tool contract surface");
     (profile, mask)
 }
@@ -131,9 +129,7 @@ impl ToolJournalFailure {
     ];
 
     pub fn policy(self) -> (&'static str, &'static str, bool) {
-        let &(_, code, description, may_fail) = Self::POLICY
-            .iter()
-            .find(|row| row.0 == self)
+        let &(_, code, description, may_fail) = routecodex_v3_fsm::select(Self::POLICY, |row| row.0 == self)
             .expect("every tool journal failure has a policy");
         (code, description, may_fail)
     }
@@ -174,13 +170,13 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     let model_visible = model_exposed_tools_for_mask(mask);
     let allow_ask_user = input.is_active_ceo_node && allowed_names.contains(&"ask.user");
 
-    let tools = core_tool_definitions()
-        .into_iter()
-        .filter(|t| {
-            model_visible.contains(&t.name.as_str())
+    let definitions = core_tool_definitions();
+    let tools = routecodex_v3_fsm::matching(&definitions, |t| {
+            routecodex_v3_fsm::ordered(model_visible, |name| *name == t.name).is_some()
                 && (input.is_active_ceo_node
                     || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node))
         })
+        .cloned()
         .collect();
 
     TurnToolPolicy {
@@ -214,59 +210,47 @@ pub fn authorize_turn_tool_calls(
         .iter()
         .enumerate()
         .map(|(idx, call)| {
+            use super::error_catalog::{format_agent_error, AgentErrorCode};
+            use routecodex_v3_fsm::ordered;
+            struct Facts {
+                design: bool,
+                writer: bool,
+                in_scope: bool,
+                listed: bool,
+                excluded: bool,
+                requires_ceo: bool,
+                allow_ask_user: bool,
+            }
+            enum Action { Scope, Role, Allow }
+            const AUTH: &[(fn(&Facts) -> bool, Action)] = &[
+                (|f| f.design && f.writer && !f.in_scope, Action::Scope),
+                (|f| !f.listed || f.excluded || (f.requires_ceo && !f.allow_ask_user), Action::Role),
+                (|_| true, Action::Allow),
+            ];
             let contract = lookup_op_contract(&call.name);
-            let design_write_blocked = policy.is_design_agent
-                && contract.is_some_and(|row| {
+            let target = call.arguments.get("path").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+            let facts = Facts {
+                design: policy.is_design_agent,
+                writer: contract.is_some_and(|row| {
                     row.backend == ha_config::OpBackend::WorkspaceToolOp
                         && row.exec_class == ha_config::OpExecClass::Mutating
                         && row.roles.contains(RoleSurfaceMask::DESIGN_AUTHOR)
-                })
-                && {
-                    let target_p = call
-                        .arguments
-                        .get("path")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .unwrap_or("");
-                    write_scope.is_empty()
-                        || !write_scope.iter().any(|allowed_p| allowed_p == target_p)
-                };
-            if design_write_blocked {
-                return (
-                    idx,
-                    TurnToolAuthDecision::Denied(denied_result(
-                        call,
-                        &super::error_catalog::format_agent_error(
-                            super::error_catalog::AgentErrorCode::DesignWriteScopeDenied,
-                            &format!(
-                                "工具 `{}` 尝试写入非授权路径；仅允许写入设计文档 {:?}",
-                                call.name, write_scope
-                            ),
-                        ),
-                    )),
-                );
-            }
-            let denied_by_table = !policy.allowed_names.contains(&call.name.as_str())
-                || policy.denied_names.contains(&call.name.as_str())
-                || (!policy.allow_ask_user && contract.is_some_and(|r| r.requires_active_ceo_node));
-            if denied_by_table {
-                let allowed_preview: Vec<&str> =
-                    policy.allowed_names.iter().copied().take(16).collect();
-                return (
-                    idx,
-                    TurnToolAuthDecision::Denied(denied_result(
-                        call,
-                        &super::error_catalog::format_agent_error(
-                            super::error_catalog::AgentErrorCode::RoleToolNotAllowed,
-                            &format!(
-                                "工具白名单拒绝：当前角色不允许调用 `{}`；当前可用工具示例：{:?}",
-                                call.name, allowed_preview
-                            ),
-                        ),
-                    )),
-                );
-            }
-            (idx, TurnToolAuthDecision::Allowed(call.clone()))
+                }),
+                in_scope: ordered(write_scope, |p| p == target).is_some(),
+                listed: ordered(policy.allowed_names, |s| *s == call.name).is_some(),
+                excluded: ordered(policy.denied_names, |s| *s == call.name).is_some(),
+                requires_ceo: contract.is_some_and(|r| r.requires_active_ceo_node),
+                allow_ask_user: policy.allow_ask_user,
+            };
+            let denial = match ordered(AUTH, |(guard, _)| guard(&facts)).expect("tool authorization").1 {
+                Action::Allow => return (idx, TurnToolAuthDecision::Allowed(call.clone())),
+                Action::Scope => format_agent_error(AgentErrorCode::DesignWriteScopeDenied,
+                    &format!("工具 `{}` 尝试写入非授权路径；仅允许写入设计文档 {:?}", call.name, write_scope)),
+                Action::Role => format_agent_error(AgentErrorCode::RoleToolNotAllowed,
+                    &format!("工具白名单拒绝：当前角色不允许调用 `{}`；当前可用工具示例：{:?}",
+                        call.name, &policy.allowed_names[..policy.allowed_names.len().min(16)])),
+            };
+            (idx, TurnToolAuthDecision::Denied(denied_result(call, &denial)))
         })
         .collect()
 }
