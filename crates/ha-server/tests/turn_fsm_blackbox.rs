@@ -26,6 +26,7 @@ use tokio::sync::Notify;
 #[derive(Clone)]
 enum MockLlmReply {
     Json(Value),
+    Error(StatusCode),
     /// Waits on a notify (or timeout) before replying — used to test real in-flight `POST /stop`.
     WaitThenJson {
         started: Arc<Notify>,
@@ -47,6 +48,7 @@ async fn mock_responses_handler(
     st.requests.lock().unwrap().push(req_body);
     let next = st.replies.lock().unwrap().pop_front();
     match next {
+        Some(MockLlmReply::Error(status)) => (status, "PRIVATE_UPSTREAM").into_response(),
         Some(MockLlmReply::Json(body)) => (StatusCode::OK, Json(body)).into_response(),
         Some(MockLlmReply::WaitThenJson {
             started,
@@ -214,6 +216,76 @@ fn resp_empty() -> MockLlmReply {
         "output": [],
         "usage": { "input_tokens": 50, "output_tokens": 0, "total_tokens": 50 }
     }))
+}
+
+#[tokio::test]
+async fn intake_rejects_invalid_model_output_before_any_task_or_answer() {
+    let cases = [
+        ("invalid", resp_plain_text("PRIVATE_UPSTREAM")),
+        ("mixed", resp_plain_text(r#"{"kind":"answer","answer":"ok","targetAgentKey":"other:implicit"}"#)),
+        ("missing kind", resp_plain_text(r#"{"answer":"PRIVATE_UPSTREAM"}"#)),
+        ("missing directive", resp_plain_text(r#"{"kind":"dispatch","title":"x"}"#)),
+        ("pseudo tool", resp_plain_text(r#"{"kind":"answer","answer":"shell(foo)"}"#)),
+        ("cross project", resp_plain_text(r#"{"kind":"route_project","projectId":"other","directive":"go"}"#)),
+        ("unknown task", resp_plain_text(r#"{"kind":"route_task","action":"steer","taskId":"unknown","directive":"go"}"#)),
+        ("target", resp_plain_text(r#"{"kind":"dispatch","title":"x","directive":"go","targetAgentKey":"other:implicit"}"#)),
+        ("empty question", resp_plain_text(r#"{"kind":"relay","question":" "}"#)),
+        ("upstream", MockLlmReply::Error(StatusCode::BAD_REQUEST)),
+        ("answer", resp_plain_text(r#"{"kind":"answer","answer":"ok"}"#)),
+        ("dispatch", resp_plain_text(r#"{"kind":"dispatch","title":"处理请求","directive":"rewritten"}"#)),
+        ("bare question", resp_plain_text(r#"{"kind":"relay","question":"选择哪种格式？"}"#)),
+        ("missing brief", resp_plain_text(r#"{"kind":"relay","ask.user":{"question":"选择哪种格式？"}}"#)),
+        ("missing options", resp_plain_text(&json!({"kind":"relay","ask.user":{
+            "question":"选择哪种格式？","approvalItem":"格式","background":"需导出",
+            "doneSoFar":"已整理","blocker":"尚未指定格式","whyHumanRequired":"用户偏好",
+            "whyAgentCannotDo":"无选择依据"
+        }}).to_string())),
+        ("relay", resp_plain_text(&json!({"kind":"relay","ask.user":{
+            "question":"选择哪种格式？","approvalItem":"格式","background":"需导出",
+            "doneSoFar":"已整理","blocker":"尚未指定格式","whyHumanRequired":"用户偏好",
+            "whyAgentCannotDo":"无选择依据","options":["CSV","JSON"]
+        }}).to_string())),
+    ];
+    let mut failures = Vec::new();
+    for (name, reply) in cases {
+        let (provider, requests, mock) = spawn_mock_llm(vec![reply]).await;
+        let (base, rt, dir, server) = spawn_live_test_server(&provider).await;
+        let agent = "local:explicit";
+        if name == "dispatch" {
+            rt.pause_agent(agent).await;
+        }
+        let response = reqwest::Client::new().post(format!("{base}/api/chat"))
+            .json(&json!({"agentKey":agent,"input":"原文"})).send().await.unwrap();
+        let status = response.status();
+        let body: Value = response.json().await.unwrap();
+        let tasks = rt.list_tasks(None);
+        let history = rt.read_chat_history(Some(agent));
+        let ok = match name {
+            "answer" => status.is_success() && body["decision"]["answer"] == "ok" && tasks.is_empty(),
+            "dispatch" => status.is_success() && body["decision"]["kind"] == "dispatch"
+                && tasks.len() == 1 && tasks[0].snapshot.directive == "原文"
+                && tasks[0].snapshot.agent_key.as_deref() == Some(agent),
+            "relay" => status.is_success() && body["decision"]["kind"] == "relay"
+                && tasks.len() == 1 && tasks[0].snapshot.pending_approval.as_ref()
+                    .is_some_and(|p| p.requires_human && p.reason.starts_with("选择哪种格式？\n")
+                        && p.reason.contains("无选择依据"))
+                && tasks[0].snapshot.pending_ask.as_ref().is_some_and(|a| a.options.len() == 2),
+            _ => status == StatusCode::BAD_REQUEST && body["error"].is_string()
+                && body.get("decision").is_none() && tasks.is_empty() && history.is_empty()
+                && !body.to_string().contains("PRIVATE_UPSTREAM")
+                && !body.to_string().contains(dir.to_str().unwrap()),
+        };
+        if !ok || requests.lock().unwrap().len() != 1 {
+            failures.push((name, status, body["decision"]["kind"].clone(), tasks.len(), history.len()));
+        }
+        server.abort();
+        mock.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        assert!(mock.await.unwrap_err().is_cancelled());
+        drop(rt);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(failures.is_empty(), "case, status, decision, tasks, chat: {failures:?}");
 }
 
 #[tokio::test]

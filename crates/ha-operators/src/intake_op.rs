@@ -1,8 +1,9 @@
+use crate::fsm::{self, ApprovalRouteTarget, ApprovalTrigger, TaskOp, TaskOpContext};
+use ha_types::{CanonicalAgentKey, ConsoleAgentRole, KernelError, TaskSnapshot};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExplicitIntakeDecision {
     Answer {
         answer: String,
@@ -17,7 +18,7 @@ pub enum ExplicitIntakeDecision {
     RouteTask {
         #[serde(rename = "taskId")]
         task_id: String,
-        action: String, // "steer" | "append" | "revive"
+        action: String,
         directive: String,
     },
     Dispatch {
@@ -27,25 +28,69 @@ pub enum ExplicitIntakeDecision {
         target_agent_key: Option<String>,
     },
     Relay {
-        question: String,
+        #[serde(rename = "ask.user")]
+        args: std::collections::BTreeMap<String, serde_json::Value>,
     },
+    #[serde(skip)]
+    Rejected(IntakeFailure),
 }
 
-fn looks_like_pseudo_tool_call(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("<tool_call>")
-        || lower.contains("<function_call>")
-        || lower.contains("file.read(")
-        || lower.contains("code.search(")
-        || lower.contains("code.query(")
-        || lower.contains("scope.status(")
-        || lower.contains("shell(")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntakeFailure {
+    Endpoint,
+    Upstream,
+    InvalidDecision,
+    Forbidden,
+    InvalidAgent,
+    InvalidMode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl From<IntakeFailure> for KernelError {
+    fn from(reason: IntakeFailure) -> Self {
+        use IntakeFailure::*;
+        let message = match reason {
+            Endpoint => "无法连接模型，请检查模型配置。",
+            Upstream => "模型请求失败，请稍后重试。",
+            InvalidDecision => "模型未返回有效的处理决定，请重试。",
+            Forbidden => "当前对话无法处理该目标或操作。",
+            InvalidAgent => "角色入口红线：请向全局协调员或项目显式助手发送消息。",
+            InvalidMode => "不支持该消息发送方式。",
+        };
+        Self::Invalid(message.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct IntakeParseResult {
+    #[serde(flatten)]
     pub decision: ExplicitIntakeDecision,
+    #[serde(default, rename = "sessionTitle", alias = "projectTitle")]
     pub session_title: Option<String>,
+}
+
+fn valid_field(text: &str) -> bool {
+    const LEGACY_MARKERS: &[&str] = &[
+        "<tool_call",
+        "<function_call",
+        "<tool_use",
+        "file.read(",
+        "file.write(",
+        "file.edit(",
+        "shell(",
+    ];
+    let compact: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'))
+        .collect();
+    let lower = compact.to_ascii_lowercase();
+    !lower.is_empty()
+        && !LEGACY_MARKERS.iter().any(|pattern| lower.contains(pattern))
+        && !lower.match_indices('(').any(|(index, _)| {
+            let prefix = &lower[..index];
+            ha_config::OPERATION_CONTRACT_TABLE
+                .iter()
+                .any(|op| prefix.ends_with(op.name) || op.aliases.iter().any(|alias| prefix.ends_with(alias)))
+        })
 }
 
 /// Derives a clean default workspace display name from its local directory path (`cwd`).
@@ -95,62 +140,208 @@ pub fn derive_auto_project_name(
         .or_else(|| pick(fallback_input))
 }
 
-/// Parses structured JSON intake output AND extracts optional `sessionTitle` / `projectTitle`.
-pub fn parse_intake_result(raw: &str, fallback_text: &str) -> IntakeParseResult {
-    let trimmed = raw.trim();
-    let candidate = if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
-        &trimmed[start..=end]
-    } else {
-        trimmed
+/// Consume exactly one decision. A complete Markdown fence is allowed by the replay contract.
+pub fn parse_intake_result(raw: &str, _original: &str) -> IntakeParseResult {
+    let raw = raw.trim();
+    let candidate = raw
+        .strip_prefix("```json")
+        .or_else(|| raw.strip_prefix("```"))
+        .and_then(|s| s.strip_suffix("```"))
+        .unwrap_or(raw)
+        .trim();
+    let rejected = IntakeParseResult {
+        decision: ExplicitIntakeDecision::Rejected(IntakeFailure::InvalidDecision),
+        session_title: None,
     };
-    let session_title = serde_json::from_str::<Value>(candidate)
-        .ok()
-        .and_then(|v| {
-            v.get("sessionTitle")
-                .or_else(|| v.get("projectTitle"))
-                .and_then(|s| s.as_str())
-                .map(ToString::to_string)
-        });
-    let decision = parse_intake_decision(raw, fallback_text);
-    IntakeParseResult {
-        decision,
-        session_title,
+    let Ok(parsed) = serde_json::from_str::<IntakeParseResult>(candidate) else {
+        return rejected;
+    };
+    use ExplicitIntakeDecision::*;
+    let valid = match &parsed.decision {
+        Answer { answer } => valid_field(answer),
+        Dispatch {
+            title,
+            directive,
+            target_agent_key,
+        } => {
+            valid_field(title)
+                && valid_field(directive)
+                && target_agent_key.as_deref().is_none_or(valid_field)
+        }
+        RouteProject {
+            project_id,
+            directive,
+            reason,
+        } => valid_field(project_id) && valid_field(directive) && reason.as_deref().is_none_or(valid_field),
+        RouteTask {
+            task_id,
+            action,
+            directive,
+        } => valid_field(task_id) && action.eq_ignore_ascii_case("steer") && valid_field(directive),
+        Relay { args } => relay_valid(args),
+        Rejected(_) => false,
+    };
+    if valid && parsed.session_title.as_deref().is_none_or(valid_field) {
+        parsed
+    } else {
+        rejected
     }
 }
 
-/// Parses structured JSON intake output from the Explicit/CEO model, tolerating fenced code blocks
-/// and falling back safely to `dispatch` if malformed or containing hallucinated pseudo tool calls.
-pub fn parse_intake_decision(raw: &str, fallback_text: &str) -> ExplicitIntakeDecision {
-    let trimmed = raw.trim();
-    let candidate = if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
-        &trimmed[start..=end]
-    } else {
-        trimmed
+fn relay_valid(args: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
+    let Some(contract) = ha_config::lookup_op_contract("ask.user") else {
+        return false;
     };
-    if let Ok(parsed) = serde_json::from_str::<ExplicitIntakeDecision>(candidate) {
-        if let ExplicitIntakeDecision::Answer { ref answer } = parsed {
-            if looks_like_pseudo_tool_call(answer) {
-                return ExplicitIntakeDecision::Dispatch {
-                    title: fallback_text.chars().take(60).collect(),
-                    directive: fallback_text.to_string(),
-                    target_agent_key: None,
-                };
-            }
+    args.keys()
+        .all(|key| contract.params.iter().any(|p| p.name == key))
+        && args
+            .get("question")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(valid_field)
+        && args
+            .get("options")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| (2..=4).contains(&items.len()))
+        && args.values().all(|v| match v {
+            serde_json::Value::String(s) => valid_field(s),
+            serde_json::Value::Array(items) => items.iter().all(|v| v.as_str().is_some_and(valid_field)),
+            serde_json::Value::Bool(_) => true,
+            _ => false,
+        })
+        && ha_config::validate_kernel_tool_args("ask.user", args).is_ok()
+        && crate::escalation_op::validate_and_format_human_approval_brief(args).is_ok()
+}
+
+pub fn parse_intake_decision(raw: &str, original: &str) -> ExplicitIntakeDecision {
+    parse_intake_result(raw, original).decision
+}
+
+pub fn chat_agent(key: &str) -> Result<CanonicalAgentKey, IntakeFailure> {
+    let agent = ha_types::parse_canonical_agent_key(key).map_err(|_| IntakeFailure::InvalidAgent)?;
+    // The read-only auditor also has a chat surface, separate from external task creation.
+    let entry = (fsm::is_external_inbound_role_allowed(agent.role)
+        || agent.role == ConsoleAgentRole::Auditor)
+        && (agent.role != ConsoleAgentRole::Ceo || agent.is_global);
+    entry.then_some(agent).ok_or(IntakeFailure::InvalidAgent)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatRoute {
+    Classify,
+    Queue,
+    Steer,
+}
+
+struct ModeRule {
+    state: &'static str,
+    fact: bool,
+    op: ChatRoute,
+}
+
+// @table:decisions object=ChatMode module=intake
+const CHAT_MODES: &[ModeRule] = &[
+    ModeRule {
+        state: "",
+        fact: false,
+        op: ChatRoute::Classify,
+    },
+    ModeRule {
+        state: "",
+        fact: true,
+        op: ChatRoute::Steer,
+    },
+    ModeRule {
+        state: "steer",
+        fact: false,
+        op: ChatRoute::Steer,
+    },
+    ModeRule {
+        state: "steer",
+        fact: true,
+        op: ChatRoute::Steer,
+    },
+    ModeRule {
+        state: "queue",
+        fact: false,
+        op: ChatRoute::Classify,
+    },
+    ModeRule {
+        state: "queue",
+        fact: true,
+        op: ChatRoute::Queue,
+    },
+    ModeRule {
+        state: "flush",
+        fact: false,
+        op: ChatRoute::Classify,
+    },
+    ModeRule {
+        state: "flush",
+        fact: true,
+        op: ChatRoute::Classify,
+    },
+];
+
+pub fn chat_route(mode: Option<&str>, busy: bool) -> Result<ChatRoute, IntakeFailure> {
+    let key = mode.unwrap_or_default().trim();
+    CHAT_MODES
+        .iter()
+        .find(|row| row.state.eq_ignore_ascii_case(key) && row.fact == busy)
+        .map(|row| row.op)
+        .ok_or(IntakeFailure::InvalidMode)
+}
+
+pub fn can_steer(agent: &CanonicalAgentKey, task: &TaskSnapshot) -> bool {
+    task.agent_key.as_deref() == Some(agent.canonical.as_str())
+        && fsm::evaluate_task_transition(task, TaskOp::Steer, &TaskOpContext::default()).is_ok()
+}
+
+pub fn allow_project_route(
+    agent: &CanonicalAgentKey,
+    project: &str,
+    registered: bool,
+) -> Result<(), IntakeFailure> {
+    if registered
+        && !ha_types::is_global_project(project)
+        && fsm::lookup_scope_visibility(agent.role).can_route_cross_project
+    {
+        Ok(())
+    } else {
+        Err(IntakeFailure::Forbidden)
+    }
+}
+
+/// Admission uses the role policy and task FSM, never a model-supplied permission.
+pub fn authorize_intake(
+    agent: &CanonicalAgentKey,
+    decision: &ExplicitIntakeDecision,
+    task: Option<&TaskSnapshot>,
+    registered_project: bool,
+    active_ceo: bool,
+) -> Result<(), IntakeFailure> {
+    use ExplicitIntakeDecision::*;
+    let allowed = match decision {
+        Answer { .. } => true,
+        Rejected(reason) => return Err(*reason),
+        Dispatch { target_agent_key, .. } => target_agent_key
+            .as_deref()
+            .is_none_or(|key| key == agent.canonical),
+        RouteProject { project_id, .. } => return allow_project_route(agent, project_id, registered_project),
+        RouteTask { task_id, .. } => task.is_some_and(|t| t.task_id == *task_id && can_steer(agent, t)),
+        Relay { .. } => {
+            fsm::resolve_escalation_route(agent.role, ApprovalTrigger::AskUser)
+                == (ApprovalRouteTarget::Human, true)
+                && fsm::resolve_turn_tool_policy(&fsm::TurnToolPolicyInput {
+                    role: agent.role,
+                    subagent_role: None,
+                    is_design_agent: false,
+                    write_scope: &[],
+                    is_active_ceo_node: active_ceo,
+                })
+                .allow_ask_user
         }
-        return parsed;
-    }
-    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(candidate) {
-        if let Some(ans) = obj.get("answer").and_then(|v| v.as_str()) {
-            if !looks_like_pseudo_tool_call(ans) {
-                return ExplicitIntakeDecision::Answer { answer: ans.to_string() };
-            }
-        }
-    }
-    ExplicitIntakeDecision::Dispatch {
-        title: fallback_text.chars().take(60).collect(),
-        directive: fallback_text.to_string(),
-        target_agent_key: None,
-    }
+    };
+    allowed.then_some(()).ok_or(IntakeFailure::Forbidden)
 }
 
 #[cfg(test)]
@@ -185,6 +376,55 @@ mod tests {
         assert_eq!(
             derive_auto_project_name(parsed.session_title.as_deref(), None, "fallback").as_deref(),
             Some("修复工作区弹窗与自动命名")
+        );
+    }
+
+    #[test]
+    fn malformed_decisions_cannot_authorize_an_answer_or_execution() {
+        for raw in [
+            r#"prefix {"kind":"answer","answer":"ok"}"#,
+            r#"{"kind":"answer","answer":" "}"#,
+            r#"{"kind":"answer","answer":"ok","answer":"other"}"#,
+            r#"{"kind":"answer","answer":"ok","error":"hidden"}"#,
+            r#"{"kind":"answer","answer":"ok","targetAgentKey":"other:implicit"}"#,
+            r#"{"kind":"dispatch","title":"x","directive":"go","answer":"shell()"}"#,
+            r#"{"kind":"dispatch","title":"x","directive":"<tool_call>"}"#,
+            r#"{"kind":"route_task","taskId":"t","action":"close","directive":"x"}"#,
+            r#"{"kind":"answer","answer":"ok","sessionTitle":"shell(cmd)"}"#,
+            r#"{"kind":"answer","answer":"read_file (path)"}"#,
+        ] {
+            let decision = parse_intake_result(raw, "original").decision;
+            assert!(
+                !matches!(
+                    decision,
+                    ExplicitIntakeDecision::Answer { .. }
+                        | ExplicitIntakeDecision::Dispatch { .. }
+                        | ExplicitIntakeDecision::RouteTask { .. }
+                ),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_decisions_keep_their_explicit_action() {
+        assert_eq!(
+            parse_intake_decision(r#"{"kind":"answer","answer":"ok"}"#, ""),
+            ExplicitIntakeDecision::Answer { answer: "ok".into() }
+        );
+        let relay = r#"{"question":"q","approvalItem":"a","background":"b","doneSoFar":"c","blocker":"d","whyHumanRequired":"e","whyAgentCannotDo":"f","options":["x","y"]}"#;
+        let request = parse_intake_decision(&format!(r#"{{"kind":"relay","ask.user":{relay}}}"#), "");
+        assert_eq!(
+            request,
+            ExplicitIntakeDecision::Relay {
+                args: serde_json::from_str(relay).unwrap()
+            }
+        );
+        let agent = chat_agent("local:explicit").unwrap();
+        assert!(authorize_intake(&agent, &request, None, false, true).is_ok());
+        assert_eq!(
+            authorize_intake(&agent, &request, None, false, false),
+            Err(IntakeFailure::Forbidden)
         );
     }
 }
