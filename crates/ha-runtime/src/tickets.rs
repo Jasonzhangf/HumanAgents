@@ -1418,22 +1418,25 @@ impl KernelRuntime {
             return Ok(updated);
         }
 
-        // Cross-machine return callback: route through durable `send_cross_machine_ticket_report`
-        // (`pending_outbox`-backed) first when tracked in `cluster.remote_tickets`, falling back to
-        // direct ZTerm `ticket.resolved` / `ticket.rejected` envelope for legacy ad-hoc tickets.
+        // Protocol identity comes from the durable cluster record. Structured dispatches must
+        // keep their structured proof and delivery errors; only untracked legacy tickets use the
+        // historical completion envelope.
         if let Some(ref ro) = updated.remote_origin {
             if !ro.node_id.is_empty() && !ro.origin_ticket_id.is_empty() {
                 let cluster_status = if rejected { "blocked" } else { "completed" };
                 let block_reason = rejected.then(|| trimmed_res.to_string());
-                let reported_via_cluster = self
-                    .send_cross_machine_ticket_report(
+                let is_structured_dispatch = self
+                    .cluster_status()
+                    .remote_tickets
+                    .contains_key(&ro.origin_ticket_id);
+                if is_structured_dispatch {
+                    self.send_cross_machine_ticket_report(
                         &ro.origin_ticket_id,
                         cluster_status,
                         trimmed_res,
                         block_reason,
-                    )
-                    .is_ok();
-                if !reported_via_cluster && tokio::runtime::Handle::try_current().is_ok() {
+                    )?;
+                } else if tokio::runtime::Handle::try_current().is_ok() {
                     let rt_clone = Arc::clone(self);
                     let dev_owned = ro.node_id.clone();
                     let env_type = if rejected {

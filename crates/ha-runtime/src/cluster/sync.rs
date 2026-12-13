@@ -120,7 +120,7 @@ impl KernelRuntime {
             )?,
         };
 
-        let (dispatch, peer_online) = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
+        let dispatch = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
             if cluster.role != ClusterNodeRole::ActiveCeo {
                 return Err(KernelError::Invalid(
                     "only active_ceo can originate cross-machine ticket dispatch".into(),
@@ -132,11 +132,6 @@ impl KernelRuntime {
                 .get(target)
                 .and_then(|p| p.projects.iter().find(|pr| pr.project_id == pid))
                 .map(|pr| pr.name.clone());
-            let peer_online = cluster
-                .peers
-                .get(target)
-                .map(|p| p.online)
-                .unwrap_or(false);
             let msg_id = format!("ctd-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
             let dispatch = ClusterTicketDispatch {
                 protocol: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
@@ -184,61 +179,37 @@ impl KernelRuntime {
                     updated_at_ms: now,
                 },
             );
-            let payload = serde_json::to_value(&dispatch).unwrap_or_else(|_| json!({}));
-            if !peer_online {
-                enqueue_outbox_item(
-                    cluster,
-                    PendingClusterOutboxItem {
-                        id: msg_id,
-                        target_node_id: target.to_string(),
-                        topic: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
-                        payload,
-                        created_at_ms: now,
-                    },
-                );
-            }
-            Ok((dispatch, peer_online))
+            let payload = serde_json::to_value(&dispatch)
+                .map_err(|error| KernelError::Invalid(format!("ticket dispatch serialization failed: {error}")))?;
+            // Persist delivery responsibility before any asynchronous send. The same durable
+            // outbox entry covers online, offline, and no-runtime callers.
+            enqueue_outbox_item(
+                cluster,
+                PendingClusterOutboxItem {
+                    id: msg_id,
+                    target_node_id: target.to_string(),
+                    topic: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
+                    payload,
+                    created_at_ms: now,
+                },
+            );
+            Ok(dispatch)
         })?;
 
         self.try_persist_cluster_state()?;
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
 
-        if peer_online && tokio::runtime::Handle::try_current().is_ok() {
+        if tokio::runtime::Handle::try_current().is_ok() {
             let rt = Arc::clone(self);
-            let target_s = target.to_string();
-            let dispatch_c = dispatch.clone();
+            let target = target.to_string();
             tokio::spawn(async move {
-                let payload = serde_json::to_value(&dispatch_c).unwrap_or_else(|_| json!({}));
-                if rt
-                    .send_remote_envelope(
-                        &target_s,
-                        CLUSTER_TICKET_DISPATCH_PROTOCOL,
-                        payload.clone(),
-                        "reliable",
-                    )
-                    .await
-                    .is_err()
-                {
-                    rt.mutate_cluster(|cluster| {
-                        enqueue_outbox_item(
-                            cluster,
-                            PendingClusterOutboxItem {
-                                id: dispatch_c.message_id.clone(),
-                                target_node_id: target_s,
-                                topic: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
-                                payload,
-                                created_at_ms: now_epoch_ms(),
-                            },
-                        );
-                    });
-                    rt.persist_cluster_state();
-                }
+                rt.flush_cluster_outbox_for_peer(&target).await;
             });
         }
 
         Ok(json!({
             "ok": true,
-            "queuedForReconnect": !peer_online,
+            "queuedForReconnect": true,
             "dispatch": dispatch,
         }))
     }
@@ -323,7 +294,7 @@ impl KernelRuntime {
         // Delivery facts read Task and Ticket state. Capture them before taking the Cluster
         // write lock, because RuntimeState owns both stores and nested reads would deadlock.
         let (delivery_outcome, review_receipt, delivery_proof) = cluster_ticket_delivery_facts(self, &rec, status)?;
-        let (report, origin_online) = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
+        let report = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
             let current = cluster
                 .remote_tickets
                 .get(&rec.ticket_id)
@@ -355,64 +326,34 @@ impl KernelRuntime {
                 sent_at_ms: now,
             };
             apply_ticket_report(cluster, &report, now).map_err(KernelError::Invalid)?;
-            let origin_online = cluster
-                .peers
-                .get(&rec.issuer_node_id)
-                .map(|p| p.online)
-                .unwrap_or(false);
-            if !origin_online {
-                let payload = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
-                enqueue_outbox_item(
-                    cluster,
-                    PendingClusterOutboxItem {
-                        id: msg_id,
-                        target_node_id: rec.issuer_node_id.clone(),
-                        topic: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
-                        payload,
-                        created_at_ms: now,
-                    },
-                );
-            }
-            Ok((report, origin_online))
+            let payload = serde_json::to_value(&report)
+                .map_err(|error| KernelError::Invalid(format!("ticket report serialization failed: {error}")))?;
+            enqueue_outbox_item(
+                cluster,
+                PendingClusterOutboxItem {
+                    id: msg_id,
+                    target_node_id: rec.issuer_node_id.clone(),
+                    topic: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
+                    payload,
+                    created_at_ms: now,
+                },
+            );
+            Ok(report)
         })?;
         self.try_persist_cluster_state()?;
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
 
-        if origin_online && tokio::runtime::Handle::try_current().is_ok() {
+        if tokio::runtime::Handle::try_current().is_ok() {
             let rt = Arc::clone(self);
-            let report_c = report.clone();
+            let target = report.origin_node_id.clone();
             tokio::spawn(async move {
-                let payload = serde_json::to_value(&report_c).unwrap_or_else(|_| json!({}));
-                if rt
-                    .send_remote_envelope(
-                        &report_c.origin_node_id,
-                        CLUSTER_TICKET_REPORT_PROTOCOL,
-                        payload.clone(),
-                        "reliable",
-                    )
-                    .await
-                    .is_err()
-                {
-                    rt.mutate_cluster(|cluster| {
-                        enqueue_outbox_item(
-                            cluster,
-                            PendingClusterOutboxItem {
-                                id: report_c.message_id.clone(),
-                                target_node_id: report_c.origin_node_id.clone(),
-                                topic: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
-                                payload,
-                                created_at_ms: now_epoch_ms(),
-                            },
-                        );
-                    });
-                    rt.persist_cluster_state();
-                }
+                rt.flush_cluster_outbox_for_peer(&target).await;
             });
         }
 
         Ok(json!({
             "ok": true,
-            "queuedForReconnect": !origin_online,
+            "queuedForReconnect": true,
             "report": report,
         }))
     }
@@ -616,28 +557,25 @@ impl KernelRuntime {
 
     /// Flushes queued `pending_outbox` items for a peer once it reconnects.
     pub(crate) async fn flush_cluster_outbox_for_peer(&self, peer_node_id: &str) {
-        let items = self.mutate_cluster(|cluster| drain_outbox_for_peer(cluster, peer_node_id));
+        let items: Vec<_> = self.read_cluster().pending_outbox.iter()
+            .filter(|item| item.target_node_id == peer_node_id)
+            .cloned()
+            .collect();
         if items.is_empty() {
             return;
         }
-        let mut failed = Vec::new();
         for item in items {
             if self
                 .send_remote_envelope(&item.target_node_id, &item.topic, item.payload.clone(), "reliable")
                 .await
-                .is_err()
+                .is_ok()
             {
-                failed.push(item);
+                self.mutate_cluster(|cluster| {
+                    cluster.pending_outbox.retain(|pending| pending.id != item.id);
+                });
+                self.persist_cluster_state();
             }
         }
-        if !failed.is_empty() {
-            self.mutate_cluster(|cluster| {
-                for item in failed {
-                    enqueue_outbox_item(cluster, item);
-                }
-            });
-        }
-        self.persist_cluster_state();
     }
 
     pub(crate) async fn relay_cluster_envelope_to_peers(&self, env: &ClusterEnvelope) {

@@ -721,20 +721,26 @@ fn zterm_on_ticket_create(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Valu
     Ok(())
 }
 
-fn finish_remote_ticket(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value, rejected: bool) {
+fn finish_remote_ticket(
+    rt: &Arc<KernelRuntime>,
+    sender_dev: &str,
+    body: &Value,
+    rejected: bool,
+) -> Result<(), KernelError> {
     let origin_tkt = zterm_str(body, "originTicketId").unwrap_or("");
     if !origin_tkt.is_empty() {
         let summary = zterm_str(body, "summary").unwrap_or("远端节点已结案");
-        let _ = rt.resolve_or_reject_ticket(origin_tkt, &format!("remote:{sender_dev}"), rejected, summary);
+        rt.resolve_or_reject_ticket(origin_tkt, &format!("remote:{sender_dev}"), rejected, summary)?;
     }
+    Ok(())
 }
 
-fn zterm_on_ticket_resolved(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
-    finish_remote_ticket(rt, sender_dev, body, false);
+fn zterm_on_ticket_resolved(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) -> Result<(), KernelError> {
+    finish_remote_ticket(rt, sender_dev, body, false)
 }
 
-fn zterm_on_ticket_rejected(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
-    finish_remote_ticket(rt, sender_dev, body, true);
+fn zterm_on_ticket_rejected(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) -> Result<(), KernelError> {
+    finish_remote_ticket(rt, sender_dev, body, true)
 }
 
 fn zterm_on_comm_send(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
@@ -835,8 +841,8 @@ pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
     zterm_topic("provider.error", "zterm_authenticated_peer", zterm_on_provider_error),
     zterm_topic("workspace.sync", "zterm_authenticated_peer", zterm_on_workspace_sync),
     zterm_receipt_topic("ticket.create", "zterm_project_scope_gate", zterm_on_ticket_create),
-    zterm_topic("ticket.resolved", "zterm_origin_ticket_gate", zterm_on_ticket_resolved),
-    zterm_topic("ticket.rejected", "zterm_origin_ticket_gate", zterm_on_ticket_rejected),
+    zterm_receipt_topic("ticket.resolved", "zterm_origin_ticket_gate", zterm_on_ticket_resolved),
+    zterm_receipt_topic("ticket.rejected", "zterm_origin_ticket_gate", zterm_on_ticket_rejected),
     zterm_topic("comm.send", "zterm_explicit_target_coercion", zterm_on_comm_send),
     zterm_topic("remote.ask_ceo", "zterm_explicit_target_coercion", zterm_on_comm_send),
     zterm_topic(ZTERM_HTTP_REQ_TOPIC, "zterm_local_bearer_tunnel", zterm_on_http_tunnel_req),
@@ -851,8 +857,8 @@ mod tests {
     use ha_config::{resolve_kernel_config, ConfigOverrides};
     use std::collections::BTreeSet;
 
-    #[test]
-    fn cross_machine_ticket_round_trip_uses_receipt_routes_and_replays_once() {
+    #[tokio::test]
+    async fn cross_machine_ticket_round_trip_uses_receipt_routes_and_replays_once() {
         let ceo_dir = std::env::temp_dir().join(format!("ha-cluster-ceo-{}", Uuid::new_v4().simple()));
         let pres_dir = std::env::temp_dir().join(format!("ha-cluster-pres-{}", Uuid::new_v4().simple()));
         let project_dir = pres_dir.join("workspace");
@@ -880,15 +886,36 @@ mod tests {
         let dispatch = dispatched["dispatch"].clone();
         let dispatch_topic = ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL;
         assert!(pres.dispatch_zterm_topic_message(dispatch_topic, "ceo-node", &dispatch).unwrap());
+        let local_ticket_id = pres.cluster_status().remote_tickets["origin-ticket-1"]
+            .local_task_id.clone().expect("accepted dispatch must retain local Ticket identity");
         assert!(ceo.dispatch_zterm_topic_message(dispatch_topic, "unexpected-node", &dispatch).is_err());
-        let returned = pres.send_cross_machine_ticket_report("origin-ticket-1", "blocked", "Remote verification needs user input", Some("Missing local SDK".into())).unwrap();
-        let report = returned["report"].clone();
+        let cluster_path = pres_dir.join("cluster-state.json");
+        let cluster_backup = pres_dir.join("cluster-state.test-backup");
+        std::fs::rename(&cluster_path, &cluster_backup).unwrap();
+        std::fs::create_dir(&cluster_path).unwrap();
+        assert!(pres.resolve_or_reject_ticket(
+            &local_ticket_id,
+            "remote:pres-node",
+            false,
+            "Structured result whose durable report write must fail",
+        ).is_err(), "structured callback persistence failure must reach the resolver");
+        std::fs::remove_dir(&cluster_path).unwrap();
+        std::fs::rename(&cluster_backup, &cluster_path).unwrap();
+        let report = pres.cluster_status().pending_outbox.iter()
+            .find(|item| item.topic == ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL)
+            .expect("failed structured callback must retain its report for recovery")
+            .payload.clone();
         let report_topic = ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL;
         assert!(ceo.dispatch_zterm_topic_message(report_topic, "pres-node", &report).unwrap());
         assert!(ceo.dispatch_zterm_topic_message(report_topic, "pres-node", &report).unwrap());
         assert!(ceo.dispatch_zterm_topic_message(report_topic, "unexpected-node", &report).is_err());
+        assert!(ceo.dispatch_zterm_topic_message(
+            "ticket.resolved",
+            "pres-node",
+            &json!({"originTicketId":"missing-ticket","summary":"legacy callback must expose settlement failure"}),
+        ).is_err(), "legacy completion receipt must propagate receive-side settlement errors");
         assert_eq!(ceo.cluster_status().remote_tickets["origin-ticket-1"].status,
-            ha_operators::cluster_op::CrossMachineTicketStatus::Blocked);
+            ha_operators::cluster_op::CrossMachineTicketStatus::Completed);
         drop((ceo, pres));
         std::fs::remove_dir_all(ceo_dir).unwrap();
         std::fs::remove_dir_all(pres_dir).unwrap();

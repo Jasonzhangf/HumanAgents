@@ -69,6 +69,12 @@ async fn remote_engineering_delivery_returns_to_origin_once_and_recovers_report_
         .clone();
     let workspace = remote.create_workspace("remote-work", remote_root.to_str().unwrap());
     let project_id = workspace.projects[0].id.clone();
+    let peer_snapshot = remote.build_local_infra_envelope(
+        ha_operators::cluster_op::ClusterEnvelopeKind::InfraSyncSnapshot,
+        Some("origin".into()),
+    );
+    origin.receive_cluster_envelope(peer_snapshot).unwrap();
+    assert!(origin.cluster_status().peers.get("executor").is_some_and(|peer| peer.online));
     let origin_feature = origin
         .create_bug(
             Some(&origin_project),
@@ -126,6 +132,17 @@ async fn remote_engineering_delivery_returns_to_origin_once_and_recovers_report_
             Some("flow-remote-origin-ticket".into()),
         )
         .unwrap();
+    assert!(origin.cluster_status().pending_outbox.iter().any(|item| {
+        item.topic == ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL
+            && item.payload.get("ticketId").and_then(Value::as_str)
+                == Some("flow-remote-origin-ticket")
+    }), "online dispatch must persist its original message in outbox before attempting delivery");
+    tokio::task::yield_now().await;
+    assert!(origin.cluster_status().pending_outbox.iter().any(|item| {
+        item.topic == ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL
+            && item.payload.get("ticketId").and_then(Value::as_str)
+                == Some("flow-remote-origin-ticket")
+    }), "failed immediate delivery must retain the exact dispatch for reconnect recovery");
 
     let origin_ticket = origin
         .list_structured_tickets(None)
@@ -270,12 +287,28 @@ async fn remote_engineering_delivery_returns_to_origin_once_and_recovers_report_
     assert!(missing_sender_report.is_err(),
         "sender must read and validate the actual report file before creating a completed return");
 
-    let remote_report = remote.send_cross_machine_ticket_report(
+    remote.receive_cluster_envelope(origin.build_local_infra_envelope(
+        ha_operators::cluster_op::ClusterEnvelopeKind::CeoHeartbeat,
+        None,
+    )).unwrap();
+    let remote_report_result = remote.send_cross_machine_ticket_report(
         "flow-remote-origin-ticket",
         "completed",
         "Remote change built, verified, and independently reviewed",
         None,
-    ).unwrap()["report"].clone();
+    ).unwrap();
+    assert!(remote.cluster_status().pending_outbox.iter().any(|item| {
+        item.topic == ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL
+            && item.payload.get("messageId").and_then(Value::as_str)
+                == remote_report_result["report"]["messageId"].as_str()
+    }), "online structured report must persist its original message before attempting delivery");
+    tokio::task::yield_now().await;
+    assert!(remote.cluster_status().pending_outbox.iter().any(|item| {
+        item.topic == ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL
+            && item.payload.get("messageId").and_then(Value::as_str)
+                == remote_report_result["report"]["messageId"].as_str()
+    }), "failed immediate report delivery must retain the exact report for reconnect recovery");
+    let remote_report = remote_report_result["report"].clone();
     let mut wrong_version: ha_operators::cluster_op::ClusterTicketReport =
         serde_json::from_value(remote_report.clone()).unwrap();
     wrong_version.message_id.push_str("-wrong-version");
