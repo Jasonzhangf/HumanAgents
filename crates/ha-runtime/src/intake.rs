@@ -1,6 +1,6 @@
 use crate::CreateTrustLevel;
 use crate::KernelRuntime;
-use ha_operators::intake_op::ExplicitIntakeDecision;
+use ha_operators::intake_op::{self, ChatRoute, ExplicitIntakeDecision, IntakeFailure, IntakeParseResult};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     ImageAttachment, KernelError, ModelRequest, TaskStatus,
@@ -19,17 +19,32 @@ impl KernelRuntime {
         images: Vec<ImageAttachment>,
         provider_id: Option<String>,
     ) -> Result<Value, KernelError> {
+        let agent = intake_op::chat_agent(eff_agent)?;
+        let proj_cwd = self.find_project_cwd(project_id);
+        intake_op::allow_project_route(&agent, project_id, proj_cwd.is_some())?;
+        self.dispatch_project_chat(&agent.canonical, project_id, proj_cwd, directive, images, provider_id)
+    }
+
+    fn dispatch_project_chat(
+        self: &Arc<Self>,
+        eff_agent: &str,
+        project_id: &str,
+        proj_cwd: Option<String>,
+        directive: &str,
+        images: Vec<ImageAttachment>,
+        provider_id: Option<String>,
+    ) -> Result<Value, KernelError> {
         let target_explicit =
             ha_types::agent_key_for_project(project_id, ha_types::ConsoleAgentRole::Explicit);
-        let proj_cwd = self.find_project_cwd(project_id);
         let caller_label = ha_types::display_name_for_agent_key(eff_agent);
-        self.append_chat(
+        self.append_chat_with_delivery_id(
             "user",
             &format!("[来自 {caller_label} 路由] {directive}"),
             Some(&target_explicit),
             None,
             &images,
-        );
+            None,
+        )?;
         // Strictly obey the cross-project encapsulation boundary: land on `<project>:explicit`,
         // keeping `eff_agent` as `creator_id` so `<project>:explicit` dispatches internally and reports back.
         let created = self.create_task(
@@ -48,16 +63,14 @@ impl KernelRuntime {
             true,
             CreateTrustLevel::Internal,
         )?;
-        self.append_chat(
+        self.append_chat_with_delivery_id(
             "system",
-            &format!(
-                "已路由至项目「{project_id}」的显式 Agent（{target_explicit}），任务 {} 由对方显式 Agent 自行拆解派发",
-                created.snapshot.task_id
-            ),
+            "已交给目标项目的显式助手处理。",
             Some(eff_agent),
             Some(&created.snapshot.task_id),
             &[],
-        );
+            None,
+        )?;
         Ok(json!({
             "decision": {
                 "kind": "route_project",
@@ -329,26 +342,14 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let eff_agent = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
-        // Strict User-Entry Boundary: non-interactive agents (Implicit / Memory) MUST NEVER accept
-        // direct user chat or commands; direct user input enters through CEO / Project Explicit / Project Auditor.
-        let eff_role_guard = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
-        if !matches!(
-            eff_role_guard,
-            ha_types::ConsoleAgentRole::Ceo
-                | ha_types::ConsoleAgentRole::Explicit
-                | ha_types::ConsoleAgentRole::Auditor
-        ) {
-            let pid = ha_types::project_id_from_agent_key(eff_agent);
-            let explicit_role = if ha_types::is_global_project(pid) {
-                ha_types::ConsoleAgentRole::Ceo
-            } else {
-                ha_types::ConsoleAgentRole::Explicit
-            };
-            let explicit_key = ha_types::sibling_agent_key(eff_agent, explicit_role);
-            return Err(KernelError::Invalid(format!(
-                "角色入口红线：非显式 Agent（{eff_agent}）不接受用户直接对话或命令入口，所有入口与出口均归属派发方（{explicit_key}）。请向 {explicit_key} 发送指令。"
-            )));
+        let agent = intake_op::chat_agent(agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY))?;
+        let eff_agent = agent.canonical.as_str();
+        let route = intake_op::chat_route(mode, self.is_agent_busy_for_user_input(eff_agent))?;
+        let target = task_id.map(|id| self.get_task(id).ok_or(IntakeFailure::Forbidden)).transpose()?;
+        if let Some(t) = &target {
+            if !self.task_belongs_to_project(&t.snapshot, &agent.project_id) {
+                return Err(IntakeFailure::Forbidden.into());
+            }
         }
         // Single authoritative FSM gate (`TaskOp::AcceptHumanReply`):
         // only match tasks genuinely waiting on human input (`requires_human == true` or
@@ -457,301 +458,156 @@ impl KernelRuntime {
             }
         }
 
-        let explicit_steer_mode = mode
-            .map(|m| m.trim().eq_ignore_ascii_case("steer"))
-            .unwrap_or(false);
-        let explicit_queue_mode = mode
-            .map(|m| m.trim().eq_ignore_ascii_case("queue"))
-            .unwrap_or(false);
-        let is_flush_mode = mode
-            .map(|m| m.trim().eq_ignore_ascii_case("flush"))
-            .unwrap_or(false);
-        let agent_busy = self.is_agent_busy_for_user_input(eff_agent);
-
-        // Human-Only Composer Queue Law:
-        // `queued_prompts` (Q) is STRICTLY for interactive human UI composer submissions that
-        // explicitly pass `mode = "queue"`. All inter-task, CLI (`humanagent-rs send`), patrol,
-        // and agent-to-agent messages (where `mode` is None or "steer") MUST steer directly when
-        // the target agent is busy instead of piling up in the human composer queue.
-        if !is_flush_mode && !explicit_steer_mode && agent_busy && explicit_queue_mode {
+        if route == ChatRoute::Queue {
+            if target.as_ref().is_some_and(|t| !intake_op::can_steer(&agent, &t.snapshot)) {
+                return Err(IntakeFailure::Forbidden.into());
+            }
             let item = self.enqueue_user_prompt(eff_agent, text, images, provider_id, task_id)?;
             return Ok(json!({
                 "decision": { "kind": "queued", "queuedItem": item },
                 "queuedItem": item
             }));
         }
-
-        let effective_steer =
-            explicit_steer_mode || (!is_flush_mode && !explicit_queue_mode && agent_busy);
-        let resolved_steer_tid = if effective_steer {
-            task_id.map(ToString::to_string).or_else(|| {
-                self.list_tasks_for_agent(Some(eff_agent))
-                    .into_iter()
-                    .find(|t| {
-                        ha_operators::fsm::effective_runtime_slot(&t.snapshot) == eff_agent
-                            && matches!(
-                                t.snapshot.status,
-                                TaskStatus::Running
-                                    | TaskStatus::Waiting
-                                    | TaskStatus::Queued
-                                    | TaskStatus::Created
-                            )
-                    })
-                    .map(|t| t.snapshot.task_id)
-            })
+        // The composer sends steer even when idle. With no named or live target this
+        // is a new request. Named targets go through the same gate as model routes.
+        let steer_tid = task_id.map(str::to_owned).or_else(|| {
+            if route != ChatRoute::Steer {
+                return None;
+            }
+            self.list_tasks_for_agent(Some(eff_agent))
+                .into_iter()
+                .find(|t| {
+                    ha_operators::fsm::effective_runtime_slot(&t.snapshot) == eff_agent
+                        && t.snapshot.status.is_live()
+                        && intake_op::can_steer(&agent, &t.snapshot)
+                })
+                .map(|t| t.snapshot.task_id)
+        });
+        let parsed = if let Some(tid) = steer_tid {
+            IntakeParseResult {
+                decision: ExplicitIntakeDecision::RouteTask {
+                    task_id: tid,
+                    action: "steer".into(),
+                    directive: text.into(),
+                },
+                session_title: None,
+            }
+        } else if self.config.provider_mode == "fake" {
+            let simple = text.contains(['?', '？']) && !text.contains("[retry]") && !text.contains("[ask]");
+            IntakeParseResult {
+                decision: if simple {
+                    ExplicitIntakeDecision::Answer { answer: format!("已直接回答：{text}") }
+                } else {
+                    ExplicitIntakeDecision::Dispatch {
+                        title: text.chars().take(60).collect(),
+                        directive: text.into(),
+                        target_agent_key: None,
+                    }
+                },
+                session_title: None,
+            }
         } else {
-            None
+            self.run_real_intake(eff_agent, text, &images).await?
         };
-        let chat_bind_tid = resolved_steer_tid.as_deref().or(task_id);
-        if delivery_event_id.is_some() {
-            self.append_chat_with_delivery_id(
-                "user",
-                text,
-                Some(eff_agent),
-                chat_bind_tid,
-                &images,
-                delivery_event_id,
-            )?;
-        } else {
-            self.append_chat("user", text, Some(eff_agent), chat_bind_tid, &images);
-        }
+        let task = match &parsed.decision {
+            ExplicitIntakeDecision::RouteTask { task_id, .. } => self.get_task(task_id),
+            _ => None,
+        };
+        let project = match &parsed.decision {
+            ExplicitIntakeDecision::RouteProject { project_id, .. } => self.find_project_cwd(project_id),
+            _ => None,
+        };
+        intake_op::authorize_intake(&agent, &parsed.decision, task.as_ref().map(|t| &t.snapshot), project.is_some(), self.is_active_ceo_node())?;
 
-        if let Some(stid) = resolved_steer_tid.as_deref() {
-            if self.get_task(stid).is_some() {
-                let t = self
-                    .steer_task_with_delivery_id(stid, text, images, delivery_event_id)
-                    .await?;
-                return Ok(json!({ "decision": { "kind": "steered", "taskId": stid }, "task": t }));
-            }
-        }
-
-        let eff_project_id = Some(ha_types::project_id_from_agent_key(eff_agent))
-            .filter(|pid| !pid.is_empty() && !ha_types::is_global_project(pid))
-            .map(ToString::to_string);
-
-        if self.config.provider_mode == "fake" {
-            let auto_name = ha_operators::intake_op::derive_auto_project_name(None, None, text);
-            if let (Some(pid), Some(name)) = (eff_project_id.as_deref(), auto_name.as_deref()) {
-                self.auto_rename_project_if_unlocked(pid, name);
-            }
-            let is_simple_qa = (text.contains('?') || text.contains('？'))
-                && !text.contains("[retry]")
-                && !text.contains("[ask]");
-            if is_simple_qa {
-                let ans = format!("已直接回答：{text}");
-                self.append_chat("assistant", &ans, Some(eff_agent), None, &[]);
-                return Ok(
-                    json!({ "decision": { "kind": "answer", "answer": ans }, "autoProjectName": auto_name }),
-                );
-            }
-        }
-
-        if let Some(tid) = task_id {
-            if self.get_task(tid).is_some() {
-                let t = self
-                    .steer_task_with_delivery_id(tid, text, images, delivery_event_id)
-                    .await?;
-                return Ok(json!({ "decision": { "kind": "steered", "taskId": tid }, "task": t }));
-            }
-        }
-
-        // Real-RCC Two-Tier Intake Routing (CEO -> Project Explicit -> Live/Historical/New Implicit)
-        if self.config.provider_mode != "fake" {
-            // Evict already-memorized completed checkpoints unrelated to this new request
-            let _ = self.evict_memorized_checkpoints_if_unrelated(eff_agent, text);
-            let parsed = self.run_real_intake(eff_agent, text, &images).await;
-            let auto_name = ha_operators::intake_op::derive_auto_project_name(
-                parsed.session_title.as_deref(),
-                None,
-                text,
-            );
-            if let (Some(pid), Some(name)) = (eff_project_id.as_deref(), auto_name.as_deref()) {
-                self.auto_rename_project_if_unlocked(pid, name);
-            }
-            let decision = parsed.decision;
-            match decision {
-                ExplicitIntakeDecision::Answer { answer } => {
-                    self.append_chat("assistant", &answer, Some(eff_agent), None, &[]);
-                    return Ok(
-                        json!({ "decision": { "kind": "answer", "answer": answer }, "autoProjectName": auto_name }),
-                    );
-                }
-                ExplicitIntakeDecision::RouteProject { project_id, .. } => {
-                    // Project Explicit Isolation: ONLY Global CEO may route cross-project.
-                    // A project-local Explicit Agent MUST handle/dispatch user requests strictly
-                    // within its own project and NEVER hijack into another project.
-                    let vis = ha_operators::fsm::lookup_scope_visibility(
-                        ha_types::ConsoleAgentRole::from_agent_key(eff_agent),
-                    );
-                    if vis.can_route_cross_project
-                        && eff_project_id.as_deref() != Some(project_id.as_str())
-                    {
-                        return self.route_to_project_explicit(
-                            eff_agent,
-                            &project_id,
-                            text,
-                            images,
-                            chosen_provider,
-                        );
-                    }
-                    // Non-CEO Explicit or same-project target: dispatch locally on `eff_agent`.
-                }
-                ExplicitIntakeDecision::RouteTask {
-                    task_id: target_tid,
-                    action,
-                    ..
-                } => {
-                    // When intake classifies the user's message as steering a currently live task
-                    // owned by this Explicit/CEO agent, preempt & steer that task immediately so
-                    // the agent stops its obsolete path and updates its plan.
-                    // Never hijack an `:implicit` task from an `:explicit` chat.
-                    let can_steer_target = action.eq_ignore_ascii_case("steer")
-                        && self
-                            .get_task(&target_tid)
-                            .map(|t| {
-                                let same_agent = t.snapshot.agent_key.as_deref() == Some(eff_agent);
-                                let is_live = matches!(
-                                    t.snapshot.status,
-                                    TaskStatus::Created
-                                        | TaskStatus::Queued
-                                        | TaskStatus::Running
-                                        | TaskStatus::Waiting
-                                        | TaskStatus::Blocked
-                                );
-                                same_agent && is_live
-                            })
-                            .unwrap_or(false);
-                    if can_steer_target {
-                        let t = self.steer_task(&target_tid, text, images).await?;
-                        return Ok(json!({
-                            "decision": { "kind": "steered", "taskId": target_tid },
-                            "task": t
-                        }));
-                    }
-                    // Concurrent Multi-Request & Strict Hierarchy Law:
-                    // Normal user chat targeting a non-steer / implicit / completed task lands on
-                    // the Explicit/CEO agent as its own concurrent task with the user's verbatim
-                    // input (never rewriting user input and never hijacking an `:implicit` task).
-                    let eff_target = eff_agent.to_string();
-                    let proj_id = eff_target.split(':').next().map(ToString::to_string);
-                    let proj_cwd = proj_id
-                        .as_deref()
-                        .and_then(|pid| self.find_project_cwd(pid));
-                    let title: String = text.chars().take(60).collect();
-                    // Contract 1: Normal user chat intake NEVER auto-mints a synthetic Ticket.
-                    let created = self.create_task(
-                        TaskCreateInput {
-                            title,
-                            directive: text.to_string(),
-                            project_id: proj_id,
-                            ticket_id: None,
-                            creator_id: Some("user".to_string()),
-                            initial_owner: Some(eff_target.clone()),
-                            agent_key: Some(eff_target),
-                            workspace_cwd: proj_cwd,
-                            provider_id: chosen_provider,
-                            images,
-                            ..Default::default()
-                        },
-                        true,
-                        CreateTrustLevel::Internal,
-                    )?;
-                    return Ok(json!({
-                        "decision": { "kind": "dispatch", "referencedTaskId": target_tid },
-                        "task": created
-                    }));
-                }
-                ExplicitIntakeDecision::Relay { question } => {
-                    let created = self.create_task(
-                        TaskCreateInput {
-                            title: text.chars().take(60).collect(),
-                            directive: text.to_string(),
-                            agent_key: Some(eff_agent.to_string()),
-                            images,
-                            ..Default::default()
-                        },
-                        false,
-                        CreateTrustLevel::Internal,
-                    )?;
-                    let _ = self.escalate_task_blocked_with_options_ex(
-                        &created.snapshot.task_id,
-                        ha_types::ApprovalKind::Feedback,
-                        &question,
-                        &[],
-                        eff_agent,
-                        false,
-                        None,
-                    );
-                    self.append_chat(
-                        "assistant",
-                        &question,
-                        Some(eff_agent),
-                        Some(&created.snapshot.task_id),
-                        &[],
-                    );
-                    return Ok(json!({
-                        "decision": { "kind": "relay", "question": question },
-                        "task": self.get_task(&created.snapshot.task_id)
-                    }));
-                }
-                ExplicitIntakeDecision::Dispatch {
-                    title,
-                    directive: _,
-                    target_agent_key: _,
-                } => {
-                    // Strict Human -> Explicit/CEO -> Implicit Hierarchy:
-                    // Preserve user input verbatim without LLM rewriting.
-                    let eff_target = eff_agent.to_string();
-                    let proj_id = eff_target.split(':').next().map(ToString::to_string);
-                    let proj_cwd = proj_id
-                        .as_deref()
-                        .and_then(|pid| self.find_project_cwd(pid));
-                    let created = self.create_task(
-                        TaskCreateInput {
-                            title,
-                            directive: text.to_string(),
-                            project_id: proj_id,
-                            creator_id: Some("user".to_string()),
-                            initial_owner: Some(eff_target.clone()),
-                            agent_key: Some(eff_target),
-                            workspace_cwd: proj_cwd,
-                            provider_id: chosen_provider,
-                            images,
-                            delivery_event_id: delivery_event_id.map(ToString::to_string),
-                            ..Default::default()
-                        },
-                        true,
-                        CreateTrustLevel::Internal,
-                    )?;
-                    return Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }));
-                }
-            }
-        }
-
-        let fallback_target = eff_agent.to_string();
-        let fallback_proj = fallback_target.split(':').next().map(ToString::to_string);
-        let fallback_cwd = fallback_proj
-            .as_deref()
-            .and_then(|pid| self.find_project_cwd(pid));
-        let created = self.create_task(
-            TaskCreateInput {
-                title: text.chars().take(60).collect(),
-                directive: text.to_string(),
-                project_id: fallback_proj,
-                creator_id: Some("user".to_string()),
-                initial_owner: Some(fallback_target.clone()),
-                agent_key: Some(fallback_target),
-                workspace_cwd: fallback_cwd,
-                provider_id: chosen_provider,
-                images,
-                delivery_event_id: delivery_event_id.map(ToString::to_string),
-                ..Default::default()
-            },
-            true,
-            CreateTrustLevel::Internal,
+        // A FIFO projection is a delivery receipt. Never publish one for a rejected decision.
+        self.append_chat_with_delivery_id(
+            "user", text, Some(eff_agent), task.as_ref().map(|t| t.snapshot.task_id.as_str()),
+            &images, delivery_event_id,
         )?;
-        Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }))
+
+        let auto_name = if task.is_some() {
+            None
+        } else {
+            if self.config.provider_mode != "fake" {
+                self.evict_memorized_checkpoints_if_unrelated(eff_agent, text);
+            }
+            let name = intake_op::derive_auto_project_name(parsed.session_title.as_deref(), None, text);
+            if !agent.is_global {
+                if let Some(name) = name.as_deref() {
+                    self.auto_rename_project_if_unlocked(&agent.project_id, name);
+                }
+            }
+            name
+        };
+        match parsed.decision {
+            ExplicitIntakeDecision::Answer { answer } => {
+                self.append_chat_with_delivery_id("assistant", &answer, Some(eff_agent), None, &[], None)?;
+                Ok(json!({ "decision": { "kind": "answer", "answer": answer }, "autoProjectName": auto_name }))
+            }
+            ExplicitIntakeDecision::RouteProject { project_id, .. } => {
+                self.dispatch_project_chat(eff_agent, &project_id, project, text, images, chosen_provider)
+            }
+            ExplicitIntakeDecision::Relay { args } => {
+                let created = self.create_task(
+                    TaskCreateInput {
+                        title: text.chars().take(60).collect(),
+                        directive: text.to_string(),
+                        project_id: Some(agent.project_id),
+                        agent_key: Some(eff_agent.to_string()),
+                        initial_owner: Some(eff_agent.to_string()),
+                        provider_id: chosen_provider,
+                        images,
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )?;
+                let tid = &created.snapshot.task_id;
+                let result = self.invoke_kernel_tool_http(tid, "ask.user", args).await?;
+                if !result.ok {
+                    return Err(IntakeFailure::Forbidden.into());
+                }
+                let waiting = self.get_task(tid).ok_or(IntakeFailure::Forbidden)?;
+                let approval = waiting.snapshot.pending_approval.as_ref().ok_or(IntakeFailure::Forbidden)?;
+                let question = &approval.reason;
+                if approval.requires_human {
+                    self.append_chat_with_delivery_id(
+                        "assistant", question, Some(eff_agent), Some(tid), &[], None,
+                    )?;
+                }
+                Ok(json!({ "decision": { "kind": "relay", "question": question }, "task": waiting }))
+            }
+            ExplicitIntakeDecision::Dispatch { title, .. } => {
+                // Keep the original user input and land on the interactive agent.
+                let created = self.create_task(
+                    TaskCreateInput {
+                        title,
+                        directive: text.to_string(),
+                        workspace_cwd: self.find_project_cwd(&agent.project_id),
+                        project_id: Some(agent.project_id),
+                        creator_id: Some("user".to_string()),
+                        initial_owner: Some(eff_agent.to_string()),
+                        agent_key: Some(eff_agent.to_string()),
+                        provider_id: chosen_provider,
+                        images,
+                        delivery_event_id: delivery_event_id.map(ToString::to_string),
+                        ..Default::default()
+                    },
+                    true,
+                    CreateTrustLevel::Internal,
+                )?;
+                Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }))
+            }
+            ExplicitIntakeDecision::Rejected(reason) => Err(reason.into()),
+            ExplicitIntakeDecision::RouteTask { task_id, .. } => {
+                let steered = self
+                    .steer_task_with_delivery_id(&task_id, text, images, delivery_event_id)
+                    .await?;
+                Ok(json!({ "decision": { "kind": "steered", "taskId": task_id }, "task": steered }))
+            }
+        }
     }
+
 
     pub fn build_intake_context_reference(&self, agent_key: &str) -> String {
         use ha_operators::context_op::layers::{INTAKE_RECENT, INTAKE_CHARS, INTAKE_TASKS};
@@ -872,7 +728,7 @@ impl KernelRuntime {
         agent_key: &str,
         text: &str,
         images: &[ImageAttachment],
-    ) -> ha_operators::intake_op::IntakeParseResult {
+    ) -> Result<IntakeParseResult, KernelError> {
         let vis = ha_operators::fsm::lookup_scope_visibility(
             ha_types::ConsoleAgentRole::from_agent_key(agent_key),
         );
@@ -889,19 +745,16 @@ impl KernelRuntime {
              - If request needs execution or routing/dispatch within this agent's own scope (DEFAULT for all actionable user requests) -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - Only if user explicitly asks to cancel/correct a specific running task's exact topic -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
-             - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}"
+             - Only when human input is required, explicitly request ask.user: {{\"kind\":\"relay\",\"ask.user\":{{\"question\":\"...\",\"options\":[\"...\",\"...\"],{approval_fields}}},\"sessionTitle\":\"...\"}}. Fill every field yourself with 2-4 actionable options.",
+             approval_fields = ha_operators::escalation_op::HUMAN_APPROVAL_BRIEF_FIELDS_TABLE.iter()
+                 .map(|spec| format!(r#""{}":"...""#, spec.arg_key))
+                 .collect::<Vec<_>>().join(",")
         );
         let dynamic_ref = self.build_intake_context_reference(agent_key);
-        let (live_endpoint, live_provider_id, live_key_id) =
-            match self.resolve_live_intake_endpoint_with_meta(agent_key).await {
-                Ok(tuple) => tuple,
-                Err(err_msg) => {
-                    return ha_operators::intake_op::IntakeParseResult {
-                        decision: ExplicitIntakeDecision::Answer { answer: err_msg },
-                        session_title: None,
-                    };
-                }
-            };
+        let (live_endpoint, live_provider_id, live_key_id) = self
+            .resolve_live_intake_endpoint_with_meta(agent_key)
+            .await
+            .map_err(|_| IntakeFailure::Endpoint)?;
         use ha_operators::context_op::layers::{Layers, Layer, INTAKE_LAYERS};
         let mut layers = Layers::default();
         layers.put(Layer::System, static_sys, vec![]);
@@ -955,19 +808,10 @@ impl KernelRuntime {
                         raw_response_tail: Vec::new(),
                     },
                 );
-                let msg = format!(
-                    "上游模型路由暂时失败（{}）：{}{}",
-                    e.code,
-                    e.message,
-                    sample_path
-                        .as_deref()
-                        .map(|p| format!("\n错误样本已保存：{p}"))
-                        .unwrap_or_default()
-                );
-                return ha_operators::intake_op::IntakeParseResult {
-                    decision: ExplicitIntakeDecision::Answer { answer: msg },
-                    session_title: None,
-                };
+                if sample_path.is_none() {
+                    eprintln!("[intake] 无法保存模型请求错误样本");
+                }
+                return Err(IntakeFailure::Upstream.into());
             }
         };
         let parsed = ha_operators::intake_op::parse_intake_result(&raw_text, text);
@@ -984,13 +828,15 @@ impl KernelRuntime {
                 "response".into(),
                 json!({ "text": raw_text, "usage": usage }),
             );
-            let _ = self.store.append(
+            if let Err(err) = self.store.append(
                 &self.agent_debug_trace_path(agent_key),
                 "debug.exchange",
                 dbg,
-            );
+            ) {
+                eprintln!("[intake] 无法记录调试信息：{err}");
+            }
         }
-        parsed
+        Ok(parsed)
     }
 }
 
