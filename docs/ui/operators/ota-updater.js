@@ -8,7 +8,7 @@
  * - Lets the user choose when to click Restart, warning transparently if active tasks are running.
  */
 
-import { apiClient } from '../api/client.js';
+import { apiClient, buildDaemonUrl, createNodeClient } from '../api/client.js';
 
 let _bound = false;
 let _applying = false;
@@ -27,7 +27,7 @@ function renderPill(buttonEl) {
   if (_applying) {
     buttonEl.classList.remove('hidden');
     buttonEl.disabled = true;
-    buttonEl.textContent = '正在重启更新...';
+    buttonEl.textContent = '重启中，正在自动重连…';
     return;
   }
 
@@ -58,15 +58,70 @@ function renderPill(buttonEl) {
   }
 }
 
-async function waitForDaemonRecovered(timeoutMs = 25000) {
-  const deadline = Date.now() + timeoutMs;
-  await new Promise((r) => setTimeout(r, 1200));
-  while (Date.now() < deadline) {
-    const data = await apiClient.getHealth();
-    if (data?.ok) return true;
-    await new Promise((r) => setTimeout(r, 650));
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const RECOVERY_DELAYS_MS = [1200, 1600, 2000, 2400, 2800, 3200, 3600, 4000, 4500, 5000];
+const NODE_CHANGED = '节点已切换，无法确认原节点的更新结果。';
+
+function checkTarget(target) {
+  if (buildDaemonUrl('/') !== target) throw new Error(NODE_CHANGED);
+}
+
+async function waitForDaemonRecovered(started, releaseId, target, probe) {
+  // Activation writes the manifest before the old process exits. Only a runtime
+  // started after submission can have an uptime within this elapsed interval.
+  for (const ms of RECOVERY_DELAYS_MS) {
+    checkTarget(target);
+    await delay(ms);
+    checkTarget(target);
+    const elapsed = performance.now() - started;
+    try {
+      const live = await apiClient.getLiveness(probe);
+      checkTarget(target);
+      if (!live?.ok || !Number.isSafeInteger(live.uptimeMs) || live.uptimeMs < 0 || live.uptimeMs > elapsed) continue;
+      const status = await apiClient.getDaemonUpdateStatus(probe);
+      checkTarget(target);
+      if (status?.ok && status.currentReleaseId === releaseId) return status;
+    } catch (error) {
+      checkTarget(target);
+      if (!(error instanceof TypeError || error.name === 'TimeoutError' || error.name === 'AbortError' || error.status >= 500)) throw error;
+    }
   }
-  return false;
+  throw new Error('等待超时，尚未确认节点已重启并运行新版本。');
+}
+
+function showOtaDialog(title, message, confirm = false) {
+  const modal = document.createElement('div');
+  modal.id = 'ha-ota-dialog';
+  modal.className = 'changes-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', title);
+  modal.innerHTML = `
+    <div class="changes-modal-backdrop"></div>
+    <div class="ws-modal-dialog">
+      <div class="changes-modal-header"><strong></strong></div>
+      <div class="ws-modal-form">
+        <div role="status"></div>
+        <div class="ws-modal-row">
+          <button type="button" class="subtle-btn">${confirm ? '取消' : '关闭'}</button>
+          ${confirm ? '<button type="button" class="send-btn">重启并更新</button>' : ''}
+        </div>
+      </div>
+    </div>`;
+  modal.querySelector('strong').textContent = title;
+  modal.querySelector('[role="status"]').textContent = message;
+  document.body.appendChild(modal);
+  const cancel = modal.querySelector('.subtle-btn');
+  cancel.focus();
+  return new Promise((resolve) => {
+    const close = (accepted) => {
+      modal.remove();
+      resolve(accepted);
+    };
+    cancel.onclick = () => close(false);
+    modal.querySelector('.changes-modal-backdrop').onclick = cancel.onclick;
+    if (confirm) modal.querySelector('.send-btn').onclick = () => close(true);
+  });
 }
 
 async function handlePillClick(buttonEl) {
@@ -75,43 +130,57 @@ async function handlePillClick(buttonEl) {
   const clientReady = Boolean(readClientUpdateState()?.ready);
 
   if (daemonReady) {
-    // Re-fetch fresh status right before restarting so running task count is accurate.
-    const fresh = await apiClient.getDaemonUpdateStatus();
-    if (fresh?.ok) {
-      _daemonStatus = fresh;
-    }
-    if (!_daemonStatus?.pendingUpdateReady) {
-      renderPill(buttonEl);
-      return;
-    }
-    const ver = _daemonStatus.pendingRelease?.version || _daemonStatus.pendingRelease?.releaseId || '最新版本';
-    const liveCount = Number(_daemonStatus.activeRunningTasksCount || 0);
-    const confirmMsg = liveCount > 0
-      ? `当前有 ${liveCount} 个推理任务正在运行。\n\n确定现在重启并更新到 ${ver} 吗？\n未完成的持久化任务将在重启后自动从断点继续。`
-      : `新版本 ${ver} 已下载就绪，确定现在重启以完成更新吗？`;
-    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      if (!window.confirm(confirmMsg)) return;
-    }
-
     _applying = true;
-    renderPill(buttonEl);
+    buttonEl.disabled = true;
+    const target = buildDaemonUrl('/');
     try {
-      const res = await apiClient.applyDaemonUpdateAndRestart();
-      if (!res?.ok) {
-        throw new Error(res?.error || '应用更新失败');
+      const probe = { otaProbe: true, node: createNodeClient(target) };
+      const fresh = await apiClient.getDaemonUpdateStatus(probe);
+      checkTarget(target);
+      if (!fresh?.ok) throw new Error('无法确认更新状态，未执行重启。');
+      _daemonStatus = fresh;
+      if (!fresh.pendingUpdateReady || !fresh.pendingRelease?.releaseId || !fresh.pendingRelease.version) {
+        throw new Error('当前没有可确认的更新版本。');
       }
-      const recovered = await waitForDaemonRecovered();
-      if (recovered) {
-        window.location.reload();
-        return;
+      const expectedReleaseId = fresh.pendingRelease.releaseId;
+      const count = fresh.activeRunningTasksCount;
+      const hint = count > 0 ? `当前有 ${count} 个任务正在运行，重启会暂时中断任务。` : '';
+      const message = `${hint}现在重启节点并更新到 ${fresh.pendingRelease.version} 吗？页面会自动重新连接。`;
+      const confirmed = await showOtaDialog('确认重启更新', message, true);
+      checkTarget(target);
+      if (!confirmed) return;
+      if (_daemonStatus.pendingRelease?.releaseId !== expectedReleaseId) {
+        throw new Error('待更新版本已变更，请重新确认。');
       }
+      renderPill(buttonEl);
+      const started = performance.now();
+      checkTarget(target);
+      const res = await apiClient.applyDaemonUpdateAndRestart(expectedReleaseId);
+      checkTarget(target);
+      const activatedId = res?.applied?.activated?.releaseId;
+      if (!res?.ok || !res.restart?.ok || !activatedId || res.applied.applied?.releaseId !== expectedReleaseId) {
+        throw new Error(res?.error || res?.restart?.error || '未收到有效的更新和重启回执。');
+      }
+      const recovered = await waitForDaemonRecovered(started, activatedId, target, probe);
+      checkTarget(target);
+      _daemonStatus = recovered;
+      buttonEl.textContent = '更新成功，已重新连接';
+      await delay(1500);
+      checkTarget(target);
+      window.location.reload();
+    } catch (error) {
+      const switched = buildDaemonUrl('/') !== target;
+      if (switched) {
+        _daemonStatus = null;
+        buttonEl.textContent = '';
+      }
+      const message = error instanceof TypeError || error.name === 'TimeoutError' || error.name === 'AbortError'
+        ? '与节点的连接中断，无法确认更新结果。请稍后查看更新状态。'
+        : error.message;
+      await showOtaDialog('更新未完成', switched ? NODE_CHANGED : message);
+    } finally {
       _applying = false;
       renderPill(buttonEl);
-      window.alert('更新已触发重启，但服务尚未恢复就绪，请稍后刷新页面。');
-    } catch (err) {
-      _applying = false;
-      renderPill(buttonEl);
-      window.alert(`应用 OTA 更新失败：${err?.message || err}`);
     }
     return;
   }
@@ -128,7 +197,7 @@ export function initOtaUpdater({ buttonEl } = {}) {
   const refresh = async () => {
     if (_applying) return;
     const st = await apiClient.getDaemonUpdateStatus();
-    if (st?.ok) {
+    if (st?.ok && !_applying) {
       _daemonStatus = st;
       renderPill(buttonEl);
     }
@@ -146,14 +215,14 @@ export function initOtaUpdater({ buttonEl } = {}) {
         pendingUpdateReady: true,
         pendingRelease: detail.pendingRelease,
       };
-      renderPill(buttonEl);
+      if (!_applying) renderPill(buttonEl);
     }
     void refresh();
   });
 
   window.addEventListener('ha:client-update-ready', (ev) => {
     _clientUpdate = ev?.detail || window.__HA_CLIENT_UPDATE_READY__ || null;
-    renderPill(buttonEl);
+    if (!_applying) renderPill(buttonEl);
   });
 
   if (window.__HA_CLIENT_UPDATE_READY__) {

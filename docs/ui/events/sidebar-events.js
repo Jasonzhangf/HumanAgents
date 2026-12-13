@@ -7,6 +7,7 @@ import { abortInFlightNavigationReads, apiClient, setDaemonBaseUrl, setActiveRou
 import { state } from '../state/store.js';
 import { pushNavSnapshot, restoreNavSnapshot } from '../views/session-view.js';
 import { applyUiNavTransition } from '../operators/ui-route-table.js';
+import { getClientBootstrap, openNativeEndpointPicker, postBridgeCommand } from '../api/bridge.js';
 import {
   bindActionTable,
   buildPhaseDispatcher,
@@ -175,23 +176,26 @@ export function registerSidebarEvents(ctx) {
     const cur = document.documentElement.getAttribute('data-ui-density') || 'normal';
     applyUiDensity(DENSITY_ORDER[(DENSITY_ORDER.indexOf(cur) + 1) % DENSITY_ORDER.length], true);
   });
-
-  const androidFooter = document.getElementById('android-drawer-footer');
-  const isAndroidClient = typeof window !== 'undefined'
-    && (Boolean(window.HumanAgentAndroid) || window.__HA_CLIENT_BOOTSTRAP__?.platform === 'android');
-  if (androidFooter && isAndroidClient) {
-    androidFooter.classList.remove('hidden');
-    const postAndroidCmd = (action) => {
-      if (typeof window.HumanAgentAndroid?.postCommand === 'function') window.HumanAgentAndroid.postCommand(JSON.stringify({ action }));
-      else if (typeof window.HumanAgentAndroid?.[action] === 'function') window.HumanAgentAndroid[action]();
+  const footer = document.getElementById('android-drawer-footer');
+  const { platform, capabilities } = getClientBootstrap();
+  const android = platform === 'android' || (platform === 'web' && window.HumanAgentAndroid);
+  if (footer && (android || platform === 'harmony')) {
+    const bind = (id, action) => {
+      const button = document.getElementById(id);
+      if (!action) return button?.remove();
+      button?.addEventListener('click', () => {
+        setSidebarOpen(false);
+        try {
+          if (action() === false) window.alert(`${button.textContent}失败，请检查客户端连接。`);
+        } catch (error) {
+          window.alert(`${button.textContent}失败：${error.message}`);
+        }
+      });
     };
-    for (const [id, fn] of [
-      ['android-switch-node-btn', () => postAndroidCmd('openEndpointPicker')],
-      ['android-check-update-btn', () => postAndroidCmd('checkUpdate')],
-      ['android-reload-btn', () => window.location.reload()],
-    ]) {
-      document.getElementById(id)?.addEventListener('click', () => { setSidebarOpen(false); fn(); });
-    }
+    bind('android-switch-node-btn', capabilities.supportsEndpointSwitcher && openNativeEndpointPicker);
+    bind('android-check-update-btn', android && (() => postBridgeCommand({ action: 'checkUpdate' })));
+    bind('android-reload-btn', () => window.location.reload());
+    footer.classList.remove('hidden');
   }
 
   sidebarBackdrop?.addEventListener('click', () => setSidebarOpen(false));

@@ -1020,11 +1020,27 @@ pub async fn post_daemon_update_notify(State(st): State<AppState>) -> Json<Value
 /// User-triggered OTA apply & restart (`POST /api/daemon/update/apply-restart`):
 /// Atomically activates the staged `pendingRelease` (binary + macOS bundle codesign + UI sync),
 /// clears `pendingRelease`, and schedules a clean daemon self-restart.
-pub async fn post_daemon_update_apply_restart(State(st): State<AppState>) -> Response {
+pub async fn post_daemon_update_apply_restart(
+    State(st): State<AppState>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let Some(expected_release_id) = body
+        .as_ref()
+        .and_then(|Json(body)| body.get("expectedReleaseId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "缺少有效的更新版本标识。刷新页面后，请重新确认更新。" })),
+        )
+            .into_response();
+    };
     let data_root = st.runtime.data_root().to_path_buf();
     let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
     let applied = match tokio::task::spawn_blocking(move || {
-        crate::daemon::apply_pending_release(&data_root, &ui_root)
+        crate::daemon::apply_pending_release(&data_root, &ui_root, &expected_release_id)
     })
     .await
     {

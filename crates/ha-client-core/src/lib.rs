@@ -14,6 +14,7 @@ pub enum ClientPlatform {
     Web,
     Macos,
     Android,
+    Harmony,
     Ios,
     Windows,
     Cli,
@@ -46,6 +47,13 @@ impl ClientCapabilities {
                 can_host_local_daemon: true,
                 supports_native_notifications: true,
                 supports_clipboard_images: true,
+                supports_endpoint_switcher: true,
+            },
+            ClientPlatform::Harmony => Self {
+                remote_ui_only: true,
+                can_host_local_daemon: false,
+                supports_native_notifications: false,
+                supports_clipboard_images: false,
                 supports_endpoint_switcher: true,
             },
             ClientPlatform::Android | ClientPlatform::Ios => Self {
@@ -209,5 +217,21 @@ mod tests {
         assert_eq!(mac.mode, ClientMode::LocalHostAndUi);
         assert!(!mac.capabilities.remote_ui_only);
         assert!(mac.capabilities.can_host_local_daemon);
+    }
+
+    #[test]
+    fn harmony_bootstrap_uses_exact_platform_key_and_remote_capabilities() {
+        let bootstrap = ClientBootstrapPayload::new(
+            ClientPlatform::Harmony,
+            "https://ha.example.com".into(),
+            vec![],
+        );
+        assert_eq!(serde_json::to_value(bootstrap.platform).unwrap(), "harmony");
+        assert_eq!(bootstrap.mode, ClientMode::RemoteUiOnly);
+        assert!(bootstrap.capabilities.remote_ui_only);
+        assert!(!bootstrap.capabilities.can_host_local_daemon);
+        assert!(!bootstrap.capabilities.supports_native_notifications);
+        assert!(!bootstrap.capabilities.supports_clipboard_images);
+        assert!(bootstrap.capabilities.supports_endpoint_switcher);
     }
 }

@@ -91,6 +91,43 @@ async fn exec_op(
 }
 
 #[tokio::test]
+async fn ota_restart_requires_the_confirmed_pending_release() {
+    let srv = boot_real_server().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let releases = srv.dir.join("releases");
+    fs::create_dir_all(&releases).unwrap();
+    let manifest = releases.join("manifest.json");
+    // Even a regression must stop at the missing binary before activation or self-restart.
+    let original = json!({
+        "currentReleaseId": "running",
+        "pendingRelease": {
+            "releaseId": "replacement", "version": "2", "stagedAt": "1",
+            "source": "local_stage", "binaryPath": srv.dir.join("never-created")
+        }
+    }).to_string();
+    fs::write(&manifest, &original).unwrap();
+
+    for (payload, expected_error) in [
+        (json!({"expectedReleaseId": "confirmed"}), "请重新确认"),
+        (json!({}), "请重新确认"),
+        (json!({"expectedReleaseId": 42}), "请重新确认"),
+        (json!({"expectedReleaseId": "replacement"}), "待更新二进制文件不存在"),
+    ] {
+        let (status, body) = exec_op(
+            &client, &srv.base, "daemon", "local", "apply_update_restart", payload,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["ok"], false);
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
+        assert!(!releases.join("current").is_symlink());
+        assert!(!srv.rt.is_restarting_freeze());
+        assert!(!srv.dir.join("planned-restart.marker").exists());
+        assert!(body["error"].as_str().unwrap().contains(expected_error), "{body}");
+    }
+}
+
+#[tokio::test]
 async fn http_engineering_close_requires_delivery_before_any_success_write() {
     let srv = boot_real_server().await;
     let client = reqwest::Client::new();

@@ -915,8 +915,8 @@ fn op_zterm_logout(st: AppState, _id: String, _body: Value) -> RouteFuture {
     })
 }
 
-fn op_daemon_apply_update_restart(st: AppState, _id: String, _body: Value) -> RouteFuture {
-    Box::pin(async move { crate::node_proxy::post_daemon_update_apply_restart(State(st)).await })
+fn op_daemon_apply_update_restart(st: AppState, _id: String, body: Value) -> RouteFuture {
+    Box::pin(crate::node_proxy::post_daemon_update_apply_restart(State(st), Some(Json(body))))
 }
 
 fn op_provider_upsert(st: &AppState, _: &str, body: &Value) -> Result<Value, String> {
