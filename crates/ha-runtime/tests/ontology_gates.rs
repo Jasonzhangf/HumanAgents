@@ -2195,10 +2195,13 @@ fn gate_single_status_projection_conservation() {
 }
 
 #[test]
-fn gate_implicit_encourages_plan_execute_review_parallel_and_ignores_external_orchestrators() {
-    let imp_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+fn gate_implicit_encourages_minimal_execution_independent_review_and_ignores_external_orchestrators() {
+    // Exercise the public assembly entry used by live turns, with no workspace overlay.
+    let imp_prompt = ha_runtime::KernelRuntime::assemble_static_prompt_for_role(
+        ha_types::ConsoleAgentRole::Implicit, None, None,
+    );
     for required in [
-        "Standard Plan -> Execute -> Two-Gate Review",
+        "Single Deliverable -> One Worker -> Independent Review",
         "subagentRole=\"planner\"",
         "subagentRole=\"worker\"",
         "subagentRole=\"reviewer\"",
@@ -2206,11 +2209,25 @@ fn gate_implicit_encourages_plan_execute_review_parallel_and_ignores_external_or
         "worktree",
         "codex exec",
         "PR",
+        "deliveryOutcome=\"handed_off\"",
+        "deliveryVersion",
+        "original session",
     ] {
         assert!(
             imp_prompt.contains(required),
             "Implicit role prompt must include `{required}`"
         );
+    }
+
+    for (role, required) in [
+        (ha_types::SubagentRole::Worker, "executed_pending_review"),
+        (ha_types::SubagentRole::Planner, "not as a mandatory pass"),
+        (ha_types::SubagentRole::Reviewer, "reviewedDeliveryVersion"),
+    ] {
+        let assembled = ha_runtime::KernelRuntime::assemble_static_prompt_for_role(
+            ha_types::ConsoleAgentRole::Implicit, Some(role), None,
+        );
+        assert!(assembled.contains(required), "live role assembly lost {required}");
     }
 
     for ext in [
