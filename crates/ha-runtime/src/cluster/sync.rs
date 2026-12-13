@@ -1,6 +1,15 @@
 use super::*;
 use lease::now_epoch_ms;
 
+const REMOTE_TICKET_REPORT_RECOVERY_STATES: &[CrossMachineTicketStatus] = &[
+    CrossMachineTicketStatus::Dispatched,
+    CrossMachineTicketStatus::Accepted,
+];
+const REMOTE_TICKET_REPORT_STATUS_TABLE: &[(ha_types::TicketStatus, &str)] = &[
+    (ha_types::TicketStatus::Resolved, "completed"),
+    (ha_types::TicketStatus::Rejected, "blocked"),
+];
+
 fn cluster_ticket_delivery_facts(
     rt: &KernelRuntime,
     remote: &CrossMachineTicketRecord,
@@ -55,6 +64,57 @@ fn cluster_ticket_delivery_facts(
 }
 
 impl KernelRuntime {
+    pub(crate) fn recover_terminal_cross_machine_ticket_reports(
+        self: &Arc<Self>,
+    ) -> Result<(), KernelError> {
+        let cluster = self.cluster_status();
+        if cluster.role != ClusterNodeRole::LocalPresident {
+            return Ok(());
+        }
+        let mut pending = Vec::new();
+        for remote in cluster.remote_tickets.values() {
+            let recoverable = routecodex_v3_fsm::find_rule(
+                REMOTE_TICKET_REPORT_RECOVERY_STATES,
+                |state| *state == remote.status,
+            )
+            .map_err(|error| KernelError::Invalid(error.to_string()))?;
+            if recoverable.is_none() {
+                continue;
+            }
+            let local_ticket_id = remote.local_task_id.as_deref().ok_or_else(|| {
+                KernelError::Invalid(format!(
+                    "accepted remote Ticket {} is missing its local Ticket identity",
+                    remote.ticket_id
+                ))
+            })?;
+            let ticket = self.get_structured_ticket(local_ticket_id).ok_or_else(|| {
+                KernelError::Invalid(format!(
+                    "accepted remote Ticket {} references missing local Ticket {}",
+                    remote.ticket_id, local_ticket_id
+                ))
+            })?;
+            let status = routecodex_v3_fsm::find_rule(
+                REMOTE_TICKET_REPORT_STATUS_TABLE,
+                |(ticket_status, _)| *ticket_status == ticket.status,
+            )
+            .map_err(|error| KernelError::Invalid(error.to_string()))?;
+            let Some((_, status)) = status else {
+                continue;
+            };
+            let summary = ticket.resolution.as_deref().or(ticket.summary.as_deref())
+                .ok_or_else(|| KernelError::Invalid(format!(
+                    "terminal local Ticket {} has no persisted return summary",
+                    ticket.ticket_id
+                )))?;
+            pending.push((remote.ticket_id.clone(), *status, summary.to_string()));
+        }
+
+        for (ticket_id, status, summary) in pending {
+            self.send_cross_machine_ticket_report(&ticket_id, status, &summary, None)?;
+        }
+        Ok(())
+    }
+
     pub fn dispatch_cross_machine_ticket(
         self: &Arc<Self>,
         target_node_id: &str,

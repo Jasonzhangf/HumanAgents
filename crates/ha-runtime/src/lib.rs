@@ -345,6 +345,9 @@ impl KernelRuntime {
             last_storage_alert_epoch: std::sync::atomic::AtomicI64::new(0),
         });
         runtime.load_and_recover(skip_recovery);
+        if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {
+            eprintln!("[ha-runtime][cluster] terminal Ticket report recovery failed: {error}");
+        }
         if !skip_recovery {
             runtime.cleanup_expired_playground_tmp();
             runtime.ensure_today_daily_backup();

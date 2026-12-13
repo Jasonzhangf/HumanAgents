@@ -291,24 +291,41 @@ async fn remote_engineering_delivery_returns_to_origin_once_and_recovers_report_
         ha_operators::cluster_op::ClusterEnvelopeKind::CeoHeartbeat,
         None,
     )).unwrap();
-    let remote_report_result = remote.send_cross_machine_ticket_report(
-        "flow-remote-origin-ticket",
-        "completed",
+    let remote_cluster_file = remote_root.join("cluster-state.json");
+    let remote_cluster_backup = remote_root.join("cluster-state.remote-report-backup");
+    std::fs::rename(&remote_cluster_file, &remote_cluster_backup).unwrap();
+    std::fs::create_dir(&remote_cluster_file).unwrap();
+    assert!(remote.resolve_or_reject_ticket(
+        &local_ticket_id,
+        &explicit,
+        false,
         "Remote change built, verified, and independently reviewed",
-        None,
-    ).unwrap();
+    ).is_err(), "Ticket settlement must report the failed cluster-state persistence");
+    std::fs::remove_dir(&remote_cluster_file).unwrap();
+    std::fs::rename(&remote_cluster_backup, &remote_cluster_file).unwrap();
+
+    drop(remote);
+    let remote = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(remote_root.clone()), provider: Some("fake".into()), ..Default::default()
+        })),
+        true,
+    );
+    let recovered_report = remote.cluster_status().pending_outbox.iter()
+        .find(|item| item.topic == ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL)
+        .expect("restart must rebuild the missing report from the persisted terminal Ticket")
+        .payload.clone();
+    let recovered_report_message_id = recovered_report["messageId"].as_str().unwrap().to_string();
     assert!(remote.cluster_status().pending_outbox.iter().any(|item| {
         item.topic == ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL
-            && item.payload.get("messageId").and_then(Value::as_str)
-                == remote_report_result["report"]["messageId"].as_str()
-    }), "online structured report must persist its original message before attempting delivery");
+            && item.payload.get("messageId").and_then(Value::as_str) == Some(recovered_report_message_id.as_str())
+    }), "recovered structured report must be in the durable outbox");
     tokio::task::yield_now().await;
     assert!(remote.cluster_status().pending_outbox.iter().any(|item| {
         item.topic == ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL
-            && item.payload.get("messageId").and_then(Value::as_str)
-                == remote_report_result["report"]["messageId"].as_str()
-    }), "failed immediate report delivery must retain the exact report for reconnect recovery");
-    let remote_report = remote_report_result["report"].clone();
+            && item.payload.get("messageId").and_then(Value::as_str) == Some(recovered_report_message_id.as_str())
+    }), "failed immediate report delivery must retain the recovered report for reconnect recovery");
+    let remote_report = recovered_report;
     let mut wrong_version: ha_operators::cluster_op::ClusterTicketReport =
         serde_json::from_value(remote_report.clone()).unwrap();
     wrong_version.message_id.push_str("-wrong-version");
