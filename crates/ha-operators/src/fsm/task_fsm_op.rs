@@ -5,15 +5,15 @@
 //!    shared/yielded `IdleYielded` (`status == Succeeded && stage != Closed`) from formally settled
 //!    `ClosedSucceeded` (`status == Succeeded && stage == Closed`)).
 //! 2. `TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>]` via `table_engine`.
-//! 3. `enabled_task_operations(snap, ctx)`: table lookup + thin context guard overlay (including
-//!    unified `engineering_delivery_blocked_reason` from `adjudicate_engineering_delivery_acceptance`).
-//! 4. `evaluate_task_transition(snap, op, ctx)`: legal state-transition check & target `TaskTransitionPlan`.
+//! 3. Execution and preview both evaluate the same transition, context guards and effect.
 
-use super::table_engine::{table_enabled_operations, TransitionRule};
+use super::table_engine::TransitionRule;
+use super::approval_policy_op::{self, ApprovalRouteTarget, ApprovalTrigger};
 use super::EnabledOp;
 use ha_types::{
     ApprovalChannel, ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
 };
+use routecodex_v3_fsm::{matching_map, ordered, select};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -88,64 +88,64 @@ pub enum AutomaticWake {
     Boot { linked: bool, has_lease: bool },
 }
 
-#[derive(Clone, Copy)]
-enum WakeGuard {
-    Pending,
-    SharedOrUnread,
-    Boot,
-    Lease,
-    Linked,
+type TaskEdge = TransitionRule<TaskLifecycleState, TaskOp>;
+
+struct WakeRule {
+    from: TaskLifecycleState,
+    accepts: fn(AutomaticWake) -> bool,
+    op: TaskOp,
+    transitions: &'static [TaskEdge],
 }
+
+const fn wake_rule(from: TaskLifecycleState, accepts: fn(AutomaticWake) -> bool, op: TaskOp) -> WakeRule {
+    WakeRule { from, accepts, op, transitions: TASK_TRANSITIONS }
+}
+
+const PENDING: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Pending { .. });
+const BOOT: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Boot { .. });
 
 // @table:decisions module=task-lifecycle object=AutomaticWake
-const AUTOMATIC_WAKE: &[(TaskLifecycleState, WakeGuard, TaskOp)] = &[
-    (TaskLifecycleState::Created, WakeGuard::Pending, TaskOp::Enqueue),
-    (TaskLifecycleState::Queued, WakeGuard::Pending, TaskOp::Enqueue),
-    (TaskLifecycleState::Running, WakeGuard::Pending, TaskOp::Enqueue),
-    (TaskLifecycleState::Stopped, WakeGuard::Pending, TaskOp::Enqueue),
-    (TaskLifecycleState::IdleYielded, WakeGuard::Pending, TaskOp::Reopen),
-    (TaskLifecycleState::ClosedSucceeded, WakeGuard::SharedOrUnread, TaskOp::Reopen),
-    (TaskLifecycleState::Created, WakeGuard::Lease, TaskOp::Enqueue),
-    (TaskLifecycleState::Queued, WakeGuard::Boot, TaskOp::Enqueue),
-    (TaskLifecycleState::Running, WakeGuard::Boot, TaskOp::Enqueue),
-    (TaskLifecycleState::Stopped, WakeGuard::Linked, TaskOp::Enqueue),
+const AUTOMATIC_WAKE: &[WakeRule] = &[
+    wake_rule(TaskLifecycleState::Created, PENDING, TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::Queued, PENDING, TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::Running, PENDING, TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::Stopped, PENDING, TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::IdleYielded, PENDING, TaskOp::Reopen),
+    // This edge is private to a pending wake with evidence, never to manual Reopen.
+    WakeRule {
+        from: TaskLifecycleState::ClosedSucceeded,
+        accepts: |w| matches!(w, AutomaticWake::Pending { shared, unread } if shared || unread),
+        op: TaskOp::Reopen,
+        transitions: &[TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Reopen, TaskLifecycleState::Queued)],
+    },
+    wake_rule(TaskLifecycleState::Created, |w| matches!(w, AutomaticWake::Boot { has_lease: true, .. }), TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::Queued, BOOT, TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::Running, BOOT, TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::Stopped, |w| matches!(w, AutomaticWake::Boot { linked: true, .. }), TaskOp::Enqueue),
 ];
 
-pub fn automatic_wake_op(snap: &TaskSnapshot, wake: AutomaticWake, paused: bool) -> Option<TaskOp> {
-    if paused {
-        return None;
-    }
+pub(super) fn automatic_wake_plan(
+    snap: &TaskSnapshot,
+    wake: AutomaticWake,
+    paused: bool,
+) -> Result<Option<TaskTransitionPlan>, String> {
     let state = classify_task_lifecycle_state(snap);
-    AUTOMATIC_WAKE.iter().find_map(|&(from, guard, op)| {
-        let allowed = match (guard, wake) {
-            (WakeGuard::Pending, AutomaticWake::Pending { .. })
-            | (WakeGuard::Boot, AutomaticWake::Boot { .. }) => true,
-            (WakeGuard::SharedOrUnread, AutomaticWake::Pending { shared, unread }) => shared || unread,
-            (WakeGuard::Lease, AutomaticWake::Boot { has_lease, .. }) => has_lease,
-            (WakeGuard::Linked, AutomaticWake::Boot { linked, .. }) => linked,
-            _ => false,
-        };
-        (from == state && allowed).then_some(op)
-    })
+    select(AUTOMATIC_WAKE, |r| !paused && r.from == state && (r.accepts)(wake))
+        .map(|r| task_plan(snap, state, r.op, &TaskOpContext { is_paused: paused, ..Default::default() }, r.transitions))
+        .transpose()
 }
 
-/// ClosedSucceeded stays closed for manual Reopen. Only the guard holding
-/// evidence of a pending wake may request this scoped transition.
+pub fn automatic_wake_op(snap: &TaskSnapshot, wake: AutomaticWake, paused: bool) -> Option<TaskOp> {
+    automatic_wake_plan(snap, wake, paused).ok().flatten().map(|plan| plan.op)
+}
+
 pub fn pending_wake_plan(
     snap: &TaskSnapshot,
     shared: bool,
     unread: bool,
     paused: bool,
 ) -> Result<Option<TaskTransitionPlan>, String> {
-    let Some(op) = automatic_wake_op(snap, AutomaticWake::Pending { shared, unread }, paused) else {
-        return Ok(None);
-    };
-    // AUTOMATIC_WAKE owns the scoped reopen edge. It is never a manual
-    // operation. Both use the same event and target from TASK_OP_EFFECTS.
-    match op {
-        TaskOp::Reopen => task_effect(snap, op),
-        _ => evaluate_task_transition(snap, op, &TaskOpContext::default()),
-    }.map(Some)
+    automatic_wake_plan(snap, AutomaticWake::Pending { shared, unread }, paused)
 }
 
 const ALL_TASK_OPS: &[TaskOp] = &[
@@ -298,28 +298,24 @@ const TASK_OP_EFFECTS: &[(TaskOp, Option<TaskStatus>, Option<TaskStage>, &'stati
     (TaskOp::AcceptHumanReply, Some(TaskStatus::Queued), Some(TaskStage::Executing), "task.approval_resolved"),
 ];
 
+const LIFECYCLE: &[(fn(&TaskSnapshot) -> bool, TaskLifecycleState)] = &[
+    (|s| s.archived, TaskLifecycleState::Archived),
+    (|s| s.stage == Some(TaskStage::Closed) && s.status == TaskStatus::Succeeded, TaskLifecycleState::ClosedSucceeded),
+    (|s| s.stage == Some(TaskStage::Closed) && s.status == TaskStatus::Stopped, TaskLifecycleState::ClosedStopped),
+    (|s| s.stage == Some(TaskStage::Closed), TaskLifecycleState::ClosedOther),
+    (|s| s.status == TaskStatus::Succeeded, TaskLifecycleState::IdleYielded),
+    (|s| s.status == TaskStatus::Failed, TaskLifecycleState::Failed),
+    (|s| s.status == TaskStatus::Stopped, TaskLifecycleState::Stopped),
+    (|s| s.status == TaskStatus::Created, TaskLifecycleState::Created),
+    (|s| s.status == TaskStatus::Queued, TaskLifecycleState::Queued),
+    (|s| s.status == TaskStatus::Running, TaskLifecycleState::Running),
+    (|s| s.status == TaskStatus::Waiting, TaskLifecycleState::Waiting),
+    (|s| s.status == TaskStatus::Blocked, TaskLifecycleState::Blocked),
+    (|s| s.status == TaskStatus::ReadyForReview, TaskLifecycleState::ReadyForReview),
+];
+
 pub fn classify_task_lifecycle_state(snap: &TaskSnapshot) -> TaskLifecycleState {
-    if snap.archived {
-        return TaskLifecycleState::Archived;
-    }
-    if snap.stage == Some(TaskStage::Closed) {
-        return match snap.status {
-            TaskStatus::Succeeded => TaskLifecycleState::ClosedSucceeded,
-            TaskStatus::Stopped => TaskLifecycleState::ClosedStopped,
-            _ => TaskLifecycleState::ClosedOther,
-        };
-    }
-    match snap.status {
-        TaskStatus::Succeeded => TaskLifecycleState::IdleYielded,
-        TaskStatus::Failed => TaskLifecycleState::Failed,
-        TaskStatus::Stopped => TaskLifecycleState::Stopped,
-        TaskStatus::Created => TaskLifecycleState::Created,
-        TaskStatus::Queued => TaskLifecycleState::Queued,
-        TaskStatus::Running => TaskLifecycleState::Running,
-        TaskStatus::Waiting => TaskLifecycleState::Waiting,
-        TaskStatus::Blocked => TaskLifecycleState::Blocked,
-        TaskStatus::ReadyForReview => TaskLifecycleState::ReadyForReview,
-    }
+    ordered(LIFECYCLE, |row| row.0(snap)).expect("missing task lifecycle state").1
 }
 
 fn is_closed_or_terminal(snap: &TaskSnapshot) -> bool {
@@ -330,7 +326,27 @@ fn is_closed_or_terminal(snap: &TaskSnapshot) -> bool {
 struct TaskDenyReasonRow {
     states: Option<&'static [TaskLifecycleState]>,
     ops: &'static [TaskOp],
-    reason: &'static str,
+    reason: TaskDenial,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TaskDenial {
+    Text(&'static str),
+    Resume,
+    Start,
+}
+
+impl TaskDenial {
+    fn render(self, snap: &TaskSnapshot) -> String {
+        match self {
+            Self::Text(reason) => reason.to_owned(),
+            Self::Resume => format!(
+                "任务 {} 已关闭（stage={:?}, status={:?}），已关闭任务不可 resume，请使用 re-open 入口",
+                snap.task_id, snap.stage, snap.status
+            ),
+            Self::Start => format!("任务当前处于 {:?} 状态，不可直接启动执行", snap.status),
+        }
+    }
 }
 
 const fn deny_row(
@@ -341,7 +357,7 @@ const fn deny_row(
     TaskDenyReasonRow {
         states,
         ops,
-        reason,
+        reason: TaskDenial::Text(reason),
     }
 }
 
@@ -386,47 +402,39 @@ const TASK_DENY_REASON_TABLE: &[TaskDenyReasonRow] = &[
     deny_row(Some(&[TaskLifecycleState::ClosedStopped, TaskLifecycleState::ClosedOther]), &[TaskOp::Enqueue], "任务已关闭，禁止入队"),
     deny_row(Some(&[TaskLifecycleState::ClosedSucceeded, TaskLifecycleState::IdleYielded, TaskLifecycleState::Failed]), &[TaskOp::Enqueue], "终态或礼让待命任务须先 reopen 后才可入队"),
     deny_row(Some(TERMINAL_OR_CLOSED_STATES), &[TaskOp::StartExecution], "已关闭或终态任务禁止启动执行"),
-    deny_row(None, &[TaskOp::StartExecution], "任务当前状态不可直接启动执行"),
+    TaskDenyReasonRow { states: None, ops: &[TaskOp::StartExecution], reason: TaskDenial::Start },
     deny_row(None, &[TaskOp::AskUser], "已关闭或已归档任务不可向人类提问"),
     deny_row(None, &[TaskOp::AskAgent], "已关闭或已归档任务不可发起内部审批/上报"),
     deny_row(Some(ARCHIVED_OR_TERMINAL_STATES), &[TaskOp::ApproveApproval, TaskOp::RejectApproval], "已关闭或已归档任务不可审批"),
     deny_row(None, &[TaskOp::ApproveApproval, TaskOp::RejectApproval], "当前任务未处于等待/阻塞审批态"),
     deny_row(None, &[TaskOp::EscalateApproval], "已关闭或已归档任务不可升级审批"),
     deny_row(None, &[TaskOp::AcceptHumanReply], "当前任务未在等待人类回复"),
+    TaskDenyReasonRow { states: Some(TERMINAL_OR_CLOSED_STATES), ops: &[TaskOp::Resume], reason: TaskDenial::Resume },
     deny_row(None, &[TaskOp::Resume], "任务已关闭或终态，不可 resume，请使用 re-open 入口"),
     deny_row(None, &[TaskOp::Enqueue], "当前状态禁止入队"),
 ];
 
-fn task_table_deny_reason(state: TaskLifecycleState, op: TaskOp) -> &'static str {
-    TASK_DENY_REASON_TABLE
-        .iter()
-        .find(|row| {
-            row.ops.contains(&op)
-                && row
-                    .states
-                    .map(|allowed| allowed.contains(&state))
-                    .unwrap_or(true)
-        })
-        .map(|row| row.reason)
-        .unwrap_or("当前状态不允许执行该操作")
+fn task_table_deny_reason(snap: &TaskSnapshot, state: TaskLifecycleState, op: TaskOp) -> String {
+    ordered(TASK_DENY_REASON_TABLE, |row| {
+        row.ops.contains(&op) && row.states.is_none_or(|states| states.contains(&state))
+    }).expect("missing task denial reason").reason.render(snap)
 }
 
 pub fn effective_execution_holder(snap: &TaskSnapshot) -> &str {
     effective_runtime_slot(snap)
 }
 
+const SLOT_SOURCES: &[fn(&TaskSnapshot) -> Option<&str>] = &[
+    |s| s.agent_key.as_deref(),
+    |s| s.current_owner.as_deref(),
+    |_| Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+];
+
 pub fn effective_runtime_slot(snap: &TaskSnapshot) -> &str {
-    snap.agent_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "user")
-        .or_else(|| {
-            snap.current_owner
-                .as_deref()
-                .map(str::trim)
-                .filter(|o| !o.is_empty() && *o != "user")
-        })
-        .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+    let source = ordered(SLOT_SOURCES, |source| {
+        source(snap).map(str::trim).is_some_and(|s| !s.is_empty() && s != "user")
+    }).expect("missing runtime slot source");
+    source(snap).expect("selected runtime slot").trim()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,11 +469,18 @@ const START_FAILURES: &[(StartFailure, &str, bool)] = &[
 
 impl StartFailure {
     pub fn policy(self) -> (&'static str, bool) {
-        let &(_, code, terminal) = START_FAILURES.iter().find(|row| row.0 == self)
-            .expect("missing task admission failure policy");
+        let &(_, code, terminal) = select(START_FAILURES, |row| row.0 == self)
+            .expect("missing or ambiguous task admission failure policy");
         (code, terminal)
     }
 }
+
+const LEASE_WRITE: &[(bool, bool, Result<(), super::error_catalog::AgentErrorCode>)] = &[
+    (false, false, Ok(())),
+    (false, true, Ok(())),
+    (true, false, Err(super::error_catalog::AgentErrorCode::WriteScopeLeaseDenied)),
+    (true, true, Ok(())),
+];
 
 pub fn validate_lease_write_authority(
     holder: &str,
@@ -482,14 +497,14 @@ pub fn validate_lease_write_authority(
         has_write_scope,
     );
     let rule = super::approval_policy_op::lookup_role_scope_and_tool(profile);
-    if has_write_scope && !rule.can_hold_write_scope_lease {
-        return Err(super::error_catalog::format_agent_error(
-            super::error_catalog::AgentErrorCode::WriteScopeLeaseDenied,
+    select(LEASE_WRITE, |row| row.0 == has_write_scope && row.1 == rule.can_hold_write_scope_lease)
+        .ok_or("missing or ambiguous lease authority policy")?
+        .2.map_err(|code| super::error_catalog::format_agent_error(
+            code,
             &format!(
                 "[租约写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 不具备写域（writeScope={write_scope:?}）的写权限，拒绝授予执行租约。"
             ),
-        ));
-    }
+        ))?;
     Ok((holder_role, profile))
 }
 
@@ -511,158 +526,79 @@ pub fn resolve_and_validate_execution_lease<'a>(
     })
 }
 
-/// Pure isolated operation-enablement table for `Task`, driven by `table_engine` + context guards.
-pub fn enabled_task_operations(
-    snap: &TaskSnapshot,
-    ctx: &TaskOpContext,
-) -> Vec<EnabledOp<TaskOp>> {
-    let state = classify_task_lifecycle_state(snap);
-    let mut ops = table_enabled_operations(
-        state,
-        ALL_TASK_OPS,
-        TASK_TRANSITIONS,
-        task_table_deny_reason,
-    );
+enum GuardAction {
+    Allow,
+    Deny(&'static str),
+    DeliveryBlock,
+    Diagnostic,
+    Resolve(&'static str),
+}
 
-    for entry in &mut ops {
-        match entry.op {
-            TaskOp::Resume if !entry.enabled && !snap.archived && is_closed_or_terminal(snap) => {
-                entry.reason = Some(format!(
-                    "任务 {} 已关闭（stage={:?}, status={:?}），已关闭任务不可 resume，请使用 re-open 入口",
-                    snap.task_id, snap.stage, snap.status
-                ));
-            }
-            TaskOp::Close if entry.enabled => {
-                let owner_is_manager = snap.current_owner.as_deref().is_some_and(|o| {
-                    matches!(
-                        ConsoleAgentRole::from_agent_key(o),
-                        ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-                    )
-                });
-                let caller_is_manager = matches!(
-                    ctx.caller_role,
-                    Some(ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
-                );
-                if let Some(ref delivery_block) = ctx.engineering_delivery_blocked_reason {
-                    *entry = EnabledOp::deny(TaskOp::Close, delivery_block.clone());
-                } else if caller_is_manager {
-                    // Explicit Agent & CEO hold close authority across states once acceptance is satisfied.
-                } else if ctx.is_agent_issued && !owner_is_manager {
-                    *entry = EnabledOp::deny(
-                        TaskOp::Close,
-                        "由上级 Agent 派发的任务应交回派发者验收关闭",
-                    );
-                } else if ctx.has_live_subtasks {
-                    *entry = EnabledOp::deny(TaskOp::Close, "仍有运行中的子任务尚未收口");
-                }
-            }
-            TaskOp::InspectStall if entry.enabled && ctx.waiting_on_timer => {
-                *entry = EnabledOp::deny(TaskOp::InspectStall, "任务正在等待定时唤醒，非卡滞");
-            }
-            TaskOp::Audit if entry.enabled && snap.subagent_role == Some(SubagentRole::Auditor) => {
-                *entry = EnabledOp::deny(TaskOp::Audit, "审计子任务自身不重复发起独立 Review");
-            }
-            TaskOp::Enqueue if entry.enabled => {
-                if ctx.is_paused {
-                    *entry = EnabledOp::deny(
-                        TaskOp::Enqueue,
-                        "所属项目或 Agent 已暂停推理，禁止入队",
-                    );
-                } else if matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
-                    && snap
-                        .pending_approval
-                        .as_ref()
-                        .is_some_and(|ap| ap.requires_human)
-                {
-                    *entry = EnabledOp::deny(
-                        TaskOp::Enqueue,
-                        "任务正在等待人类确认，禁止自动入队",
-                    );
-                }
-            }
-            TaskOp::StartExecution => {
-                if entry.enabled && ctx.is_paused {
-                    *entry = EnabledOp::deny(
-                        TaskOp::StartExecution,
-                        "所属项目或 Agent 已暂停推理，禁止启动执行",
-                    );
-                } else if !entry.enabled && !snap.archived && !is_closed_or_terminal(snap) {
-                    entry.reason = Some(format!(
-                        "任务当前处于 {:?} 状态，不可直接启动执行",
-                        snap.status
-                    ));
-                }
-            }
-            TaskOp::AskUser if entry.enabled => {
-                if let Some(role) = ctx.caller_role {
-                    let (route, _) = super::approval_policy_op::resolve_escalation_route(
-                        role,
-                        super::approval_policy_op::ApprovalTrigger::AskUser,
-                    );
-                    if route == super::approval_policy_op::ApprovalRouteTarget::Forbidden {
-                        *entry = EnabledOp::deny(
-                            TaskOp::AskUser,
-                            "角色边界红线：非显式 Agent（隐式/记忆/审计 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。",
-                        );
-                    } else if role == ConsoleAgentRole::Explicit
-                        && (snap.is_system_diagnostic()
-                            || snap.creator_id.as_deref() == Some("framework-monitor"))
-                    {
-                        *entry = EnabledOp::deny(
-                            TaskOp::AskUser,
-                            format!(
-                                "内部系统诊断红线：系统巡检/守护任务禁止通过 ask.user 打扰人类，请直接自主收口或调用 ask.agent 上报 CEO（{}）。",
-                                ha_types::DEFAULT_CEO_AGENT_KEY
-                            ),
-                        );
-                    }
-                }
-            }
-            TaskOp::ApproveApproval | TaskOp::RejectApproval if entry.enabled => {
-                if let (Some(ch), Some(ap)) = (ctx.approval_channel, snap.pending_approval.as_ref())
-                {
-                    let decision = if entry.op == TaskOp::RejectApproval {
-                        "reject"
-                    } else {
-                        "approve"
-                    };
-                    if let Err(reason) = super::approval_policy_op::authorize_approval_resolution(
-                        ch,
-                        decision,
-                        ap.requires_human,
-                        &ap.current_approver,
-                        &ap.requested_by,
-                        ap.blocked_capability,
-                    ) {
-                        *entry = EnabledOp::deny(entry.op, reason);
-                    }
-                }
-            }
-            TaskOp::EscalateApproval if entry.enabled && snap.pending_approval.is_none() => {
-                *entry = EnabledOp::deny(
-                    TaskOp::EscalateApproval,
-                    "当前任务不存在待处理的审批请求，框架拒绝凭空补造审批",
-                );
-            }
-            TaskOp::AcceptHumanReply if entry.enabled => {
-                let waiting_on_human = snap
-                    .pending_approval
-                    .as_ref()
-                    .map(|ap| ap.requires_human || ap.current_approver == "human")
-                    .unwrap_or(snap.status == TaskStatus::Waiting);
-                if !waiting_on_human {
-                    *entry = EnabledOp::deny(TaskOp::AcceptHumanReply, "当前任务未在等待人类回复");
-                }
-            }
-            _ => {}
+type TaskGuard = (TaskOp, fn(&TaskSnapshot, &TaskOpContext) -> bool, GuardAction);
+
+const TASK_GUARDS: &[TaskGuard] = &[
+    (TaskOp::Close, |_, c| c.engineering_delivery_blocked_reason.is_some(), GuardAction::DeliveryBlock),
+    (TaskOp::Close, |_, c| matches!(c.caller_role, Some(ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)), GuardAction::Allow),
+    (TaskOp::Close, |s, c| c.is_agent_issued && !matches!(
+        s.current_owner.as_deref().map(ConsoleAgentRole::from_agent_key),
+        Some(ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
+    ), GuardAction::Deny("由上级 Agent 派发的任务应交回派发者验收关闭")),
+    (TaskOp::Close, |_, c| c.has_live_subtasks, GuardAction::Deny("仍有运行中的子任务尚未收口")),
+    (TaskOp::InspectStall, |_, c| c.waiting_on_timer, GuardAction::Deny("任务正在等待定时唤醒，非卡滞")),
+    (TaskOp::Audit, |s, _| s.subagent_role == Some(SubagentRole::Auditor),
+        GuardAction::Deny("审计子任务自身不重复发起独立 Review")),
+    (TaskOp::Enqueue, |_, c| c.is_paused, GuardAction::Deny("所属项目或 Agent 已暂停推理，禁止入队")),
+    (TaskOp::Enqueue, |s, _| matches!(s.status, TaskStatus::Waiting | TaskStatus::Blocked)
+        && s.pending_approval.as_ref().is_some_and(|ap| ap.requires_human),
+        GuardAction::Deny("任务正在等待人类确认，禁止自动入队")),
+    (TaskOp::StartExecution, |_, c| c.is_paused, GuardAction::Deny("所属项目或 Agent 已暂停推理，禁止启动执行")),
+    (TaskOp::AskUser, |_, c| c.caller_role.is_some_and(|role|
+        approval_policy_op::resolve_escalation_route(role, ApprovalTrigger::AskUser).0 == ApprovalRouteTarget::Forbidden),
+        GuardAction::Deny("角色边界红线：非显式 Agent（隐式/记忆/审计 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。")),
+    (TaskOp::AskUser, |s, c| c.caller_role == Some(ConsoleAgentRole::Explicit)
+        && (s.is_system_diagnostic() || s.creator_id.as_deref() == Some("framework-monitor")), GuardAction::Diagnostic),
+    (TaskOp::ApproveApproval, has_resolution_context, GuardAction::Resolve("approve")),
+    (TaskOp::RejectApproval, has_resolution_context, GuardAction::Resolve("reject")),
+    (TaskOp::EscalateApproval, |s, _| s.pending_approval.is_none(),
+        GuardAction::Deny("当前任务不存在待处理的审批请求，框架拒绝凭空补造审批")),
+    (TaskOp::AcceptHumanReply, |s, _| s.pending_approval.as_ref().map_or(
+        s.status != TaskStatus::Waiting, |ap| !ap.requires_human && ap.current_approver != "human"
+    ), GuardAction::Deny("当前任务未在等待人类回复")),
+];
+
+fn has_resolution_context(s: &TaskSnapshot, c: &TaskOpContext) -> bool {
+    c.approval_channel.is_some() && s.pending_approval.is_some()
+}
+
+fn task_guard(snap: &TaskSnapshot, op: TaskOp, ctx: &TaskOpContext) -> Result<(), String> {
+    match ordered(TASK_GUARDS, |r| r.0 == op && r.1(snap, ctx)).map(|r| &r.2) {
+        None | Some(GuardAction::Allow) => Ok(()),
+        Some(GuardAction::Deny(reason)) => Err((*reason).to_owned()),
+        Some(GuardAction::DeliveryBlock) => Err(ctx.engineering_delivery_blocked_reason.clone().expect("delivery block")),
+        Some(GuardAction::Diagnostic) => Err(format!(
+            "内部系统诊断红线：系统巡检/守护任务禁止通过 ask.user 打扰人类，请直接自主收口或调用 ask.agent 上报 CEO（{}）。",
+            ha_types::DEFAULT_CEO_AGENT_KEY
+        )),
+        Some(GuardAction::Resolve(decision)) => {
+            let ap = snap.pending_approval.as_ref().expect("pending approval");
+            approval_policy_op::authorize_approval_resolution(
+                ctx.approval_channel.expect("approval channel"), decision, ap.requires_human,
+                &ap.current_approver, &ap.requested_by, ap.blocked_capability,
+            ).map(|_| ())
         }
     }
+}
 
-    ops
+pub fn enabled_task_operations(snap: &TaskSnapshot, ctx: &TaskOpContext) -> Vec<EnabledOp<TaskOp>> {
+    let state = classify_task_lifecycle_state(snap);
+    matching_map(ALL_TASK_OPS, |&op| Some(match task_plan(snap, state, op, ctx, TASK_TRANSITIONS) {
+        Ok(plan) => EnabledOp::allow(plan.op),
+        Err(reason) => EnabledOp::deny(op, reason),
+    })).collect()
 }
 
 pub fn is_task_op_enabled(ops: &[EnabledOp<TaskOp>], target: TaskOp) -> bool {
-    ops.iter().any(|o| o.op == target && o.enabled)
+    select(ops, |entry| entry.op == target).is_some_and(|entry| entry.enabled)
 }
 
 pub fn evaluate_task_transition(
@@ -670,24 +606,18 @@ pub fn evaluate_task_transition(
     op: TaskOp,
     ctx: &TaskOpContext,
 ) -> Result<TaskTransitionPlan, String> {
-    let ops = enabled_task_operations(snap, ctx);
-    let entry = ops
-        .into_iter()
-        .find(|o| o.op == op)
-        .ok_or_else(|| format!("任务 {} 的操作 {:?} 未在使能表中注册，拒绝执行", snap.task_id, op))?;
-    if !entry.enabled {
-        return Err(entry
-            .reason
-            .unwrap_or_else(|| format!("任务 {} 当前状态不允许执行 {:?}", snap.task_id, op)));
-    }
-    task_effect(snap, op)
+    task_plan(snap, classify_task_lifecycle_state(snap), op, ctx, TASK_TRANSITIONS)
 }
 
-fn task_effect(snap: &TaskSnapshot, op: TaskOp) -> Result<TaskTransitionPlan, String> {
-    let &(_, next_status, next_stage, event_kind) = TASK_OP_EFFECTS
-        .iter()
-        .find(|(row_op, _, _, _)| *row_op == op)
-        .ok_or_else(|| format!("任务 {} 未配置操作 {:?} 的迁移表项", snap.task_id, op))?;
+fn task_plan(
+    snap: &TaskSnapshot, state: TaskLifecycleState, op: TaskOp, ctx: &TaskOpContext,
+    transitions: &[TaskEdge],
+) -> Result<TaskTransitionPlan, String> {
+    let edge = select(transitions, |r| r.from == state && r.op == op)
+        .ok_or_else(|| task_table_deny_reason(snap, state, op))?;
+    task_guard(snap, edge.op, ctx)?;
+    let &(op, next_status, next_stage, event_kind) = select(TASK_OP_EFFECTS, |r| r.0 == edge.op)
+        .ok_or_else(|| format!("任务 {} 未配置唯一操作 {:?} 的迁移表项", snap.task_id, op))?;
     Ok(TaskTransitionPlan {
         op,
         next_status: next_status.unwrap_or(snap.status),
@@ -696,24 +626,27 @@ fn task_effect(snap: &TaskSnapshot, op: TaskOp) -> Result<TaskTransitionPlan, St
     })
 }
 
+enum StageAction { RejectRevival, Close, Set }
+const STAGE_UPDATES: &[(fn(&TaskSnapshot, &str) -> bool, StageAction)] = &[
+    (|s, stage| matches!(stage, "executing" | "dispatching") && is_closed_or_terminal(s), StageAction::RejectRevival),
+    (|_, stage| stage == "closed", StageAction::Close),
+    (|_, _| true, StageAction::Set),
+];
+
 pub fn evaluate_task_stage_update(
     snap: &TaskSnapshot,
     raw_stage: &str,
 ) -> Result<Option<String>, String> {
-    let revives = matches!(raw_stage, "executing" | "dispatching");
-    if revives && is_closed_or_terminal(snap) {
-        return Err(super::error_catalog::format_agent_error(
+    match ordered(STAGE_UPDATES, |r| r.0(snap, raw_stage)).expect("stage update policy").1 {
+        StageAction::RejectRevival => Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::TaskTerminalMutationForbidden,
             &format!(
                 "任务 {} 已关闭（stage={:?}, status={:?}），已关闭任务不可再置为 stage={raw_stage}，请使用 task.resume 的 re-open 入口",
                 snap.task_id, snap.stage, snap.status
             ),
-        ));
-    }
-    if raw_stage == "closed" {
-        Ok(None)
-    } else {
-        Ok(Some(raw_stage.to_string()))
+        )),
+        StageAction::Close => Ok(None),
+        StageAction::Set => Ok(Some(raw_stage.to_owned())),
     }
 }
 
