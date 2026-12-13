@@ -29,12 +29,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install the workspace AppSDK Table Engine
-        run: bash scripts/install-table-engine.sh
-
-      - name: Install DAGpipe for graph validation
-        run: cargo install --locked --git https://github.com/Jasonzhangf/appsdk.git --rev 75c5b63690dbfde0580a0ab4a5f85a94ac80519b pipeline_runtime --bin dagpipe
-
       - uses: pnpm/action-setup@v4
         with:
           version: 10.31.0
@@ -42,6 +36,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Install AppSDK, DAGpipe and Chromium
+        run: bash scripts/install-ci-tools.sh
 
       - name: Run affected-module CI
         run: |
