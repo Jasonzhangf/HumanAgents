@@ -31,6 +31,8 @@ function parseArgs(argv) {
     files: null,
     withRcc: false,
     dryRun: false,
+    help: false,
+    platform: 'all',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -41,6 +43,8 @@ function parseArgs(argv) {
     else if (arg === '--files' && argv[i + 1]) opts.files = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg === '--with-rcc') opts.withRcc = true;
     else if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--platform' && argv[i + 1]) opts.platform = argv[++i];
+    else if (arg === '--help' || arg === '-h') opts.help = true;
   }
   opts.projectRoot = resolve(opts.projectRoot);
   return opts;
@@ -131,7 +135,7 @@ function buildAndroidStep(projectRoot) {
 }
 
 function buildMacosStep(projectRoot, release) {
-  if (!hasCommand('swift')) {
+  if (!release && !hasCommand('swift')) {
     return { name: 'macos:skip', skipReason: 'swift not found' };
   }
   return {
@@ -171,21 +175,22 @@ const FILE_RULES = [
   { when: { file: 'package.json' }, plan: ['gates', 'ui', 'dagpipe'] },
   { when: { file: 'scripts/run-ci.mjs' }, plan: ['gates', 'ui', 'dagpipe'] },
   { when: { file: 'scripts/install-table-engine.sh' }, plan: ['gates'] },
+  { when: { file: 'scripts/install-ci-tools.sh' }, plan: ['gates'] },
+  { when: { directory: '.github/workflows' }, plan: ['gates'] },
   { when: {}, plan: [] },
 ];
 
+const LINUX = ['rust', 'gates', 'dagpipe', 'ui', 'mia'];
 const STEPS = [
-  { when: { full: true }, plan: 'rust' },
-  { when: { full: false, rust: true }, plan: 'rust' },
-  { when: { full: false, rust: false, packages: true }, plan: 'packages' },
-  ...['gates', 'dagpipe', 'ui'].map(plan => ({ when: { [plan]: true }, plan })),
-  { when: { full: true }, plan: 'mia' },
-  { when: { macos: true }, plan: 'macos' },
-  { when: { android: true }, plan: 'android' },
-  { when: { full: false, mia: true }, plan: 'mia' },
-  { when: { full: true, withRcc: true }, plan: 'rcc' },
+  { when: { full: true, platform: 'linux' }, plan: LINUX },
+  { when: { full: true, platform: 'macos' }, plan: ['macos'] },
+  { when: { full: true, platform: 'all' }, plan: [...LINUX, 'macos', 'android'] },
+  ...['linux', 'all'].map(platform => ({ when: { full: true, platform, withRcc: true }, plan: ['rcc'] })),
+  { when: { full: false, rust: true }, plan: ['rust'] },
+  { when: { full: false, rust: false, packages: true }, plan: ['packages'] },
+  ...['gates', 'dagpipe', 'ui', 'macos', 'android', 'mia'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
   // An empty plan is a valid result for documentation-only changes.
-  { when: {}, plan: [] },
+  { when: { full: false }, plan: [] },
 ];
 
 function planCi(changedFiles, opts) {
@@ -197,9 +202,9 @@ function planCi(changedFiles, opts) {
     for (const flag of decide('ordered', facts, FILE_RULES)) flags.add(flag);
   }
   const crates = [...flags].filter(flag => flag.startsWith('ha-')).sort();
-  const facts = { full, withRcc: opts.withRcc, rust: flags.has('rust'), packages: crates.length > 0,
-    gates: full || flags.has('gates'), dagpipe: full || flags.has('dagpipe'), ui: full || flags.has('ui'),
-    macos: full || flags.has('macos'), android: full || flags.has('android'), mia: flags.has('mia') };
+  const facts = { full, platform: opts.platform, withRcc: opts.withRcc, rust: flags.has('rust'), packages: crates.length > 0,
+    gates: flags.has('gates'), dagpipe: flags.has('dagpipe'), ui: flags.has('ui'),
+    macos: flags.has('macos'), android: flags.has('android'), mia: flags.has('mia') };
   const pnpm = name => ({ name, cmd: 'pnpm', args: ['run', name] });
   const operators = {
     rust: () => pnpm('test:rust'),
@@ -215,7 +220,18 @@ function planCi(changedFiles, opts) {
   return decide('all', facts, STEPS).flat().map(name => operators[name]());
 }
 
+
+
 const opts = parseArgs(process.argv.slice(2));
+if (opts.help) {
+  console.log([
+    'Usage: node scripts/run-ci.mjs [--full|--release] [--base REF] [--files PATH,...]',
+    '       [--platform linux|macos|all] [--with-rcc] [--dry-run]',
+    'Affected plans use changed files; full plans run shared Rust, release, UI, DAGpipe and Mia gates.',
+    'The AppSDK Table Engine selects each CI plan. --dry-run prints the plan without running steps.',
+  ].join('\n'));
+  process.exit(0);
+}
 let changedFiles = [];
 if (opts.mode !== 'full') {
   if (opts.files !== null) {
