@@ -11,9 +11,8 @@
 use crate::fsm::{table_evaluate_transition, TransitionRule};
 use crate::retry_op::RetryError;
 use crate::tool_wire_op::decode_wire_tool_name;
-use ha_types::{
-    ConsoleAgentRole, ModelEvent, ModelUsage, SubagentRole, ToolCall,
-};
+use ha_types::{ConsoleAgentRole, ModelEvent, ModelUsage, SubagentRole, ToolCall};
+use routecodex_v3_fsm::{matching, ordered, position, select};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -72,7 +71,7 @@ const ANTHROPIC_STOP_TABLE: &[(&str, Terminal)] = &[
 ];
 
 fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
-    table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+    select(table, |(k, _)| *k == key).map(|(_, v)| *v)
 }
 
 pub(crate) fn invalid(message: impl Into<String>) -> RetryError {
@@ -113,29 +112,48 @@ fn provider_failure(data: &Value) -> RetryError {
     RetryError {
         code: "provider.stream_error".into(),
         message: message.into(),
-        retryable: kind.is_some_and(|k| TRANSIENT.contains(&k)),
+        retryable: select(TRANSIENT, |k| Some(*k) == kind).is_some(),
     }
 }
+
+enum TerminalRead {
+    RejectObject,
+    Failure,
+    ExplicitCompletion,
+    ReadStatus,
+}
+
+// SSE alone has a completion signal independent of the status field.
+const TERMINAL_READ: &[(fn(&Value, &str, bool) -> bool, TerminalRead)] = &[
+    (|v, _, _| !v.is_object(), TerminalRead::RejectObject),
+    (
+        |v, _, _| !v["error"].is_null() || v["type"] == "error",
+        TerminalRead::Failure,
+    ),
+    (
+        |v, key, optional| optional && v.get(key).is_none(),
+        TerminalRead::ExplicitCompletion,
+    ),
+    (|_, _, _| true, TerminalRead::ReadStatus),
+];
 
 fn validate_terminal(
     data: &Value,
     field: &str,
     table: &[(&str, Terminal)],
     optional: bool,
-) -> Result<Terminal, RetryError> {
-    if !data.is_object() {
-        return Err(invalid("expected terminal object"));
-    }
-    if !data["error"].is_null() || data["type"] == "error" {
-        return Err(provider_failure(data));
-    }
-    // SSE carries a separate explicit completion event. JSON has no such signal.
-    if optional && data.get(field).is_none() {
-        return Ok(Terminal::Success);
+) -> Result<Option<Terminal>, RetryError> {
+    let row = ordered(TERMINAL_READ, |r| r.0(data, field, optional))
+        .expect("terminal read includes unconditional status validation");
+    match row.1 {
+        TerminalRead::RejectObject => return Err(invalid("expected terminal object")),
+        TerminalRead::Failure => return Err(provider_failure(data)),
+        TerminalRead::ExplicitCompletion => return Ok(None),
+        TerminalRead::ReadStatus => {}
     }
     let value = identity(data, field)?;
     match lookup(table, value) {
-        Some(t @ (Terminal::Success | Terminal::ToolUse)) => Ok(t),
+        Some(t @ (Terminal::Success | Terminal::ToolUse)) => Ok(Some(t)),
         Some(Terminal::Incomplete) => Err(incomplete(value)),
         Some(Terminal::Failed) => Err(provider_failure(data)),
         None => Err(invalid(format!("unknown {field}: {value}"))),
@@ -335,12 +353,7 @@ pub fn fold_anthropic_json_response(
 ) -> Result<Vec<ModelEvent>, RetryError> {
     let mut acc = AnthropicStreamAccumulator::new();
     let mut events = Vec::new();
-    acc.stop = Some(validate_terminal(
-        data,
-        "stop_reason",
-        ANTHROPIC_STOP_TABLE,
-        false,
-    )?);
+    acc.stop = validate_terminal(data, "stop_reason", ANTHROPIC_STOP_TABLE, false)?;
     for block in array(data, "content")? {
         acc.start_block(block, None, names, &mut events)?;
         acc.stop_block(None, &mut events)?;
@@ -452,11 +465,18 @@ impl AnthropicStreamAccumulator {
     }
 
     fn complete(&mut self) -> Result<(), RetryError> {
-        if self.block.is_some() {
-            return Err(incomplete("unfinished content block"));
-        }
-        if matches!(self.stop, Some(Terminal::ToolUse)) && self.output.calls.is_empty() {
-            return Err(invalid("tool_use stop without a tool call"));
+        const DENIALS: &[(fn(&AnthropicStreamAccumulator) -> bool, fn() -> RetryError)] = &[
+            (
+                |s| s.block.is_some(),
+                || incomplete("unfinished content block"),
+            ),
+            (
+                |s| matches!(s.stop, Some(Terminal::ToolUse)) && s.output.calls.is_empty(),
+                || invalid("tool_use stop without a tool call"),
+            ),
+        ];
+        if let Some((_, error)) = ordered(DENIALS, |r| r.0(self)) {
+            return Err(error());
         }
         self.output.advance(Frame::Complete)
     }
@@ -529,12 +549,8 @@ impl AnthropicStreamAccumulator {
             AnthropicSseEventKind::ContentBlockStop => self.stop_block(index, &mut out)?,
             AnthropicSseEventKind::MessageDelta => {
                 if let Some(delta) = evt.get("delta") {
-                    self.stop = Some(validate_terminal(
-                        delta,
-                        "stop_reason",
-                        ANTHROPIC_STOP_TABLE,
-                        false,
-                    )?);
+                    self.stop =
+                        validate_terminal(delta, "stop_reason", ANTHROPIC_STOP_TABLE, false)?;
                 } else if evt["usage"].get("output_tokens").is_none() {
                     return Err(invalid("missing message delta"));
                 }
@@ -553,8 +569,9 @@ impl AnthropicStreamAccumulator {
                 }
             }
             AnthropicSseEventKind::MessageStop => {
-                let stop = validate_terminal(evt, "stop_reason", ANTHROPIC_STOP_TABLE, true)?;
-                if evt.get("stop_reason").is_some() {
+                if let Some(stop) =
+                    validate_terminal(evt, "stop_reason", ANTHROPIC_STOP_TABLE, true)?
+                {
                     self.stop = Some(stop);
                 }
                 self.complete()?;
@@ -696,6 +713,20 @@ pub struct ResponsesStreamAccumulator {
     emitted_reasoning_delta: bool,
 }
 
+enum TextSelection {
+    All,
+    LastMessage,
+}
+
+// @table:decisions object=ResponsesText module=stream_fold_op
+const RESPONSE_TEXT: &[(fn(&str, &str, Option<&str>) -> bool, TextSelection)] = &[
+    (|declared, all, _| declared == all, TextSelection::All),
+    (
+        |declared, _, last| !declared.is_empty() && Some(declared) == last,
+        TextSelection::LastMessage,
+    ),
+];
+
 impl ResponsesStreamAccumulator {
     pub fn new() -> Self {
         Self::default()
@@ -727,17 +758,12 @@ impl ResponsesStreamAccumulator {
             if !streaming && !data["output_text"].is_null() {
                 let declared = string(data, "output_text")?;
                 let all = self.output.text.as_str();
-                let selected = last_message.filter(|(start, _)| {
-                    !declared.is_empty() && declared == &all[*start..]
-                });
-                // @table:decisions object=ResponsesText module=stream_fold
-                let choices = [
-                    (declared == all, None),
-                    (selected.is_some(), selected),
-                ];
-                let (_, selection) = choices.into_iter().find(|(matches, _)| *matches)
+                let last = last_message.map(|(start, _)| &all[start..]);
+                let (_, selection) = ordered(RESPONSE_TEXT, |r| r.0(declared, all, last))
                     .ok_or_else(|| invalid("output_text conflicts with response messages"))?;
-                if let Some((start, index)) = selection {
+                if let TextSelection::LastMessage = selection {
+                    let (start, index) =
+                        last_message.expect("selected message has a text boundary");
                     self.output.text.drain(..start);
                     let tail = out.split_off(index);
                     out.retain(|event| !matches!(event, ModelEvent::TextDelta { .. }));
@@ -998,9 +1024,7 @@ pub const AGY_EMBEDDED_EFFORT_SUFFIX_TABLE: &[&str] =
 
 pub fn agy_model_has_embedded_effort(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
-    AGY_EMBEDDED_EFFORT_SUFFIX_TABLE
-        .iter()
-        .any(|suf| m.ends_with(suf))
+    select(AGY_EMBEDDED_EFFORT_SUFFIX_TABLE, |suf| m.ends_with(suf)).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1045,15 +1069,14 @@ pub fn should_use_agent_agy_session_scope(
 ) -> bool {
     let is_user_facing = matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit);
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    AGY_SESSION_SCOPE_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_design_agent, is_design_agent)
-                && m(r.has_parent_task, has_parent_task)
-                && m(r.has_subagent_role, has_subagent_role)
-                && m(r.is_user_facing_role, is_user_facing)
-        })
-        .is_some_and(|r| r.use_agent_scope)
+    ordered(AGY_SESSION_SCOPE_TABLE, |r| {
+        m(r.is_design_agent, is_design_agent)
+            && m(r.has_parent_task, has_parent_task)
+            && m(r.has_subagent_role, has_subagent_role)
+            && m(r.is_user_facing_role, is_user_facing)
+    })
+    .expect("session scope includes a catch-all row")
+    .use_agent_scope
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1124,17 +1147,19 @@ pub fn build_agy_turn_args(
             args.push(eff.to_string());
         }
     }
-    if let Some(cid) = resume_conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cid) = resume_conversation_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         args.push("--conversation".to_string());
         args.push(cid.to_string());
     }
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    if let Some(rule) = AGY_PERMISSION_FLAG_TABLE
-        .iter()
-        .find(|r| m(r.is_readonly_role, is_readonly_role) && m(r.is_turbo, is_turbo))
-    {
-        args.extend(rule.flags.iter().map(|f| (*f).to_string()));
-    }
+    let rule = select(AGY_PERMISSION_FLAG_TABLE, |r| {
+        m(r.is_readonly_role, is_readonly_role) && m(r.is_turbo, is_turbo)
+    })
+    .expect("AGY permission flags require one rule per role and mode");
+    args.extend(rule.flags.iter().map(|f| (*f).to_string()));
     if prompt_mode != "native" {
         args.push("--disable-slash-commands".to_string());
     }
@@ -1232,15 +1257,13 @@ pub fn build_agy_prompt_payload(
     user_context_prompt: &str,
 ) -> String {
     let is_native = prompt_mode == "native";
-    let kind = AGY_PROMPT_TEMPLATE_TABLE
-        .iter()
-        .find(|r| {
-            r.is_native_mode.map_or(true, |v| v == is_native)
-                && r.subagent_role.map_or(true, |v| v == subagent_role)
-                && r.is_readonly_role.map_or(true, |v| v == is_readonly_role)
-        })
-        .map(|r| r.template)
-        .unwrap_or(AgyPromptTemplateKind::HumanAgentFullSystem);
+    let kind = select(AGY_PROMPT_TEMPLATE_TABLE, |r| {
+        r.is_native_mode.map_or(true, |v| v == is_native)
+            && r.subagent_role.map_or(true, |v| v == subagent_role)
+            && r.is_readonly_role.map_or(true, |v| v == is_readonly_role)
+    })
+    .expect("AGY prompt requires one template per mode and role")
+    .template;
 
     match kind {
         AgyPromptTemplateKind::HumanAgentFullSystem => format!(
@@ -1283,10 +1306,7 @@ pub const AGY_JSONL_EVENT_TABLE: &[(&str, AgyJsonlEventKind)] = &[
 
 pub fn classify_agy_jsonl_event(v: &Value) -> Option<AgyJsonlEventKind> {
     let ev = v.get("event")?.as_str()?;
-    AGY_JSONL_EVENT_TABLE
-        .iter()
-        .find(|(k, _)| *k == ev)
-        .map(|(_, kind)| *kind)
+    lookup(AGY_JSONL_EVENT_TABLE, ev)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1332,10 +1352,7 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
         return None;
     }
     let state_raw = su.get("state").and_then(|v| v.as_str())?;
-    let state = AGY_TOOL_STEP_STATE_TABLE
-        .iter()
-        .find(|(k, _)| *k == state_raw)
-        .map(|(_, s)| *s)?;
+    let state = lookup(AGY_TOOL_STEP_STATE_TABLE, state_raw)?;
     let step_index = su.get("step_index").and_then(|v| v.as_u64()).unwrap_or(0);
     let tool_info = su.get("tool_info");
     let tool_name = su
@@ -1367,17 +1384,16 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
         })
         .map(ToString::to_string);
 
-    let is_write_tool = AGY_WRITE_TOOL_NAME_TABLE.contains(&tool_name.as_str());
-    let file_change_path = if state == AgyToolStepState::Done && is_write_tool {
-        AGY_FILE_PATH_PARAM_KEY_TABLE
-            .iter()
-            .find_map(|k| parameters.get(*k).and_then(|v| v.as_str()))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    } else {
-        None
-    };
+    let file_change_path = select(AGY_WRITE_TOOL_NAME_TABLE, |name| *name == tool_name)
+        .and_then(|_| {
+            ordered(AGY_FILE_PATH_PARAM_KEY_TABLE, |key| {
+                state == AgyToolStepState::Done && parameters[*key].is_string()
+            })
+        })
+        .and_then(|key| parameters[*key].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
 
     Some(AgyToolStepEvent {
         call_id: format!("agy-step-{step_index}"),
@@ -1449,33 +1465,29 @@ pub const AGY_NON_RETRYABLE_ERROR_MARKER_TABLE: &[AgyErrorMarkerRow] = &[
 ];
 
 pub fn classify_agy_error_message(msg: &str, aborted: bool) -> RetryError {
-    if aborted {
-        return RetryError {
-            code: "task.aborted".into(),
-            message: "AGY 任务已被中止".into(),
-            retryable: false,
-        };
-    }
+    const ERRORS: &[(bool, bool, &str, Option<&str>, bool)] = &[
+        (true, true, "task.aborted", Some("AGY 任务已被中止"), false),
+        (true, false, "task.aborted", Some("AGY 任务已被中止"), false),
+        (false, true, "agy.non_retryable", None, false),
+        (false, false, "agy.transient", None, true),
+    ];
     let lower = msg.to_ascii_lowercase();
-    let non_retryable = AGY_NON_RETRYABLE_ERROR_MARKER_TABLE.iter().any(|row| {
+    let marker = ordered(AGY_NON_RETRYABLE_ERROR_MARKER_TABLE, |row| {
         if row.case_insensitive_ascii {
             lower.contains(row.pattern)
         } else {
             msg.contains(row.pattern)
         }
     });
+    let (_, _, code, message, retryable) =
+        *select(ERRORS, |r| r.0 == aborted && r.1 == marker.is_some())
+            .expect("one AGY error disposition per abort and marker state");
     RetryError {
-        code: if non_retryable {
-            "agy.non_retryable".into()
-        } else {
-            "agy.transient".into()
-        },
-        message: msg.to_string(),
-        retryable: !non_retryable,
+        code: code.into(),
+        message: message.unwrap_or(msg).into(),
+        retryable,
     }
 }
-
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgyQuotaFamilySpecRow {
@@ -1513,7 +1525,8 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
         weekly_reset: Option<String>,
     }
 
-    let mut buckets: Vec<BucketState> = vec![BucketState::default(); AGY_QUOTA_FAMILY_SPEC_TABLE.len()];
+    let mut buckets: Vec<BucketState> =
+        vec![BucketState::default(); AGY_QUOTA_FAMILY_SPEC_TABLE.len()];
 
     for raw_line in raw.lines() {
         let line = raw_line.rsplit('\r').next().unwrap_or(raw_line).trim();
@@ -1521,18 +1534,20 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        let Some(fam_idx) = AGY_QUOTA_FAMILY_SPEC_TABLE
-            .iter()
-            .position(|spec| spec.line_tokens.iter().any(|tok| lower.contains(tok)))
-        else {
+        let Some(fam_idx) = position(AGY_QUOTA_FAMILY_SPEC_TABLE, |spec| {
+            ordered(spec.line_tokens, |tok| lower.contains(tok)).is_some()
+        }) else {
             continue;
         };
-        let is_weekly = lower.contains("weekly");
-        let is_5h =
-            lower.contains("five hour") || lower.contains("5 hour") || lower.contains("5h");
-        if !is_weekly && !is_5h {
+        const WINDOWS: &[(&str, bool)] = &[
+            ("weekly", true),
+            ("five hour", false),
+            ("5 hour", false),
+            ("5h", false),
+        ];
+        let Some(&(_, is_weekly)) = ordered(WINDOWS, |r| lower.contains(r.0)) else {
             continue;
-        }
+        };
         let Some(pct_idx) = line.find('%') else {
             continue;
         };
@@ -1561,7 +1576,7 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
         if is_weekly {
             buckets[fam_idx].weekly_rem = Some(rem_clamped);
             buckets[fam_idx].weekly_reset = reset_opt;
-        } else if is_5h {
+        } else {
             buckets[fam_idx].five_h_rem = Some(rem_clamped);
             buckets[fam_idx].five_h_reset = reset_opt;
         }
@@ -1570,11 +1585,9 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
     let preferred_idx = model
         .and_then(|m| {
             let l = m.to_ascii_lowercase();
-            AGY_QUOTA_FAMILY_SPEC_TABLE
-                .iter()
-                .enumerate()
-                .find(|(_, spec)| spec.model_tokens.iter().any(|tok| l.contains(tok)))
-                .map(|(idx, _)| idx)
+            position(AGY_QUOTA_FAMILY_SPEC_TABLE, |spec| {
+                ordered(spec.model_tokens, |tok| l.contains(tok)).is_some()
+            })
         })
         .filter(|&idx| buckets[idx].five_h_rem.is_some() || buckets[idx].weekly_rem.is_some())
         .unwrap_or(0);
@@ -1598,8 +1611,8 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
             "resetAtText": chosen.weekly_reset,
         })
     });
-    let limit_reached = chosen.five_h_rem.is_some_and(|r| r <= 0.0)
-        || chosen.weekly_rem.is_some_and(|r| r <= 0.0);
+    let limit_reached =
+        chosen.five_h_rem.is_some_and(|r| r <= 0.0) || chosen.weekly_rem.is_some_and(|r| r <= 0.0);
 
     let mut agy_buckets = Vec::new();
     for (spec, b) in AGY_QUOTA_FAMILY_SPEC_TABLE.iter().zip(buckets.iter()) {
@@ -1656,17 +1669,26 @@ mod tests {
             &json!({"type":"content_block_start","content_block":{"type":"tool_use","id":"tu1","name":"code.search"}}),
             &wire_map,
         );
-        assert!(e1.unwrap().iter().any(|e| matches!(e, ModelEvent::FirstToken)));
+        assert!(e1
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, ModelEvent::FirstToken)));
         ant.fold_sse_event(
             &json!({"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"q\":\"ok\"}"}}),
             &wire_map,
         ).unwrap();
-        let e3 = ant.fold_sse_event(&json!({"type":"content_block_stop"}), &wire_map).unwrap();
+        let e3 = ant
+            .fold_sse_event(&json!({"type":"content_block_stop"}), &wire_map)
+            .unwrap();
         assert!(e3
             .iter()
             .any(|e| matches!(e, ModelEvent::ToolCall { call } if call.name == "code.search")));
-        ant.fold_sse_event(&json!({"type":"message_stop"}), &wire_map).unwrap();
-        assert!(matches!(ant.into_completed_event().unwrap(), ModelEvent::Completed { .. }));
+        ant.fold_sse_event(&json!({"type":"message_stop"}), &wire_map)
+            .unwrap();
+        assert!(matches!(
+            ant.into_completed_event().unwrap(),
+            ModelEvent::Completed { .. }
+        ));
 
         let mut resp = ResponsesStreamAccumulator::new();
         let r1 = resp
