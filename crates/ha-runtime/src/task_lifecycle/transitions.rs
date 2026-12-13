@@ -1086,15 +1086,20 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) fn cache_task_snapshot_and_dequeue(&self, task_id: &str, snapshot: TaskSnapshot) {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        st.tasks.insert(task_id.to_string(), snapshot);
-        st.queue.retain(|id| id != task_id);
-    }
-
-    pub(crate) fn dequeue_task(&self, task_id: &str) {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        st.queue.retain(|id| id != task_id);
+    /// Match scheduler lock order. A new owner cannot be queued between a
+    /// completed transition and removal of the previous owner's queue entry.
+    pub(crate) fn commit_turn_transition(
+        &self,
+        task_id: &str,
+        transition: impl FnOnce(&dyn ha_types::JournalSink) -> Result<TaskSnapshot, KernelError>,
+    ) -> Result<(), KernelError> {
+        let mut st = self.write_state();
+        self.store.with_task_journal(task_id, |journal| {
+            let snapshot = transition(journal)?;
+            st.tasks.insert(task_id.into(), snapshot);
+            st.queue.retain(|id| id != task_id);
+            Ok(())
+        })?
     }
 }
 
