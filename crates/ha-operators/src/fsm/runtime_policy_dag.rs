@@ -1111,7 +1111,7 @@ pub const ESCALATION_TRIAGE_DAG: DagTable<EscalationTriageNode, EscalationTriage
 pub enum LiveStreamStepNode {
     CheckAbortOrAgyBranch,
     PrepareClockAndCompaction,
-    InvokeModelWithRetry,
+    InvokeModel,
     HandleModelOutputFsm,
     HandleModelErrorFsm,
     FinalizeStreamStep,
@@ -1146,9 +1146,9 @@ pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranc
             "按需注入 10 分钟时钟锚点并执行在线上下文窗口压缩",
         ),
         DagNodeMeta::new(
-            LiveStreamStepNode::InvokeModelWithRetry,
-            "invoke_model_with_retry",
-            "经流式 Codec 执行带瞬态重试与抢占监听的模型调用",
+            LiveStreamStepNode::InvokeModel,
+            "invoke_model",
+            "执行单次模型调用并监听抢占",
         ),
         DagNodeMeta::new(
             LiveStreamStepNode::HandleModelOutputFsm,
@@ -1181,6 +1181,12 @@ pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranc
         ),
         DagEdge::new(
             LiveStreamStepNode::CheckAbortOrAgyBranch,
+            LiveStreamStepBranch::ModelFailed,
+            LiveStreamStepNode::HandleModelErrorFsm,
+            "AGY 与 HTTP 共用当前请求的重试预算",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::CheckAbortOrAgyBranch,
             LiveStreamStepBranch::HttpStream,
             LiveStreamStepNode::PrepareClockAndCompaction,
             "进入 HTTP SSE 流式单步",
@@ -1200,23 +1206,23 @@ pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranc
         DagEdge::new(
             LiveStreamStepNode::PrepareClockAndCompaction,
             LiveStreamStepBranch::Next,
-            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepNode::InvokeModel,
             "上下文与时钟锚点就绪",
         ),
         DagEdge::new(
-            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepNode::InvokeModel,
             LiveStreamStepBranch::Aborted,
             LiveStreamStepNode::FinalizeStreamStep,
             "流式等待期间收到中止信号收敛",
         ),
         DagEdge::new(
-            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepNode::InvokeModel,
             LiveStreamStepBranch::ModelSucceeded,
             LiveStreamStepNode::HandleModelOutputFsm,
             "模型响应成功返回",
         ),
         DagEdge::new(
-            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepNode::InvokeModel,
             LiveStreamStepBranch::ModelFailed,
             LiveStreamStepNode::HandleModelErrorFsm,
             "模型调用失败进入错误状态机",

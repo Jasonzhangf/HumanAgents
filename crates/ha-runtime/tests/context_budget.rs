@@ -14,7 +14,12 @@ impl Drop for Root {
     }
 }
 
-async fn run(window: usize, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Value>, String) {
+async fn run(window: usize, respond: impl FnMut(&Value) -> Value) -> (Vec<Value>, String) {
+    let (requests, journal, _) = run_http(window, false, respond).await;
+    (requests, journal)
+}
+
+async fn run_http(window: usize, backup: bool, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Value>, String, Value) {
     let root = Root(std::env::temp_dir().join(format!("ha-budget-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&root.0).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -26,6 +31,13 @@ async fn run(window: usize, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Va
         ..Default::default()
     }));
     cfg.context_window_tokens = window;
+    if backup {
+        cfg.provider_pool.insert("standby".into(), serde_json::from_value(json!({
+            "id":"standby", "kind":"http", "protocol":"responses", "model":"gpt-standby",
+            "baseUrl": format!("http://{}", listener.local_addr().unwrap())
+        })).unwrap());
+        cfg.subagent_defaults.entry("explicit".into()).or_default().fallback_provider = Some("standby".into());
+    }
     let rt = KernelRuntime::new(cfg, true);
     let cwd = root.0.to_str().unwrap();
     let ws = rt.create_workspace("budget", cwd);
@@ -82,6 +94,7 @@ async fn run(window: usize, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Va
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
             let mut length = None;
+            let mut session = None;
             loop {
                 let mut line = String::new();
                 assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
@@ -91,13 +104,31 @@ async fn run(window: usize, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Va
                 if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
                     length = Some(n.trim().parse::<usize>().unwrap());
                 }
+                if let Some((key, value)) = line.split_once(':') {
+                    if key.eq_ignore_ascii_case("session-id") {
+                        session = Some(value.trim().to_string());
+                    }
+                }
             }
             let mut bytes = vec![0; length.unwrap()];
             socket.read_exact(&mut bytes).await.unwrap();
-            let body = serde_json::from_slice(&bytes).unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            if body["stream"] == true {
+                // A terminal provider failure can wake the CEO on this same test
+                // listener before the status watcher gets its next poll.
+                if let Some(other) = session.as_deref().and_then(|s| s.strip_prefix("ha-task-")).filter(|s| *s != id) {
+                    let report = rt.store.rebuild_task_snapshot(other).expect("known escalation task");
+                    assert_eq!(report.current_owner.as_deref(), Some(ha_types::DEFAULT_CEO_AGENT_KEY));
+                    assert!(rt.store.replay(&path).iter().any(|e| e.kind == "checkpoint" && e.data["outcome"] == "failed"));
+                    break;
+                }
+                assert_eq!(session, Some(format!("ha-task-{id}")));
+            }
             let reply_body = respond(&body);
             let status = if reply_body.is_null() {
                 "500 Server Error"
+            } else if reply_body["error"].is_string() {
+                "400 Bad Request"
             } else {
                 "200 OK"
             };
@@ -125,17 +156,104 @@ async fn run(window: usize, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Va
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    tokio::select! {
-        _ = server => unreachable!(),
-        result = tokio::time::timeout(Duration::from_secs(600), done) => assert!(result.is_ok(),
+    tokio::pin!(done);
+    let result = tokio::time::timeout(Duration::from_secs(600), async {
+        tokio::select! {
+            _ = server => done.await,
+            _ = &mut done => (),
+        }
+    }).await;
+    assert!(result.is_ok(),
             "turn did not finalize: {:?}, events: {:?}", rt.get_task(id).unwrap().snapshot.status,
-            rt.store.replay(&path).iter().rev().take(10).map(|e| &e.kind).collect::<Vec<_>>()),
-    }
-    (requests, std::fs::read_to_string(path).unwrap())
+            rt.store.replay(&path).iter().rev().take(10).map(|e| &e.kind).collect::<Vec<_>>());
+    (requests, std::fs::read_to_string(path).unwrap(), rt.get_provider_health_report())
 }
 
 fn response(text: &str) -> Value {
     json!({"output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
+}
+
+fn assert_terminal(journal: &str, code: &str, retries: usize) {
+    let events = journal.lines().map(|line| serde_json::from_str::<ha_types::JournalEntry>(line).unwrap())
+        .collect::<Vec<_>>();
+    let errors = events.iter().filter(|e| e.kind == "task.error").collect::<Vec<_>>();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].data["code"], code);
+    assert_eq!(errors[0].data["retryable"], false);
+    assert!(events.iter().any(|e| e.seq > errors[0].seq && e.kind == "checkpoint" && e.data["outcome"] == "failed"),
+        "{:?}", events.iter().map(|e| &e.kind).collect::<Vec<_>>());
+    let attempts = events.iter().filter(|e| e.kind == "task.retry").map(|e| {
+        assert!(e.seq < errors[0].seq);
+        assert!(e.data["delayMs"].as_u64().unwrap() > 0);
+        assert_eq!(e.data["maxRetries"], 10);
+        e.data["attempt"].as_u64().unwrap() as usize
+    }).collect::<Vec<_>>();
+    assert_eq!(attempts, (1..=retries).collect::<Vec<_>>());
+}
+
+async fn exhausted(backup: bool) {
+    let (requests, journal, _) = run_http(131072, backup, |_| Value::Null).await;
+    assert_eq!(requests.len(), 11);
+    assert!(requests.iter().all(|r| r["input"] == requests[0]["input"]));
+    assert!(requests[0]["input"].to_string().contains("NEW_GOAL"));
+    assert_eq!(requests.iter().filter(|r| r["model"] == "gpt-standby").count(), if backup { 7 } else { 0 });
+    assert_eq!(journal.matches("task.created").count(), 1);
+    assert_eq!(journal.matches("task.retry").count(), 10);
+    assert_terminal(&journal, "provider.500", 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn turn_retry_no_backup() {
+    exhausted(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn turn_retry_shared_backup() {
+    exhausted(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn turn_retry_handoff_failure_counts_against_the_selected_backup() {
+    let (requests, journal, health) = run_http(131072, true, |r| {
+        if r["model"] == "gpt-standby" && r["stream"] == true {
+            work(1)
+        } else {
+            Value::Null
+        }
+    }).await;
+    assert_eq!(requests.len(), 16);
+    assert!(requests[5..].iter().all(|r| r["stream"] == false && r["model"] == "gpt-standby"));
+    assert!(journal.contains("task.failed") && journal.contains("provider.500"));
+    let backup = health["providers"].as_array().unwrap().iter()
+        .find(|row| row["providerId"] == "standby").unwrap();
+    assert_eq!(backup["totalFailures"], 1);
+    assert_eq!(backup["lastModel"], "gpt-standby");
+}
+
+#[tokio::test(start_paused = true)]
+async fn turn_retry_resets_after_tool_step() {
+    let mut n = 0;
+    let (requests, journal) = run(131072, |_| {
+        n += 1;
+        match n {
+            7 => json!({"status":"completed","output":[call("read","read_file",json!({"path":"alpha.txt"}))]}),
+            14 => json!({"status":"completed","output":[call("close","task.close",json!({"summary":"complete"}))]}),
+            _ => Value::Null,
+        }
+    }).await;
+    assert_eq!(requests.len(), 14);
+    assert_eq!(journal.matches("task.retry").count(), 12);
+    assert!(!journal.contains("task.failed") && !journal.contains("task.error"));
+    assert!(journal.contains("task.closed"));
+    assert!(requests[7]["input"].to_string().contains("function_call_output"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn turn_retry_permanent_error_stops() {
+    let (requests, journal) = run(131072, |_| json!({"error":"cancelled HTTP 500"})).await;
+    assert_eq!(requests.len(), 1);
+    assert_terminal(&journal, "provider.400", 0);
+    assert!(journal.contains("Client4xx"));
 }
 
 #[tokio::test]

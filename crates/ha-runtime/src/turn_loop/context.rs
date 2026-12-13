@@ -430,6 +430,7 @@ impl KernelRuntime {
     pub(super) async fn compact_turn_context(
         &self,
         task_id: &str,
+        provider_id: &str,
         snap: &TaskSnapshot,
         layout: &mut TurnLayout,
         request: &mut ModelRequest,
@@ -454,7 +455,7 @@ impl KernelRuntime {
         }
         let folded = budget.tokens(&request.messages);
         if budget.decide(Stage::Folded, folded) == Action::Summarize {
-            self.summarize_live_work(request, layout, snap, &budget)
+            self.summarize_live_work(request, provider_id, layout, snap, &budget)
                 .await?;
             layout.has_handoff = true;
         }
@@ -483,6 +484,7 @@ impl KernelRuntime {
     async fn summarize_live_work(
         &self,
         request: &mut ModelRequest,
+        provider_id: &str,
         layout: &TurnLayout,
         snap: &TaskSnapshot,
         budget: &ha_operators::context_op::budget::Budget,
@@ -569,11 +571,7 @@ impl KernelRuntime {
             compact.messages[recent_start..recent_start + recent.len()].clone_from_slice(&recent);
         }
         let (summary, _) = self
-            .invoke_model_single_turn(
-                &compact,
-                ha_operators::retry_op::MAX_TRANSIENT_RETRIES,
-                "context_compact",
-            )
+            .invoke_model_single_turn(&compact, provider_id, "context_compact")
             .await?;
         if summary.trim().is_empty() {
             return Err(context_error(

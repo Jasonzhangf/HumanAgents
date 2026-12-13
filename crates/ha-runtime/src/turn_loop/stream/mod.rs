@@ -14,7 +14,7 @@ impl KernelRuntime {
     pub async fn invoke_model_single_turn(
         &self,
         req: &ModelRequest,
-        max_retries: usize,
+        provider_id: &str,
         purpose: &str,
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
         if purpose != "intake" && self.get_startup_inference_gate().paused {
@@ -37,7 +37,7 @@ impl KernelRuntime {
         let client = self.client.clone();
         let t0 = std::time::Instant::now();
         let res = run_with_retry(
-            max_retries,
+            ha_operators::retry_op::MAX_TRANSIENT_RETRIES,
             2_000,
             |_| {
                 let c = client.clone();
@@ -72,28 +72,15 @@ impl KernelRuntime {
         )
         .await;
         let elapsed_ms = t0.elapsed().as_millis() as u64;
-        let provider_id = self.config.default_provider_id.clone().unwrap_or_default();
-        if !provider_id.is_empty() {
-            match &res {
-                Ok(_) => {
-                    let _ = self.record_provider_outcome(
-                        &provider_id,
-                        true,
-                        elapsed_ms,
-                        Some(&req.endpoint.model),
-                        None,
-                    );
-                }
-                Err(e) => {
-                    let _ = self.record_provider_outcome(
-                        &provider_id,
-                        false,
-                        elapsed_ms,
-                        Some(&req.endpoint.model),
-                        Some(&e.message),
-                    );
-                }
-            }
+        let error = res.as_ref().err();
+        if !error.is_some_and(|err| err.code == "task.aborted") {
+            self.record_provider_outcome(
+                provider_id,
+                res.is_ok(),
+                elapsed_ms,
+                Some(&req.endpoint.model),
+                error.map(|err| err.message.as_str()),
+            );
         }
         res
     }
