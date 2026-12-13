@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+routecodex-v3-fsm.workspace = true
 ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
 ha-code-intel = { path = "../ha-code-intel" }
