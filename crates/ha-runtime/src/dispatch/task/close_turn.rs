@@ -329,11 +329,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let mut verified_review_report_path: Option<String> = None;
     let mut reviewed_delivery_version: Option<u64> = None;
     if is_reviewer_turn && requires_review_report && outcome == "succeeded" {
-        let has_explicit_verdict = ha_operators::review_op::resolve_review_verdict(
-            explicit_verdict.as_deref(),
-            &outcome,
-        )
-        .is_some();
+        let has_explicit_verdict =
+            ha_operators::review_op::resolve_review_verdict(explicit_verdict.as_deref(), &outcome)?
+                .is_some();
         if !has_explicit_verdict {
             return Err(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::InvalidInput,
@@ -448,7 +446,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .is_some_and(|r| r.verdict != "ok");
         if rejected_rounds >= ha_types::MAX_REVIEW_REJECT_ROUNDS
             && latest_not_ok
-            && ctx.rt.task_requires_plan_and_review(ctx.task_id)
+            && ctx.rt.task_requires_plan_and_review(ctx.task_id)?
         {
             // Break Catch-22 deadlock: once the 2-round review rejection breaker has tripped,
             // task.create(worker/planner/reviewer) is forbidden, so turn.end MUST cleanly

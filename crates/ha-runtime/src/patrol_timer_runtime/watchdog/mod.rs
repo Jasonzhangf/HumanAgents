@@ -22,17 +22,16 @@ impl KernelRuntime {
     pub(crate) fn persist_watchdog_woken_state(&self) {
         let snapshot: BTreeMap<String, String> = {
             let st = self.read_state();
-            if st.patrol_woken_parents.len() <= MAX_PERSISTED_WATCHDOG_WOKEN_ENTRIES {
-                st.patrol_woken_parents
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
+            let persistent: Vec<(String, String)> = st
+                .patrol_woken_parents
+                .iter()
+                .filter(|(key, _)| !key.starts_with("stall-restart-inflight:"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            if persistent.len() <= MAX_PERSISTED_WATCHDOG_WOKEN_ENTRIES {
+                persistent.into_iter().collect()
             } else {
-                let mut pairs: Vec<(String, String)> = st
-                    .patrol_woken_parents
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
+                let mut pairs = persistent;
                 pairs.sort_by(|a, b| a.0.cmp(&b.0));
                 pairs
                     .into_iter()

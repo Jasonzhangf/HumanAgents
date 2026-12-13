@@ -10,6 +10,33 @@ mod transitions;
 
 pub use create::CreateTrustLevel;
 
+#[derive(Clone, Copy)]
+enum QueueCandidateChoice {
+    TakeCandidate,
+    KeepEarlier,
+}
+
+#[derive(Clone, Copy)]
+struct QueueCandidateComparisonRule {
+    ordering: std::cmp::Ordering,
+    choice: QueueCandidateChoice,
+}
+
+const QUEUE_CANDIDATE_COMPARISON_TABLE: &[QueueCandidateComparisonRule] = &[
+    QueueCandidateComparisonRule {
+        ordering: std::cmp::Ordering::Greater,
+        choice: QueueCandidateChoice::TakeCandidate,
+    },
+    QueueCandidateComparisonRule {
+        ordering: std::cmp::Ordering::Equal,
+        choice: QueueCandidateChoice::KeepEarlier,
+    },
+    QueueCandidateComparisonRule {
+        ordering: std::cmp::Ordering::Less,
+        choice: QueueCandidateChoice::KeepEarlier,
+    },
+];
+
 struct ActiveTaskGuard {
     rt: Arc<KernelRuntime>,
     task_id: String,
@@ -197,7 +224,7 @@ impl KernelRuntime {
                 } else {
                     let mut failed_dep_blocks: Vec<(String, Vec<String>, String)> = Vec::new();
                     let mut preempt_bg_ids: Vec<String> = Vec::new();
-                    let mut best: Option<(usize, usize)> = None; // (queue_idx, bottleneck_score)
+                    let mut scored_candidates: Vec<(usize, usize)> = Vec::new();
                     for (idx, tid) in st.queue.iter().enumerate() {
                         if dependency_write_failures.contains(tid) {
                             continue;
@@ -342,16 +369,33 @@ impl KernelRuntime {
                             }
                             ha_operators::fsm::QueueAdmissionDecision::Run => {}
                         }
-                        let base_score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);
-                        let priority_bonus = ha_operators::fsm::resolve_explicit_queue_priority_bonus(
-                            is_control_plane,
-                            is_direct_user_input,
-                        );
-                        let score = base_score.saturating_add(priority_bonus);
-                        if best.map(|(_, s)| score > s).unwrap_or(true) {
-                            best = Some((idx, score));
-                        }
+                        let priority_rule = routecodex_v3_fsm::find_rule(
+                            ha_operators::fsm::EXPLICIT_PRIORITY_TABLE,
+                            |rule| {
+                                rule.is_control_plane == is_control_plane
+                                    && (!rule.is_control_plane
+                                        || rule.is_direct_user_input == is_direct_user_input)
+                            },
+                        )
+                        .expect("explicit queue priority table must have unique matching rows")
+                        .expect("explicit queue priority table must classify each candidate");
+                        let score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks)
+                            .saturating_add(priority_rule.priority_bonus);
+                        scored_candidates.push((idx, score));
                     }
+                    let best = scored_candidates.into_iter().reduce(|earlier, candidate| {
+                        let ordering = candidate.1.cmp(&earlier.1);
+                        let rule = routecodex_v3_fsm::find_rule(
+                            QUEUE_CANDIDATE_COMPARISON_TABLE,
+                            |rule| rule.ordering == ordering,
+                        )
+                        .expect("queue candidate comparison table must have unique rows")
+                        .expect("queue candidate comparison table must cover every ordering");
+                        match rule.choice {
+                            QueueCandidateChoice::TakeCandidate => candidate,
+                            QueueCandidateChoice::KeepEarlier => earlier,
+                        }
+                    });
                     let mut preempt_txs = Vec::new();
                     for bid in preempt_bg_ids {
                         st.pending_requeue.insert(bid.clone());
@@ -955,13 +999,10 @@ mod sese_sched_recovery_ticket_regression_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// P1-3:
-    /// 1) Tier 1 `SelfWake` sets `pending_requeue` atomically (zero `sleep(500ms)`) and signals
-    ///    `abort_tx`, preserving `child.directive` and injecting the nudge via `assemble_turn_context`.
-    /// 2) Tier 2 `AbortAndEscalate` wakes a `Succeeded` Delegated-Standby parent via
-    ///    `wake_task_with_input_with_source` (reopening into `Queued` without overwriting `parent.directive`).
-    #[test]
-    fn p1_3_watchdog_zero_sleep_self_wake_and_standby_parent_reopen_without_directive_clobber() {
+    /// The same stalled evidence requests one restart. The old turn exits through its guard,
+    /// then the same task starts again and retains its original checkpoint.
+    #[tokio::test]
+    async fn p1_3_stall_restarts_same_task_once_after_guard_releases() {
         let (rt, dir) = mk_runtime("p1-3");
         let implicit_key = "proj-p13:implicit".to_string();
         let parent = rt
@@ -999,7 +1040,19 @@ mod sese_sched_recovery_ticket_regression_tests {
             .unwrap()
             .snapshot;
 
-        // Put parent into Delegated Standby (`Succeeded`, `stage != Closed`) and child into active Running.
+        let original_checkpoint = ha_operators::checkpoint_op::commit_checkpoint(
+            &rt.store,
+            &child.task_id,
+            ha_operators::checkpoint_op::CommitCheckpointInput {
+                outcome: "progress".into(),
+                summary: "原任务恢复锚点".into(),
+                turn_count: 1,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+        // Put parent into Delegated Standby (`Succeeded`, `stage != Closed`).
         ha_operators::checkpoint_op::commit_checkpoint(
             &rt.store,
             &parent.task_id,
@@ -1020,55 +1073,121 @@ mod sese_sched_recovery_ticket_regression_tests {
             )
             .unwrap();
         let (abort_tx, abort_rx) = watch::channel(false);
+        let done = Arc::new(Notify::new());
         {
             let p_reb = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
             let c_reb = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
             assert_eq!(p_reb.status, TaskStatus::Succeeded);
+            assert!(
+                c_reb.checkpoints.iter().any(|checkpoint| {
+                    checkpoint.checkpoint_id == original_checkpoint.checkpoint_id
+                }),
+                "the original checkpoint must exist before stall recovery starts"
+            );
             let mut st = rt.write_state();
             st.tasks.insert(parent.task_id.clone(), p_reb);
             st.tasks.insert(child.task_id.clone(), c_reb);
             st.active.insert(child.task_id.clone());
             st.abort_txs.insert(child.task_id.clone(), abort_tx);
+            st.done_notifies
+                .insert(child.task_id.clone(), Arc::clone(&done));
         }
 
+        let mut events = rt.subscribe_events();
+        let guard = ActiveTaskGuard {
+            rt: Arc::clone(&rt),
+            task_id: child.task_id.clone(),
+            done,
+        };
         let future_now = chrono::Utc::now() + chrono::Duration::seconds(600);
-        // Attempt 1 -> Tier 1 SelfWake: immediate abort + pending_requeue (no 500ms sleep!)
-        let alerted1 = rt.detect_stalled_active_tasks_at(300, future_now);
-        assert_eq!(alerted1, vec![child.task_id.clone()]);
-        assert!(*abort_rx.borrow(), "SelfWake must cancel hung turn immediately");
+        let alerted = rt.detect_stalled_active_tasks_at(300, future_now);
+        assert_eq!(alerted, vec![child.task_id.clone()]);
+        assert!(*abort_rx.borrow(), "a confirmed stall must request a controlled stop");
         assert!(
             rt.read_state().pending_requeue.contains(&child.task_id),
-            "SelfWake must set pending_requeue atomically with zero sleep race"
+            "the active lease must be requeued only after its guard exits"
         );
-        let child_snap = rt.get_task(&child.task_id).unwrap().snapshot;
-        assert_eq!(child_snap.directive, "IMMUTABLE_CHILD_DIRECTIVE");
-        let (child_msgs, _) = rt.assemble_turn_context(
+        assert!(
+            rt.detect_stalled_active_tasks_at(300, future_now).is_empty(),
+            "the same evidence must never cancel the in-flight recovery twice"
+        );
+        rt.run_task_with_abort(&child.task_id, abort_rx).await;
+        drop(guard);
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(event) = events.recv().await {
+                    if event["kind"] == "task.started"
+                        && event["data"]["taskId"] == child.task_id
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("ActiveTaskGuard must actually start another turn for the same task");
+        let resumed_snapshot = rt
+            .get_task_full(&child.task_id)
+            .expect("the same task must remain readable after the restart")
+            .snapshot;
+        let (resumed_context, _) = rt.assemble_turn_context(
             &child.task_id,
-            &child_snap,
+            &resumed_snapshot,
             &implicit_key,
             ConsoleAgentRole::Implicit,
         );
+        let resumed_context = resumed_context
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
-            child_msgs
-                .iter()
-                .any(|m| m.content.contains("框架自愈唤醒 第 1/2 次")),
-            "SelfWake nudge must reach resumed turn context"
+            resumed_context.contains("原任务恢复锚点")
+                && resumed_context.contains(&original_checkpoint.checkpoint_id),
+            "the restarted same-task context must reload the original checkpoint from Journal"
         );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(event) = events.recv().await {
+                    if event["kind"] == "task.updated"
+                        && event["data"]["taskId"] == child.task_id
+                        && rt.get_task(&child.task_id).is_some_and(|t| {
+                            t.snapshot.stage == Some(TaskStage::Closed)
+                        })
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the restarted task must complete through the normal Runtime path");
 
-        // Attempt 2 -> SelfWake, Attempt 3 -> Tier 2 AbortAndEscalate wakes Standby Parent!
-        let _ = rt.detect_stalled_active_tasks_at(300, future_now);
-        let alerted3 = rt.detect_stalled_active_tasks_at(300, future_now);
-        assert_eq!(alerted3, vec![child.task_id.clone()]);
+        let child_journal = rt.store.replay(&rt.store.journal_path(&child.task_id));
+        assert_eq!(
+            child_journal
+                .iter()
+                .filter(|entry| entry.kind == "task.started")
+                .count(),
+            2,
+            "the original task must be executed again exactly once"
+        );
+        let child_after = rt.get_task_full(&child.task_id).unwrap().snapshot;
+        assert!(child_after.checkpoints.iter().any(|checkpoint| {
+            checkpoint.checkpoint_id == original_checkpoint.checkpoint_id
+        }), "the original checkpoint must remain durable in the task Journal");
+        assert_eq!(child_after.status, TaskStatus::Succeeded);
 
         let woken_parent = rt.get_task(&parent.task_id).unwrap().snapshot;
         assert_eq!(
             woken_parent.status,
-            TaskStatus::Queued,
-            "Tier 2 stall escalation must reopen and enqueue Delegated-Standby Succeeded parent"
+            TaskStatus::Succeeded,
+            "stall recovery must not wake the standby parent"
         );
         assert_eq!(
             woken_parent.directive, "IMMUTABLE_PARENT_DIRECTIVE",
-            "Tier 2 stall escalation must NEVER clobber parent.directive"
+            "stall recovery must preserve the parent directive"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1234,93 +1353,98 @@ mod sese_sched_recovery_ticket_regression_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// P1-01: A failed dependency journal write must not consume an unrelated task's queue
-    /// responsibility or leave an unstarted task in the active reservation set.
     #[tokio::test]
-    async fn p1_01_failed_dependency_persistence_keeps_other_claim_recoverable() {
-        let (rt, dir) = mk_runtime("p1-01");
-        let upstream = rt
-            .create_task(
-                TaskCreateInput {
-                    title: "failed upstream".into(),
-                    directive: "already failed".into(),
-                    project_id: Some("proj-p1-01".into()),
-                    agent_key: Some("proj-p1-01:implicit".into()),
-                    initial_owner: Some("proj-p1-01:implicit".into()),
-                    ..Default::default()
-                },
-                false,
-                CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot;
-        rt.store
-            .append(
-                &rt.store.journal_path(&upstream.task_id),
-                "task.failed",
-                BTreeMap::new(),
-            )
-            .unwrap();
-        rt.write_state().tasks.insert(
-            upstream.task_id.clone(),
-            rt.store.rebuild_task_snapshot(&upstream.task_id).unwrap(),
-        );
+    async fn drain_queue_prefers_bottleneck_score_and_keeps_fifo_on_ties() {
+        let (rt, dir) = mk_runtime("queue-bottleneck-priority");
+        rt.set_project_concurrency("proj-queue-priority", Some(true), Some(8));
 
-        let dependent = rt
-            .create_task(
-                TaskCreateInput {
-                    title: "dependent persistence failure".into(),
-                    directive: "must fail durably".into(),
-                    project_id: Some("proj-p1-01".into()),
-                    agent_key: Some("proj-p1-01:implicit".into()),
-                    initial_owner: Some("proj-p1-01:implicit".into()),
-                    depends_on: vec![upstream.task_id.clone()],
-                    ..Default::default()
-                },
-                false,
-                CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot;
-        let independent = rt
-            .create_task(
-                TaskCreateInput {
-                    title: "independent ready task".into(),
-                    directive: "must remain recoverable".into(),
-                    project_id: Some("proj-p1-01".into()),
-                    agent_key: Some("proj-p1-01:implicit".into()),
-                    initial_owner: Some("proj-p1-01:implicit".into()),
-                    ..Default::default()
-                },
-                false,
-                CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot;
-        rt.enqueue_without_drain(&dependent.task_id).unwrap();
-        rt.enqueue_without_drain(&independent.task_id).unwrap();
+        let mut candidates = Vec::new();
+        for name in ["earlier-low", "higher-first", "higher-second"] {
+            let task = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: name.into(),
+                        directive: "schedule through drain_queue".into(),
+                        project_id: Some("proj-queue-priority".into()),
+                        agent_key: Some("proj-queue-priority:implicit".into()),
+                        initial_owner: Some("proj-queue-priority:implicit".into()),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap()
+                .snapshot;
+            rt.enqueue_without_drain(&task.task_id).unwrap();
+            candidates.push(task.task_id);
+        }
 
-        // Make the dependent's next append fail at the journal boundary.
-        let dependent_journal = rt.store.journal_path(&dependent.task_id);
-        std::fs::remove_file(&dependent_journal).unwrap();
-        std::fs::create_dir(&dependent_journal).unwrap();
+        for (candidate, count) in [(&candidates[1], 2), (&candidates[2], 2)] {
+            for index in 0..count {
+                rt.create_task(
+                    TaskCreateInput {
+                        title: format!("downstream-{candidate}-{index}"),
+                        directive: "keep candidate as a bottleneck".into(),
+                        project_id: Some("proj-queue-priority".into()),
+                        agent_key: Some("proj-queue-priority:implicit".into()),
+                        initial_owner: Some("proj-queue-priority:implicit".into()),
+                        depends_on: vec![candidate.clone()],
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap();
+            }
+        }
+
+        let reserved_slots = rt.effective_max_concurrency().max(2).saturating_sub(1);
+        let mut blockers = Vec::new();
+        for index in 0..reserved_slots {
+            blockers.push(
+                rt.create_task(
+                    TaskCreateInput {
+                        title: format!("existing-worker-{index}"),
+                        directive: "hold one runtime slot".into(),
+                        project_id: Some(format!("proj-existing-worker-{index}")),
+                        agent_key: Some(format!("proj-existing-worker-{index}:implicit")),
+                        initial_owner: Some(format!("proj-existing-worker-{index}:implicit")),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap()
+                .snapshot
+                .task_id,
+            );
+        }
+        {
+            let mut state = rt.write_state();
+            for blocker in blockers {
+                state.active.insert(blocker.clone());
+                state.tasks.get_mut(&blocker).unwrap().status = TaskStatus::Queued;
+            }
+        }
 
         rt.drain_queue();
 
-        let st = rt.read_state();
+        let state = rt.read_state();
         assert!(
-            st.queue.iter().any(|id| id == &independent.task_id),
-            "unrelated task must stay queued when dependency failure cannot be persisted");
+            state.active.contains(&candidates[1]),
+            "a higher bottleneck score must outrank an earlier low-score queue item"
+        );
         assert!(
-            !st.active.contains(&independent.task_id),
-            "unstarted unrelated task must not retain an active reservation");
-        assert!(!st.abort_txs.contains_key(&independent.task_id));
-        assert!(!st.done_notifies.contains_key(&independent.task_id));
+            !state.active.contains(&candidates[2]),
+            "equal combined scores must keep the earlier queue candidate"
+        );
         assert!(
-            st.queue.iter().any(|id| id == &dependent.task_id),
-            "failed dependency must retain its recovery responsibility in the queue");
+            !state.active.contains(&candidates[0])
+                && state.queue.iter().any(|task_id| task_id == &candidates[0]),
+            "lower bottleneck candidates must remain queued"
+        );
 
-        drop(st);
+        drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1414,6 +1538,19 @@ mod sese_sched_recovery_ticket_regression_tests {
             .filter(|event| event.kind == "task.started")
             .count();
         assert_eq!(started, 1, "independent worker must start exactly once");
+        let state = rt.read_state();
+        assert!(
+            !state.active.contains(task_id),
+            "completed worker must leave active"
+        );
+        assert!(
+            !state.abort_txs.contains_key(task_id),
+            "completed worker must release cancel channel"
+        );
+        assert!(
+            !state.done_notifies.contains_key(task_id),
+            "completed worker must release completion notification"
+        );
     }
 
     /// A durable failed-dependency transition must return to the same drain loop so unrelated

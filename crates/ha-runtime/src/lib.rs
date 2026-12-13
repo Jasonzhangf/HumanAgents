@@ -4099,7 +4099,7 @@ mod tests {
             CreateTrustLevel::Internal,
             )
             .unwrap();
-        assert!(!rt.task_requires_plan_and_review(&fast_parent.snapshot.task_id));
+        assert!(!rt.task_requires_plan_and_review(&fast_parent.snapshot.task_id).unwrap());
         let fast_worker_res = rt
             .handle_kernel_tool(
                 &fast_parent.snapshot.task_id,
@@ -4152,7 +4152,7 @@ mod tests {
                 CreateTrustLevel::Internal,
             )
             .unwrap();
-        assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id));
+        assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id).unwrap());
         let blocked_worker = rt
             .handle_kernel_tool(
                 &complex_parent.snapshot.task_id,

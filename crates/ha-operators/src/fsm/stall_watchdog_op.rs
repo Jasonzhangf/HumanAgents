@@ -3,12 +3,11 @@
 //! 2. Zombie Internal Blocked & Non-Blocked Lifecycle Recovery (`detect_zombie_lifecycle_tasks`)
 //! 3. 5-Phase State-Anomaly & Child-Wave Settlement Sweep (`inspect_task_anomalies`)
 
-use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
 use super::EnabledOp;
 use ha_types::{TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
+use routecodex_v3_fsm::{matching, ordered, select};
 
-pub const STALL_MAX_SELF_WAKES: u32 = 2;
 pub const ZOMBIE_COORD_MAX_WAKES: u32 = 2;
 pub const ANOMALY_WAVE_FRESHNESS_SECS: i64 = 86_400;
 
@@ -19,59 +18,70 @@ pub const ANOMALY_WAVE_FRESHNESS_SECS: i64 = 86_400;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StallWatchdogState {
-    ActiveHealthy,
-    StalledRetryable,
-    StalledExhausted,
+    Active,
+    Stalled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StallWatchdogOp {
     Noop,
-    SelfWake,
-    AbortAndEscalate,
+    RestartOnce,
 }
 
-const ALL_STALL_WATCHDOG_OPS: &[StallWatchdogOp] = &[
-    StallWatchdogOp::Noop,
-    StallWatchdogOp::SelfWake,
-    StallWatchdogOp::AbortAndEscalate,
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StallWatchdogThreshold {
+    Below,
+    Reached,
+}
 
-// @table:transitions object=Stall module=stall-watchdog initial=ActiveHealthy,StalledRetryable,StalledExhausted terminal=ActiveHealthy,StalledExhausted
-const STALL_WATCHDOG_TRANSITIONS: &[TransitionRule<StallWatchdogState, StallWatchdogOp>] = &[
-    TransitionRule::new(
-        StallWatchdogState::ActiveHealthy,
-        StallWatchdogOp::Noop,
-        StallWatchdogState::ActiveHealthy,
-    ),
-    TransitionRule::new(
-        StallWatchdogState::StalledRetryable,
-        StallWatchdogOp::SelfWake,
-        StallWatchdogState::ActiveHealthy,
-    ),
-    TransitionRule::new(
-        StallWatchdogState::StalledExhausted,
-        StallWatchdogOp::AbortAndEscalate,
-        StallWatchdogState::StalledExhausted,
-    ),
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StallWatchdogRule {
+    fact: StallWatchdogThreshold,
+    state: StallWatchdogState,
+    op: StallWatchdogOp,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StallWatchdogFacts {
+    idle_secs: i64,
+    threshold_secs: u64,
+}
 
 // @table:decisions object=StallWatchdog module=stall-watchdog
-const STALL_WATCHDOG_DISPATCH_TABLE: &[(StallWatchdogState, StallWatchdogOp)] = &[
-    (StallWatchdogState::ActiveHealthy, StallWatchdogOp::Noop),
-    (StallWatchdogState::StalledRetryable, StallWatchdogOp::SelfWake),
-    (StallWatchdogState::StalledExhausted, StallWatchdogOp::AbortAndEscalate),
+const STALL_WATCHDOG_TABLE: &[StallWatchdogRule] = &[
+    StallWatchdogRule {
+        fact: StallWatchdogThreshold::Below,
+        state: StallWatchdogState::Active,
+        op: StallWatchdogOp::Noop,
+    },
+    StallWatchdogRule {
+        fact: StallWatchdogThreshold::Reached,
+        state: StallWatchdogState::Stalled,
+        op: StallWatchdogOp::RestartOnce,
+    },
 ];
+
+fn stall_watchdog_rule_matches(rule: &StallWatchdogRule, facts: StallWatchdogFacts) -> bool {
+    match rule.fact {
+        StallWatchdogThreshold::Below => i128::from(facts.idle_secs) < i128::from(facts.threshold_secs),
+        StallWatchdogThreshold::Reached => {
+            i128::from(facts.idle_secs) >= i128::from(facts.threshold_secs)
+        }
+    }
+}
+
+fn select_stall_watchdog_rule(facts: StallWatchdogFacts) -> Option<&'static StallWatchdogRule> {
+    select(STALL_WATCHDOG_TABLE, |rule| {
+        stall_watchdog_rule_matches(rule, facts)
+    })
+}
 
 fn stall_watchdog_deny_reason(state: StallWatchdogState, op: StallWatchdogOp) -> &'static str {
     match (state, op) {
-        (StallWatchdogState::ActiveHealthy, _) => "任务未超过停滞阈值，无需自愈唤醒或中止",
-        (StallWatchdogState::StalledRetryable, StallWatchdogOp::AbortAndEscalate) => {
-            "自愈唤醒次数尚未耗尽，必须优先执行 SelfWake"
-        }
-        (StallWatchdogState::StalledExhausted, StallWatchdogOp::SelfWake) => {
-            "连续自愈唤醒已达上限，必须执行 AbortAndEscalate 熔断"
+        (StallWatchdogState::Active, _) => "任务未超过停滞阈值，无需重启",
+        (StallWatchdogState::Stalled, StallWatchdogOp::RestartOnce) => {
+            "同一停滞证据只允许受控停止并沿原任务恢复一次"
         }
         _ => "当前停滞看门狗状态不允许该操作",
     }
@@ -80,24 +90,22 @@ fn stall_watchdog_deny_reason(state: StallWatchdogState, op: StallWatchdogOp) ->
 pub fn classify_stall_watchdog_state(
     idle_secs: i64,
     threshold_secs: u64,
-    next_attempt: u32,
 ) -> StallWatchdogState {
-    if idle_secs < threshold_secs as i64 {
-        StallWatchdogState::ActiveHealthy
-    } else if next_attempt <= STALL_MAX_SELF_WAKES {
-        StallWatchdogState::StalledRetryable
-    } else {
-        StallWatchdogState::StalledExhausted
-    }
+    select_stall_watchdog_rule(StallWatchdogFacts { idle_secs, threshold_secs })
+        .map(|rule| rule.state)
+        .unwrap_or(StallWatchdogState::Active)
 }
 
 pub fn enabled_stall_watchdog_ops(state: StallWatchdogState) -> Vec<EnabledOp<StallWatchdogOp>> {
-    table_enabled_operations(
-        state,
-        ALL_STALL_WATCHDOG_OPS,
-        STALL_WATCHDOG_TRANSITIONS,
-        stall_watchdog_deny_reason,
-    )
+    matching(STALL_WATCHDOG_TABLE, |_| true)
+        .map(|rule| {
+            if rule.state == state {
+                EnabledOp::allow(rule.op)
+            } else {
+                EnabledOp::deny(rule.op, stall_watchdog_deny_reason(state, rule.op))
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -159,39 +167,53 @@ pub const STALL_CANDIDATE_ELIGIBILITY_TABLE: &[StallCandidateRule] = &[
 pub fn evaluate_stall_candidate_eligibility(
     facts: StallCandidateFacts,
 ) -> StallCandidateDisposition {
-    STALL_CANDIDATE_ELIGIBILITY_TABLE
-        .iter()
-        .find(|r| {
-            r.has_inflight_delegations
-                .map_or(true, |v| v == facts.has_inflight_delegations)
-                && r.is_active_turn_in_memory
-                    .map_or(true, |v| v == facts.is_active_turn_in_memory)
-                && r.callchain_stalled_leaf_is_self
-                    .map_or(true, |v| v == facts.callchain_stalled_leaf_is_self)
-        })
-        .map(|r| r.disposition)
+    let matches_facts = |rule: &StallCandidateRule| {
+        rule.has_inflight_delegations
+            .map_or(true, |v| v == facts.has_inflight_delegations)
+            && rule.is_active_turn_in_memory
+                .map_or(true, |v| v == facts.is_active_turn_in_memory)
+            && rule.callchain_stalled_leaf_is_self
+                .map_or(true, |v| v == facts.callchain_stalled_leaf_is_self)
+    };
+    select(STALL_CANDIDATE_ELIGIBILITY_TABLE, matches_facts)
+        .map(|rule| rule.disposition)
         .unwrap_or(StallCandidateDisposition::EvaluateLeafStall)
 }
 
 pub fn evaluate_stall_watchdog_step(
     idle_secs: i64,
     threshold_secs: u64,
-    next_attempt: u32,
 ) -> (StallWatchdogState, StallWatchdogOp, StallWatchdogState) {
-    let state = classify_stall_watchdog_state(idle_secs, threshold_secs, next_attempt);
-    let op = STALL_WATCHDOG_DISPATCH_TABLE
-        .iter()
-        .find(|(s, _)| *s == state)
-        .map(|(_, op)| *op)
-        .unwrap_or(StallWatchdogOp::Noop);
-    let next = table_evaluate_transition(
-        state,
-        op,
-        STALL_WATCHDOG_TRANSITIONS,
-        stall_watchdog_deny_reason,
-    )
-    .unwrap_or(state);
-    (state, op, next)
+    select_stall_watchdog_rule(StallWatchdogFacts { idle_secs, threshold_secs })
+        .map(|rule| (rule.state, rule.op, rule.state))
+        .unwrap_or((
+            StallWatchdogState::Active,
+            StallWatchdogOp::Noop,
+            StallWatchdogState::Active,
+        ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StallProgressEventRule {
+    pub fact: &'static str,
+    pub requires_success: bool,
+}
+
+// @table:decisions object=StallProgressEvent module=stall-watchdog
+pub const STALL_PROGRESS_EVENT_TABLE: &[StallProgressEventRule] = &[
+    StallProgressEventRule { fact: "model.text", requires_success: false },
+    StallProgressEventRule { fact: "model.reasoning", requires_success: false },
+    StallProgressEventRule { fact: "checkpoint", requires_success: false },
+    StallProgressEventRule { fact: "task.input", requires_success: false },
+    StallProgressEventRule { fact: "tool.result", requires_success: true },
+];
+
+pub fn is_stall_progress_event(event_kind: &str, succeeded: Option<bool>) -> bool {
+    select(STALL_PROGRESS_EVENT_TABLE, |rule| {
+        rule.fact == event_kind && (!rule.requires_success || succeeded == Some(true))
+    })
+    .is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -232,43 +254,105 @@ const ALL_ZOMBIE_COORD_OPS: &[ZombieCoordOp] = &[
     ZombieCoordOp::ConvergeFailed,
 ];
 
-// @table:transitions object=ZombieCoord module=stall-watchdog initial=FreshOrHumanWait,CooldownActive,ReadyWakeOwner,ReadyEscalateCeo,ExhaustedTimeout terminal=FreshOrHumanWait,CooldownActive,ExhaustedTimeout
-const ZOMBIE_COORD_TRANSITIONS: &[TransitionRule<ZombieCoordState, ZombieCoordOp>] = &[
-    TransitionRule::new(
-        ZombieCoordState::FreshOrHumanWait,
-        ZombieCoordOp::Noop,
-        ZombieCoordState::FreshOrHumanWait,
-    ),
-    TransitionRule::new(
-        ZombieCoordState::CooldownActive,
-        ZombieCoordOp::Noop,
-        ZombieCoordState::CooldownActive,
-    ),
-    TransitionRule::new(
-        ZombieCoordState::ReadyWakeOwner,
-        ZombieCoordOp::WakeOwner,
-        ZombieCoordState::CooldownActive,
-    ),
-    TransitionRule::new(
-        ZombieCoordState::ReadyEscalateCeo,
-        ZombieCoordOp::EscalateCeo,
-        ZombieCoordState::CooldownActive,
-    ),
-    TransitionRule::new(
-        ZombieCoordState::ExhaustedTimeout,
-        ZombieCoordOp::ConvergeFailed,
-        ZombieCoordState::ExhaustedTimeout,
-    ),
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZombieCoordAttemptCount {
+    Any,
+    Zero,
+    Positive,
+    PositiveBelowLimit,
+    AtOrAboveLimit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ZombieCoordRule {
+    requires_human: Option<bool>,
+    has_live_adjudication: Option<bool>,
+    attempt_count: ZombieCoordAttemptCount,
+    cooldown_elapsed: Option<bool>,
+    state: ZombieCoordState,
+    op: ZombieCoordOp,
+    next: ZombieCoordState,
+}
 
 // @table:decisions object=ZombieCoord module=stall-watchdog
-const ZOMBIE_COORD_DISPATCH_TABLE: &[(ZombieCoordState, ZombieCoordOp)] = &[
-    (ZombieCoordState::FreshOrHumanWait, ZombieCoordOp::Noop),
-    (ZombieCoordState::CooldownActive, ZombieCoordOp::Noop),
-    (ZombieCoordState::ReadyWakeOwner, ZombieCoordOp::WakeOwner),
-    (ZombieCoordState::ReadyEscalateCeo, ZombieCoordOp::EscalateCeo),
-    (ZombieCoordState::ExhaustedTimeout, ZombieCoordOp::ConvergeFailed),
+const ZOMBIE_COORD_TABLE: &[ZombieCoordRule] = &[
+    ZombieCoordRule {
+        requires_human: Some(true),
+        has_live_adjudication: None,
+        attempt_count: ZombieCoordAttemptCount::Any,
+        cooldown_elapsed: None,
+        state: ZombieCoordState::FreshOrHumanWait,
+        op: ZombieCoordOp::Noop,
+        next: ZombieCoordState::FreshOrHumanWait,
+    },
+    ZombieCoordRule {
+        requires_human: Some(false),
+        has_live_adjudication: Some(true),
+        attempt_count: ZombieCoordAttemptCount::Any,
+        cooldown_elapsed: None,
+        state: ZombieCoordState::FreshOrHumanWait,
+        op: ZombieCoordOp::Noop,
+        next: ZombieCoordState::FreshOrHumanWait,
+    },
+    ZombieCoordRule {
+        requires_human: Some(false),
+        has_live_adjudication: Some(false),
+        attempt_count: ZombieCoordAttemptCount::Positive,
+        cooldown_elapsed: Some(false),
+        state: ZombieCoordState::CooldownActive,
+        op: ZombieCoordOp::Noop,
+        next: ZombieCoordState::CooldownActive,
+    },
+    ZombieCoordRule {
+        requires_human: Some(false),
+        has_live_adjudication: Some(false),
+        attempt_count: ZombieCoordAttemptCount::AtOrAboveLimit,
+        cooldown_elapsed: Some(true),
+        state: ZombieCoordState::ExhaustedTimeout,
+        op: ZombieCoordOp::ConvergeFailed,
+        next: ZombieCoordState::ExhaustedTimeout,
+    },
+    ZombieCoordRule {
+        requires_human: Some(false),
+        has_live_adjudication: Some(false),
+        attempt_count: ZombieCoordAttemptCount::Zero,
+        cooldown_elapsed: None,
+        state: ZombieCoordState::ReadyWakeOwner,
+        op: ZombieCoordOp::WakeOwner,
+        next: ZombieCoordState::CooldownActive,
+    },
+    ZombieCoordRule {
+        requires_human: Some(false),
+        has_live_adjudication: Some(false),
+        attempt_count: ZombieCoordAttemptCount::PositiveBelowLimit,
+        cooldown_elapsed: Some(true),
+        state: ZombieCoordState::ReadyEscalateCeo,
+        op: ZombieCoordOp::EscalateCeo,
+        next: ZombieCoordState::CooldownActive,
+    },
 ];
+
+fn zombie_coord_rule_matches(rule: &ZombieCoordRule, facts: &ZombieCoordFacts) -> bool {
+    rule.requires_human
+        .map_or(true, |value| value == facts.requires_human)
+        && rule
+            .has_live_adjudication
+            .map_or(true, |value| value == facts.has_live_adjudication)
+        && match rule.attempt_count {
+            ZombieCoordAttemptCount::Any => true,
+            ZombieCoordAttemptCount::Zero => facts.prev_attempts == 0,
+            ZombieCoordAttemptCount::Positive => facts.prev_attempts > 0,
+            ZombieCoordAttemptCount::PositiveBelowLimit => {
+                facts.prev_attempts > 0 && facts.prev_attempts < ZOMBIE_COORD_MAX_WAKES
+            }
+            ZombieCoordAttemptCount::AtOrAboveLimit => {
+                facts.prev_attempts >= ZOMBIE_COORD_MAX_WAKES
+            }
+        }
+        && rule
+            .cooldown_elapsed
+            .map_or(true, |value| value == facts.cooldown_elapsed)
+}
 
 fn zombie_coord_deny_reason(state: ZombieCoordState, op: ZombieCoordOp) -> &'static str {
     match (state, op) {
@@ -280,47 +364,39 @@ fn zombie_coord_deny_reason(state: ZombieCoordState, op: ZombieCoordOp) -> &'sta
 }
 
 pub fn classify_zombie_coord_state(facts: &ZombieCoordFacts) -> ZombieCoordState {
-    if facts.requires_human || facts.has_live_adjudication {
-        return ZombieCoordState::FreshOrHumanWait;
-    }
-    if facts.prev_attempts > 0 && !facts.cooldown_elapsed {
-        return ZombieCoordState::CooldownActive;
-    }
-    if facts.prev_attempts >= ZOMBIE_COORD_MAX_WAKES {
-        ZombieCoordState::ExhaustedTimeout
-    } else if facts.prev_attempts == 0 {
-        ZombieCoordState::ReadyWakeOwner
-    } else {
-        ZombieCoordState::ReadyEscalateCeo
-    }
+    select(ZOMBIE_COORD_TABLE, |rule| zombie_coord_rule_matches(rule, facts))
+        .map(|rule| rule.state)
+        .unwrap_or(ZombieCoordState::FreshOrHumanWait)
 }
 
 pub fn enabled_zombie_coord_ops(state: ZombieCoordState) -> Vec<EnabledOp<ZombieCoordOp>> {
-    table_enabled_operations(
-        state,
-        ALL_ZOMBIE_COORD_OPS,
-        ZOMBIE_COORD_TRANSITIONS,
-        zombie_coord_deny_reason,
-    )
+    ALL_ZOMBIE_COORD_OPS
+        .iter()
+        .map(|&op| {
+            if matching(ZOMBIE_COORD_TABLE, |rule| {
+                rule.state == state && rule.op == op
+            })
+            .next()
+            .is_some()
+            {
+                EnabledOp::allow(op)
+            } else {
+                EnabledOp::deny(op, zombie_coord_deny_reason(state, op))
+            }
+        })
+        .collect()
 }
 
 pub fn evaluate_zombie_coord_step(
     facts: &ZombieCoordFacts,
 ) -> (ZombieCoordState, ZombieCoordOp, ZombieCoordState) {
-    let state = classify_zombie_coord_state(facts);
-    let op = ZOMBIE_COORD_DISPATCH_TABLE
-        .iter()
-        .find(|(s, _)| *s == state)
-        .map(|(_, op)| *op)
-        .unwrap_or(ZombieCoordOp::Noop);
-    let next = table_evaluate_transition(
-        state,
-        op,
-        ZOMBIE_COORD_TRANSITIONS,
-        zombie_coord_deny_reason,
-    )
-    .unwrap_or(state);
-    (state, op, next)
+    select(ZOMBIE_COORD_TABLE, |rule| zombie_coord_rule_matches(rule, facts))
+        .map(|rule| (rule.state, rule.op, rule.next))
+        .unwrap_or((
+            ZombieCoordState::FreshOrHumanWait,
+            ZombieCoordOp::Noop,
+            ZombieCoordState::FreshOrHumanWait,
+        ))
 }
 
 // ---------------------------------------------------------------------------
@@ -457,9 +533,7 @@ pub fn evaluate_zombie_non_blocked_recovery(
     facts: ZombieNonBlockedFacts,
 ) -> ZombieNonBlockedAction {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ZOMBIE_NON_BLOCKED_RECOVERY_TABLE
-        .iter()
-        .find(|r| {
+    ordered(ZOMBIE_NON_BLOCKED_RECOVERY_TABLE, |r| {
             m(r.is_ready_for_review, facts.is_ready_for_review)
                 && m(r.is_queued, facts.is_queued)
                 && m(r.has_live_children, facts.has_live_children)
@@ -539,9 +613,7 @@ pub const ORPHAN_LIVE_POOL_ANOMALY_TABLE: &[OrphanLivePoolRule] = &[
 
 pub fn evaluate_orphan_live_pool_anomaly(facts: OrphanLivePoolFacts) -> OrphanLivePoolAction {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ORPHAN_LIVE_POOL_ANOMALY_TABLE
-        .iter()
-        .find(|r| {
+    ordered(ORPHAN_LIVE_POOL_ANOMALY_TABLE, |r| {
             m(r.archived, facts.archived)
                 && m(r.is_stage_closed, facts.is_stage_closed)
                 && m(r.is_orphan_live_candidate, facts.is_orphan_live_candidate)
@@ -598,9 +670,7 @@ pub const ABNORMAL_CHILD_ALERT_TABLE: &[AbnormalChildAlertRule] = &[
 
 pub fn evaluate_abnormal_child_alert(facts: AbnormalChildAlertFacts) -> AbnormalChildAlertAction {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ABNORMAL_CHILD_ALERT_TABLE
-        .iter()
-        .find(|r| {
+    ordered(ABNORMAL_CHILD_ALERT_TABLE, |r| {
             m(r.child_archived, facts.child_archived)
                 && m(r.is_abnormal_child_status, facts.is_abnormal_child_status)
                 && m(r.has_open_parent, facts.has_open_parent)
@@ -700,9 +770,7 @@ pub fn evaluate_child_wave_settlement(
     facts: ChildWaveSettlementFacts,
 ) -> ChildWaveSettlementAction {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    CHILD_WAVE_SETTLEMENT_TABLE
-        .iter()
-        .find(|r| {
+    ordered(CHILD_WAVE_SETTLEMENT_TABLE, |r| {
             m(r.parent_eligible, facts.parent_eligible)
                 && m(r.all_children_settled, facts.all_children_settled)
                 && m(r.within_freshness_window, facts.within_freshness_window)
@@ -784,9 +852,7 @@ pub fn evaluate_review_wakeup_candidate(
     facts: ReviewWakeupCandidateFacts,
 ) -> ReviewWakeupCandidateAction {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    REVIEW_WAKEUP_CANDIDATE_TABLE
-        .iter()
-        .find(|r| {
+    ordered(REVIEW_WAKEUP_CANDIDATE_TABLE, |r| {
             m(
                 r.eligible_orphan_review_status,
                 facts.eligible_orphan_review_status,
@@ -806,46 +872,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stall_watchdog_table_drives_self_wake_and_abort_tiers() {
+    fn stall_watchdog_table_drives_one_restart_for_stall_evidence() {
         assert_eq!(
-            evaluate_stall_watchdog_step(100, 300, 1),
+            evaluate_stall_watchdog_step(100, 300),
             (
-                StallWatchdogState::ActiveHealthy,
+                StallWatchdogState::Active,
                 StallWatchdogOp::Noop,
-                StallWatchdogState::ActiveHealthy
+                StallWatchdogState::Active
             )
         );
         assert_eq!(
-            evaluate_stall_watchdog_step(350, 300, 1),
+            evaluate_stall_watchdog_step(350, 300),
             (
-                StallWatchdogState::StalledRetryable,
-                StallWatchdogOp::SelfWake,
-                StallWatchdogState::ActiveHealthy
+                StallWatchdogState::Stalled,
+                StallWatchdogOp::RestartOnce,
+                StallWatchdogState::Stalled
             )
         );
-        assert_eq!(
-            evaluate_stall_watchdog_step(350, 300, 2),
-            (
-                StallWatchdogState::StalledRetryable,
-                StallWatchdogOp::SelfWake,
-                StallWatchdogState::ActiveHealthy
-            )
-        );
-        assert_eq!(
-            evaluate_stall_watchdog_step(350, 300, 3),
-            (
-                StallWatchdogState::StalledExhausted,
-                StallWatchdogOp::AbortAndEscalate,
-                StallWatchdogState::StalledExhausted
-            )
-        );
-        assert!(table_evaluate_transition(
-            StallWatchdogState::StalledRetryable,
-            StallWatchdogOp::AbortAndEscalate,
-            STALL_WATCHDOG_TRANSITIONS,
-            stall_watchdog_deny_reason
-        )
-        .is_err());
+        assert!(enabled_stall_watchdog_ops(StallWatchdogState::Active)
+            .iter()
+            .any(|entry| entry.op == StallWatchdogOp::RestartOnce && !entry.enabled));
+        for lifecycle_or_heartbeat in ["task.queued", "task.started", "task.updated", "task.retry"] {
+            assert!(
+                !is_stall_progress_event(lifecycle_or_heartbeat, None),
+                "{lifecycle_or_heartbeat} must not reset stall evidence"
+            );
+        }
+        assert!(!is_stall_progress_event("tool.result", Some(false)));
+        assert!(is_stall_progress_event("tool.result", Some(true)));
+        assert!(is_stall_progress_event("model.text", None));
     }
 
     #[test]

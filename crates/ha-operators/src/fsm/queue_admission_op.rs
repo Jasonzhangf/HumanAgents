@@ -110,11 +110,11 @@ fn fact_is_true(fact: QueueAdmissionFact, facts: QueueAdmissionFacts) -> bool {
 }
 
 pub fn evaluate_queue_admission(facts: QueueAdmissionFacts) -> QueueAdmissionDecision {
-    QUEUE_ADMISSION_TABLE
-        .iter()
-        .find(|rule| rule.state == QueueAdmissionState::Queued && fact_is_true(rule.fact, facts))
-        .map(|rule| rule.op)
-        .expect("queue admission table must end in an unconditional rule")
+    routecodex_v3_fsm::ordered(QUEUE_ADMISSION_TABLE, |rule| {
+        rule.state == QueueAdmissionState::Queued && fact_is_true(rule.fact, facts)
+    })
+    .map(|rule| rule.op)
+    .expect("queue admission table must end in an unconditional rule")
 }
 
 #[cfg(test)]

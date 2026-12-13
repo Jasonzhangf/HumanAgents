@@ -49,28 +49,87 @@ pub enum DependencyMilestone {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyMilestoneFact {
+    Pending,
+    Submitted,
+    Succeeded,
+    Accepted,
+    Verified,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DependencyMilestoneFacts {
+    pending: bool,
+    submitted: bool,
+    succeeded: bool,
+    accepted: bool,
+    verified: bool,
+    failed: bool,
+}
+
+impl DependencyMilestoneFacts {
+    fn matches(self, fact: DependencyMilestoneFact) -> bool {
+        match fact {
+            DependencyMilestoneFact::Pending => self.pending,
+            DependencyMilestoneFact::Submitted => self.submitted,
+            DependencyMilestoneFact::Succeeded => self.succeeded,
+            DependencyMilestoneFact::Accepted => self.accepted,
+            DependencyMilestoneFact::Verified => self.verified,
+            DependencyMilestoneFact::Failed => self.failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DependencyMilestoneRule {
+    pub fact: DependencyMilestoneFact,
+    pub op: DependencyMilestone,
+}
+
+// @table:decisions object=DependencyMilestone module=dag_sched_op
+pub const DEPENDENCY_MILESTONE_TABLE: &[DependencyMilestoneRule] = &[
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Failed, op: DependencyMilestone::Failed },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Submitted, op: DependencyMilestone::Submitted },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Verified, op: DependencyMilestone::Verified },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Accepted, op: DependencyMilestone::Accepted },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Succeeded, op: DependencyMilestone::Succeeded },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Pending, op: DependencyMilestone::Pending },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DependencyEdgeRule {
-    pub requirement: ha_types::DependencyRequirement,
-    pub milestone: DependencyMilestone,
-    pub readiness: DependencyReadiness,
+    pub state: ha_types::DependencyRequirement,
+    pub fact: DependencyMilestone,
+    pub op: DependencyReadiness,
 }
 
 // @table:decisions object=TaskDependencyEdge module=dag_sched_op
 pub const DEPENDENCY_EDGE_READINESS_TABLE: &[DependencyEdgeRule] = &[
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Submitted, milestone: DependencyMilestone::Submitted, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Submitted, milestone: DependencyMilestone::Succeeded, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Submitted, milestone: DependencyMilestone::Accepted, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Submitted, milestone: DependencyMilestone::Verified, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Accepted, milestone: DependencyMilestone::Accepted, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Accepted, milestone: DependencyMilestone::Verified, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Verified, milestone: DependencyMilestone::Verified, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::LegacySuccess, milestone: DependencyMilestone::Succeeded, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::LegacySuccess, milestone: DependencyMilestone::Accepted, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::LegacySuccess, milestone: DependencyMilestone::Verified, readiness: DependencyReadiness::Satisfied },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Submitted, milestone: DependencyMilestone::Failed, readiness: DependencyReadiness::Failed },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Accepted, milestone: DependencyMilestone::Failed, readiness: DependencyReadiness::Failed },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::Verified, milestone: DependencyMilestone::Failed, readiness: DependencyReadiness::Failed },
-    DependencyEdgeRule { requirement: ha_types::DependencyRequirement::LegacySuccess, milestone: DependencyMilestone::Failed, readiness: DependencyReadiness::Failed },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Pending, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Pending, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Submitted, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Succeeded, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Pending, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Submitted, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Succeeded, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Accepted, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Pending, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Submitted, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Submitted, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Succeeded, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Accepted, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Verified, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Accepted, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Verified, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Verified, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Succeeded, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Accepted, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Verified, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Failed, op: DependencyReadiness::Failed },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Failed, op: DependencyReadiness::Failed },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Failed, op: DependencyReadiness::Failed },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Failed, op: DependencyReadiness::Failed },
 ];
 
 /// Applies one edge's declared completion requirement to the upstream Journal projection.
@@ -78,29 +137,33 @@ pub fn dependency_edge_readiness(
     prerequisite: &TaskSnapshot,
     requirement: ha_types::DependencyRequirement,
 ) -> DependencyReadiness {
-    let milestone = if matches!(prerequisite.status, TaskStatus::Failed | TaskStatus::Stopped) {
-        DependencyMilestone::Failed
-    } else if prerequisite.status == TaskStatus::ReadyForReview {
-        DependencyMilestone::Submitted
-    } else if prerequisite.status == TaskStatus::Succeeded
+    let succeeded = prerequisite.status == TaskStatus::Succeeded;
+    let failed = matches!(prerequisite.status, TaskStatus::Failed | TaskStatus::Stopped);
+    let submitted = prerequisite.status == TaskStatus::ReadyForReview;
+    let verified = succeeded
         && prerequisite.stage == Some(TaskStage::Closed)
-        && prerequisite.delivery_outcome == Some(ha_types::DeliveryOutcome::VerifiedDelivered)
-    {
-        DependencyMilestone::Verified
-    } else if prerequisite.status == TaskStatus::Succeeded
+        && prerequisite.delivery_outcome == Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+    let accepted = succeeded
         && prerequisite.accepted_delivery_event_id.is_some()
-        && prerequisite.accepted_delivery_version.is_some()
-    {
-        DependencyMilestone::Accepted
-    } else if prerequisite.status == TaskStatus::Succeeded {
-        DependencyMilestone::Succeeded
-    } else {
-        DependencyMilestone::Pending
+        && prerequisite.accepted_delivery_version.is_some();
+    let milestone_facts = DependencyMilestoneFacts {
+        pending: !failed && !submitted && !succeeded,
+        submitted,
+        succeeded,
+        accepted,
+        verified,
+        failed,
     };
-    DEPENDENCY_EDGE_READINESS_TABLE.iter()
-        .find(|rule| rule.requirement == requirement && rule.milestone == milestone)
-        .map(|rule| rule.readiness)
-        .unwrap_or(DependencyReadiness::Waiting)
+    let milestone = routecodex_v3_fsm::ordered(DEPENDENCY_MILESTONE_TABLE, |rule| {
+        milestone_facts.matches(rule.fact)
+    })
+    .map(|rule| rule.op)
+    .expect("dependency milestone table must cover every normalized fact set");
+    routecodex_v3_fsm::select(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
+        rule.state == requirement && rule.fact == milestone
+    })
+    .map(|rule| rule.op)
+    .expect("dependency readiness table must define every requirement and milestone")
 }
 
 /// Unified pre-creation Wait-For Graph admission check (Contract 4 / Direction A Responsibility 7):
@@ -608,6 +671,37 @@ mod tests {
         snap.status = status;
         snap.stage = stage;
         snap
+    }
+
+    #[test]
+    fn dependency_readiness_table_covers_each_requirement_and_milestone_once() {
+        let requirements = [
+            ha_types::DependencyRequirement::Submitted,
+            ha_types::DependencyRequirement::Accepted,
+            ha_types::DependencyRequirement::Verified,
+            ha_types::DependencyRequirement::LegacySuccess,
+        ];
+        let milestones = [
+            DependencyMilestone::Pending,
+            DependencyMilestone::Submitted,
+            DependencyMilestone::Succeeded,
+            DependencyMilestone::Accepted,
+            DependencyMilestone::Verified,
+            DependencyMilestone::Failed,
+        ];
+
+        assert_eq!(DEPENDENCY_EDGE_READINESS_TABLE.len(), requirements.len() * milestones.len());
+        for requirement in requirements {
+            for milestone in milestones {
+                assert!(
+                    routecodex_v3_fsm::select(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
+                        rule.state == requirement && rule.fact == milestone
+                    })
+                    .is_some(),
+                    "missing dependency readiness row for {requirement:?} at {milestone:?}"
+                );
+            }
+        }
     }
 
     #[test]
