@@ -6187,3 +6187,59 @@ async fn business_targeted_question_keeps_label_as_answer_and_local_ticket_is_re
     drop(rt);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn gate_local_bug_dispatch_preserves_ticketless_lineage_and_restart_responsibility() {
+    use serde_json::{json, Value};
+    let dir = std::env::temp_dir().join(format!("ha-local-bug-gate-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = || ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(config(), true);
+    let ws = rt.create_workspace("Local Bug", &dir.display().to_string());
+    let project = &ws.projects[0].id;
+    rt.pause_project(project).await;
+    let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "Recover local ownership", "Do not lose the original archive", Some("p1"), None, vec![], vec![], "user").unwrap();
+    assert!(rt.list_tasks(Some(project)).is_empty());
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| rt.dispatch_bugs_to_explicit(&[bug.bug_id.clone()], "user").unwrap());
+        let second = scope.spawn(|| rt.dispatch_bugs_to_explicit(&[bug.bug_id.clone()], "user").unwrap());
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let parent_id = first["dispatched"][0]["taskId"].as_str().unwrap();
+    assert_eq!(second["dispatched"][0]["taskId"], parent_id);
+    assert_eq!(rt.list_tasks(Some(project)).len(), 1);
+    let parent = rt.get_task(parent_id).unwrap().snapshot;
+    let explicit = ha_types::default_explicit_agent_for_project(project);
+    let created = rt.handle_kernel_tool(parent_id, &parent, &explicit, &ha_types::ToolCall {
+        call_id: "local-bug-handoff".into(), name: "task.create".into(),
+        arguments: json!({"title": "Fix local archive", "directive": "Fix and verify", "taskKind": "bug", "bugIds": [bug.bug_id]})
+            .as_object().unwrap().clone().into_iter().collect(),
+    }, &[]).await.unwrap();
+    assert!(created.ok, "{}", created.output);
+    let receipt: Value = serde_json::from_str(&created.output).unwrap();
+    let child_id = receipt["taskId"].as_str().unwrap();
+    let child = rt.get_task(child_id).unwrap().snapshot;
+    assert_eq!(child.parent_task_id.as_deref(), Some(parent_id));
+    assert_eq!(child.bug_ids, vec![bug.bug_id.clone()]);
+    assert!(child.ticket_id.is_none());
+    assert_eq!(child.agent_key.as_deref(), Some(ha_types::default_implicit_agent_for_project(project).as_str()));
+    assert!(rt.list_structured_tickets(None).is_empty());
+    assert_eq!(rt.reconcile_global_ticket_and_bug_states()["reconciledBugs"], 0);
+    drop(rt);
+    let recovered = ha_runtime::KernelRuntime::new(config(), false);
+    assert!(recovered.is_project_paused(project));
+    assert_eq!(recovered.get_task(child_id).unwrap().snapshot.bug_ids, vec![bug.bug_id.clone()]);
+    assert_eq!(recovered.get_task(child_id).unwrap().snapshot.parent_task_id.as_deref(), Some(parent_id));
+    let repeat = recovered.dispatch_bugs_to_explicit(&[bug.bug_id.clone()], "user").unwrap();
+    let reused_id = repeat["dispatched"][0]["taskId"].as_str().unwrap();
+    assert!([parent_id, child_id].contains(&reused_id));
+    assert_eq!(repeat["dispatched"][0]["reused"], true);
+    assert_eq!(recovered.list_tasks(Some(project)).len(), 2);
+    assert_eq!(recovered.get_bug(&bug.bug_id).unwrap().status, ha_types::BugStatus::InProgress);
+    assert_eq!(recovered.reconcile_global_ticket_and_bug_states()["reconciledBugs"], 0);
+    assert!(recovered.list_structured_tickets(None).is_empty());
+    drop(recovered);
+    std::fs::remove_dir_all(dir).unwrap();
+}
