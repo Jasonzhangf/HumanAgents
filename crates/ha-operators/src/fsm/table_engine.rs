@@ -1,7 +1,8 @@
-//! Generic Zero-IO Declarative Table-Driven FSM Engine.
+//! HumanAgent FSM type projection over the shared RouteCodex table engine.
 //!
-//! Replaces repetitive hand-written `match` / `if` boilerplate across FSM operators with
-//! pure static `const TRANSITIONS: &[TransitionRule<State, Op>]` data tables.
+//! The matching and single-result decisions live in `routecodex-v3-fsm`.
+//! This module keeps the existing HumanAgent transition-row shape and projects
+//! its results into the existing `EnabledOp` contract.
 
 use super::EnabledOp;
 
@@ -18,7 +19,7 @@ impl<S: Copy + Eq, Op: Copy + Eq> TransitionRule<S, Op> {
     }
 }
 
-/// Computes `enabled_operations` strictly by looking up `(state, op)` in a declarative rule table.
+/// Projects the shared unique-row decision into HumanAgent's enabled-op type.
 pub fn table_enabled_operations<S, Op, F>(
     state: S,
     all_ops: &[Op],
@@ -33,7 +34,9 @@ where
     all_ops
         .iter()
         .map(|&op| {
-            if rules.iter().any(|r| r.from == state && r.op == op) {
+            if routecodex_v3_fsm::select(rules, |rule| rule.from == state && rule.op == op)
+                .is_some()
+            {
                 EnabledOp::allow(op)
             } else {
                 EnabledOp::deny(op, deny_reason(state, op))
@@ -42,7 +45,7 @@ where
         .collect()
 }
 
-/// Evaluates a state transition strictly by looking up `(state, op)` in a declarative rule table.
+/// Evaluates one transition through the shared engine's unique-row selector.
 pub fn table_evaluate_transition<S, Op, F>(
     state: S,
     op: Op,
@@ -54,25 +57,29 @@ where
     Op: Copy + Eq,
     F: Fn(S, Op) -> &'static str,
 {
-    if let Some(rule) = rules.iter().find(|r| r.from == state && r.op == op) {
-        Ok(rule.to)
-    } else {
-        Err(deny_reason(state, op).to_string())
+    if let Some(rule) = routecodex_v3_fsm::select(rules, |rule| rule.from == state && rule.op == op)
+    {
+        return Ok(rule.to);
     }
+    if routecodex_v3_fsm::matching(rules, |rule| rule.from == state && rule.op == op)
+        .next()
+        .is_some()
+    {
+        return Err("ambiguous transition key".to_string());
+    }
+    Err(deny_reason(state, op).to_string())
 }
 
-/// Zero-allocation check whether `(state, op)` is allowed by a declarative rule table.
+/// Reports enabled only when the shared engine finds one unambiguous row.
 pub fn table_is_op_enabled<S: Copy + Eq, Op: Copy + Eq>(
     state: S,
     op: Op,
     rules: &[TransitionRule<S, Op>],
 ) -> bool {
-    rules.iter().any(|r| r.from == state && r.op == op)
+    routecodex_v3_fsm::select(rules, |rule| rule.from == state && rule.op == op).is_some()
 }
 
-/// Static table integrity validator (used by unit tests across all FSM operators):
-/// - Rejects duplicate `(from, op)` keys (prevents silent rule shadowing).
-/// - Rejects any `from`/`to` state missing from `all_states` or any `op` missing from `all_ops`.
+/// Checks registration and uses the shared selector to reject duplicate keys.
 pub fn validate_transition_table<S, Op>(
     all_states: &[S],
     all_ops: &[Op],
@@ -92,7 +99,11 @@ where
         if !all_ops.contains(&rule.op) {
             return Err(format!("rule[{idx}]: unregistered op {:?}", rule.op));
         }
-        if rules[..idx].iter().any(|prev| prev.from == rule.from && prev.op == rule.op) {
+        if routecodex_v3_fsm::select(&rules[..=idx], |previous| {
+            previous.from == rule.from && previous.op == rule.op
+        })
+        .is_none()
+        {
             return Err(format!(
                 "rule[{idx}]: duplicate transition key ({:?}, {:?})",
                 rule.from, rule.op
@@ -102,11 +113,7 @@ where
     Ok(())
 }
 
-/// Exhaustive whitebox matrix verifier for any table-driven FSM:
-/// 1. Validates table integrity (`validate_transition_table`: zero duplicate `(from, op)` keys, all states/ops registered).
-/// 2. Verifies EVERY `(state, op)` cell in the Cartesian product `all_states × all_ops`:
-///    - Legal cells (`table_is_op_enabled == true`) MUST report `enabled == true`.
-///    - Illegal cells (`table_is_op_enabled == false`) MUST report `enabled == false` with a non-empty refusal reason.
+/// Exhaustively checks enabled-op projections against the declared transitions.
 #[cfg(test)]
 pub fn verify_fsm_table_matrix<S, Op, FEnabled>(
     name: &str,
@@ -120,43 +127,28 @@ pub fn verify_fsm_table_matrix<S, Op, FEnabled>(
     FEnabled: Fn(S) -> Vec<EnabledOp<Op>>,
 {
     validate_transition_table(all_states, all_ops, rules)
-        .unwrap_or_else(|e| panic!("[{name}] table integrity failed: {e}"));
+        .unwrap_or_else(|error| panic!("[{name}] table integrity failed: {error}"));
     for &state in all_states {
         let ops = enabled_fn(state);
-        assert_eq!(
-            ops.len(),
-            all_ops.len(),
-            "[{name}] state {:?} returned {} ops, expected {}",
-            state,
-            ops.len(),
-            all_ops.len()
-        );
+        assert_eq!(ops.len(), all_ops.len());
         for &op in all_ops {
-            let expected_enabled = table_is_op_enabled(state, op, rules);
+            let expected = table_is_op_enabled(state, op, rules);
             let entry = ops
                 .iter()
-                .find(|o| o.op == op)
-                .unwrap_or_else(|| panic!("[{name}] state {:?} missing op {:?}", state, op));
-            assert_eq!(
-                entry.enabled, expected_enabled,
-                "[{name}] cell ({:?}, {:?}) enabled mismatch",
-                state, op
-            );
-            if !expected_enabled {
-                let reason = entry.reason.as_deref().unwrap_or("").trim();
+                .find(|enabled| enabled.op == op)
+                .unwrap_or_else(|| panic!("[{name}] state {state:?} missing op {op:?}"));
+            assert_eq!(entry.enabled, expected, "[{name}] cell ({state:?}, {op:?})");
+            if !expected {
                 assert!(
-                    !reason.is_empty(),
-                    "[{name}] denied cell ({:?}, {:?}) must provide an explicit refusal reason",
-                    state,
-                    op
+                    !entry.reason.as_deref().unwrap_or("").trim().is_empty(),
+                    "[{name}] denied cell ({state:?}, {op:?}) must have a reason"
                 );
             }
         }
     }
 }
 
-/// Verifies that an explicit `Unknown` state is strictly Fail-Closed:
-/// ONLY `allowed_recovery_ops` are enabled; every other op is disabled with a non-empty refusal reason.
+/// Checks that an explicit unknown state enables only its declared recovery ops.
 #[cfg(test)]
 pub fn verify_unknown_state_fail_closed<S, Op, FEnabled>(
     name: &str,
@@ -171,21 +163,16 @@ pub fn verify_unknown_state_fail_closed<S, Op, FEnabled>(
 {
     let ops = enabled_fn(unknown_state);
     for &op in all_ops {
-        let expect_allowed = allowed_recovery_ops.contains(&op);
+        let expected = allowed_recovery_ops.contains(&op);
         let entry = ops
             .iter()
-            .find(|o| o.op == op)
-            .unwrap_or_else(|| panic!("[{name}] Unknown state missing op {:?}", op));
-        assert_eq!(
-            entry.enabled, expect_allowed,
-            "[{name}] Unknown state op {:?} expected enabled={}",
-            op, expect_allowed
-        );
-        if !expect_allowed {
+            .find(|enabled| enabled.op == op)
+            .unwrap_or_else(|| panic!("[{name}] unknown state missing op {op:?}"));
+        assert_eq!(entry.enabled, expected, "[{name}] unknown state op {op:?}");
+        if !expected {
             assert!(
                 !entry.reason.as_deref().unwrap_or("").trim().is_empty(),
-                "[{name}] Unknown state denied op {:?} must have explicit refusal reason",
-                op
+                "[{name}] denied unknown-state op {op:?} must have a reason"
             );
         }
     }
@@ -196,28 +183,44 @@ mod tests {
     use super::*;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum S { A, B, Unknown }
+    enum S {
+        A,
+        B,
+        Unknown,
+    }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum O { Go, Reset }
+    enum O {
+        Go,
+        Reset,
+    }
 
     #[test]
     fn validate_transition_table_rejects_duplicate_and_unregistered_entries() {
         let valid = [TransitionRule::new(S::A, O::Go, S::B)];
         assert!(validate_transition_table(&[S::A, S::B, S::Unknown], &[O::Go, O::Reset], &valid).is_ok());
 
-        let dup = [
+        let duplicate = [
             TransitionRule::new(S::A, O::Go, S::B),
             TransitionRule::new(S::A, O::Go, S::Unknown),
         ];
-        assert!(validate_transition_table(&[S::A, S::B, S::Unknown], &[O::Go], &dup)
+        assert!(validate_transition_table(&[S::A, S::B, S::Unknown], &[O::Go], &duplicate)
             .unwrap_err()
             .contains("duplicate transition key"));
-
         assert!(validate_transition_table(&[S::A], &[O::Go], &valid)
             .unwrap_err()
             .contains("unregistered to-state"));
         assert!(validate_transition_table(&[S::A, S::B], &[O::Reset], &valid)
             .unwrap_err()
             .contains("unregistered op"));
+    }
+
+    #[test]
+    fn table_evaluate_transition_rejects_ambiguous_duplicate_keys() {
+        let conflicting = [
+            TransitionRule::new(S::A, O::Go, S::B),
+            TransitionRule::new(S::A, O::Go, S::Unknown),
+        ];
+        let result = table_evaluate_transition(S::A, O::Go, &conflicting, |_, _| "denied");
+        assert!(result.unwrap_err().contains("ambiguous"));
     }
 }

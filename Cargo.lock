@@ -377,6 +377,7 @@ name = "ha-config"
 version = "0.1.0"
 dependencies = [
  "ha-types",
+ "routecodex-v3-fsm",
  "serde",
  "serde_json",
 ]
@@ -393,6 +394,7 @@ dependencies = [
  "ha-types",
  "regex",
  "reqwest",
+ "routecodex-v3-fsm",
  "serde",
  "serde_json",
  "tokio",
@@ -409,6 +411,7 @@ dependencies = [
  "ha-store",
  "ha-types",
  "reqwest",
+ "routecodex-v3-fsm",
  "rustls",
  "serde",
  "serde_json",
@@ -1001,6 +1004,13 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "routecodex-v3-fsm"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

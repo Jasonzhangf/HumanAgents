@@ -8,6 +8,8 @@
 //! 4. Turn-loop termination semantics (`TurnExitMode`) & active-CEO-node gating
 //! 5. Role x Channel permission matrix metadata (`PermissionMeta`) for `.tables/permissions.md`
 
+use routecodex_v3_fsm::select;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoleSurfaceMask(pub u16);
 
@@ -1387,17 +1389,33 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
 
 /// Resolves an operation contract row by canonical `name` OR any registered legacy `aliases`.
 pub fn lookup_op_contract(name: &str) -> Option<&'static OpContractRow> {
-    OPERATION_CONTRACT_TABLE
-        .iter()
-        .find(|r| r.name == name || r.aliases.contains(&name))
+    select_op_contract(OPERATION_CONTRACT_TABLE, name)
+}
+
+fn select_op_contract<'a>(rows: &'a [OpContractRow], name: &str) -> Option<&'a OpContractRow> {
+    select(rows, |r| r.name == name || r.aliases.contains(&name))
 }
 
 pub fn lookup_http_ui_op_contract(route: &str) -> Option<&'static HttpUiOpContractRow> {
-    HTTP_UI_OP_CONTRACT_TABLE.iter().find(|r| r.route == route)
+    select_http_ui_op_contract(HTTP_UI_OP_CONTRACT_TABLE, route)
+}
+
+fn select_http_ui_op_contract<'a>(
+    rows: &'a [HttpUiOpContractRow],
+    route: &str,
+) -> Option<&'a HttpUiOpContractRow> {
+    select(rows, |r| r.route == route)
 }
 
 pub fn lookup_acp_op_contract(method: &str) -> Option<&'static AcpOpContractRow> {
-    ACP_OP_CONTRACT_TABLE.iter().find(|r| r.method == method)
+    select_acp_op_contract(ACP_OP_CONTRACT_TABLE, method)
+}
+
+fn select_acp_op_contract<'a>(
+    rows: &'a [AcpOpContractRow],
+    method: &str,
+) -> Option<&'a AcpOpContractRow> {
+    select(rows, |r| r.method == method)
 }
 
 pub fn should_tool_end_turn(name: &str, target_is_self: bool) -> bool {
@@ -1405,5 +1423,18 @@ pub fn should_tool_end_turn(name: &str, target_is_self: bool) -> bool {
         Some(TurnExitMode::EndTurnAlways) => true,
         Some(TurnExitMode::EndTurnWhenSelfTask) => target_is_self,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod routecodex_selection_tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_operation_contract_match_is_rejected() {
+        let row = OPERATION_CONTRACT_TABLE[0];
+        let duplicate_rows = [row, row];
+
+        assert!(select_op_contract(&duplicate_rows, row.name).is_none());
     }
 }
