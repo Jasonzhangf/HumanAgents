@@ -27,7 +27,7 @@ hvigorw assembleHap --mode module -p module=entry@default -p product=default -p 
 
 The unsigned profile produces `entry/build/default/outputs/default/entry-default-unsigned.hap`. Keep the project-root `build-profile.json5` local. The Stage module uses the versioned `entry/build-profile.json5`.
 
-For a physical test device, open `clients/harmony` in DevEco Studio. In File → Project Structure → Signing Configs, configure automatic signing for the default product and bundle `ai.humanagent.remote`. Apply the configuration, select the authorized device and run the entry module. Keep signing files out of Git.
+For a physical test device, open `clients/harmony` in DevEco Studio. In File → Project Structure → Signing Configs, configure automatic signing for the default product and bundle `ai.humanagent.mobile`. Apply the configuration, select the authorized device and run the entry module. Keep signing files out of Git.
 
 On first launch, enter the address of a reachable HumanAgent node. A bare host uses HTTP on port 10086. An explicit URL such as `https://agent.example.com` keeps its own scheme and port. The app stores recent nodes on the device. The drawer on updated nodes offers switch and refresh actions. On older nodes use Back at the root to reopen the picker. This client requires a running node and does not install Android updates.
 

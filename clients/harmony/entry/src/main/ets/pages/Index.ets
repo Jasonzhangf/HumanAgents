@@ -203,6 +203,7 @@ struct Index {
         }
       })
       .onRenderExited(() => this.failPage(session, '页面已停止'))
+      .backgroundColor($r('app.color.start_window_background'))
       .width('100%')
       .height('100%')
   }
@@ -212,21 +213,23 @@ struct Index {
       ForEach(this.sessions, (session: WebSession) => {
         this.remotePage(session)
       }, (session: WebSession) => session.id.toString())
-      if (this.pickerVisible) {
-        this.endpointPicker()
-      } else if (this.pageError) {
-        Column({ space: 12 }) {
-          Text(this.pageError).fontSize(20).fontWeight(FontWeight.Medium)
-          Text(this.sessions[0]?.endpoint ?? '').fontSize(14)
-          Row({ space: 12 }) {
-            Button('重试').onClick(() => this.retry())
-            Button('选择节点').onClick(() => this.openPicker())
-          }
-        }.padding(24).width('100%').height('100%').justifyContent(FlexAlign.Center)
-          .backgroundColor($r('sys.color.ohos_id_color_background'))
-      } else if (this.loading) {
-        Text('正在连接…').padding(12).borderRadius(8)
-          .backgroundColor($r('sys.color.ohos_id_color_background'))
+      WithTheme({ colorMode: ThemeColorMode.DARK }) {
+        if (this.pickerVisible) {
+          this.endpointPicker()
+        } else if (this.pageError) {
+          Column({ space: 12 }) {
+            Text(this.pageError).fontSize(20).fontWeight(FontWeight.Medium)
+            Text(this.sessions[0]?.endpoint ?? '').fontSize(14)
+            Row({ space: 12 }) {
+              Button('重试').onClick(() => this.retry())
+              Button('选择节点').onClick(() => this.openPicker())
+            }
+          }.padding(24).width('100%').height('100%').justifyContent(FlexAlign.Center)
+            .backgroundColor($r('app.color.start_window_background'))
+        } else if (this.loading) {
+          Text('正在连接…').padding(12).borderRadius(8)
+            .backgroundColor($r('sys.color.ohos_id_color_background'))
+        }
       }
     }.width('100%').height('100%')
   }
@@ -257,6 +260,6 @@ struct Index {
         }, (endpoint: string) => endpoint)
       }.padding(24).width('100%').constraintSize({ maxWidth: 460 })
     }.width('100%').height('100%').align(Alignment.Center)
-      .backgroundColor($r('sys.color.ohos_id_color_background'))
+      .backgroundColor($r('app.color.start_window_background'))
   }
 }
