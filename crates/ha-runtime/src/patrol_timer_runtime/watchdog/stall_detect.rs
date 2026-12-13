@@ -301,17 +301,14 @@ impl KernelRuntime {
             else {
                 continue;
             };
-            if retry_backoff_pending {
-                continue;
-            }
             let idle_secs = now.signed_duration_since(last_dt).num_seconds();
             let (_, stall_op, _) = ha_operators::fsm::evaluate_stall_watchdog_step(
                 idle_secs,
                 stall_threshold_secs,
+                retry_backoff_pending,
+                restart_already_recorded,
             );
-            if stall_op == ha_operators::fsm::StallWatchdogOp::RestartOnce
-                && !restart_already_recorded
-            {
+            if stall_op == ha_operators::fsm::StallWatchdogOp::RestartOnce {
                 stalled.push((tid, idle_secs, evidence_key));
             }
         }

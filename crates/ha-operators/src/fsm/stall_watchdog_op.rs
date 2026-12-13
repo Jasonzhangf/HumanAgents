@@ -38,6 +38,8 @@ enum StallWatchdogThreshold {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StallWatchdogRule {
     fact: StallWatchdogThreshold,
+    retry_backoff_pending: Option<bool>,
+    restart_already_recorded: Option<bool>,
     state: StallWatchdogState,
     op: StallWatchdogOp,
 }
@@ -52,28 +54,55 @@ struct StallWatchdogFacts {
 const STALL_WATCHDOG_TABLE: &[StallWatchdogRule] = &[
     StallWatchdogRule {
         fact: StallWatchdogThreshold::Below,
+        retry_backoff_pending: None,
+        restart_already_recorded: None,
         state: StallWatchdogState::Active,
         op: StallWatchdogOp::Noop,
     },
     StallWatchdogRule {
         fact: StallWatchdogThreshold::Reached,
+        retry_backoff_pending: Some(true),
+        restart_already_recorded: None,
+        state: StallWatchdogState::Stalled,
+        op: StallWatchdogOp::Noop,
+    },
+    StallWatchdogRule {
+        fact: StallWatchdogThreshold::Reached,
+        retry_backoff_pending: None,
+        restart_already_recorded: Some(true),
+        state: StallWatchdogState::Stalled,
+        op: StallWatchdogOp::Noop,
+    },
+    StallWatchdogRule {
+        fact: StallWatchdogThreshold::Reached,
+        retry_backoff_pending: Some(false),
+        restart_already_recorded: Some(false),
         state: StallWatchdogState::Stalled,
         op: StallWatchdogOp::RestartOnce,
     },
 ];
 
-fn stall_watchdog_rule_matches(rule: &StallWatchdogRule, facts: StallWatchdogFacts) -> bool {
-    match rule.fact {
-        StallWatchdogThreshold::Below => i128::from(facts.idle_secs) < i128::from(facts.threshold_secs),
-        StallWatchdogThreshold::Reached => {
-            i128::from(facts.idle_secs) >= i128::from(facts.threshold_secs)
-        }
-    }
-}
-
-fn select_stall_watchdog_rule(facts: StallWatchdogFacts) -> Option<&'static StallWatchdogRule> {
-    select(STALL_WATCHDOG_TABLE, |rule| {
-        stall_watchdog_rule_matches(rule, facts)
+fn select_stall_watchdog_rule(
+    facts: StallWatchdogFacts,
+    retry_backoff_pending: bool,
+    restart_already_recorded: bool,
+) -> Option<&'static StallWatchdogRule> {
+    ordered(STALL_WATCHDOG_TABLE, |rule| {
+        let threshold_matches = match rule.fact {
+            StallWatchdogThreshold::Below => {
+                i128::from(facts.idle_secs) < i128::from(facts.threshold_secs)
+            }
+            StallWatchdogThreshold::Reached => {
+                i128::from(facts.idle_secs) >= i128::from(facts.threshold_secs)
+            }
+        };
+        threshold_matches
+            && rule
+                .retry_backoff_pending
+                .map_or(true, |expected| expected == retry_backoff_pending)
+            && rule
+                .restart_already_recorded
+                .map_or(true, |expected| expected == restart_already_recorded)
     })
 }
 
@@ -91,7 +120,7 @@ pub fn classify_stall_watchdog_state(
     idle_secs: i64,
     threshold_secs: u64,
 ) -> StallWatchdogState {
-    select_stall_watchdog_rule(StallWatchdogFacts { idle_secs, threshold_secs })
+    select_stall_watchdog_rule(StallWatchdogFacts { idle_secs, threshold_secs }, false, false)
         .map(|rule| rule.state)
         .unwrap_or(StallWatchdogState::Active)
 }
@@ -183,8 +212,14 @@ pub fn evaluate_stall_candidate_eligibility(
 pub fn evaluate_stall_watchdog_step(
     idle_secs: i64,
     threshold_secs: u64,
+    retry_backoff_pending: bool,
+    restart_already_recorded: bool,
 ) -> (StallWatchdogState, StallWatchdogOp, StallWatchdogState) {
-    select_stall_watchdog_rule(StallWatchdogFacts { idle_secs, threshold_secs })
+    select_stall_watchdog_rule(
+        StallWatchdogFacts { idle_secs, threshold_secs },
+        retry_backoff_pending,
+        restart_already_recorded,
+    )
         .map(|rule| (rule.state, rule.op, rule.state))
         .unwrap_or((
             StallWatchdogState::Active,
@@ -874,7 +909,7 @@ mod tests {
     #[test]
     fn stall_watchdog_table_drives_one_restart_for_stall_evidence() {
         assert_eq!(
-            evaluate_stall_watchdog_step(100, 300),
+            evaluate_stall_watchdog_step(100, 300, false, false),
             (
                 StallWatchdogState::Active,
                 StallWatchdogOp::Noop,
@@ -882,12 +917,26 @@ mod tests {
             )
         );
         assert_eq!(
-            evaluate_stall_watchdog_step(350, 300),
+            evaluate_stall_watchdog_step(350, 300, false, false),
             (
                 StallWatchdogState::Stalled,
                 StallWatchdogOp::RestartOnce,
                 StallWatchdogState::Stalled
             )
+        );
+        assert_eq!(
+            evaluate_stall_watchdog_step(350, 300, true, false).1,
+            StallWatchdogOp::Noop,
+            "the shared rule must suppress a restart while provider retry backoff is active"
+        );
+        assert_eq!(
+            evaluate_stall_watchdog_step(350, 300, false, true).1,
+            StallWatchdogOp::Noop,
+            "the shared rule must consume the same progress evidence only once"
+        );
+        assert_eq!(
+            evaluate_stall_watchdog_step(350, 300, false, false).1,
+            StallWatchdogOp::RestartOnce
         );
         assert!(enabled_stall_watchdog_ops(StallWatchdogState::Active)
             .iter()
