@@ -101,6 +101,27 @@ impl KernelRuntime {
         self.config.data_root.join("stats").join("usage.jsonl")
     }
 
+    /// Read the newest successful usage record for one exact task and agent from a bounded
+    /// ledger tail. The ledger is append-only; this avoids replaying the full history on debug refresh.
+    pub fn latest_task_usage_input_tokens(&self, task_id: &str, agent_key: &str) -> Option<u64> {
+        use std::io::{Read, Seek, SeekFrom};
+        const TAIL_BYTES: u64 = 4 * 1024 * 1024;
+        let mut file = std::fs::File::open(self.usage_ledger_path()).ok()?;
+        let len = file.metadata().ok()?.len();
+        let start = len.saturating_sub(TAIL_BYTES);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut bytes = Vec::with_capacity((len - start) as usize);
+        file.take(len - start).read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        text.lines().rev().find_map(|line| {
+            let record: ha_operators::stats_op::UsageLedgerRecord = serde_json::from_str(line).ok()?;
+            (record.ok && record.input_tokens > 0
+                && record.task_id.as_deref() == Some(task_id)
+                && record.agent_key == agent_key)
+                .then_some(record.input_tokens)
+        })
+    }
+
     pub fn known_cache_patterns_path(&self) -> PathBuf {
         self.config.data_root.join("stats").join("known_cache_patterns.json")
     }

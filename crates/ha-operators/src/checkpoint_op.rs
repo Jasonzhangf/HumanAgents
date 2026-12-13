@@ -1,4 +1,6 @@
-use ha_types::{CheckpointData, CompressedCheckpoint, JournalSink, KernelError};
+use ha_types::{
+    CheckpointData, CompressedCheckpoint, JournalSink, KernelError, TaskSnapshot, TaskStage,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -6,9 +8,24 @@ use uuid::Uuid;
 pub struct CommitCheckpointInput {
     pub outcome: String,
     pub summary: String,
+    /// Explicit ordinal for standalone journals without a task. A task's
+    /// journal always supplies its own current ordinal, including zero.
     pub turn_count: u64,
     pub compressed: Option<CompressedCheckpoint>,
     pub recovery_state: Option<Value>,
+}
+
+/// Only a terminal result for this task's current turn can be reused. Edits
+/// change content, never identity. Review/subagent evidence is not a result.
+pub fn current_terminal_checkpoint<'a>(
+    snap: &'a TaskSnapshot,
+    outcome: &str,
+) -> Option<&'a CheckpointData> {
+    let terminal =
+        crate::status_projection_op::classify_task_status(snap.status).terminal_outcome_str?;
+    snap.checkpoint
+        .as_ref()
+        .filter(|c| c.turn_count == snap.turn_count && c.outcome == terminal && terminal == outcome)
 }
 
 fn derive_checkpoint_title(summary: &str, compressed: Option<&CompressedCheckpoint>) -> String {
@@ -51,6 +68,54 @@ pub fn commit_checkpoint_with_task_status(
     input: CommitCheckpointInput,
     task_status: Option<ha_types::TaskStatus>,
 ) -> Result<CheckpointData, KernelError> {
+    if input.summary.trim().is_empty() {
+        return Err(KernelError::Invalid(
+            "checkpoint requires a nonempty summary".into(),
+        ));
+    }
+    let turn_count = if let Some(snap) = store.rebuild_task_snapshot(task_id) {
+        if let Some(existing) = current_terminal_checkpoint(&snap, &input.outcome) {
+            // An explicit handoff can refine a provisional result of this turn.
+            // Keep its identity, evidence and recovery data. A closed result is final.
+            if snap.stage == Some(TaskStage::Closed) || existing.summary == input.summary {
+                return Ok(existing.clone());
+            }
+            let edit = BTreeMap::from([
+                (
+                    "checkpointId".into(),
+                    Value::String(existing.checkpoint_id.clone()),
+                ),
+                ("summary".into(), Value::String(input.summary)),
+            ]);
+            store.append(&store.journal_path(task_id), "checkpoint.edited", edit)?;
+            return store
+                .rebuild_task_snapshot(task_id)
+                .and_then(|s| {
+                    s.checkpoints
+                        .into_iter()
+                        .find(|c| c.checkpoint_id == existing.checkpoint_id)
+                })
+                .ok_or_else(|| {
+                    KernelError::Invalid(format!("missing updated checkpoint for {task_id}"))
+                });
+        }
+        let terminal =
+            crate::status_projection_op::classify_task_status(snap.status).terminal_outcome_str;
+        if (snap.stage == Some(TaskStage::Closed) || terminal.is_some())
+            && terminal != Some(input.outcome.as_str())
+            && crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE
+                .iter()
+                .any(|r| r.outcome == input.outcome)
+        {
+            return Err(KernelError::Invalid(format!(
+                "checkpoint {} conflicts with task {task_id} status {:?}",
+                input.outcome, snap.status
+            )));
+        }
+        snap.turn_count
+    } else {
+        input.turn_count
+    };
     let title = derive_checkpoint_title(&input.summary, input.compressed.as_ref());
     let detail = derive_checkpoint_detail(&input.summary, input.compressed.as_ref());
     let ckpt = CheckpointData {
@@ -60,12 +125,14 @@ pub fn commit_checkpoint_with_task_status(
         summary: input.summary,
         detail,
         created_at: chrono::Utc::now().to_rfc3339(),
-        turn_count: input.turn_count,
+        turn_count,
         compressed: input.compressed,
         recovery_state: input.recovery_state,
     };
     let Value::Object(map) = serde_json::to_value(&ckpt)? else {
-        return Err(KernelError::Invalid("failed to serialize checkpoint".into()));
+        return Err(KernelError::Invalid(
+            "failed to serialize checkpoint".into(),
+        ));
     };
     let mut btree: BTreeMap<String, Value> = map.into_iter().collect();
     if let Some(status) = task_status {
@@ -107,7 +174,11 @@ mod tests {
         )
         .unwrap();
         assert!(!ckpt.title.is_empty());
-        assert!(ckpt.title.chars().count() <= 50, "title must be <= 50 chars, got {}", ckpt.title.chars().count());
+        assert!(
+            ckpt.title.chars().count() <= 50,
+            "title must be <= 50 chars, got {}",
+            ckpt.title.chars().count()
+        );
         assert_eq!(ckpt.summary, "目标/过程/结果完整总结");
         assert!(ckpt.detail.contains("全部验证通过"));
         assert!(!ckpt.created_at.is_empty());

@@ -1170,4 +1170,85 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn debug_context_projects_task_scoped_usage_without_trace_and_live_tool_policy() {
+        use axum::extract::{Path as AxumPath, Query, State};
+        use axum::Json;
+        use ha_runtime::OrchestrationGateway;
+
+        let dir = std::env::temp_dir().join(format!("ha-debug-context-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let task_id = "task-debug-usage";
+        let agent_key = "proj-debug:explicit";
+        rt.gateway_create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                task_id: Some(task_id.into()),
+                title: "debug usage".into(),
+                directive: "inspect usage".into(),
+                project_id: Some("proj-debug".into()),
+                creator_id: Some(agent_key.into()),
+                initial_owner: Some(agent_key.into()),
+                agent_key: Some(agent_key.into()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        ).unwrap();
+        let rec = ha_operators::stats_op::UsageLedgerRecord {
+            ts: "2026-12-12T00:00:00Z".into(), ts_ms: 1_800_000_000_000,
+            provider_id: "fake".into(), key_id: "no-key".into(), model: "test".into(),
+            project_id: "proj-debug".into(), agent_key: agent_key.into(),
+            agent_category: "explicit".into(), work_role: "interaction".into(),
+            task_id: Some(task_id.into()), ok: true, error_code: None,
+            input_tokens: 300_000, output_tokens: 10, cached_input_tokens: 0,
+            total_tokens: 300_010, latency_ms: 1,
+        };
+        rt.record_model_usage(&rec);
+        let st = AppState { runtime: Arc::clone(&rt), ui_root: None, auth: Arc::new(auth::AllowAllPolicy) };
+        let Json(body) = routes::api::get_agent_debug_context(
+            State(st.clone()), AxumPath(agent_key.into()), Query(Default::default()),
+        ).await;
+        assert_eq!(body["view"]["contextBudget"]["liveTurnTokens"], 300_000);
+        assert_eq!(body["view"]["contextBudget"]["usageSource"], "task_usage_ledger");
+        assert!(body["view"]["contextBudget"]["usedPercent"].as_f64().unwrap() > 100.0);
+        let projected_tools: Vec<_> = body["view"]["staticSections"]["tools"]
+            .as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
+        let expected_policy = ha_operators::fsm::resolve_turn_tool_policy(
+            &ha_operators::fsm::TurnToolPolicyInput {
+                role: ha_types::ConsoleAgentRole::Explicit,
+                subagent_role: None,
+                is_design_agent: false,
+                write_scope: &[],
+                is_active_ceo_node: rt.is_active_ceo_node(),
+            },
+        );
+        let expected_tools: Vec<_> = expected_policy.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(projected_tools, expected_tools);
+        let inspect = |index: usize| routes::api::get_agent_debug_context(
+            State(st.clone()), AxumPath(agent_key.into()),
+            Query(serde_json::from_value(json!({"taskId":task_id,"reqIndex":index})).unwrap()),
+        );
+        assert_eq!(inspect(0).await.0["view"]["contextBudget"]["usageSource"], "unavailable");
+        rt.store.append(&rt.agent_debug_trace_path(agent_key), "model.request", [
+            ("taskId".into(), json!(task_id)),
+            ("response".into(), json!({"usage":{"inputTokens":1234}})),
+        ].into()).unwrap();
+        assert_eq!(inspect(0).await.0["view"]["contextBudget"]["usedTokens"], 1234);
+        let stale = inspect(1).await.0;
+        assert_eq!(stale["view"]["contextBudget"]["usageSource"], "unavailable");
+        assert!(stale["activeRequest"].is_null());
+        let other = routes::api::get_agent_debug_context(
+            State(st), AxumPath("proj-other:explicit".into()), Query(Default::default()),
+        ).await;
+        assert_eq!(other.0["view"]["contextBudget"]["liveTurnTokens"], 0);
+        assert_eq!(other.0["view"]["contextBudget"]["usageSource"], "unavailable");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

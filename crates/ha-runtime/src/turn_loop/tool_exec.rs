@@ -681,13 +681,13 @@ impl KernelRuntime {
         if !turn_ended {
             if let Some(spin_reason) = detect_runaway_tool_spin(&state.turn_tool_trace) {
                 turn_ended = true;
-                let _ = commit_checkpoint(
+                if let Err(err) = commit_checkpoint(
                     &self.store,
                     task_id,
                     CommitCheckpointInput {
                         outcome: "failed".into(),
                         summary: spin_reason.clone(),
-                        turn_count: snap.turn_count + 1,
+                        turn_count: snap.turn_count,
                         compressed: Some(CompressedCheckpoint {
                             summary: spin_reason.clone(),
                             purpose: Some(snap.title.clone()),
@@ -699,7 +699,10 @@ impl KernelRuntime {
                         }),
                         recovery_state: None,
                     },
-                );
+                ) {
+                    self.report_checkpoint_failure(task_id, &err);
+                    return ToolBatchOutcome { turn_ended, state };
+                }
                 let mut fm = BTreeMap::new();
                 fm.insert("code".into(), Value::String("runaway_tool_spin".into()));
                 fm.insert("message".into(), Value::String(spin_reason.clone()));

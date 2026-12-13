@@ -1,90 +1,71 @@
 use ha_types::{CheckpointData, ConsoleAgentRole, MessageRole, ModelMessage, SubagentRole, TaskSnapshot};
 
-/// Pure context assembly operator: format active (non-removed) task checkpoints into a strictly
-/// append-only chronological reference block so appending a new checkpoint NEVER mutates earlier
-/// lines (preserving provider KV cache prefixes across turns).
-///
-/// Failed checkpoints (`outcome == "failed"`) are isolated into a dedicated title-only
-/// Error Checkpoint Branch section — their error summaries/details are NEVER injected into
-/// the main clean context, keeping the session context unpolluted while remaining searchable by ref.
+pub mod layers;
+pub mod budget;
+
+/// With no fold receipt, checkpoint additions only extend the prompt.
 pub fn build_checkpoints_context_prompt(checkpoints: &[CheckpointData]) -> String {
+    build_history_window(checkpoints, &[])
+}
+
+pub fn build_history_window(
+    checkpoints: &[CheckpointData],
+    entries: &[ha_types::JournalEntry],
+) -> String {
+    render_history(checkpoints, committed_boundary(checkpoints, entries))
+}
+
+pub fn committed_boundary(checkpoints: &[CheckpointData], entries: &[ha_types::JournalEntry]) -> usize {
+    let ids = layers::folded_ids(entries);
+    checkpoints.iter().take_while(|c| ids.contains(c.checkpoint_id.as_str())).count()
+}
+
+/// Called only after the request budget has triggered a new fold.
+pub fn folded_history(checkpoints: &[CheckpointData], previous: usize) -> Option<(&str, String)> {
+    // Deleting recent entries must not expand checkpoints that were already folded.
+    let boundary = previous.max(checkpoints.len().saturating_sub(layers::HISTORY.recent));
+    let older = &checkpoints[..boundary];
+    let through = older.last()?.checkpoint_id.as_str();
+    Some((through, wrap_history(render_history(checkpoints, boundary))?))
+}
+
+pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String {
+    use std::fmt::Write;
     if checkpoints.is_empty() {
         return String::new();
     }
-    let clean: Vec<&CheckpointData> = checkpoints
-        .iter()
-        .filter(|c| c.outcome != "failed")
-        .collect();
-    let failed: Vec<&CheckpointData> = checkpoints
-        .iter()
-        .filter(|c| c.outcome == "failed")
-        .collect();
-
-    let format_ts = |c: &CheckpointData| -> String {
-        if c.created_at.len() >= 16 {
-            c.created_at[..16].replace('T', " ")
-        } else if c.created_at.len() >= 10 {
-            c.created_at[..10].to_string()
-        } else {
-            "unknown-time".to_string()
-        }
-    };
-    let format_title = |c: &CheckpointData| -> String {
-        if c.title.trim().is_empty() {
-            c.summary.chars().take(48).collect::<String>()
-        } else {
-            c.title.clone()
-        }
-    };
-
-    let mut sections: Vec<String> = Vec::new();
-    if !clean.is_empty() {
-        let lines: Vec<String> = clean
-            .iter()
-            .enumerate()
-            .map(|(idx, c)| {
-                let seq = idx + 1;
-                let title = format_title(c);
-                let ts = format_ts(c);
-                let sum = c.summary.trim();
-                if sum.is_empty() || sum == title.trim() {
-                    format!("> - [ckpt #{seq} | {ts} | ref:{}] {}", c.checkpoint_id, title)
-                } else {
-                    let clipped: String = sum.chars().take(240).collect();
-                    format!(
-                        "> - [ckpt #{seq} | {ts} | ref:{}] {} — {}",
-                        c.checkpoint_id, title, clipped
-                    )
+    let policy = layers::HISTORY;
+    let mut out = String::from(
+        "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。"
+    );
+    for (i, c) in checkpoints.iter().enumerate() {
+        let ts = c.created_at.get(..16).or_else(|| c.created_at.get(..10))
+            .unwrap_or("unknown-time").replace('T', " ");
+        let title: String = c.title.trim().chars().take(policy.title_chars).collect();
+        let summary = c.summary.trim();
+        let mode = layers::history_detail(&c.outcome, i < boundary);
+        match mode {
+            layers::HistoryDetail::ErrorTitle => {
+                write!(out, "\n> - [error-slot | {ts} | ref:{}] {title}", c.checkpoint_id).unwrap();
+            }
+            layers::HistoryDetail::Summary | layers::HistoryDetail::Expanded => {
+                write!(out, "\n> - [ckpt #{} | {ts} | ref:{}] {title}", i + 1, c.checkpoint_id).unwrap();
+                if !summary.is_empty() && summary != title {
+                    out.push_str(" — ");
+                    out.extend(summary.chars().take(policy.summary_chars));
                 }
-            })
-            .collect();
-        sections.push(format!(
-            "## 历史对话引用（Historical Checkpoints · 仅作按需参考，非当前指令）\n\
-             > 说明：以下引用按时间顺序只追加排列，越靠后的条目越新、权重越高；**本轮用户最新输入才是唯一最高优先级的命令与指导**。请先按最新请求判断是否相关，仅在相关时按需参考（不相关则忽略）。如需查看某条引用的第 3 层完整细节，请使用 `checkpoint.read` 或 `checkpoint.search`（按 `ref:` 后的 checkpointId 查询）。\n\
-             {}",
-            lines.join("\n")
-        ));
+                let detail = c.detail.trim();
+                if matches!(mode, layers::HistoryDetail::Expanded)
+                    && !detail.is_empty() && detail != title
+                    && (detail != summary || summary.chars().count() > policy.summary_chars)
+                {
+                    out.push_str("\n>   ");
+                    out.extend(detail.chars().take(policy.detail_chars));
+                }
+            }
+        }
     }
-
-    if !failed.is_empty() {
-        let err_lines: Vec<String> = failed
-            .iter()
-            .map(|c| {
-                format!(
-                    "> - [error-slot | {} | ref:{}] {}",
-                    format_ts(c),
-                    c.checkpoint_id,
-                    format_title(c)
-                )
-            })
-            .collect();
-        sections.push(format!(
-            "## 错误分区索引（Error Checkpoint Branch · 仅标题索引，不带入错误详情；需排查时用 `checkpoint.search` / `checkpoint.read` 按 ref 查询）\n{}",
-            err_lines.join("\n")
-        ));
-    }
-
-    sections.join("\n\n")
+    out
 }
 
 /// Pure live-round error pruning operator:
@@ -539,20 +520,7 @@ pub fn build_prompt_cache_key(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
-    let role_tag = match subagent_role {
-        Some(SubagentRole::Planner) => "planner",
-        Some(SubagentRole::Reviewer) => "reviewer",
-        Some(SubagentRole::Worker) => "worker",
-        Some(SubagentRole::Auditor) => "auditor",
-        None => match role {
-            ConsoleAgentRole::Ceo => "ceo",
-            ConsoleAgentRole::Explicit => "explicit",
-            ConsoleAgentRole::Implicit => "implicit",
-            ConsoleAgentRole::Memory => "memory",
-            ConsoleAgentRole::Patrol => "patrol",
-            ConsoleAgentRole::Auditor => "auditor",
-        },
-    };
+    let role_tag = ha_config::prompt_profile(role, subagent_role).id;
     let surf = surface.trim();
     let task_id_opt = task_scope.map(str::trim).filter(|s| !s.is_empty());
     let raw = if let Some(tid) = task_id_opt {
@@ -611,7 +579,10 @@ pub fn build_persona_and_user_reference_message(
 /// Pure append-only historical checkpoints reference message placed AFTER stable memory and
 /// directive so checkpoint growth only appends bytes at the tail.
 pub fn build_checkpoints_reference_message(checkpoints: &[CheckpointData]) -> Option<String> {
-    let ckpt_ctx = build_checkpoints_context_prompt(checkpoints);
+    wrap_history(build_checkpoints_context_prompt(checkpoints))
+}
+
+pub fn wrap_history(ckpt_ctx: String) -> Option<String> {
     if ckpt_ctx.is_empty() {
         None
     } else {
@@ -693,17 +664,8 @@ pub fn build_live_turn_compaction_instruction(
     latest_user_directive: &str,
     completed_checkpoints: &[CheckpointData],
 ) -> String {
-    let completed_brief = if completed_checkpoints.is_empty() {
-        "(无历史已完成任务)".to_string()
-    } else {
-        completed_checkpoints
-            .iter()
-            .rev()
-            .take(5)
-            .map(|c| format!("- [ref:{}] {} — {}", c.checkpoint_id, c.title, c.summary))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let recent = &completed_checkpoints[completed_checkpoints.len().saturating_sub(5)..];
+    let completed_brief = render_history(recent, recent.len());
     format!(
         "当前单个 Live Turn 上下文过长，正在执行轮内压缩（Live-Turn Compaction）。请将上方本轮对话与工具执行过程压缩为一份结构化交接摘要，严格保留以下 6 个章节（空章节写「无」，不得省略章节，不得调用任何工具）：\n\n\
          ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\

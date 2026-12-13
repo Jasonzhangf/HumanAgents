@@ -1119,6 +1119,7 @@ pub enum LiveStreamStepNode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveStreamStepBranch {
+    PreparationFailed,
     Aborted,
     HandledByAgy,
     HttpStream,
@@ -1183,6 +1184,18 @@ pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranc
             LiveStreamStepBranch::HttpStream,
             LiveStreamStepNode::PrepareClockAndCompaction,
             "进入 HTTP SSE 流式单步",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::PrepareClockAndCompaction,
+            LiveStreamStepBranch::PreparationFailed,
+            LiveStreamStepNode::FinalizeStreamStep,
+            "上下文准备失败，保留原始错误并收口",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::PrepareClockAndCompaction,
+            LiveStreamStepBranch::Aborted,
+            LiveStreamStepNode::FinalizeStreamStep,
+            "交接等待期间收到停止请求，保留未完成上下文",
         ),
         DagEdge::new(
             LiveStreamStepNode::PrepareClockAndCompaction,

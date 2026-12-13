@@ -3,7 +3,7 @@ use crate::KernelRuntime;
 use ha_operators::intake_op::ExplicitIntakeDecision;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    ImageAttachment, KernelError, MessageRole, ModelMessage, ModelRequest, TaskStatus,
+    ImageAttachment, KernelError, ModelRequest, TaskStatus,
     DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
@@ -715,6 +715,7 @@ impl KernelRuntime {
     }
 
     pub fn build_intake_context_reference(&self, agent_key: &str) -> String {
+        use ha_operators::context_op::layers::{INTAKE_RECENT, INTAKE_CHARS, INTAKE_TASKS};
         let vis = ha_operators::fsm::lookup_scope_visibility(
             ha_types::ConsoleAgentRole::from_agent_key(agent_key),
         );
@@ -745,7 +746,7 @@ impl KernelRuntime {
             .read_chat_history(Some(agent_key))
             .into_iter()
             .rev()
-            .take(6)
+            .take(INTAKE_RECENT)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -764,7 +765,7 @@ impl KernelRuntime {
                 if text.is_empty() {
                     return None;
                 }
-                let clipped: String = text.chars().take(240).collect();
+                let clipped: String = text.chars().take(INTAKE_CHARS).collect();
                 let tid = e
                     .data
                     .get("taskId")
@@ -781,7 +782,7 @@ impl KernelRuntime {
                 Some(own_proj)
             })
             .into_iter()
-            .take(12)
+            .take(INTAKE_TASKS)
             .enumerate()
             .map(|(idx, t)| {
                 let ts = if t.snapshot.updated_at.len() >= 16 {
@@ -862,31 +863,14 @@ impl KernelRuntime {
                     };
                 }
             };
+        use ha_operators::context_op::layers::{Layers, Layer, INTAKE_LAYERS};
+        let mut layers = Layers::default();
+        layers.put(Layer::System, static_sys, vec![]);
+        layers.put(Layer::IntakeReference, dynamic_ref, vec![]);
+        layers.put(Layer::IntakeInput, text.to_string(), images.to_vec());
         let req = ModelRequest {
             endpoint: live_endpoint.clone(),
-            messages: vec![
-                ModelMessage {
-                    role: MessageRole::System,
-                    content: static_sys,
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                },
-                ModelMessage {
-                    role: MessageRole::User,
-                    content: dynamic_ref,
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                },
-                ModelMessage {
-                    role: MessageRole::User,
-                    content: text.to_string(),
-                    images: images.to_vec(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                },
-            ],
+            messages: layers.compose(INTAKE_LAYERS, vec![]),
             tools: Vec::new(),
             stream: false,
             cache_key: Some(ha_operators::context_op::build_prompt_cache_key(

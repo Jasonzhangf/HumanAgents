@@ -3,7 +3,6 @@
 //! Coordinates model and tool effects through operators and journal storage;
 //! queue admission remains in `task_lifecycle` and protocol codecs in `ha-operators`.
 use crate::KernelRuntime;
-use ha_config::role_system_prompt;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
 use ha_operators::retry_op::{run_with_retry, RetryError};

@@ -1858,6 +1858,10 @@ async fn remediation_2_restart_and_pre_enqueue_persistence_preserve_ticketless_a
 #[tokio::test]
 async fn remediation_3_same_collab_event_redelivered_across_long_window_and_restart_consumed_once() {
     let (rt, dir) = boot_isolated_runtime_paused("collab-redeliver");
+    // Keep the first runtime from spawning fake turns which could outlive
+    // drop(rt) and append to the same journals as the restarted runtime.
+    let freeze = rt.freeze_for_graceful_restart("cold redelivery test", 5000).await;
+    assert_eq!(freeze["frozenActiveTaskIds"], json!([]));
     let ws_dir = dir.join("ws-rem3");
     std::fs::create_dir_all(&ws_dir).unwrap();
     let ws = rt.create_workspace("ProjRem3", &ws_dir.to_string_lossy());

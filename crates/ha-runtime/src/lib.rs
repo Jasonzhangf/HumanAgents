@@ -2370,22 +2370,12 @@ mod tests {
         );
 
         // (b2) Live-resume turn whose persisted window starts BEFORE the refusal.
-        let live_messages = vec![
-            ha_types::ModelMessage {
-                role: MessageRole::System,
-                content: "SYS_PREFIX".into(),
-                images: vec![],
-                tool_calls: vec![],
-                tool_call_id: None,
-            },
-            ha_types::ModelMessage {
-                role: MessageRole::User,
-                content: original.into(),
-                images: vec![],
-                tool_calls: vec![],
-                tool_call_id: None,
-            },
-        ];
+        let directive_at = fresh_msgs.iter().position(|m| m.content == original).unwrap();
+        let mut live_messages = fresh_msgs[..=directive_at].to_vec();
+        live_messages.push(ha_types::ModelMessage {
+            role: MessageRole::Assistant, content: "unfinished work".into(),
+            images: vec![], tool_calls: vec![], tool_call_id: None,
+        });
         let save_live = |seen: usize| {
             rt.save_live_turn_context(
                 &tid,
@@ -2402,11 +2392,11 @@ mod tests {
         save_live(live_seen);
         let (resumed_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
         assert!(
-            resumed_msgs.iter().any(|m| m.content == "SYS_PREFIX"),
+            resumed_msgs.starts_with(&live_messages),
             "the live-resume path must be the one exercised here"
         );
         assert_eq!(
-            resumed_msgs[0].content, "SYS_PREFIX",
+            resumed_msgs[0].content, fresh_msgs[0].content,
             "the reused KV-cache prefix stays byte-identical"
         );
         let resumed = joined(&resumed_msgs);
@@ -2430,9 +2420,10 @@ mod tests {
         save_live(seen_after_refusal);
         let (late_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
         assert_eq!(
-            late_msgs[0].content, "SYS_PREFIX",
+            late_msgs[0].content, fresh_msgs[0].content,
             "the real-ordering case must still be the live-resume path"
         );
+        assert!(late_msgs.starts_with(&live_messages));
         let late = joined(&late_msgs);
         assert!(
             late.contains(notice.as_str()),
@@ -3213,7 +3204,13 @@ mod tests {
         // 4) Inline-only reviewer `turn.end` without `review.write_report` MUST be rejected,
         //    and after calling `review.write_report` + `turn.end(verdict="ok", reportPath=...)`,
         //    formal closure `task.close(outcome="succeeded")` MUST pass the hard acceptance gate!
-        let rev_snap2 = rt.get_task(&rev_tid).unwrap().snapshot;
+        // The rejection already ended the first reviewer turn. Model a genuine
+        // second review, never overwrite the failed outcome of the first one.
+        let review_path = rt.store.journal_path(&rev_tid);
+        rt.store.append(&review_path, "task.reopened", BTreeMap::new()).unwrap();
+        rt.store.append(&review_path, "task.started", BTreeMap::new()).unwrap();
+        let rev_snap2 = rt.store.rebuild_task_snapshot(&rev_tid).unwrap();
+        rt.write_state().tasks.insert(rev_tid.clone(), rev_snap2.clone());
         let inline_rev_end = rt
             .handle_kernel_tool(
                 &rev_tid,

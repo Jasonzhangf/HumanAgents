@@ -412,7 +412,7 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
     const usageLine = [
       activeReqData?.model || '',
       timingText,
-      budget ? `${fmtTokens(budget.usedTokens)} / ${fmtTokens(budget.windowTokens)} (${budget.usedPercent}%)` : '',
+      budget ? `${fmtTokens(budget.usedTokens)} / ${fmtTokens(budget.windowTokens)} (${budget.usedPercent}%)${budget.isEstimated ? ' · 估算' : ''}` : '',
       cacheHitRate !== null ? `缓存 ${cacheHitRate}%` : '',
       respUsage ? `入 ${fmtTokens(respUsage.inputTokens)} / 出 ${fmtTokens(respUsage.outputTokens)}` : '',
     ].filter(Boolean).join(' · ');

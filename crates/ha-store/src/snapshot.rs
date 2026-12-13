@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 struct TaskSnapshotAcc {
     has_any: bool,
     has_created: bool,
+    has_started: bool,
     last_patrol_wakeup: Option<String>,
     last_review_wakeup: Option<String>,
     participant_map: BTreeMap<String, TaskParticipant>,
@@ -22,6 +23,7 @@ impl TaskSnapshotAcc {
         Self {
             has_any: false,
             has_created: false,
+            has_started: false,
             last_patrol_wakeup: None,
             last_review_wakeup: None,
             participant_map: BTreeMap::new(),
@@ -483,7 +485,9 @@ fn reduce_queued(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
 }
 
 fn reduce_started(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
+    acc.has_started = true;
     let s = &mut acc.snap;
+    s.turn_count = s.turn_count.saturating_add(1);
     s.status = TaskStatus::Running;
     s.stage = Some(TaskStage::Executing);
     s.error = None;
@@ -494,7 +498,6 @@ fn reduce_model_text(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(t) = str_field(&entry.data, "text") {
         acc.snap.output.push_str(&t);
     }
-    acc.snap.turn_count += 1;
 }
 
 fn reduce_retry(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -732,24 +735,76 @@ fn reduce_failed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     });
 }
 
+// A checkpoint may yield a live lease, but cannot replace a lifecycle result.
+// Closed and failed tasks can still receive their matching result (approval,
+// provider error). A stale, contradictory result stays only in the raw journal.
+#[derive(Clone, Copy)]
+enum CheckpointEffect {
+    Yield,
+    Evidence,
+    Locked,
+}
+
+// @table:decisions object=CheckpointEffect module=ha_store
+const CHECKPOINT_EFFECTS: &[(TaskStatus, CheckpointEffect, CheckpointEffect)] = &[
+    // Current status, explicit stop, other turn results.
+    (TaskStatus::Created, CheckpointEffect::Yield, CheckpointEffect::Yield),
+    (TaskStatus::Queued, CheckpointEffect::Yield, CheckpointEffect::Yield),
+    (TaskStatus::Running, CheckpointEffect::Yield, CheckpointEffect::Yield),
+    (TaskStatus::Waiting, CheckpointEffect::Yield, CheckpointEffect::Evidence),
+    (TaskStatus::Blocked, CheckpointEffect::Yield, CheckpointEffect::Evidence),
+    (TaskStatus::ReadyForReview, CheckpointEffect::Evidence, CheckpointEffect::Evidence),
+    (TaskStatus::Succeeded, CheckpointEffect::Locked, CheckpointEffect::Locked),
+    (TaskStatus::Failed, CheckpointEffect::Locked, CheckpointEffect::Locked),
+    (TaskStatus::Stopped, CheckpointEffect::Locked, CheckpointEffect::Locked),
+];
+
+fn checkpoint_effect(s: &TaskSnapshot, result: Option<TaskStatus>) -> CheckpointEffect {
+    let Some(result) = result else { return CheckpointEffect::Evidence };
+    if s.stage == Some(TaskStage::Closed) {
+        return CheckpointEffect::Locked;
+    }
+    let (_, stop, other) = CHECKPOINT_EFFECTS.iter().find(|(status, ..)| *status == s.status)
+        .expect("all task statuses have a checkpoint effect");
+    if result == TaskStatus::Stopped { *stop } else { *other }
+}
+
 fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
-    s.manager_rejection_reason = None;
-    s.active_lease = None;
-    if let Some(do_str) = str_field(d, "deliveryOutcome") {
-        if let Some(parsed) = DeliveryOutcome::parse_loose(&do_str) {
-            s.delivery_outcome = Some(parsed);
-        }
-    }
-    let obj = Value::Object(
-        d.iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect::<Map<_, _>>(),
-    );
+    let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>());
     let Ok(mut ckpt) = serde_json::from_value::<CheckpointData>(obj) else {
         return;
     };
+    if ckpt.outcome == "rollback" {
+        return;
+    }
+    let result = serde_json::from_value::<TaskStatus>(Value::String(ckpt.outcome.clone()))
+        .ok().filter(|status| status.is_terminal() || *status == TaskStatus::ReadyForReview);
+    match checkpoint_effect(s, result) {
+        CheckpointEffect::Locked if result != Some(s.status) => return,
+        CheckpointEffect::Yield => {
+            let status = result.expect("yield requires a task result");
+            s.status = status;
+            s.active_lease = None;
+            s.manager_rejection_reason = None;
+            if status == TaskStatus::ReadyForReview {
+                s.stage = Some(TaskStage::ReadyForReview);
+            }
+            if let Some(delivery) = str_field(d, "deliveryOutcome")
+                .and_then(|raw| DeliveryOutcome::parse_loose(&raw)) {
+                s.delivery_outcome = Some(delivery);
+            }
+        }
+        CheckpointEffect::Evidence | CheckpointEffect::Locked => {}
+    }
+    // A legacy prefix without starts only has persisted checkpoint ordinals.
+    // Once starts exist, old text-based ordinals cannot advance or rewind them.
+    if acc.has_started {
+        ckpt.turn_count = s.turn_count;
+    } else {
+        s.turn_count = s.turn_count.max(ckpt.turn_count);
+    }
     if ckpt.created_at.trim().is_empty() {
         ckpt.created_at = entry.ts.clone();
     }
@@ -779,40 +834,30 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .unwrap_or(&ckpt.summary)
             .to_string();
     }
-    if ckpt.outcome == "rollback" {
-        s.checkpoint = s.checkpoints.last().cloned();
-    } else {
-        if ckpt
-            .compressed
-            .as_ref()
-            .is_some_and(|c| !c.file_changes.is_empty())
-        {
-            if !acc.uncheckpointed_delivery_write {
-                record_accounted_delivery_source(s, &format!("self:{}", ckpt.checkpoint_id));
-            }
-            acc.uncheckpointed_delivery_write = false;
-        }
-        s.resume_checkpoint_id = Some(ckpt.checkpoint_id.clone());
-        s.checkpoints.push(ckpt.clone());
-        s.checkpoint = Some(ckpt.clone());
-        if let Some(status) = d
-            .get("taskStatus")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-        {
-            s.status = status;
-        } else {
-            match ckpt.outcome.as_str() {
-                "succeeded" => s.status = TaskStatus::Succeeded,
-                "stopped" => s.status = TaskStatus::Stopped,
-                "failed" => s.status = TaskStatus::Failed,
-                "ready_for_review" => {
-                    s.status = TaskStatus::ReadyForReview;
-                    s.stage = Some(TaskStage::ReadyForReview);
-                }
-                _ => {}
-            }
+    if let Some(status) = d
+        .get("taskStatus")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+    {
+        s.status = status;
+        s.active_lease = None;
+        s.manager_rejection_reason = None;
+        if status == TaskStatus::ReadyForReview {
+            s.stage = Some(TaskStage::ReadyForReview);
         }
     }
+    if ckpt
+        .compressed
+        .as_ref()
+        .is_some_and(|c| !c.file_changes.is_empty())
+    {
+        if !acc.uncheckpointed_delivery_write {
+            record_accounted_delivery_source(s, &format!("self:{}", ckpt.checkpoint_id));
+        }
+        acc.uncheckpointed_delivery_write = false;
+    }
+    s.resume_checkpoint_id = Some(ckpt.checkpoint_id.clone());
+    s.checkpoints.push(ckpt.clone());
+    s.checkpoint = Some(ckpt);
 }
 
 fn reduce_checkpoint_edited(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {

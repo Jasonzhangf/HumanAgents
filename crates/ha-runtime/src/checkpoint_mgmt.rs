@@ -1,5 +1,5 @@
 use crate::KernelRuntime;
-use ha_operators::context_op::build_checkpoints_context_prompt;
+use ha_operators::context_op::build_history_window;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
@@ -185,7 +185,8 @@ impl KernelRuntime {
 
     /// Build compact 3-layer checkpoint context for model prompts (reflecting all edits and removals).
     pub fn build_task_checkpoints_context(&self, snap: &ha_types::TaskSnapshot) -> String {
-        build_checkpoints_context_prompt(&snap.checkpoints)
+        let entries = self.store.replay(&self.store.journal_path(&snap.task_id));
+        build_history_window(&snap.checkpoints, &entries)
     }
 
     /// Local session error-slot index file under `<data_root>/sessions/error-slots/<safe_agent>.jsonl`.

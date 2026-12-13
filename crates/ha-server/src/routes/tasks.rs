@@ -352,18 +352,22 @@ pub async fn get_agent_debug_context(
     Query(q): Query<DebugContextQuery>,
 ) -> Json<Value> {
     let tasks = st.runtime.gateway_list_tasks_for_agent(Some(&key));
-    let latest = q
-        .task_id
-        .as_deref()
-        .and_then(|tid| st.runtime.gateway_get_task(tid))
-        .or_else(|| tasks.first().cloned());
+    let latest = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        st.runtime.gateway_get_task(tid).filter(|task| {
+            task.snapshot.agent_key.as_deref() == Some(key.as_str())
+                || task.snapshot.current_owner.as_deref() == Some(key.as_str())
+        })
+    } else {
+        tasks.first().cloned()
+    };
     let proj = st
         .runtime
         .gateway_debug_context_projection(&key, latest.as_ref());
     let role_prompt = proj.role_prompt;
     let system_prompt = proj.system_prompt;
-    let tools: Vec<Value> = proj
-        .tools
+    use ha_operators::context_op::budget::{estimate, tool_tokens, usage_observation};
+    let tools_tokens = tool_tokens(&proj.tools);
+    let tools: Vec<Value> = proj.tools
         .into_iter()
         .map(|t| json!({ "name": t.name, "description": t.description }))
         .collect();
@@ -377,23 +381,19 @@ pub async fn get_agent_debug_context(
     let all_reqs_raw = st
         .runtime
         .gateway_replay_debug_trace_tail(&key, 120, 4 * 1024 * 1024);
-    let filtered_reqs_raw: Vec<_> = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+    let selected_task_id = latest.as_ref().map(|t| t.snapshot.task_id.as_str());
+    let filtered_reqs_raw: Vec<_> = if let Some(tid) = selected_task_id {
         all_reqs_raw
             .into_iter()
             .filter(|r| r.data.get("taskId").and_then(|v| v.as_str()) == Some(tid))
             .collect()
     } else {
-        all_reqs_raw
+        Vec::new()
     };
     let total_requests = filtered_reqs_raw.len();
-    let active_idx_opt = if total_requests == 0 {
-        None
-    } else {
-        Some(
-            q.req_index
-                .map(|idx| idx.min(total_requests - 1))
-                .unwrap_or(total_requests - 1),
-        )
+    let active_idx_opt = match q.req_index {
+        Some(idx) => (idx < total_requests).then_some(idx),
+        None => total_requests.checked_sub(1),
     };
     let request_index: Vec<Value> = filtered_reqs_raw
         .iter()
@@ -417,18 +417,23 @@ pub async fn get_agent_debug_context(
         .and_then(|idx| idx.checked_sub(1))
         .and_then(|idx| filtered_reqs_raw.get(idx))
         .map(|entry| compact_debug_request(entry, false));
-    let sys_tokens = 256usize;
-    let role_tokens = (role_prompt.len() / 4).max(32);
-    let tools_tokens = tools.len() * 48;
-    let ckpt_tokens: usize = ckpts.iter().map(|c| (c.summary.len() / 4).max(16)).sum();
-    let live_turn_tokens = active_idx_opt
+    let sys_tokens = estimate(&system_prompt);
+    let role_tokens = estimate(&role_prompt);
+    let history = latest.as_ref().filter(|t| !t.snapshot.checkpoints.is_empty())
+        .map(|t| st.runtime.build_task_checkpoints_context(&t.snapshot)).unwrap_or_default();
+    let ckpt_tokens = estimate(&history);
+    let requested_usage = active_idx_opt
         .and_then(|idx| filtered_reqs_raw.get(idx))
         .and_then(|r| r.data.get("response"))
         .and_then(|resp| resp.get("usage"))
         .and_then(|u| u.get("inputTokens"))
         .and_then(|v| v.as_u64())
-        .map(|v| v as usize)
-        .unwrap_or(0);
+        .map(|v| v as usize);
+    let matching_ledger_usage = selected_task_id.filter(|_| q.req_index.is_none())
+        .and_then(|tid| st.runtime.latest_task_usage_input_tokens(tid, &key))
+        .map(|v| v as usize);
+    let (usage_source, observed) = usage_observation(q.req_index.is_some(), requested_usage, matching_ledger_usage);
+    let live_turn_tokens = observed.unwrap_or(0);
     let recent_reqs: Vec<Value> = [prev_request.clone(), active_request.clone()]
         .into_iter()
         .flatten()
@@ -446,18 +451,17 @@ pub async fn get_agent_debug_context(
     let eff_cwd = proj.effective_cwd;
     let ws_bd = st.runtime.inspect_workspace_instructions(eff_cwd.as_deref());
     let window_tokens = st.runtime.context_window_tokens().max(1);
-    let used_tokens = if live_turn_tokens > 0 {
-        live_turn_tokens
-    } else {
-        sys_tokens + role_tokens + ws_bd.agents_md_tokens + ws_bd.skills_tokens + tools_tokens + ckpt_tokens
-    };
+    // The rendered system prompt already includes role and workspace instructions.
+    let estimate_tokens = sys_tokens + tools_tokens + ckpt_tokens
+        + latest.as_ref().map_or(0, |t| estimate(&t.snapshot.directive));
+    let used_tokens = observed.unwrap_or(estimate_tokens);
     let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
 
     let task_layers = json!([
         { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": system_prompt.len(), "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": system_prompt },
         { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": role_prompt.len(), "summary": format!("agent={key}"), "content": role_prompt },
         { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools.len() * 64, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
-        { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": ckpt_tokens * 4, "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
+        { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": history.len(), "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
         { "order": 5, "layer": "当前活动轮次", "role": "live", "bytes": 64, "summary": latest.as_ref().map(|t| t.snapshot.title.clone()).unwrap_or_else(|| "空闲".into()), "content": latest.as_ref().map(|t| t.snapshot.directive.clone()).unwrap_or_default() },
     ]);
     Json(json!({
@@ -488,6 +492,9 @@ pub async fn get_agent_debug_context(
                 "toolsTokens": tools_tokens,
                 "checkpointsTotalTokens": ckpt_tokens,
                 "liveTurnTokens": live_turn_tokens,
+                "usageSource": usage_source,
+                "isEstimated": live_turn_tokens == 0,
+                "estimatedTokens": estimate_tokens,
             },
             "checkpoints": compact_ckpts,
             "failedAttempts": latest.as_ref().map(|t| t.snapshot.failed_attempts.clone()).unwrap_or_default(),
