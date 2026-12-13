@@ -5,7 +5,16 @@ pub(crate) struct TurnLayout {
     pub journal_len: usize,
     pub frozen_len: usize,
     pub history_boundary: usize,
+    pub has_handoff: bool,
     pub latest_instruction: String,
+}
+
+fn context_error(code: &str, message: impl Into<String>) -> RetryError {
+    RetryError {
+        code: code.into(),
+        message: message.into(),
+        retryable: false,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +135,7 @@ impl KernelRuntime {
             journal_len: journal_len_at_start,
             frozen_len: messages.len(),
             history_boundary,
+            has_handoff: false,
             latest_instruction: snap.directive.clone(),
         };
         let mut journal_scan_start = 0;
@@ -173,6 +183,14 @@ impl KernelRuntime {
                 Resume::Rebuild => {}
             }
             ha_operators::context_op::sanitize_tool_call_pairing(&mut live);
+            layout.has_handoff = !live.is_empty()
+                && journal_entries[..seen.min(journal_entries.len())]
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind == FOLD_EVENT || completion_boundary(e) == Some(true))
+                    .and_then(|e| e.data.get("hasHandoff"))
+                    .and_then(Value::as_bool)
+                    == Some(true);
         }
         let mut followup_inputs = Vec::new();
         let mut latest_human = None;
@@ -413,9 +431,9 @@ impl KernelRuntime {
         &self,
         task_id: &str,
         snap: &TaskSnapshot,
-        layout: &TurnLayout,
+        layout: &mut TurnLayout,
         request: &mut ModelRequest,
-    ) -> Result<(), String> {
+    ) -> Result<bool, RetryError> {
         use ha_operators::context_op::{budget::*, folded_history, layers::FOLD_EVENT};
         let budget = Budget::new(
             self.config.context_window_tokens,
@@ -424,7 +442,7 @@ impl KernelRuntime {
         );
         let before = budget.tokens(&request.messages);
         if budget.decide(Stage::Live, before) == Action::Send {
-            return Ok(());
+            return Ok(false);
         }
 
         // The final frozen layer is the checkpoint reference. Only a real
@@ -438,23 +456,28 @@ impl KernelRuntime {
         if budget.decide(Stage::Folded, folded) == Action::Summarize {
             self.summarize_live_work(request, layout, snap, &budget)
                 .await?;
+            layout.has_handoff = true;
         }
         let after = budget.tokens(&request.messages);
         if budget.decide(Stage::Final, after) != Action::Send {
-            return Err(format!(
-                "折叠后预计输入 {after} tokens，未低于触发线 {}",
-                budget.trigger
+            return Err(context_error(
+                "context.budget",
+                format!(
+                    "折叠后预计输入 {after} tokens，未低于触发线 {}",
+                    budget.trigger
+                ),
             ));
         }
         let receipt = BTreeMap::from([
             ("estimatedTokensBefore".into(), json!(before)),
             ("estimatedTokensAfter".into(), json!(after)),
             ("historyThroughId".into(), json!(through)),
+            ("hasHandoff".into(), json!(layout.has_handoff)),
         ]);
         self.store
             .append(&self.store.journal_path(task_id), FOLD_EVENT, receipt)
-            .map_err(|err| format!("无法记录折叠边界 {err}"))?;
-        Ok(())
+            .map_err(|err| context_error("context.journal", format!("无法记录折叠边界 {err}")))?;
+        Ok(true)
     }
 
     async fn summarize_live_work(
@@ -463,16 +486,19 @@ impl KernelRuntime {
         layout: &TurnLayout,
         snap: &TaskSnapshot,
         budget: &ha_operators::context_op::budget::Budget,
-    ) -> Result<(), String> {
+    ) -> Result<(), RetryError> {
         use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
         let tail = &request.messages[layout.frozen_len..];
         let latest = tail
             .iter()
             .rposition(|m| m.role == MessageRole::Assistant)
             .ok_or_else(|| {
-                format!(
-                    "固定上下文和当前输入已达到折叠阈值 {}，没有可折叠的轮内工作",
-                    budget.trigger
+                context_error(
+                    "context.budget",
+                    format!(
+                        "固定上下文和当前输入已达到折叠阈值 {}，没有可折叠的轮内工作",
+                        budget.trigger
+                    ),
                 )
             })?;
         // Keep user messages, then the entire newest assistant/tool batch.
@@ -495,13 +521,24 @@ impl KernelRuntime {
         };
         let mut instruction =
             build_live_turn_compaction_instruction(&layout.latest_instruction, &snap.checkpoints);
+        // A successful handoff occupies the first assistant slot in the
+        // active section. Reserve it before taking excerpts of ordinary work.
+        let mut older = &tail[..latest];
+        if layout.has_handoff {
+            let previous = older
+                .iter()
+                .position(|m| m.role == MessageRole::Assistant && m.tool_calls.is_empty())
+                .ok_or_else(|| context_error("context.handoff", "缺少已提交的轮内交接"))?;
+            compact.messages.push(older[previous].clone());
+            older = &older[previous + 1..];
+        }
         let mut evidence = Vec::new();
-        let mut left = (budget.trigger / 4).min(32768);
-        for item in tail[..latest]
-            .iter()
-            .rev()
-            .filter(|m| m.role != MessageRole::User)
-        {
+        let mut left = (budget.trigger / 4).min(32768).min(
+            budget
+                .limit
+                .saturating_sub(budget.tokens(&compact.messages) + instruction.len()),
+        );
+        for item in older.iter().rev().filter(|m| m.role != MessageRole::User) {
             if left == 0 {
                 break;
             }
@@ -524,19 +561,25 @@ impl KernelRuntime {
             tool_calls: vec![],
             tool_call_id: None,
         };
+        let recent_start = compact.messages.len();
         compact.messages.extend_from_slice(&recent);
         compact.messages.push(prompt);
         if budget.decide(Stage::Folded, budget.tokens(&compact.messages)) == Action::Summarize {
             excerpt_work(&mut recent, (budget.trigger / 8).clamp(256, 8192));
-            let len = prefix.len();
-            compact.messages[len..len + recent.len()].clone_from_slice(&recent);
+            compact.messages[recent_start..recent_start + recent.len()].clone_from_slice(&recent);
         }
         let (summary, _) = self
-            .invoke_model_single_turn(&compact, 2, "context_compact")
-            .await
-            .map_err(|err| format!("轮内交接失败 {}", err.message))?;
+            .invoke_model_single_turn(
+                &compact,
+                ha_operators::retry_op::MAX_TRANSIENT_RETRIES,
+                "context_compact",
+            )
+            .await?;
         if summary.trim().is_empty() {
-            return Err("轮内交接为空".into());
+            return Err(context_error(
+                "context.budget.empty_handoff",
+                "轮内交接为空",
+            ));
         }
         prefix.push(ModelMessage {
             role: MessageRole::Assistant,

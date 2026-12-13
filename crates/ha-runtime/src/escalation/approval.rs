@@ -291,7 +291,7 @@ impl KernelRuntime {
                 rm,
             )?;
 
-            let _ = commit_checkpoint(
+            commit_checkpoint(
                 &self.store,
                 task_id,
                 CommitCheckpointInput {
@@ -309,22 +309,16 @@ impl KernelRuntime {
                     }),
                     recovery_state: None,
                 },
-            );
-            if let Err(err) = task_close_op(
+            )?;
+            let closed = task_close_op(
                 &self.store,
                 task_id,
                 "admin",
                 &[],
                 "failed",
                 Some(&reject_reason),
-            ) {
-                eprintln!("[approval.reject] task_close_op failed for {task_id}: {err}");
-            }
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state()
-                    .tasks
-                    .insert(task_id.to_string(), rebuilt);
-            }
+            )?;
+            self.cache_task_snapshot(task_id, closed);
             let origin = snap
                 .pending_approval
                 .as_ref()

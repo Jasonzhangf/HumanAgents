@@ -10,6 +10,14 @@ use std::collections::BTreeMap;
 pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
     let outcome = ctx.args.trimmed_or("outcome", "succeeded");
+    if !ha_operators::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE
+        .iter().any(|row| row.outcome == outcome)
+    {
+        return Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::InvalidInput,
+            &format!("非法 task.close outcome: {outcome}"),
+        ));
+    }
     let raw_summary = ctx.args.trimmed("summary").ok_or_else(|| {
         ha_operators::fsm::format_agent_error(
             ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
@@ -112,32 +120,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             verified_review_receipt_id = Some(rec.receipt_id);
         }
     }
-    ctx.rt.record_dispatch_event(
-        tid,
-        None,
-        None,
-        ctx.holder,
-        None,
-        None,
-        None,
-        "task.close",
-        outcome,
-        verified_review_receipt_id.as_deref(),
-        Some(raw_summary),
-    );
-    let fc = if tid == ctx.task_id { ctx.turn_file_changes } else { &[] };
-    ctx.rt.ensure_terminal_checkpoint_and_summary(
-        tid,
-        outcome,
-        Some(raw_summary),
-        "完成本轮收口校验并执行 task.close 交付关闭",
-        fc,
-    );
     let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
-    if tid == ctx.task_id && holder_policy.can_emit_user_chat {
-        ctx.rt
-            .append_task_conclusion_chat(raw_summary, ctx.holder, ctx.task_id);
-    }
     let has_manager_authority = match holder_policy.close_authority_scope {
         ha_operators::fsm::TaskCloseAuthorityScope::GlobalAdmin => true,
         ha_operators::fsm::TaskCloseAuthorityScope::ProjectAdmin => {
@@ -155,6 +138,18 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     } else {
         &[]
     };
+    if !ha_operators::task_ops::can_actor_close_task(target_snap, ctx.holder, close_roles) {
+        return Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::TaskCloseForbidden,
+            &ha_types::KernelError::TaskCloseForbidden {
+                task_id: tid.into(), caller_id: ctx.holder.into(),
+            }.to_string(),
+        ));
+    }
+    let fc = if tid == ctx.task_id { ctx.turn_file_changes } else { &[] };
+    ctx.rt.commit_terminal_summary(
+        tid, outcome, raw_summary, "完成本轮收口校验并执行 task.close 交付关闭", fc,
+    ).map_err(|e| e.to_string())?;
     ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
     match task_close_with_delivery_op(
         &ctx.rt.store,
@@ -166,6 +161,10 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         effective_delivery_outcome,
     ) {
         Ok(s) => {
+            ctx.rt.record_dispatch_event(
+                tid, None, None, ctx.holder, None, None, None, "task.close", outcome,
+                verified_review_receipt_id.as_deref(), Some(raw_summary),
+            );
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
             let _ = ctx.rt.activate_memory_agent_for_closed_task(&s, outcome);
@@ -549,7 +548,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             CommitCheckpointInput {
                 outcome: outcome.clone(),
                 summary: summary.clone(),
-                turn_count: ctx.snap.turn_count + 1,
+                turn_count: ctx.snap.turn_count,
                 compressed: Some(CompressedCheckpoint {
                     summary: summary.clone(),
                     purpose: ctx.args.str("purpose").map(String::from),
@@ -568,23 +567,24 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 &format!("checkpoint 落盘失败：{e}"),
             )
         })?;
-        let _ = ctx.rt.store.ensure_hierarchical_checkpoint_index(
+        if let Err(err) = ctx.rt.store.ensure_hierarchical_checkpoint_index(
             ctx.task_id,
             0,
             ctx.rt.config.context_window_tokens,
-        );
+        ) {
+            eprintln!("checkpoint index {}: {err}", ctx.task_id);
+        }
         if holder_turn_policy.self_closes_on_turn_end {
             ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
-            if let Ok(closed_mem) = task_close_op(
+            let closed_mem = task_close_op(
                 &ctx.rt.store,
                 ctx.task_id,
                 "admin",
                 &[],
                 &outcome,
                 Some(&user_summary),
-            ) {
-                ctx.rt.cache_task_snapshot_and_dequeue(ctx.task_id, closed_mem);
-            }
+            ).map_err(|e| e.to_string())?;
+            ctx.rt.cache_task_snapshot_and_dequeue(ctx.task_id, closed_mem);
             ctx.rt.broadcast_update(
                 "task.updated",
                 json!({ "taskId": ctx.task_id, "closed": true, "outcome": outcome }),

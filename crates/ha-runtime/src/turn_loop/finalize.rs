@@ -1,6 +1,22 @@
 use super::*;
 
 impl KernelRuntime {
+    /// Streaming callbacks have no Result channel. End the step with a durable
+    /// failure and surface a separate journal error even if storage is down.
+    pub(crate) fn report_checkpoint_failure(&self, task_id: &str, err: &ha_types::KernelError) {
+        let message = format!("checkpoint 写入失败：{err}");
+        let failure = BTreeMap::from([
+            ("code".into(), json!("checkpoint.write_failed")),
+            ("message".into(), json!(message)),
+        ]);
+        if let Err(write_err) = self.store.append(&self.store.journal_path(task_id), "task.failed", failure) {
+            eprintln!("task {task_id}: {message}, failure journal: {write_err}");
+        }
+        self.broadcast_update("task.state_anomaly", json!({
+            "taskId": task_id, "reason": "checkpoint.write_failed", "message": message,
+        }));
+    }
+
     pub(super) fn run_fake_turn(
         self: &Arc<Self>,
         task_id: &str,
@@ -55,7 +71,7 @@ impl KernelRuntime {
                 CommitCheckpointInput {
                     outcome: "succeeded".into(),
                     summary: summary.clone(),
-                    turn_count: snap.turn_count + 1,
+                    turn_count: snap.turn_count,
                     compressed: Some(CompressedCheckpoint {
                         summary: summary.clone(),
                         purpose: Some(snap.title.clone()),
@@ -97,30 +113,14 @@ impl KernelRuntime {
             let status_row = ha_operators::status_projection_op::classify_task_status(rebuilt.status);
             let ended_terminally = rebuilt.stage == Some(ha_types::TaskStage::Closed)
                 || status_row.ended_terminally_by_status;
-            let terminal_outcome = if rebuilt.stage == Some(ha_types::TaskStage::Closed) {
-                Some("succeeded")
-            } else {
-                status_row.terminal_outcome_str
-            };
             let is_shared_main = Self::is_shared_main_session_task(&rebuilt);
             let retain_warm_main_ctx = is_shared_main
                 && !rebuilt.archived
                 && rebuilt.status != ha_types::TaskStatus::Failed;
-            if let Some(out) = terminal_outcome {
-                self.ensure_terminal_checkpoint_and_summary(
-                    task_id,
-                    out,
-                    None,
-                    "Live Turn 结束收口",
-                    &[],
-                );
-            }
-            let latest_rebuilt = self
-                .store
-                .rebuild_task_snapshot(task_id)
-                .unwrap_or(rebuilt);
-            let rebuilt_ckpt_count = latest_rebuilt.checkpoints.len();
-            let mut to_store = latest_rebuilt;
+            // Result producers own the commit. Cleanup must never manufacture
+            // a result for a wait, rollback, interrupted or already closed turn.
+            let rebuilt_ckpt_count = rebuilt.checkpoints.len();
+            let mut to_store = rebuilt;
             if ended_terminally {
                 Self::slim_cold_task_snapshot(&mut to_store);
             }
@@ -142,8 +142,6 @@ impl KernelRuntime {
                 ctx.seen_journal_len =
                     self.compute_next_seen_journal_len(task_id, ctx.seen_journal_len);
                 self.save_live_turn_context(task_id, ctx);
-            } else if ended_terminally && !retain_warm_main_ctx {
-                self.clear_live_turn_context(task_id);
             }
         }
         // Memory Agent post-task scan: record Layer 1 stream memory + queue pending approval candidate
@@ -232,8 +230,9 @@ impl KernelRuntime {
                     .filter(|s| !s.is_empty())
             })
             .or_else(|| {
-                snap.checkpoints
-                    .last()
+                snap.checkpoint
+                    .as_ref()
+                    .filter(|c| c.turn_count == snap.turn_count)
                     .map(|c| c.summary.trim())
                     .filter(|s| !s.is_empty())
             })
@@ -483,8 +482,15 @@ mod tests {
             .snapshot;
         let tid = main_snap.task_id.clone();
 
-        // Simulate Explicit finishing Turn 1 via task.close(outcome="succeeded")
-        let _ = task_close_op(&rt.store, &tid, &explicit_key, &[ha_types::TaskAuthorityRole::Admin], "succeeded", Some("第一轮完成")).unwrap();
+        // Exercise the result producer. Finalization must not manufacture a checkpoint.
+        rt.store.append(&rt.store.journal_path(&tid), "task.started", BTreeMap::new()).unwrap();
+        let closed = rt.handle_kernel_tool(&tid, &main_snap, &explicit_key, &ToolCall {
+            call_id: "finish-turn".into(),
+            name: "task.close".into(),
+            arguments: BTreeMap::from([("summary".into(), json!("第一轮完成"))]),
+        }, &[]).await.unwrap();
+        assert!(closed.ok, "{}", closed.output);
+        assert_eq!(rt.store.rebuild_task_snapshot(&tid).unwrap().checkpoints.len(), 1);
         let frozen_system = KernelRuntime::assemble_static_prompt_for_role(
             ConsoleAgentRole::Explicit, None, main_snap.workspace_cwd.as_deref(),
         );

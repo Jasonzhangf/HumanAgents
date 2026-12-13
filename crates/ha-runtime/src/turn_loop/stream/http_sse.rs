@@ -34,7 +34,7 @@ impl KernelRuntime {
         session_id: Option<String>,
         debug_path: PathBuf,
         role: ConsoleAgentRole,
-        layout: super::super::context::TurnLayout,
+        mut layout: super::super::context::TurnLayout,
     ) -> Vec<ModelMessage> {
         let journal_len_at_start = layout.journal_len;
         let tools = &tool_policy.tools;
@@ -134,37 +134,45 @@ impl KernelRuntime {
                         }
                         let mut req = ModelRequest {
                             endpoint: endpoint.clone(),
-                            messages: std::mem::take(&mut messages),
+                            messages: messages.clone(),
                             tools: tools.clone(),
                             stream: true,
                             cache_key: cache_key.clone(),
                             session_id: session_id.clone(),
                         };
-                        let result = self.compact_turn_context(task_id, snap, &layout, &mut req).await;
+                        let result = tokio::select! {
+                            biased;
+                            _ = abort_rx.changed() => None,
+                            result = self.compact_turn_context(task_id, snap, &mut layout, &mut req) => Some(result),
+                        };
                         match result {
-                            Ok(()) => {
-                                messages = req.messages.clone();
+                            None => {
+                                step_flow = ControlFlow::Break(());
+                                Some(LiveStreamStepBranch::Aborted)
+                            }
+                            Some(Ok(folded)) => {
+                                if folded {
+                                    messages = req.messages.clone();
+                                }
                                 prepared = Some(req);
                                 Some(LiveStreamStepBranch::Next)
                             }
-                            Err(reason) => {
-                                // A local window rejection is not a provider outage.
-                                messages = req.messages;
+                            Some(Err(reason)) => {
                                 let failure = BTreeMap::from([
-                                    ("code".into(), json!("context.budget")),
-                                    ("message".into(), json!(reason)),
-                                    ("retryable".into(), json!(false)),
+                                    ("code".into(), json!(reason.code)),
+                                    ("message".into(), json!(reason.message)),
+                                    ("retryable".into(), json!(reason.retryable)),
                                 ]);
                                 if let Err(err) = self.store.append(
                                     &self.store.journal_path(task_id), "task.failed", failure,
                                 ) {
-                                    eprintln!("context.budget {task_id}: {reason}, journal: {err}");
+                                    eprintln!("prepare context {task_id}: {reason}, journal: {err}");
                                 }
                                 self.ensure_terminal_checkpoint_and_summary(
-                                    task_id, "failed", Some(&reason), "上下文预算检查", &turn_file_changes,
+                                    task_id, "failed", Some(&reason.to_string()), "上下文准备", &turn_file_changes,
                                 );
                                 step_flow = ControlFlow::Break(());
-                                Some(LiveStreamStepBranch::BudgetRejected)
+                                Some(LiveStreamStepBranch::PreparationFailed)
                             }
                         }
                     }
@@ -715,13 +723,13 @@ impl KernelRuntime {
                         "执行方连续未调用停机合同工具且无输出，框架拒绝自动转换为审批，任务按契约违规显式失败。"
                             .to_string()
                     };
-                    let _ = commit_checkpoint(
+                    if let Err(err) = commit_checkpoint(
                         &self.store,
                         task_id,
                         CommitCheckpointInput {
                             outcome: "failed".into(),
                             summary: issue_report.clone(),
-                            turn_count: snap.turn_count + 1,
+                            turn_count: snap.turn_count,
                             compressed: Some(CompressedCheckpoint {
                                 summary: issue_report.clone(),
                                 purpose: Some(snap.title.clone()),
@@ -733,7 +741,10 @@ impl KernelRuntime {
                             }),
                             recovery_state: None,
                         },
-                    );
+                    ) {
+                        self.report_checkpoint_failure(task_id, &err);
+                        return ControlFlow::Break(());
+                    }
                     let mut fm = BTreeMap::new();
                     fm.insert("code".into(), Value::String("missing_exit_contract".into()));
                     fm.insert("message".into(), Value::String(issue_report.clone()));
@@ -774,13 +785,13 @@ impl KernelRuntime {
                         "显式 Agent 连续未调用合法收口工具且无输出，框架拒绝自动转换为人类审批，任务显式失败。"
                             .to_string()
                     };
-                    let _ = commit_checkpoint(
+                    if let Err(err) = commit_checkpoint(
                         &self.store,
                         task_id,
                         CommitCheckpointInput {
                             outcome: "failed".into(),
                             summary: fail_msg.clone(),
-                            turn_count: snap.turn_count + 1,
+                            turn_count: snap.turn_count,
                             compressed: Some(CompressedCheckpoint {
                                 summary: fail_msg.clone(),
                                 purpose: Some(snap.title.clone()),
@@ -792,7 +803,10 @@ impl KernelRuntime {
                             }),
                             recovery_state: None,
                         },
-                    );
+                    ) {
+                        self.report_checkpoint_failure(task_id, &err);
+                        return ControlFlow::Break(());
+                    }
                     let mut fm = BTreeMap::new();
                     fm.insert("code".into(), Value::String("missing_exit_contract".into()));
                     fm.insert("message".into(), Value::String(fail_msg));
@@ -826,13 +840,13 @@ impl KernelRuntime {
                     )
                 };
                 let summary: String = text.chars().take(240).collect();
-                let _ = commit_checkpoint(
+                if let Err(err) = commit_checkpoint(
                     &self.store,
                     task_id,
                     CommitCheckpointInput {
                         outcome: "succeeded".into(),
                         summary: summary.clone(),
-                        turn_count: snap.turn_count + 1,
+                        turn_count: snap.turn_count,
                         compressed: Some(CompressedCheckpoint {
                             summary: summary.clone(),
                             purpose: Some(snap.title.clone()),
@@ -844,7 +858,10 @@ impl KernelRuntime {
                         }),
                         recovery_state: None,
                     },
-                );
+                ) {
+                    self.report_checkpoint_failure(task_id, &err);
+                    return ControlFlow::Break(());
+                }
                 let est_tokens = messages.iter().map(|m| m.content.len() / 4).sum();
                 let _ = self.store.ensure_hierarchical_checkpoint_index(
                     task_id,

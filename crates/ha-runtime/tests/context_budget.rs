@@ -51,6 +51,22 @@ async fn run(window: usize, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Va
     rt.store
         .append(
             &path,
+            "checkpoint",
+            [
+                ("checkpointId".into(), json!("error-probe")),
+                ("outcome".into(), json!("failed")),
+                ("title".into(), json!("PROBE_TITLE")),
+                ("summary".into(), json!("PRIVATE_FAILURE_SUMMARY")),
+            ]
+            .into(),
+        )
+        .unwrap();
+    rt.store
+        .append(&path, "task.reopened", Default::default())
+        .unwrap();
+    rt.store
+        .append(
+            &path,
             "task.input",
             [
                 ("text".into(), json!("NEW_GOAL")),
@@ -79,14 +95,26 @@ async fn run(window: usize, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Va
             let mut bytes = vec![0; length.unwrap()];
             socket.read_exact(&mut bytes).await.unwrap();
             let body = serde_json::from_slice(&bytes).unwrap();
-            let response = respond(&body).to_string();
+            let reply_body = respond(&body);
+            let status = if reply_body.is_null() {
+                "500 Server Error"
+            } else {
+                "200 OK"
+            };
+            let response = reply_body.to_string();
             requests.push(body);
-            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response);
+            let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response);
             socket.write_all(reply.as_bytes()).await.unwrap();
         }
     };
     let done = async {
+        let started = std::time::Instant::now();
         loop {
+            // Retry tests advance Tokio's virtual clock through ten backoffs.
+            assert!(
+                started.elapsed() < Duration::from_secs(12),
+                "turn exceeded wall-clock deadline"
+            );
             let status = rt.get_task(id).unwrap().snapshot.status;
             if matches!(
                 status,
@@ -99,7 +127,7 @@ async fn run(window: usize, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Va
     };
     tokio::select! {
         _ = server => unreachable!(),
-        result = tokio::time::timeout(Duration::from_secs(12), done) => assert!(result.is_ok(),
+        result = tokio::time::timeout(Duration::from_secs(600), done) => assert!(result.is_ok(),
             "turn did not finalize: {:?}, events: {:?}", rt.get_task(id).unwrap().snapshot.status,
             rt.store.replay(&path).iter().rev().take(10).map(|e| &e.kind).collect::<Vec<_>>()),
     }
@@ -156,6 +184,7 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
         let input = req["input"].to_string();
         assert!(input.len() < 260_000, "giant history sent on request {i}");
         assert!(input.contains("NEW_GOAL"));
+        assert!(input.contains("PROBE_TITLE") && !input.contains("PRIVATE_FAILURE_SUMMARY"));
         if i == 0 {
             continue;
         }
@@ -205,5 +234,69 @@ async fn unusable_summary_never_releases_the_original_or_oversize_request() {
         assert_eq!(requests[1]["stream"], false);
         assert!(journal.contains("task.failed") && journal.contains("context.budget"));
         assert!(!journal.contains("turn.compacted"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn handoff_retries_preserve_provider_identity_and_do_not_release_unfolded_input() {
+    for failures in [3, 11] {
+        let mut attempts = 0;
+        let (requests, journal) = run(131072, |req| {
+            if req["stream"] == false {
+                attempts += 1;
+                if attempts <= failures {
+                    Value::Null
+                } else {
+                    response("RECOVERED")
+                }
+            } else if attempts == 0 {
+                work(1)
+            } else {
+                json!({"output":[call("close","task.close",json!({"summary":"complete"}))]})
+            }
+        })
+        .await;
+        assert_eq!(attempts, (failures + 1).min(11));
+        assert!(requests[1..=attempts].windows(2).all(|w| w[0] == w[1]));
+        if failures == 3 {
+            assert!(requests.last().unwrap()["input"]
+                .to_string()
+                .contains("RECOVERED"));
+            assert_eq!(journal.matches("turn.compacted").count(), 1);
+        } else {
+            assert_eq!(requests.len(), 12);
+            assert!(journal.contains("provider.500") && journal.contains("task.failed"));
+            assert!(!journal.contains("turn.compacted"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn handoff_survives_more_work_than_the_evidence_excerpt() {
+    let mut step = 0;
+    let (requests, _) = run(131072, |req| {
+        if req["stream"] == false {
+            return response(
+                if step == 1 || req["input"].to_string().contains("EARLY_DECISION") {
+                    "EARLY_DECISION"
+                } else {
+                    "MISSING"
+                },
+            );
+        }
+        step += 1;
+        match step {
+            1 | 3 => work(step),
+            2 => json!({"output":[
+                {"type":"message","content":[{"type":"output_text","text":"x".repeat(42000)}]},
+                call("middle","read_file",json!({"path":"alpha.txt"}))
+            ]}),
+            _ => json!({"output":[call("close","task.close",json!({"summary":"complete"}))]}),
+        }
+    })
+    .await;
+    assert_eq!(requests.len(), 6);
+    for request in &requests[4..] {
+        assert!(request["input"].to_string().contains("EARLY_DECISION"));
     }
 }

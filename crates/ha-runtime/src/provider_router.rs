@@ -696,13 +696,13 @@ impl KernelRuntime {
             },
         );
 
-        if let Ok(failed_ckpt) = commit_checkpoint(
+        match commit_checkpoint(
             &self.store,
             task_id,
             CommitCheckpointInput {
                 outcome: "failed".into(),
                 summary: err_summary.to_string(),
-                turn_count: snap.turn_count + 1,
+                turn_count: snap.turn_count,
                 compressed: Some(CompressedCheckpoint {
                     summary: err_summary.to_string(),
                     purpose: Some(snap.title.clone()),
@@ -715,12 +715,13 @@ impl KernelRuntime {
                 recovery_state: None,
             },
         ) {
-            self.record_error_checkpoint_slot(
+            Ok(failed_ckpt) => self.record_error_checkpoint_slot(
                 holder,
                 task_id,
                 &failed_ckpt.checkpoint_id,
                 &failed_ckpt.title,
-            );
+            ),
+            Err(err) => self.report_checkpoint_failure(task_id, &err),
         }
 
         // Memory Agent is strictly independent and background-only: when its provider fails,

@@ -664,17 +664,8 @@ pub fn build_live_turn_compaction_instruction(
     latest_user_directive: &str,
     completed_checkpoints: &[CheckpointData],
 ) -> String {
-    let completed_brief = if completed_checkpoints.is_empty() {
-        "(无历史已完成任务)".to_string()
-    } else {
-        completed_checkpoints
-            .iter()
-            .rev()
-            .take(5)
-            .map(|c| format!("- [ref:{}] {} — {}", c.checkpoint_id, c.title, c.summary))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let recent = &completed_checkpoints[completed_checkpoints.len().saturating_sub(5)..];
+    let completed_brief = render_history(recent, recent.len());
     format!(
         "当前单个 Live Turn 上下文过长，正在执行轮内压缩（Live-Turn Compaction）。请将上方本轮对话与工具执行过程压缩为一份结构化交接摘要，严格保留以下 6 个章节（空章节写「无」，不得省略章节，不得调用任何工具）：\n\n\
          ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\

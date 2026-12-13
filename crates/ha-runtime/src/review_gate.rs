@@ -101,9 +101,7 @@ impl KernelRuntime {
         self.append_task_conclusion_chat(trimmed, &hub, task_id);
     }
 
-    /// Live-Turn Checkpoint + Summary Law:
-    /// Every live turn exit MUST increment a checkpoint with a non-empty summary AND advance the
-    /// Explicit/CEO session conversation with that summary before the Live Zone clears.
+    /// Non-returning callback used by the archive and AGY dispatch paths.
     pub(crate) fn ensure_terminal_checkpoint_and_summary(
         &self,
         task_id: &str,
@@ -112,74 +110,44 @@ impl KernelRuntime {
         process_label: &str,
         file_changes: &[ha_types::FileChangeRecord],
     ) {
-        let snap_opt = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .tasks
-            .get(task_id)
-            .cloned();
-        let Some(snap) = snap_opt else {
+        let Some(summary) = summary_opt.filter(|s| !s.trim().is_empty()) else {
             return;
         };
-        let resolved_summary = summary_opt
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                snap.checkpoint
-                    .as_ref()
-                    .map(|c| c.summary.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            })
-            .or_else(|| {
-                snap.progress_note
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
-            .unwrap_or_else(|| format!("任务「{}」已结束（{outcome}）", snap.title));
-
-        let already_has_matching_ckpt = snap
-            .checkpoint
-            .as_ref()
-            .map(|c| {
-                c.outcome.eq_ignore_ascii_case(outcome)
-                    && !c.summary.trim().is_empty()
-                    && (summary_opt.is_none() || c.summary.trim() == resolved_summary)
-            })
-            .unwrap_or(false);
-
-        if !already_has_matching_ckpt {
-            let _ = commit_checkpoint(
-                &self.store,
-                task_id,
-                CommitCheckpointInput {
-                    outcome: outcome.to_string(),
-                    summary: resolved_summary.clone(),
-                    turn_count: snap.turn_count + 1,
-                    compressed: Some(ha_types::CompressedCheckpoint {
-                        summary: resolved_summary.clone(),
-                        purpose: Some(snap.title.clone()),
-                        process: Some(process_label.to_string()),
-                        result: Some(resolved_summary.clone()),
-                        key_facts: Vec::new(),
-                        artifacts: Vec::new(),
-                        file_changes: file_changes.to_vec(),
-                    }),
-                    recovery_state: None,
-                },
-            );
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(task_id.to_string(), rebuilt);
-            }
+        if let Err(err) = self.commit_terminal_summary(task_id, outcome, summary, process_label, file_changes) {
+            self.report_checkpoint_failure(task_id, &err);
         }
-        self.emit_explicit_session_summary_if_top_level(task_id, &resolved_summary);
+    }
+
+    pub(crate) fn commit_terminal_summary(
+        &self,
+        task_id: &str,
+        outcome: &str,
+        summary: &str,
+        process_label: &str,
+        file_changes: &[ha_types::FileChangeRecord],
+    ) -> Result<(), KernelError> {
+        let snap = self.get_task(task_id).ok_or_else(|| KernelError::UnknownTask(task_id.into()))?.snapshot;
+        let committed = commit_checkpoint(
+            &self.store,
+            task_id,
+            CommitCheckpointInput {
+                outcome: outcome.into(),
+                summary: summary.into(),
+                turn_count: snap.turn_count,
+                compressed: Some(ha_types::CompressedCheckpoint {
+                    summary: summary.into(),
+                    purpose: Some(snap.title),
+                    process: Some(process_label.into()),
+                    result: Some(summary.into()),
+                    key_facts: Vec::new(),
+                    artifacts: Vec::new(),
+                    file_changes: file_changes.to_vec(),
+                }),
+                recovery_state: None,
+            },
+        )?;
+        self.emit_explicit_session_summary_if_top_level(task_id, &committed.summary);
+        Ok(())
     }
 
     /// Resolve the registered upward receiver for a completed non-explicit task so summaries

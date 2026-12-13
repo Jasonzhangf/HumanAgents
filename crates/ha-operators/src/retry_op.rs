@@ -18,6 +18,7 @@ impl std::fmt::Display for RetryError {
 impl std::error::Error for RetryError {}
 
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
+pub const MAX_TRANSIENT_RETRIES: usize = 10;
 
 /// Computes capped exponential backoff with +/-20% jitter.
 /// `attempt` is 1-based (`1, 2, 3, ...`).

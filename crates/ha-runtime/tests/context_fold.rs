@@ -78,18 +78,24 @@ fn checkpoint_details_fold_only_on_a_trigger_and_the_boundary_survives_restart()
     // A checkpoint written during a fold belongs after its input snapshot.
     append(&rt, 352);
     rt.store
-        .append(&path, "turn.compacted", BTreeMap::from([
-            ("historyThroughId".into(), json!("c251")),
-        ]))
+        .append(
+            &path,
+            "turn.compacted",
+            BTreeMap::from([("historyThroughId".into(), json!("c251"))]),
+        )
         .unwrap();
     let next = render(&rt);
     assert!(!next.contains("detail-251!"));
     assert!(next.contains("detail-252!"));
     assert!(next.contains("detail-351!"));
     assert!(next.contains("detail-352!"));
-    rt.store.append(&path, "checkpoint.removed", BTreeMap::from([
-        ("checkpointId".into(), json!("c251")),
-    ])).unwrap();
+    rt.store
+        .append(
+            &path,
+            "checkpoint.removed",
+            BTreeMap::from([("checkpointId".into(), json!("c251"))]),
+        )
+        .unwrap();
     let after_removal = render(&rt);
     assert!(!after_removal.contains("detail-250!"));
     assert!(after_removal.contains("detail-252!"));

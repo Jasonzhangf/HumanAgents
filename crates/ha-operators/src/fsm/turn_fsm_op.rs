@@ -164,7 +164,7 @@ pub fn enabled_turn_operations(state: TurnLoopState) -> Vec<EnabledOp<TurnOp>> {
 /// Pure retry-limit selector: primary retries 3 times on transient errors before backup failover;
 /// once on backup (or no backup), retries up to 10 times.
 pub fn compute_transient_retry_limit(used_failover: bool) -> usize {
-    if !used_failover { 3 } else { 10 }
+    if !used_failover { 3 } else { crate::retry_op::MAX_TRANSIENT_RETRIES }
 }
 
 /// Pure helper deciding whether empty-response failover should be attempted before another retry.

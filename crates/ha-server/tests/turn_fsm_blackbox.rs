@@ -53,7 +53,9 @@ async fn mock_responses_handler(
             delay,
             body,
         }) => {
-            started.notify_waiters();
+            // The model can start before the task creation response reaches
+            // the sole test waiter. Retain its permit across that race.
+            started.notify_one();
             tokio::time::sleep(delay).await;
             (StatusCode::OK, Json(body)).into_response()
         }

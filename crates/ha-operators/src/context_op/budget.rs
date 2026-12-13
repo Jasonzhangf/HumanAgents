@@ -37,9 +37,31 @@ pub struct Budget {
     tools: usize,
 }
 
-fn estimate(text: &str) -> usize {
+pub fn estimate(text: &str) -> usize {
     // UTF-8 bytes account for CJK and multi-byte characters missed by chars / 3.
     text.len().div_ceil(3)
+}
+
+pub fn tool_tokens(tools: &[ToolDefinition]) -> usize {
+    estimate(&serde_json::to_string(tools).expect("serializable tool schemas"))
+}
+
+/// An explicit history selection cannot borrow token usage from a newer call.
+pub fn usage_observation(
+    selected: bool,
+    trace: Option<usize>,
+    ledger: Option<usize>,
+) -> (&'static str, Option<usize>) {
+    let sources = [
+        ("task_usage_ledger", ledger.filter(|_| !selected)),
+        ("selected_request", trace),
+    ];
+    for (source, amount) in sources {
+        if amount.is_some_and(|n| n > 0) {
+            return (source, amount);
+        }
+    }
+    ("unavailable", None)
 }
 
 impl Budget {
@@ -61,7 +83,7 @@ impl Budget {
         Self {
             trigger: (window.saturating_mul(3) / 4).min(limit),
             limit,
-            tools: estimate(&serde_json::to_string(tools).expect("serializable tool schemas")),
+            tools: tool_tokens(tools),
         }
     }
 

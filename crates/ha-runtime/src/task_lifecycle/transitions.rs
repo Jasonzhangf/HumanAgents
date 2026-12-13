@@ -504,7 +504,7 @@ impl KernelRuntime {
                 CommitCheckpointInput {
                     outcome: "stopped".into(),
                     summary: stop_summary.clone(),
-                    turn_count: snap_b.turn_count + 1,
+                    turn_count: snap_b.turn_count,
                     compressed: Some(ha_types::CompressedCheckpoint {
                         summary: stop_summary.clone(),
                         purpose: Some(snap_b.title.clone()),
@@ -517,13 +517,9 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             )?;
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(tid) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(tid.clone(), rebuilt);
-            }
+            let rebuilt = self.store.rebuild_task_snapshot(tid)
+                .ok_or_else(|| KernelError::UnknownTask(tid.clone()))?;
+            self.cache_task_snapshot(tid, rebuilt);
             if reconcile_plan {
                 self.reconcile_plan_steps_on_terminal(tid, "stopped");
             }
