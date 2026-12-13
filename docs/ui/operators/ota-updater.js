@@ -8,7 +8,7 @@
  * - Lets the user choose when to click Restart, warning transparently if active tasks are running.
  */
 
-import { apiClient, buildDaemonUrl } from '../api/client.js';
+import { apiClient, buildDaemonUrl, createNodeClient } from '../api/client.js';
 
 let _bound = false;
 let _applying = false;
@@ -60,20 +60,29 @@ function renderPill(buttonEl) {
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const RECOVERY_DELAYS_MS = [1200, 1600, 2000, 2400, 2800, 3200, 3600, 4000, 4500, 5000];
+const NODE_CHANGED = '节点已切换，无法确认原节点的更新结果。';
 
-async function waitForDaemonRecovered(started, releaseId, target) {
+function checkTarget(target) {
+  if (buildDaemonUrl('/') !== target) throw new Error(NODE_CHANGED);
+}
+
+async function waitForDaemonRecovered(started, releaseId, target, probe) {
   // Activation writes the manifest before the old process exits. Only a runtime
   // started after submission can have an uptime within this elapsed interval.
   for (const ms of RECOVERY_DELAYS_MS) {
+    checkTarget(target);
     await delay(ms);
-    if (buildDaemonUrl('/') !== target) throw new Error('节点已切换，无法确认原节点的更新结果。');
+    checkTarget(target);
     const elapsed = performance.now() - started;
     try {
-      const live = await apiClient.getLiveness({ otaProbe: true });
+      const live = await apiClient.getLiveness(probe);
+      checkTarget(target);
       if (!live?.ok || !Number.isSafeInteger(live.uptimeMs) || live.uptimeMs < 0 || live.uptimeMs > elapsed) continue;
-      const status = await apiClient.getDaemonUpdateStatus({ otaProbe: true });
+      const status = await apiClient.getDaemonUpdateStatus(probe);
+      checkTarget(target);
       if (status?.ok && status.currentReleaseId === releaseId) return status;
     } catch (error) {
+      checkTarget(target);
       if (!(error instanceof TypeError || error.name === 'TimeoutError' || error.name === 'AbortError' || error.status >= 500)) throw error;
     }
   }
@@ -125,35 +134,50 @@ async function handlePillClick(buttonEl) {
     buttonEl.disabled = true;
     const target = buildDaemonUrl('/');
     try {
-      const fresh = await apiClient.getDaemonUpdateStatus({ otaProbe: true });
+      const probe = { otaProbe: true, node: createNodeClient(target) };
+      const fresh = await apiClient.getDaemonUpdateStatus(probe);
+      checkTarget(target);
       if (!fresh?.ok) throw new Error('无法确认更新状态，未执行重启。');
       _daemonStatus = fresh;
       if (!fresh.pendingUpdateReady || !fresh.pendingRelease?.releaseId || !fresh.pendingRelease.version) {
         throw new Error('当前没有可确认的更新版本。');
       }
+      const expectedReleaseId = fresh.pendingRelease.releaseId;
       const count = fresh.activeRunningTasksCount;
       const hint = count > 0 ? `当前有 ${count} 个任务正在运行，重启会暂时中断任务。` : '';
       const message = `${hint}现在重启节点并更新到 ${fresh.pendingRelease.version} 吗？页面会自动重新连接。`;
-      if (!await showOtaDialog('确认重启更新', message, true)) return;
-      if (target !== buildDaemonUrl('/') || _daemonStatus.pendingRelease?.releaseId !== fresh.pendingRelease.releaseId) {
-        throw new Error('节点或待更新版本已变更，请重新确认。');
+      const confirmed = await showOtaDialog('确认重启更新', message, true);
+      checkTarget(target);
+      if (!confirmed) return;
+      if (_daemonStatus.pendingRelease?.releaseId !== expectedReleaseId) {
+        throw new Error('待更新版本已变更，请重新确认。');
       }
       renderPill(buttonEl);
       const started = performance.now();
-      const res = await apiClient.applyDaemonUpdateAndRestart();
+      checkTarget(target);
+      const res = await apiClient.applyDaemonUpdateAndRestart(expectedReleaseId);
+      checkTarget(target);
       const activatedId = res?.applied?.activated?.releaseId;
-      if (!res?.ok || !res.restart?.ok || !activatedId || res.applied.applied?.releaseId !== fresh.pendingRelease.releaseId) {
+      if (!res?.ok || !res.restart?.ok || !activatedId || res.applied.applied?.releaseId !== expectedReleaseId) {
         throw new Error(res?.error || res?.restart?.error || '未收到有效的更新和重启回执。');
       }
-      _daemonStatus = await waitForDaemonRecovered(started, activatedId, target);
+      const recovered = await waitForDaemonRecovered(started, activatedId, target, probe);
+      checkTarget(target);
+      _daemonStatus = recovered;
       buttonEl.textContent = '更新成功，已重新连接';
       await delay(1500);
+      checkTarget(target);
       window.location.reload();
     } catch (error) {
+      const switched = buildDaemonUrl('/') !== target;
+      if (switched) {
+        _daemonStatus = null;
+        buttonEl.textContent = '';
+      }
       const message = error instanceof TypeError || error.name === 'TimeoutError' || error.name === 'AbortError'
         ? '与节点的连接中断，无法确认更新结果。请稍后查看更新状态。'
         : error.message;
-      await showOtaDialog('更新未完成', message);
+      await showOtaDialog('更新未完成', switched ? NODE_CHANGED : message);
     } finally {
       _applying = false;
       renderPill(buttonEl);

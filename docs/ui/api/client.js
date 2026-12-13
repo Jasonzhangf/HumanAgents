@@ -290,7 +290,7 @@ export const API_OP_METHOD_TABLE = [
   ['activateDaemonPermission', 'daemon', idArg, 'permission_activate', (id) => ({ id })],
   ['completeDaemonPermissionsSetup', 'daemon', 'local', 'permissions_complete'],
   ['restartDaemon', 'daemon', 'local', 'restart'],
-  ['applyDaemonUpdateAndRestart', 'daemon', 'local', 'apply_update_restart', null, { timeoutMs: 30000 }],
+  ['applyDaemonUpdateAndRestart', 'daemon', 'local', 'apply_update_restart', (expectedReleaseId) => ({ expectedReleaseId }), { timeoutMs: 30000 }],
   ['upsertProvider', 'provider', (entry) => entry?.id || 'pool', 'upsert', (entry) => entry || {}],
   ['updateProviderDefaults', 'provider', 'defaults', 'set_defaults', (payload) => payload || {}],
   ['deleteProvider', 'provider', idArg, 'delete'],
@@ -695,7 +695,8 @@ function compileDeclarativeApiMethods() {
         if (opts.ota && args[0]?.otaProbe) {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 5000);
-          return reqRunner(url, { otaProbe: true, cache: 'no-store', signal: controller.signal })
+          const probeRequest = args[0].node?.requestJson ?? reqRunner;
+          return probeRequest(url, { otaProbe: true, cache: 'no-store', signal: controller.signal })
             .finally(() => clearTimeout(timer));
         }
         p = reqRunner(url, opts.fetchOpts || {});
