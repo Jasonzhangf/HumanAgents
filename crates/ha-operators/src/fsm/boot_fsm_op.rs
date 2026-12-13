@@ -1,13 +1,13 @@
 //! Pure FSM Boot-Recovery Operator (`ha_operators::fsm::boot_fsm_op`).
-//! Uses `task_fsm_op::evaluate_task_transition(..., TaskOp::Enqueue, ...)` as the single
-//! admission source of truth so boot recovery and live queueing can never drift apart.
+//! Boot and live queueing use the same task admission plan.
 
 use super::task_fsm_op::{
     automatic_wake_op, classify_task_lifecycle_state, effective_runtime_slot,
-    evaluate_task_transition, AutomaticWake, TaskLifecycleState, TaskOpContext,
+    AutomaticWake, TaskLifecycleState,
 };
 #[cfg(test)]
-use super::task_fsm_op::TaskOp;
+use super::task_fsm_op::{evaluate_task_transition, TaskOp, TaskOpContext};
+use routecodex_v3_fsm::{matching, matching_map, ordered, select};
 use ha_types::{
     canonical_project_id, default_explicit_agent_for_project,
     is_design_agent_key, ConsoleAgentRole, InboxCategory, TaskCategory, TaskSnapshot, TaskStage,
@@ -46,62 +46,106 @@ pub struct BootRecoveryPlan {
     pub wake_holders: Vec<BootWakeHolder>,
 }
 
-fn is_memory_background(snap: &TaskSnapshot, holder: &str) -> bool {
-    snap.task_category == TaskCategory::MemoryAudit
-        || ConsoleAgentRole::from_agent_key(holder) == ConsoleAgentRole::Memory
+struct Pauses<'a> {
+    projects: &'a HashSet<String>,
+    agents: &'a HashSet<String>,
 }
 
-fn is_shared_main_session_task(snap: &TaskSnapshot) -> bool {
-    if snap.parent_task_id.is_some() || snap.subagent_role.is_some() {
-        return false;
+impl Pauses<'_> {
+    fn contains(&self, agent: Option<&str>, project: Option<&str>) -> bool {
+        agent.is_some_and(|key| self.agents.contains(key))
+            || project.is_some_and(|pid| self.projects.contains(pid)
+                || self.projects.contains(canonical_project_id(pid)))
     }
-    if snap.is_design_member() {
-        return false;
+
+    fn task(&self, s: &TaskSnapshot) -> bool {
+        self.contains(s.agent_key.as_deref(), s.project_id.as_deref())
     }
-    snap.agent_key.as_deref().is_some_and(|ak| {
-        matches!(
-            ConsoleAgentRole::from_agent_key(ak),
-            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-        )
-    })
 }
 
-fn is_task_paused(
-    snap: &TaskSnapshot,
-    paused_projects: &HashSet<String>,
-    paused_agents: &HashSet<String>,
-) -> bool {
-    if let Some(ak) = snap.agent_key.as_deref() {
-        if paused_agents.contains(ak) {
-            return true;
-        }
-    }
-    if let Some(pid) = snap.project_id.as_deref() {
-        let canon = canonical_project_id(pid);
-        if paused_projects.contains(pid) || paused_projects.contains(canon) {
-            return true;
-        }
-    }
-    false
+const ACTIVE_TICKETS: &[TicketStatus] = &[
+    TicketStatus::Open, TicketStatus::Triaged, TicketStatus::InProgress,
+];
+
+const BOOT_RESUME: &[(fn(&TaskSnapshot, &str, bool) -> bool, fn(&TaskSnapshot, &str) -> BootResumeTask)] = &[
+    (|s, holder, unfinished| !s.is_design_member()
+        && s.task_category != TaskCategory::MemoryAudit
+        && ConsoleAgentRole::from_agent_key(holder) != ConsoleAgentRole::Memory
+        && (unfinished || s.parent_task_id.is_some() || s.subagent_role.is_some()
+            || !matches!(s.agent_key.as_deref().map(ConsoleAgentRole::from_agent_key),
+                Some(ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit))),
+     |s, holder| BootResumeTask {
+        task_id: s.task_id.clone(), holder: holder.to_owned(), creator_id: s.creator_id.clone(),
+        prev_status: s.status, title: s.title.clone(),
+     }),
+];
+
+type TicketRecipient = fn(&str, Option<&str>) -> String;
+const TICKET_RECEIVERS: &[(fn(&str, Option<&str>) -> bool, TicketRecipient)] = &[
+    (|key, _| !key.is_empty() && !key.eq_ignore_ascii_case("user"), |key, _| key.to_owned()),
+    (|_, pid| pid.is_some(), |_, pid| default_explicit_agent_for_project(pid.expect("project"))),
+    (|_, _| true, |_, _| DEFAULT_CEO_AGENT_KEY.to_owned()),
+];
+
+const TICKET_WAKE: &[(fn(bool, Option<TaskLifecycleState>) -> bool, fn(&TicketRecord) -> HolderWakeupItem)] = &[
+    (|resumed, state| !resumed && !matches!(state, Some(TaskLifecycleState::Waiting
+        | TaskLifecycleState::Blocked | TaskLifecycleState::ReadyForReview | TaskLifecycleState::Created)),
+     |t| HolderWakeupItem {
+        project_id: (!t.project_id.trim().is_empty()).then(|| t.project_id.clone()),
+        category: InboxCategory::Task,
+        dedupe_key: format!("ticket:{}", t.ticket_id),
+        inbox_title: format!("重启恢复未结案 Ticket：{}（{}）", t.title, t.ticket_id),
+        summary: format!(
+            "未结案 Ticket「{}」（{}，状态 {:?}）在重启后仍由你持有，请继续推进直至结案。",
+            t.title, t.ticket_id, t.status
+        ),
+     }),
+];
+
+struct TaskNotice {
+    queue: usize,
+    state: TaskLifecycleState,
+    recipient: fn(&TaskSnapshot) -> Option<&str>,
+    accepts: fn(&TaskSnapshot, &str) -> bool,
+    item: fn(&TaskSnapshot) -> HolderWakeupItem,
 }
 
-fn is_holder_paused(
-    holder: &str,
-    project_id: Option<&str>,
-    paused_projects: &HashSet<String>,
-    paused_agents: &HashSet<String>,
-) -> bool {
-    if paused_agents.contains(holder) {
-        return true;
-    }
-    if let Some(pid) = project_id {
-        let canon = canonical_project_id(pid);
-        if paused_projects.contains(pid) || paused_projects.contains(canon) {
-            return true;
-        }
-    }
-    false
-}
+const TASK_NOTICES: &[TaskNotice] = &[
+    TaskNotice {
+        queue: 0,
+        state: TaskLifecycleState::ReadyForReview,
+        recipient: |s| s.creator_id.as_deref(),
+        accepts: |s, key| !s.is_design_member() && !key.is_empty() && !key.eq_ignore_ascii_case("user"),
+        item: |s| HolderWakeupItem {
+            project_id: s.project_id.clone(),
+            category: InboxCategory::Approval,
+            dedupe_key: format!("review:{}", s.task_id),
+            inbox_title: format!("待验收收口子任务：{}", s.title),
+            summary: format!("子任务「{}」（{}）处于 ReadyForReview，请复核证据并调用 task.close 收口。", s.title, s.task_id),
+        },
+    },
+    TaskNotice {
+        queue: 1,
+        state: TaskLifecycleState::Blocked,
+        recipient: |s| Some(&s.pending_approval.as_ref()?.current_approver),
+        accepts: |s, key| s.pending_approval.as_ref().is_some_and(|ap| !ap.requires_human)
+            && !key.is_empty() && !key.eq_ignore_ascii_case("human"),
+        item: |s| HolderWakeupItem {
+            project_id: s.project_id.clone(),
+            category: InboxCategory::Approval,
+            dedupe_key: format!("approval:{}", s.task_id),
+            inbox_title: format!("待处理内部审批：{}", s.title),
+            summary: format!("任务「{}」（{}）正等待你处理内部审批（{}）。",
+                s.title, s.task_id, s.pending_approval.as_ref().expect("internal approval").reason),
+        },
+    },
+];
+
+type Deliver = fn(&mut Vec<HolderWakeupItem>, HolderWakeupItem);
+const HOLDER_DELIVERY: &[(fn(&str, bool) -> bool, Deliver)] = &[
+    (|holder, paused| !paused && !is_design_agent_key(holder)
+        && ConsoleAgentRole::from_agent_key(holder) != ConsoleAgentRole::Memory, Vec::push),
+];
 
 /// Computes the deterministic, idempotent SESE Boot Recovery Plan backed by `TaskOp::Enqueue`:
 /// - Every active non-paused business task (`Queued` | `Running`, or `active_lease`,
@@ -122,183 +166,60 @@ pub fn resolve_boot_recovery_plan(
 ) -> BootRecoveryPlan {
     let task_by_id: HashMap<&str, &TaskSnapshot> =
         tasks.iter().map(|t| (t.task_id.as_str(), t)).collect();
-    let mut resumed_ids: HashSet<String> = HashSet::new();
-    let mut resume_tasks: Vec<BootResumeTask> = Vec::new();
-    let mut holder_items: BTreeMap<String, (Option<String>, Vec<HolderWakeupItem>)> = BTreeMap::new();
-
-    let mut push_holder_item = |holder: String, proj_id: Option<String>, item: HolderWakeupItem| {
-        if is_holder_paused(&holder, proj_id.as_deref(), paused_projects, paused_agents) {
-            return;
-        }
-        if is_design_agent_key(&holder)
-            || ConsoleAgentRole::from_agent_key(&holder) == ConsoleAgentRole::Memory
-        {
-            return;
-        }
-        let entry = holder_items.entry(holder).or_insert_with(|| (proj_id.clone(), Vec::new()));
-        if entry.0.is_none() && proj_id.is_some() {
-            entry.0 = proj_id;
-        }
-        if !entry.1.iter().any(|existing| existing.dedupe_key == item.dedupe_key) {
-            entry.1.push(item);
-        }
-    };
-
-    // Schedule each task once. A linked ticket is evidence for stopped work,
-    // never an independent path around pause, role or unfinished-turn guards.
-    let active_tickets = tickets.iter().filter(|t| matches!(
-        t.status, TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
-    ));
-    let linked_ids: HashSet<_> = active_tickets.clone()
+    let pauses = Pauses { projects: paused_projects, agents: paused_agents };
+    let active_tickets: Vec<_> = matching(tickets, |t| {
+        select(ACTIVE_TICKETS, |status| *status == t.status).is_some()
+    }).collect();
+    let linked_ids: HashSet<_> = active_tickets.iter()
         .filter_map(|t| t.linked_task_id.as_deref().map(str::trim))
         .collect();
-    for snap in tasks {
+    let mut resumed_ids = HashSet::new();
+    let resume_tasks = matching_map(tasks, |snap| {
         let holder = effective_runtime_slot(snap);
-        let paused = is_task_paused(snap, paused_projects, paused_agents)
-            || paused_agents.contains(holder);
         let wake = AutomaticWake::Boot {
             linked: linked_ids.contains(snap.task_id.as_str()),
             has_lease: snap.active_lease.is_some(),
         };
-        let Some(op) = automatic_wake_op(snap, wake, paused) else { continue };
-        if snap.is_design_member() || is_memory_background(snap, holder)
-            || (is_shared_main_session_task(snap)
-                && !shared_main_with_unfinished_turn.contains(&snap.task_id))
-            || evaluate_task_transition(snap, op, &TaskOpContext::default()).is_err()
-        {
-            continue;
-        }
-        if resumed_ids.insert(snap.task_id.clone()) {
-            resume_tasks.push(BootResumeTask {
-                task_id: snap.task_id.clone(),
-                holder: holder.to_string(),
-                creator_id: snap.creator_id.clone(),
-                prev_status: snap.status,
-                title: snap.title.clone(),
-            });
-        }
+        automatic_wake_op(snap, wake, pauses.task(snap) || paused_agents.contains(holder))?;
+        let unfinished = shared_main_with_unfinished_turn.contains(&snap.task_id);
+        let rule = select(BOOT_RESUME, |r| r.0(snap, holder, unfinished))?;
+        resumed_ids.insert(snap.task_id.clone()).then(|| rule.1(snap, holder))
+    }).collect();
+
+    let tickets = matching_map(&active_tickets, |t| {
+        let linked = t.linked_task_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        let resumed = linked.is_some_and(|id| resumed_ids.contains(id));
+        let state = linked.and_then(|id| task_by_id.get(id)).map(|s| classify_task_lifecycle_state(s));
+        let rule = select(TICKET_WAKE, |r| r.0(resumed, state))?;
+        let item = rule.1(t);
+        let key = t.assignee_agent_key.trim();
+        let pid = item.project_id.as_deref();
+        let receiver = ordered(TICKET_RECEIVERS, |r| r.0(key, pid))?;
+        Some((receiver.1(key, pid), item))
+    });
+
+    // Keep ticket, review, approval order within each holder's inbox.
+    let mut notices = [Vec::new(), Vec::new()];
+    for (notice, holder, item) in matching_map(tasks, |s| {
+        let state = classify_task_lifecycle_state(s);
+        let rule = select(TASK_NOTICES, |r| r.state == state && !pauses.task(s)
+            && (r.recipient)(s).is_some_and(|key| (r.accepts)(s, key.trim())))?;
+        Some((rule, (rule.recipient)(s)?.trim().to_owned(), (rule.item)(s)))
+    }) {
+        notices[notice.queue].push((holder, item));
     }
 
-    // 2) Ticket-Holder Conservation: every unclosed Ticket (`Open` | `Triaged` | `InProgress`).
-    for tkt in active_tickets {
-        let pid_opt = (!tkt.project_id.trim().is_empty()).then(|| tkt.project_id.clone());
-        if let Some(ref pid) = pid_opt {
-            let canon = canonical_project_id(pid);
-            if paused_projects.contains(pid) || paused_projects.contains(canon) {
-                continue;
+    let mut holder_items: BTreeMap<String, (Option<String>, Vec<HolderWakeupItem>)> = BTreeMap::new();
+    let mut seen = HashSet::new();
+    for (holder, item) in tickets.chain(notices.into_iter().flatten()) {
+        let paused = pauses.contains(Some(&holder), item.project_id.as_deref());
+        if let Some(deliver) = select(HOLDER_DELIVERY, |r| r.0(&holder, paused)) {
+            let entry = holder_items.entry(holder.clone()).or_default();
+            entry.0 = entry.0.take().or_else(|| item.project_id.clone());
+            if seen.insert((holder, item.dedupe_key.clone())) {
+                deliver.1(&mut entry.1, item);
             }
         }
-
-        let linked = tkt
-            .linked_task_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        if let Some(id) = linked {
-            if resumed_ids.contains(id) {
-                continue;
-            }
-            if let Some(snap) = task_by_id.get(id) {
-                // Waiting for an answer or review is already an explicit receiver.
-                if matches!(classify_task_lifecycle_state(snap),
-                    TaskLifecycleState::Waiting | TaskLifecycleState::Blocked
-                    | TaskLifecycleState::ReadyForReview | TaskLifecycleState::Created)
-                {
-                    continue;
-                }
-            }
-        }
-
-        let raw_assignee = tkt.assignee_agent_key.trim();
-        let holder = if !raw_assignee.is_empty() && !raw_assignee.eq_ignore_ascii_case("user") {
-            raw_assignee.to_string()
-        } else if let Some(ref pid) = pid_opt {
-            default_explicit_agent_for_project(pid)
-        } else {
-            DEFAULT_CEO_AGENT_KEY.to_string()
-        };
-        push_holder_item(
-            holder,
-            pid_opt.clone(),
-            HolderWakeupItem {
-                project_id: pid_opt,
-                category: InboxCategory::Task,
-                dedupe_key: format!("ticket:{}", tkt.ticket_id),
-                inbox_title: format!("重启恢复未结案 Ticket：{}（{}）", tkt.title, tkt.ticket_id),
-                summary: format!(
-                    "未结案 Ticket「{}」（{}，状态 {:?}）在重启后仍由你持有，请继续推进直至结案。",
-                    tkt.title, tkt.ticket_id, tkt.status
-                ),
-            },
-        );
-    }
-
-    // 3) ReadyForReview child tasks wake their agent creator to accept & close.
-    for snap in tasks {
-        if snap.archived
-            || snap.stage == Some(TaskStage::Closed)
-            || snap.status != TaskStatus::ReadyForReview
-            || is_task_paused(snap, paused_projects, paused_agents)
-            || snap.is_design_member()
-        {
-            continue;
-        }
-        let Some(creator) = snap.creator_id.as_deref().map(str::trim) else {
-            continue;
-        };
-        if creator.is_empty() || creator.eq_ignore_ascii_case("user") {
-            continue;
-        }
-        push_holder_item(
-            creator.to_string(),
-            snap.project_id.clone(),
-            HolderWakeupItem {
-                project_id: snap.project_id.clone(),
-                category: InboxCategory::Approval,
-                dedupe_key: format!("review:{}", snap.task_id),
-                inbox_title: format!("待验收收口子任务：{}", snap.title),
-                summary: format!(
-                    "子任务「{}」（{}）处于 ReadyForReview，请复核证据并调用 task.close 收口。",
-                    snap.title, snap.task_id
-                ),
-            },
-        );
-    }
-
-    // 4) Blocked internal-approval tasks (`!requires_human`) wake `current_approver`.
-    for snap in tasks {
-        if snap.archived
-            || snap.stage == Some(TaskStage::Closed)
-            || snap.status != TaskStatus::Blocked
-            || is_task_paused(snap, paused_projects, paused_agents)
-        {
-            continue;
-        }
-        let Some(ap) = snap.pending_approval.as_ref() else {
-            continue;
-        };
-        if ap.requires_human {
-            continue;
-        }
-        let approver = ap.current_approver.trim();
-        if approver.is_empty() || approver.eq_ignore_ascii_case("human") {
-            continue;
-        }
-        push_holder_item(
-            approver.to_string(),
-            snap.project_id.clone(),
-            HolderWakeupItem {
-                project_id: snap.project_id.clone(),
-                category: InboxCategory::Approval,
-                dedupe_key: format!("approval:{}", snap.task_id),
-                inbox_title: format!("待处理内部审批：{}", snap.title),
-                summary: format!(
-                    "任务「{}」（{}）正等待你处理内部审批（{}）。",
-                    snap.title, snap.task_id, ap.reason
-                ),
-            },
-        );
     }
 
     let wake_holders = holder_items
