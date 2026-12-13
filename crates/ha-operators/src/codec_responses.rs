@@ -1,5 +1,6 @@
 use ha_types::{MessageRole, ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
+use routecodex_v3_fsm::{ordered, select};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -12,9 +13,35 @@ pub(crate) struct TurnState {
     value: String,
 }
 
-pub(crate) use crate::tool_wire_op::{build_wire_tool_name_map, encode_codex_tool_name};
 #[cfg(test)]
 pub(crate) use crate::tool_wire_op::decode_wire_tool_name;
+pub(crate) use crate::tool_wire_op::{build_wire_tool_name_map, encode_codex_tool_name};
+
+#[derive(Clone, Copy)]
+enum ResponsesBasePath {
+    Keep,
+    Versioned,
+    Api,
+}
+
+const RESPONSES_BASE_PATH: &[(fn(&str) -> bool, ResponsesBasePath)] = &[
+    (|base| base.ends_with("/responses"), ResponsesBasePath::Keep),
+    (|base| base.ends_with("/v1"), ResponsesBasePath::Versioned),
+    (|_| true, ResponsesBasePath::Api),
+];
+
+const RESPONSE_ROLE_NAMES: &[(MessageRole, &'static str)] = &[
+    (MessageRole::System, "developer"),
+    (MessageRole::User, "user"),
+    (MessageRole::Assistant, "assistant"),
+    (MessageRole::Tool, "user"),
+];
+
+const RESPONSE_FINISH_REASON: &[(bool, &'static str)] =
+    &[(true, "completed"), (false, "tool_calls")];
+
+const RESPONSE_HTTP_RETRY: &[(fn(u16) -> bool, bool)] =
+    &[(|code| code == 429 || code >= 500, true), (|_| true, false)];
 
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
 pub async fn responses_codec_op(
@@ -22,7 +49,13 @@ pub async fn responses_codec_op(
     req: &ModelRequest,
     on_event: impl FnMut(ModelEvent),
 ) {
-    invoke(&mut crate::ModelCodecSession::default(), client, req, on_event).await
+    invoke(
+        &mut crate::ModelCodecSession::default(),
+        client,
+        req,
+        on_event,
+    )
+    .await
 }
 
 pub(crate) async fn invoke(
@@ -49,12 +82,15 @@ pub(crate) async fn invoke(
     let base = req.endpoint.base_url.trim_end_matches('/');
     let url = if is_codex {
         crate::codex_oauth_op::resolve_codex_responses_url(base)
-    } else if base.ends_with("/responses") {
-        base.to_string()
-    } else if base.ends_with("/v1") {
-        format!("{base}/responses")
     } else {
-        format!("{base}/v1/responses")
+        match ordered(RESPONSES_BASE_PATH, |r| (r.0)(base))
+            .expect("Responses path table is total")
+            .1
+        {
+            ResponsesBasePath::Keep => base.to_string(),
+            ResponsesBasePath::Versioned => format!("{base}/responses"),
+            ResponsesBasePath::Api => format!("{base}/v1/responses"),
+        }
     };
     let mut input: Vec<Value> = Vec::new();
     for m in effective_messages {
@@ -71,7 +107,8 @@ pub(crate) async fn invoke(
                     input.push(json!({ "role": "assistant", "content": m.content }));
                 }
                 for c in &m.tool_calls {
-                    let args_str = serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into());
+                    let args_str =
+                        serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into());
                     let wire_name = encode_codex_tool_name(&c.name);
                     input.push(json!({
                         "type": "function_call",
@@ -94,12 +131,9 @@ pub(crate) async fn invoke(
                 input.push(json!({ "role": "user", "content": parts }));
             }
             _ => {
-                let role_str = match m.role {
-                    MessageRole::System => "developer",
-                    MessageRole::User => "user",
-                    MessageRole::Assistant => "assistant",
-                    MessageRole::Tool => "user",
-                };
+                let role_str = select(RESPONSE_ROLE_NAMES, |r| r.0 == m.role)
+                    .expect("every message role has one Responses mapping")
+                    .1;
                 input.push(json!({ "role": role_str, "content": m.content }));
             }
         }
@@ -155,12 +189,9 @@ pub(crate) async fn invoke(
     }
 
     let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
-    let mut sent_headers: Vec<(String, String)> = vec![
-        ("content-type".into(), "application/json".into()),
-    ];
-    let mut builder = client
-        .post(&url)
-        .header("content-type", "application/json");
+    let mut sent_headers: Vec<(String, String)> =
+        vec![("content-type".into(), "application/json".into())];
+    let mut builder = client.post(&url).header("content-type", "application/json");
     // For SSE streaming (`req.stream == true`), NEVER attach reqwest's total-request `.timeout(...)`
     // because reqwest enforces it across the entire response body lifetime and forcibly truncates
     // actively streaming long Planner/reasoning responses at 120s with `error decoding response body`.
@@ -222,7 +253,11 @@ pub(crate) async fn invoke(
             sent_headers.push(("x-codex-turn-state".into(), state.value.clone()));
         }
     }
-    let proto_label = if is_codex { "codex-responses" } else { "responses" };
+    let proto_label = if is_codex {
+        "codex-responses"
+    } else {
+        "responses"
+    };
 
     let resp = match tokio::time::timeout(header_timeout, builder.json(&body).send()).await {
         Ok(Ok(r)) => r,
@@ -290,7 +325,11 @@ pub(crate) async fn invoke(
     if !status.is_success() {
         let code = status.as_u16();
         let text = resp.text().await.unwrap_or_default();
-        let msg = if text.is_empty() { format!("Responses HTTP {code}") } else { text };
+        let msg = if text.is_empty() {
+            format!("Responses HTTP {code}")
+        } else {
+            text
+        };
         crate::model_sample_op::capture_model_sample_if_enabled(
             proto_label,
             &url,
@@ -309,7 +348,9 @@ pub(crate) async fn invoke(
         on_event(ModelEvent::Error {
             code: format!("provider.{code}"),
             message: msg,
-            retryable: code == 429 || code >= 500,
+            retryable: ordered(RESPONSE_HTTP_RETRY, |r| (r.0)(code))
+                .expect("Responses HTTP retry policy is total")
+                .1,
         });
         return;
     }
@@ -346,11 +387,9 @@ pub(crate) async fn invoke(
             Some(ModelEvent::Completed {
                 tool_calls, usage, ..
             }) => (
-                if tool_calls.is_empty() {
-                    "completed"
-                } else {
-                    "tool_calls"
-                },
+                select(RESPONSE_FINISH_REASON, |r| r.0 == tool_calls.is_empty())
+                    .expect("empty and non-empty tool call sets have finish reasons")
+                    .1,
                 usage.clone(),
                 None,
             ),
@@ -414,14 +453,38 @@ mod tool_name_codec_tests {
             mk_tool("exec_command"),
         ];
         let map = build_wire_tool_name_map(&tools, &[]);
-        assert_eq!(decode_wire_tool_name("task.create", &map, false), "task.create");
-        assert_eq!(decode_wire_tool_name("task_create", &map, false), "task.create");
-        assert_eq!(decode_wire_tool_name("task_create_1", &map, false), "task.create");
-        assert_eq!(decode_wire_tool_name("task_create_4", &map, false), "task.create");
-        assert_eq!(decode_wire_tool_name("task__create", &map, true), "task.create");
+        assert_eq!(
+            decode_wire_tool_name("task.create", &map, false),
+            "task.create"
+        );
+        assert_eq!(
+            decode_wire_tool_name("task_create", &map, false),
+            "task.create"
+        );
+        assert_eq!(
+            decode_wire_tool_name("task_create_1", &map, false),
+            "task.create"
+        );
+        assert_eq!(
+            decode_wire_tool_name("task_create_4", &map, false),
+            "task.create"
+        );
+        assert_eq!(
+            decode_wire_tool_name("task__create", &map, true),
+            "task.create"
+        );
         assert_eq!(decode_wire_tool_name("comm_send", &map, false), "comm.send");
-        assert_eq!(decode_wire_tool_name("comm_send_1", &map, false), "comm.send");
-        assert_eq!(decode_wire_tool_name("exec_command_2", &map, false), "exec_command");
-        assert_eq!(decode_wire_tool_name("unknown_tool_9", &map, false), "unknown_tool_9");
+        assert_eq!(
+            decode_wire_tool_name("comm_send_1", &map, false),
+            "comm.send"
+        );
+        assert_eq!(
+            decode_wire_tool_name("exec_command_2", &map, false),
+            "exec_command"
+        );
+        assert_eq!(
+            decode_wire_tool_name("unknown_tool_9", &map, false),
+            "unknown_tool_9"
+        );
     }
 }

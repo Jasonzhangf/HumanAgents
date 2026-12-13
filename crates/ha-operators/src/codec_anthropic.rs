@@ -1,7 +1,39 @@
 use ha_types::{MessageRole, ModelEvent, ModelRequest};
 use reqwest::Client;
+use routecodex_v3_fsm::{ordered, select};
 use serde_json::{json, Value};
 use std::time::Duration;
+
+#[derive(Clone, Copy)]
+enum AnthropicBasePath {
+    Keep,
+    Versioned,
+    Api,
+}
+
+const ANTHROPIC_BASE_PATH: &[(fn(&str) -> bool, AnthropicBasePath)] = &[
+    (|base| base.ends_with("/messages"), AnthropicBasePath::Keep),
+    (|base| base.ends_with("/v1"), AnthropicBasePath::Versioned),
+    (|_| true, AnthropicBasePath::Api),
+];
+
+const ANTHROPIC_ROLE_NAMES: &[(MessageRole, &'static str)] = &[
+    (MessageRole::Assistant, "assistant"),
+    (MessageRole::System, "user"),
+    (MessageRole::User, "user"),
+    (MessageRole::Tool, "user"),
+];
+
+const ANTHROPIC_HTTP_RETRY: &[(fn(u16) -> bool, bool)] =
+    &[(|code| code == 429 || code >= 500, true), (|_| true, false)];
+
+const ANTHROPIC_HTTP_ERROR_TEXT: &[(fn(&str) -> bool, fn(u16) -> String)] = &[
+    (
+        |text| text.is_empty(),
+        |code| format!("Anthropic HTTP {code}"),
+    ),
+    (|_| true, |_| String::new()),
+];
 
 /// Independent Anthropic Messages API (`/v1/messages`) codec with ephemeral cache breakpoints,
 /// alternating tool_result merging, and base64 vision image support.
@@ -11,12 +43,13 @@ pub async fn anthropic_codec_op(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let base = req.endpoint.base_url.trim_end_matches('/');
-    let url = if base.ends_with("/messages") {
-        base.to_string()
-    } else if base.ends_with("/v1") {
-        format!("{base}/messages")
-    } else {
-        format!("{base}/v1/messages")
+    let url = match ordered(ANTHROPIC_BASE_PATH, |r| (r.0)(base))
+        .expect("Anthropic path table is total")
+        .1
+    {
+        AnthropicBasePath::Keep => base.to_string(),
+        AnthropicBasePath::Versioned => format!("{base}/messages"),
+        AnthropicBasePath::Api => format!("{base}/v1/messages"),
     };
     // Trust-boundary invariant: ensure 1:1 `tool_use` / `tool_result` pairing before wire encoding.
     let sanitized_owned;
@@ -29,7 +62,8 @@ pub async fn anthropic_codec_op(
         } else {
             &req.messages
         };
-    let wire_to_internal = crate::tool_wire_op::build_wire_tool_name_map(&req.tools, effective_messages);
+    let wire_to_internal =
+        crate::tool_wire_op::build_wire_tool_name_map(&req.tools, effective_messages);
     let system_text = effective_messages
         .iter()
         .filter(|m| m.role == MessageRole::System)
@@ -47,17 +81,30 @@ pub async fn anthropic_codec_op(
                     "tool_use_id": m.tool_call_id.as_deref().unwrap_or("tool"),
                     "content": m.content,
                 });
-                let can_merge = non_system.last().and_then(|prev| {
-                    let is_user = prev.get("role").and_then(|r| r.as_str()) == Some("user");
-                    let all_tool = prev
-                        .get("content")
-                        .and_then(|c| c.as_array())
-                        .map(|arr| !arr.is_empty() && arr.iter().all(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_result")))
-                        .unwrap_or(false);
-                    Some(is_user && all_tool)
-                }).unwrap_or(false);
+                let can_merge = non_system
+                    .last()
+                    .and_then(|prev| {
+                        let is_user = prev.get("role").and_then(|r| r.as_str()) == Some("user");
+                        let all_tool = prev
+                            .get("content")
+                            .and_then(|c| c.as_array())
+                            .map(|arr| {
+                                !arr.is_empty()
+                                    && arr.iter().all(|b| {
+                                        b.get("type").and_then(|t| t.as_str())
+                                            == Some("tool_result")
+                                    })
+                            })
+                            .unwrap_or(false);
+                        Some(is_user && all_tool)
+                    })
+                    .unwrap_or(false);
                 if can_merge {
-                    if let Some(arr) = non_system.last_mut().and_then(|p| p.get_mut("content")).and_then(|c| c.as_array_mut()) {
+                    if let Some(arr) = non_system
+                        .last_mut()
+                        .and_then(|p| p.get_mut("content"))
+                        .and_then(|c| c.as_array_mut())
+                    {
                         arr.push(block);
                     }
                 } else {
@@ -105,14 +152,20 @@ pub async fn anthropic_codec_op(
                 non_system.push(json!({ "role": "user", "content": blocks }));
             }
             _ => {
-                let role_str = if m.role == MessageRole::Assistant { "assistant" } else { "user" };
+                let role_str = select(ANTHROPIC_ROLE_NAMES, |r| r.0 == m.role)
+                    .expect("every message role has one Anthropic mapping")
+                    .1;
                 non_system.push(json!({ "role": role_str, "content": m.content }));
             }
         }
     }
 
     let mark_ephemeral_cache = |msg: &mut Value| {
-        if let Some(text) = msg.get("content").and_then(|c| c.as_str()).map(str::to_string) {
+        if let Some(text) = msg
+            .get("content")
+            .and_then(|c| c.as_str())
+            .map(str::to_string)
+        {
             if !text.is_empty() {
                 msg["content"] = json!([{
                     "type": "text",
@@ -159,10 +212,9 @@ pub async fn anthropic_codec_op(
         "messages": non_system,
     });
     if let Some(eff) = req.endpoint.reasoning_effort.as_deref() {
-        if let Some(budget) = crate::provider_routing_op::map_anthropic_thinking_budget(
-            &req.endpoint.model,
-            eff,
-        ) {
+        if let Some(budget) =
+            crate::provider_routing_op::map_anthropic_thinking_budget(&req.endpoint.model, eff)
+        {
             body["thinking"] = json!({
                 "type": "enabled",
                 "budget_tokens": budget,
@@ -243,8 +295,18 @@ pub async fn anthropic_codec_op(
         let text = resp.text().await.unwrap_or_default();
         on_event(ModelEvent::Error {
             code: format!("provider.{code}"),
-            message: if text.is_empty() { format!("Anthropic HTTP {code}") } else { text },
-            retryable: code == 429 || code >= 500,
+            message: ordered(ANTHROPIC_HTTP_ERROR_TEXT, |r| (r.0)(&text))
+                .map(|r| {
+                    if text.is_empty() {
+                        (r.1)(code)
+                    } else {
+                        text.clone()
+                    }
+                })
+                .unwrap_or_else(|| text.clone()),
+            retryable: ordered(ANTHROPIC_HTTP_RETRY, |r| (r.0)(code))
+                .expect("Anthropic HTTP retry policy is total")
+                .1,
         });
         return;
     }
