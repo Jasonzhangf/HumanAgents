@@ -864,7 +864,6 @@ impl KernelRuntime {
                                         !t.archived
                                             && t.subagent_role.is_none()
                                             && t.agent_key.as_deref() == Some(target_key)
-                                            && t.stage != Some(TaskStage::Closed)
                                             && !ha_operators::fsm::task_fsm_op::task_waits_for_approval(t)
                                             && target_proj
                                                 .map(|p| t.project_id.as_deref() == Some(p))
@@ -880,6 +879,20 @@ impl KernelRuntime {
                                                         ha_operators::fsm::TaskTicketReuseFacts {
                                                             candidate_is_closed: t.stage
                                                                 == Some(TaskStage::Closed),
+                                                            authorized_restart: t.status == TaskStatus::Stopped
+                                                                && t.creator_id == inp.creator_id
+                                                                && inp.creator_id.as_deref() == Some(
+                                                                    ha_types::default_explicit_agent_for_project(
+                                                                        target_proj.unwrap_or("")
+                                                                    ).as_str())
+                                                                && inp.delivery_event_id.is_none()
+                                                                && inp.dispatch_purpose.is_none()
+                                                                && self.get_structured_ticket(tkt).is_some_and(|ticket|
+                                                                    ticket.project_id == target_proj.unwrap_or("")
+                                                                        && matches!(ticket.status,
+                                                                            ha_types::TicketStatus::Open
+                                                                            | ha_types::TicketStatus::Triaged
+                                                                            | ha_types::TicketStatus::InProgress)),
                                                             kind_mismatch: inp.task_kind.is_some()
                                                                 && t.task_kind.is_some()
                                                                 && t.task_kind != inp.task_kind,
@@ -901,6 +914,7 @@ impl KernelRuntime {
                                             .values()
                                             .filter(|t| {
                                                 same_implicit(t)
+                                                    && t.stage != Some(TaskStage::Closed)
                                                     && t.parent_task_id == inp.parent_task_id
                                                     && t.title.trim().to_lowercase() == norm_title
                                             })

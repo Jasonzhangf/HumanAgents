@@ -1423,6 +1423,7 @@ mod tests {
         assert_eq!(
             evaluate_task_ticket_reuse(TaskTicketReuseFacts {
                 candidate_is_closed: true,
+                authorized_restart: false,
                 kind_mismatch: false,
                 parent_mismatch: false,
             }),
@@ -1431,6 +1432,7 @@ mod tests {
         assert_eq!(
             evaluate_task_ticket_reuse(TaskTicketReuseFacts {
                 candidate_is_closed: false,
+                authorized_restart: false,
                 kind_mismatch: true,
                 parent_mismatch: false,
             }),
@@ -1439,6 +1441,7 @@ mod tests {
         assert_eq!(
             evaluate_task_ticket_reuse(TaskTicketReuseFacts {
                 candidate_is_closed: false,
+                authorized_restart: false,
                 kind_mismatch: false,
                 parent_mismatch: true,
             }),
@@ -1447,11 +1450,28 @@ mod tests {
         assert_eq!(
             evaluate_task_ticket_reuse(TaskTicketReuseFacts {
                 candidate_is_closed: false,
+                authorized_restart: false,
                 kind_mismatch: false,
                 parent_mismatch: false,
             }),
             TaskTicketReuseAction::ReuseExisting
         );
+        // The existing failure is a stopped/closed session receiving new owner input.
+        // Exhaust all fact combinations so the restart exception cannot bypass lineage guards.
+        for candidate_is_closed in [false, true] {
+            for authorized_restart in [false, true] {
+                for kind_mismatch in [false, true] {
+                    for parent_mismatch in [false, true] {
+                        let actual = evaluate_task_ticket_reuse(TaskTicketReuseFacts {
+                            candidate_is_closed, authorized_restart, kind_mismatch, parent_mismatch,
+                        });
+                        assert_eq!(actual == TaskTicketReuseAction::ReuseExisting,
+                            (!candidate_is_closed || authorized_restart)
+                                && !kind_mismatch && !parent_mismatch);
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn control_plane_preemption_table_covers_all_16_boolean_combinations() {
@@ -1692,6 +1712,7 @@ pub fn evaluate_ticket_parent_inheritance(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskTicketReuseFacts {
     pub candidate_is_closed: bool,
+    pub authorized_restart: bool,
     pub kind_mismatch: bool,
     pub parent_mismatch: bool,
 }
@@ -1707,32 +1728,51 @@ pub enum TaskTicketReuseAction {
 #[serde(rename_all = "camelCase")]
 pub struct TaskTicketReuseRule {
     pub condition: &'static str,
+    pub blocked_closed: bool,
+    pub mismatch: bool,
     pub action: TaskTicketReuseAction,
     pub rationale: &'static str,
 }
 
 /// @table:decisions object=Task kind=ticket_reuse module=fsm
-/// Prevents `task.create(ticketId=...)` from resurrecting a `Closed` task or one with a
-/// mismatched `taskKind` / `parentTaskId`, while preserving wake/reopen for paused (`!Closed`) tasks.
+/// A closed session requires explicit restart authority on its unresolved Ticket.
+/// Formal successful settlement and late child delivery never supply that authority.
 pub const TASK_TICKET_REUSE_TABLE: &[TaskTicketReuseRule] = &[
     TaskTicketReuseRule {
-        condition: "!closed && !kind_mismatch && !parent_mismatch",
+        condition: "(!closed || authorized_restart) && !mismatch",
+        blocked_closed: false,
+        mismatch: false,
         action: TaskTicketReuseAction::ReuseExisting,
-        rationale: "仅当候选任务未关闭（含暂停待唤醒）且 taskKind/parentTaskId 一致时复用现有执行实例",
+        rationale: "兼容的未关闭会话或原负责人显式重启的未决票停止会话可复用",
     },
     TaskTicketReuseRule {
-        condition: "closed || kind_mismatch || parent_mismatch",
+        condition: "blocked_closed && !mismatch",
+        blocked_closed: true,
+        mismatch: false,
+        action: TaskTicketReuseAction::SpawnFreshTask,
+        rationale: "无重启授权的关闭会话不能复用",
+    },
+    TaskTicketReuseRule {
+        condition: "!blocked_closed && mismatch",
+        blocked_closed: false,
+        mismatch: true,
+        action: TaskTicketReuseAction::SpawnFreshTask,
+        rationale: "类型或父链失配不能复用",
+    },
+    TaskTicketReuseRule {
+        condition: "blocked_closed && mismatch",
+        blocked_closed: true,
+        mismatch: true,
         action: TaskTicketReuseAction::SpawnFreshTask,
         rationale: "已关闭（Closed）任务或 taskKind/父链失配的旧实例严禁复用，必须新建干净执行任务",
     },
 ];
 
 pub fn evaluate_task_ticket_reuse(facts: TaskTicketReuseFacts) -> TaskTicketReuseAction {
-    if !facts.candidate_is_closed && !facts.kind_mismatch && !facts.parent_mismatch {
-        TaskTicketReuseAction::ReuseExisting
-    } else {
-        TaskTicketReuseAction::SpawnFreshTask
-    }
+    TASK_TICKET_REUSE_TABLE.iter().find(|row|
+        row.blocked_closed == (facts.candidate_is_closed && !facts.authorized_restart)
+            && row.mismatch == (facts.kind_mismatch || facts.parent_mismatch)
+    ).expect("complete ticket reuse decision table").action
 }
 
 // ---------------------------------------------------------------------------

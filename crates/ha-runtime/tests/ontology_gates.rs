@@ -3003,7 +3003,14 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
 
     // 2) Implicit session bound to an unresolved Ticket is closed/stopped -> routing to that
     //    same Ticket MUST wake/reopen that EXACT Implicit session instead of opening a new one.
-    let tkt_id = format!("tkt-{proj_id}-0001");
+    let archive = rt.create_bug(Some(&proj_id), ha_types::BugKind::Bug,
+        "Session restart", "Preserve unresolved execution identity", None, None,
+        vec![], vec![], "user").unwrap();
+    let ticket = rt.create_structured_ticket_with_bugs(&proj_id, "bug",
+        "Session restart", "Preserve unresolved execution identity", None,
+        "source:explicit", None, &[archive.bug_id.clone()]).unwrap();
+    let tkt_id = ticket.ticket_id;
+    assert_eq!(ticket.status, ha_types::TicketStatus::Open);
     let imp1 = rt
         .create_task(
             TaskCreateInput {
@@ -3011,6 +3018,8 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
                 directive: "Handle ticket work".into(),
                 project_id: Some(proj_id.clone()),
                 ticket_id: Some(tkt_id.clone()),
+                task_kind: Some(ha_types::TaskKind::Debug),
+                bug_ids: vec![archive.bug_id.clone()],
                 creator_id: Some(explicit_key.clone()),
                 initial_owner: Some(implicit_key.clone()),
                 agent_key: Some(implicit_key.clone()),
@@ -3028,6 +3037,8 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
                 directive: "Continue resolving ticket".into(),
                 project_id: Some(proj_id.clone()),
                 ticket_id: Some(tkt_id.clone()),
+                task_kind: Some(ha_types::TaskKind::Debug),
+                bug_ids: vec![archive.bug_id.clone()],
                 creator_id: Some(explicit_key.clone()),
                 initial_owner: Some(implicit_key.clone()),
                 agent_key: Some(implicit_key.clone()),
@@ -3041,6 +3052,25 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
         imp2.snapshot.task_id, imp1.snapshot.task_id,
         "routing to an unresolved ticket must wake/reopen its existing Implicit session"
     );
+    assert_ne!(imp2.snapshot.stage, Some(TaskStage::Closed));
+    assert_eq!(rt.list_structured_tickets(Some(&proj_id)).len(), 1);
+    // A rejected collaboration commitment does not authorize revival of stopped execution.
+    rt.stop_task(&imp2.snapshot.task_id, "stop before rejecting ticket").await.unwrap();
+    rt.update_structured_ticket(&tkt_id, &explicit_key,
+        Some(ha_types::TicketStatus::Rejected), None, Some("withdrawn")).unwrap();
+    let stopped_events = rt.store.replay(&rt.store.journal_path(&imp1.snapshot.task_id)).len();
+    let fresh = rt.create_task(TaskCreateInput {
+        title: "New execution after withdrawn commitment".into(),
+        directive: "Do not revive the stopped session".into(),
+        project_id: Some(proj_id.clone()), ticket_id: Some(tkt_id.clone()),
+        task_kind: Some(ha_types::TaskKind::Debug), bug_ids: vec![archive.bug_id],
+        creator_id: Some(explicit_key.clone()), initial_owner: Some(implicit_key.clone()),
+        agent_key: Some(implicit_key.clone()), ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap();
+    assert_ne!(fresh.snapshot.task_id, imp1.snapshot.task_id);
+    assert_eq!(rt.store.replay(&rt.store.journal_path(&imp1.snapshot.task_id)).len(), stopped_events);
+    assert_eq!(rt.store.rebuild_task_snapshot(&imp1.snapshot.task_id).unwrap().stage,
+        Some(TaskStage::Closed));
 
     // 3) Verify max live Implicit sessions per project constant == 8
     assert_eq!(
