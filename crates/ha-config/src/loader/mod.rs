@@ -401,6 +401,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         api_key: None,
         model: st.model,
         timeout_ms: Some(st.timeout_ms),
+        first_response_timeout_ms: crate::schema::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
         extra_headers: BTreeMap::new(),
         reasoning_effort: None,
     };

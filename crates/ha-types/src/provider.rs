@@ -417,10 +417,16 @@ pub struct ModelEndpointConfig {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    #[serde(default = "default_first_response_timeout_ms")]
+    pub first_response_timeout_ms: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+}
+
+fn default_first_response_timeout_ms() -> u64 {
+    30_000
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

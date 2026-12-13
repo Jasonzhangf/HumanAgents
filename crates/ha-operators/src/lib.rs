@@ -17,6 +17,7 @@ pub mod design_op;
 pub mod dispatch_log_op;
 pub mod error_sample_op;
 pub mod escalation_op;
+mod first_response_timeout_op;
 pub mod fsm;
 pub mod inbox_op;
 pub mod intake_op;
@@ -84,11 +85,49 @@ pub async fn invoke_model_codec(
     req: &ModelRequest,
     on_event: impl FnMut(ModelEvent),
 ) {
+    if req.endpoint.first_response_timeout_ms == 0 {
+        invoke_model_codec_inner(client, req, crate::first_response_timeout_op::first_response_signal().0, on_event).await;
+        return;
+    }
+    let (signal, receiver) = crate::first_response_timeout_op::first_response_signal();
+    let mut on_event = on_event;
+    let request = invoke_model_codec_inner(client, req, signal.clone(), |event| {
+        if crate::first_response_timeout_op::is_valid_first_response(&event) {
+            signal.notify();
+        }
+        on_event(event);
+    });
+    let timed_out = crate::first_response_timeout_op::wait_until_first_response(
+        std::time::Duration::from_millis(req.endpoint.first_response_timeout_ms),
+        receiver,
+        request,
+    )
+    .await;
+    if timed_out {
+        on_event(ModelEvent::Error {
+            code: "provider.first_response_timeout".into(),
+            message: format!(
+                "model produced no valid response within {}ms",
+                req.endpoint.first_response_timeout_ms
+            ),
+            retryable: true,
+        });
+    }
+}
+
+async fn invoke_model_codec_inner(
+    client: &Client,
+    req: &ModelRequest,
+    first_response: crate::first_response_timeout_op::FirstResponseSignal,
+    on_event: impl FnMut(ModelEvent),
+) {
     match req.endpoint.protocol {
         ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
-            codec_responses::responses_codec_op(client, req, on_event).await
+            codec_responses::responses_codec_op(client, req, first_response, on_event).await
         }
-        ProviderProtocol::Anthropic => codec_anthropic::anthropic_codec_op(client, req, on_event).await,
+        ProviderProtocol::Anthropic => {
+            codec_anthropic::anthropic_codec_op(client, req, first_response, on_event).await
+        }
     }
 }
 
@@ -141,6 +180,7 @@ mod tests {
                     api_key: None,
                     model: "gpt-5.4".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers: std::collections::BTreeMap::new(),
                     reasoning_effort: None,
                 },
@@ -183,6 +223,7 @@ mod tests {
                     api_key: Some("sk-test".into()),
                     model: "claude-sonnet-4-6".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers: std::collections::BTreeMap::new(),
                     reasoning_effort: None,
                 },
@@ -252,6 +293,7 @@ mod tests {
                     api_key: Some("oauth-jwt-token".into()),
                     model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers,
                     reasoning_effort: Some("medium".into()),
                 },
@@ -312,6 +354,7 @@ mod tests {
                     api_key: Some("oauth-jwt-token".into()),
                     model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers: std::collections::BTreeMap::new(),
                     reasoning_effort: None,
                 },
@@ -362,6 +405,7 @@ mod tests {
                     api_key: Some("oauth-jwt-token".into()),
                     model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers: std::collections::BTreeMap::new(),
                     reasoning_effort: None,
                 },

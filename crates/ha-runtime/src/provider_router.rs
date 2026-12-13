@@ -111,6 +111,7 @@ impl KernelRuntime {
                     "effort": e.effort,
                     "promptMode": e.prompt_mode,
                     "timeoutMs": e.timeout_ms,
+                    "firstResponseTimeoutMs": e.first_response_timeout_ms,
                     "oauthStatus": oauth_status,
                 })
             })
@@ -305,6 +306,7 @@ impl KernelRuntime {
                         api_key: Some(token.access_token),
                         model,
                         timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                        first_response_timeout_ms: entry.first_response_timeout_ms,
                         extra_headers,
                         reasoning_effort: effective_effort,
                     },
@@ -340,6 +342,7 @@ impl KernelRuntime {
                         api_key: None,
                         model,
                         timeout_ms: entry.timeout_ms,
+                        first_response_timeout_ms: entry.first_response_timeout_ms,
                         extra_headers: BTreeMap::new(),
                         reasoning_effort: agy_eff.map(ToString::to_string),
                     },
@@ -377,6 +380,7 @@ impl KernelRuntime {
                         api_key: entry.api_key.clone(),
                         model,
                         timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                        first_response_timeout_ms: entry.first_response_timeout_ms,
                         extra_headers: entry.headers.clone(),
                         reasoning_effort: effective_effort,
                     },

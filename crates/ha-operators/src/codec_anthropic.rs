@@ -6,9 +6,10 @@ use std::time::Duration;
 
 /// Independent Anthropic Messages API (`/v1/messages`) codec with ephemeral cache breakpoints,
 /// alternating tool_result merging, and base64 vision image support.
-pub async fn anthropic_codec_op(
+pub(crate) async fn anthropic_codec_op(
     client: &Client,
     req: &ModelRequest,
+    first_response: crate::first_response_timeout_op::FirstResponseSignal,
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let base = req.endpoint.base_url.trim_end_matches('/');
@@ -322,6 +323,9 @@ pub async fn anthropic_codec_op(
             let Ok(evt) = serde_json::from_str::<Value>(raw) else {
                 continue;
             };
+            if is_first_tool_response_event(&evt) {
+                first_response.notify();
+            }
             for ev in acc.fold_sse_event(&evt, &wire_to_internal) {
                 on_event(ev);
             }
@@ -329,4 +333,23 @@ pub async fn anthropic_codec_op(
     }
 
     on_event(acc.into_completed_event());
+}
+
+fn is_first_tool_response_event(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("content_block_start") => event
+            .get("content_block")
+            .and_then(|block| block.get("type"))
+            .and_then(Value::as_str)
+            == Some("tool_use"),
+        Some("content_block_delta") => event
+            .get("delta")
+            .filter(|delta| {
+                delta.get("type").and_then(Value::as_str) == Some("input_json_delta")
+            })
+            .and_then(|delta| delta.get("partial_json"))
+            .and_then(Value::as_str)
+            .is_some_and(|partial| !partial.trim().is_empty()),
+        _ => false,
+    }
 }

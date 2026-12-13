@@ -593,6 +593,10 @@ impl KernelRuntime {
                 api_key: Some(token.access_token),
                 model,
                 timeout_ms: Some(25_000),
+                first_response_timeout_ms: stored_entry
+                    .as_ref()
+                    .map(|entry| entry.first_response_timeout_ms)
+                    .unwrap_or(ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS),
                 extra_headers,
                 reasoning_effort: None,
             }
@@ -671,6 +675,10 @@ impl KernelRuntime {
                 api_key,
                 model,
                 timeout_ms: Some(25_000),
+                first_response_timeout_ms: stored_entry
+                    .as_ref()
+                    .map(|entry| entry.first_response_timeout_ms)
+                    .unwrap_or(ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS),
                 extra_headers,
                 reasoning_effort: None,
             }

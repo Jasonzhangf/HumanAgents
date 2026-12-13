@@ -699,6 +699,7 @@ mod tests {
                 prompt_mode: Some("native".into()),
                 custom_system_prompt: None,
                 timeout_ms: None,
+                first_response_timeout_ms: 45_000,
             })
             .unwrap();
         let pool = view
@@ -712,6 +713,10 @@ mod tests {
         assert_eq!(
             entry.get("promptMode").and_then(|v| v.as_str()),
             Some("native")
+        );
+        assert_eq!(
+            entry.get("firstResponseTimeoutMs").and_then(|v| v.as_u64()),
+            Some(45_000)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

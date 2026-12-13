@@ -16,9 +16,10 @@ pub(crate) use crate::tool_wire_op::{build_wire_tool_name_map, encode_codex_tool
 pub(crate) use crate::tool_wire_op::decode_wire_tool_name;
 
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
-pub async fn responses_codec_op(
+pub(crate) async fn responses_codec_op(
     client: &Client,
     req: &ModelRequest,
+    first_response: crate::first_response_timeout_op::FirstResponseSignal,
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
@@ -383,6 +384,12 @@ pub async fn responses_codec_op(
             let Some(raw) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
             };
+            if serde_json::from_str::<Value>(raw)
+                .ok()
+                .is_some_and(|event| is_first_tool_response_event(&event))
+            {
+                first_response.notify();
+            }
             match acc.fold_sse_raw_line(raw, &wire_to_internal) {
                 Ok(events) => {
                     for ev in events {
@@ -433,6 +440,21 @@ pub async fn responses_codec_op(
         },
     );
     on_event(completed_ev);
+}
+
+fn is_first_tool_response_event(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("response.output_item.added") => event
+            .get("item")
+            .and_then(|item| item.get("type"))
+            .and_then(Value::as_str)
+            == Some("function_call"),
+        Some("response.function_call_arguments.delta") => event
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.trim().is_empty()),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

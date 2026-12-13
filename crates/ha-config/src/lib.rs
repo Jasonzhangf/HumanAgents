@@ -334,6 +334,7 @@ model = "claude-sonnet-4-6"
                 prompt_mode: None,
                 custom_system_prompt: None,
                 timeout_ms: None,
+                first_response_timeout_ms: 120_000,
             },
         )
         .unwrap();
@@ -357,6 +358,7 @@ model = "claude-sonnet-4-6"
                     "Always verify with live tests.\nKeep output concise.".into(),
                 ),
                 timeout_ms: None,
+                first_response_timeout_ms: 0,
             },
         )
         .unwrap();
@@ -401,6 +403,7 @@ model = "claude-sonnet-4-6"
             Some("https://chatgpt.com/backend-api")
         );
         assert_eq!(codex.models, vec!["gpt-5.4", "gpt-5.4-mini", "gpt-5.5"]);
+        assert_eq!(codex.first_response_timeout_ms, 120_000);
         assert_eq!(
             codex.headers.get("X-Tenant").map(String::as_str),
             Some("demo")
@@ -408,6 +411,7 @@ model = "claude-sonnet-4-6"
         let agy = reloaded.provider_pool.get("agy-flash").unwrap();
         assert_eq!(agy.kind, "agy");
         assert_eq!(agy.effort.as_deref(), Some("medium"));
+        assert_eq!(agy.first_response_timeout_ms, 0);
         assert_eq!(
             reloaded
                 .subagent_defaults
@@ -422,6 +426,29 @@ model = "claude-sonnet-4-6"
             ..Default::default()
         }));
         assert!(!after_del.provider_pool.contains_key("agy-flash"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_provider_configuration_gets_first_response_timeout_default() {
+        let dir =
+            std::env::temp_dir().join(format!("ha-cfg-legacy-provider-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            "[providers.legacy]\nkind = \"http\"\nmodel = \"m1\"\n",
+        )
+        .unwrap();
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let provider = cfg.provider_pool.get("legacy").unwrap();
+        assert_eq!(provider.first_response_timeout_ms, 30_000);
+        assert_eq!(provider.timeout_ms, None);
+
         let _ = fs::remove_dir_all(&dir);
     }
 

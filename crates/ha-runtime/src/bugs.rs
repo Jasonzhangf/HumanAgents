@@ -1905,6 +1905,7 @@ mod tests {
                         models: vec!["test-model".into()],
                         headers: std::collections::BTreeMap::new(),
                         timeout_ms: Some(5000),
+                        first_response_timeout_ms: 30_000,
                         effort: None,
                         prompt_mode: None,
                         custom_system_prompt: None,

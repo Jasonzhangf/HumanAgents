@@ -10,6 +10,7 @@ pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
 pub const DEFAULT_MAX_SESSIONS_MB: u64 = 10240;
 pub const DEFAULT_HEADLESS_MAX_SESSIONS_MB: u64 = 1024;
 pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
+pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS: u64 = 30_000;
 
 fn default_max_sessions_mb() -> u64 {
     DEFAULT_MAX_SESSIONS_MB
@@ -58,6 +59,12 @@ pub struct ProviderPoolEntry {
     pub custom_system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    #[serde(default = "default_first_response_timeout_ms")]
+    pub first_response_timeout_ms: u64,
+}
+
+fn default_first_response_timeout_ms() -> u64 {
+    DEFAULT_FIRST_RESPONSE_TIMEOUT_MS
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
