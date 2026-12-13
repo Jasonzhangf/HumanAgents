@@ -1342,8 +1342,10 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
     // from the pending approval's `origin_initiator` so fallback cannot accidentally match.
     let ledger_issuer = ha_types::default_explicit_agent_for_project("proj-issuer");
     let approval_origin_initiator = ha_types::DEFAULT_CEO_AGENT_KEY;
+    let archive = rt.create_bug(Some(&proj_id), ha_types::BugKind::Feature,
+        "Inbox fixture", "Verify issuer projection", None, None, vec![], vec![], "user").unwrap();
     let ticket = rt
-        .create_structured_ticket(
+        .create_structured_ticket_with_bugs(
             &proj_id,
             "feature",
             "Stage 2A Inbox Slice Verification",
@@ -1351,6 +1353,7 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
             None,
             &ledger_issuer,
             None,
+            &[archive.bug_id],
         )
         .unwrap();
 
@@ -1459,4 +1462,31 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
     h_ok.abort();
     h_deny.abort();
     let _ = fs::remove_dir_all(&dir);
+}
+
+// Public entry: invalid engineering admission must leave tickets and tasks unchanged.
+#[tokio::test]
+async fn blackbox_business_archive_admission_before_ticket_effects() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let ws = rt.create_workspace("Business admission", dir.to_str().unwrap());
+    let project = &ws.projects[0].id;
+    let key = ha_types::default_explicit_agent_for_project(project);
+    let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "wrong kind", "desc", None, None, vec![], vec![], "user").unwrap();
+    let closed = rt.create_bug(Some(project), ha_types::BugKind::Feature, "closed", "desc", None, None, vec![], vec![], "user").unwrap();
+    rt.update_bug(&closed.bug_id, Some(ha_types::BugStatus::Closed), None, None, Some("no work"), None, "user").unwrap();
+    let foreign = rt.create_bug(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), ha_types::BugKind::Feature, "foreign", "desc", None, None, vec![], vec![], "user").unwrap();
+    let client = reqwest::Client::new();
+    let before_tasks = rt.list_tasks(None).len();
+    for ids in [vec![], vec!["missing-archive".to_string()], vec![bug.bug_id], vec![closed.bug_id], vec![foreign.bug_id]] {
+        let response = client.post(format!("{base}/api/op/agent/{key}")).json(&json!({
+            "op": "add_ticket", "kind": "feature", "title": "Invalid feature", "bugIds": ids
+        })).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST, "{}", response.text().await.unwrap());
+        assert!(rt.list_structured_tickets(Some(project)).is_empty());
+        assert_eq!(rt.list_tasks(None).len(), before_tasks);
+    }
+    handle.abort();
+    let _ = handle.await;
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
 }

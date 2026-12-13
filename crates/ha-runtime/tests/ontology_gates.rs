@@ -693,8 +693,9 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
         )
         .unwrap();
 
+    let archive = rt.create_bug(Some(&proj_b), ha_types::BugKind::Bug, "Cross-project API", "Endpoint returns 500", None, None, vec![], vec![], "user").unwrap();
     let ticket = rt
-        .create_structured_ticket(
+        .create_structured_ticket_with_bugs(
             &proj_b,
             "bug",
             "Fix cross-project API",
@@ -702,6 +703,7 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
             None,
             "gp-mvp:implicit",
             Some(&origin_task.snapshot.task_id),
+            &[archive.bug_id],
         )
         .unwrap();
     assert_eq!(ticket.assignee_agent_key, proj_b_explicit);
@@ -1878,7 +1880,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
     let tkt = rt
         .create_structured_ticket(
             &proj.id,
-            "task",
+            "simple",
             "Cross-project work",
             "Execute and resolve",
             None,
@@ -2546,9 +2548,9 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
         .unwrap();
     // 2. Duplicate open ticket with the same title in the same project MUST be rejected
     let _t1 = rt
-        .create_structured_ticket(&proj_id, "task", "修复 SSE 帧投影", "desc", None, "gp-mvp:ceo", None)
+        .create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc", None, "gp-mvp:ceo", None)
         .unwrap();
-    let t2 = rt.create_structured_ticket(&proj_id, "task", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None);
+    let t2 = rt.create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None);
     assert!(t2.is_err(), "Duplicate open ticket in same project must be blocked");
     assert!(t2.unwrap_err().to_string().contains("防重复派发拦截"));
 
@@ -2899,7 +2901,7 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
     let ceo_tkt = rt
         .create_structured_ticket(
             &proj_id,
-            "task",
+            "search",
             "CEO cross-project audit",
             "Inspect and report",
             None,
@@ -5021,11 +5023,11 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
     let tkt = rt
         .create_structured_ticket_with_bugs(
             ha_types::DEFAULT_GLOBAL_PROJECT_ID,
-            "task",
+            "debug",
             "obsolete sibling ticket",
             "old attempt",
             Some(ha_types::DEFAULT_CEO_AGENT_KEY),
-            ha_types::DEFAULT_CEO_AGENT_KEY,
+            "user",
             None,
             &[bug.bug_id.clone()],
         )
@@ -5110,15 +5112,10 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
         )
         .expect("create_bug");
     let tkt = rt
-        .create_structured_ticket_with_bugs(
-            ha_types::DEFAULT_GLOBAL_PROJECT_ID,
-            "task",
-            "zombie in_progress ticket",
-            "linked to vanished task",
-            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
-            ha_types::DEFAULT_CEO_AGENT_KEY,
-            None,
-            &[bug.bug_id.clone()],
+        .mint_engineering_ticket_with_bugs(
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID, "debug", "zombie in_progress ticket",
+            "linked to vanished task", "remote-source:explicit", None,
+            ha_types::DEFAULT_CEO_AGENT_KEY, None, &[bug.bug_id.clone()],
         )
         .expect("create_structured_ticket_with_bugs");
     // Bind ticket to a non-existent (purged) task and mark InProgress, and mark Bug InProgress
@@ -5628,14 +5625,13 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
             "debug",
             "Inbound engineering ticket",
             "fix and verify",
-            Some(&implicit_key),
-            &explicit_key,
+            Some(&explicit_key),
+            "user",
             None,
             &[bug.bug_id.clone()],
         )
         .unwrap();
-    let old_auto_tid = inbound_tkt.linked_task_id.clone().expect("linked implicit task");
-    let _ = rt2.stop_task(&old_auto_tid, "stop auto-dispatched task").await;
+    assert!(inbound_tkt.linked_task_id.is_none(), "cross-project triage is not execution ownership");
     let imp_snap = rt2
         .create_task(
             TaskCreateInput {
@@ -5960,6 +5956,21 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
         )
         .unwrap();
     let delivery_id = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id);
+    // Failure likelihood: observed projection-before-acceptance bug. Losing either target
+    // or FIFO order discards user input. Extend this existing local fixture at low cost.
+    let second = rt.create_task(TaskCreateInput {
+        title: "Second FIFO target".into(), directive: "await second answer".into(),
+        project_id: Some("fifo-approval".into()),
+        creator_id: Some("fifo-approval:explicit".into()),
+        agent_key: Some("fifo-approval:explicit".into()),
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap();
+    let second_id = second.snapshot.task_id;
+    rt.escalate_task_blocked(&second_id, ha_types::ApprovalKind::Feedback,
+        "Second question", "fifo-approval:explicit").unwrap();
+    let second_queued = rt.enqueue_user_prompt("fifo-approval:explicit", "second answer",
+        Vec::new(), None, Some(&second_id)).unwrap();
+    let second_delivery = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&second_queued.id);
 
     // Fail the target task journal after the session projection can be written.
     let journal = rt.store.journal_path(&task_id);
@@ -5967,7 +5978,11 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
     std::fs::rename(&journal, &saved_journal).unwrap();
     std::fs::create_dir(&journal).unwrap();
     rt.flush_queued_prompts_if_agent_idle("fifo-approval:explicit").await;
-    assert_eq!(rt.list_queued_prompts(Some("fifo-approval:explicit")).len(), 1);
+    let pending = rt.list_queued_prompts(Some("fifo-approval:explicit"));
+    assert_eq!(pending.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+        vec![queued.id.as_str(), second_queued.id.as_str()]);
+    assert!(!rt.get_task(&second_id).unwrap().snapshot.consumed_delivery_ids.contains(&second_delivery),
+        "second target cannot receive before the first target accepts");
     assert!(
         !rt.is_user_fifo_item_already_delivered("fifo-approval:explicit", &queued.id),
         "chat projection alone must not acknowledge a reply for a still-pending approval"
@@ -5976,12 +5991,33 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
 
     std::fs::remove_dir(&journal).unwrap();
     std::fs::rename(&saved_journal, &journal).unwrap();
+    let second_journal = rt.store.journal_path(&second_id);
+    let saved_second = second_journal.with_extension("jsonl.saved");
+    drop(rt);
     let restarted = ha_runtime::KernelRuntime::new(cfg(), false);
+    std::fs::rename(&second_journal, &saved_second).unwrap();
+    std::fs::create_dir(&second_journal).unwrap();
     restarted
         .flush_queued_prompts_if_agent_idle("fifo-approval:explicit")
         .await;
-    assert!(restarted.list_queued_prompts(Some("fifo-approval:explicit")).is_empty());
+    let remaining = restarted.list_queued_prompts(Some("fifo-approval:explicit"));
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, second_queued.id);
     assert!(restarted.get_task(&task_id).unwrap().snapshot.pending_approval.is_none());
+    assert!(restarted.get_task(&second_id).unwrap().snapshot.pending_approval.is_some());
+    std::fs::remove_dir(&second_journal).unwrap();
+    std::fs::rename(&saved_second, &second_journal).unwrap();
+    drop(restarted);
+    let restarted = ha_runtime::KernelRuntime::new(cfg(), false);
+    restarted.flush_queued_prompts_if_agent_idle("fifo-approval:explicit").await;
+    assert!(restarted.list_queued_prompts(Some("fifo-approval:explicit")).is_empty());
+    assert!(restarted.get_task(&second_id).unwrap().snapshot.pending_approval.is_none());
+    for (target, expected, forbidden) in [(&task_id, &delivery_id, &second_delivery),
+        (&second_id, &second_delivery, &delivery_id)] {
+        let snapshot = restarted.get_task(target).unwrap().snapshot;
+        assert_eq!(snapshot.consumed_delivery_ids.iter().filter(|id| *id == expected).count(), 1);
+        assert!(!snapshot.consumed_delivery_ids.contains(forbidden));
+    }
     let journal_text = std::fs::read_to_string(&journal).unwrap();
     assert_eq!(
         journal_text
@@ -5997,5 +6033,122 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
         })
         .count();
     assert_eq!(chat_count, 1, "retry must not duplicate the chat projection");
-    let _ = std::fs::remove_dir_all(&dir);
+    let second_text = std::fs::read_to_string(&second_journal).unwrap();
+    assert_eq!(second_text.matches(&format!("\"deliveryEventId\":\"{second_delivery}\"")).count(), 2);
+    drop(restarted);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Failure impact: a session projection can discard queued task input, or chat can grant a
+// capability without an explicit operation. Existing fake runtime keeps these checks local.
+#[tokio::test]
+async fn business_chat_projection_is_not_task_receipt_and_free_text_is_not_permission() {
+    let dir = std::env::temp_dir().join(format!("ha-business-chat-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    let key = "business:explicit";
+    let task = rt.create_task(TaskCreateInput {
+        title: "Permission remains explicit".into(), directive: "wait".into(),
+        project_id: Some("business".into()), creator_id: Some(key.into()), agent_key: Some(key.into()),
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap();
+    let tid = task.snapshot.task_id;
+    rt.escalate_task_blocked(&tid, ha_types::ApprovalKind::Permission, "grant permission", key).unwrap();
+    let queued = rt.enqueue_user_prompt(key, "ordinary input", Vec::new(), None, Some(&tid)).unwrap();
+    let delivery = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id);
+    rt.store.append(&dir.join("chat/business_explicit.jsonl"), "chat.message", std::collections::BTreeMap::from([
+        ("deliveryEventId".into(), serde_json::json!(delivery)), ("taskId".into(), serde_json::json!(tid))
+    ])).unwrap();
+    assert!(!rt.is_user_fifo_item_already_delivered(key, &queued.id));
+    assert!(rt.receive_chat("继续", Some(key), Some(&tid), Vec::new()).await.is_err());
+    assert!(rt.get_task(&tid).unwrap().snapshot.pending_approval.is_some(), "free text cannot authorize permission");
+    drop(rt);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn business_fifo_projection_without_task_acceptance_cannot_ack() {
+    let dir = std::env::temp_dir().join(format!("ha-business-receipt-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    let key = "business:explicit";
+    let task = rt.create_task(TaskCreateInput {
+        title: "Task receipt".into(), directive: "input".into(), project_id: Some("business".into()),
+        creator_id: Some(key.into()), agent_key: Some(key.into()), ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap();
+    let queued = rt.enqueue_user_prompt(key, "input", Vec::new(), None, Some(&task.snapshot.task_id)).unwrap();
+    rt.store.append(&dir.join("chat/business_explicit.jsonl"), "chat.message", std::collections::BTreeMap::from([
+        ("deliveryEventId".into(), serde_json::json!(ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id))),
+        ("taskId".into(), serde_json::json!(task.snapshot.task_id))
+    ])).unwrap();
+    assert!(!rt.is_user_fifo_item_already_delivered(key, &queued.id), "chat projection is not a Task acknowledgment");
+    drop(rt);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn business_ticket_receive_failure_is_retryable_on_original_ticket() {
+    let dir = std::env::temp_dir().join(format!("ha-business-ticket-retry-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = || ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg(), false);
+    let ws = rt.create_workspace("Ticket retry", dir.to_str().unwrap());
+    let project = &ws.projects[0].id;
+    let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "Retry original", "desc", None, None, vec![], vec![], "user").unwrap();
+    let tasks = dir.join("tasks");
+    std::fs::write(&tasks, "injected task storage failure").unwrap();
+    let result = rt.create_structured_ticket_with_bugs(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id.clone()]);
+    assert!(result.is_err(), "target Task acceptance failure must propagate");
+    let tickets = rt.list_structured_tickets(Some(project));
+    assert_eq!(tickets.len(), 1, "original Ticket remains durable for recovery");
+    let original = tickets[0].ticket_id.clone();
+    // Both new-ticket and reused-ticket acceptance failures must be visible.
+    assert!(rt.create_structured_ticket_with_bugs(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id.clone()]).is_err());
+    std::fs::remove_file(&tasks).unwrap();
+    let recovered = rt.create_structured_ticket_with_bugs(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id.clone()]).unwrap();
+    assert_eq!(recovered.ticket_id, original);
+    rt.create_structured_ticket_with_bugs(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id]).unwrap();
+    assert_eq!(rt.list_structured_tickets(Some(project)).len(), 1);
+    let delivery = format!("event:ticket_received:{original}");
+    assert_eq!(rt.list_tasks(Some(project)).iter().flat_map(|t| &t.snapshot.consumed_delivery_ids).filter(|id| **id == delivery).count(), 1);
+    drop(rt);
+    let restarted = ha_runtime::KernelRuntime::new(cfg(), false);
+    assert_eq!(restarted.list_structured_tickets(Some(project)).len(), 1);
+    assert_eq!(restarted.list_tasks(Some(project)).iter().flat_map(|t| &t.snapshot.consumed_delivery_ids).filter(|id| **id == delivery).count(), 1);
+    drop(restarted);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn business_targeted_question_keeps_label_as_answer_and_local_ticket_is_rejected() {
+    let dir = std::env::temp_dir().join(format!("ha-business-question-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace("Question", dir.to_str().unwrap());
+    let project = &ws.projects[0].id;
+    let key = ha_types::default_explicit_agent_for_project(project);
+    assert!(rt.create_structured_ticket(project, "simple", "Local handoff", "use Task", None, &key, None).is_err());
+    assert!(rt.list_structured_tickets(Some(project)).is_empty());
+    let task = rt.create_task(TaskCreateInput {
+        title: "Explicit question".into(), directive: "wait".into(), project_id: Some(project.clone()),
+        creator_id: Some(key.clone()), agent_key: Some(key.clone()), ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap();
+    let tid = task.snapshot.task_id;
+    rt.escalate_task_blocked(&tid, ha_types::ApprovalKind::Feedback, "Which action?", &key).unwrap();
+    let response = rt.receive_chat("暂停或关闭该任务", Some(&key), Some(&tid), vec![]).await.unwrap();
+    assert_eq!(response["decision"]["kind"], "resumed", "Chinese labels are question answers, never control commands");
+    let after = rt.get_task(&tid).unwrap().snapshot;
+    assert!(after.pending_approval.is_none());
+    assert!(rt.store.replay(&rt.store.journal_path(&tid)).iter().any(|entry|
+        entry.kind == "task.approval_resolved" && entry.data.get("decision").and_then(|v| v.as_str()) == Some("approved")),
+        "the answer must approve feedback; the fake provider may then complete execution");
+    drop(rt);
+    std::fs::remove_dir_all(dir).unwrap();
 }
