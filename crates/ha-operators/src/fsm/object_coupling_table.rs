@@ -13,6 +13,7 @@ use super::approval_policy_op::{
     lookup_approval_policy, lookup_role_policy, ApprovalRouteTarget, ApprovalTrigger,
 };
 use ha_types::ConsoleAgentRole;
+use routecodex_v3_fsm::{ordered, select};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -86,9 +87,7 @@ pub fn evaluate_comm_send_route(
     auto_fix: bool,
 ) -> &'static CommSendRouteRule {
     let target_policy = lookup_role_policy(target_role, None, false);
-    COMM_SEND_ROUTE_TABLE
-        .iter()
-        .find(|r| {
+    ordered(COMM_SEND_ROUTE_TABLE, |r| {
             r.is_cross_project
                 .map_or(true, |v| v == is_cross_project)
                 && r.target_external_inbound_allowed
@@ -291,7 +290,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
 pub fn evaluate_turn_end_conservation_table(
     facts: TurnEndConservationFacts,
 ) -> Result<(), String> {
-    let Some(rule) = TURN_END_CONSERVATION_TABLE.iter().find(|r| {
+    let Some(rule) = ordered(TURN_END_CONSERVATION_TABLE, |r| {
         matches_opt(r.should_rollback, facts.should_rollback)
             && matches_opt(r.is_design_agent, facts.is_design_agent)
             && matches_opt(r.is_closed, facts.is_closed)
@@ -376,7 +375,7 @@ pub const TASK_CLOSE_TICKET_CONSERVATION_TABLE: &[TaskCloseTicketConservationRul
 pub fn evaluate_task_close_ticket_conservation_table(
     facts: TaskCloseTicketConservationFacts<'_>,
 ) -> Result<(), String> {
-    let Some(rule) = TASK_CLOSE_TICKET_CONSERVATION_TABLE.iter().find(|r| {
+    let Some(rule) = ordered(TASK_CLOSE_TICKET_CONSERVATION_TABLE, |r| {
         matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
             && matches_opt(
                 r.is_self_shared_main_session,
@@ -420,14 +419,15 @@ pub enum TurnEndEffect {
 
 impl TurnEndEffect {
     pub fn resolve(rollback: bool, inflight: bool, self_closes: bool, shared: bool) -> Self {
-        let rules = [
-            (rollback, Self::Rollback),
-            (inflight, Self::Wait),
-            (self_closes, Self::Close),
-            (shared, Self::Idle),
-            (!shared, Self::Return),
+        const EFFECTS: &[(fn(bool, bool, bool, bool) -> bool, TurnEndEffect)] = &[
+            (|rollback, _, _, _| rollback, TurnEndEffect::Rollback),
+            (|_, inflight, _, _| inflight, TurnEndEffect::Wait),
+            (|_, _, self_closes, _| self_closes, TurnEndEffect::Close),
+            (|_, _, _, shared| shared, TurnEndEffect::Idle),
+            (|_, _, _, _| true, TurnEndEffect::Return),
         ];
-        rules.into_iter().find(|row| row.0).expect("complete turn-end policy").1
+        ordered(EFFECTS, |(guard, _)| guard(rollback, inflight, self_closes, shared))
+            .expect("complete turn-end policy").1
     }
 }
 
@@ -477,14 +477,14 @@ pub fn output_disposition(
     use OutputDisposition::*;
     let changed = snap.current_owner.as_deref().map(str::trim)
         .is_some_and(|owner| !owner.is_empty() && owner != holder);
-    let rules = [
-        (snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal(), Preserve),
-        (matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview), Preserve),
-        (changed, Preserve),
-        (inflight, FinishDelegated),
-        (!inflight, CheckAuthority),
+    const DISPOSITION: &[(fn(&ha_types::TaskSnapshot, bool, bool) -> bool, OutputDisposition)] = &[
+        (|s, _, _| s.stage == Some(TaskStage::Closed) || s.status.is_terminal(), Preserve),
+        (|s, _, _| matches!(s.status, TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview), Preserve),
+        (|_, changed, _| changed, Preserve),
+        (|_, _, inflight| inflight, FinishDelegated),
+        (|_, _, _| true, CheckAuthority),
     ];
-    rules.into_iter().find(|row| row.0).expect("complete output disposition").1
+    ordered(DISPOSITION, |(guard, _)| guard(snap, changed, inflight)).expect("complete output disposition").1
 }
 
 impl OutputFacts {
@@ -512,27 +512,34 @@ impl OutputFacts {
     pub fn resolve(self, contract: OutputContract) -> OutputEffect {
         use OutputDisposition::*;
         use OutputEffect::*;
-        let policy = lookup_role_policy(self.authority.role, None, self.is_design_agent);
-        let display = self.shared && policy.can_emit_user_chat;
-        let plain = contract == OutputContract::PlainText;
-        let worker = self.authority.role == ConsoleAgentRole::Implicit;
-        let authority = evaluate_backend_auto_close_table(self.authority);
-        // Priority is significant: a stale reply never releases a lease, and
-        // an outstanding delegation takes precedence over all close grants.
-        let rules = [
-            (self.disposition == Preserve, RecordOnly),
-            (self.disposition == FinishDelegated, WaitForDelegations { display }),
-            (self.is_design_agent, CloseAsCoordinator),
-            (plain && worker && !self.has_pending_timer, RequireExit { worker: true }),
-            (plain && !self.has_agent_creator, RequireExit { worker: false }),
-            (self.has_pending_timer && !display, WaitForTimer),
-            (plain && display, DisplayShared),
-            (policy.self_closes_on_turn_end, CloseAsCoordinator),
-            (authority == CrossObjectVerdict::ReturnToCreator, ReturnToCreator),
-            (authority == CrossObjectVerdict::Allow && !plain, CloseAsHolder),
-            (authority == CrossObjectVerdict::Allow && plain, ReturnToCreator),
+        struct Facts {
+            task: OutputFacts,
+            plain: bool,
+            display: bool,
+            self_closes: bool,
+        }
+        // A stale reply cannot release a lease. A live delegation precedes close grants.
+        const EFFECTS: &[(fn(&Facts) -> bool, OutputEffect)] = &[
+            (|f| f.task.disposition == Preserve, RecordOnly),
+            (|f| f.task.disposition == FinishDelegated && f.display, WaitForDelegations { display: true }),
+            (|f| f.task.disposition == FinishDelegated, WaitForDelegations { display: false }),
+            (|f| f.task.is_design_agent, CloseAsCoordinator),
+            (|f| f.plain && f.task.authority.role == ConsoleAgentRole::Implicit
+                && !f.task.has_pending_timer, RequireExit { worker: true }),
+            (|f| f.plain && !f.task.has_agent_creator, RequireExit { worker: false }),
+            (|f| f.task.has_pending_timer && !f.display, WaitForTimer),
+            (|f| f.plain && f.display, DisplayShared),
+            (|f| f.self_closes, CloseAsCoordinator),
+            (|f| !f.plain && evaluate_backend_auto_close_table(f.task.authority) == CrossObjectVerdict::Allow, CloseAsHolder),
+            (|_| true, ReturnToCreator),
         ];
-        rules.into_iter().find(|row| row.0).expect("complete model output policy").1
+        let policy = lookup_role_policy(self.authority.role, None, self.is_design_agent);
+        let facts = Facts {
+            task: self, plain: contract == OutputContract::PlainText,
+            display: self.shared && policy.can_emit_user_chat,
+            self_closes: policy.self_closes_on_turn_end,
+        };
+        ordered(EFFECTS, |(guard, _)| guard(&facts)).expect("complete model output policy").1
     }
 }
 
@@ -549,13 +556,13 @@ pub fn evaluate_backend_auto_close_table(facts: BackendAutoCloseFacts) -> CrossO
     let can_self_close = lookup_approval_policy(facts.role, ApprovalTrigger::TaskCloseSelfOrChild)
         .is_some_and(|r| r.route == ApprovalRouteTarget::SelfDecideNoApproval);
     use CrossObjectVerdict::{Allow, ReturnToCreator};
-    let rules = [
-        (facts.has_parent_task, ReturnToCreator),
-        (facts.role == ConsoleAgentRole::Implicit, ReturnToCreator),
-        (can_self_close, Allow),
-        (!can_self_close, ReturnToCreator),
+    const CLOSE: &[(fn(BackendAutoCloseFacts, bool) -> bool, CrossObjectVerdict)] = &[
+        (|f, _| f.has_parent_task, ReturnToCreator),
+        (|f, _| f.role == ConsoleAgentRole::Implicit, ReturnToCreator),
+        (|_, granted| granted, Allow),
+        (|_, _| true, ReturnToCreator),
     ];
-    rules.into_iter().find(|row| row.0).expect("complete backend close policy").1
+    ordered(CLOSE, |(guard, _)| guard(facts, can_self_close)).expect("complete backend close policy").1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -586,15 +593,8 @@ pub const COMM_SEND_PARENT_POLICY_TABLE: &[CommSendParentPolicy] = &[
 ];
 
 pub fn evaluate_comm_send_parent_policy(sender_role: ConsoleAgentRole) -> CommSendParentPolicy {
-    COMM_SEND_PARENT_POLICY_TABLE
-        .iter()
-        .copied()
-        .find(|r| r.role == sender_role)
-        .unwrap_or(CommSendParentPolicy {
-            role: sender_role,
-            attach_sender_as_parent: false,
-            creator_mode: CommSendCreatorMode::TargetProjectExplicit,
-        })
+    *select(COMM_SEND_PARENT_POLICY_TABLE, |r| r.role == sender_role)
+        .expect("one parent policy per role")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -630,11 +630,8 @@ pub fn evaluate_review_wakeup_route(
     target_owner: &str,
 ) -> ReviewWakeupRouteAction {
     let holder_matches_owner = task_runtime_holder.trim() == target_owner.trim();
-    REVIEW_WAKEUP_ROUTING_TABLE
-        .iter()
-        .find(|r| r.holder_matches_owner == holder_matches_owner)
-        .map(|r| r.action)
-        .unwrap_or(ReviewWakeupRouteAction::WakeTargetOwnerRuntime)
+    select(REVIEW_WAKEUP_ROUTING_TABLE, |r| r.holder_matches_owner == holder_matches_owner)
+        .expect("complete review wakeup routes").action
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -649,25 +646,18 @@ pub enum TaskOutcomeStatusBucket {
 
 impl TaskOutcomeStatusBucket {
     pub fn classify(status: ha_types::TaskStatus, is_closed: bool) -> Self {
-        if is_closed {
-            return match status {
-                ha_types::TaskStatus::Failed => Self::Failed,
-                ha_types::TaskStatus::Stopped => Self::Stopped,
-                _ => Self::SucceededOrClosed,
-            };
-        }
-        match status {
-            ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::ReadyForReview => {
-                Self::SucceededOrClosed
-            }
-            ha_types::TaskStatus::Failed => Self::Failed,
-            ha_types::TaskStatus::Blocked => Self::Blocked,
-            ha_types::TaskStatus::Stopped => Self::Stopped,
-            ha_types::TaskStatus::Created
-            | ha_types::TaskStatus::Queued
-            | ha_types::TaskStatus::Running
-            | ha_types::TaskStatus::Waiting => Self::Live,
-        }
+        use ha_types::TaskStatus as S;
+        const BUCKETS: &[(Option<S>, Option<bool>, TaskOutcomeStatusBucket)] = &[
+            (Some(S::Failed), None, TaskOutcomeStatusBucket::Failed),
+            (Some(S::Stopped), None, TaskOutcomeStatusBucket::Stopped),
+            (None, Some(true), TaskOutcomeStatusBucket::SucceededOrClosed),
+            (Some(S::Succeeded), None, TaskOutcomeStatusBucket::SucceededOrClosed),
+            (Some(S::ReadyForReview), None, TaskOutcomeStatusBucket::SucceededOrClosed),
+            (Some(S::Blocked), None, TaskOutcomeStatusBucket::Blocked),
+            (None, Some(false), TaskOutcomeStatusBucket::Live),
+        ];
+        ordered(BUCKETS, |r| r.0.is_none_or(|s| s == status) && matches_opt(r.1, is_closed))
+            .expect("complete outcome buckets").2
     }
 }
 
@@ -805,9 +795,7 @@ pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
 pub fn evaluate_task_outcome_notification_table(
     facts: TaskOutcomeNotifyFacts,
 ) -> TaskOutcomeNotifyAction {
-    TASK_OUTCOME_NOTIFICATION_TABLE
-        .iter()
-        .find(|r| {
+    ordered(TASK_OUTCOME_NOTIFICATION_TABLE, |r| {
             matches_opt(r.is_user_facing_role, facts.is_user_facing_role)
                 && matches_opt(r.is_delegated_child, facts.is_delegated_child)
                 && matches_opt(r.is_background_internal, facts.is_background_internal)
@@ -842,6 +830,8 @@ pub struct MemoryCurationTriggerFacts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryCurationTriggerRule {
+    #[serde(skip)]
+    guard: [Option<bool>; 5],
     pub condition: &'static str,
     pub verdict: MemoryCurationVerdict,
     pub visible_in_explicit_session: bool,
@@ -854,12 +844,14 @@ pub struct MemoryCurationTriggerRule {
 /// inside the Explicit Agent's user-facing session.
 pub const MEMORY_CURATION_TRIGGER_TABLE: &[MemoryCurationTriggerRule] = &[
     MemoryCurationTriggerRule {
+        guard: [Some(true), Some(true), Some(true), Some(true), Some(false)],
         condition: "succeeded && closed && top_level_user_task && substantive_delivery && !skip",
         verdict: MemoryCurationVerdict::AllowBackgroundSilent,
         visible_in_explicit_session: false,
         rationale: "仅任务真正完成结案且有实质交付时在后台静默触发记忆扫描，显式会话零体现",
     },
     MemoryCurationTriggerRule {
+        guard: [None; 5],
         condition: "failed || stopped || blocked || waiting || !closed || subagent || pure_chat",
         verdict: MemoryCurationVerdict::Skip,
         visible_in_explicit_session: false,
@@ -870,16 +862,10 @@ pub const MEMORY_CURATION_TRIGGER_TABLE: &[MemoryCurationTriggerRule] = &[
 pub fn evaluate_memory_curation_trigger(
     facts: MemoryCurationTriggerFacts,
 ) -> MemoryCurationVerdict {
-    if facts.outcome_is_succeeded
-        && facts.stage_is_closed
-        && facts.is_top_level_user_task
-        && !facts.skips_memory_curation
-        && facts.has_substantive_delivery
-    {
-        MemoryCurationVerdict::AllowBackgroundSilent
-    } else {
-        MemoryCurationVerdict::Skip
-    }
+    let fields = [facts.outcome_is_succeeded, facts.stage_is_closed, facts.is_top_level_user_task,
+        facts.has_substantive_delivery, facts.skips_memory_curation];
+    ordered(MEMORY_CURATION_TRIGGER_TABLE, |r| r.guard.into_iter().zip(fields)
+        .all(|(required, actual)| matches_opt(required, actual))).expect("memory trigger").verdict
 }
 
 // ---------------------------------------------------------------------------
@@ -926,14 +912,11 @@ pub fn resolve_explicit_queue_priority_bonus(
     is_control_plane: bool,
     is_direct_user_input: bool,
 ) -> usize {
-    EXPLICIT_PRIORITY_TABLE
-        .iter()
-        .find(|r| {
+    select(EXPLICIT_PRIORITY_TABLE, |r| {
             r.is_control_plane == is_control_plane
                 && (!is_control_plane || r.is_direct_user_input == is_direct_user_input)
         })
-        .map(|r| r.priority_bonus)
-        .unwrap_or(0)
+        .expect("one queue priority per input class").priority_bonus
 }
 
 // ---------------------------------------------------------------------------
@@ -951,8 +934,8 @@ pub struct BugTicketConservationFacts {
 #[serde(rename_all = "camelCase")]
 pub struct BugTicketConservationRule {
     pub has_unresolved_linked_bug: bool,
-    pub resolves_bug_with_delivery: bool,
-    pub has_other_active_ticket_for_bug: bool,
+    pub resolves_bug_with_delivery: Option<bool>,
+    pub has_other_active_ticket_for_bug: Option<bool>,
     pub verdict: CrossObjectVerdict,
     pub error_code: Option<super::error_catalog::AgentErrorCode>,
     pub reason: &'static str,
@@ -965,32 +948,32 @@ pub struct BugTicketConservationRule {
 pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
     BugTicketConservationRule {
         has_unresolved_linked_bug: false,
-        resolves_bug_with_delivery: false,
-        has_other_active_ticket_for_bug: false,
+        resolves_bug_with_delivery: None,
+        has_other_active_ticket_for_bug: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
         reason: "无未解决关联 Bug，允许关闭 Ticket",
     },
     BugTicketConservationRule {
         has_unresolved_linked_bug: true,
-        resolves_bug_with_delivery: true,
-        has_other_active_ticket_for_bug: false,
+        resolves_bug_with_delivery: Some(true),
+        has_other_active_ticket_for_bug: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
         reason: "本次关闭已完成真实交付并同步解决关联 Bug，允许关闭 Ticket",
     },
     BugTicketConservationRule {
         has_unresolved_linked_bug: true,
-        resolves_bug_with_delivery: false,
-        has_other_active_ticket_for_bug: true,
+        resolves_bug_with_delivery: Some(false),
+        has_other_active_ticket_for_bug: Some(true),
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
         reason: "关联 Bug 下已存在其他未关闭的后续活跃 Ticket 承接下一步拆解，允许关闭当前阶段 Ticket",
     },
     BugTicketConservationRule {
         has_unresolved_linked_bug: true,
-        resolves_bug_with_delivery: false,
-        has_other_active_ticket_for_bug: false,
+        resolves_bug_with_delivery: Some(false),
+        has_other_active_ticket_for_bug: Some(false),
         verdict: CrossObjectVerdict::Deny,
         error_code: Some(super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd),
         reason: "Bug-Ticket 守恒违约：关联 Bug 尚未解决，且该 Bug 下没有其他进行中的后续 Ticket。严禁仅汇报进度就关闭最后一个 Ticket；请先新开下一步拆解 Ticket 并派给隐式 Agent，或完成真实修复验收后再关闭。",
@@ -1000,22 +983,17 @@ pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
 pub fn evaluate_bug_ticket_conservation(
     facts: BugTicketConservationFacts,
 ) -> Result<(), String> {
-    if !facts.has_unresolved_linked_bug
-        || facts.resolves_bug_with_delivery
-        || facts.has_other_active_ticket_for_bug
-    {
-        return Ok(());
+    let rule = select(BUG_TICKET_CONSERVATION_TABLE, |r| {
+        r.has_unresolved_linked_bug == facts.has_unresolved_linked_bug
+            && matches_opt(r.resolves_bug_with_delivery, facts.resolves_bug_with_delivery)
+            && matches_opt(r.has_other_active_ticket_for_bug, facts.has_other_active_ticket_for_bug)
+    }).ok_or_else(|| format!("Bug/Ticket conservation requires a unique rule: {facts:?}"))?;
+    match rule.verdict {
+        CrossObjectVerdict::Allow => Ok(()),
+        _ => Err(super::error_catalog::format_agent_error(
+            rule.error_code.expect("denial declares its error code"), rule.reason,
+        )),
     }
-    let rule = BUG_TICKET_CONSERVATION_TABLE
-        .iter()
-        .find(|r| r.verdict == CrossObjectVerdict::Deny)
-        .expect("BUG_TICKET_CONSERVATION_TABLE must declare a Deny row");
-    Err(super::error_catalog::format_agent_error(
-        rule.error_code.unwrap_or(
-            super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd,
-        ),
-        rule.reason,
-    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1073,9 +1051,7 @@ pub const SESSION_CHAT_VISIBILITY_TABLE: &[SessionChatVisibilityRule] = &[
 ];
 
 pub fn evaluate_session_chat_visibility(source: SessionChatSource) -> CrossObjectVerdict {
-    SESSION_CHAT_VISIBILITY_TABLE
-        .iter()
-        .find(|r| r.source == source)
+    select(SESSION_CHAT_VISIBILITY_TABLE, |r| r.source == source)
         .map(|r| r.verdict)
         .unwrap_or(CrossObjectVerdict::Deny)
 }
@@ -1086,17 +1062,15 @@ pub fn classify_task_conclusion_chat_source(
     has_live_parent: bool,
     is_internal_ticket_task: bool,
 ) -> SessionChatSource {
-    if role == ConsoleAgentRole::Memory {
-        return SessionChatSource::MemoryAgentConclusion;
-    }
-    if has_subagent_role
-        || has_live_parent
-        || is_internal_ticket_task
-        || !matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
-    {
-        return SessionChatSource::InternalTicketOrSubtaskConclusion;
-    }
-    SessionChatSource::ExplicitUserFacingConclusion
+    use SessionChatSource::*;
+    const SOURCES: &[(fn(ConsoleAgentRole, bool, bool, bool) -> bool, SessionChatSource)] = &[
+        (|role, _, _, _| role == ConsoleAgentRole::Memory, MemoryAgentConclusion),
+        (|role, child, parent, internal| child || parent || internal
+            || !matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo), InternalTicketOrSubtaskConclusion),
+        (|_, _, _, _| true, ExplicitUserFacingConclusion),
+    ];
+    ordered(SOURCES, |(guard, _)| guard(role, has_subagent_role, has_live_parent, is_internal_ticket_task))
+        .expect("complete chat sources").1
 }
 
 pub fn export_cross_object_coupling_table_json() -> Value {
@@ -1585,22 +1559,17 @@ pub fn classify_task_input_source(
     is_steer: bool,
     is_answer: bool,
 ) -> &'static TaskInputSourceSpec {
-    if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(found) = TASK_INPUT_SOURCE_TABLE.iter().find(|row| row.source == src) {
-            return found;
-        }
-    }
-    let fallback_key = if is_steer {
-        "steer"
-    } else if is_answer {
-        "answer"
-    } else {
-        "legacy_untagged"
-    };
-    TASK_INPUT_SOURCE_TABLE
-        .iter()
-        .find(|row| row.source == fallback_key)
-        .unwrap_or(&TASK_INPUT_SOURCE_TABLE[TASK_INPUT_SOURCE_TABLE.len() - 1])
+    const LEGACY: &[(Option<bool>, Option<bool>, &str)] = &[
+        (Some(true), None, "steer"),
+        (Some(false), Some(true), "answer"),
+        (Some(false), Some(false), "legacy_untagged"),
+    ];
+    let explicit = select(TASK_INPUT_SOURCE_TABLE, |row| Some(row.source) == source.map(str::trim));
+    explicit.unwrap_or_else(|| {
+        let key = select(LEGACY, |r| matches_opt(r.0, is_steer) && matches_opt(r.1, is_answer))
+            .expect("complete legacy input flags").2;
+        select(TASK_INPUT_SOURCE_TABLE, |row| row.source == key).expect("registered legacy input source")
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1626,6 +1595,8 @@ pub enum TicketParentInheritAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketParentInheritRule {
+    #[serde(skip)]
+    guard: [Option<bool>; 4],
     pub condition: &'static str,
     pub action: TicketParentInheritAction,
     pub rationale: &'static str,
@@ -1636,11 +1607,13 @@ pub struct TicketParentInheritRule {
 /// `parentTicketId` from the caller's host task.
 pub const TICKET_PARENT_INHERITANCE_TABLE: &[TicketParentInheritRule] = &[
     TicketParentInheritRule {
+        guard: [Some(true); 4],
         condition: "has_parent && parent_is_active && same_target_project && (!cross_project || can_forward)",
         action: TicketParentInheritAction::Inherit,
         rationale: "仅当父 Ticket 仍未结案且属于同一目标项目时，才继承为子 Ticket",
     },
     TicketParentInheritRule {
+        guard: [None; 4],
         condition: "!has_parent || !parent_is_active || !same_target_project || (cross_project && !can_forward)",
         action: TicketParentInheritAction::ClearToRoot,
         rationale: "已结案父票、异项目父票或无转发权限的跨项目调用一律清空 parentTicketId，按顶层根票创建",
@@ -1650,15 +1623,10 @@ pub const TICKET_PARENT_INHERITANCE_TABLE: &[TicketParentInheritRule] = &[
 pub fn evaluate_ticket_parent_inheritance(
     facts: TicketParentInheritFacts,
 ) -> TicketParentInheritAction {
-    if facts.has_inherited_parent
-        && facts.parent_is_active
-        && facts.parent_same_target_project
-        && (!facts.is_cross_project || facts.can_forward_cross_project_parent)
-    {
-        TicketParentInheritAction::Inherit
-    } else {
-        TicketParentInheritAction::ClearToRoot
-    }
+    let fields = [facts.has_inherited_parent, facts.parent_is_active, facts.parent_same_target_project,
+        !facts.is_cross_project || facts.can_forward_cross_project_parent];
+    ordered(TICKET_PARENT_INHERITANCE_TABLE, |r| r.guard.into_iter().zip(fields)
+        .all(|(required, actual)| matches_opt(required, actual))).expect("parent inheritance").action
 }
 
 // ---------------------------------------------------------------------------
@@ -1682,6 +1650,8 @@ pub enum TaskTicketReuseAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskTicketReuseRule {
+    #[serde(skip)]
+    guard: [Option<bool>; 3],
     pub condition: &'static str,
     pub action: TaskTicketReuseAction,
     pub rationale: &'static str,
@@ -1692,11 +1662,13 @@ pub struct TaskTicketReuseRule {
 /// mismatched `taskKind` / `parentTaskId`, while preserving wake/reopen for paused (`!Closed`) tasks.
 pub const TASK_TICKET_REUSE_TABLE: &[TaskTicketReuseRule] = &[
     TaskTicketReuseRule {
+        guard: [Some(false); 3],
         condition: "!closed && !kind_mismatch && !parent_mismatch",
         action: TaskTicketReuseAction::ReuseExisting,
         rationale: "仅当候选任务未关闭（含暂停待唤醒）且 taskKind/parentTaskId 一致时复用现有执行实例",
     },
     TaskTicketReuseRule {
+        guard: [None; 3],
         condition: "closed || kind_mismatch || parent_mismatch",
         action: TaskTicketReuseAction::SpawnFreshTask,
         rationale: "已关闭（Closed）任务或 taskKind/父链失配的旧实例严禁复用，必须新建干净执行任务",
@@ -1704,11 +1676,9 @@ pub const TASK_TICKET_REUSE_TABLE: &[TaskTicketReuseRule] = &[
 ];
 
 pub fn evaluate_task_ticket_reuse(facts: TaskTicketReuseFacts) -> TaskTicketReuseAction {
-    if !facts.candidate_is_closed && !facts.kind_mismatch && !facts.parent_mismatch {
-        TaskTicketReuseAction::ReuseExisting
-    } else {
-        TaskTicketReuseAction::SpawnFreshTask
-    }
+    let fields = [facts.candidate_is_closed, facts.kind_mismatch, facts.parent_mismatch];
+    ordered(TASK_TICKET_REUSE_TABLE, |r| r.guard.into_iter().zip(fields)
+        .all(|(required, actual)| matches_opt(required, actual))).expect("ticket reuse").action
 }
 
 // ---------------------------------------------------------------------------
@@ -1779,9 +1749,7 @@ pub const CONTROL_PLANE_PREEMPTION_TABLE: &[ControlPlanePreemptionRule] = &[
 pub fn evaluate_control_plane_preemption(
     facts: ControlPlanePreemptionFacts,
 ) -> ControlPlanePreemptionAction {
-    CONTROL_PLANE_PREEMPTION_TABLE
-        .iter()
-        .find(|r| {
+    ordered(CONTROL_PLANE_PREEMPTION_TABLE, |r| {
             matches_opt(r.is_control_plane, facts.is_control_plane)
                 && matches_opt(r.incoming_is_human_origin, facts.incoming_is_human_origin)
                 && matches_opt(r.has_active_human_turn, facts.has_active_human_turn)
@@ -1790,6 +1758,5 @@ pub fn evaluate_control_plane_preemption(
                     facts.has_active_background_turn,
                 )
         })
-        .map(|r| r.action)
-        .unwrap_or(ControlPlanePreemptionAction::SerializeWait)
+        .expect("complete control-plane preemption policy").action
 }
