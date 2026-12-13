@@ -1406,12 +1406,19 @@ pub fn classify_agy_error_message(msg: &str, aborted: bool) -> RetryError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgyTurnAction {
+    Preserve,
+    FinishDelegated,
+    CheckAuthority,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgyAutoCloseRule {
     pub is_terminal_status: Option<bool>,
     pub is_parked_status: Option<bool>,
     pub owner_changed_from_holder: Option<bool>,
     pub has_live_children: Option<bool>,
-    pub should_auto_close: bool,
+    pub action: AgyTurnAction,
 }
 
 // @table:decisions object=AgyAutoCloseRule module=stream_fold_op
@@ -1421,43 +1428,43 @@ pub const AGY_AUTO_CLOSE_DECISION_TABLE: &[AgyAutoCloseRule] = &[
         is_parked_status: None,
         owner_changed_from_holder: None,
         has_live_children: None,
-        should_auto_close: false,
+        action: AgyTurnAction::Preserve,
     },
     AgyAutoCloseRule {
         is_terminal_status: Some(false),
         is_parked_status: Some(true),
         owner_changed_from_holder: None,
         has_live_children: None,
-        should_auto_close: false,
+        action: AgyTurnAction::Preserve,
     },
     AgyAutoCloseRule {
         is_terminal_status: Some(false),
         is_parked_status: Some(false),
         owner_changed_from_holder: Some(true),
         has_live_children: None,
-        should_auto_close: false,
+        action: AgyTurnAction::Preserve,
     },
     AgyAutoCloseRule {
         is_terminal_status: Some(false),
         is_parked_status: Some(false),
         owner_changed_from_holder: Some(false),
         has_live_children: Some(true),
-        should_auto_close: false,
+        action: AgyTurnAction::FinishDelegated,
     },
     AgyAutoCloseRule {
         is_terminal_status: Some(false),
         is_parked_status: Some(false),
         owner_changed_from_holder: Some(false),
         has_live_children: Some(false),
-        should_auto_close: true,
+        action: AgyTurnAction::CheckAuthority,
     },
 ];
 
-pub fn should_auto_close_after_agy_turn(
+pub fn agy_turn_action(
     latest_snap: &TaskSnapshot,
     holder: &str,
     has_live_children: bool,
-) -> bool {
+) -> AgyTurnAction {
     let is_terminal = latest_snap.status.is_terminal();
     let is_parked = matches!(
         latest_snap.status,
@@ -1478,7 +1485,7 @@ pub fn should_auto_close_after_agy_turn(
                 && m(r.owner_changed_from_holder, owner_changed)
                 && m(r.has_live_children, has_live_children)
         })
-        .is_some_and(|r| r.should_auto_close)
+        .expect("complete AGY turn disposition table").action
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

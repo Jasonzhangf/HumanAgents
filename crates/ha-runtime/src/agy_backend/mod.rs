@@ -515,12 +515,12 @@ mod tests {
         snap.status = TaskStatus::Running;
         snap.current_owner = Some("gp-mvp:ceo".to_string());
 
-        assert!(should_auto_close_after_agy_turn(&snap, "gp-mvp:ceo", false));
-        assert!(!should_auto_close_after_agy_turn(&snap, "gp-mvp:ceo", true));
+        assert_eq!(agy_turn_action(&snap, "gp-mvp:ceo", false), AgyTurnAction::CheckAuthority);
+        assert_eq!(agy_turn_action(&snap, "gp-mvp:ceo", true), AgyTurnAction::FinishDelegated);
 
         let mut handed_off = snap.clone();
         handed_off.current_owner = Some("proj-a:explicit".to_string());
-        assert!(!should_auto_close_after_agy_turn(&handed_off, "gp-mvp:ceo", false));
+        assert_eq!(agy_turn_action(&handed_off, "gp-mvp:ceo", false), AgyTurnAction::Preserve);
 
         for non_closing_status in [
             TaskStatus::Waiting,
@@ -532,7 +532,8 @@ mod tests {
         ] {
             let mut s = snap.clone();
             s.status = non_closing_status;
-            assert!(!should_auto_close_after_agy_turn(&s, "gp-mvp:ceo", false));
+            assert_eq!(agy_turn_action(&s, "gp-mvp:ceo", false), AgyTurnAction::Preserve);
+            assert_eq!(agy_turn_action(&s, "gp-mvp:ceo", true), AgyTurnAction::Preserve);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

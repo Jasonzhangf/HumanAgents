@@ -2,7 +2,7 @@ use super::cli_args::{build_agy_probe_args, resolve_agy_binary};
 use ha_operators::retry_op::RetryError;
 pub use ha_operators::stream_fold_op::{
     classify_agy_jsonl_event, extract_agy_tool_step_event, parse_agy_endpoint_marker,
-    parse_agy_usage_output, should_auto_close_after_agy_turn, AgyJsonlEventKind,
+    parse_agy_usage_output, agy_turn_action, AgyTurnAction, AgyJsonlEventKind,
 };
 use ha_types::KernelError;
 use serde_json::{json, Value};

@@ -2774,7 +2774,7 @@ mod tests {
             None,
             "done",
         );
-        assert_eq!(handed.as_deref(), Some("global:implicit"));
+        assert_eq!(handed.expect("confirmed handoff"), "global:implicit");
         assert_eq!(
             rt.get_task(&child.snapshot.task_id).unwrap().snapshot.status,
             TaskStatus::ReadyForReview
