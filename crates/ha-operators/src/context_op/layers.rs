@@ -1,5 +1,6 @@
 //! Ordered presentation policy. Storage, prompt loading and inbox IO stay in the runtime.
 use ha_types::{MessageRole, ModelMessage, TaskStage, TaskStatus};
+use routecodex_v3_fsm::{matching_map, ordered, position, select};
 
 /// A decision for one inference request. Never a layer of resumable history.
 pub enum TransientPrompt {
@@ -48,8 +49,11 @@ pub enum HistoryDetail {
 
 pub fn history_detail(outcome: &str, folded: bool) -> HistoryDetail {
     use HistoryDetail::*;
-    const VISIBILITY: [[HistoryDetail; 2]; 2] = [[Expanded, Summary], [ErrorTitle, ErrorTitle]];
-    VISIBILITY[usize::from(outcome == "failed")][usize::from(folded)]
+    const VISIBILITY: &[(bool, Option<bool>, HistoryDetail)] = &[
+        (true, None, ErrorTitle), (false, Some(true), Summary), (false, Some(false), Expanded),
+    ];
+    select(VISIBILITY, |r| r.0 == (outcome == "failed") && r.1.is_none_or(|v| v == folded))
+        .expect("complete history visibility").2
 }
 
 /// Only committed fold events advance this boundary. A 100-row search index,
@@ -136,7 +140,7 @@ pub fn input_source(kind: &str) -> Option<InputSource> {
         ("task.stall_self_wake", InputSource::Wake),
         ("provider.escalation", InputSource::Provider),
     ];
-    INPUTS.iter().find(|r| r.0 == kind).map(|r| r.1)
+    select(INPUTS, |r| r.0 == kind).map(|r| r.1)
 }
 
 pub fn completion_boundary(entry: &ha_types::JournalEntry) -> Option<bool> {
@@ -148,12 +152,10 @@ pub fn completion_boundary(entry: &ha_types::JournalEntry) -> Option<bool> {
     ];
     if entry.kind == "checkpoint" {
         let outcome = entry.data.get("outcome")?.as_str()?;
-        return crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE
-            .iter()
-            .any(|row| row.outcome == outcome)
-            .then_some(true);
+        return select(crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE,
+            |row| row.outcome == outcome).map(|_| true);
     }
-    BOUNDARIES.iter().find(|r| r.0 == entry.kind).map(|r| r.1)
+    select(BOUNDARIES, |r| r.0 == entry.kind).map(|r| r.1)
 }
 
 #[derive(Clone, Copy)]
@@ -219,18 +221,21 @@ impl Layers {
         mut live: Vec<ModelMessage>,
     ) -> Vec<ModelMessage> {
         let mut messages = Vec::new();
-        for rule in rules {
-            if rule.layer == Active {
-                messages.append(&mut live);
-            } else if let Some(mut message) = self.0.remove(&rule.layer) {
-                message.role = rule.role;
-                if !messages
-                    .iter()
-                    .rev()
-                    .take(rule.dedup_tail)
-                    .any(|old| *old == message)
-                {
-                    messages.push(message);
+        enum Content { Live, Single(ModelMessage, usize) }
+        let content = matching_map(rules, |r| match r.layer {
+            Active => Some(Content::Live),
+            layer => self.0.remove(&layer).map(|mut msg| {
+                msg.role = r.role;
+                Content::Single(msg, r.dedup_tail)
+            }),
+        });
+        for item in content {
+            match item {
+                Content::Live => messages.append(&mut live),
+                Content::Single(message, tail) => {
+                    if !messages.iter().rev().take(tail).any(|old| *old == message) {
+                        messages.push(message);
+                    }
                 }
             }
         }
@@ -256,22 +261,18 @@ pub fn resume(
     prefix_matches: bool,
 ) -> Resume {
     use Resume::*;
-    const RESUME: &[(bool, bool, Resume)] = &[
-        (false, false, Rebuild),
-        (false, true, Rebuild),
-        (true, false, Refresh),
-        (true, true, Continue),
+    struct Facts {
+        identity_matches: bool, archived: bool, completed: bool, stage: Option<TaskStage>,
+        status: TaskStatus, prefix_matches: bool,
+    }
+    const RESUME: &[(fn(&Facts) -> bool, Resume)] = &[
+        (|f| !f.identity_matches || f.archived || f.completed, Rebuild),
+        (|f| f.stage == Some(TaskStage::Closed) || f.status.is_terminal(), Rebuild),
+        (|f| !f.prefix_matches, Refresh),
+        (|_| true, Continue),
     ];
-    let active = identity_matches
-        && !archived
-        && !completed
-        && stage != Some(TaskStage::Closed)
-        && !status.is_terminal();
-    RESUME
-        .iter()
-        .find(|(ok, same, _)| (*ok, *same) == (active, prefix_matches))
-        .expect("exhaustive resume policy")
-        .2
+    let facts = Facts { identity_matches, archived, completed, stage, status, prefix_matches };
+    ordered(RESUME, |(guard, _)| guard(&facts)).expect("exhaustive resume policy").1
 }
 
 pub const RECENT_INPUTS: usize = 8;
@@ -283,9 +284,7 @@ pub const INTAKE_CHARS: usize = 240;
 
 pub fn turn_sections() -> (&'static [LayerRule], &'static [LayerRule]) {
     TURN_LAYERS.split_at(
-        TURN_LAYERS
-            .iter()
-            .position(|r| r.layer == Active)
+        position(TURN_LAYERS, |r| r.layer == Active)
             .expect("live boundary"),
     )
 }

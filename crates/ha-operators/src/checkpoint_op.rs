@@ -62,49 +62,54 @@ pub fn commit_checkpoint(
             "checkpoint requires a nonempty summary".into(),
         ));
     }
-    let turn_count = if let Some(snap) = store.rebuild_task_snapshot(task_id) {
-        if let Some(existing) = current_terminal_checkpoint(&snap, &input.outcome) {
-            // An explicit handoff can refine a provisional result of this turn.
-            // Keep its identity, evidence and recovery data. A closed result is final.
-            if snap.stage == Some(TaskStage::Closed) || existing.summary == input.summary {
-                return Ok(existing.clone());
+    let snapshot = store.rebuild_task_snapshot(task_id);
+    let turn_count = snapshot.as_ref().map_or(input.turn_count, |s| s.turn_count);
+    if let Some(snap) = snapshot.as_ref() {
+        use routecodex_v3_fsm::{ordered, select};
+        use crate::status_projection_op::{classify_task_status, TASK_OUTCOME_CLASSIFICATION_TABLE};
+        enum Action { Reuse, Edit, Reject, Append }
+        struct Facts {
+            closed: bool,
+            terminal: Option<&'static str>,
+            existing: bool,
+            same_summary: bool,
+            task_outcome: bool,
+        }
+        const COMMIT: &[(fn(&Facts, &str) -> bool, Action)] = &[
+            (|f, _| f.existing && (f.closed || f.same_summary), Action::Reuse),
+            (|f, _| f.existing, Action::Edit),
+            (|f, outcome| (f.closed || f.terminal.is_some()) && f.task_outcome
+                && f.terminal != Some(outcome), Action::Reject),
+            (|_, _| true, Action::Append),
+        ];
+        let existing = current_terminal_checkpoint(snap, &input.outcome);
+        let facts = Facts {
+            closed: snap.stage == Some(TaskStage::Closed),
+            terminal: classify_task_status(snap.status).terminal_outcome_str,
+            existing: existing.is_some(),
+            same_summary: existing.is_some_and(|c| c.summary == input.summary),
+            task_outcome: select(TASK_OUTCOME_CLASSIFICATION_TABLE, |r| r.outcome == input.outcome).is_some(),
+        };
+        match ordered(COMMIT, |(guard, _)| guard(&facts, &input.outcome)).expect("commit policy").1 {
+            Action::Reuse => return Ok(existing.expect("reused checkpoint").clone()),
+            Action::Edit => {
+                // Refine the handoff summary without replacing recovery state or evidence.
+                let id = &existing.expect("edited checkpoint").checkpoint_id;
+                let edit = BTreeMap::from([
+                    ("checkpointId".into(), Value::String(id.clone())),
+                    ("summary".into(), Value::String(input.summary)),
+                ]);
+                store.append(&store.journal_path(task_id), "checkpoint.edited", edit)?;
+                return store.rebuild_task_snapshot(task_id)
+                    .and_then(|s| select(&s.checkpoints, |c| &c.checkpoint_id == id).cloned())
+                    .ok_or_else(|| KernelError::Invalid(format!("missing updated checkpoint for {task_id}")));
             }
-            let edit = BTreeMap::from([
-                (
-                    "checkpointId".into(),
-                    Value::String(existing.checkpoint_id.clone()),
-                ),
-                ("summary".into(), Value::String(input.summary)),
-            ]);
-            store.append(&store.journal_path(task_id), "checkpoint.edited", edit)?;
-            return store
-                .rebuild_task_snapshot(task_id)
-                .and_then(|s| {
-                    s.checkpoints
-                        .into_iter()
-                        .find(|c| c.checkpoint_id == existing.checkpoint_id)
-                })
-                .ok_or_else(|| {
-                    KernelError::Invalid(format!("missing updated checkpoint for {task_id}"))
-                });
+            Action::Reject => return Err(KernelError::Invalid(format!(
+                "checkpoint {} conflicts with task {task_id} status {:?}", input.outcome, snap.status
+            ))),
+            Action::Append => {}
         }
-        let terminal =
-            crate::status_projection_op::classify_task_status(snap.status).terminal_outcome_str;
-        if (snap.stage == Some(TaskStage::Closed) || terminal.is_some())
-            && terminal != Some(input.outcome.as_str())
-            && crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE
-                .iter()
-                .any(|r| r.outcome == input.outcome)
-        {
-            return Err(KernelError::Invalid(format!(
-                "checkpoint {} conflicts with task {task_id} status {:?}",
-                input.outcome, snap.status
-            )));
-        }
-        snap.turn_count
-    } else {
-        input.turn_count
-    };
+    }
     let title = derive_checkpoint_title(&input.summary, input.compressed.as_ref());
     let detail = derive_checkpoint_detail(&input.summary, input.compressed.as_ref());
     let ckpt = CheckpointData {
