@@ -80,6 +80,74 @@ pub struct TaskTransitionPlan {
     pub event_kind: &'static str,
 }
 
+/// An automatic wake is narrower than an explicit Enqueue. In particular
+/// a ticket cannot bypass the shared-session unfinished-input requirement.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AutomaticWake {
+    Pending { shared: bool, unread: bool },
+    Boot { linked: bool, has_lease: bool },
+}
+
+#[derive(Clone, Copy)]
+enum WakeGuard {
+    Pending,
+    SharedOrUnread,
+    Boot,
+    Lease,
+    Linked,
+}
+
+// @table:decisions module=task-lifecycle object=AutomaticWake
+const AUTOMATIC_WAKE: &[(TaskLifecycleState, WakeGuard, TaskOp)] = &[
+    (TaskLifecycleState::Created, WakeGuard::Pending, TaskOp::Enqueue),
+    (TaskLifecycleState::Queued, WakeGuard::Pending, TaskOp::Enqueue),
+    (TaskLifecycleState::Running, WakeGuard::Pending, TaskOp::Enqueue),
+    (TaskLifecycleState::Stopped, WakeGuard::Pending, TaskOp::Enqueue),
+    (TaskLifecycleState::IdleYielded, WakeGuard::Pending, TaskOp::Reopen),
+    (TaskLifecycleState::ClosedSucceeded, WakeGuard::SharedOrUnread, TaskOp::Reopen),
+    (TaskLifecycleState::Created, WakeGuard::Lease, TaskOp::Enqueue),
+    (TaskLifecycleState::Queued, WakeGuard::Boot, TaskOp::Enqueue),
+    (TaskLifecycleState::Running, WakeGuard::Boot, TaskOp::Enqueue),
+    (TaskLifecycleState::Stopped, WakeGuard::Linked, TaskOp::Enqueue),
+];
+
+pub fn automatic_wake_op(snap: &TaskSnapshot, wake: AutomaticWake, paused: bool) -> Option<TaskOp> {
+    if paused {
+        return None;
+    }
+    let state = classify_task_lifecycle_state(snap);
+    AUTOMATIC_WAKE.iter().find_map(|&(from, guard, op)| {
+        let allowed = match (guard, wake) {
+            (WakeGuard::Pending, AutomaticWake::Pending { .. })
+            | (WakeGuard::Boot, AutomaticWake::Boot { .. }) => true,
+            (WakeGuard::SharedOrUnread, AutomaticWake::Pending { shared, unread }) => shared || unread,
+            (WakeGuard::Lease, AutomaticWake::Boot { has_lease, .. }) => has_lease,
+            (WakeGuard::Linked, AutomaticWake::Boot { linked, .. }) => linked,
+            _ => false,
+        };
+        (from == state && allowed).then_some(op)
+    })
+}
+
+/// ClosedSucceeded stays closed for manual Reopen. Only the guard holding
+/// evidence of a pending wake may request this scoped transition.
+pub fn pending_wake_plan(
+    snap: &TaskSnapshot,
+    shared: bool,
+    unread: bool,
+    paused: bool,
+) -> Result<Option<TaskTransitionPlan>, String> {
+    let Some(op) = automatic_wake_op(snap, AutomaticWake::Pending { shared, unread }, paused) else {
+        return Ok(None);
+    };
+    // AUTOMATIC_WAKE owns the scoped reopen edge. It is never a manual
+    // operation. Both use the same event and target from TASK_OP_EFFECTS.
+    match op {
+        TaskOp::Reopen => task_effect(snap, op),
+        _ => evaluate_task_transition(snap, op, &TaskOpContext::default()),
+    }.map(Some)
+}
+
 const ALL_TASK_OPS: &[TaskOp] = &[
     TaskOp::Stop,
     TaskOp::Resume,
@@ -369,6 +437,36 @@ pub struct LeaseAuthorization<'a> {
     pub requires_write_domain: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartFailure {
+    Conflict,
+    Admission,
+    Authority,
+    Spin,
+    Lease,
+    Started,
+    Requeue,
+}
+
+// @table:decisions module=task-lifecycle object=StartFailure
+const START_FAILURES: &[(StartFailure, &str, bool)] = &[
+    (StartFailure::Conflict, "runtime.lease_conflict", false),
+    (StartFailure::Admission, "runtime.start_denied", false),
+    (StartFailure::Authority, "runtime.lease_write_authority_denied", true),
+    (StartFailure::Spin, "runtime.anti_spin_breaker", true),
+    (StartFailure::Lease, "runtime.lease_commit_failed", false),
+    (StartFailure::Started, "runtime.start_commit_failed", false),
+    (StartFailure::Requeue, "runtime.requeue_failed", false),
+];
+
+impl StartFailure {
+    pub fn policy(self) -> (&'static str, bool) {
+        let &(_, code, terminal) = START_FAILURES.iter().find(|row| row.0 == self)
+            .expect("missing task admission failure policy");
+        (code, terminal)
+    }
+}
+
 pub fn validate_lease_write_authority(
     holder: &str,
     subagent_role: Option<SubagentRole>,
@@ -582,6 +680,10 @@ pub fn evaluate_task_transition(
             .reason
             .unwrap_or_else(|| format!("任务 {} 当前状态不允许执行 {:?}", snap.task_id, op)));
     }
+    task_effect(snap, op)
+}
+
+fn task_effect(snap: &TaskSnapshot, op: TaskOp) -> Result<TaskTransitionPlan, String> {
     let &(_, next_status, next_stage, event_kind) = TASK_OP_EFFECTS
         .iter()
         .find(|(row_op, _, _, _)| *row_op == op)

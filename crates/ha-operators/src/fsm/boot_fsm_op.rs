@@ -2,9 +2,14 @@
 //! Uses `task_fsm_op::evaluate_task_transition(..., TaskOp::Enqueue, ...)` as the single
 //! admission source of truth so boot recovery and live queueing can never drift apart.
 
-use super::task_fsm_op::{evaluate_task_transition, TaskOp, TaskOpContext};
+use super::task_fsm_op::{
+    automatic_wake_op, classify_task_lifecycle_state, effective_runtime_slot,
+    evaluate_task_transition, AutomaticWake, TaskLifecycleState, TaskOpContext,
+};
+#[cfg(test)]
+use super::task_fsm_op::TaskOp;
 use ha_types::{
-    canonical_project_id, default_explicit_agent_for_project, default_implicit_agent_for_project,
+    canonical_project_id, default_explicit_agent_for_project,
     is_design_agent_key, ConsoleAgentRole, InboxCategory, TaskCategory, TaskSnapshot, TaskStage,
     TaskStatus, TicketRecord, TicketStatus, DEFAULT_CEO_AGENT_KEY,
 };
@@ -139,49 +144,34 @@ pub fn resolve_boot_recovery_plan(
         }
     };
 
-    // 1) Interrupted (`Queued` | `Running` | `active_lease`) tasks admitted via `TaskOp::Enqueue`.
+    // Schedule each task once. A linked ticket is evidence for stopped work,
+    // never an independent path around pause, role or unfinished-turn guards.
+    let active_tickets = tickets.iter().filter(|t| matches!(
+        t.status, TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+    ));
+    let linked_ids: HashSet<_> = active_tickets.clone()
+        .filter_map(|t| t.linked_task_id.as_deref().map(str::trim))
+        .collect();
     for snap in tasks {
-        if matches!(
-            snap.status,
-            TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
-        ) {
-            continue;
-        }
-        let was_active = snap.active_lease.is_some()
-            || matches!(snap.status, TaskStatus::Queued | TaskStatus::Running);
-        if !was_active {
-            continue;
-        }
-        let paused = is_task_paused(snap, paused_projects, paused_agents);
-        if evaluate_task_transition(
-            snap,
-            TaskOp::Enqueue,
-            &TaskOpContext {
-                is_paused: paused,
-                ..Default::default()
-            },
-        )
-        .is_err()
+        let holder = effective_runtime_slot(snap);
+        let paused = is_task_paused(snap, paused_projects, paused_agents)
+            || paused_agents.contains(holder);
+        let wake = AutomaticWake::Boot {
+            linked: linked_ids.contains(snap.task_id.as_str()),
+            has_lease: snap.active_lease.is_some(),
+        };
+        let Some(op) = automatic_wake_op(snap, wake, paused) else { continue };
+        if snap.is_design_member() || is_memory_background(snap, holder)
+            || (is_shared_main_session_task(snap)
+                && !shared_main_with_unfinished_turn.contains(&snap.task_id))
+            || evaluate_task_transition(snap, op, &TaskOpContext::default()).is_err()
         {
-            continue;
-        }
-        let holder = snap
-            .current_owner
-            .clone()
-            .filter(|o| o != "user")
-            .or_else(|| snap.agent_key.clone())
-            .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
-        if snap.is_design_member() || is_memory_background(snap, &holder) {
-            continue;
-        }
-        let is_shared = is_shared_main_session_task(snap);
-        if is_shared && !shared_main_with_unfinished_turn.contains(&snap.task_id) {
             continue;
         }
         if resumed_ids.insert(snap.task_id.clone()) {
             resume_tasks.push(BootResumeTask {
                 task_id: snap.task_id.clone(),
-                holder,
+                holder: holder.to_string(),
                 creator_id: snap.creator_id.clone(),
                 prev_status: snap.status,
                 title: snap.title.clone(),
@@ -190,13 +180,7 @@ pub fn resolve_boot_recovery_plan(
     }
 
     // 2) Ticket-Holder Conservation: every unclosed Ticket (`Open` | `Triaged` | `InProgress`).
-    for tkt in tickets {
-        if !matches!(
-            tkt.status,
-            TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
-        ) {
-            continue;
-        }
+    for tkt in active_tickets {
         let pid_opt = (!tkt.project_id.trim().is_empty()).then(|| tkt.project_id.clone());
         if let Some(ref pid) = pid_opt {
             let canon = canonical_project_id(pid);
@@ -211,51 +195,19 @@ pub fn resolve_boot_recovery_plan(
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let mut handled_by_linked = false;
-        if let Some(ltid) = linked {
-            if resumed_ids.contains(ltid) {
-                handled_by_linked = true;
-            } else if let Some(snap) = task_by_id.get(ltid).copied() {
-                let paused = is_task_paused(snap, paused_projects, paused_agents);
-                let enqueue_allowed = evaluate_task_transition(
-                    snap,
-                    TaskOp::Enqueue,
-                    &TaskOpContext {
-                        is_paused: paused,
-                        ..Default::default()
-                    },
-                )
-                .is_ok();
-                if !snap.archived && snap.stage != Some(TaskStage::Closed) && !snap.status.is_terminal() {
-                    let holder = snap
-                        .current_owner
-                        .clone()
-                        .filter(|o| o != "user")
-                        .or_else(|| snap.agent_key.clone())
-                        .unwrap_or_else(|| default_implicit_agent_for_project(&tkt.project_id));
-                    if !paused && !snap.is_design_member() && !is_memory_background(snap, &holder) {
-                        if enqueue_allowed
-                            && matches!(
-                                snap.status,
-                                TaskStatus::Stopped | TaskStatus::Queued | TaskStatus::Running
-                            )
-                        {
-                            resumed_ids.insert(ltid.to_string());
-                            resume_tasks.push(BootResumeTask {
-                                task_id: ltid.to_string(),
-                                holder,
-                                creator_id: snap.creator_id.clone(),
-                                prev_status: snap.status,
-                                title: snap.title.clone(),
-                            });
-                        }
-                        handled_by_linked = true;
-                    }
+        if let Some(id) = linked {
+            if resumed_ids.contains(id) {
+                continue;
+            }
+            if let Some(snap) = task_by_id.get(id) {
+                // Waiting for an answer or review is already an explicit receiver.
+                if matches!(classify_task_lifecycle_state(snap),
+                    TaskLifecycleState::Waiting | TaskLifecycleState::Blocked
+                    | TaskLifecycleState::ReadyForReview | TaskLifecycleState::Created)
+                {
+                    continue;
                 }
             }
-        }
-        if handled_by_linked {
-            continue;
         }
 
         let raw_assignee = tkt.assignee_agent_key.trim();
@@ -476,6 +428,22 @@ mod tests {
             TaskOp::AcceptHumanReply
         ));
         assert!(evaluate_task_transition(&t, TaskOp::Enqueue, &TaskOpContext::default()).is_err());
+    }
+
+    #[test]
+    fn linked_ticket_recovers_stopped_work_but_cannot_bypass_shared_turn_anchor() {
+        let stopped = mk_task("stopped", "proj-a:implicit", TaskStatus::Stopped);
+        let shared = mk_task("shared", "proj-a:explicit", TaskStatus::Running);
+        let tickets = [
+            mk_ticket("work", TicketStatus::InProgress, "proj-a:implicit", Some("stopped")),
+            mk_ticket("chat", TicketStatus::Open, "proj-a:explicit", Some("shared")),
+        ];
+        let plan = resolve_boot_recovery_plan(
+            &[stopped, shared], &tickets, &HashSet::new(), &HashSet::new(), &HashSet::new(),
+        );
+        assert_eq!(plan.resume_tasks.iter().map(|r| r.task_id.as_str()).collect::<Vec<_>>(), ["stopped"]);
+        assert_eq!(plan.wake_holders.len(), 1);
+        assert_eq!(plan.wake_holders[0].holder, "proj-a:explicit");
     }
 
     #[test]
