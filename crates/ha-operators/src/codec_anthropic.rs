@@ -1,8 +1,47 @@
-use futures_util::StreamExt;
 use ha_types::{MessageRole, ModelEvent, ModelRequest};
 use reqwest::Client;
+use crate::table_rows::{ordered, select};
 use serde_json::{json, Value};
 use std::time::Duration;
+
+#[derive(Clone, Copy)]
+enum AnthropicBasePath {
+    Keep,
+    Versioned,
+    Api,
+}
+const ANTHROPIC_BASE_PATH: &[(fn(&str) -> bool, AnthropicBasePath)] = &[
+    (|base| base.ends_with("/messages"), AnthropicBasePath::Keep),
+    (|base| base.ends_with("/v1"), AnthropicBasePath::Versioned),
+    (|_| true, AnthropicBasePath::Api),
+];
+
+const ANTHROPIC_ROLE_NAMES: &[(MessageRole, &'static str)] = &[
+    (MessageRole::Assistant, "assistant"),
+    (MessageRole::System, "user"),
+    (MessageRole::User, "user"),
+    (MessageRole::Tool, "user"),
+];
+
+const ANTHROPIC_HTTP_RETRY: &[(fn(u16) -> bool, bool)] =
+    &[(|code| code == 429 || code >= 500, true), (|_| true, false)];
+
+const ANTHROPIC_HTTP_ERROR_TEXT: &[(fn(&str) -> bool, fn(u16, &str) -> String)] = &[
+    (
+        |text| text.is_empty(),
+        |code, _| format!("Anthropic HTTP {code}"),
+    ),
+    (|_| true, |_, text| text.to_owned()),
+];
+
+fn anthropic_http_error_message(
+    rules: &[(fn(&str) -> bool, fn(u16, &str) -> String)],
+    code: u16,
+    text: &str,
+) -> String {
+    let rule = ordered(rules, |r| (r.0)(text)).expect("Anthropic error text table is total");
+    (rule.1)(code, text)
+}
 
 /// Independent Anthropic Messages API (`/v1/messages`) codec with ephemeral cache breakpoints,
 /// alternating tool_result merging, and base64 vision image support.
@@ -13,12 +52,13 @@ pub(crate) async fn anthropic_codec_op(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let base = req.endpoint.base_url.trim_end_matches('/');
-    let url = if base.ends_with("/messages") {
-        base.to_string()
-    } else if base.ends_with("/v1") {
-        format!("{base}/messages")
-    } else {
-        format!("{base}/v1/messages")
+    let url = match ordered(ANTHROPIC_BASE_PATH, |r| (r.0)(base))
+        .expect("Anthropic path table is total")
+        .1
+    {
+        AnthropicBasePath::Keep => base.to_string(),
+        AnthropicBasePath::Versioned => format!("{base}/messages"),
+        AnthropicBasePath::Api => format!("{base}/v1/messages"),
     };
     // Trust-boundary invariant: ensure 1:1 `tool_use` / `tool_result` pairing before wire encoding.
     let sanitized_owned;
@@ -31,7 +71,8 @@ pub(crate) async fn anthropic_codec_op(
         } else {
             &req.messages
         };
-    let wire_to_internal = crate::tool_wire_op::build_wire_tool_name_map(&req.tools, effective_messages);
+    let wire_to_internal =
+        crate::tool_wire_op::build_wire_tool_name_map(&req.tools, effective_messages);
     let system_text = effective_messages
         .iter()
         .filter(|m| m.role == MessageRole::System)
@@ -49,17 +90,30 @@ pub(crate) async fn anthropic_codec_op(
                     "tool_use_id": m.tool_call_id.as_deref().unwrap_or("tool"),
                     "content": m.content,
                 });
-                let can_merge = non_system.last().and_then(|prev| {
-                    let is_user = prev.get("role").and_then(|r| r.as_str()) == Some("user");
-                    let all_tool = prev
-                        .get("content")
-                        .and_then(|c| c.as_array())
-                        .map(|arr| !arr.is_empty() && arr.iter().all(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_result")))
-                        .unwrap_or(false);
-                    Some(is_user && all_tool)
-                }).unwrap_or(false);
+                let can_merge = non_system
+                    .last()
+                    .and_then(|prev| {
+                        let is_user = prev.get("role").and_then(|r| r.as_str()) == Some("user");
+                        let all_tool = prev
+                            .get("content")
+                            .and_then(|c| c.as_array())
+                            .map(|arr| {
+                                !arr.is_empty()
+                                    && arr.iter().all(|b| {
+                                        b.get("type").and_then(|t| t.as_str())
+                                            == Some("tool_result")
+                                    })
+                            })
+                            .unwrap_or(false);
+                        Some(is_user && all_tool)
+                    })
+                    .unwrap_or(false);
                 if can_merge {
-                    if let Some(arr) = non_system.last_mut().and_then(|p| p.get_mut("content")).and_then(|c| c.as_array_mut()) {
+                    if let Some(arr) = non_system
+                        .last_mut()
+                        .and_then(|p| p.get_mut("content"))
+                        .and_then(|c| c.as_array_mut())
+                    {
                         arr.push(block);
                     }
                 } else {
@@ -107,14 +161,20 @@ pub(crate) async fn anthropic_codec_op(
                 non_system.push(json!({ "role": "user", "content": blocks }));
             }
             _ => {
-                let role_str = if m.role == MessageRole::Assistant { "assistant" } else { "user" };
+                let role_str = select(ANTHROPIC_ROLE_NAMES, |r| r.0 == m.role)
+                    .expect("every message role has one Anthropic mapping")
+                    .1;
                 non_system.push(json!({ "role": role_str, "content": m.content }));
             }
         }
     }
 
     let mark_ephemeral_cache = |msg: &mut Value| {
-        if let Some(text) = msg.get("content").and_then(|c| c.as_str()).map(str::to_string) {
+        if let Some(text) = msg
+            .get("content")
+            .and_then(|c| c.as_str())
+            .map(str::to_string)
+        {
             if !text.is_empty() {
                 msg["content"] = json!([{
                     "type": "text",
@@ -161,10 +221,9 @@ pub(crate) async fn anthropic_codec_op(
         "messages": non_system,
     });
     if let Some(eff) = req.endpoint.reasoning_effort.as_deref() {
-        if let Some(budget) = crate::provider_routing_op::map_anthropic_thinking_budget(
-            &req.endpoint.model,
-            eff,
-        ) {
+        if let Some(budget) =
+            crate::provider_routing_op::map_anthropic_thinking_budget(&req.endpoint.model, eff)
+        {
             body["thinking"] = json!({
                 "type": "enabled",
                 "budget_tokens": budget,
@@ -245,8 +304,10 @@ pub(crate) async fn anthropic_codec_op(
         let text = resp.text().await.unwrap_or_default();
         on_event(ModelEvent::Error {
             code: format!("provider.{code}"),
-            message: if text.is_empty() { format!("Anthropic HTTP {code}") } else { text },
-            retryable: code == 429 || code >= 500,
+            message: anthropic_http_error_message(ANTHROPIC_HTTP_ERROR_TEXT, code, &text),
+            retryable: ordered(ANTHROPIC_HTTP_RETRY, |r| (r.0)(code))
+                .expect("Anthropic HTTP retry policy is total")
+                .1,
         });
         return;
     }
@@ -259,97 +320,142 @@ pub(crate) async fn anthropic_codec_op(
         .to_string();
 
     if !content_type.contains("text/event-stream") {
-        let Ok(data) = resp.json::<Value>().await else {
-            on_event(ModelEvent::Error {
-                code: "provider.parse".into(),
-                message: "invalid JSON from /v1/messages".into(),
-                retryable: true,
-            });
-            return;
+        let result = match resp.json::<Value>().await {
+            Ok(data) => {
+                crate::stream_fold_op::fold_anthropic_json_response(&data, &wire_to_internal)
+            }
+            Err(e) => Err(crate::stream_fold_op::invalid(e.to_string())),
         };
-        for ev in crate::stream_fold_op::fold_anthropic_json_response(&data, &wire_to_internal) {
-            on_event(ev);
+        match result {
+            Ok(events) => events.into_iter().for_each(on_event),
+            Err(err) => crate::emit_error(err, on_event),
         }
         return;
     }
 
     let mut acc = crate::stream_fold_op::AnthropicStreamAccumulator::new();
-    let mut buf = String::new();
-    let chunk_idle_timeout = Duration::from_millis(
-        req.endpoint
-            .timeout_ms
-            .unwrap_or(90_000)
-            .clamp(50, 120_000),
-    );
-    let mut stream = resp.bytes_stream();
-
-    loop {
-        let next_chunk = match tokio::time::timeout(chunk_idle_timeout, stream.next()).await {
-            Ok(Some(res)) => res,
-            Ok(None) => break,
-            Err(_) => {
-                on_event(ModelEvent::Error {
-                    code: "provider.stream_idle_timeout".into(),
-                    message: format!(
-                        "Anthropic SSE stream idle timeout after {}s with no bytes received",
-                        chunk_idle_timeout.as_secs()
-                    ),
-                    retryable: true,
-                });
-                return;
-            }
-        };
-        let bytes = match next_chunk {
-            Ok(b) => b,
-            Err(err) => {
-                on_event(ModelEvent::Error {
-                    code: "provider.stream_error".into(),
-                    message: format!("Anthropic SSE stream read error: {err}"),
-                    retryable: true,
-                });
-                return;
-            }
-        };
-        buf.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf = buf[pos + 1..].to_string();
-            let Some(raw) = line.strip_prefix("data:").map(str::trim) else {
-                continue;
-            };
-            if raw.is_empty() || raw == "[DONE]" {
-                continue;
-            }
-            let Ok(evt) = serde_json::from_str::<Value>(raw) else {
-                continue;
-            };
-            if is_first_tool_response_event(&evt) {
+    let result = crate::read_sse(
+        resp,
+        req,
+        |raw| {
+            let evt = serde_json::from_str(raw)
+                .map_err(|e| crate::stream_fold_op::invalid(e.to_string()))?;
+            let events = acc.fold_sse_event(&evt, &wire_to_internal)?;
+            if events
+                .iter()
+                .any(crate::first_response_timeout_op::is_valid_first_response)
+            {
                 first_response.notify();
             }
-            for ev in acc.fold_sse_event(&evt, &wire_to_internal) {
-                on_event(ev);
-            }
+            Ok(events)
+        },
+        &mut on_event,
+    )
+    .await;
+    match result.and_then(|events| Ok((events, acc.into_completed_event()?))) {
+        Ok((events, completed)) => {
+            events.into_iter().for_each(&mut on_event);
+            on_event(completed);
         }
+        Err(err) => crate::emit_error(err, on_event),
     }
-
-    on_event(acc.into_completed_event());
 }
 
-fn is_first_tool_response_event(event: &Value) -> bool {
-    match event.get("type").and_then(Value::as_str) {
-        Some("content_block_start") => event
-            .get("content_block")
-            .and_then(|block| block.get("type"))
-            .and_then(Value::as_str)
-            == Some("tool_use"),
-        Some("content_block_delta") => event
-            .get("delta")
-            .filter(|delta| {
-                delta.get("type").and_then(Value::as_str) == Some("input_json_delta")
-            })
-            .and_then(|delta| delta.get("partial_json"))
-            .and_then(Value::as_str)
-            .is_some_and(|partial| !partial.trim().is_empty()),
-        _ => false,
+#[cfg(test)]
+mod codec_anthropic_http_error_tests {
+    use super::*;
+    use ha_types::{ModelEndpointConfig, ProviderProtocol};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn http_error_event(body: &'static str) -> ModelEvent {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0, "request ended before body");
+                request.extend_from_slice(&chunk[..n]);
+                if let Some(end) = request.windows(4).position(|p| p == b"\r\n\r\n") {
+                    let header = std::str::from_utf8(&request[..end]).unwrap().to_ascii_lowercase();
+                    let size: usize = header.lines().find_map(|line| line.strip_prefix("content-length:"))
+                        .unwrap().trim().parse().unwrap();
+                    if request.len() >= end + 4 + size { break; }
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let req = ModelRequest {
+            endpoint: ModelEndpointConfig {
+                protocol: ProviderProtocol::Anthropic,
+                base_url: format!("http://{address}"),
+                api_key: None,
+                model: "fixture".into(),
+                timeout_ms: Some(5_000),
+                first_response_timeout_ms: 5_000,
+                extra_headers: Default::default(),
+                reasoning_effort: None,
+            },
+            messages: vec![],
+            tools: vec![],
+            stream: false,
+            cache_key: None,
+            session_id: None,
+        };
+        let client = Client::builder().no_proxy().build().unwrap();
+        let mut events = Vec::new();
+        crate::invoke_model_codec(&client, &req, |event| events.push(event)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), server).await.unwrap().unwrap();
+        assert_eq!(events.len(), 1);
+        events.pop().unwrap()
+    }
+
+    #[test]
+    fn changing_only_the_rule_generator_changes_the_same_input_result() {
+        let body = " {\"error\":\"provider error body\"}\n";
+        let original = anthropic_http_error_message(ANTHROPIC_HTTP_ERROR_TEXT, 429, body);
+        let changed_rules: &[(fn(&str) -> bool, fn(u16, &str) -> String)] = &[(
+            |_| true,
+            |code, text| format!("rule {code}: {text}"),
+        )];
+        let changed = anthropic_http_error_message(changed_rules, 429, body);
+        assert_eq!(original, body);
+        assert_ne!(changed, original);
+        assert_eq!(
+            changed,
+            "rule 429:  {\"error\":\"provider error body\"}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn public_codec_preserves_nonempty_http_error_body() {
+        assert_eq!(
+            http_error_event(" {\"error\":\"provider error body\"}\n").await,
+            ModelEvent::Error {
+                code: "provider.429".into(),
+                message: " {\"error\":\"provider error body\"}\n".into(),
+                retryable: true,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn public_codec_formats_empty_http_error_body() {
+        assert_eq!(
+            http_error_event("").await,
+            ModelEvent::Error {
+                code: "provider.429".into(),
+                message: "Anthropic HTTP 429".into(),
+                retryable: true,
+            }
+        );
     }
 }

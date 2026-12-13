@@ -4,7 +4,7 @@
 //! identifiers remain backend details rather than HumanAgent task identities.
 use crate::KernelRuntime;
 use ha_types::{
-    ConsoleAgentRole, FileChangeRecord, KernelError, SandboxMode, SubagentRole, TaskSnapshot,
+    FileChangeRecord, KernelError, SandboxMode, TaskSnapshot,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -48,11 +48,16 @@ mod cli_args;
 mod stream_parse;
 pub use cli_args::*;
 pub use stream_parse::*;
+/// One admitted CLI invocation. Retries keep the same payload and conversation.
+pub(crate) struct AgyRequest {
+    pub cwd: PathBuf,
+    pub readonly: bool,
+    pub payload: String,
+    pub session_path: Option<PathBuf>,
+    pub resume: Option<AgySessionRecord>,
+}
+
 impl KernelRuntime {
-    /// Executes one full Live Run via `agy` CLI, reusing the task's persisted `--conversation` ID
-    /// with incremental user input when eligible (with transparent one-shot fallback to a fresh
-    /// conversation on resume failure), streaming `model.text` updates to Journal and returning
-    /// final response + accurate per-turn token usage.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run_agy_turn(
         self: &Arc<Self>,
@@ -63,162 +68,36 @@ impl KernelRuntime {
         model: &str,
         prompt_mode: &str,
         effort: Option<&str>,
-        system_prompt: &str,
-        user_context_prompt: &str,
-        incremental_prompt: Option<&str>,
+        request: &AgyRequest,
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<AgyTurnOutput, KernelError> {
         let bin = resolve_agy_binary().map_err(KernelError::Invalid)?;
-        let cwd = snap
-            .workspace_cwd
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| self.config.agent_cwd.clone());
-        let cwd_display = cwd.display().to_string();
-
-        let is_readonly_role = (snap.is_design_member() && snap.write_scope.is_empty())
-            || matches!(
-                snap.subagent_role,
-                Some(SubagentRole::Planner | SubagentRole::Reviewer | SubagentRole::Auditor)
-            )
-            || matches!(
-                ConsoleAgentRole::from_agent_key(holder),
-                ConsoleAgentRole::Ceo | ConsoleAgentRole::Memory
-            );
         let is_turbo = self.read_state().sandbox_mode == SandboxMode::Turbo;
-        let port = self.config.port;
-
-        let full_payload = build_agy_prompt_payload(
-            prompt_mode,
-            snap.subagent_role,
-            is_readonly_role,
-            task_id,
-            holder,
-            &cwd_display,
-            port,
-            system_prompt,
-            user_context_prompt,
-        );
-        let session_scope = resolve_agy_session_scope(
-            holder,
-            task_id,
-            snap.parent_task_id.is_some(),
-            snap.subagent_role,
-        );
-        let inc_trimmed = incremental_prompt.map(str::trim).filter(|s| !s.is_empty());
-        let reusable_session = if inc_trimmed.is_some() {
-            load_reusable_agy_session(
-                &self.config.data_root,
-                session_scope,
-                model,
-                prompt_mode,
-                &cwd_display,
-            )
-        } else {
-            None
-        };
-
-        let (out, context_tokens, prior_turns) = if let (Some(rec), Some(inc_msg)) =
-            (reusable_session.as_ref(), inc_trimmed)
-        {
-            let resumed_payload = if rec.last_task_id.as_deref() != Some(task_id) {
-                if prompt_mode == "native" && !is_readonly_role && snap.subagent_role.is_none() {
-                    format!(
-                        "[当前任务 ID: {task_id}，kernel-tool 端点：http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool]\n{inc_msg}"
-                    )
-                } else {
-                    format!("[当前任务 ID: {task_id}]\n{inc_msg}")
-                }
-            } else {
-                inc_msg.to_string()
-            };
-            match self
-                .run_agy_turn_once(
-                    &bin,
-                    &cwd,
-                    task_id,
-                    snap,
-                    holder,
-                    provider_id,
-                    model,
-                    effort,
-                    is_readonly_role,
-                    is_turbo,
-                    prompt_mode,
-                    Some(rec.conversation_id.as_str()),
-                    &resumed_payload,
-                    abort_rx,
-                )
-                .await
-            {
-                Ok((out, ctx_tokens)) => (out, ctx_tokens, rec.turn_count),
-                Err(err) if *abort_rx.borrow() => return Err(err),
-                Err(_) => {
-                    clear_agy_session(&self.config.data_root, session_scope);
-                    let (out, ctx_tokens) = self
-                        .run_agy_turn_once(
-                            &bin,
-                            &cwd,
-                            task_id,
-                            snap,
-                            holder,
-                            provider_id,
-                            model,
-                            effort,
-                            is_readonly_role,
-                            is_turbo,
-                            prompt_mode,
-                            None,
-                            &full_payload,
-                            abort_rx,
-                        )
-                        .await?;
-                    (out, ctx_tokens, 0)
-                }
-            }
-        } else {
-            let (out, ctx_tokens) = self
-                .run_agy_turn_once(
-                    &bin,
-                    &cwd,
-                    task_id,
-                    snap,
-                    holder,
-                    provider_id,
-                    model,
-                    effort,
-                    is_readonly_role,
-                    is_turbo,
-                    prompt_mode,
-                    None,
-                    &full_payload,
-                    abort_rx,
-                )
-                .await?;
-            (out, ctx_tokens, 0)
-        };
-
-        if let Some(ref cid) = out.conversation_id {
-            if !cid.trim().is_empty() {
-                save_agy_session(
-                    &self.config.data_root,
-                    session_scope,
-                    &AgySessionRecord {
-                        conversation_id: cid.clone(),
-                        model: out.effective_model.clone(),
-                        prompt_mode: prompt_mode.to_string(),
-                        cwd: cwd_display,
-                        cumulative_tokens: context_tokens,
-                        turn_count: prior_turns.saturating_add(1),
-                        updated_at: chrono::Utc::now()
-                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                        last_task_id: Some(task_id.to_string()),
-                    },
-                );
-            }
+        let conversation = request.resume.as_ref().map(|r| r.conversation_id.as_str());
+        let (out, context_tokens) = self.run_agy_turn_once(
+            &bin, &request.cwd, task_id, snap, holder, provider_id, model, effort,
+            request.readonly, is_turbo, prompt_mode, conversation, &request.payload, abort_rx,
+        ).await?;
+        if let (Some(path), Some(cid)) = (
+            &request.session_path,
+            out.conversation_id.as_ref().filter(|id| !id.trim().is_empty()),
+        ) {
+            ha_store::write_json_document(path, &AgySessionRecord {
+                conversation_id: cid.clone(),
+                model: out.effective_model.clone(),
+                prompt_mode: prompt_mode.to_string(),
+                cwd: request.cwd.display().to_string(),
+                cumulative_tokens: context_tokens,
+                turn_count: request.resume.as_ref().map_or(0, |r| r.turn_count).saturating_add(1),
+                updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                last_task_id: Some(task_id.to_string()),
+                provider_id: provider_id.to_owned(),
+                readonly: request.readonly,
+            }).unwrap_or_else(|err| {
+                // The CLI has already completed. Replaying it could duplicate tool effects.
+                eprintln!("保存 AGY 会话失败 ({task_id}): {err}");
+            });
         }
-
         Ok(out)
     }
 
@@ -321,7 +200,7 @@ impl KernelRuntime {
         let mut reader = BufReader::new(stdout).lines();
         let mut conversation_id: Option<String> = resume_conversation_id.map(ToString::to_string);
         let mut effective_model = model.to_string();
-        let mut final_response = String::new();
+        let mut final_response = None;
         let mut streamed_text = String::new();
         let mut usage_acc = AgyUsageAccumulator::default();
         let mut result_error: Option<String> = None;
@@ -506,9 +385,8 @@ impl KernelRuntime {
                                         }
                                         let st = res.get("status").and_then(|s| s.as_str()).unwrap_or("");
                                         if st.eq_ignore_ascii_case("SUCCESS") {
-                                            if let Some(resp) = res.get("response").and_then(|r| r.as_str()) {
-                                                final_response = resp.to_string();
-                                            }
+                                            final_response = Some(res.get("response").and_then(|r| r.as_str())
+                                                .unwrap_or_default().to_owned());
                                         } else {
                                             result_error = res
                                                 .get("error")
@@ -532,7 +410,7 @@ impl KernelRuntime {
             }
         }
 
-        let status = child.wait().await.ok();
+        let status = child.wait().await.map_err(|e| KernelError::Invalid(format!("等待 AGY 退出失败 {e}")))?;
         let stderr_text = stderr_handle.await.unwrap_or_default();
         let fallback_latency_ms = started.elapsed().as_millis() as u64;
         for rem_usage in usage_acc.drain_unemitted_usage() {
@@ -541,16 +419,11 @@ impl KernelRuntime {
         if let Some(err_msg) = result_error {
             return Err(KernelError::Invalid(err_msg));
         }
-        if let Some(st) = status {
-            if !st.success() && final_response.trim().is_empty() {
-                let detail = if stderr_text.trim().is_empty() {
-                    format!("AGY 进程异常退出（{st}）")
-                } else {
-                    stderr_text.trim().to_string()
-                };
-                return Err(KernelError::Invalid(detail));
-            }
+        if !status.success() {
+            return Err(KernelError::Invalid(format!("AGY 进程异常退出（{status}）{}", stderr_text.trim())));
         }
+        let final_response = final_response.ok_or_else(||
+            KernelError::Invalid("AGY 输出流缺少成功结束事件".into()))?;
 
         let response_text = if !final_response.trim().is_empty() {
             final_response
@@ -583,7 +456,7 @@ mod tests {
     use super::*;
     use super::cli_args::build_agy_probe_args;
     use ha_operators::retry_op::RetryError;
-    use ha_types::TaskStatus;
+    use ha_types::{SubagentRole, TaskStatus};
     use ha_config::{resolve_kernel_config, ConfigOverrides, ProviderPoolEntry};
     use ha_operators::task_ops::TaskCreateInput;
 
@@ -621,6 +494,7 @@ mod tests {
 
     #[test]
     fn should_auto_close_respects_kernel_tool_transitions_and_live_children() {
+        use ha_operators::fsm::object_coupling_table::{output_disposition, OutputDisposition};
         let dir = std::env::temp_dir().join(format!(
             "ha-agy-close-test-{}",
             uuid::Uuid::new_v4().simple()
@@ -646,12 +520,12 @@ mod tests {
         snap.status = TaskStatus::Running;
         snap.current_owner = Some("gp-mvp:ceo".to_string());
 
-        assert!(should_auto_close_after_agy_turn(&snap, "gp-mvp:ceo", false));
-        assert!(!should_auto_close_after_agy_turn(&snap, "gp-mvp:ceo", true));
+        assert_eq!(output_disposition(&snap, "gp-mvp:ceo", false), OutputDisposition::CheckAuthority);
+        assert_eq!(output_disposition(&snap, "gp-mvp:ceo", true), OutputDisposition::FinishDelegated);
 
         let mut handed_off = snap.clone();
         handed_off.current_owner = Some("proj-a:explicit".to_string());
-        assert!(!should_auto_close_after_agy_turn(&handed_off, "gp-mvp:ceo", false));
+        assert_eq!(output_disposition(&handed_off, "gp-mvp:ceo", false), OutputDisposition::Preserve);
 
         for non_closing_status in [
             TaskStatus::Waiting,
@@ -663,7 +537,8 @@ mod tests {
         ] {
             let mut s = snap.clone();
             s.status = non_closing_status;
-            assert!(!should_auto_close_after_agy_turn(&s, "gp-mvp:ceo", false));
+            assert_eq!(output_disposition(&s, "gp-mvp:ceo", false), OutputDisposition::Preserve);
+            assert_eq!(output_disposition(&s, "gp-mvp:ceo", true), OutputDisposition::Preserve);
         }
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -858,6 +733,8 @@ mod tests {
         );
 
         let rec = AgySessionRecord {
+            provider_id: "test-agy".into(),
+            readonly: true,
             conversation_id: "cid-abc".into(),
             model: "gemini-4-hydrogen-medium".into(),
             prompt_mode: "native".into(),
@@ -867,46 +744,43 @@ mod tests {
             updated_at: "2026-12-06T00:00:00Z".into(),
             last_task_id: Some("task-1".into()),
         };
-        save_agy_session(&dir, ceo_scope, &rec);
+        let path = agy_session_path(&dir, ceo_scope);
+        ha_store::write_json_document(&path, &rec).unwrap();
 
         // Next task on the same CEO agent resolves to the same persistent Agent scope and reuses cid-abc.
         let ceo_next_task_scope = resolve_agy_session_scope("global:ceo", "task-2", false, None);
         let loaded = load_reusable_agy_session(
-            &dir,
-            ceo_next_task_scope,
+            &agy_session_path(&dir, ceo_next_task_scope),
             "gemini-4-hydrogen-medium",
             "native",
             "/tmp/repo",
-        );
+            "test-agy",
+            true,
+        ).unwrap();
         assert_eq!(loaded, Some(rec.clone()));
 
-        // Model/mode/cwd drift must rotate (return None).
-        assert_eq!(
-            load_reusable_agy_session(&dir, ceo_scope, "claude-opus-5-5-medium", "native", "/tmp/repo"),
-            None
-        );
-        assert_eq!(
-            load_reusable_agy_session(&dir, ceo_scope, "gemini-4-hydrogen-medium", "humanagent", "/tmp/repo"),
-            None
-        );
-        assert_eq!(
-            load_reusable_agy_session(&dir, ceo_scope, "gemini-4-hydrogen-medium", "native", "/tmp/other"),
-            None
-        );
+        for (model, mode, cwd, provider, readonly) in [
+            ("claude-opus-5-5-medium", "native", "/tmp/repo", "test-agy", true),
+            (rec.model.as_str(), "humanagent", "/tmp/repo", "test-agy", true),
+            (&rec.model, "native", "/tmp/other", "test-agy", true),
+            (&rec.model, "native", "/tmp/repo", "other", true),
+            (&rec.model, "native", "/tmp/repo", "test-agy", false),
+        ] {
+            assert_eq!(load_reusable_agy_session(&path, model, mode, cwd, provider, readonly).unwrap(), None);
+        }
+        assert!(matches!(agy_session_policy(true), AgySessionPolicy::Isolated));
+        assert!(matches!(agy_session_policy(false), AgySessionPolicy::Reusable));
 
-        // Reaching token limit must rotate.
-        let over = AgySessionRecord {
-            cumulative_tokens: AGY_SESSION_COMPACT_TOKEN_LIMIT,
-            ..rec
-        };
-        save_agy_session(&dir, ceo_scope, &over);
-        assert_eq!(
-            load_reusable_agy_session(&dir, ceo_scope, "gemini-4-hydrogen-medium", "native", "/tmp/repo"),
-            None
-        );
+        // Capacity is a request property, not a fixed session expiry.
+        let budget = ha_operators::context_op::budget::Budget::for_window(64_000, 0, &[]);
+        assert!(budget.admits_resume(rec.cumulative_tokens, "next"));
+        assert!(!budget.admits_resume(budget.trigger as u64, "next"));
 
         clear_agy_session(&dir, ceo_scope);
         assert!(!agy_session_path(&dir, ceo_scope).exists());
+        assert!(load_reusable_agy_session(&path, &rec.model, "native", &rec.cwd, "test-agy", true).unwrap().is_none());
+        std::fs::write(&path, b"{").unwrap();
+        assert!(load_reusable_agy_session(&path, &rec.model, "native", &rec.cwd, "test-agy", true).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

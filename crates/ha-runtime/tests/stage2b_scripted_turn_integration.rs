@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 async fn spawn_scripted_responses_sse_server(
     file_a: String,
     file_b: String,
+    sticky_round: Arc<AtomicUsize>,
 ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -28,6 +29,7 @@ async fn spawn_scripted_responses_sse_server(
             };
             let r = round.fetch_add(1, Ordering::SeqCst);
             let seen = Arc::clone(&seen_clone);
+            let sticky = Arc::clone(&sticky_round);
             let fa = file_a.clone();
             let fb = file_b.clone();
 
@@ -50,6 +52,9 @@ async fn spawn_scripted_responses_sse_server(
                             let hdr = String::from_utf8_lossy(&buf[..pos]);
                             for line in hdr.lines() {
                                 if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("x-codex-turn-state") && v.trim() == "step-one" {
+                                        sticky.store(r + 1, Ordering::SeqCst);
+                                    }
                                     if k.eq_ignore_ascii_case("content-length") {
                                         content_len = v.trim().parse().unwrap_or(0);
                                     }
@@ -136,7 +141,7 @@ async fn spawn_scripted_responses_sse_server(
                 };
 
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nx-codex-turn-state: step-one\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     sse_payload.len(),
                     sse_payload
                 );
@@ -168,9 +173,11 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     std::fs::write(&file_a, "ALPHA_CONTENT_2B").unwrap();
     std::fs::write(&file_b, "BETA_CONTENT_2B").unwrap();
 
+    let sticky_round = Arc::new(AtomicUsize::new(0));
     let (base_url, seen_bodies, srv_handle) = spawn_scripted_responses_sse_server(
         file_a.display().to_string(),
         file_b.display().to_string(),
+        Arc::clone(&sticky_round),
     )
     .await;
 
@@ -338,6 +345,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         .collect();
     assert_eq!(task_bodies.len(), 6, "this task must send four primary attempts and two success rounds");
     let round2_body = task_bodies[5];
+    assert_eq!(sticky_round.load(Ordering::SeqCst), 6, "the tool step lost the admitted provider state");
     for request in &task_bodies {
         assert!(request.contains("history-1!"));
         assert!(!request.contains("proof-1!"));

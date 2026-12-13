@@ -395,6 +395,7 @@ dependencies = [
 name = "ha-operators"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "chrono",
  "futures-util",
  "ha-code-intel",
@@ -414,6 +415,7 @@ dependencies = [
 name = "ha-runtime"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "chrono",
  "ha-config",
  "ha-operators",

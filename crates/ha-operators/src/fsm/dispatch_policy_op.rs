@@ -22,7 +22,7 @@ use ha_types::{
     ConsoleAgentRole, DispatchPurpose, DispatchPurposeKind, SubagentRole, TaskKind,
     TaskSnapshot, TaskStage, TaskStatus, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use routecodex_v3_fsm::select;
+use crate::table_rows::select;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchPurposePolicyRow {
@@ -73,7 +73,7 @@ pub const DISPATCH_PURPOSE_POLICY_TABLE: &[DispatchPurposePolicyRow] = &[
 ];
 
 pub fn lookup_dispatch_purpose_policy(kind: DispatchPurposeKind) -> &'static DispatchPurposePolicyRow {
-    select(&DISPATCH_PURPOSE_POLICY_TABLE, |r| r.kind == kind)
+    select(DISPATCH_PURPOSE_POLICY_TABLE, |r| r.kind == kind)
         .expect("DISPATCH_PURPOSE_POLICY_TABLE must cover all DispatchPurposeKind variants")
 }
 
@@ -120,7 +120,7 @@ pub const SUBAGENT_ROLE_DISPATCH_TABLE: &[SubagentRoleDispatchRow] = &[
 ];
 
 pub fn lookup_subagent_role_dispatch(role: SubagentRole) -> Option<&'static SubagentRoleDispatchRow> {
-    select(&SUBAGENT_ROLE_DISPATCH_TABLE, |r| r.role == role)
+    select(SUBAGENT_ROLE_DISPATCH_TABLE, |r| r.role == role)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -277,7 +277,7 @@ pub fn lookup_admission_by_wire_kind(raw: &str) -> Option<&'static SwarmDispatch
     // exact serde representation of `Dev` (`TaskKind::Coding`), while fuzzy `"task"` and
     // legacy gate-tier synonyms (`"small"`, `"minor"`, `"light"`) are strictly rejected.
     let key = if norm == "coding" { "dev" } else { norm.as_str() };
-    select(&SWARM_DISPATCH_ADMISSION_TABLE, |row| row.wire_name == key)
+    select(SWARM_DISPATCH_ADMISSION_TABLE, |row| row.wire_name == key)
 }
 
 pub fn lookup_admission_by_task_kind(task_kind: TaskKind) -> &'static SwarmDispatchAdmissionRow {
@@ -999,7 +999,7 @@ pub const DISPATCH_RESPONSE_TABLE: &[DispatchResponseRow] = &[
 ];
 
 pub fn dispatch_next_action_hint(caller_role: ConsoleAgentRole) -> Option<&'static str> {
-    select(&DISPATCH_RESPONSE_TABLE, |r| r.caller_role == caller_role)
+    select(DISPATCH_RESPONSE_TABLE, |r| r.caller_role == caller_role)
         .and_then(|r| r.next_action_hint)
 }
 
@@ -1017,7 +1017,7 @@ mod tests {
             TaskKind::Coding,
             TaskKind::Work,
         ] {
-            let defaults = routecodex_v3_fsm::matching(&SWARM_DISPATCH_ADMISSION_TABLE, |row| {
+            let defaults = crate::table_rows::matching(SWARM_DISPATCH_ADMISSION_TABLE, |row| {
                 row.task_kind == task_kind && row.default_for_task_kind
             });
             assert_eq!(

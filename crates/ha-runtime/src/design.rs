@@ -972,6 +972,9 @@ impl KernelRuntime {
         user_prompt: &str,
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Result<(String, String), String> {
+        if *abort_rx.borrow() {
+            return Err("已由用户手动取消".to_string());
+        }
         let doc_path = session
             .doc_path
             .clone()
@@ -1107,98 +1110,17 @@ impl KernelRuntime {
             .map(|s| matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped))
             .unwrap_or(false);
 
-        if failed && combined_out.trim().is_empty() {
-            return Err(last_error.unwrap_or_else(|| "推理任务执行失败".to_string()));
-        }
         if let Some(err) = last_error {
-            if failed {
-                return Err(err);
-            }
+            return Err(err);
+        }
+        if failed {
+            return Err(format!("Design 推理任务 {task_id} 执行失败"));
         }
         if combined_out.trim().is_empty() {
             return Err(format!("{} ({}) 返回了空内容", participant.name, participant.model));
         }
 
         Ok((task_id, combined_out))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn run_design_member_with_retry(
-        self: &Arc<Self>,
-        design_id: &str,
-        session: &DesignSession,
-        participant: &DesignParticipant,
-        round: u32,
-        is_author: bool,
-        system_prompt: &str,
-        user_prompt: &str,
-        abort_rx: &mut watch::Receiver<bool>,
-    ) -> Result<(String, String), String> {
-        let mut last_err = String::new();
-        for attempt in 1..=ha_operators::fsm::DESIGN_MAX_RETRY_ATTEMPTS {
-            if *abort_rx.borrow() {
-                return Err("已由用户手动取消".to_string());
-            }
-            match self
-                .run_design_member_via_kernel_task(
-                    session,
-                    participant,
-                    round,
-                    is_author,
-                    system_prompt,
-                    user_prompt,
-                    abort_rx,
-                )
-                .await
-            {
-                Ok(ok_res) => return Ok(ok_res),
-                Err(err) => {
-                    last_err = err;
-                }
-            }
-            if *abort_rx.borrow() {
-                return Err(last_err);
-            }
-            let err_kind = ha_operators::fsm::classify_error_kind("", &last_err);
-            let (wait_secs, effective_max) = match ha_operators::fsm::evaluate_retry_policy(
-                err_kind, attempt, false, true,
-            ) {
-                ha_operators::fsm::ErrorRetryDecision::Abort
-                | ha_operators::fsm::ErrorRetryDecision::StopNoRetry => {
-                    return Err(last_err);
-                }
-                ha_operators::fsm::ErrorRetryDecision::Exhausted { max_attempts } => {
-                    return Err(format!("连续 {} 次重试后仍失败：{}", max_attempts, last_err));
-                }
-                ha_operators::fsm::ErrorRetryDecision::Retry {
-                    delay_secs,
-                    max_attempts,
-                } => (delay_secs, max_attempts),
-            };
-            if let Ok(mut live) = self.get_design_session(design_id) {
-                live.status_message = Some(format!(
-                    "第 {} 轮：{} ({}) 出现错误，{}s 后自动进行第 {}/{} 次退避重试… 原因：{}",
-                    round,
-                    participant.name,
-                    participant.model,
-                    wait_secs,
-                    attempt + 1,
-                    effective_max,
-                    last_err
-                ));
-                live.updated_at = chrono::Utc::now().to_rfc3339();
-                self.persist_and_broadcast_design(&live, "design.updated");
-            }
-            tokio::select! {
-                _ = abort_rx.changed() => {
-                    if *abort_rx.borrow() {
-                        return Err("已由用户手动取消".to_string());
-                    }
-                }
-                _ = tokio::time::sleep(std::time::Duration::from_secs(wait_secs)) => {}
-            }
-        }
-        Err(last_err)
     }
 
     async fn run_design_session_loop(
@@ -1346,8 +1268,7 @@ impl KernelRuntime {
 
                 let (sys_prompt, user_prompt) = build_author_prompts(&session, round_num, &author);
                 let author_res = self
-                    .run_design_member_with_retry(
-                        design_id,
+                    .run_design_member_via_kernel_task(
                         &session,
                         &author,
                         round_num,
@@ -1522,8 +1443,7 @@ impl KernelRuntime {
                 }
 
                 let res = self
-                    .run_design_member_with_retry(
-                        design_id,
+                    .run_design_member_via_kernel_task(
                         &sess_before,
                         rev,
                         round_num,

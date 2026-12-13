@@ -8,14 +8,49 @@ mod backend_dispatch;
 mod http_sse;
 
 impl KernelRuntime {
-    /// Single model execution gateway for non-streaming / auxiliary model calls (`BUG-0021`:
-    /// intake routing, mid-turn context compaction, provider health probes).
-    /// Enforces startup inference gate, unified retry, and provider health accounting at one exit.
+    fn record_turn_retry(
+        &self,
+        task_id: &str,
+        attempt: usize,
+        delay_ms: u64,
+        err: &RetryError,
+    ) -> Result<(), RetryError> {
+        let mut receipt = BTreeMap::from([
+            ("attempt".to_string(), json!(attempt)),
+            ("maxRetries".into(), json!(ha_operators::retry_op::MAX_TRANSIENT_RETRIES)),
+            ("delayMs".into(), json!(delay_ms)),
+            ("errorCode".into(), json!(err.code)),
+            ("errorKind".into(), json!(ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message))),
+            ("error".into(), json!(err.message)),
+        ]);
+        self.store.append(&self.store.journal_path(task_id), "task.retry", receipt.clone())
+            .map_err(|e| RetryError {
+                code: "retry.journal".into(),
+                message: e.to_string(),
+                retryable: false,
+            })?;
+        receipt.insert("taskId".into(), json!(task_id));
+        self.broadcast_update("task.retry", json!(receipt));
+        Ok(())
+    }
+
+    /// Standalone calls (e.g. intake) have no live task to charge.
     pub async fn invoke_model_single_turn(
         &self,
         req: &ModelRequest,
-        max_retries: usize,
+        provider_id: &str,
         purpose: &str,
+    ) -> Result<(String, Option<ModelUsage>), RetryError> {
+        self.invoke_auxiliary_model(req, provider_id, purpose, None, &mut RetryBudget::default()).await
+    }
+
+    pub(super) async fn invoke_auxiliary_model(
+        &self,
+        req: &ModelRequest,
+        provider_id: &str,
+        purpose: &str,
+        task_id: Option<&str>,
+        retries: &mut RetryBudget,
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
         if purpose != "intake" && self.get_startup_inference_gate().paused {
             return Err(RetryError {
@@ -36,9 +71,10 @@ impl KernelRuntime {
         }
         let client = self.client.clone();
         let t0 = std::time::Instant::now();
-        let res = run_with_retry(
-            max_retries,
+        let res = run_with_retry_budget(
+            retries,
             2_000,
+            None,
             |_| {
                 let c = client.clone();
                 let r = req.clone();
@@ -68,32 +104,21 @@ impl KernelRuntime {
                     }
                 }
             },
-            |_, _, _| {},
+            |attempt, delay, err| task_id.map_or(Ok(()), |id| {
+                self.record_turn_retry(id, attempt, delay, err)
+            }),
         )
         .await;
         let elapsed_ms = t0.elapsed().as_millis() as u64;
-        let provider_id = self.config.default_provider_id.clone().unwrap_or_default();
-        if !provider_id.is_empty() {
-            match &res {
-                Ok(_) => {
-                    let _ = self.record_provider_outcome(
-                        &provider_id,
-                        true,
-                        elapsed_ms,
-                        Some(&req.endpoint.model),
-                        None,
-                    );
-                }
-                Err(e) => {
-                    let _ = self.record_provider_outcome(
-                        &provider_id,
-                        false,
-                        elapsed_ms,
-                        Some(&req.endpoint.model),
-                        Some(&e.message),
-                    );
-                }
-            }
+        let error = res.as_ref().err();
+        if !error.is_some_and(|err| err.code == "task.aborted") {
+            self.record_provider_outcome(
+                provider_id,
+                res.is_ok(),
+                elapsed_ms,
+                Some(&req.endpoint.model),
+                error.map(|err| err.message.as_str()),
+            );
         }
         res
     }
@@ -111,8 +136,13 @@ impl KernelRuntime {
         // to upstream LLMs stays byte-stable across steps (preserving Prompt KV Cache!).
         let tool_policy = self.turn_tool_policy(role, Some(snap));
 
-        let (mut messages, layout) =
-            self.assemble_turn_context(task_id, snap, holder, role);
+        let (mut messages, layout) = match self.assemble_turn_context(task_id, snap, holder, role) {
+            Ok(context) => context,
+            Err(err) => {
+                self.report_turn_failure(task_id, "context.input_source", &err.to_string());
+                return None;
+            }
+        };
         let journal_len_at_start = layout.journal_len;
 
         // Honor task-level exponential error backoff before hitting providers again

@@ -1,8 +1,8 @@
 ---
 module: swarm-dispatch-admission
 mode: manual
-updated_at: 2026-12-13T14:37:58.154504+00:00
-verified_commit: 1e925c906cf28dbb5f360a2540e3cee09208fd81
+updated_at: 2026-12-13T16:56:02.413623+00:00
+verified_commit: 38a27f0f6267fef4948a2b776e08bbc58d719587
 source_paths:
   - crates/ha-operators/src/fsm/dispatch_policy_op.rs
 ---

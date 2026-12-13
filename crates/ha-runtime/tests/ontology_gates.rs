@@ -2756,6 +2756,10 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
     }
 
     // 5) Non-explicit turn.end(summary) records summary on root ticket and NEVER posts "assistant" into Explicit user chat
+    // Stopping the workers can wake a new implicit turn. Its caller must
+    // present the current grant, not the grant that spawned those workers.
+    let imp_snap = rt.store.rebuild_task_snapshot(&imp_tid).unwrap();
+    assert_eq!(imp_snap.current_owner.as_deref(), Some(implicit_key.as_str()));
     let before_exp_chat = rt.read_chat_history(Some(&explicit_key)).len();
     let mut good_end = std::collections::BTreeMap::new();
     good_end.insert("outcome".into(), serde_json::json!("succeeded"));
@@ -2777,7 +2781,7 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
         )
         .await
         .unwrap();
-    assert!(good_res.ok, "turn.end with non-empty summary must succeed");
+    assert!(good_res.ok, "turn.end with non-empty summary must succeed: {}", good_res.output);
     let after_exp_chat = rt.read_chat_history(Some(&explicit_key));
     assert!(
         !after_exp_chat.iter().skip(before_exp_chat).any(|m| {

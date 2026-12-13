@@ -37,8 +37,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install the pinned AppSDK Table Engine v1 CLI
-        run: python3 scripts/install-appsdk-table-engine.py
+      - name: Install AppSDK, DAGpipe and Chromium
+        run: bash scripts/install-ci-tools.sh
 
       - name: Run affected-module CI
         run: |

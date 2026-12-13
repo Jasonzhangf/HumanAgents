@@ -1,8 +1,4 @@
-//! HumanAgent FSM type projection over the shared RouteCodex table engine.
-//!
-//! Matching and single-result decisions live in the pinned `appsdk-table-engine` dependency.
-//! This module keeps the existing HumanAgent transition-row shape and projects
-//! its results into the existing `EnabledOp` contract.
+//! HumanAgent transition rows and projections for the shared table engine.
 
 use super::EnabledOp;
 
@@ -34,9 +30,7 @@ where
     all_ops
         .iter()
         .map(|&op| {
-            if routecodex_v3_fsm::find_rule(rules, |rule| rule.from == state && rule.op == op)
-                .is_ok_and(|rule| rule.is_some())
-            {
+            if table_is_op_enabled(state, op, rules) {
                 EnabledOp::allow(op)
             } else {
                 EnabledOp::deny(op, deny_reason(state, op))
@@ -57,10 +51,15 @@ where
     Op: Copy + Eq,
     F: Fn(S, Op) -> &'static str,
 {
-    routecodex_v3_fsm::find_rule(rules, |rule| rule.from == state && rule.op == op)
-        .map_err(|error| error.to_string())?
-        .map(|rule| rule.to)
-        .ok_or_else(|| deny_reason(state, op).to_string())
+    transition(state, op, rules)?.ok_or_else(|| deny_reason(state, op).to_string())
+}
+
+fn transition<S: Copy + Eq, Op: Copy + Eq>(
+    state: S,
+    op: Op,
+    rules: &[TransitionRule<S, Op>],
+) -> Result<Option<S>, &'static str> {
+    appsdk_table_engine::find_rule(rules, |r| r.from == state && r.op == op).map(|row| row.map(|r| r.to))
 }
 
 /// Reports enabled only when the shared engine finds one unambiguous row.
@@ -69,8 +68,7 @@ pub fn table_is_op_enabled<S: Copy + Eq, Op: Copy + Eq>(
     op: Op,
     rules: &[TransitionRule<S, Op>],
 ) -> bool {
-    routecodex_v3_fsm::find_rule(rules, |rule| rule.from == state && rule.op == op)
-        .is_ok_and(|rule| rule.is_some())
+    matches!(transition(state, op, rules), Ok(Some(_)))
 }
 
 /// Checks registration and uses the shared selector to reject duplicate keys.
@@ -96,10 +94,12 @@ where
         if !all_ops.contains(&rule.op) {
             return Err(format!("rule[{idx}]: unregistered op {:?}", rule.op));
         }
-        routecodex_v3_fsm::find_rule(&rules[..=idx], |previous| {
-            previous.from == rule.from && previous.op == rule.op
-        })
-        .map_err(str::to_string)?;
+        if !table_is_op_enabled(rule.from, rule.op, rules) {
+            return Err(format!(
+                "rule[{idx}]: duplicate transition key ({:?}, {:?})",
+                rule.from, rule.op
+            ));
+        }
     }
     Ok(())
 }
@@ -183,6 +183,17 @@ mod tests {
     enum O {
         Go,
         Reset,
+    }
+
+    #[test]
+    fn ambiguous_transition_is_neither_advertised_nor_executable() {
+        let rows = [
+            TransitionRule::new(S::A, O::Go, S::B),
+            TransitionRule::new(S::A, O::Go, S::Unknown),
+        ];
+        assert!(!table_is_op_enabled(S::A, O::Go, &rows));
+        assert!(!table_enabled_operations(S::A, &[O::Go], &rows, |_, _| "denied")[0].enabled);
+        assert!(table_evaluate_transition(S::A, O::Go, &rows, |_, _| "denied").is_err());
     }
 
     #[test]

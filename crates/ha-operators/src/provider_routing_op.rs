@@ -40,9 +40,7 @@ pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
 /// `memory_review`, `worker`, `ceo`, `explicit`, `implicit`, `memory`, or `patrol`).
 pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
     if let Some(dp) = snap.dispatch_purpose.as_ref() {
-        if let Some(rk) = DISPATCH_PURPOSE_ROUTING_TABLE
-            .iter()
-            .find(|r| r.purpose_kind == dp.kind)
+        if let Some(rk) = crate::table_rows::select(DISPATCH_PURPOSE_ROUTING_TABLE, |r| r.purpose_kind == dp.kind)
             .and_then(|r| r.role_routing_key)
         {
             return rk;
@@ -103,57 +101,19 @@ pub fn resolve_next_fallback_provider_spec(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("on_failure");
-    if strategy.eq_ignore_ascii_case("disabled") || strategy.eq_ignore_ascii_case("none") {
-        return None;
-    }
-
-    let is_tried = |canon: &str| -> bool {
-        tried_providers
-            .iter()
-            .any(|t| canonical_provider_id(t) == canon)
-    };
-    let is_enabled = |canon: &str| -> bool {
-        provider_pool
-            .iter()
-            .any(|(k, e)| canonical_provider_id(k) == canon && e.enabled)
-    };
-
-    // 1. Explicit role fallback_providers list (configured only).
-    for item in &role_cfg.fallback_providers {
-        let trimmed = item.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let (raw_p, raw_m) = match trimmed.split_once('/') {
-            Some((p, m)) => (p.trim(), Some(m.trim()).filter(|s| !s.is_empty()).map(ToString::to_string)),
-            None => (trimmed, None),
-        };
-        let canon = canonical_provider_id(raw_p).to_string();
-        if !canon.is_empty() && !is_tried(&canon) && (provider_pool.is_empty() || is_enabled(&canon)) {
-            return Some((canon, raw_m));
-        }
-    }
-
-    // 2. Explicit role legacy single fallback_provider (configured only).
-    if let Some(fp) = role_cfg
-        .fallback_provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let canon = canonical_provider_id(fp).to_string();
-        if !is_tried(&canon) && (provider_pool.is_empty() || is_enabled(&canon)) {
-            let fm = role_cfg
-                .fallback_model
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            return Some((canon, fm));
-        }
-    }
-
-    None
+    // The ordered provider list and the configured legacy entry form one table.
+    let rows: Vec<_> = role_cfg.fallback_providers.iter().map(|item| {
+        let (p, model) = item.trim().split_once('/').map_or((item.as_str(), None), |(p, m)| (p, Some(m)));
+        (p, model)
+    }).chain(role_cfg.fallback_provider.as_deref().map(|p| (p, role_cfg.fallback_model.as_deref())))
+      .map(|(p, m)| (canonical_provider_id(p.trim()), m.map(str::trim).filter(|m| !m.is_empty())))
+      .collect();
+    appsdk_table_engine::decide(&rows, appsdk_table_engine::Mode::Ordered, |(id, _)| {
+        !strategy.eq_ignore_ascii_case("disabled") && !strategy.eq_ignore_ascii_case("none")
+            && !id.is_empty()
+            && !tried_providers.iter().any(|t| canonical_provider_id(t) == *id)
+            && (provider_pool.is_empty() || provider_pool.iter().any(|(k, e)| canonical_provider_id(k) == *id && e.enabled))
+    }, |(id, model)| Ok((id.to_string(), model.map(str::to_owned)))).ok()?.pop()
 }
 
 /// Resolves the effective model for a target `ProviderPoolEntry` without leaking another
@@ -172,48 +132,22 @@ pub fn resolve_model_for_provider_entry(
         v.map(str::trim).filter(|s| !s.is_empty())
     }
 
-    // 1. Explicit per-task or failover `model_override` always takes highest priority.
-    if let Some(ov) = clean(snap_model_override) {
-        return Some(ov.to_string());
-    }
-
-    let entry_canon = canonical_provider_id(&entry.id);
-    let default_provider_canon = clean(default_provider_id)
-        .map(canonical_provider_id)
-        .unwrap_or("rcc-responses");
-    let model_supported_by_entry = |m: &str| -> bool {
-        entry.models.is_empty() || entry.models.iter().any(|cand| cand == m)
+    let entry_id = canonical_provider_id(&entry.id);
+    let default_id = clean(default_provider_id).map(canonical_provider_id).unwrap_or("rcc-responses");
+    let explicit_role = clean(role_provider).map(canonical_provider_id);
+    let switched = clean(snap_provider_override).is_some_and(|id| canonical_provider_id(id) != default_id);
+    let role_matches = explicit_role.map_or(!switched && entry_id == default_id, |id| id == entry_id);
+    let listed = |model: &str| entry.models.iter().any(|m| m == model);
+    enum Source { Task, Role, Default, Provider, Catalog }
+    const ORDER: &[Source] = &[Source::Task, Source::Role, Source::Default, Source::Provider, Source::Catalog];
+    let value = |source: &Source| match source {
+        Source::Task => clean(snap_model_override),
+        Source::Role => clean(role_model).filter(|m| listed(m) || (role_matches && entry.models.is_empty())),
+        Source::Default => clean(default_model_id).filter(|m| entry_id == default_id && (entry.models.is_empty() || listed(m))),
+        Source::Provider => clean(entry.model.as_deref()),
+        Source::Catalog => entry.models.first().map(String::as_str),
     };
-
-    // 2. Role-configured model only applies if it belongs to this provider (or is in its model catalog).
-    if let Some(rm) = clean(role_model) {
-        let role_matches_entry = match clean(role_provider) {
-            Some(rp) => canonical_provider_id(rp) == entry_canon,
-            None => {
-                let switched_away = clean(snap_provider_override)
-                    .map(|sp| canonical_provider_id(sp) != default_provider_canon)
-                    .unwrap_or(false);
-                !switched_away && entry_canon == default_provider_canon
-            }
-        };
-        if (role_matches_entry && model_supported_by_entry(rm))
-            || (!entry.models.is_empty() && entry.models.iter().any(|cand| cand == rm))
-        {
-            return Some(rm.to_string());
-        }
-    }
-
-    // 3. Global default model only applies when targeting the global default provider.
-    if let Some(dm) = clean(default_model_id) {
-        if entry_canon == default_provider_canon && model_supported_by_entry(dm) {
-            return Some(dm.to_string());
-        }
-    }
-
-    // 4. Provider entry's own configured model, then first catalog entry.
-    clean(entry.model.as_deref())
-        .map(ToString::to_string)
-        .or_else(|| entry.models.first().cloned())
+    crate::table_rows::ordered(ORDER, |s| value(s).is_some()).and_then(value).map(str::to_owned)
 }
 
 /// Normalizes a configured thinking effort string into the canonical 1:1 slot set:

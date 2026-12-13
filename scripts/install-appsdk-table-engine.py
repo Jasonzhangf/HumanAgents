@@ -9,7 +9,7 @@ import tomllib
 
 root = pathlib.Path(__file__).resolve().parent.parent
 manifest = tomllib.loads((root / "Cargo.toml").read_text())
-dependency = manifest["workspace"]["dependencies"]["appsdk_table_engine"]
+dependency = manifest["workspace"]["dependencies"]["appsdk-table-engine"]
 subprocess.run(
     [
         "cargo",
@@ -21,7 +21,7 @@ subprocess.run(
         "--bin",
         "appsdk-table-engine",
         "--locked",
-        dependency["package"],
+        dependency.get("package", "appsdk-table-engine"),
     ],
     check=True,
 )

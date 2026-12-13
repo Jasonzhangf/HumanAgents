@@ -21,6 +21,50 @@ pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
 pub const MAX_TRANSIENT_RETRIES: usize = 10;
 pub const TRANSIENT_RETRIES_BEFORE_FAILOVER: usize = 3;
 
+/// One submission owns this budget. A new model step or an auxiliary call
+/// borrows the same counter, including for its backoff ordinal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryBudget {
+    used: usize,
+    limit: usize,
+}
+
+impl Default for RetryBudget {
+    fn default() -> Self {
+        Self { used: 0, limit: MAX_TRANSIENT_RETRIES }
+    }
+}
+
+impl RetryBudget {
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
+    pub fn exhausted(&self) -> bool {
+        self.used >= self.limit
+    }
+
+    pub(crate) fn consume(&mut self) -> Option<usize> {
+        self.admit(true)
+    }
+
+    fn admit(&mut self, retryable: bool) -> Option<usize> {
+        const ADMITTED: &[(bool, bool)] = &[(true, false)];
+        appsdk_table_engine::authorize(ADMITTED, |row| *row == (retryable, self.exhausted()),
+            |_| true, "retry denied", |_| Ok(())).ok()?;
+        self.used += 1;
+        Some(self.used)
+    }
+}
+
+pub fn retry_delay_ms(attempt: usize, base_delay_ms: u64) -> u64 {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    compute_backoff_delay_ms(attempt, base_delay_ms, DEFAULT_MAX_BACKOFF_MS, seed)
+}
+
 /// Computes capped exponential backoff with +/-20% jitter.
 /// `attempt` is 1-based (`1, 2, 3, ...`).
 pub fn compute_backoff_delay_ms(
@@ -64,8 +108,8 @@ where
 pub async fn run_with_retry_cancelable<T, F, Fut, OnRetry>(
     max_retries: usize,
     base_delay_ms: u64,
-    mut abort_rx: Option<watch::Receiver<bool>>,
-    mut op: F,
+    abort_rx: Option<watch::Receiver<bool>>,
+    op: F,
     mut on_retry: OnRetry,
 ) -> Result<T, RetryError>
 where
@@ -73,12 +117,30 @@ where
     Fut: Future<Output = Result<T, RetryError>>,
     OnRetry: FnMut(usize, u64, &RetryError),
 {
+    let mut budget = RetryBudget { used: 0, limit: max_retries };
+    run_with_retry_budget(&mut budget, base_delay_ms, abort_rx, op, |attempt, delay, err| {
+        on_retry(attempt, delay, err);
+        Ok(())
+    }).await
+}
+
+pub async fn run_with_retry_budget<T, F, Fut, OnRetry>(
+    budget: &mut RetryBudget,
+    base_delay_ms: u64,
+    mut abort_rx: Option<watch::Receiver<bool>>,
+    mut op: F,
+    mut on_retry: OnRetry,
+) -> Result<T, RetryError>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: Future<Output = Result<T, RetryError>>,
+    OnRetry: FnMut(usize, u64, &RetryError) -> Result<(), RetryError>,
+{
     let aborted_err = || RetryError {
         code: "task.aborted".into(),
         message: "task cancelled".into(),
         retryable: false,
     };
-    let mut attempt = 0usize;
     loop {
         if abort_rx.as_ref().map(|rx| *rx.borrow()).unwrap_or(false) {
             return Err(aborted_err());
@@ -93,31 +155,20 @@ where
                         }
                     }
                 } => return Err(aborted_err()),
-                res = op(attempt) => res,
+                res = op(budget.used()) => res,
             }
         } else {
-            op(attempt).await
+            op(budget.used()).await
         };
 
         match op_res {
             Ok(val) => return Ok(val),
             Err(err) => {
-                if !err.retryable || attempt >= max_retries {
+                let Some(attempt) = budget.admit(err.retryable) else {
                     return Err(err);
-                }
-                attempt += 1;
-                // +/-20% jitter using subsec nanos to avoid synchronized thundering-herd retries
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_nanos() as u64)
-                    .unwrap_or(0);
-                let delay_ms = compute_backoff_delay_ms(
-                    attempt,
-                    base_delay_ms,
-                    DEFAULT_MAX_BACKOFF_MS,
-                    nanos,
-                );
-                on_retry(attempt, delay_ms, &err);
+                };
+                let delay_ms = retry_delay_ms(attempt, base_delay_ms);
+                on_retry(attempt, delay_ms, &err)?;
                 if let Some(ref mut rx) = abort_rx {
                     tokio::select! {
                         biased;

@@ -52,8 +52,12 @@ impl KernelRuntime {
             .as_deref()
             .filter(|key| !key.trim().is_empty())
             .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+        let admission = ha_operators::fsm::evaluate_dispatch_kind_admission(
+            Some(kind), None, None, None, None,
+        )
+        .map_err(KernelError::Invalid)?;
         let bug_ids = self
-            .validate_dispatch_bug_ids(project_id, &task.snapshot.bug_ids, kind)
+            .validate_dispatch_bug_ids(project_id, &admission, &task.snapshot.bug_ids)
             .map_err(KernelError::Invalid)?;
         let assignee = format!("remote:{target_node_id}");
         let lock = self.tickets_journal_path().with_extension("alloc.lock");
@@ -717,8 +721,12 @@ impl KernelRuntime {
                 return Ok(existing);
             }
         }
+        let admission = ha_operators::fsm::evaluate_dispatch_kind_admission(
+            Some(kind), None, None, None, None,
+        )
+        .map_err(KernelError::Invalid)?;
         let normalized_bug_ids = self
-            .validate_dispatch_bug_ids(target_proj, bug_ids, kind)
+            .validate_dispatch_bug_ids(target_proj, &admission, bug_ids)
             .map_err(KernelError::Invalid)?;
         let bug_context_block = self.format_bugs_context_for_ticket(&normalized_bug_ids);
         let inherited_parent_ticket = from_task_id
@@ -1476,37 +1484,8 @@ impl KernelRuntime {
             &format!("Ticket {ticket_id} {verb}"),
             &cb_msg,
         );
-        if let Some(ref linked_tid) = updated.linked_task_id {
-            let should_close_triage = self
-                .get_task(linked_tid)
-                .map(|t| !t.snapshot.archived && t.snapshot.stage != Some(TaskStage::Closed))
-                .unwrap_or(false);
-            if should_close_triage {
-                let outcome = if rejected { "stopped" } else { "succeeded" };
-                let close_summary = format!("Ticket {ticket_id} {verb}：{resolution}");
-                if let Ok(closed_snap) = ha_operators::task_ops::task_close_op(
-                    &self.store,
-                    linked_tid,
-                    actor,
-                    &[ha_types::TaskAuthorityRole::Admin],
-                    outcome,
-                    Some(&close_summary),
-                ) {
-                    {
-                        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                        st.tasks.insert(linked_tid.clone(), closed_snap.clone());
-                        st.queue.retain(|id| id != linked_tid);
-                    }
-                    if !rejected {
-                        let _ = self.activate_memory_agent_for_closed_task(&closed_snap, outcome);
-                    }
-                    self.broadcast_update(
-                        "task.updated",
-                        json!({ "taskId": linked_tid, "closed": true, "outcome": outcome }),
-                    );
-                }
-            }
-        }
+        // A ticket callback notifies the issuer. Only the task owner may close
+        // the associated work through task.close and its delivery gate.
         let mut woke_origin = false;
         if let Some(ref origin_tid) = updated.from_task_id {
             let should_wake = self

@@ -28,26 +28,22 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install Playwright Chromium for E2E
-        run: npm install -g playwright && playwright install chromium
+      - name: Install AppSDK, DAGpipe and Chromium
+        run: bash scripts/install-ci-tools.sh
 
-      - name: Run Rust workspace tests
-        run: pnpm run test:rust
-
-      - name: Run release & architecture gates
-        run: pnpm run test:gates
-
-      - name: Run UI syntax check
-        run: pnpm run test:ui:syntax
-
-      - name: Run Mia MVP 5-gates E2E
-        run: pnpm run e2e:mia:rust
+      - name: Run the Linux release plan
+        run: node scripts/run-ci.mjs --full --platform linux
 
   full-macos:
     name: Release macOS Client Build
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Swift release build
-        working-directory: clients/macos
-        run: swift build -c release
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the workspace AppSDK Table Engine
+        run: bash scripts/install-table-engine.sh
+      - name: Run the macOS release plan
+        run: node scripts/run-ci.mjs --full --platform macos

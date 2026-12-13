@@ -1111,7 +1111,7 @@ pub const ESCALATION_TRIAGE_DAG: DagTable<EscalationTriageNode, EscalationTriage
 pub enum LiveStreamStepNode {
     CheckAbortOrAgyBranch,
     PrepareClockAndCompaction,
-    InvokeModelWithRetry,
+    InvokeModel,
     HandleModelOutputFsm,
     HandleModelErrorFsm,
     FinalizeStreamStep,
@@ -1146,9 +1146,9 @@ pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranc
             "按需注入 10 分钟时钟锚点并执行在线上下文窗口压缩",
         ),
         DagNodeMeta::new(
-            LiveStreamStepNode::InvokeModelWithRetry,
-            "invoke_model_with_retry",
-            "经流式 Codec 执行带瞬态重试与抢占监听的模型调用",
+            LiveStreamStepNode::InvokeModel,
+            "invoke_model",
+            "执行单次模型调用并监听抢占",
         ),
         DagNodeMeta::new(
             LiveStreamStepNode::HandleModelOutputFsm,
@@ -1181,6 +1181,12 @@ pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranc
         ),
         DagEdge::new(
             LiveStreamStepNode::CheckAbortOrAgyBranch,
+            LiveStreamStepBranch::ModelFailed,
+            LiveStreamStepNode::HandleModelErrorFsm,
+            "AGY 与 HTTP 共用当前请求的重试预算",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::CheckAbortOrAgyBranch,
             LiveStreamStepBranch::HttpStream,
             LiveStreamStepNode::PrepareClockAndCompaction,
             "进入 HTTP SSE 流式单步",
@@ -1200,23 +1206,23 @@ pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranc
         DagEdge::new(
             LiveStreamStepNode::PrepareClockAndCompaction,
             LiveStreamStepBranch::Next,
-            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepNode::InvokeModel,
             "上下文与时钟锚点就绪",
         ),
         DagEdge::new(
-            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepNode::InvokeModel,
             LiveStreamStepBranch::Aborted,
             LiveStreamStepNode::FinalizeStreamStep,
             "流式等待期间收到中止信号收敛",
         ),
         DagEdge::new(
-            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepNode::InvokeModel,
             LiveStreamStepBranch::ModelSucceeded,
             LiveStreamStepNode::HandleModelOutputFsm,
             "模型响应成功返回",
         ),
         DagEdge::new(
-            LiveStreamStepNode::InvokeModelWithRetry,
+            LiveStreamStepNode::InvokeModel,
             LiveStreamStepBranch::ModelFailed,
             LiveStreamStepNode::HandleModelErrorFsm,
             "模型调用失败进入错误状态机",
@@ -1700,6 +1706,19 @@ pub fn validate_runtime_policy_override(ov: &RuntimePolicyTableOverride) -> Resu
     Ok(())
 }
 
+fn project_policy<'a>(
+    project_id: Option<&str>, overrides: &'a RuntimePolicyTableOverride,
+) -> Option<&'a ProjectPolicyOverride> {
+    project_id.map(str::trim).filter(|s| !s.is_empty())
+        .and_then(|id| overrides.project_overrides.get(id))
+}
+
+fn policy_flag(project: Option<&bool>, global: Option<&bool>, baseline: bool) -> bool {
+    let layers = [project, global, Some(&baseline)];
+    *crate::table_rows::ordered(&layers, |value| value.is_some())
+        .copied().flatten().expect("compiled policy baseline")
+}
+
 /// Resolves whether a role bypasses workspace path sandbox, applying project override ->
 /// global override -> compiled baseline in strict precedence order.
 pub fn resolve_effective_role_sandbox_unrestricted_for_project(
@@ -1708,17 +1727,11 @@ pub fn resolve_effective_role_sandbox_unrestricted_for_project(
     overrides: &RuntimePolicyTableOverride,
 ) -> bool {
     let rk = role_key(role);
-    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(pov) = overrides.project_overrides.get(pid) {
-            if let Some(&v) = pov.role_sandbox_unrestricted.get(rk) {
-                return v;
-            }
-        }
-    }
-    if let Some(&v) = overrides.role_sandbox_unrestricted.get(rk) {
-        return v;
-    }
-    is_role_workspace_sandbox_unrestricted(role)
+    policy_flag(
+        project_policy(project_id, overrides).and_then(|p| p.role_sandbox_unrestricted.get(rk)),
+        overrides.role_sandbox_unrestricted.get(rk),
+        is_role_workspace_sandbox_unrestricted(role),
+    )
 }
 
 /// Resolves whether a role bypasses workspace path sandbox (global scope).
@@ -1743,17 +1756,11 @@ pub fn resolve_effective_write_scope_extends_sandbox_for_project(
         return false;
     }
     let pk = profile_key(profile);
-    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(pov) = overrides.project_overrides.get(pid) {
-            if let Some(&v) = pov.role_write_scope_extends_sandbox.get(&pk) {
-                return v;
-            }
-        }
-    }
-    if let Some(&v) = overrides.role_write_scope_extends_sandbox.get(&pk) {
-        return v;
-    }
-    should_extend_sandbox_with_write_scope(role, subagent_role, is_design_agent)
+    policy_flag(
+        project_policy(project_id, overrides).and_then(|p| p.role_write_scope_extends_sandbox.get(&pk)),
+        overrides.role_write_scope_extends_sandbox.get(&pk),
+        should_extend_sandbox_with_write_scope(role, subagent_role, is_design_agent),
+    )
 }
 
 /// Resolves whether `writeScope` extends sandbox roots (global scope).
@@ -1780,28 +1787,19 @@ pub fn resolve_effective_approval_route_for_project(
     project_id: Option<&str>,
     overrides: &RuntimePolicyTableOverride,
 ) -> (ApprovalRouteTarget, bool) {
-    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(pov) = overrides.project_overrides.get(pid) {
-            if let Some(ov) = pov
-                .approval_route_overrides
-                .iter()
-                .find(|r| r.role == role && r.trigger == trigger)
-            {
-                return (ov.route, ov.requires_human);
-            }
-        }
-    }
-    if let Some(ov) = overrides
-        .approval_route_overrides
-        .iter()
-        .find(|r| r.role == role && r.trigger == trigger)
-    {
-        return (ov.route, ov.requires_human);
-    }
-    match lookup_approval_policy(role, trigger) {
-        Some(base) => (base.route, base.requires_human),
-        None => (ApprovalRouteTarget::Forbidden, false),
-    }
+    let project = project_policy(project_id, overrides);
+    let lookup = |rules: &[ApprovalRouteOverrideRule]| {
+        appsdk_table_engine::find_rule(rules, |r| r.role == role && r.trigger == trigger)
+            .map(|row| row.map(|r| (r.route, r.requires_human)))
+    };
+    let layers = [
+        lookup(project.map_or(&[], |p| p.approval_route_overrides.as_slice())),
+        lookup(&overrides.approval_route_overrides),
+        Ok(lookup_approval_policy(role, trigger).map(|r| (r.route, r.requires_human))),
+    ];
+    crate::table_rows::ordered(&layers, |layer| !matches!(layer, Ok(None)))
+        .and_then(|layer| layer.ok().flatten())
+        .unwrap_or((ApprovalRouteTarget::Forbidden, false))
 }
 
 /// Resolves `(ApprovalRouteTarget, requires_human)` for `(role, trigger)` (global scope).
@@ -1871,6 +1869,14 @@ mod tests {
         assert!(resolve_effective_role_sandbox_unrestricted(
             ConsoleAgentRole::Implicit,
             &ov
+        ));
+        let local = ov.project_overrides.entry("local".into()).or_default();
+        local.role_sandbox_unrestricted.insert("implicit".into(), false);
+        assert!(!resolve_effective_role_sandbox_unrestricted_for_project(
+            ConsoleAgentRole::Implicit, Some("local"), &ov,
+        ));
+        assert!(resolve_effective_role_sandbox_unrestricted_for_project(
+            ConsoleAgentRole::Implicit, Some("other"), &ov,
         ));
 
         // Unknown role must fail closed.

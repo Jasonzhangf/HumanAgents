@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -395,6 +396,78 @@ test('gate_ci_single_truth: legacy TS dual-write packages are ablated and packag
   assert.ok(pkg.scripts?.test?.includes('test:rust'), 'pnpm test must run Rust workspace tests');
   assert.ok(pkg.scripts?.test?.includes('test:gates'), 'pnpm test must run arch gates');
   assert.equal(pkg.scripts?.ci, 'node scripts/run-ci.mjs');
+});
+
+test('gate_ci_plan_is_engine_owned_on_help_affected_and_release_entries', () => {
+  const help = spawnSync('node', ['scripts/run-ci.mjs', '--help'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node scripts\/run-ci\.mjs/);
+  assert.doesNotMatch(help.stdout, /\[ci\] > /, '--help must exit before planning or executing CI');
+
+  const runCi = fs.readFileSync(path.join(ROOT, 'scripts/run-ci.mjs'), 'utf8');
+  const tempDir = fs.mkdtempSync(path.join(tmpdir(), 'humanagent-ci-plan-'));
+  try {
+    const entry = path.join(tempDir, 'run-ci.mjs');
+    const runEntry = (source, args) => {
+      fs.writeFileSync(entry, source);
+      fs.copyFileSync(path.join(ROOT, 'scripts/table-engine.mjs'), path.join(tempDir, 'table-engine.mjs'));
+      return spawnSync('node', [entry, ...args, '--project-root', ROOT], {
+        cwd: ROOT,
+        encoding: 'utf8',
+      });
+    };
+
+    const linux = runEntry(runCi, ['--mode', 'full', '--platform', 'linux', '--dry-run']);
+    assert.equal(linux.status, 0, linux.stderr);
+    for (const step of ['test:rust', 'test:gates', 'dagpipe:validate', 'test:ui:syntax', 'e2e:mia:rust']) {
+      assert.ok(linux.stdout.includes(step), `Linux release plan must include ${step}: ${linux.stdout}`);
+    }
+    assert.doesNotMatch(linux.stdout, /swift build|assembleDebug/, 'Linux release plan must not run platform-only clients');
+    const changedRelease = runEntry(runCi.replace("'dagpipe', 'ui', 'mia'", "'dagpipe', 'ui'"),
+      ['--full', '--platform', 'linux', '--dry-run']);
+    assert.equal(changedRelease.status, 0, changedRelease.stderr);
+    assert.doesNotMatch(changedRelease.stdout, /e2e:mia:rust/);
+    assert.match(changedRelease.stdout, /test:gates/);
+
+    const macos = runEntry(runCi, ['--mode', 'full', '--platform', 'macos', '--dry-run']);
+    assert.equal(macos.status, 0, macos.stderr);
+    assert.match(macos.stdout, /swift build -c release/);
+    assert.doesNotMatch(macos.stdout, /test:rust|test:gates|dagpipe:validate|e2e:mia:rust/);
+
+    const affected = runEntry(runCi, [
+      '--dry-run', '--files', 'crates/ha-operators/src/context_op/budget.rs',
+    ]);
+    assert.equal(affected.status, 0, affected.stderr);
+    assert.match(affected.stdout, /test:rust\(ha-operators,ha-runtime,ha-server\)/);
+    assert.match(affected.stdout, /test:gates/);
+
+    const alteredRule = runCi.replace(
+      "when: { root: 'crates', module: name }, plan: ['gates', ...crates]",
+      "when: { root: 'crates', module: name }, plan: ['rust']",
+    );
+    assert.notEqual(alteredRule, runCi, 'test fixture must alter exactly the affected module rule');
+    const changedPlan = runEntry(alteredRule, [
+      '--dry-run', '--files', 'crates/ha-operators/src/context_op/budget.rs',
+    ]);
+    assert.equal(changedPlan.status, 0, changedPlan.stderr);
+    assert.match(changedPlan.stdout, /test:rust: pnpm run test:rust/);
+    assert.doesNotMatch(changedPlan.stdout, /test:gates|test:rust\(ha-operators/);
+
+    const ambiguousRule = runCi.replace(
+      "decide({ mode: 'ordered', facts, rules: FILE_RULES })",
+      "decide({ mode: 'unique', facts, rules: FILE_RULES })",
+    );
+    assert.notEqual(ambiguousRule, runCi, 'test fixture must switch the real entry to unique matching');
+    const rejected = runEntry(ambiguousRule, ['--dry-run', '--files', 'crates/ha-runtime/src/lib.rs']);
+    assert.notEqual(rejected.status, 0, 'ambiguous rules must fail closed');
+    assert.match(rejected.stderr, /TABLE_RULE_AMBIGUOUS/);
+    assert.doesNotMatch(rejected.stdout, /\[ci\] >/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 test('gate_runtime_boundaries_and_lock_safety: ha-server never penetrates ha-store and ha-runtime uses poison-safe state locks', () => {

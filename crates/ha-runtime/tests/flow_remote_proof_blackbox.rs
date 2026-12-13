@@ -293,6 +293,22 @@ async fn remote_engineering_delivery_returns_to_origin_once_and_recovers_report_
     )).unwrap();
     let remote_cluster_file = remote_root.join("cluster-state.json");
     let remote_cluster_backup = remote_root.join("cluster-state.remote-report-backup");
+    let mut persisted_cluster: Value = serde_json::from_slice(&std::fs::read(&remote_cluster_file).unwrap()).unwrap();
+    let accepted_record = persisted_cluster["remoteTickets"]["flow-remote-origin-ticket"].clone();
+    let mut historical_outbound = accepted_record.clone();
+    historical_outbound["ticketId"] = json!("historical-outbound-ticket");
+    historical_outbound["issuerNodeId"] = json!("executor");
+    historical_outbound["targetNodeId"] = json!("origin");
+    historical_outbound["status"] = json!("dispatched");
+    historical_outbound["localTaskId"] = Value::Null;
+    let mut broken_inbound = accepted_record;
+    broken_inbound["ticketId"] = json!("aaa-broken-inbound-ticket");
+    broken_inbound["issuerNodeId"] = json!("origin");
+    broken_inbound["targetNodeId"] = json!("executor");
+    broken_inbound["localTaskId"] = json!("missing-local-ticket");
+    persisted_cluster["remoteTickets"]["historical-outbound-ticket"] = historical_outbound;
+    persisted_cluster["remoteTickets"]["aaa-broken-inbound-ticket"] = broken_inbound;
+    std::fs::write(&remote_cluster_file, serde_json::to_vec(&persisted_cluster).unwrap()).unwrap();
     std::fs::rename(&remote_cluster_file, &remote_cluster_backup).unwrap();
     std::fs::create_dir(&remote_cluster_file).unwrap();
     assert!(remote.resolve_or_reject_ticket(
@@ -316,6 +332,13 @@ async fn remote_engineering_delivery_returns_to_origin_once_and_recovers_report_
         .expect("restart must rebuild the missing report from the persisted terminal Ticket")
         .payload.clone();
     let recovered_report_message_id = recovered_report["messageId"].as_str().unwrap().to_string();
+    assert_eq!(
+        remote.cluster_status().pending_outbox.iter()
+            .filter(|item| item.topic == ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL)
+            .count(),
+        1,
+        "historical outbound and malformed independent records must not prevent exactly one valid return"
+    );
     assert!(remote.cluster_status().pending_outbox.iter().any(|item| {
         item.topic == ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL
             && item.payload.get("messageId").and_then(Value::as_str) == Some(recovered_report_message_id.as_str())

@@ -18,13 +18,10 @@ impl KernelRuntime {
     pub(crate) fn validate_dispatch_bug_ids(
         &self,
         target_proj: &str,
+        admission: &ha_operators::fsm::SwarmDispatchAdmissionRow,
         raw_bug_ids: &[String],
-        kind_label: &str,
     ) -> Result<Vec<String>, String> {
-        use ha_operators::fsm::{
-            evaluate_dispatch_kind_admission, validate_dispatch_archive_facts, DispatchBugFact,
-        };
-        let admission = evaluate_dispatch_kind_admission(Some(kind_label), None, None, None, None)?;
+        use ha_operators::fsm::{validate_dispatch_archive_facts, DispatchBugFact};
         let mut cleaned: Vec<String> = Vec::new();
         let mut resolved_facts: Vec<DispatchBugFact> = Vec::new();
         let mut missing_ids: Vec<String> = Vec::new();
@@ -139,8 +136,8 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         let raw_bug_ids = ctx.args.str_vec("bugIds");
                         let bug_ids = match ctx.rt.validate_dispatch_bug_ids(
                             &tctx.target_proj,
+                            policy.admission,
                             &raw_bug_ids,
-                            &tctx.kind_norm,
                         ) {
                             Ok(ids) => ids,
                             Err(msg) => {

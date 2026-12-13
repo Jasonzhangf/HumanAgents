@@ -5,6 +5,7 @@ use ha_types::{
 pub use crate::stats_op::is_user_facing_role;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::table_rows::{matching, ordered, select};
 
 #[derive(Debug, Clone, Default)]
 pub struct RegistryStatusSummary {
@@ -270,9 +271,7 @@ pub const TICKET_STATUS_CLASSIFICATION_TABLE: &[TicketStatusClassificationRow] =
 ];
 
 pub fn classify_ticket_status(status: TicketStatus) -> &'static TicketStatusClassificationRow {
-    TICKET_STATUS_CLASSIFICATION_TABLE
-        .iter()
-        .find(|row| row.status == status)
+    select(TICKET_STATUS_CLASSIFICATION_TABLE, |row| row.status == status)
         .expect("TICKET_STATUS_CLASSIFICATION_TABLE must cover every TicketStatus")
 }
 
@@ -298,18 +297,8 @@ pub const TASK_OUTCOME_CLASSIFICATION_TABLE: &[TaskOutcomeClassificationRow] = &
     },
 ];
 
-pub fn is_rejected_outcome(outcome: &str) -> bool {
-    TASK_OUTCOME_CLASSIFICATION_TABLE
-        .iter()
-        .find(|row| row.outcome == outcome)
-        .map(|row| row.is_rejected)
-        .unwrap_or(false)
-}
-
 pub fn classify_task_status(status: TaskStatus) -> &'static TaskStatusClassificationRow {
-    TASK_STATUS_CLASSIFICATION_TABLE
-        .iter()
-        .find(|row| row.status == status)
+    select(TASK_STATUS_CLASSIFICATION_TABLE, |row| row.status == status)
         .expect("TASK_STATUS_CLASSIFICATION_TABLE must cover every TaskStatus")
 }
 
@@ -479,9 +468,7 @@ pub fn resolve_effective_task_status(
 ) -> TaskStatus {
     let persisted_is_waiting = persisted == TaskStatus::Waiting;
     let persisted_is_live = classify_task_status(persisted).is_live;
-    EFFECTIVE_TASK_STATUS_TABLE
-        .iter()
-        .find(|rule| {
+    ordered(EFFECTIVE_TASK_STATUS_TABLE, |rule| {
             rule.in_active.map_or(true, |v| v == in_active)
                 && rule.in_queue.map_or(true, |v| v == in_queue)
                 && rule
@@ -516,20 +503,16 @@ pub fn attribute_task_scope(
         task.current_owner.as_deref(),
         task.creator_id.as_deref(),
     ];
-    let effective_agent = candidate_agents
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|k| !k.is_empty() && *k != "user" && known_agent_keys.contains(*k))
+    let effective_agent = ordered(&candidate_agents, |candidate|
+        candidate.map(str::trim).is_some_and(|k| !k.is_empty() && k != "user" && known_agent_keys.contains(k)))
+        .and_then(|candidate| candidate.map(str::trim))
         .unwrap_or(DEFAULT_CEO_AGENT_KEY)
         .to_string();
 
     let agent_proj = project_id_from_agent_key(&effective_agent);
-    let effective_project = [task.project_id.as_deref(), Some(agent_proj)]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|pid| !pid.is_empty() && known_project_ids.contains(*pid))
+    let effective_project = ordered(&[task.project_id.as_deref(), Some(agent_proj)], |candidate|
+        candidate.map(str::trim).is_some_and(|pid| !pid.is_empty() && known_project_ids.contains(pid)))
+        .and_then(|candidate| candidate.map(str::trim))
         .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
         .to_string();
 
@@ -569,9 +552,7 @@ pub fn project_registry_status(
     known_project_ids: &HashSet<String>,
     known_agent_keys: &HashSet<String>,
 ) -> RegistryStatusSummary {
-    let active_from_leases: HashSet<String> = tasks
-        .iter()
-        .filter(|t| !t.archived && !t.status.is_terminal() && t.active_lease.is_some())
+    let active_from_leases: HashSet<String> = matching(tasks, |t| !t.archived && !t.status.is_terminal() && t.active_lease.is_some())
         .map(|t| t.task_id.clone())
         .collect();
     project_registry_status_with_active(
@@ -628,11 +609,8 @@ pub fn derive_agent_runtime_status(
     actively_reasoning_count: usize,
 ) -> AgentRuntimeStatus {
     let has_active_inference = actively_reasoning_count > 0;
-    AGENT_RUNTIME_STATUS_TABLE
-        .iter()
-        .find(|r| r.agent_live == agent_live && r.has_active_inference == has_active_inference)
-        .map(|r| r.status)
-        .unwrap_or(AgentRuntimeStatus::Idle)
+    select(AGENT_RUNTIME_STATUS_TABLE, |r| r.agent_live == agent_live && r.has_active_inference == has_active_inference)
+        .expect("complete inference status table").status
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -681,9 +659,7 @@ pub fn project_authoritative_status_snapshot(
     known_agent_keys: &HashSet<String>,
     tasks_version: u64,
 ) -> AuthoritativeStatusProjection {
-    let active_from_leases: HashSet<String> = tasks
-        .iter()
-        .filter(|t| !t.archived && !t.status.is_terminal() && t.active_lease.is_some())
+    let active_from_leases: HashSet<String> = matching(tasks, |t| !t.archived && !t.status.is_terminal() && t.active_lease.is_some())
         .map(|t| t.task_id.clone())
         .collect();
     project_authoritative_status_snapshot_with_active(
@@ -702,9 +678,7 @@ pub fn project_authoritative_status_snapshot_with_active(
     active_task_ids: &HashSet<String>,
     tasks_version: u64,
 ) -> AuthoritativeStatusProjection {
-    let parents_with_open_child: HashSet<&str> = tasks
-        .iter()
-        .filter(|t| !t.archived && !t.status.is_terminal())
+    let parents_with_open_child: HashSet<&str> = matching(tasks, |t| !t.archived && !t.status.is_terminal())
         .filter_map(|t| t.parent_task_id.as_deref())
         .collect();
 
@@ -1355,9 +1329,7 @@ pub fn resolve_project_scoped_explicit_hub(
         is_user_facing_role(ha_types::ConsoleAgentRole::from_agent_key(origin))
             && (registered_agents.is_empty() || registered_agents.contains(origin));
 
-    let route = EXPLICIT_HUB_ROUTING_TABLE
-        .iter()
-        .find(|rule| {
+    let route = ordered(EXPLICIT_HUB_ROUTING_TABLE, |rule| {
             rule.has_registered_non_global_project_explicit
                 .map_or(true, |v| v == has_registered_non_global_project_explicit)
                 && rule

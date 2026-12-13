@@ -410,6 +410,51 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
 }
 
 #[tokio::test]
+async fn blackbox_bug_update_cannot_orphan_active_work() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let created: Value = client
+        .post(format!("{base}/api/bugs"))
+        .json(&json!({
+            "title": "active work stays in progress",
+            "description": "regression"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bug_id = created["bug"]["bugId"].as_str().unwrap().to_string();
+    let dispatched: Value = client
+        .post(format!("{base}/api/op/bug/{bug_id}"))
+        .json(&json!({"op": "dispatch_ticket"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(dispatched["dispatchedCount"], 1, "{dispatched}");
+    assert!(rt
+        .list_tasks(None)
+        .iter()
+        .any(|task| task.snapshot.bug_ids.contains(&bug_id)));
+
+    let update = client
+        .post(format!("{base}/api/op/bug/{bug_id}"))
+        .json(&json!({"op": "update", "status": "open"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(rt.get_bug(&bug_id).unwrap().status, ha_types::BugStatus::InProgress);
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt() {
     let (base, _rt, dir, handle) = spawn_test_server().await;
     let client = reqwest::Client::new();
@@ -1347,14 +1392,17 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
 
     // 2. Simulate Reviewer completion callback and verify GET /api/approvals/inbox exposes advice
     let rev_snap = rt.get_task(&reviewer_tid).unwrap().snapshot;
-    rt.return_ownership_to_creator(
+    let recipient = rt.try_return_ownership_to_creator_with_report(
         &reviewer_tid,
         &rev_snap,
         "proj-demo:reviewer",
         "succeeded",
         None,
         "VERDICT: REVISE\n请不要回滚，直接按单入口方案 B 补齐最小回归测试。",
-    );
+        None,
+        None,
+    ).expect("independent audit callback must commit");
+    assert!(recipient.is_none(), "independent audit closes itself");
 
     let inbox: Value = client
         .get(format!("{base}/api/approvals/inbox"))

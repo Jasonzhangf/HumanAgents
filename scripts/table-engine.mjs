@@ -4,8 +4,9 @@ import { join } from 'node:path';
 
 const TABLE_ENGINE_BIN = process.env.TABLE_ENGINE_BIN || join(homedir(), '.cargo/bin/appsdk-table-engine');
 
-// Public Node boundary for the shared Table Engine v1. This module only sends
-// and receives JSON. Matching, priority, ambiguity, and guards stay in Rust.
+// Public Node boundary for the shared Table Engine v1. The CLI takes no flags;
+// send one complete { mode?, facts, rules } JSON request on stdin. Matching,
+// priority, ambiguity, and guards stay in Rust.
 export function decide(request) {
   const result = spawnSync(TABLE_ENGINE_BIN, [], {
     input: JSON.stringify(request),

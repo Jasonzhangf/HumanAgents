@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { decide } from './table-engine.mjs';
 
 function parseArgs(argv) {
@@ -13,6 +13,8 @@ function parseArgs(argv) {
     files: null,
     withRcc: false,
     dryRun: false,
+    help: false,
+    platform: 'all',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -23,6 +25,8 @@ function parseArgs(argv) {
     else if (arg === '--files' && argv[i + 1]) opts.files = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg === '--with-rcc') opts.withRcc = true;
     else if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--platform' && argv[i + 1]) opts.platform = argv[++i];
+    else if (arg === '--help' || arg === '-h') opts.help = true;
   }
   opts.projectRoot = resolve(opts.projectRoot);
   return opts;
@@ -113,7 +117,7 @@ function buildAndroidStep(projectRoot) {
 }
 
 function buildMacosStep(projectRoot, release) {
-  if (!hasCommand('swift')) {
+  if (!release && !hasCommand('swift')) {
     return { name: 'macos:skip', skipReason: 'swift not found' };
   }
   return {
@@ -124,99 +128,102 @@ function buildMacosStep(projectRoot, release) {
   };
 }
 
-function planFullCi(opts) {
-  const steps = [
-    { name: 'test:rust', cmd: 'pnpm', args: ['run', 'test:rust'] },
-    { name: 'test:gates', cmd: 'pnpm', args: ['run', 'test:gates'] },
-    { name: 'dagpipe:validate', cmd: 'pnpm', args: ['run', 'dagpipe:validate'] },
-    { name: 'test:ui:syntax', cmd: 'pnpm', args: ['run', 'test:ui:syntax'] },
-    { name: 'e2e:mia:rust', cmd: 'pnpm', args: ['run', 'e2e:mia:rust'] },
-    buildMacosStep(opts.projectRoot, true),
-    buildAndroidStep(opts.projectRoot),
-  ];
-  if (opts.withRcc) {
-    steps.push({ name: 'e2e:real-rcc', cmd: 'node', args: ['tests/e2e/mia-mvp-real-rcc.mjs'] });
-  }
-  return steps;
-}
+const CRATE_REVERSE_DEPS = {
+  'ha-types': ['ha-types', 'ha-config', 'ha-store', 'ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server', 'ha-client-core'],
+  'ha-config': ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'],
+  'ha-store': ['ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
+  'ha-code-intel': ['ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'],
+  'ha-operators': ['ha-operators', 'ha-runtime', 'ha-server'],
+  'ha-runtime': ['ha-runtime', 'ha-server'],
+  'ha-server': ['ha-server'],
+  'ha-client-core': ['ha-client-core'],
+};
 
-// Each declaration maps path facts to the complete affected checks. `ordered`
-// is intentional: the first matching row is the declared path priority.
-export const AFFECTED_CI_RULES = [
-  { when: { path: 'Cargo.toml' }, plan: { rustAll: true, gates: true } },
-  { when: { path: 'Cargo.lock' }, plan: { rustAll: true, gates: true } },
-  { when: { path: 'package.json' }, plan: { gates: true, uiSyntax: true, dagpipe: true } },
-  { when: { path: 'scripts/run-ci.mjs' }, plan: { gates: true, uiSyntax: true, dagpipe: true } },
-  { when: { first: '.github' }, plan: { gates: true } },
-  { when: { first: 'crates', second: 'ha-types' }, plan: { rustPackages: ['ha-types', 'ha-config', 'ha-store', 'ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server', 'ha-client-core'], gates: true } },
-  { when: { first: 'crates', second: 'ha-config' }, plan: { rustPackages: ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'], gates: true } },
-  { when: { first: 'crates', second: 'ha-store' }, plan: { rustPackages: ['ha-store', 'ha-operators', 'ha-runtime', 'ha-server'], gates: true } },
-  { when: { first: 'crates', second: 'ha-code-intel' }, plan: { rustPackages: ['ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'], gates: true } },
-  { when: { first: 'crates', second: 'ha-operators' }, plan: { rustPackages: ['ha-operators', 'ha-runtime', 'ha-server'], gates: true } },
-  { when: { first: 'crates', second: 'ha-runtime' }, plan: { rustPackages: ['ha-runtime', 'ha-server'], gates: true } },
-  { when: { first: 'crates', second: 'ha-server' }, plan: { rustPackages: ['ha-server'], gates: true } },
-  { when: { first: 'crates', second: 'ha-client-core' }, plan: { rustPackages: ['ha-client-core'], gates: true } },
-  { when: { first: 'crates' }, plan: { rustAll: true, gates: true } },
-  { when: { first: 'docs', second: 'ui' }, plan: { uiSyntax: true, gates: true } },
-  { when: { first: 'clients', second: 'shared-bridge' }, plan: { uiSyntax: true, gates: true } },
-  { when: { first: 'tests', second: 'release' }, plan: { gates: true } },
-  { when: { first: '.appsdk' }, plan: { gates: true } },
-  { when: { first: 'docs', second: 'dagpipe' }, plan: { dagpipe: true, gates: true } },
-  { when: { first: 'scripts', namePrefix: 'dagpipe' }, plan: { dagpipe: true, gates: true } },
-  { when: { first: 'clients', second: 'macos' }, plan: { macos: true } },
-  { when: { first: 'clients', second: 'android' }, plan: { android: true } },
-  { when: { path: 'tests/e2e/mia-mvp-5-gates.mjs' }, plan: { e2eMia: true } },
-  { when: {}, plan: {} },
+export const FILE_RULES = [
+  { when: { file: 'Cargo.toml' }, plan: ['rust', 'gates'] },
+  { when: { file: 'Cargo.lock' }, plan: ['rust', 'gates'] },
+  ...Object.entries(CRATE_REVERSE_DEPS).map(([name, crates]) => ({
+    when: { root: 'crates', module: name }, plan: ['gates', ...crates],
+  })),
+  { when: { root: 'crates' }, plan: ['rust', 'gates'] },
+  { when: { directory: 'docs/ui' }, plan: ['ui', 'gates'] },
+  { when: { directory: 'clients/shared-bridge' }, plan: ['ui', 'gates'] },
+  { when: { directory: 'tests/release' }, plan: ['gates'] },
+  { when: { root: '.appsdk' }, plan: ['gates'] },
+  { when: { directory: 'docs/dagpipe' }, plan: ['dagpipe', 'gates'] },
+  { when: { scriptPrefix: 'scripts/dagpipe-' }, plan: ['dagpipe', 'gates'] },
+  { when: { directory: 'clients/macos' }, plan: ['macos'] },
+  { when: { directory: 'clients/android' }, plan: ['android'] },
+  { when: { file: 'tests/e2e/mia-mvp-5-gates.mjs' }, plan: ['mia'] },
+  { when: { file: 'package.json' }, plan: ['gates', 'ui', 'dagpipe'] },
+  { when: { file: 'scripts/run-ci.mjs' }, plan: ['gates', 'ui', 'dagpipe'] },
+  { when: { file: 'scripts/install-table-engine.sh' }, plan: ['gates'] },
+  { when: { file: 'scripts/install-ci-tools.sh' }, plan: ['gates'] },
+  { when: { directory: '.github/workflows' }, plan: ['gates'] },
+  { when: {}, plan: [] },
 ];
 
-function pathFacts(file) {
-  const segments = file.split('/');
-  const basename = segments.at(-1) || '';
-  return {
-    path: file,
-    first: segments[0] || '',
-    second: segments[1] || '',
-    namePrefix: basename.split('-')[0],
+const LINUX = ['rust', 'gates', 'dagpipe', 'ui', 'mia'];
+const STEPS = [
+  { when: { full: true, platform: 'linux' }, plan: LINUX },
+  { when: { full: true, platform: 'macos' }, plan: ['macos'] },
+  { when: { full: true, platform: 'all' }, plan: [...LINUX, 'macos', 'android'] },
+  ...['linux', 'all'].map(platform => ({ when: { full: true, platform, withRcc: true }, plan: ['rcc'] })),
+  { when: { full: false, rust: true }, plan: ['rust'] },
+  { when: { full: false, rust: false, packages: true }, plan: ['packages'] },
+  ...['gates', 'dagpipe', 'ui', 'macos', 'android', 'mia'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
+  // An empty plan is a valid result for documentation-only changes.
+  { when: { full: false }, plan: [] },
+];
+
+function planCi(changedFiles, opts) {
+  const full = opts.mode === 'full';
+  const flags = new Set();
+  for (const file of changedFiles) {
+    const [root, module = ''] = file.split('/');
+    const facts = { file, root, module, directory: [root, module].join('/'), scriptPrefix: file.slice(0, file.indexOf('-') + 1) };
+    for (const flag of decide({ mode: 'ordered', facts, rules: FILE_RULES })) flags.add(flag);
+  }
+  const crates = [...flags].filter(flag => flag.startsWith('ha-')).sort();
+  const facts = { full, platform: opts.platform, withRcc: opts.withRcc, rust: flags.has('rust'), packages: crates.length > 0,
+    gates: flags.has('gates'), dagpipe: flags.has('dagpipe'), ui: flags.has('ui'),
+    macos: flags.has('macos'), android: flags.has('android'), mia: flags.has('mia') };
+  const pnpm = name => ({ name, cmd: 'pnpm', args: ['run', name] });
+  const operators = {
+    rust: () => pnpm('test:rust'),
+    packages: () => ({ name: `test:rust(${crates.join(',')})`, cmd: 'cargo', args: ['test', ...crates.flatMap(c => ['-p', c])] }),
+    gates: () => pnpm('test:gates'),
+    dagpipe: () => pnpm('dagpipe:validate'),
+    ui: () => pnpm('test:ui:syntax'),
+    macos: () => buildMacosStep(opts.projectRoot, full),
+    android: () => buildAndroidStep(opts.projectRoot),
+    mia: () => pnpm('e2e:mia:rust'),
+    rcc: () => ({ name: 'e2e:real-rcc', cmd: 'node', args: ['tests/e2e/mia-mvp-real-rcc.mjs'] }),
   };
+  return decide({ mode: 'all', facts, rules: STEPS }).flat().map(name => operators[name]());
 }
 
-export function planAffectedCi(changedFiles, opts) {
-  if (changedFiles.length === 0) return [];
-
-  const selected = changedFiles.map((file) => decide({
-    mode: 'ordered',
-    facts: pathFacts(file),
-    rules: AFFECTED_CI_RULES,
-  }));
-  const affectedCrates = new Set(selected.flatMap((plan) => plan.rustPackages || []));
-  const runAllRust = selected.some((plan) => plan.rustAll);
-  const runGates = selected.some((plan) => plan.gates);
-  const runUiSyntax = selected.some((plan) => plan.uiSyntax);
-  const runDagpipe = selected.some((plan) => plan.dagpipe);
-  const runE2eMia = selected.some((plan) => plan.e2eMia);
-  const runMacos = selected.some((plan) => plan.macos);
-  const runAndroid = selected.some((plan) => plan.android);
-
-  const steps = [];
-  if (runAllRust) {
-    steps.push({ name: 'test:rust', cmd: 'pnpm', args: ['run', 'test:rust'] });
-  } else if (affectedCrates.size > 0) {
-    const crates = Array.from(affectedCrates).sort();
-    const pkgArgs = crates.flatMap((c) => ['-p', c]);
-    steps.push({ name: `test:rust(${crates.join(',')})`, cmd: 'cargo', args: ['test', ...pkgArgs] });
-  }
-  if (runGates) steps.push({ name: 'test:gates', cmd: 'pnpm', args: ['run', 'test:gates'] });
-  if (runDagpipe) steps.push({ name: 'dagpipe:validate', cmd: 'pnpm', args: ['run', 'dagpipe:validate'] });
-  if (runUiSyntax) steps.push({ name: 'test:ui:syntax', cmd: 'pnpm', args: ['run', 'test:ui:syntax'] });
-  if (runMacos) steps.push(buildMacosStep(opts.projectRoot, false));
-  if (runAndroid) steps.push(buildAndroidStep(opts.projectRoot));
-  if (runE2eMia) steps.push({ name: 'e2e:mia:rust', cmd: 'pnpm', args: ['run', 'e2e:mia:rust'] });
-
-  return steps;
+export function planAffectedCi(changedFiles, options = {}) {
+  return planCi(changedFiles, {
+    mode: 'affected',
+    platform: 'all',
+    withRcc: false,
+    projectRoot: process.cwd(),
+    ...options,
+  });
 }
 
 function runCi() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    console.log([
+      'Usage: node scripts/run-ci.mjs [--full|--release] [--base REF] [--files PATH,...]',
+      '       [--platform linux|macos|all] [--with-rcc] [--dry-run]',
+      'Affected plans use changed files; full plans run shared Rust, release, UI, DAGpipe and Mia gates.',
+      'The AppSDK Table Engine selects each CI plan. --dry-run prints the plan without running steps.',
+    ].join('\n'));
+    process.exit(0);
+  }
   let changedFiles = [];
   if (opts.mode !== 'full') {
     if (opts.files !== null) {
@@ -230,18 +237,16 @@ function runCi() {
       }
     }
   }
-  const steps = opts.mode === 'full' ? planFullCi(opts) : planAffectedCi(changedFiles, opts);
+  const steps = planCi(changedFiles, opts);
 
   console.log(`[ci] mode=${opts.mode}${opts.dryRun ? ' (dry-run)' : ''}`);
   if (opts.mode !== 'full') {
     console.log(`[ci] changed files (${changedFiles.length}): ${changedFiles.slice(0, 10).join(', ')}${changedFiles.length > 10 ? ', ...' : ''}`);
   }
-
   if (steps.length === 0) {
     console.log('[ci] no affected CI modules detected; skipping.');
-    process.exit(0);
+    return;
   }
-
   for (const step of steps) {
     if (step.skipReason) {
       console.log(`[ci] skip ${step.name}: ${step.skipReason}`);
@@ -258,4 +263,4 @@ function runCi() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) runCi();
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) runCi();

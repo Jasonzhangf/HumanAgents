@@ -560,7 +560,7 @@ mod tests {
             &resumed_parent,
             &implicit,
             ConsoleAgentRole::Implicit,
-        );
+        ).unwrap();
         assert!(messages.iter().any(|message| message.content.contains(&input_text)),
             "structured review handoff must reach resumed context");
         let receipt = resumed_parent.review_receipts.last().unwrap();
@@ -895,7 +895,7 @@ mod tests {
             &reused,
             &explicit_key,
             ConsoleAgentRole::Explicit,
-        );
+        ).unwrap();
         assert_eq!(
             assembled[0].content,
             frozen_system,

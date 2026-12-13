@@ -84,45 +84,18 @@ pub fn fold_bug_journal(
             "bug.reopened" => {
                 if let Some(bid) = str_f("bugId") {
                     if let Some(rec) = by_id.get_mut(&bid) {
-                        // State-machine law: consult the canonical BugFSM transition table
-                        // (Resolved, Closed, or Unknown can transition into Reopened and
-                        // increment `reopen_count`). Duplicate `bug.reopened` events on an
-                        // already-active bug append evidence without inflating count.
-                        let can_reopen = crate::fsm::is_bug_op_enabled(
-                            rec.status,
-                            crate::fsm::BugOp::Reopen,
-                        );
-                        let plan = if can_reopen {
-                            match crate::fsm::evaluate_bug_transition(
-                                rec,
-                                BugStatus::Reopened,
-                                false,
-                            ) {
-                                Ok(plan) => Some(plan),
-                                Err(error) => {
-                                    eprintln!("cannot fold persisted bug.reopened event: {error}");
-                                    None
-                                }
-                            }
-                        } else {
-                            None
-                        };
-                        if let Some(plan) = &plan {
-                            *rec = ha_types::BugRecord {
-                                status: plan.next_status,
-                                ..rec.clone()
-                            };
-                            if plan.increment_reopen_count {
-                                rec.reopen_count = rec.reopen_count.saturating_add(1);
-                                rec.reopened_at = Some(e.ts.clone());
-                                rec.discarded = false;
-                            }
-                            if plan.clear_resolution {
-                                rec.resolution = None;
-                            }
+                        // A persisted event is historical fact. Do not re-run
+                        // today's operation admission while rebuilding the ledger.
+                        let newly_reopened = rec.status != BugStatus::Reopened;
+                        rec.status = BugStatus::Reopened;
+                        rec.discarded = false;
+                        rec.resolution = None;
+                        if newly_reopened {
+                            rec.reopen_count = rec.reopen_count.saturating_add(1);
+                            rec.reopened_at = Some(e.ts.clone());
                         }
                         if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
-                            let tag = if plan.is_some_and(|plan| plan.increment_reopen_count) {
+                            let tag = if newly_reopened {
                                 format!("[Reopen #{}] {}", rec.reopen_count, reason.trim())
                             } else {
                                 reason.trim().to_string()

@@ -5,4 +5,4 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-appsdk_table_engine.workspace = true
+appsdk-table-engine.workspace = true

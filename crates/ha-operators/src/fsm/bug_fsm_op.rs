@@ -132,8 +132,9 @@ pub fn reconcile_projected_bug_status(
         .unwrap_or(status)
 }
 
-/// Pure state-transition evaluator for `BugStatus` edges, driven strictly by
-/// `BUG_TRANSITIONS` + `BUG_ORPHAN_RECONCILE_TABLE` (single source of truth).
+/// Pure evaluator for explicit `BugStatus` updates, driven by the operation table.
+/// Orphan reconciliation is a projection rule and does not authorize ordinary
+/// writes because those callers do not provide its work facts.
 pub fn evaluate_bug_transition(
     rec: &BugRecord,
     target: BugStatus,
@@ -175,21 +176,7 @@ pub fn evaluate_bug_transition(
         rule.from == rec.status && rule.to == effective_target
     })
     .map_err(|error| error.to_string())?;
-    let reconcile =
-        routecodex_v3_fsm::find_rule(&BUG_ORPHAN_RECONCILE_TABLE, |(from, _, _, to)| {
-            *from == rec.status && *to == effective_target
-        })
-        .map_err(|error| error.to_string())?;
     let Some(selected_transition) = transition else {
-        if reconcile.is_some() {
-            let clear_resolution =
-                matches!(effective_target, BugStatus::Open | BugStatus::Reopened);
-            return Ok(BugTransitionPlan {
-                next_status: effective_target,
-                clear_resolution,
-                increment_reopen_count: false,
-            });
-        }
         return Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::InvalidInput,
             &format!(
@@ -459,5 +446,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ordinary_transition_does_not_use_orphan_reconciliation_without_work_facts() {
+        let rec = mk_bug(BugStatus::InProgress);
+
+        assert!(
+            evaluate_bug_transition(&rec, BugStatus::Open, false).is_err(),
+            "orphan reconciliation requires has_active_work and cannot authorize a normal update"
+        );
     }
 }

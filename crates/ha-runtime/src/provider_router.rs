@@ -34,17 +34,17 @@ const PROVIDER_PROTOCOL_WIRE_TABLE: &[ProviderProtocolWireRow] = &[
 
 fn resolve_wire_protocol(wire: Option<&str>, default_protocol: ProviderProtocol) -> ProviderProtocol {
     wire.map(str::trim)
-        .and_then(|w| PROVIDER_PROTOCOL_WIRE_TABLE.iter().find(|r| r.wire == w))
+        .and_then(|w| appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_TABLE, |r| r.wire == w)
+            .expect("unambiguous wire protocol"))
         .map(|r| r.protocol)
         .unwrap_or(default_protocol)
 }
 
 fn fallback_provider_meta_for_protocol(protocol: ProviderProtocol) -> (&'static str, &'static str) {
-    PROVIDER_PROTOCOL_WIRE_TABLE
-        .iter()
-        .find(|r| r.protocol == protocol)
+    appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_TABLE, |r| r.protocol == protocol)
+        .expect("unambiguous provider protocol")
         .map(|r| (r.fallback_provider_id, r.fallback_kind))
-        .unwrap_or(("rcc-responses", "http"))
+        .expect("registered provider protocol")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,9 +78,8 @@ const PROVIDER_TRANSPORT_TABLE: &[ProviderTransportRow] = &[
 
 fn resolve_provider_transport_mode(kind: &str) -> ProviderTransportMode {
     let trimmed = kind.trim();
-    PROVIDER_TRANSPORT_TABLE
-        .iter()
-        .find(|r| r.kind == trimmed)
+    appsdk_table_engine::find_rule(PROVIDER_TRANSPORT_TABLE, |r| r.kind == trimmed)
+        .expect("unambiguous provider transport")
         .map(|r| r.mode)
         .unwrap_or(ProviderTransportMode::HttpEndpoint)
 }
@@ -843,7 +842,7 @@ impl KernelRuntime {
             None,
             Some(err_summary),
         );
-        let _ = self.return_ownership_to_creator(task_id, snap, holder, "failed", None, err_summary);
+        self.return_failed_turn(task_id, holder, err_summary);
     }
 
 }

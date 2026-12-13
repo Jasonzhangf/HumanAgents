@@ -542,7 +542,7 @@ impl KernelRuntime {
                     Some(kind), None, None, None, None,
                 ).map_err(KernelError::Invalid)?;
                 let bug_ids = self.validate_dispatch_bug_ids(
-                    &bug.project_id, &[bug.bug_id.clone()], kind,
+                    &bug.project_id, &admission, &[bug.bug_id.clone()],
                 ).map_err(KernelError::Invalid)?;
                 let explicit = ha_types::default_explicit_agent_for_project(&bug.project_id);
                 let target = if to_implicit {
@@ -1722,8 +1722,8 @@ mod tests {
 
         let restarted = KernelRuntime::new(cfg.clone(), true);
         let replayed = restarted.get_bug(&bug.bug_id).unwrap();
-        assert_eq!(replayed.status, BugStatus::Open);
-        assert_eq!(replayed.reopen_count, 0);
+        assert_eq!(replayed.status, BugStatus::Reopened);
+        assert_eq!(replayed.reopen_count, 1);
         assert!(replayed
             .evidence
             .iter()

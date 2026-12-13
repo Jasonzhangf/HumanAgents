@@ -8,26 +8,241 @@
 //! 3. AGY CLI subprocess flags, session scope, prompt templates, tool-step extraction, quota
 //!    table parsing, error retryability classification, and turn auto-close rules.
 
+use crate::fsm::{table_evaluate_transition, TransitionRule};
 use crate::retry_op::RetryError;
 use crate::tool_wire_op::decode_wire_tool_name;
-use ha_types::{
-    ConsoleAgentRole, ModelEvent, ModelUsage, SubagentRole, TaskSnapshot, TaskStatus, ToolCall,
-};
+use ha_types::{ConsoleAgentRole, ModelEvent, ModelUsage, SubagentRole, ToolCall};
+use crate::table_rows::{ordered, position, select};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 pub const AGY_READONLY_SETTINGS_JSON: &str =
     r#"{"permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)"]}}"#;
 
-fn parse_object_json_args(raw: &str, wrap_raw_on_non_object: bool) -> BTreeMap<String, Value> {
-    match serde_json::from_str::<Value>(raw) {
-        Ok(Value::Object(map)) => map.into_iter().collect(),
-        _ if wrap_raw_on_non_object => {
-            let mut m = BTreeMap::new();
-            m.insert("raw".to_string(), Value::String(raw.to_string()));
-            m
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Reading,
+    TerminalReceived,
+    Done,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    Data,
+    Complete,
+    Eof,
+}
+
+// @table:transitions object=HttpModelStream module=stream_fold_op
+const TRANSITIONS: &[TransitionRule<Phase, Frame>] = &[
+    TransitionRule::new(Phase::Reading, Frame::Data, Phase::Reading),
+    TransitionRule::new(Phase::Reading, Frame::Complete, Phase::TerminalReceived),
+    TransitionRule::new(Phase::TerminalReceived, Frame::Eof, Phase::Done),
+];
+
+#[derive(Clone, Copy)]
+enum Terminal {
+    Success,
+    ToolUse,
+    Incomplete,
+    Failed,
+}
+
+// @table:protocols object=ResponsesStatus module=stream_fold_op protocol=responses_status dir=in
+const RESPONSES_STATUS_TABLE: &[(&str, Terminal)] = &[
+    ("completed", Terminal::Success),
+    ("incomplete", Terminal::Incomplete),
+    ("in_progress", Terminal::Incomplete),
+    ("queued", Terminal::Incomplete),
+    ("failed", Terminal::Failed),
+    ("cancelled", Terminal::Failed),
+];
+
+// @table:protocols object=AnthropicStopReason module=stream_fold_op protocol=anthropic_stop dir=in
+const ANTHROPIC_STOP_TABLE: &[(&str, Terminal)] = &[
+    ("end_turn", Terminal::Success),
+    ("stop_sequence", Terminal::Success),
+    ("tool_use", Terminal::ToolUse),
+    ("max_tokens", Terminal::Incomplete),
+    ("model_context_window_exceeded", Terminal::Incomplete),
+    ("pause_turn", Terminal::Incomplete),
+    ("refusal", Terminal::Failed),
+];
+
+fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
+    select(table, |(k, _)| *k == key).map(|(_, v)| *v)
+}
+
+pub(crate) fn invalid(message: impl Into<String>) -> RetryError {
+    RetryError {
+        code: "provider.parse".into(),
+        message: message.into(),
+        retryable: false,
+    }
+}
+
+fn incomplete(message: &str) -> RetryError {
+    RetryError {
+        code: "provider.incomplete".into(),
+        message: message.into(),
+        retryable: true,
+    }
+}
+
+fn provider_failure(data: &Value) -> RetryError {
+    let error = data.pointer("/response/error").unwrap_or(&data["error"]);
+    let message = error["message"]
+        .as_str()
+        .or_else(|| data["message"].as_str())
+        .or_else(|| data["status"].as_str())
+        .or_else(|| data["stop_reason"].as_str())
+        .unwrap_or("provider reported failure");
+    const TRANSIENT: &[&str] = &[
+        "overloaded_error",
+        "rate_limit_error",
+        "api_error",
+        "server_error",
+        "rate_limit_exceeded",
+    ];
+    let kind = error["type"]
+        .as_str()
+        .or_else(|| error["code"].as_str())
+        .or_else(|| data["code"].as_str());
+    RetryError {
+        code: "provider.stream_error".into(),
+        message: message.into(),
+        retryable: select(TRANSIENT, |k| Some(*k) == kind).is_some(),
+    }
+}
+
+enum TerminalRead {
+    RejectObject,
+    Failure,
+    ExplicitCompletion,
+    ReadStatus,
+}
+
+// SSE alone has a completion signal independent of the status field.
+const TERMINAL_READ: &[(fn(&Value, &str, bool) -> bool, TerminalRead)] = &[
+    (|v, _, _| !v.is_object(), TerminalRead::RejectObject),
+    (
+        |v, _, _| !v["error"].is_null() || v["type"] == "error",
+        TerminalRead::Failure,
+    ),
+    (
+        |v, key, optional| optional && v.get(key).is_none(),
+        TerminalRead::ExplicitCompletion,
+    ),
+    (|_, _, _| true, TerminalRead::ReadStatus),
+];
+
+fn validate_terminal(
+    data: &Value,
+    field: &str,
+    table: &[(&str, Terminal)],
+    optional: bool,
+) -> Result<Option<Terminal>, RetryError> {
+    let row = ordered(TERMINAL_READ, |r| r.0(data, field, optional))
+        .expect("terminal read includes unconditional status validation");
+    match row.1 {
+        TerminalRead::RejectObject => return Err(invalid("expected terminal object")),
+        TerminalRead::Failure => return Err(provider_failure(data)),
+        TerminalRead::ExplicitCompletion => return Ok(None),
+        TerminalRead::ReadStatus => {}
+    }
+    let value = identity(data, field)?;
+    match lookup(table, value) {
+        Some(t @ (Terminal::Success | Terminal::ToolUse)) => Ok(Some(t)),
+        Some(Terminal::Incomplete) => Err(incomplete(value)),
+        Some(Terminal::Failed) => Err(provider_failure(data)),
+        None => Err(invalid(format!("unknown {field}: {value}"))),
+    }
+}
+
+fn array<'a>(obj: &'a Value, key: &str) -> Result<&'a Vec<Value>, RetryError> {
+    obj[key]
+        .as_array()
+        .ok_or_else(|| invalid(format!("expected array: {key}")))
+}
+
+fn string<'a>(obj: &'a Value, key: &str) -> Result<&'a str, RetryError> {
+    obj[key]
+        .as_str()
+        .ok_or_else(|| invalid(format!("expected string: {key}")))
+}
+
+fn identity<'a>(obj: &'a Value, key: &str) -> Result<&'a str, RetryError> {
+    let value = string(obj, key)?;
+    if value.trim().is_empty() {
+        return Err(invalid(format!("empty {key}")));
+    }
+    Ok(value)
+}
+
+fn optional_id<'a>(obj: &'a Value, key: &str) -> Result<Option<&'a str>, RetryError> {
+    obj.get(key).map(|_| identity(obj, key)).transpose()
+}
+
+fn parse_object_json_args(raw: &str) -> Result<BTreeMap<String, Value>, RetryError> {
+    serde_json::from_str(raw).map_err(|e| invalid(format!("invalid tool arguments: {e}")))
+}
+
+#[derive(Default)]
+struct StreamOutput {
+    phase: Phase,
+    text: String,
+    calls: Vec<ToolCall>,
+    usage: Option<ModelUsage>,
+    first: bool,
+}
+
+impl StreamOutput {
+    fn advance(&mut self, frame: Frame) -> Result<(), RetryError> {
+        self.phase = table_evaluate_transition(self.phase, frame, TRANSITIONS, |_, _| {
+            "unexpected event after stream completion"
+        })
+        .map_err(|msg| match frame {
+            Frame::Eof => incomplete("EOF before completion event"),
+            _ => invalid(msg),
+        })?;
+        Ok(())
+    }
+
+    fn first_token(&mut self, out: &mut Vec<ModelEvent>) {
+        if !self.first {
+            self.first = true;
+            out.insert(0, ModelEvent::FirstToken);
         }
-        _ => BTreeMap::new(),
+    }
+
+    fn push_text(&mut self, delta: &str, out: &mut Vec<ModelEvent>) {
+        self.text.push_str(delta);
+        out.push(ModelEvent::TextDelta {
+            delta: delta.into(),
+        });
+    }
+
+    fn push_call(&mut self, call: ToolCall, out: &mut Vec<ModelEvent>) -> Result<(), RetryError> {
+        if let Some(prev) = self.calls.iter().find(|c| c.call_id == call.call_id) {
+            return if prev == &call {
+                Ok(())
+            } else {
+                Err(invalid("conflicting tool calls"))
+            };
+        }
+        self.calls.push(call.clone());
+        out.push(ModelEvent::ToolCall { call });
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<ModelEvent, RetryError> {
+        self.advance(Frame::Eof)?;
+        Ok(ModelEvent::Completed {
+            text: self.text,
+            tool_calls: self.calls,
+            usage: self.usage,
+        })
     }
 }
 
@@ -42,7 +257,7 @@ pub enum AnthropicContentBlockKind {
     ToolUse,
 }
 
-// @table:protocols object=AnthropicContentBlock module=stream_fold_op
+// @table:protocols object=AnthropicContentBlock module=stream_fold_op protocol=anthropic_content dir=in
 pub const ANTHROPIC_CONTENT_BLOCK_TABLE: &[(&str, AnthropicContentBlockKind)] = &[
     ("thinking", AnthropicContentBlockKind::Thinking),
     ("text", AnthropicContentBlockKind::Text),
@@ -56,15 +271,28 @@ pub enum AnthropicSseEventKind {
     ContentBlockDelta,
     ContentBlockStop,
     MessageDelta,
+    MessageStop,
+    Error,
 }
 
-// @table:protocols object=AnthropicSseEvent module=stream_fold_op
+// @table:protocols object=AnthropicSseEvent module=stream_fold_op protocol=anthropic_sse dir=in
 pub const ANTHROPIC_SSE_EVENT_TABLE: &[(&str, AnthropicSseEventKind)] = &[
     ("message_start", AnthropicSseEventKind::MessageStart),
-    ("content_block_start", AnthropicSseEventKind::ContentBlockStart),
-    ("content_block_delta", AnthropicSseEventKind::ContentBlockDelta),
-    ("content_block_stop", AnthropicSseEventKind::ContentBlockStop),
+    (
+        "content_block_start",
+        AnthropicSseEventKind::ContentBlockStart,
+    ),
+    (
+        "content_block_delta",
+        AnthropicSseEventKind::ContentBlockDelta,
+    ),
+    (
+        "content_block_stop",
+        AnthropicSseEventKind::ContentBlockStop,
+    ),
     ("message_delta", AnthropicSseEventKind::MessageDelta),
+    ("message_stop", AnthropicSseEventKind::MessageStop),
+    ("error", AnthropicSseEventKind::Error),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,12 +302,31 @@ pub enum AnthropicDeltaKind {
     InputJsonDelta,
 }
 
-// @table:protocols object=AnthropicDeltaKind module=stream_fold_op
-pub const ANTHROPIC_DELTA_KIND_TABLE: &[(&str, AnthropicDeltaKind)] = &[
-    ("thinking_delta", AnthropicDeltaKind::ThinkingDelta),
-    ("text_delta", AnthropicDeltaKind::TextDelta),
-    ("input_json_delta", AnthropicDeltaKind::InputJsonDelta),
-];
+// @table:protocols object=AnthropicDeltaKind module=stream_fold_op protocol=anthropic_delta dir=in
+pub const ANTHROPIC_DELTA_KIND_TABLE: &[(&str, (AnthropicDeltaKind, AnthropicContentBlockKind))] =
+    &[
+        (
+            "thinking_delta",
+            (
+                AnthropicDeltaKind::ThinkingDelta,
+                AnthropicContentBlockKind::Thinking,
+            ),
+        ),
+        (
+            "text_delta",
+            (
+                AnthropicDeltaKind::TextDelta,
+                AnthropicContentBlockKind::Text,
+            ),
+        ),
+        (
+            "input_json_delta",
+            (
+                AnthropicDeltaKind::InputJsonDelta,
+                AnthropicContentBlockKind::ToolUse,
+            ),
+        ),
+    ];
 
 pub fn parse_anthropic_usage(u: Option<&Value>) -> Option<ModelUsage> {
     let obj = u?.as_object()?;
@@ -94,7 +341,7 @@ pub fn parse_anthropic_usage(u: Option<&Value>) -> Option<ModelUsage> {
         output_tokens,
         cached_input_tokens,
         total_tokens: match (input_tokens, output_tokens) {
-            (Some(i), Some(o)) => Some(i + o),
+            (Some(i), Some(o)) => i.checked_add(o),
             _ => None,
         },
     })
@@ -102,77 +349,35 @@ pub fn parse_anthropic_usage(u: Option<&Value>) -> Option<ModelUsage> {
 
 pub fn fold_anthropic_json_response(
     data: &Value,
-    wire_to_internal: &BTreeMap<String, String>,
-) -> Vec<ModelEvent> {
+    names: &BTreeMap<String, String>,
+) -> Result<Vec<ModelEvent>, RetryError> {
+    let mut acc = AnthropicStreamAccumulator::new();
     let mut events = Vec::new();
-    let mut full_text = String::new();
-    let mut tool_calls = Vec::new();
-    if let Some(blocks) = data.get("content").and_then(|v| v.as_array()) {
-        for b in blocks {
-            let Some(b_type) = b.get("type").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some((_, kind)) = ANTHROPIC_CONTENT_BLOCK_TABLE
-                .iter()
-                .find(|(k, _)| *k == b_type)
-            else {
-                continue;
-            };
-            match kind {
-                AnthropicContentBlockKind::Thinking => {
-                    if let Some(t) = b.get("thinking").and_then(|v| v.as_str()) {
-                        if !t.is_empty() {
-                            events.push(ModelEvent::ReasoningDelta {
-                                delta: t.to_string(),
-                            });
-                        }
-                    }
-                }
-                AnthropicContentBlockKind::Text => {
-                    if let Some(t) = b.get("text").and_then(|v| v.as_str()) {
-                        full_text.push_str(t);
-                        events.push(ModelEvent::TextDelta {
-                            delta: t.to_string(),
-                        });
-                    }
-                }
-                AnthropicContentBlockKind::ToolUse => {
-                    let raw_name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let call = ToolCall {
-                        call_id: b
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("call")
-                            .to_string(),
-                        name: decode_wire_tool_name(raw_name, wire_to_internal, true),
-                        arguments: b
-                            .get("input")
-                            .and_then(|v| v.as_object())
-                            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                            .unwrap_or_default(),
-                    };
-                    tool_calls.push(call.clone());
-                    events.push(ModelEvent::ToolCall { call });
-                }
-            }
-        }
+    acc.stop = validate_terminal(data, "stop_reason", ANTHROPIC_STOP_TABLE, false)?;
+    for block in array(data, "content")? {
+        acc.start_block(block, None, names, &mut events)?;
+        acc.stop_block(None, &mut events)?;
     }
-    let usage = parse_anthropic_usage(data.get("usage"));
-    events.push(ModelEvent::Completed {
-        text: full_text,
-        tool_calls,
-        usage,
-    });
-    events
+    acc.output.usage = parse_anthropic_usage(data.get("usage"));
+    acc.complete()?;
+    events.push(acc.into_completed_event()?);
+    Ok(events)
 }
 
-#[derive(Debug, Default)]
+struct AnthropicTool {
+    id: String,
+    name: String,
+    input: Option<BTreeMap<String, Value>>,
+    partial: Option<String>,
+}
+
+#[derive(Default)]
 pub struct AnthropicStreamAccumulator {
-    full_text: String,
-    tool_calls: Vec<ToolCall>,
-    emitted_first_token: bool,
-    current_tool: Option<(String, String, String)>,
-    usage: Option<ModelUsage>,
+    output: StreamOutput,
+    stop: Option<Terminal>,
+    block: Option<(Option<u64>, Option<AnthropicContentBlockKind>)>,
+    last_closed_index: Option<u64>,
+    current_tool: Option<AnthropicTool>,
 }
 
 impl AnthropicStreamAccumulator {
@@ -180,130 +385,204 @@ impl AnthropicStreamAccumulator {
         Self::default()
     }
 
+    fn start_block(
+        &mut self,
+        block: &Value,
+        index: Option<u64>,
+        names: &BTreeMap<String, String>,
+        out: &mut Vec<ModelEvent>,
+    ) -> Result<(), RetryError> {
+        if self.block.is_some() {
+            return Err(invalid("overlapping content blocks"));
+        }
+        let kind = lookup(ANTHROPIC_CONTENT_BLOCK_TABLE, identity(block, "type")?);
+        self.block = Some((index, kind));
+        match kind {
+            Some(AnthropicContentBlockKind::ToolUse) => {
+                self.current_tool = Some(AnthropicTool {
+                    id: identity(block, "id")?.into(),
+                    name: decode_wire_tool_name(identity(block, "name")?, names, true),
+                    input: block
+                        .get("input")
+                        .map(|v| {
+                            v.as_object()
+                                .map(|m| m.clone().into_iter().collect())
+                                .ok_or_else(|| invalid("tool input must be an object"))
+                        })
+                        .transpose()?,
+                    partial: None,
+                });
+            }
+            Some(AnthropicContentBlockKind::Text) => {
+                let text = string(block, "text")?;
+                if !text.is_empty() {
+                    self.output.push_text(text, out);
+                }
+            }
+            Some(AnthropicContentBlockKind::Thinking) => {
+                let delta = string(block, "thinking")?;
+                if !delta.is_empty() {
+                    out.push(ModelEvent::ReasoningDelta {
+                        delta: delta.into(),
+                    });
+                }
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn stop_block(
+        &mut self,
+        index: Option<u64>,
+        out: &mut Vec<ModelEvent>,
+    ) -> Result<(), RetryError> {
+        let (started, _) = self
+            .block
+            .take()
+            .ok_or_else(|| invalid("block stop without start"))?;
+        if started != index {
+            return Err(invalid("content block index mismatch"));
+        }
+        if index.is_some() {
+            self.last_closed_index = index;
+        }
+        if let Some(tool) = self.current_tool.take() {
+            let arguments = match tool.partial {
+                Some(raw) => parse_object_json_args(&raw)?,
+                None => tool.input.ok_or_else(|| invalid("missing tool input"))?,
+            };
+            self.output.push_call(
+                ToolCall {
+                    call_id: tool.id,
+                    name: tool.name,
+                    arguments,
+                },
+                out,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn complete(&mut self) -> Result<(), RetryError> {
+        const DENIALS: &[(fn(&AnthropicStreamAccumulator) -> bool, fn() -> RetryError)] = &[
+            (
+                |s| s.block.is_some(),
+                || incomplete("unfinished content block"),
+            ),
+            (
+                |s| matches!(s.stop, Some(Terminal::ToolUse)) && s.output.calls.is_empty(),
+                || invalid("tool_use stop without a tool call"),
+            ),
+        ];
+        if let Some((_, error)) = ordered(DENIALS, |r| r.0(self)) {
+            return Err(error());
+        }
+        self.output.advance(Frame::Complete)
+    }
+
     pub fn fold_sse_event(
         &mut self,
         evt: &Value,
-        wire_to_internal: &BTreeMap<String, String>,
-    ) -> Vec<ModelEvent> {
+        names: &BTreeMap<String, String>,
+    ) -> Result<Vec<ModelEvent>, RetryError> {
+        let Some(kind) = lookup(ANTHROPIC_SSE_EVENT_TABLE, identity(evt, "type")?) else {
+            return Ok(vec![]);
+        };
+        self.output.advance(Frame::Data)?;
+        let index = evt
+            .get("index")
+            .map(|v| v.as_u64().ok_or_else(|| invalid("invalid block index")))
+            .transpose()?;
+        // Indexed blocks are sequential. Standalone deltas may omit the index.
+        if matches!((index, self.last_closed_index), (Some(i), Some(last)) if i <= last) {
+            return Err(invalid("event for a closed content block"));
+        }
         let mut out = Vec::new();
-        let Some(evt_type) = evt.get("type").and_then(|v| v.as_str()) else {
-            return out;
-        };
-        let Some((_, kind)) = ANTHROPIC_SSE_EVENT_TABLE
-            .iter()
-            .find(|(k, _)| *k == evt_type)
-        else {
-            return out;
-        };
-
         match kind {
             AnthropicSseEventKind::MessageStart => {
-                if let Some(u) = evt.get("message").and_then(|m| m.get("usage")) {
-                    self.usage = parse_anthropic_usage(Some(u));
-                }
+                let message = evt["message"]
+                    .as_object()
+                    .ok_or_else(|| invalid("missing message"))?;
+                self.output.usage = parse_anthropic_usage(message.get("usage"));
             }
             AnthropicSseEventKind::ContentBlockStart => {
-                if let Some(cb) = evt.get("content_block") {
-                    let cb_kind = cb.get("type").and_then(|v| v.as_str()).and_then(|t| {
-                        ANTHROPIC_CONTENT_BLOCK_TABLE
-                            .iter()
-                            .find(|(k, _)| *k == t)
-                            .map(|(_, k)| *k)
-                    });
-                    if !self.emitted_first_token && cb_kind.is_some() {
-                        self.emitted_first_token = true;
-                        out.push(ModelEvent::FirstToken);
-                    }
-                    if cb_kind == Some(AnthropicContentBlockKind::ToolUse) {
-                        let id = cb
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("call")
-                            .to_string();
-                        let raw_name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        let name = decode_wire_tool_name(raw_name, wire_to_internal, true);
-                        self.current_tool = Some((id, name, String::new()));
-                    }
-                }
+                self.start_block(&evt["content_block"], index, names, &mut out)?;
+                self.output.first_token(&mut out);
             }
             AnthropicSseEventKind::ContentBlockDelta => {
-                if let Some(delta) = evt.get("delta") {
-                    if !self.emitted_first_token {
-                        self.emitted_first_token = true;
-                        out.push(ModelEvent::FirstToken);
+                let delta = &evt["delta"];
+                let Some((kind, expected)) =
+                    lookup(ANTHROPIC_DELTA_KIND_TABLE, identity(delta, "type")?)
+                else {
+                    return Ok(out);
+                };
+                if let Some((started, block)) = self.block {
+                    if started != index || block != Some(expected) {
+                        return Err(invalid("delta does not match content block"));
                     }
-                    let Some(d_type) = delta.get("type").and_then(|v| v.as_str()) else {
-                        return out;
-                    };
-                    if let Some((_, d_kind)) =
-                        ANTHROPIC_DELTA_KIND_TABLE.iter().find(|(k, _)| *k == d_type)
-                    {
-                        match d_kind {
-                            AnthropicDeltaKind::ThinkingDelta => {
-                                if let Some(t) = delta.get("thinking").and_then(|v| v.as_str()) {
-                                    if !t.is_empty() {
-                                        out.push(ModelEvent::ReasoningDelta {
-                                            delta: t.to_string(),
-                                        });
-                                    }
-                                }
-                            }
-                            AnthropicDeltaKind::TextDelta => {
-                                if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
-                                    self.full_text.push_str(t);
-                                    out.push(ModelEvent::TextDelta {
-                                        delta: t.to_string(),
-                                    });
-                                }
-                            }
-                            AnthropicDeltaKind::InputJsonDelta => {
-                                if let (Some(ct), Some(part)) = (
-                                    self.current_tool.as_mut(),
-                                    delta.get("partial_json").and_then(|v| v.as_str()),
-                                ) {
-                                    ct.2.push_str(part);
-                                }
-                            }
+                }
+                self.output.first_token(&mut out);
+                match kind {
+                    AnthropicDeltaKind::ThinkingDelta => {
+                        let delta = string(delta, "thinking")?;
+                        if !delta.is_empty() {
+                            out.push(ModelEvent::ReasoningDelta {
+                                delta: delta.into(),
+                            });
                         }
                     }
+                    AnthropicDeltaKind::TextDelta => {
+                        self.output.push_text(string(delta, "text")?, &mut out)
+                    }
+                    AnthropicDeltaKind::InputJsonDelta => {
+                        let tool = self
+                            .current_tool
+                            .as_mut()
+                            .ok_or_else(|| invalid("input without tool_use"))?;
+                        tool.partial
+                            .get_or_insert_with(String::new)
+                            .push_str(string(delta, "partial_json")?);
+                    }
                 }
             }
-            AnthropicSseEventKind::ContentBlockStop => {
-                if let Some((id, name, raw_args)) = self.current_tool.take() {
-                    let call = ToolCall {
-                        call_id: id,
-                        name,
-                        arguments: parse_object_json_args(&raw_args, false),
-                    };
-                    self.tool_calls.push(call.clone());
-                    out.push(ModelEvent::ToolCall { call });
-                }
-            }
+            AnthropicSseEventKind::ContentBlockStop => self.stop_block(index, &mut out)?,
             AnthropicSseEventKind::MessageDelta => {
-                if let Some(out_toks) = evt
-                    .get("usage")
-                    .and_then(|u| u.get("output_tokens"))
-                    .and_then(|v| v.as_u64())
-                {
-                    let u = self.usage.get_or_insert(ModelUsage {
+                if let Some(delta) = evt.get("delta") {
+                    self.stop =
+                        validate_terminal(delta, "stop_reason", ANTHROPIC_STOP_TABLE, false)?;
+                } else if evt["usage"].get("output_tokens").is_none() {
+                    return Err(invalid("missing message delta"));
+                }
+                if let Some(tokens) = evt["usage"].get("output_tokens") {
+                    let tokens = tokens
+                        .as_u64()
+                        .ok_or_else(|| invalid("invalid output_tokens"))?;
+                    let usage = self.output.usage.get_or_insert(ModelUsage {
                         input_tokens: None,
                         output_tokens: None,
                         cached_input_tokens: None,
                         total_tokens: None,
                     });
-                    u.output_tokens = Some(out_toks);
+                    usage.output_tokens = Some(tokens);
+                    usage.total_tokens = usage.input_tokens.and_then(|i| i.checked_add(tokens));
                 }
             }
+            AnthropicSseEventKind::MessageStop => {
+                if let Some(stop) =
+                    validate_terminal(evt, "stop_reason", ANTHROPIC_STOP_TABLE, true)?
+                {
+                    self.stop = Some(stop);
+                }
+                self.complete()?;
+            }
+            AnthropicSseEventKind::Error => return Err(provider_failure(evt)),
         }
-        out
+        Ok(out)
     }
 
-    pub fn into_completed_event(self) -> ModelEvent {
-        ModelEvent::Completed {
-            text: self.full_text,
-            tool_calls: self.tool_calls,
-            usage: self.usage,
-        }
+    pub fn into_completed_event(self) -> Result<ModelEvent, RetryError> {
+        self.output.finish()
     }
 }
 
@@ -318,7 +597,7 @@ pub enum ResponsesOutputItemKind {
     Reasoning,
 }
 
-// @table:protocols object=ResponsesOutputItem module=stream_fold_op
+// @table:protocols object=ResponsesOutputItem module=stream_fold_op protocol=responses_output dir=in
 pub const RESPONSES_OUTPUT_ITEM_TABLE: &[(&str, ResponsesOutputItemKind)] = &[
     ("message", ResponsesOutputItemKind::Message),
     ("function_call", ResponsesOutputItemKind::FunctionCall),
@@ -334,12 +613,16 @@ pub enum ResponsesSseEventKind {
     FunctionCallArgsDone,
     OutputItemDone,
     ResponseCompleted,
+    ResponseIncomplete,
     ResponseFailed,
 }
 
 // @table:protocols object=ResponsesSseEvent module=stream_fold_op protocol=responses_sse dir=in
 pub const RESPONSES_SSE_EVENT_TABLE: &[(&str, ResponsesSseEventKind)] = &[
-    ("response.output_text.delta", ResponsesSseEventKind::OutputTextDelta),
+    (
+        "response.output_text.delta",
+        ResponsesSseEventKind::OutputTextDelta,
+    ),
     (
         "response.reasoning_summary_text.delta",
         ResponsesSseEventKind::ReasoningTextDelta,
@@ -352,7 +635,10 @@ pub const RESPONSES_SSE_EVENT_TABLE: &[(&str, ResponsesSseEventKind)] = &[
         "response.reasoning.delta",
         ResponsesSseEventKind::ReasoningTextDelta,
     ),
-    ("response.output_item.added", ResponsesSseEventKind::OutputItemAdded),
+    (
+        "response.output_item.added",
+        ResponsesSseEventKind::OutputItemAdded,
+    ),
     (
         "response.function_call_arguments.delta",
         ResponsesSseEventKind::FunctionCallArgsDelta,
@@ -361,9 +647,20 @@ pub const RESPONSES_SSE_EVENT_TABLE: &[(&str, ResponsesSseEventKind)] = &[
         "response.function_call_arguments.done",
         ResponsesSseEventKind::FunctionCallArgsDone,
     ),
-    ("response.output_item.done", ResponsesSseEventKind::OutputItemDone),
-    ("response.completed", ResponsesSseEventKind::ResponseCompleted),
+    (
+        "response.output_item.done",
+        ResponsesSseEventKind::OutputItemDone,
+    ),
+    (
+        "response.completed",
+        ResponsesSseEventKind::ResponseCompleted,
+    ),
     ("response.done", ResponsesSseEventKind::ResponseCompleted),
+    (
+        "response.incomplete",
+        ResponsesSseEventKind::ResponseIncomplete,
+    ),
+    ("response.cancelled", ResponsesSseEventKind::ResponseFailed),
     ("response.failed", ResponsesSseEventKind::ResponseFailed),
     ("error", ResponsesSseEventKind::ResponseFailed),
 ];
@@ -389,380 +686,333 @@ pub fn parse_responses_usage(u: Option<&Value>) -> Option<ModelUsage> {
 }
 
 pub fn fold_responses_json_response(
-    json_body: &Value,
-    wire_to_internal: &BTreeMap<String, String>,
-) -> (Vec<ModelEvent>, &'static str, Option<ModelUsage>) {
+    data: &Value,
+    names: &BTreeMap<String, String>,
+) -> Result<Vec<ModelEvent>, RetryError> {
+    let mut acc = ResponsesStreamAccumulator::new();
     let mut events = Vec::new();
-    let mut full_text = String::new();
-    let mut tool_calls = Vec::new();
-    if let Some(outputs) = json_body.get("output").and_then(|v| v.as_array()) {
-        for item in outputs {
-            let Some(item_type) = item.get("type").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some((_, kind)) = RESPONSES_OUTPUT_ITEM_TABLE
-                .iter()
-                .find(|(k, _)| *k == item_type)
-            else {
-                continue;
-            };
-            match kind {
-                ResponsesOutputItemKind::Message => {
-                    if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
-                        for p in parts {
-                            if p.get("type").and_then(|v| v.as_str()) == Some("output_text") {
-                                if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
-                                    full_text.push_str(t);
-                                    events.push(ModelEvent::TextDelta {
-                                        delta: t.to_string(),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-                ResponsesOutputItemKind::FunctionCall => {
-                    if let (Some(call_id), Some(name)) = (
-                        item.get("call_id").and_then(|v| v.as_str()),
-                        item.get("name").and_then(|v| v.as_str()),
-                    ) {
-                        let args_raw = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
-                        let decoded_name = decode_wire_tool_name(name, wire_to_internal, true);
-                        let call = ToolCall {
-                            call_id: call_id.to_string(),
-                            name: decoded_name,
-                            arguments: parse_object_json_args(args_raw, true),
-                        };
-                        tool_calls.push(call.clone());
-                        events.push(ModelEvent::ToolCall { call });
-                    }
-                }
-                ResponsesOutputItemKind::Reasoning => {}
-            }
-        }
-    }
-    let finish_reason = if tool_calls.is_empty() {
-        "completed"
-    } else {
-        "tool_calls"
-    };
-    let usage = parse_responses_usage(json_body.get("usage"));
-    events.push(ModelEvent::Completed {
-        text: full_text,
-        tool_calls,
-        usage: usage.clone(),
-    });
-    (events, finish_reason, usage)
+    acc.complete(data, false, names, &mut events)?;
+    events.push(acc.into_completed_event()?);
+    Ok(events)
 }
 
+// Both wire identities remain bound until the whole response is consumed.
+// Only the argument buffer is released when StreamOutput takes the parsed call.
+struct ResponseCall {
+    id: String,
+    item_id: Option<String>,
+    name: String,
+    pending: Option<String>,
+}
+
+#[derive(Default)]
 pub struct ResponsesStreamAccumulator {
-    full_text: String,
-    pending_args: BTreeMap<String, (String, String, String)>,
-    emitted_call_ids: BTreeSet<String>,
+    output: StreamOutput,
+    calls: Vec<ResponseCall>,
     sse_tail: VecDeque<String>,
-    tool_calls: Vec<ToolCall>,
-    emitted_first_token: bool,
     emitted_reasoning_delta: bool,
-    usage: Option<ModelUsage>,
 }
 
-impl Default for ResponsesStreamAccumulator {
-    fn default() -> Self {
-        Self::new()
-    }
+enum TextSelection {
+    All,
+    LastMessage,
 }
+
+// @table:decisions object=ResponsesText module=stream_fold_op
+const RESPONSE_TEXT: &[(fn(&str, &str, Option<&str>) -> bool, TextSelection)] = &[
+    (|declared, all, _| declared == all, TextSelection::All),
+    (
+        |declared, _, last| !declared.is_empty() && Some(declared) == last,
+        TextSelection::LastMessage,
+    ),
+];
 
 impl ResponsesStreamAccumulator {
     pub fn new() -> Self {
-        Self {
-            full_text: String::new(),
-            pending_args: BTreeMap::new(),
-            emitted_call_ids: BTreeSet::new(),
-            sse_tail: VecDeque::with_capacity(20),
-            tool_calls: Vec::new(),
-            emitted_first_token: false,
-            emitted_reasoning_delta: false,
-            usage: None,
-        }
+        Self::default()
     }
 
-    pub fn usage(&self) -> Option<ModelUsage> {
-        self.usage.clone()
+    fn complete(
+        &mut self,
+        data: &Value,
+        streaming: bool,
+        names: &BTreeMap<String, String>,
+        out: &mut Vec<ModelEvent>,
+    ) -> Result<(), RetryError> {
+        validate_terminal(data, "status", RESPONSES_STATUS_TABLE, streaming)?;
+        if !data["incomplete_details"].is_null() {
+            return Err(incomplete("response has incomplete_details"));
+        }
+        if !streaming || data.get("output").is_some() {
+            let items = array(data, "output")?;
+            let emit_text = self.output.text.is_empty();
+            let mut last_message = None;
+            for item in items {
+                if !streaming && item["type"] == "message" {
+                    last_message = Some((self.output.text.len(), out.len()));
+                }
+                self.finish_item(item, names, emit_text, out)?;
+            }
+            // RCC can return several assistant messages and explicitly select the
+            // final one. Never infer a selection from the contents of a message.
+            if !streaming && !data["output_text"].is_null() {
+                let declared = string(data, "output_text")?;
+                let all = self.output.text.as_str();
+                let last = last_message.map(|(start, _)| &all[start..]);
+                let (_, selection) = ordered(RESPONSE_TEXT, |r| r.0(declared, all, last))
+                    .ok_or_else(|| invalid("output_text conflicts with response messages"))?;
+                if let TextSelection::LastMessage = selection {
+                    let (start, index) =
+                        last_message.expect("selected message has a text boundary");
+                    self.output.text.drain(..start);
+                    let tail = out.split_off(index);
+                    out.retain(|event| !matches!(event, ModelEvent::TextDelta { .. }));
+                    out.extend(tail);
+                }
+            }
+        }
+        if self.calls.iter().any(|call| call.pending.is_some()) {
+            return Err(incomplete("unfinished function call"));
+        }
+        self.output.usage = parse_responses_usage(data.get("usage"));
+        self.output.advance(Frame::Complete)
+    }
+
+    fn finish_item(
+        &mut self,
+        item: &Value,
+        names: &BTreeMap<String, String>,
+        emit_text: bool,
+        out: &mut Vec<ModelEvent>,
+    ) -> Result<(), RetryError> {
+        let kind = lookup(RESPONSES_OUTPUT_ITEM_TABLE, identity(item, "type")?);
+        if kind.is_some() && item.get("status").is_some() {
+            validate_terminal(item, "status", RESPONSES_STATUS_TABLE, false)?;
+        }
+        match kind {
+            Some(ResponsesOutputItemKind::FunctionCall) => self.finish_call(item, names, out)?,
+            Some(ResponsesOutputItemKind::Message) => {
+                for part in array(item, "content")? {
+                    if identity(part, "type")? == "output_text" {
+                        let text = string(part, "text")?;
+                        if emit_text {
+                            self.output.push_text(text, out);
+                        }
+                    }
+                }
+            }
+            Some(ResponsesOutputItemKind::Reasoning) if item.get("summary").is_some() => {
+                for summary in array(item, "summary")? {
+                    let delta = string(summary, "text")?;
+                    if !self.emitted_reasoning_delta && !delta.is_empty() {
+                        out.push(ModelEvent::ReasoningDelta {
+                            delta: delta.into(),
+                        });
+                    }
+                }
+                self.emitted_reasoning_delta = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn finish_call(
+        &mut self,
+        item: &Value,
+        names: &BTreeMap<String, String>,
+        out: &mut Vec<ModelEvent>,
+    ) -> Result<(), RetryError> {
+        let call = resolve_call(&mut self.calls, item, CallFrame::Finish)?;
+        let raw = match (item.get("arguments"), call.pending.as_deref()) {
+            (Some(_), _) => string(item, "arguments")?,
+            (None, Some(buffer)) => buffer,
+            // An identical args.done may refer only to the already folded deltas.
+            (None, None) => return Ok(()),
+        };
+        self.output.push_call(
+            ToolCall {
+                call_id: call.id.clone(),
+                name: decode_wire_tool_name(&call.name, names, true),
+                arguments: parse_object_json_args(raw)?,
+            },
+            out,
+        )?;
+        call.pending = None;
+        Ok(())
     }
 
     pub fn fold_sse_raw_line(
         &mut self,
         raw: &str,
-        wire_to_internal: &BTreeMap<String, String>,
-    ) -> Result<Vec<ModelEvent>, String> {
-        if raw.is_empty() || raw == "[DONE]" {
-            return Ok(Vec::new());
-        }
-        if self.sse_tail.len() >= 20 {
+        names: &BTreeMap<String, String>,
+    ) -> Result<Vec<ModelEvent>, RetryError> {
+        let evt: Value = serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))?;
+        let event_type = identity(&evt, "type")?;
+        let Some(kind) = lookup(RESPONSES_SSE_EVENT_TABLE, event_type) else {
+            return Ok(vec![]); // Forward-compatible provider extensions.
+        };
+        self.output.advance(Frame::Data)?;
+        if self.sse_tail.len() >= 3 {
             self.sse_tail.pop_front();
         }
-        self.sse_tail.push_back(raw.chars().take(400).collect());
-        let Ok(evt) = serde_json::from_str::<Value>(raw) else {
-            return Ok(Vec::new());
-        };
-        let Some(evt_type) = evt.get("type").and_then(|v| v.as_str()) else {
-            return Ok(Vec::new());
-        };
-        let Some((_, kind)) = RESPONSES_SSE_EVENT_TABLE
-            .iter()
-            .find(|(k, _)| *k == evt_type)
-        else {
-            return Ok(Vec::new());
-        };
-
+        self.sse_tail.push_back(event_type.to_owned());
         let mut out = Vec::new();
         match kind {
             ResponsesSseEventKind::OutputTextDelta => {
-                if let Some(delta) = evt.get("delta").and_then(|v| v.as_str()) {
-                    if !self.emitted_first_token {
-                        self.emitted_first_token = true;
-                        out.push(ModelEvent::FirstToken);
-                    }
-                    self.full_text.push_str(delta);
-                    out.push(ModelEvent::TextDelta {
-                        delta: delta.to_string(),
-                    });
-                }
+                self.output.push_text(string(&evt, "delta")?, &mut out);
             }
             ResponsesSseEventKind::ReasoningTextDelta => {
-                if !self.emitted_first_token {
-                    self.emitted_first_token = true;
-                    out.push(ModelEvent::FirstToken);
-                }
-                if let Some(delta) = evt.get("delta").and_then(|v| v.as_str()) {
-                    if !delta.is_empty() {
-                        self.emitted_reasoning_delta = true;
-                        out.push(ModelEvent::ReasoningDelta {
-                            delta: delta.to_string(),
-                        });
-                    }
+                let delta = string(&evt, "delta")?;
+                if !delta.is_empty() {
+                    self.emitted_reasoning_delta = true;
+                    out.push(ModelEvent::ReasoningDelta {
+                        delta: delta.into(),
+                    });
                 }
             }
             ResponsesSseEventKind::OutputItemAdded => {
-                if let Some(item) = evt.get("item") {
-                    let item_kind = item.get("type").and_then(|v| v.as_str()).and_then(|t| {
-                        RESPONSES_OUTPUT_ITEM_TABLE
-                            .iter()
-                            .find(|(k, _)| *k == t)
-                            .map(|(_, k)| *k)
+                let item = &evt["item"];
+                let kind = lookup(RESPONSES_OUTPUT_ITEM_TABLE, identity(item, "type")?);
+                if kind.is_some() {
+                    self.output.first_token(&mut out);
+                }
+                if kind == Some(ResponsesOutputItemKind::FunctionCall) {
+                    let call = resolve_call(&mut self.calls, item, CallFrame::Start)?;
+                    call.pending = Some(match item.get("arguments") {
+                        Some(_) => string(item, "arguments")?.into(),
+                        None => String::new(),
                     });
-                    if !self.emitted_first_token && item_kind.is_some() {
-                        self.emitted_first_token = true;
-                        out.push(ModelEvent::FirstToken);
-                    }
-                    if item_kind == Some(ResponsesOutputItemKind::FunctionCall) {
-                        let call_id = item
-                            .get("call_id")
-                            .or_else(|| item.get("id"))
-                            .and_then(|v| v.as_str());
-                        let item_id = item.get("id").and_then(|v| v.as_str());
-                        let name = item.get("name").and_then(|v| v.as_str());
-                        if let (Some(cid), Some(name)) = (call_id, name) {
-                            let initial_args = item
-                                .get("arguments")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            self.pending_args.insert(
-                                cid.to_string(),
-                                (cid.to_string(), name.to_string(), initial_args.clone()),
-                            );
-                            if let Some(iid) = item_id {
-                                if iid != cid {
-                                    self.pending_args.insert(
-                                        iid.to_string(),
-                                        (cid.to_string(), name.to_string(), initial_args),
-                                    );
-                                }
-                            }
-                        }
-                    }
                 }
             }
             ResponsesSseEventKind::FunctionCallArgsDelta => {
-                if !self.emitted_first_token {
-                    self.emitted_first_token = true;
-                    out.push(ModelEvent::FirstToken);
-                }
-                let key = evt
-                    .get("item_id")
-                    .or_else(|| evt.get("call_id"))
-                    .and_then(|v| v.as_str());
-                if let (Some(k), Some(delta)) = (key, evt.get("delta").and_then(|v| v.as_str())) {
-                    if let Some(entry) = self.pending_args.get_mut(k) {
-                        entry.2.push_str(delta);
-                    }
-                }
+                let call = resolve_call(&mut self.calls, &evt, CallFrame::Delta)?;
+                call.pending
+                    .as_mut()
+                    .ok_or_else(|| invalid("arguments without pending function call"))?
+                    .push_str(string(&evt, "delta")?);
             }
             ResponsesSseEventKind::FunctionCallArgsDone => {
-                let key = evt
-                    .get("item_id")
-                    .or_else(|| evt.get("call_id"))
-                    .and_then(|v| v.as_str());
-                if let Some(k) = key {
-                    let entry = self.pending_args.remove(k);
-                    let call_id = evt
-                        .get("call_id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                        .or_else(|| entry.as_ref().map(|e| e.0.clone()))
-                        .unwrap_or_else(|| k.to_string());
-                    if self.emitted_call_ids.insert(call_id.clone()) {
-                        let raw_name = evt
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string)
-                            .or_else(|| entry.as_ref().map(|e| e.1.clone()))
-                            .unwrap_or_else(|| "unknown".to_string());
-                        let name = decode_wire_tool_name(&raw_name, wire_to_internal, true);
-                        let args_raw = evt
-                            .get("arguments")
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string)
-                            .or_else(|| entry.map(|e| e.2))
-                            .unwrap_or_else(|| "{}".to_string());
-                        let call = ToolCall {
-                            call_id,
-                            name,
-                            arguments: parse_object_json_args(&args_raw, true),
-                        };
-                        self.tool_calls.push(call.clone());
-                        out.push(ModelEvent::ToolCall { call });
-                    }
-                }
+                self.finish_call(&evt, names, &mut out)?
             }
             ResponsesSseEventKind::OutputItemDone => {
-                if let Some(item) = evt.get("item") {
-                    let item_kind = item.get("type").and_then(|v| v.as_str()).and_then(|t| {
-                        RESPONSES_OUTPUT_ITEM_TABLE
-                            .iter()
-                            .find(|(k, _)| *k == t)
-                            .map(|(_, k)| *k)
-                    });
-                    match item_kind {
-                        Some(ResponsesOutputItemKind::FunctionCall) => {
-                            let call_id = item
-                                .get("call_id")
-                                .or_else(|| item.get("id"))
-                                .and_then(|v| v.as_str())
-                                .map(ToString::to_string);
-                            if let Some(cid) = call_id {
-                                if self.emitted_call_ids.insert(cid.clone()) {
-                                    let raw_name = item
-                                        .get("name")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("unknown");
-                                    let name =
-                                        decode_wire_tool_name(raw_name, wire_to_internal, true);
-                                    let args_raw = item
-                                        .get("arguments")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("{}");
-                                    let call = ToolCall {
-                                        call_id: cid,
-                                        name,
-                                        arguments: parse_object_json_args(args_raw, true),
-                                    };
-                                    self.tool_calls.push(call.clone());
-                                    out.push(ModelEvent::ToolCall { call });
-                                }
-                            }
-                        }
-                        Some(ResponsesOutputItemKind::Message) if self.full_text.is_empty() => {
-                            if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
-                                for p in parts {
-                                    if p.get("type").and_then(|v| v.as_str()) == Some("output_text")
-                                    {
-                                        if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
-                                            self.full_text.push_str(t);
-                                            out.push(ModelEvent::TextDelta {
-                                                delta: t.to_string(),
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Some(ResponsesOutputItemKind::Reasoning) => {
-                            if !self.emitted_reasoning_delta {
-                                if let Some(summary) =
-                                    item.get("summary").and_then(|v| v.as_array())
-                                {
-                                    for s in summary {
-                                        if let Some(t) = s.get("text").and_then(|v| v.as_str()) {
-                                            if !t.is_empty() {
-                                                out.push(ModelEvent::ReasoningDelta {
-                                                    delta: t.to_string(),
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                self.finish_item(&evt["item"], names, self.output.text.is_empty(), &mut out)?;
             }
             ResponsesSseEventKind::ResponseCompleted => {
-                if let Some(resp_obj) = evt.get("response") {
-                    self.usage = parse_responses_usage(resp_obj.get("usage"));
-                }
+                validate_terminal(&evt, "status", RESPONSES_STATUS_TABLE, true)?;
+                self.complete(&evt["response"], true, names, &mut out)?;
+            }
+            ResponsesSseEventKind::ResponseIncomplete => {
+                return Err(incomplete("response.incomplete"))
             }
             ResponsesSseEventKind::ResponseFailed => {
-                let msg = evt
-                    .get("response")
-                    .and_then(|r| r.get("error"))
-                    .and_then(|e| e.get("message"))
-                    .and_then(|v| v.as_str())
-                    .or_else(|| {
-                        evt.get("error")
-                            .and_then(|e| e.get("message"))
-                            .and_then(|v| v.as_str())
-                    })
-                    .or_else(|| evt.get("message").and_then(|v| v.as_str()))
-                    .unwrap_or("Responses stream failed");
-                let tail_note = if self.sse_tail.is_empty() {
-                    String::new()
-                } else {
-                    let tail_joined = self
-                        .sse_tail
-                        .iter()
-                        .rev()
-                        .take(3)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(" | ");
-                    format!(" [sse_tail: {tail_joined}]")
-                };
-                return Err(format!("{msg}{tail_note}"));
+                let mut err = provider_failure(&evt);
+                let tail = self
+                    .sse_tail
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                err.message.push_str(&format!(" [sse_tail: {tail}]"));
+                return Err(err);
             }
+        }
+        if !out.is_empty() {
+            self.output.first_token(&mut out);
         }
         Ok(out)
     }
 
-    pub fn into_completed_event(self) -> (ModelEvent, Option<ModelUsage>, &'static str) {
-        let finish_reason = if self.tool_calls.is_empty() {
-            "completed"
-        } else {
-            "tool_calls"
-        };
-        let usage_clone = self.usage.clone();
-        (
-            ModelEvent::Completed {
-                text: self.full_text,
-                tool_calls: self.tool_calls,
-                usage: self.usage,
-            },
-            usage_clone,
-            finish_reason,
-        )
+    pub fn into_completed_event(self) -> Result<ModelEvent, RetryError> {
+        self.output.finish()
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallFrame {
+    Start,
+    Delta,
+    Finish,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallPhase {
+    Unknown,
+    Pending,
+    Finished,
+}
+
+// @table:transitions object=ResponsesFunctionCall module=stream_fold_op
+const CALL_TRANSITIONS: &[TransitionRule<CallPhase, CallFrame>] = &[
+    TransitionRule::new(CallPhase::Unknown, CallFrame::Start, CallPhase::Pending),
+    TransitionRule::new(CallPhase::Unknown, CallFrame::Finish, CallPhase::Finished),
+    TransitionRule::new(CallPhase::Pending, CallFrame::Delta, CallPhase::Pending),
+    TransitionRule::new(CallPhase::Pending, CallFrame::Finish, CallPhase::Finished),
+    TransitionRule::new(CallPhase::Finished, CallFrame::Finish, CallPhase::Finished),
+];
+
+fn resolve_call<'a>(
+    calls: &'a mut Vec<ResponseCall>,
+    item: &Value,
+    frame: CallFrame,
+) -> Result<&'a mut ResponseCall, RetryError> {
+    let id = optional_id(item, "call_id")?;
+    let item_id = optional_id(item, "item_id")?;
+    let output_id = optional_id(item, "id")?;
+    if item_id.zip(output_id).is_some_and(|(a, b)| a != b) {
+        return Err(invalid("conflicting output item ids"));
+    }
+    let item_id = item_id.or(output_id);
+    let key = id
+        .or(item_id)
+        .ok_or_else(|| invalid("missing function call identity"))?;
+    let name = optional_id(item, "name")?;
+    let mut matches = calls.iter().enumerate().filter(|(_, call)| {
+        [id, item_id]
+            .into_iter()
+            .flatten()
+            .any(|v| call.id == v || call.item_id.as_deref() == Some(v))
+    });
+    let existing = matches.next();
+    if matches.next().is_some() {
+        return Err(invalid("ambiguous function call identity"));
+    }
+    let phase = match existing {
+        None => CallPhase::Unknown,
+        Some((_, call)) if call.pending.is_some() => CallPhase::Pending,
+        Some(_) => CallPhase::Finished,
+    };
+    let next = table_evaluate_transition(phase, frame, CALL_TRANSITIONS, |_, _| {
+        "unexpected function call frame"
+    })
+    .map_err(invalid)?;
+    if let Some((i, call)) = existing {
+        if id.is_some_and(|v| v != call.id)
+            || item_id
+                .zip(call.item_id.as_deref())
+                .is_some_and(|(a, b)| a != b)
+            || name.is_some_and(|v| v != call.name)
+        {
+            return Err(invalid("conflicting function call identity"));
+        }
+        let call = &mut calls[i];
+        if call.item_id.is_none() {
+            call.item_id = item_id.map(str::to_owned);
+        }
+        return Ok(call);
+    }
+    // A standalone terminal has no earlier arguments to reference.
+    if next == CallPhase::Finished && item.get("arguments").is_none() {
+        return Err(invalid("missing function arguments"));
+    }
+    let index = calls.len();
+    calls.push(ResponseCall {
+        id: key.into(),
+        item_id: item_id.map(str::to_owned),
+        name: name.ok_or_else(|| invalid("missing function name"))?.into(),
+        pending: None,
+    });
+    Ok(&mut calls[index])
 }
 
 // ---------------------------------------------------------------------------
@@ -774,9 +1024,7 @@ pub const AGY_EMBEDDED_EFFORT_SUFFIX_TABLE: &[&str] =
 
 pub fn agy_model_has_embedded_effort(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
-    AGY_EMBEDDED_EFFORT_SUFFIX_TABLE
-        .iter()
-        .any(|suf| m.ends_with(suf))
+    select(AGY_EMBEDDED_EFFORT_SUFFIX_TABLE, |suf| m.ends_with(suf)).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -821,15 +1069,14 @@ pub fn should_use_agent_agy_session_scope(
 ) -> bool {
     let is_user_facing = matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit);
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    AGY_SESSION_SCOPE_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_design_agent, is_design_agent)
-                && m(r.has_parent_task, has_parent_task)
-                && m(r.has_subagent_role, has_subagent_role)
-                && m(r.is_user_facing_role, is_user_facing)
-        })
-        .is_some_and(|r| r.use_agent_scope)
+    ordered(AGY_SESSION_SCOPE_TABLE, |r| {
+        m(r.is_design_agent, is_design_agent)
+            && m(r.has_parent_task, has_parent_task)
+            && m(r.has_subagent_role, has_subagent_role)
+            && m(r.is_user_facing_role, is_user_facing)
+    })
+    .expect("session scope includes a catch-all row")
+    .use_agent_scope
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -900,17 +1147,19 @@ pub fn build_agy_turn_args(
             args.push(eff.to_string());
         }
     }
-    if let Some(cid) = resume_conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cid) = resume_conversation_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         args.push("--conversation".to_string());
         args.push(cid.to_string());
     }
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    if let Some(rule) = AGY_PERMISSION_FLAG_TABLE
-        .iter()
-        .find(|r| m(r.is_readonly_role, is_readonly_role) && m(r.is_turbo, is_turbo))
-    {
-        args.extend(rule.flags.iter().map(|f| (*f).to_string()));
-    }
+    let rule = select(AGY_PERMISSION_FLAG_TABLE, |r| {
+        m(r.is_readonly_role, is_readonly_role) && m(r.is_turbo, is_turbo)
+    })
+    .expect("AGY permission flags require one rule per role and mode");
+    args.extend(rule.flags.iter().map(|f| (*f).to_string()));
     if prompt_mode != "native" {
         args.push("--disable-slash-commands".to_string());
     }
@@ -995,6 +1244,18 @@ pub const AGY_PROMPT_TEMPLATE_TABLE: &[AgyPromptTemplateRule] = &[
     },
 ];
 
+pub fn agy_prompt_template(
+    mode: &str, role: Option<SubagentRole>, readonly: bool,
+) -> AgyPromptTemplateKind {
+    select(AGY_PROMPT_TEMPLATE_TABLE, |r| {
+        r.is_native_mode.is_none_or(|v| v == (mode == "native"))
+            && r.subagent_role.is_none_or(|v| v == role)
+            && r.is_readonly_role.is_none_or(|v| v == readonly)
+    })
+    .expect("AGY prompt requires one template per mode and role")
+    .template
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_agy_prompt_payload(
     prompt_mode: &str,
@@ -1007,18 +1268,7 @@ pub fn build_agy_prompt_payload(
     system_prompt: &str,
     user_context_prompt: &str,
 ) -> String {
-    let is_native = prompt_mode == "native";
-    let kind = AGY_PROMPT_TEMPLATE_TABLE
-        .iter()
-        .find(|r| {
-            r.is_native_mode.map_or(true, |v| v == is_native)
-                && r.subagent_role.map_or(true, |v| v == subagent_role)
-                && r.is_readonly_role.map_or(true, |v| v == is_readonly_role)
-        })
-        .map(|r| r.template)
-        .unwrap_or(AgyPromptTemplateKind::HumanAgentFullSystem);
-
-    match kind {
+    match agy_prompt_template(prompt_mode, subagent_role, is_readonly_role) {
         AgyPromptTemplateKind::HumanAgentFullSystem => format!(
             "[HumanAgent 角色系统提示词与执行合同]\n{system_prompt}\n\n[HumanAgent 压缩上下文与任务指令]\n{user_context_prompt}\n\n[交付要求]\n请严格遵守上述角色边界与写域约束，完成后输出清晰的 Markdown 总结（包含：目标、过程、结果、下一步建议）。"
         ),
@@ -1059,10 +1309,7 @@ pub const AGY_JSONL_EVENT_TABLE: &[(&str, AgyJsonlEventKind)] = &[
 
 pub fn classify_agy_jsonl_event(v: &Value) -> Option<AgyJsonlEventKind> {
     let ev = v.get("event")?.as_str()?;
-    AGY_JSONL_EVENT_TABLE
-        .iter()
-        .find(|(k, _)| *k == ev)
-        .map(|(_, kind)| *kind)
+    lookup(AGY_JSONL_EVENT_TABLE, ev)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1108,10 +1355,7 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
         return None;
     }
     let state_raw = su.get("state").and_then(|v| v.as_str())?;
-    let state = AGY_TOOL_STEP_STATE_TABLE
-        .iter()
-        .find(|(k, _)| *k == state_raw)
-        .map(|(_, s)| *s)?;
+    let state = lookup(AGY_TOOL_STEP_STATE_TABLE, state_raw)?;
     let step_index = su.get("step_index").and_then(|v| v.as_u64()).unwrap_or(0);
     let tool_info = su.get("tool_info");
     let tool_name = su
@@ -1143,17 +1387,16 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
         })
         .map(ToString::to_string);
 
-    let is_write_tool = AGY_WRITE_TOOL_NAME_TABLE.contains(&tool_name.as_str());
-    let file_change_path = if state == AgyToolStepState::Done && is_write_tool {
-        AGY_FILE_PATH_PARAM_KEY_TABLE
-            .iter()
-            .find_map(|k| parameters.get(*k).and_then(|v| v.as_str()))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    } else {
-        None
-    };
+    let file_change_path = select(AGY_WRITE_TOOL_NAME_TABLE, |name| *name == tool_name)
+        .and_then(|_| {
+            ordered(AGY_FILE_PATH_PARAM_KEY_TABLE, |key| {
+                state == AgyToolStepState::Done && parameters[*key].is_string()
+            })
+        })
+        .and_then(|key| parameters[*key].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
 
     Some(AgyToolStepEvent {
         call_id: format!("agy-step-{step_index}"),
@@ -1225,106 +1468,28 @@ pub const AGY_NON_RETRYABLE_ERROR_MARKER_TABLE: &[AgyErrorMarkerRow] = &[
 ];
 
 pub fn classify_agy_error_message(msg: &str, aborted: bool) -> RetryError {
-    if aborted {
-        return RetryError {
-            code: "task.aborted".into(),
-            message: "AGY 任务已被中止".into(),
-            retryable: false,
-        };
-    }
+    const ERRORS: &[(bool, bool, &str, Option<&str>, bool)] = &[
+        (true, true, "task.aborted", Some("AGY 任务已被中止"), false),
+        (true, false, "task.aborted", Some("AGY 任务已被中止"), false),
+        (false, true, "agy.non_retryable", None, false),
+        (false, false, "agy.transient", None, true),
+    ];
     let lower = msg.to_ascii_lowercase();
-    let non_retryable = AGY_NON_RETRYABLE_ERROR_MARKER_TABLE.iter().any(|row| {
+    let marker = ordered(AGY_NON_RETRYABLE_ERROR_MARKER_TABLE, |row| {
         if row.case_insensitive_ascii {
             lower.contains(row.pattern)
         } else {
             msg.contains(row.pattern)
         }
     });
+    let (_, _, code, message, retryable) =
+        *select(ERRORS, |r| r.0 == aborted && r.1 == marker.is_some())
+            .expect("one AGY error disposition per abort and marker state");
     RetryError {
-        code: if non_retryable {
-            "agy.non_retryable".into()
-        } else {
-            "agy.transient".into()
-        },
-        message: msg.to_string(),
-        retryable: !non_retryable,
+        code: code.into(),
+        message: message.unwrap_or(msg).into(),
+        retryable,
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgyAutoCloseRule {
-    pub is_terminal_status: Option<bool>,
-    pub is_parked_status: Option<bool>,
-    pub owner_changed_from_holder: Option<bool>,
-    pub has_live_children: Option<bool>,
-    pub should_auto_close: bool,
-}
-
-// @table:decisions object=AgyAutoCloseRule module=stream_fold_op
-pub const AGY_AUTO_CLOSE_DECISION_TABLE: &[AgyAutoCloseRule] = &[
-    AgyAutoCloseRule {
-        is_terminal_status: Some(true),
-        is_parked_status: None,
-        owner_changed_from_holder: None,
-        has_live_children: None,
-        should_auto_close: false,
-    },
-    AgyAutoCloseRule {
-        is_terminal_status: Some(false),
-        is_parked_status: Some(true),
-        owner_changed_from_holder: None,
-        has_live_children: None,
-        should_auto_close: false,
-    },
-    AgyAutoCloseRule {
-        is_terminal_status: Some(false),
-        is_parked_status: Some(false),
-        owner_changed_from_holder: Some(true),
-        has_live_children: None,
-        should_auto_close: false,
-    },
-    AgyAutoCloseRule {
-        is_terminal_status: Some(false),
-        is_parked_status: Some(false),
-        owner_changed_from_holder: Some(false),
-        has_live_children: Some(true),
-        should_auto_close: false,
-    },
-    AgyAutoCloseRule {
-        is_terminal_status: Some(false),
-        is_parked_status: Some(false),
-        owner_changed_from_holder: Some(false),
-        has_live_children: Some(false),
-        should_auto_close: true,
-    },
-];
-
-pub fn should_auto_close_after_agy_turn(
-    latest_snap: &TaskSnapshot,
-    holder: &str,
-    has_live_children: bool,
-) -> bool {
-    let is_terminal = latest_snap.status.is_terminal();
-    let is_parked = matches!(
-        latest_snap.status,
-        TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview
-    );
-    let owner_changed = latest_snap
-        .current_owner
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|owner| owner != holder);
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    AGY_AUTO_CLOSE_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_terminal_status, is_terminal)
-                && m(r.is_parked_status, is_parked)
-                && m(r.owner_changed_from_holder, owner_changed)
-                && m(r.has_live_children, has_live_children)
-        })
-        .is_some_and(|r| r.should_auto_close)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1363,7 +1528,8 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
         weekly_reset: Option<String>,
     }
 
-    let mut buckets: Vec<BucketState> = vec![BucketState::default(); AGY_QUOTA_FAMILY_SPEC_TABLE.len()];
+    let mut buckets: Vec<BucketState> =
+        vec![BucketState::default(); AGY_QUOTA_FAMILY_SPEC_TABLE.len()];
 
     for raw_line in raw.lines() {
         let line = raw_line.rsplit('\r').next().unwrap_or(raw_line).trim();
@@ -1371,18 +1537,20 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        let Some(fam_idx) = AGY_QUOTA_FAMILY_SPEC_TABLE
-            .iter()
-            .position(|spec| spec.line_tokens.iter().any(|tok| lower.contains(tok)))
-        else {
+        let Some(fam_idx) = position(AGY_QUOTA_FAMILY_SPEC_TABLE, |spec| {
+            ordered(spec.line_tokens, |tok| lower.contains(tok)).is_some()
+        }) else {
             continue;
         };
-        let is_weekly = lower.contains("weekly");
-        let is_5h =
-            lower.contains("five hour") || lower.contains("5 hour") || lower.contains("5h");
-        if !is_weekly && !is_5h {
+        const WINDOWS: &[(&str, bool)] = &[
+            ("weekly", true),
+            ("five hour", false),
+            ("5 hour", false),
+            ("5h", false),
+        ];
+        let Some(&(_, is_weekly)) = ordered(WINDOWS, |r| lower.contains(r.0)) else {
             continue;
-        }
+        };
         let Some(pct_idx) = line.find('%') else {
             continue;
         };
@@ -1411,7 +1579,7 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
         if is_weekly {
             buckets[fam_idx].weekly_rem = Some(rem_clamped);
             buckets[fam_idx].weekly_reset = reset_opt;
-        } else if is_5h {
+        } else {
             buckets[fam_idx].five_h_rem = Some(rem_clamped);
             buckets[fam_idx].five_h_reset = reset_opt;
         }
@@ -1420,11 +1588,9 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
     let preferred_idx = model
         .and_then(|m| {
             let l = m.to_ascii_lowercase();
-            AGY_QUOTA_FAMILY_SPEC_TABLE
-                .iter()
-                .enumerate()
-                .find(|(_, spec)| spec.model_tokens.iter().any(|tok| l.contains(tok)))
-                .map(|(idx, _)| idx)
+            position(AGY_QUOTA_FAMILY_SPEC_TABLE, |spec| {
+                ordered(spec.model_tokens, |tok| l.contains(tok)).is_some()
+            })
         })
         .filter(|&idx| buckets[idx].five_h_rem.is_some() || buckets[idx].weekly_rem.is_some())
         .unwrap_or(0);
@@ -1448,8 +1614,8 @@ pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
             "resetAtText": chosen.weekly_reset,
         })
     });
-    let limit_reached = chosen.five_h_rem.is_some_and(|r| r <= 0.0)
-        || chosen.weekly_rem.is_some_and(|r| r <= 0.0);
+    let limit_reached =
+        chosen.five_h_rem.is_some_and(|r| r <= 0.0) || chosen.weekly_rem.is_some_and(|r| r <= 0.0);
 
     let mut agy_buckets = Vec::new();
     for (spec, b) in AGY_QUOTA_FAMILY_SPEC_TABLE.iter().zip(buckets.iter()) {
@@ -1506,16 +1672,26 @@ mod tests {
             &json!({"type":"content_block_start","content_block":{"type":"tool_use","id":"tu1","name":"code.search"}}),
             &wire_map,
         );
-        assert!(e1.iter().any(|e| matches!(e, ModelEvent::FirstToken)));
-        let _ = ant.fold_sse_event(
+        assert!(e1
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, ModelEvent::FirstToken)));
+        ant.fold_sse_event(
             &json!({"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"q\":\"ok\"}"}}),
             &wire_map,
-        );
-        let e3 = ant.fold_sse_event(&json!({"type":"content_block_stop"}), &wire_map);
+        ).unwrap();
+        let e3 = ant
+            .fold_sse_event(&json!({"type":"content_block_stop"}), &wire_map)
+            .unwrap();
         assert!(e3
             .iter()
             .any(|e| matches!(e, ModelEvent::ToolCall { call } if call.name == "code.search")));
-        assert!(matches!(ant.into_completed_event(), ModelEvent::Completed { .. }));
+        ant.fold_sse_event(&json!({"type":"message_stop"}), &wire_map)
+            .unwrap();
+        assert!(matches!(
+            ant.into_completed_event().unwrap(),
+            ModelEvent::Completed { .. }
+        ));
 
         let mut resp = ResponsesStreamAccumulator::new();
         let r1 = resp
@@ -1531,7 +1707,7 @@ mod tests {
                 &wire_map,
             )
             .unwrap_err();
-        assert!(err.contains("quota exceeded") && err.contains("[sse_tail:"));
+        assert!(err.message.contains("quota exceeded") && err.message.contains("[sse_tail:"));
     }
 
     #[test]

@@ -6,17 +6,30 @@ pub use ha_operators::stream_fold_op::{
     AGY_READONLY_SETTINGS_JSON,
 };
 use ha_types::{ConsoleAgentRole, FileChangeRecord, SubagentRole};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
-
-pub const AGY_SESSION_COMPACT_TOKEN_LIMIT: u64 = 180_000;
 
 /// Persistence scope for AGY CLI `--conversation` reuse resolved via `AGY_SESSION_SCOPE_TABLE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgySessionScope<'a> {
     Agent(&'a str),
     Task(&'a str),
+}
+
+/// AGY retains stdin in its conversation, including on a failed attempt.
+/// Only requests without a transient prompt can read or update a binding.
+#[derive(Clone, Copy)]
+pub(crate) enum AgySessionPolicy {
+    Reusable,
+    Isolated,
+}
+
+pub(crate) fn agy_session_policy(has_transient_prompt: bool) -> AgySessionPolicy {
+    use AgySessionPolicy::*;
+    const POLICY: &[(bool, AgySessionPolicy)] = &[(false, Reusable), (true, Isolated)];
+    appsdk_table_engine::find_rule(POLICY, |r| r.0 == has_transient_prompt)
+        .expect("unique AGY session policy").expect("both prompt modes").1
 }
 
 pub fn resolve_agy_session_scope<'a>(
@@ -60,6 +73,10 @@ fn sanitize_agent_dir_key(agent_key: &str) -> String {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgySessionRecord {
+    #[serde(default)]
+    pub provider_id: String,
+    #[serde(default)]
+    pub readonly: bool,
     pub conversation_id: String,
     pub model: String,
     pub prompt_mode: String,
@@ -84,35 +101,38 @@ pub fn agy_session_path(data_root: &std::path::Path, scope: AgySessionScope<'_>)
 }
 
 pub fn load_reusable_agy_session(
-    data_root: &std::path::Path,
-    scope: AgySessionScope<'_>,
+    path: &Path,
     model: &str,
     prompt_mode: &str,
     cwd: &str,
-) -> Option<AgySessionRecord> {
-    let path = agy_session_path(data_root, scope);
-    let raw = std::fs::read_to_string(path).ok()?;
-    let rec: AgySessionRecord = serde_json::from_str(&raw).ok()?;
-    if rec.conversation_id.trim().is_empty() {
-        return None;
+    provider: &str,
+    readonly: bool,
+) -> std::io::Result<Option<AgySessionRecord>> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let rec: AgySessionRecord = serde_json::from_str(&raw)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    struct Binding<'a> {
+        record: &'a AgySessionRecord,
+        model: &'a str,
+        mode: &'a str,
+        cwd: &'a str,
+        provider: &'a str,
+        readonly: bool,
     }
-    if !rec.model.eq_ignore_ascii_case(model)
-        || rec.prompt_mode != prompt_mode
-        || rec.cwd != cwd
-        || rec.cumulative_tokens >= AGY_SESSION_COMPACT_TOKEN_LIMIT
-    {
-        return None;
-    }
-    Some(rec)
-}
-
-pub fn save_agy_session(
-    data_root: &std::path::Path,
-    scope: AgySessionScope<'_>,
-    record: &AgySessionRecord,
-) {
-    let path = agy_session_path(data_root, scope);
-    let _ = ha_store::write_json_document(&path, record);
+    let facts = Binding { record: &rec, model, mode: prompt_mode, cwd, provider, readonly };
+    let admitted = appsdk_table_engine::eval_deny_guards(&facts, &[
+        (|f| f.record.conversation_id.trim().is_empty(), "empty conversation"),
+        (|f| !f.record.model.eq_ignore_ascii_case(f.model), "model changed"),
+        (|f| f.record.prompt_mode != f.mode, "prompt mode changed"),
+        (|f| f.record.cwd != f.cwd, "workspace changed"),
+        (|f| f.record.provider_id != f.provider, "provider changed"),
+        (|f| f.record.readonly != f.readonly, "access changed"),
+    ]);
+    Ok(admitted.is_ok().then_some(rec))
 }
 
 pub fn clear_agy_session(data_root: &std::path::Path, scope: AgySessionScope<'_>) {
