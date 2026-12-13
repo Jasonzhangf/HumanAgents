@@ -1,6 +1,6 @@
 //! This consumer is compiled unchanged against both workspace bindings.
 use routecodex_v3_fsm::{
-    eval_deny_guards, indexed, matching, matching_map, member, ordered, position, precedence,
+    decide, eval_deny_guards, indexed, matching, matching_map, member, ordered, position, precedence, DecisionError,
     select, select_id, TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +13,9 @@ fn cardinality_and_rank_are_explicit() {
     assert_eq!(select_id(ROWS, 2), Some("b"));
     assert_eq!(select(ROWS, |r| r.0 == 1), None);
     assert_eq!(select(ROWS, |r| r.0 == 3), None);
+    assert_eq!(decide(ROWS, |r| r.0 == 1, |_| panic!("ambiguous plan")), Err::<(), _>(DecisionError::Ambiguous));
+    assert_eq!(decide(ROWS, |r| r.0 == 3, |_| panic!("missing plan")), Err::<(), _>(DecisionError::NoMatch));
+    assert_eq!(decide(ROWS, |r| r.0 == 2, |r| r.1), Ok("b"));
     assert_eq!(ordered(ROWS, |r| r.0 == 1), Some(&ROWS[0]));
     assert_eq!(position(ROWS, |r| r.1 == "c"), Some(2));
     assert_eq!(

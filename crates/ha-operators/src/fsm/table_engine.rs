@@ -51,15 +51,18 @@ where
     Op: Copy + Eq,
     F: Fn(S, Op) -> &'static str,
 {
-    transition(state, op, rules).ok_or_else(|| deny_reason(state, op).to_string())
+    transition(state, op, rules).map_err(|error| match error {
+        routecodex_v3_fsm::DecisionError::NoMatch => deny_reason(state, op).to_string(),
+        routecodex_v3_fsm::DecisionError::Ambiguous => "ambiguous transition key".to_string(),
+    })
 }
 
 fn transition<S: Copy + Eq, Op: Copy + Eq>(
     state: S,
     op: Op,
     rules: &[TransitionRule<S, Op>],
-) -> Option<S> {
-    routecodex_v3_fsm::select(rules, |r| r.from == state && r.op == op).map(|r| r.to)
+) -> Result<S, routecodex_v3_fsm::DecisionError> {
+    routecodex_v3_fsm::decide(rules, |r| r.from == state && r.op == op, |r| r.to)
 }
 
 /// Zero-allocation check whether `(state, op)` is allowed by a declarative rule table.
@@ -68,7 +71,7 @@ pub fn table_is_op_enabled<S: Copy + Eq, Op: Copy + Eq>(
     op: Op,
     rules: &[TransitionRule<S, Op>],
 ) -> bool {
-    transition(state, op, rules).is_some()
+    transition(state, op, rules).is_ok()
 }
 
 /// Static table integrity validator (used by unit tests across all FSM operators):

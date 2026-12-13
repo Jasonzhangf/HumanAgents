@@ -44,14 +44,28 @@ pub fn position<R>(rows: &[R], accepts: impl FnMut(&R) -> bool) -> Option<usize>
     rows.iter().position(accepts)
 }
 
-pub fn select<R>(rows: &[R], mut accepts: impl FnMut(&R) -> bool) -> Option<&R> {
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum DecisionError {
+    NoMatch,
+    Ambiguous,
+}
+
+pub fn decide<'a, R, P>(
+    rows: &'a [R],
+    mut accepts: impl FnMut(&R) -> bool,
+    plan: impl FnOnce(&'a R) -> P,
+) -> Result<P, DecisionError> {
     let mut result = None;
     for row in rows {
         if accepts(row) && result.replace(row).is_some() {
-            return None;
+            return Err(DecisionError::Ambiguous);
         }
     }
-    result
+    result.map(plan).ok_or(DecisionError::NoMatch)
+}
+
+pub fn select<R>(rows: &[R], accepts: impl FnMut(&R) -> bool) -> Option<&R> {
+    decide(rows, accepts, std::convert::identity).ok()
 }
 
 pub fn member<T: Borrow<Q> + Ord, Q: ?Sized + Ord>(rows: &BTreeSet<T>, key: &Q) -> bool {
