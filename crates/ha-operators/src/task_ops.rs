@@ -1,3 +1,4 @@
+use crate::fsm::task_fsm_op::StartFailure;
 use ha_types::{
     is_ceo_agent, DeliveryOutcome, ImageAttachment, JournalSink, KernelError, SubagentRole,
     TaskAuthorityRole, TaskSnapshot, TaskStage,
@@ -220,6 +221,37 @@ pub fn task_acquire_lease_op(
         m
     }))?;
     Ok(snap)
+}
+
+/// Called with the task journal locked through both writes. A failed start
+/// leaves only an interrupted lease for recovery, never permission to infer.
+pub fn task_start_op(
+    journal: &dyn JournalSink,
+    current: &TaskSnapshot,
+    holder: &str,
+    start: &crate::fsm::TaskTransitionPlan,
+) -> Result<TaskSnapshot, (StartFailure, KernelError)> {
+    let id = &current.task_id;
+    let leased = task_acquire_lease_op(journal, id, holder, current.owner_epoch, false)
+        .map_err(|err| match err {
+            KernelError::CasConflict { .. } => (StartFailure::Conflict, err),
+            _ => (StartFailure::Lease, err),
+        })?;
+    let lease = leased.active_lease.as_ref().ok_or_else(|| {
+        (StartFailure::Lease, KernelError::Invalid(format!("missing committed execution lease for {id}")))
+    })?;
+    journal.append(&journal.journal_path(id), start.event_kind, BTreeMap::from([
+        ("holder".into(), Value::from(holder)),
+        ("runId".into(), Value::from(lease.run_id.clone())),
+    ])).map_err(|err| (StartFailure::Started, err))?;
+    let started = journal.rebuild_task_snapshot(id)
+        .ok_or_else(|| (StartFailure::Started, KernelError::UnknownTask(id.clone())))?;
+    if started.owner_epoch != leased.owner_epoch || started.active_lease != leased.active_lease
+        || started.status != start.next_status || started.turn_count != current.turn_count.saturating_add(1)
+    {
+        return Err((StartFailure::Started, KernelError::Invalid(format!("unconfirmed start for {id}"))));
+    }
+    Ok(started)
 }
 
 pub fn task_handoff_op(

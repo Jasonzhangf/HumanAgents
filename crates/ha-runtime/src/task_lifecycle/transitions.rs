@@ -13,56 +13,20 @@ impl KernelRuntime {
         snap.active_lease = None;
     }
 
-    /// Single-owner Task status fallback helper when journal rebuild fails on anti-spin breaker.
-    pub(crate) fn mark_task_failed_in_memory_fallback(&self, task_id: &str) {
-        if let Some(cur) = self.write_state().tasks.get_mut(task_id) {
-            cur.status = ha_types::TaskStatus::Failed;
-            cur.updated_at = chrono::Utc::now().to_rfc3339();
-        }
-    }
-
     /// Appends `task.queued`, refreshes snapshot in RAM, and pushes `task_id` into `st.queue`
     /// without draining. Used by batch boot/gate recovery so dependent tasks are all queued
     /// before `drain_queue()` evaluates `depends_on`.
     pub(crate) fn enqueue_without_drain(&self, task_id: &str) -> Result<bool, KernelError> {
         let mut st = self.write_state();
-        let Some(snap) = st.tasks.get(task_id) else {
-            return Err(KernelError::UnknownTask(task_id.to_string()));
-        };
         if st.active.contains(task_id) {
             return Ok(false);
         }
         if st.queue.iter().any(|id| id == task_id) {
             return Ok(true);
         }
-        // Single authoritative FSM queue admission gate (`TaskOp::Enqueue`):
-        // never resurrect archived, closed, non-stopped terminal, paused, or human-waiting tasks.
-        let is_paused = Self::is_task_inference_paused_in_state(&st, snap);
-        if ha_operators::fsm::evaluate_task_transition(
-            snap,
-            ha_operators::fsm::TaskOp::Enqueue,
-            &ha_operators::fsm::TaskOpContext {
-                is_paused,
-                ..Default::default()
-            },
-        )
-        .is_err()
-        {
-            return Ok(false);
-        }
-        self.store.append(
-            &self.store.journal_path(task_id),
-            "task.queued",
-            BTreeMap::new(),
-        )?;
-        let rebuilt = self.store.rebuild_task_snapshot(task_id).ok_or_else(|| {
-            KernelError::Invalid(format!(
-                "task {task_id} missing task.created fact before task.queued"
-            ))
-        })?;
-        st.tasks.insert(task_id.to_string(), rebuilt);
-        st.queue.push_back(task_id.to_string());
-        Ok(true)
+        commit_queue_transition(self, &mut st, task_id).inspect_err(|err| {
+            self.report_admission_error(task_id, StartFailure::Requeue, err);
+        })
     }
 
     pub fn enqueue(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {

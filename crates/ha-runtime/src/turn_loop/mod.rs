@@ -6,11 +6,13 @@ use crate::KernelRuntime;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
 use ha_operators::retry_op::{run_with_retry, RetryError};
-use ha_operators::task_ops::{task_acquire_lease_op, task_close_op};
+use ha_operators::fsm::task_fsm_op::StartFailure;
+use ha_operators::fsm::{evaluate_task_transition, resolve_and_validate_execution_lease, TaskOp, TaskOpContext};
+use ha_operators::task_ops::{task_start_op, task_close_op};
 use ha_operators::tool_ops::{
     parse_shell_tool_call, run_tool_operator, ToolContext,
 };
-use ha_types::TaskSnapshot;
+use ha_types::{KernelError, TaskSnapshot};
 use ha_types::{
     CompressedCheckpoint, ConsoleAgentRole, FileChangeRecord, MessageRole, ModelEvent,
     ModelMessage, ModelRequest, ModelUsage, ToolCall, ToolDefinition, DEFAULT_CEO_AGENT_KEY,
@@ -33,170 +35,136 @@ pub use ha_operators::fsm::{
 
 impl KernelRuntime {
     pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
-        let (abort_tx, abort_rx) = watch::channel(false);
-        self.write_state()
-            .abort_txs
-            .insert(task_id.to_string(), abort_tx);
-        self.run_task_with_abort(task_id, abort_rx).await;
+        match self.reserve_direct_turn(task_id) {
+            Ok((_guard, epoch, rx)) => self.run_task_with_abort(task_id, epoch, rx).await,
+            Err(err) => self.report_admission_error(task_id, StartFailure::Admission, &err),
+        }
+    }
+
+    pub(crate) fn report_admission_error(&self, id: &str, failure: StartFailure, err: &KernelError) {
+        let (code, _) = failure.policy();
+        eprintln!("task {id}: {code}: {err}");
+        self.broadcast_update("task.state_anomaly", json!({
+            "taskId": id, "reason": code, "message": err.to_string(),
+        }));
+    }
+
+    fn admit_turn(
+        &self,
+        id: &str,
+        epoch: u64,
+        abort: &watch::Receiver<bool>,
+    ) -> Result<Option<(TaskSnapshot, String)>, (StartFailure, KernelError)> {
+        let mut st = self.write_state();
+        if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
+            return Ok(None);
+        }
+        let cached = st.tasks.get(id)
+            .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
+        let mut history = st.recent_turn_starts.get(id).cloned().unwrap_or_default();
+        let live = self.config.provider_mode != "fake";
+        let result = self.store.with_task_journal(id, |journal| {
+            let mut current = journal.rebuild_task_snapshot(id)
+                .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
+            if current.owner_epoch != epoch {
+                return Err((StartFailure::Conflict, KernelError::CasConflict {
+                    task_id: id.into(), expected: epoch, actual: current.owner_epoch,
+                }));
+            }
+            let ctx = TaskOpContext {
+                is_paused: Self::is_task_inference_paused_in_state(&st, &current),
+                ..Default::default()
+            };
+            let plan = evaluate_task_transition(&current, TaskOp::StartExecution, &ctx)
+                .map_err(|reason| (StartFailure::Admission, KernelError::Invalid(reason)))?;
+            let holder = resolve_and_validate_execution_lease(&current)
+                .map_err(|reason| (StartFailure::Authority, KernelError::Invalid(reason)))?
+                .holder.to_owned();
+            if live {
+                if let Some(count) = check_anti_spin_breaker(
+                    &mut history, chrono::Utc::now().timestamp_millis(),
+                    ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS,
+                ) {
+                    return Err((StartFailure::Spin, KernelError::Invalid(format!(
+                        "任务 {id} 在 {} 秒内连续启动 {count} 次，已触发防空转熔断。",
+                        ANTI_SPIN_WINDOW_MS / 1000
+                    ))));
+                }
+            }
+            if *abort.borrow() {
+                return Ok(None);
+            }
+            // Design additional paths are scoped to the in-memory task. The
+            // stream clock consumes the pre-start ordinal, the cache the receipt.
+            current.approved_extra_paths.clone_from(&cached.approved_extra_paths);
+            let started = task_start_op(journal, &current, &holder, &plan)?;
+            Ok(Some((current, holder, started)))
+        }).map_err(|err| (StartFailure::Lease, err))?;
+        match result {
+            Ok(Some((current, holder, started))) => {
+                st.tasks.insert(id.into(), started);
+                if live {
+                    st.recent_turn_starts.insert(id.into(), history);
+                }
+                self.broadcast_update("task.started", json!({ "taskId": id }));
+                Ok(Some((current, holder)))
+            }
+            Ok(None) => Ok(None),
+            Err((failure, err)) => {
+                let (code, terminal) = failure.policy();
+                if terminal {
+                    let data = BTreeMap::from([
+                        ("code".into(), json!(code)),
+                        ("message".into(), json!(err.to_string())),
+                        ("reason".into(), json!(err.to_string())),
+                    ]);
+                    let (_, failed) = self.store.cas_task_transition(id, epoch, "task.failed", |_, _| data)
+                        .map_err(|write| (failure, KernelError::Invalid(format!("{err}; {write}"))))?;
+                    st.tasks.insert(id.into(), failed);
+                    st.recent_turn_starts.remove(id);
+                    self.broadcast_update("task.updated", json!({
+                        "taskId": id, "status": "failed", "reason": code,
+                    }));
+                } else if let Some(latest) = self.store.rebuild_task_snapshot(id) {
+                    st.tasks.insert(id.into(), latest);
+                }
+                Err((failure, err))
+            }
+        }
     }
 
     pub(crate) async fn run_task_with_abort(
         self: &Arc<Self>,
         task_id: &str,
+        epoch: u64,
         mut abort_rx: watch::Receiver<bool>,
     ) {
-        let (snap, spin_tripped) = {
-            let mut st = self.write_state();
-            if *abort_rx.borrow() {
-                st.active.remove(task_id);
-                st.abort_txs.remove(task_id);
-                return;
-            }
-            let Some(s) = st.tasks.get(task_id).cloned() else {
-                st.active.remove(task_id);
-                st.abort_txs.remove(task_id);
-                return;
-            };
-            // Hard Terminal Gate: a Closed / Succeeded / Failed / Stopped / Archived task MUST NEVER
-            // acquire a new lease or re-enter the model turn loop without an explicit reopen.
-            if s.archived
-                || s.stage == Some(ha_types::TaskStage::Closed)
-                || s.status.is_terminal()
-            {
-                st.pending_requeue.remove(task_id);
-                st.queue.retain(|id| id != task_id);
-                st.active.remove(task_id);
-                st.abort_txs.remove(task_id);
-                return;
-            }
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            let tripped = if self.config.provider_mode != "fake" {
-                let hist = st.recent_turn_starts.entry(task_id.to_string()).or_default();
-                check_anti_spin_breaker(hist, now_ms, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS)
-            } else {
-                None
-            };
-            if tripped.is_some() {
-                st.pending_requeue.remove(task_id);
-                st.queue.retain(|id| id != task_id);
-                st.recent_turn_starts.remove(task_id);
-                st.active.remove(task_id);
-                st.abort_txs.remove(task_id);
-            }
-            (s, tripped)
-        };
-
-        // Single authoritative FSM execution gate (`TaskOp::StartExecution`):
-        // a Waiting/Blocked/Closed/Archived/Paused task can NEVER acquire a lease or overwrite state.
-        let is_paused = {
-            let st = self.read_state();
-            Self::is_task_inference_paused_in_state(&st, &snap)
-        };
-        if ha_operators::fsm::evaluate_task_transition(
-            &snap,
-            ha_operators::fsm::TaskOp::StartExecution,
-            &ha_operators::fsm::TaskOpContext {
-                is_paused,
-                ..Default::default()
-            },
-        )
-        .is_err()
-        {
-            let mut st = self.write_state();
-            st.active.remove(task_id);
-            st.abort_txs.remove(task_id);
-            return;
-        }
-
-        let holder = match ha_operators::fsm::resolve_and_validate_execution_lease(&snap) {
-            Ok(auth) => auth.holder.to_string(),
-            Err(reason) => {
-                let mut em = BTreeMap::new();
-                em.insert("code".into(), Value::String("runtime.lease_write_authority_denied".into()));
-                em.insert("message".into(), Value::String(reason.clone()));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(task_id), "task.error", em);
-                let mut fm = BTreeMap::new();
-                fm.insert("code".into(), Value::String("runtime.lease_write_authority_denied".into()));
-                fm.insert("message".into(), Value::String(reason.clone()));
-                fm.insert("reason".into(), Value::String(reason));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(task_id), "task.failed", fm);
-                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                    self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+        let (snap, holder) = match self.admit_turn(task_id, epoch, &abort_rx) {
+            Ok(Some(started)) => started,
+            Ok(None) => return,
+            Err((failure, err)) => {
+                self.report_admission_error(task_id, failure, &err);
+                if failure == StartFailure::Spin {
+                    if let Err(send) = self.send_agent_comm(
+                        "framework-monitor", DEFAULT_CEO_AGENT_KEY,
+                        "防空转熔断终止通知", &err.to_string(),
+                    ) {
+                        self.report_admission_error(task_id, failure, &send);
+                    }
                 }
-                self.broadcast_update(
-                    "task.updated",
-                    json!({ "taskId": task_id, "status": "failed", "reason": "runtime.lease_write_authority_denied" }),
-                );
-                self.finalize_turn(task_id, None);
                 return;
             }
         };
 
-        if let Some(restart_count) = spin_tripped {
-            let reason = format!(
-                "[框架防空转熔断] 任务 {} 在 {} 秒内连续重启 {} 次，疑似陷入调度/唤醒死循环。框架已自动终止该任务（Failed）以避免空烧 Token，请由 CEO/项目负责人排查触发源后按需重开。",
-                task_id,
-                ANTI_SPIN_WINDOW_MS / 1000,
-                restart_count
-            );
-            let mut em = BTreeMap::new();
-            em.insert("code".into(), Value::String("runtime.anti_spin_breaker".into()));
-            em.insert("message".into(), Value::String(reason.clone()));
-            em.insert("restartCount".into(), Value::from(restart_count as u64));
-            let _ = self
-                .store
-                .append(&self.store.journal_path(task_id), "task.error", em);
-            let mut fm = BTreeMap::new();
-            fm.insert("code".into(), Value::String("runtime.anti_spin_breaker".into()));
-            fm.insert("message".into(), Value::String(reason.clone()));
-            fm.insert("reason".into(), Value::String(reason.clone()));
-            let _ = self
-                .store
-                .append(&self.store.journal_path(task_id), "task.failed", fm);
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-            } else {
-                self.mark_task_failed_in_memory_fallback(task_id);
-            }
-            let _ = self.send_agent_comm(
-                "framework-monitor",
-                DEFAULT_CEO_AGENT_KEY,
-                "防空转熔断终止通知",
-                &reason,
-            );
-            self.broadcast_update(
-                "task.updated",
-                json!({ "taskId": task_id, "status": "failed", "reason": "runtime.anti_spin_breaker" }),
-            );
+        if let Err(err) = self.store.ensure_hierarchical_checkpoint_index(
+            task_id, 0, self.config.context_window_tokens,
+        ) {
+            eprintln!("task {task_id} checkpoint index: {err}");
+        }
+        if *abort_rx.borrow() {
             self.finalize_turn(task_id, None);
             return;
         }
-        if let Ok(leased) =
-            task_acquire_lease_op(&self.store, task_id, &holder, snap.owner_epoch, false)
-        {
-            self.write_state().tasks.insert(task_id.to_string(), leased);
-        }
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "task.started", {
-                let mut m = BTreeMap::new();
-                m.insert("holder".into(), Value::String(holder.clone()));
-                m
-            });
-        if let Some(r) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), r);
-        }
-        self.broadcast_update("task.started", json!({ "taskId": task_id }));
-
-        let _ = self.store.ensure_hierarchical_checkpoint_index(
-            task_id,
-            0,
-            self.config.context_window_tokens,
-        );
 
         let ws_root = snap
             .workspace_cwd

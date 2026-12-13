@@ -9,6 +9,44 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+/// Borrowed only inside with_task_journal. All writes share the same task
+/// lock, including a lease CAS followed by the start receipt.
+struct LockedTaskJournal<'a> {
+    store: &'a JsonlStore,
+    task_id: &'a str,
+    path: &'a Path,
+}
+
+impl ha_types::JournalSink for LockedTaskJournal<'_> {
+    fn journal_path(&self, task_id: &str) -> PathBuf {
+        self.store.journal_path(task_id)
+    }
+
+    fn append(&self, path: &Path, kind: &str, data: BTreeMap<String, Value>) -> Result<JournalEntry, KernelError> {
+        if path != self.path {
+            return Err(KernelError::Invalid("append outside locked task".into()));
+        }
+        self.store.append_unlocked(path, kind, data)
+    }
+
+    fn rebuild_task_snapshot(&self, task_id: &str) -> Option<TaskSnapshot> {
+        self.store.rebuild_task_snapshot(task_id)
+    }
+
+    fn cas_task_transition_box(
+        &self,
+        task_id: &str,
+        expected_epoch: u64,
+        kind: &str,
+        build_data: Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + '_>,
+    ) -> Result<(JournalEntry, TaskSnapshot), KernelError> {
+        if task_id != self.task_id {
+            return Err(KernelError::Invalid("CAS outside locked task".into()));
+        }
+        self.store.cas_task_transition_unlocked(task_id, expected_epoch, kind, build_data)
+    }
+}
+
 impl JsonlStore {
     fn lock_for_path(&self, path: &Path) -> Arc<Mutex<()>> {
         let mut map = self
@@ -244,6 +282,7 @@ impl JsonlStore {
         if matches!(
             kind_str.as_str(),
             "checkpoint" | "task.closed" | "task.handoff" | "task.created" | "task.approval_resolved"
+                | "task.started"
         ) {
             file.sync_data()?;
         }
@@ -340,9 +379,38 @@ impl JsonlStore {
         kind: impl Into<String>,
         data: BTreeMap<String, Value>,
     ) -> Result<JournalEntry, KernelError> {
-        let lock = self.lock_for_path(file_path);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.append_unlocked(file_path, kind, data)
+        if file_path.file_name().is_some_and(|name| name == "journal.jsonl") {
+            return self.with_journal_lock(file_path, || self.append_unlocked(file_path, kind, data))?;
+        }
+        self.with_path_lock(file_path, || self.append_unlocked(file_path, kind, data))
+    }
+
+    // The per-store mutex alone cannot serialize two handles on the same root.
+    // Hold the OS lock across the read, CAS and dependent writes. Another
+    // handle may have advanced the tail since our previous transaction.
+    fn with_journal_lock<T>(&self, path: &Path, operation: impl FnOnce() -> T) -> Result<T, KernelError> {
+        self.with_path_lock(path, || {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let file = OpenOptions::new().create(true).read(true).append(true).open(path)?;
+            file.lock()?;
+            self.seq_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+            Ok(operation())
+        })
+    }
+
+    /// Reuse the normal journal operators without releasing the path lock
+    /// between admission and its dependent appends. No async work in scope.
+    pub fn with_task_journal<T>(
+        &self,
+        task_id: &str,
+        operation: impl FnOnce(&dyn ha_types::JournalSink) -> T,
+    ) -> Result<T, KernelError> {
+        let path = self.journal_path(task_id);
+        self.with_journal_lock(&path, || {
+            operation(&LockedTaskJournal { store: self, task_id, path: &path })
+        })
     }
 
     /// Persistent CAS transition guarded by `ownerEpoch` and serialized per task journal.
@@ -356,9 +424,22 @@ impl JsonlStore {
     where
         F: FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value>,
     {
+        self.with_task_journal(task_id, |journal| {
+            journal.cas_task_transition_box(task_id, expected_epoch, kind, Box::new(build_data))
+        })?
+    }
+
+    fn cas_task_transition_unlocked<F>(
+        &self,
+        task_id: &str,
+        expected_epoch: u64,
+        kind: &str,
+        build_data: F,
+    ) -> Result<(JournalEntry, TaskSnapshot), KernelError>
+    where
+        F: FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value>,
+    {
         let jpath = self.journal_path(task_id);
-        let lock = self.lock_for_path(&jpath);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let current = self.rebuild_task_snapshot(task_id);
         let actual_epoch = current.as_ref().map(|s| s.owner_epoch).unwrap_or(0);
         if actual_epoch != expected_epoch {
