@@ -44,9 +44,12 @@ impl RetryBudget {
     }
 
     pub(crate) fn consume(&mut self) -> Option<usize> {
-        if self.exhausted() {
-            return None;
-        }
+        self.admit(true)
+    }
+
+    fn admit(&mut self, retryable: bool) -> Option<usize> {
+        const ADMITTED: &[(bool, bool)] = &[(true, false)];
+        routecodex_v3_fsm::select(ADMITTED, |row| *row == (retryable, self.exhausted()))?;
         self.used += 1;
         Some(self.used)
     }
@@ -159,10 +162,7 @@ where
         match op_res {
             Ok(val) => return Ok(val),
             Err(err) => {
-                if !err.retryable {
-                    return Err(err);
-                }
-                let Some(attempt) = budget.consume() else {
+                let Some(attempt) = budget.admit(err.retryable) else {
                     return Err(err);
                 };
                 let delay_ms = retry_delay_ms(attempt, base_delay_ms);

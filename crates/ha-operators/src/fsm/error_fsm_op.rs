@@ -11,6 +11,7 @@
 use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use ha_types::{ConsoleAgentRole, SubagentRole};
+use routecodex_v3_fsm::{ordered, select};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_CONSECUTIVE_TOOL_FAILURES: u8 = 3;
@@ -170,7 +171,7 @@ pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
             ("Responses HTTP 404", Client4xx),
             ("Responses SSE stream read error", StreamDecode),
         ];
-        return LEGACY.iter().find(|(prefix, _)| message.starts_with(prefix))
+        return ordered(LEGACY, |(prefix, _)| message.starts_with(prefix))
             .map_or(Unknown, |&(_, kind)| kind);
     }
     const CODES: &[(&str, ErrorKind)] = &[
@@ -184,26 +185,28 @@ pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
         ("provider.design_pinned_unavailable", NonRetryableConfig),
         ("agy.non_retryable", NonRetryableConfig),
     ];
-    if let Some(&(_, kind)) = CODES.iter().find(|(c, _)| *c == code) {
-        return kind;
-    }
-    if code.starts_with("tool.") {
-        return ToolFailure;
-    }
-    match code.strip_prefix("provider.").and_then(|s| s.parse::<u16>().ok()) {
-        Some(429) => RateLimited,
-        Some(400..=499) => Client4xx,
-        Some(500..=599) => Upstream5xx,
-        _ => Unknown,
-    }
+    const FAMILIES: &[(fn(&str, Option<u16>) -> bool, ErrorKind)] = &[
+        (|c, _| c.starts_with("tool."), ToolFailure),
+        (|_, s| s == Some(429), RateLimited),
+        (|_, s| matches!(s, Some(400..=499)), Client4xx),
+        (|_, s| matches!(s, Some(500..=599)), Upstream5xx),
+        (|_, _| true, Unknown),
+    ];
+    let status = code.strip_prefix("provider.").and_then(|s| s.parse().ok());
+    select(CODES, |(c, _)| *c == code).map(|row| row.1).unwrap_or_else(|| {
+        ordered(FAMILIES, |(guard, _)| guard(&code, status)).expect("error families").1
+    })
 }
 
 /// Single authoritative predicate determining whether an error `(code, message)` is a
 /// provider/model-transport failure (as opposed to tool/contract/abort failure).
 pub fn is_provider_error(code: &str, _message: &str) -> bool {
     let code = code.trim();
-    code.starts_with("provider.") || matches!(code,
-        "UPSTREAM_EMPTY_RESPONSE" | "agy.exec_failed" | "agy.transient" | "agy.non_retryable")
+    const PROVIDER: &[(&str, bool)] = &[
+        ("provider.", true), ("UPSTREAM_EMPTY_RESPONSE", false), ("agy.exec_failed", false),
+        ("agy.transient", false), ("agy.non_retryable", false),
+    ];
+    ordered(PROVIDER, |&(key, prefix)| code == key || (prefix && code.starts_with(key))).is_some()
 }
 
 /// `failed_attempt` is one-based. A retry after failure ten is request eleven.
@@ -229,18 +232,25 @@ pub fn evaluate_retry_policy(
         (Upstream5xx, false, MAX, MAX),
         (Unknown, false, MAX, MAX),
     ];
-    if kind == Aborted { return Abort; }
-    let Some(&(_, _, retries, max_attempts)) = LIMITS.iter()
-        .find(|&&(k, design_only, ..)| k == kind && (!design_only || is_design))
-    else { return StopNoRetry };
-    if failed_attempt > retries {
-        return Exhausted { max_attempts };
-    }
-    Retry {
-        delay_secs: crate::retry_op::compute_backoff_delay_ms(
-            failed_attempt, 2_000, crate::retry_op::DEFAULT_MAX_BACKOFF_MS, 20,
-        ) / 1_000,
-        max_attempts,
+    let limit = select(LIMITS, |&(k, design_only, ..)| k == kind && (!design_only || is_design));
+    enum Action { Cancel, Stop, Limit, Backoff }
+    const ACTIONS: &[(fn(ErrorKind, Option<usize>, usize) -> bool, Action)] = &[
+        (|k, _, _| k == Aborted, Action::Cancel),
+        (|_, n, _| n.is_none(), Action::Stop),
+        (|_, n, attempt| n.is_some_and(|max| attempt > max), Action::Limit),
+        (|_, n, attempt| n.is_some_and(|max| attempt <= max), Action::Backoff),
+    ];
+    match ordered(ACTIONS, |(guard, _)| guard(kind, limit.map(|r| r.2), failed_attempt))
+        .expect("complete retry policy").1 {
+        Action::Cancel => Abort,
+        Action::Stop => StopNoRetry,
+        Action::Limit => Exhausted { max_attempts: limit.expect("bounded policy").3 },
+        Action::Backoff => Retry {
+            delay_secs: crate::retry_op::compute_backoff_delay_ms(
+                failed_attempt, 2_000, crate::retry_op::DEFAULT_MAX_BACKOFF_MS, 20,
+            ) / 1_000,
+            max_attempts: limit.expect("bounded policy").3,
+        },
     }
 }
 
@@ -250,7 +260,8 @@ pub fn evaluate_tool_failure_breaker(
     consecutive_failures: u8,
     last_failed_tool: Option<&str>,
 ) -> ToolFailureDecision {
-    if !turn_ended && consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
+    const TRIP: &[(bool, u8)] = &[(false, MAX_CONSECUTIVE_TOOL_FAILURES)];
+    if select(TRIP, |&(ended, min)| turn_ended == ended && consecutive_failures >= min).is_some() {
         let tool_name = last_failed_tool.unwrap_or("tool");
         ToolFailureDecision::TripAndNudge {
             nudge_text: format!(
