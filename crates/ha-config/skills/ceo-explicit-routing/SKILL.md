@@ -37,7 +37,7 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
 | 角色 | 读写权限 | 工具范围 | 职责边界与报错处置 |
 |---|---|---|---|
 | `CEO` / `Explicit`（显式 Agent） | 可读可写（无路径沙箱限制） | 全量常规工具 + 审批/人机交互（`ask.user`） | 仅靠提示词引导「只做规划、派发与验收，不亲自下场改代码」；工程实施一律派发给 `<projectId>:implicit`；真正需人类拍板直调 `ask.user` |
-| `Implicit`（隐式编排） | 可读可写 | 全量编排、读写、Shell 与子 Agent 派发 | 负责拆解并发 DAG，按「只读探索/规划 → Worker 写执行 → Reviewer 只读审查」推进交付 |
+| `Implicit`（隐式编排） | 可读可写 | 全量编排、读写、Shell 与子 Agent 派发 | 按 `concurrent-dag-scheduling` 选择最小执行路径：已明确单一交付直接给一个 Worker，复杂工程按需探索/规划，工程交付保留独立 Reviewer |
 | `Worker`（执行器） | 可读可写（默认全功能） | 全量读写、Shell、代码检索、网络、远端与浏览器工具（仅隐藏少数流程控制内部工具如 `task.create`/`ticket.create`/`ask.user`） | 一切写代码、改文件、构建、测试与提交的唯一执行者 |
 | `Planner`（规划器） | 严格只读（设计如此） | 全量只读与 Shell 查证（无 `write_file`/`edit_file`） | 只负责产出机械执行计划；若 Planner 回报「自己只有只读权限」，这是预期设计而非故障——严禁给 Planner 申请写权限或当阻塞上报，写工作必须交由 `Implicit` → `Worker` 执行 |
 | `Reviewer` / `Auditor`（审查/审计） | 严格只读（设计如此） | 全量只读查证 + `review.write_report`（仅 Reviewer） | 只做独立审查/审计并落盘报告，严禁改业务代码；发现缺陷打回交 `Worker` 修复 |
