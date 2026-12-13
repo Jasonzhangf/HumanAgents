@@ -84,6 +84,115 @@ async fn delegated_turn_end_keeps_parent_live_until_worker_returns() {
         .any(|e| e.kind == "task.input"));
 }
 
+// Standby and stop had separate coverage. Their composition must not leave a
+// resumable parent behind when a queued child is cancelled with it.
+async fn stopped_delegated_standby_rejects_late_delivery(cancel_session: bool) {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).expect("remove cancellation runtime");
+        }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!("ha-cancel-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let config = || resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
+    }));
+    let rt = KernelRuntime::new(config(), false);
+    let ws = rt.create_workspace("cancel standby", &root.0.to_string_lossy());
+    let project = &ws.projects[0].id;
+    let explicit = ha_types::default_explicit_agent_for_project(project);
+    let implicit = ha_types::default_implicit_agent_for_project(project);
+    let parent = rt.create_task(TaskCreateInput {
+        title: "等候 Worker 的父任务".into(), directive: "保留子任务执行责任".into(),
+        project_id: Some(project.clone()), creator_id: Some(explicit),
+        agent_key: Some(implicit.clone()), initial_owner: Some(implicit.clone()),
+        task_kind: Some(TaskKind::Fast), ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    let child = rt.create_task(TaskCreateInput {
+        title: "待取消的 Worker".into(), directive: "执行后交回".into(),
+        project_id: Some(project.clone()), creator_id: Some(implicit.clone()),
+        parent_task_id: Some(parent.task_id.clone()),
+        agent_key: Some(implicit.clone()), initial_owner: Some(implicit.clone()),
+        subagent_role: Some(SubagentRole::Worker), task_kind: Some(TaskKind::Fast),
+        write_scope: vec!["src/cancel-owned.rs".into()], ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    rt.enqueue(&child.task_id).unwrap();
+    let ended = rt.handle_kernel_tool(&parent.task_id, &parent, &implicit, &ToolCall {
+        call_id: "standby-before-cancel".into(), name: "turn.end".into(),
+        arguments: args(json!({"outcome":"succeeded", "summary":"已派发，等候子任务交回"})),
+    }, &[]).await.unwrap();
+    assert!(ended.ok, "{}", ended.output);
+    assert_eq!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().status, ha_types::TaskStatus::Waiting);
+    // The real turn loop rebuilds the journal in finalize_turn. This library
+    // consumer commits that same journal state before issuing the user command.
+    rt.commit_task_state_and_broadcast(&parent.task_id, "task.updated", json!({})).unwrap();
+
+    if cancel_session {
+        // ACP session/cancel uses this public runtime entry.
+        let cancelled = rt.stop_agent_cascade(&implicit, "user cancelled standby").await;
+        assert_eq!(cancelled["ok"], true, "{cancelled}");
+        let stopped = cancelled["stoppedTaskIds"].as_array().unwrap();
+        for id in [&parent.task_id, &child.task_id] {
+            assert!(stopped.contains(&json!(id)), "session cancellation omitted {id}: {cancelled}");
+        }
+    } else {
+        // POST /api/op/task/{id} stop uses this public runtime entry.
+        rt.stop_task(&parent.task_id, "user stopped standby").await.unwrap();
+    }
+    for id in [&parent.task_id, &child.task_id] {
+        let stopped = rt.store.rebuild_task_snapshot(id).unwrap();
+        assert_eq!(stopped.status, ha_types::TaskStatus::Stopped);
+        assert_eq!(stopped.stage, Some(ha_types::TaskStage::Closed),
+            "stop must persist the authoritative Stop transition, not only a stopped turn");
+        assert!(stopped.active_lease.is_none());
+        assert_eq!(stopped.checkpoint.as_ref().unwrap().outcome, "stopped");
+        assert!(stopped.checkpoint.as_ref().unwrap().summary.contains("standby"));
+        let inspected = rt.handle_kernel_tool(id, &stopped, &implicit, &ToolCall {
+            call_id: format!("inspect-{id}"), name: "task.inspect".into(),
+            arguments: args(json!({})),
+        }, &[]).await.unwrap();
+        assert!(inspected.ok, "{}", inspected.output);
+        let view: Value = serde_json::from_str(&inspected.output).unwrap();
+        assert_eq!(view["liveObservation"]["isActivelyRunning"], false);
+        assert_eq!(view["liveObservation"]["isQueued"], false);
+    }
+    let mut rt = rt;
+    for replay in [false, true] {
+        if replay {
+            drop(rt);
+            rt = KernelRuntime::new(config(), false);
+        }
+        let before = rt.store.replay(&rt.store.journal_path(&parent.task_id));
+        let delivery = rt.handle_kernel_tool(&child.task_id,
+            &rt.get_task(&child.task_id).unwrap().snapshot, &implicit, &ToolCall {
+                call_id: "late-worker-return".into(), name: "swarm.send".into(),
+                arguments: args(json!({"taskId":parent.task_id, "message":"迟到的 Worker 交回",
+                    "deliveryMode":"queue", "deliveryEventId":"after-user-cancel"})),
+            }, &[]).await.unwrap();
+        assert!(!delivery.ok, "late child must not restart a stopped parent: {}", delivery.output);
+        let after = rt.store.replay(&rt.store.journal_path(&parent.task_id));
+        assert_eq!(after.len(), before.len(), "rejected late delivery must have zero journal effects");
+        // Scheduler admission must not restore either stopped task's slot/write scope.
+        for id in [&parent.task_id, &child.task_id] {
+            rt.enqueue(id).unwrap();
+            let persisted = rt.store.rebuild_task_snapshot(id).unwrap();
+            assert_eq!(persisted.status, ha_types::TaskStatus::Stopped);
+            assert_eq!(persisted.stage, Some(ha_types::TaskStage::Closed));
+        }
+    }
+}
+
+#[tokio::test]
+async fn user_stop_of_delegated_standby_closes_parent_and_child() {
+    stopped_delegated_standby_rejects_late_delivery(false).await;
+}
+
+#[tokio::test]
+async fn session_cancel_of_delegated_standby_closes_parent_and_child() {
+    stopped_delegated_standby_rejects_late_delivery(true).await;
+}
+
 #[tokio::test]
 async fn report_version_is_preserved_when_parent_changes_before_reviewer_turn_end() {
     let root = std::env::temp_dir().join(format!("ha-review-binding-{}", uuid::Uuid::new_v4()));

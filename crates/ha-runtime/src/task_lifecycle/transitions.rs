@@ -435,6 +435,7 @@ impl KernelRuntime {
         task_ids: &[String],
         reason: &str,
         reconcile_plan: bool,
+        close_tasks: bool,
     ) -> Result<Vec<String>, KernelError> {
         let mut unique_ids: Vec<String> = Vec::new();
         let mut seen = HashSet::new();
@@ -517,6 +518,11 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             )?;
+            if close_tasks {
+                ha_operators::task_ops::task_close_op(
+                    &self.store, tid, "admin", &[], "stopped", Some(&stop_summary),
+                )?;
+            }
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(tid) {
                 self.state
                     .write()
@@ -558,7 +564,7 @@ impl KernelRuntime {
         if reason != "steered" {
             to_stop.extend(self.collect_live_descendants(&[task_id.to_string()]));
         }
-        self.stop_task_set_internal(&to_stop, reason, reason != "steered")
+        self.stop_task_set_internal(&to_stop, reason, reason != "steered", reason != "steered")
             .await?;
         if reason != "steered" {
             self.notify_dag_reevaluation(task_id, "task_stopped");
@@ -580,19 +586,19 @@ impl KernelRuntime {
                         || t.current_owner.as_deref() == Some(agent_key)
                 })
                 .filter(|t| {
-                    st.active.contains(&t.task_id)
-                        || st.queue.iter().any(|q| q == &t.task_id)
-                        || matches!(
-                            t.status,
-                            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
-                        )
+                    ha_operators::fsm::evaluate_task_transition(
+                        t,
+                        ha_operators::fsm::TaskOp::Stop,
+                        &ha_operators::fsm::TaskOpContext::default(),
+                    )
+                    .is_ok()
                 })
                 .map(|t| t.task_id.clone())
                 .collect()
         };
         let mut all_ids = root_ids.clone();
         all_ids.extend(self.collect_live_descendants(&root_ids));
-        let stopped = match self.stop_task_set_internal(&all_ids, reason, true).await {
+        let stopped = match self.stop_task_set_internal(&all_ids, reason, true, true).await {
             Ok(ids) => ids,
             Err(e) => return json!({"ok": false, "error": e.to_string()}),
         };
@@ -630,7 +636,7 @@ impl KernelRuntime {
             ids.into_iter().collect()
         };
         let stopped = match self
-            .stop_task_set_internal(&all_live_ids, reason, true)
+            .stop_task_set_internal(&all_live_ids, reason, true, false)
             .await
         {
             Ok(ids) => ids,
@@ -873,7 +879,7 @@ impl KernelRuntime {
             snap.status != TaskStatus::Stopped
         };
         if needs_stop {
-            self.stop_task_set_internal(&[task_id.to_string()], "steered", false)
+            self.stop_task_set_internal(&[task_id.to_string()], "steered", false, false)
                 .await?;
         }
         let mut upd = BTreeMap::new();

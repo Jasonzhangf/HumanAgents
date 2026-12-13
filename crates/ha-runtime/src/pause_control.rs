@@ -322,7 +322,7 @@ impl KernelRuntime {
         }
         if !live_ids.is_empty() {
             let _ = self
-                .stop_task_set_internal(&live_ids, "user_paused_project", false)
+                .stop_task_set_internal(&live_ids, "user_paused_project", false, false)
                 .await;
         }
         let updated = self.get_inference_pause_state();
@@ -475,7 +475,7 @@ impl KernelRuntime {
         };
         if !live_ids.is_empty() {
             let _ = self
-                .stop_task_set_internal(&live_ids, "user_paused_agent", false)
+                .stop_task_set_internal(&live_ids, "user_paused_agent", false, false)
                 .await;
         }
         let updated = self.get_inference_pause_state();
