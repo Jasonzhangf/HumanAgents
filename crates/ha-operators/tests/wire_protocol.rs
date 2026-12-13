@@ -125,6 +125,66 @@ async fn rejects_partial_or_invalid_messages_atomically() {
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
 }
 
+const START_CALL: &str = "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i\",\"call_id\":\"c\",\"name\":\"read\"}}\n\n";
+const FINISH_ARGS: &str = "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i\",\"arguments\":\"{}\"}\n\n";
+
+#[tokio::test]
+async fn responses_rejects_conflicting_call_frames_before_emission() {
+    use serde_json::json;
+    let second = "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"j\",\"call_id\":\"d\",\"name\":\"read\"}}\n\n";
+    let crossed = "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i\",\"call_id\":\"d\",\"arguments\":\"{}\"}\n\n";
+    let body = format!("{START_CALL}{second}{FINISH_ARGS}{crossed}{END}");
+    let events = replay(Responses, &body).await;
+    assert!(matches!(events.as_slice(),
+        [ModelEvent::FirstToken, ModelEvent::Error { code, retryable: false, .. }]
+            if code == "provider.parse"
+    ), "{body}: {events:?}");
+
+    for (id, call_id, name, arguments) in [
+        ("i", "d", "read", "{}"),
+        ("j", "c", "read", "{}"),
+        ("i", "c", "write", "{}"),
+        ("i", "c", "read", r#"{"x":1}"#),
+    ] {
+        let item = json!({"type":"function_call","id":id,"call_id":call_id,
+                          "name":name,"arguments":arguments});
+        let done = json!({"type":"response.output_item.done","item":item});
+        let completed = json!({"type":"response.completed","response":{"output":[item]}});
+        for tail in [format!("data: {done}\n\n{END}"), format!("data: {completed}\n\n")] {
+            let body = format!("{START_CALL}{FINISH_ARGS}{tail}");
+            let events = replay(Responses, &body).await;
+            assert!(matches!(events.as_slice(),
+                [ModelEvent::FirstToken, ModelEvent::Error { code, retryable: false, .. }]
+                    if code == "provider.parse"
+            ), "{tail}: {events:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_emits_one_call_for_repeated_terminals_and_standalone_calls() {
+    let item = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"id\":\"i\",\"name\":\"read\",\"arguments\":\"{ }\"}}\n\n";
+    let standalone = "data: {\"type\":\"response.function_call_arguments.done\",\"call_id\":\"c\",\"name\":\"read\",\"arguments\":\"{}\"}\n\n";
+    let paired = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"id\":\"i\",\"call_id\":\"c\",\"name\":\"read\",\"arguments\":\"{}\"}}\n\n";
+    let delta = "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i\",\"delta\":\"{}\"}\n\n";
+    let done = "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i\"}\n\n";
+    for (body, expected_id) in [
+        (format!("{START_CALL}{FINISH_ARGS}{item}{FINISH_ARGS}{END}"), "c"),
+        (format!("{START_CALL}{delta}{done}{done}{END}"), "c"),
+        (format!("{standalone}{paired}{item}{END}"), "c"),
+        (format!("{paired}{paired}{END}"), "c"),
+        (format!("{standalone}{END}"), "c"),
+        (format!("{item}{END}"), "i"),
+    ] {
+        let events = replay(Responses, &body).await;
+        assert!(matches!(events.as_slice(),
+            [ModelEvent::FirstToken, ModelEvent::ToolCall { call }, ModelEvent::Completed { tool_calls, .. }]
+                if call.call_id == expected_id && call.name == "read" && call.arguments.is_empty()
+                    && tool_calls.as_slice() == std::slice::from_ref(call)
+        ), "{body}: {events:?}");
+    }
+}
+
 #[tokio::test]
 async fn failure_diagnostic_excludes_buffered_payloads() {
     let body = format!("{TEXT}data: {{\"type\":\"response.failed\",\"response\":{{\"error\":{{\"message\":\"quota exceeded\"}}}}}}\n\n");

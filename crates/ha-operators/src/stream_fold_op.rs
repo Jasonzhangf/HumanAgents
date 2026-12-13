@@ -679,17 +679,19 @@ pub fn fold_responses_json_response(
     Ok(events)
 }
 
-struct PendingCall {
+// Both wire identities remain bound until the whole response is consumed.
+// Only the argument buffer is released when StreamOutput takes the parsed call.
+struct ResponseCall {
     id: String,
     item_id: Option<String>,
     name: String,
-    arguments: String,
+    pending: Option<String>,
 }
 
 #[derive(Default)]
 pub struct ResponsesStreamAccumulator {
     output: StreamOutput,
-    pending: Vec<PendingCall>,
+    calls: Vec<ResponseCall>,
     sse_tail: VecDeque<String>,
     emitted_reasoning_delta: bool,
 }
@@ -743,7 +745,7 @@ impl ResponsesStreamAccumulator {
                 }
             }
         }
-        if !self.pending.is_empty() {
+        if self.calls.iter().any(|call| call.pending.is_some()) {
             return Err(incomplete("unfinished function call"));
         }
         self.output.usage = parse_responses_usage(data.get("usage"));
@@ -795,40 +797,23 @@ impl ResponsesStreamAccumulator {
         names: &BTreeMap<String, String>,
         out: &mut Vec<ModelEvent>,
     ) -> Result<(), RetryError> {
-        let key = call_key(item)?;
-        let pending = self
-            .pending
-            .iter()
-            .position(|c| c.matches(key))
-            .map(|i| self.pending.remove(i));
-        let id = optional_id(item, "call_id")?;
-        let name = optional_id(item, "name")?;
-        if let Some(call) = &pending {
-            if id.is_some_and(|v| v != call.id) || name.is_some_and(|v| v != call.name) {
-                return Err(invalid("conflicting function call identity"));
-            }
-        }
-        let id = id
-            .or_else(|| pending.as_ref().map(|p| p.id.as_str()))
-            .unwrap_or(key);
-        let name = name
-            .or_else(|| pending.as_ref().map(|p| p.name.as_str()))
-            .ok_or_else(|| invalid("missing function name"))?;
-        let raw = match item.get("arguments") {
-            Some(_) => string(item, "arguments")?,
-            None => pending
-                .as_ref()
-                .map(|p| p.arguments.as_str())
-                .ok_or_else(|| invalid("missing function arguments"))?,
+        let call = resolve_call(&mut self.calls, item, CallFrame::Finish)?;
+        let raw = match (item.get("arguments"), call.pending.as_deref()) {
+            (Some(_), _) => string(item, "arguments")?,
+            (None, Some(buffer)) => buffer,
+            // An identical args.done may refer only to the already folded deltas.
+            (None, None) => return Ok(()),
         };
         self.output.push_call(
             ToolCall {
-                call_id: id.into(),
-                name: decode_wire_tool_name(name, names, true),
+                call_id: call.id.clone(),
+                name: decode_wire_tool_name(&call.name, names, true),
                 arguments: parse_object_json_args(raw)?,
             },
             out,
-        )
+        )?;
+        call.pending = None;
+        Ok(())
     }
 
     pub fn fold_sse_raw_line(
@@ -867,34 +852,19 @@ impl ResponsesStreamAccumulator {
                     self.output.first_token(&mut out);
                 }
                 if kind == Some(ResponsesOutputItemKind::FunctionCall) {
-                    let id = call_key(item)?;
-                    let item_id = optional_id(item, "id")?;
-                    if self
-                        .pending
-                        .iter()
-                        .any(|c| c.matches(id) || item_id.is_some_and(|k| c.matches(k)))
-                    {
-                        return Err(invalid("duplicate function call start"));
-                    }
-                    self.pending.push(PendingCall {
-                        id: id.into(),
-                        item_id: item_id.map(str::to_owned),
-                        name: identity(item, "name")?.into(),
-                        arguments: match item.get("arguments") {
-                            Some(_) => string(item, "arguments")?.into(),
-                            None => String::new(),
-                        },
+                    let call = resolve_call(&mut self.calls, item, CallFrame::Start)?;
+                    call.pending = Some(match item.get("arguments") {
+                        Some(_) => string(item, "arguments")?.into(),
+                        None => String::new(),
                     });
                 }
             }
             ResponsesSseEventKind::FunctionCallArgsDelta => {
-                let key = call_key(&evt)?;
-                let pending = self
-                    .pending
-                    .iter_mut()
-                    .find(|c| c.matches(key))
-                    .ok_or_else(|| invalid("arguments without function call"))?;
-                pending.arguments.push_str(string(&evt, "delta")?);
+                let call = resolve_call(&mut self.calls, &evt, CallFrame::Delta)?;
+                call.pending
+                    .as_mut()
+                    .ok_or_else(|| invalid("arguments without pending function call"))?
+                    .push_str(string(&evt, "delta")?);
             }
             ResponsesSseEventKind::FunctionCallArgsDone => {
                 self.finish_call(&evt, names, &mut out)?
@@ -932,17 +902,91 @@ impl ResponsesStreamAccumulator {
     }
 }
 
-fn call_key(item: &Value) -> Result<&str, RetryError> {
-    optional_id(item, "call_id")?
-        .or(optional_id(item, "item_id")?)
-        .or(optional_id(item, "id")?)
-        .ok_or_else(|| invalid("missing function call identity"))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallFrame {
+    Start,
+    Delta,
+    Finish,
 }
 
-impl PendingCall {
-    fn matches(&self, key: &str) -> bool {
-        self.id == key || self.item_id.as_deref() == Some(key)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallPhase {
+    Unknown,
+    Pending,
+    Finished,
+}
+
+// @table:transitions object=ResponsesFunctionCall module=stream_fold_op
+const CALL_TRANSITIONS: &[TransitionRule<CallPhase, CallFrame>] = &[
+    TransitionRule::new(CallPhase::Unknown, CallFrame::Start, CallPhase::Pending),
+    TransitionRule::new(CallPhase::Unknown, CallFrame::Finish, CallPhase::Finished),
+    TransitionRule::new(CallPhase::Pending, CallFrame::Delta, CallPhase::Pending),
+    TransitionRule::new(CallPhase::Pending, CallFrame::Finish, CallPhase::Finished),
+    TransitionRule::new(CallPhase::Finished, CallFrame::Finish, CallPhase::Finished),
+];
+
+fn resolve_call<'a>(
+    calls: &'a mut Vec<ResponseCall>,
+    item: &Value,
+    frame: CallFrame,
+) -> Result<&'a mut ResponseCall, RetryError> {
+    let id = optional_id(item, "call_id")?;
+    let item_id = optional_id(item, "item_id")?;
+    let output_id = optional_id(item, "id")?;
+    if item_id.zip(output_id).is_some_and(|(a, b)| a != b) {
+        return Err(invalid("conflicting output item ids"));
     }
+    let item_id = item_id.or(output_id);
+    let key = id
+        .or(item_id)
+        .ok_or_else(|| invalid("missing function call identity"))?;
+    let name = optional_id(item, "name")?;
+    let mut matches = calls.iter().enumerate().filter(|(_, call)| {
+        [id, item_id]
+            .into_iter()
+            .flatten()
+            .any(|v| call.id == v || call.item_id.as_deref() == Some(v))
+    });
+    let existing = matches.next();
+    if matches.next().is_some() {
+        return Err(invalid("ambiguous function call identity"));
+    }
+    let phase = match existing {
+        None => CallPhase::Unknown,
+        Some((_, call)) if call.pending.is_some() => CallPhase::Pending,
+        Some(_) => CallPhase::Finished,
+    };
+    let next = table_evaluate_transition(phase, frame, CALL_TRANSITIONS, |_, _| {
+        "unexpected function call frame"
+    })
+    .map_err(invalid)?;
+    if let Some((i, call)) = existing {
+        if id.is_some_and(|v| v != call.id)
+            || item_id
+                .zip(call.item_id.as_deref())
+                .is_some_and(|(a, b)| a != b)
+            || name.is_some_and(|v| v != call.name)
+        {
+            return Err(invalid("conflicting function call identity"));
+        }
+        let call = &mut calls[i];
+        if call.item_id.is_none() {
+            call.item_id = item_id.map(str::to_owned);
+        }
+        return Ok(call);
+    }
+    // A standalone terminal has no earlier arguments to reference.
+    if next == CallPhase::Finished && item.get("arguments").is_none() {
+        return Err(invalid("missing function arguments"));
+    }
+    let index = calls.len();
+    calls.push(ResponseCall {
+        id: key.into(),
+        item_id: item_id.map(str::to_owned),
+        name: name.ok_or_else(|| invalid("missing function name"))?.into(),
+        pending: None,
+    });
+    Ok(&mut calls[index])
 }
 
 // ---------------------------------------------------------------------------
