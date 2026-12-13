@@ -22,6 +22,7 @@ use ha_types::{
     ConsoleAgentRole, DispatchPurpose, DispatchPurposeKind, SubagentRole, TaskKind,
     TaskSnapshot, TaskStage, TaskStatus, DEFAULT_GLOBAL_PROJECT_ID,
 };
+use routecodex_v3_fsm::select;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchPurposePolicyRow {
@@ -72,9 +73,7 @@ pub const DISPATCH_PURPOSE_POLICY_TABLE: &[DispatchPurposePolicyRow] = &[
 ];
 
 pub fn lookup_dispatch_purpose_policy(kind: DispatchPurposeKind) -> &'static DispatchPurposePolicyRow {
-    DISPATCH_PURPOSE_POLICY_TABLE
-        .iter()
-        .find(|r| r.kind == kind)
+    select(DISPATCH_PURPOSE_POLICY_TABLE, |r| r.kind == kind)
         .expect("DISPATCH_PURPOSE_POLICY_TABLE must cover all DispatchPurposeKind variants")
 }
 
@@ -121,9 +120,7 @@ pub const SUBAGENT_ROLE_DISPATCH_TABLE: &[SubagentRoleDispatchRow] = &[
 ];
 
 pub fn lookup_subagent_role_dispatch(role: SubagentRole) -> Option<&'static SubagentRoleDispatchRow> {
-    SUBAGENT_ROLE_DISPATCH_TABLE
-        .iter()
-        .find(|r| r.role == role)
+    select(SUBAGENT_ROLE_DISPATCH_TABLE, |r| r.role == role)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -190,6 +187,7 @@ pub enum DispatchReviewPolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwarmDispatchAdmissionRow {
+    canonical_for_task: bool,
     pub canonical_kind: CanonicalDispatchKind,
     pub wire_name: &'static str,
     pub task_kind: TaskKind,
@@ -201,6 +199,7 @@ pub struct SwarmDispatchAdmissionRow {
 pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Simple,
+        canonical_for_task: true,
         wire_name: "simple",
         task_kind: TaskKind::Simple,
         archive_requirement: ArchiveRequirement::None,
@@ -208,6 +207,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Fast,
+        canonical_for_task: true,
         wire_name: "fast",
         task_kind: TaskKind::Fast,
         archive_requirement: ArchiveRequirement::None,
@@ -215,6 +215,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Search,
+        canonical_for_task: true,
         wire_name: "search",
         task_kind: TaskKind::Search,
         archive_requirement: ArchiveRequirement::None,
@@ -222,6 +223,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Discussion,
+        canonical_for_task: false,
         wire_name: "discussion",
         task_kind: TaskKind::Simple,
         archive_requirement: ArchiveRequirement::None,
@@ -229,6 +231,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Bug,
+        canonical_for_task: false,
         wire_name: "bug",
         task_kind: TaskKind::Debug,
         archive_requirement: ArchiveRequirement::ActiveBug,
@@ -236,6 +239,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Debug,
+        canonical_for_task: true,
         wire_name: "debug",
         task_kind: TaskKind::Debug,
         archive_requirement: ArchiveRequirement::ActiveBug,
@@ -243,6 +247,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Feature,
+        canonical_for_task: false,
         wire_name: "feature",
         task_kind: TaskKind::Coding,
         archive_requirement: ArchiveRequirement::ActiveFeature,
@@ -250,6 +255,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Dev,
+        canonical_for_task: true,
         wire_name: "dev",
         task_kind: TaskKind::Coding,
         archive_requirement: ArchiveRequirement::ActiveBugOrFeature,
@@ -257,6 +263,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Work,
+        canonical_for_task: true,
         wire_name: "work",
         task_kind: TaskKind::Work,
         archive_requirement: ArchiveRequirement::ActiveBugOrFeature,
@@ -269,24 +276,13 @@ pub fn lookup_admission_by_wire_kind(raw: &str) -> Option<&'static SwarmDispatch
     // Note: `TaskKind::Coding` serializes as `"coding"` in `ha-types`, so `"coding"` is the
     // exact serde representation of `Dev` (`TaskKind::Coding`), while fuzzy `"task"` and
     // legacy gate-tier synonyms (`"small"`, `"minor"`, `"light"`) are strictly rejected.
-    let key = if norm == "coding" { "dev" } else { norm.as_str() };
-    SWARM_DISPATCH_ADMISSION_TABLE
-        .iter()
-        .find(|row| row.wire_name == key)
+    select(SWARM_DISPATCH_ADMISSION_TABLE, |row| row.wire_name == norm
+        || (norm == "coding" && row.canonical_kind == CanonicalDispatchKind::Dev))
 }
 
 pub fn lookup_admission_by_task_kind(task_kind: TaskKind) -> &'static SwarmDispatchAdmissionRow {
-    let target = match task_kind {
-        TaskKind::Simple => CanonicalDispatchKind::Simple,
-        TaskKind::Fast => CanonicalDispatchKind::Fast,
-        TaskKind::Search => CanonicalDispatchKind::Search,
-        TaskKind::Debug => CanonicalDispatchKind::Debug,
-        TaskKind::Coding => CanonicalDispatchKind::Dev,
-        TaskKind::Work => CanonicalDispatchKind::Work,
-    };
-    SWARM_DISPATCH_ADMISSION_TABLE
-        .iter()
-        .find(|row| row.canonical_kind == target)
+    // The persisted TaskKind has no archive subtype. Only canonical rows own the inverse lookup.
+    select(SWARM_DISPATCH_ADMISSION_TABLE, |row| row.task_kind == task_kind && row.canonical_for_task)
         .expect("SWARM_DISPATCH_ADMISSION_TABLE must cover all TaskKind variants")
 }
 
@@ -1002,9 +998,7 @@ pub const DISPATCH_RESPONSE_TABLE: &[DispatchResponseRow] = &[
 ];
 
 pub fn dispatch_next_action_hint(caller_role: ConsoleAgentRole) -> Option<&'static str> {
-    DISPATCH_RESPONSE_TABLE
-        .iter()
-        .find(|r| r.caller_role == caller_role)
+    select(DISPATCH_RESPONSE_TABLE, |r| r.caller_role == caller_role)
         .and_then(|r| r.next_action_hint)
 }
 
