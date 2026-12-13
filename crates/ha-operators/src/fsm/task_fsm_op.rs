@@ -19,9 +19,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskLifecycleState {
-    /// Transition target only. Unarchive reveals the preserved lifecycle.
-    #[serde(skip)]
-    RestoreSnapshot,
     Archived,
     /// Formal terminal settlement (`stage == Some(Closed) && status == Succeeded`).
     ClosedSucceeded,
@@ -173,9 +170,6 @@ const ALL_TASK_OPS: &[TaskOp] = &[
 
 // @table:transitions object=Task module=task-lifecycle initial=Created,ReadyForReview terminal=Archived,ClosedSucceeded,IdleYielded,ClosedStopped,ClosedOther,Failed,Stopped
 const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
-    // Archived: only Unarchive is legal
-    TransitionRule::new(TaskLifecycleState::Archived, TaskOp::Unarchive, TaskLifecycleState::RestoreSnapshot),
-
     // ClosedSucceeded (formal `stage == Closed && status == Succeeded`): Archive, Audit ONLY (no Reopen, no Close)
     TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Archive, TaskLifecycleState::Archived),
     TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Audit, TaskLifecycleState::ClosedSucceeded),
@@ -282,7 +276,7 @@ const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
 ];
 
 // Event reducers have fixed semantics. A transition is executable only when
-// its target agrees with the event. RestoreSnapshot never changes status or stage.
+// its target agrees with the event. Unarchive never changes status or stage.
 const START: TaskTransitionPlan = TaskTransitionPlan {
     op: TaskOp::StartExecution,
     next_status: TaskStatus::Running,
@@ -313,7 +307,7 @@ const TASK_EFFECTS: &[TaskEffect] = &[
     (TaskOp::Close, |e| e.to == TaskLifecycleState::ClosedSucceeded, "task.closed",
         |_| (TaskStatus::Succeeded, Some(TaskStage::Closed))),
     (TaskOp::Archive, |e| e.to == TaskLifecycleState::Archived, "task.archived", PRESERVE),
-    (TaskOp::Unarchive, |e| e.to == TaskLifecycleState::RestoreSnapshot, "task.unarchived", PRESERVE),
+    (TaskOp::Unarchive, |e| e.from == TaskLifecycleState::Archived, "task.unarchived", PRESERVE),
     (TaskOp::InspectStall, |e| e.to == e.from, "task.stall_inspection_dispatched", PRESERVE),
     (TaskOp::Audit, |e| e.to == e.from, "task.audit_requested", PRESERVE),
     (TaskOp::Enqueue, |e| e.to == TaskLifecycleState::Queued, "task.queued",
@@ -645,11 +639,22 @@ fn task_plan(
     snap: &TaskSnapshot, state: TaskLifecycleState, op: TaskOp, ctx: &TaskOpContext,
     transitions: &[TaskEdge],
 ) -> Result<TaskTransitionPlan, String> {
-    let edge = appsdk_table_engine::find_rule(transitions, |r| r.from == state && r.op == op)?
-        .ok_or_else(|| task_table_deny_reason(snap, state, op))?;
+    // Archive is an overlay. Its inverse exists exactly for the underlying
+    // lifecycle states with an Archive edge, without a second list of states.
+    const INVERSES: &[(TaskOp, TaskOp)] = &[(TaskOp::Unarchive, TaskOp::Archive)];
+    let edge = match appsdk_table_engine::find_rule(INVERSES, |r| r.0 == op)? {
+        Some(&(_, forward)) => {
+            let preserved = ordered(LIFECYCLE, |r| r.1 != TaskLifecycleState::Archived && r.0(snap))
+                .ok_or("TASK_MISSING_LIFECYCLE")?.1;
+            appsdk_table_engine::find_rule(transitions, |r| {
+                r.from == preserved && r.op == forward && r.to == state
+            })?.map(|r| TaskEdge::new(r.to, op, r.from))
+        }
+        None => appsdk_table_engine::find_rule(transitions, |r| r.from == state && r.op == op)?.copied(),
+    }.ok_or_else(|| task_table_deny_reason(snap, state, op))?;
     task_guard(snap, edge.op, ctx)?;
     let &(op, _, event_kind, project) =
-        appsdk_table_engine::find_rule(TASK_EFFECTS, |r| r.0 == edge.op && r.1(edge))?
+        appsdk_table_engine::find_rule(TASK_EFFECTS, |r| r.0 == edge.op && r.1(&edge))?
             .ok_or("TASK_EVENT_TARGET_MISMATCH")?;
     let (next_status, next_stage) = project(snap);
     Ok(TaskTransitionPlan { op, next_status, next_stage, event_kind })
