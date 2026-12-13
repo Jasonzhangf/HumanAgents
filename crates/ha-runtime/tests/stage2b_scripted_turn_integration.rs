@@ -1,4 +1,4 @@
-use ha_config::{resolve_kernel_config, ConfigOverrides};
+use ha_config::{resolve_kernel_config, ConfigOverrides, ProviderPoolEntry, SubagentDefaultConfig};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{TaskStage, TaskStatus};
@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
 };
+use std::collections::BTreeMap;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -67,7 +68,14 @@ async fn spawn_scripted_responses_sse_server(
                     seen.lock().unwrap().push(body);
                 }
 
-                let sse_payload = if r == 0 {
+                if r < 4 {
+                    let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
+
+                let sse_payload = if r == 4 {
                     let args_a = serde_json::to_string(&json!({ "path": fa })).unwrap();
                     let args_b = serde_json::to_string(&json!({ "path": fb })).unwrap();
                     format!(
@@ -141,7 +149,7 @@ async fn spawn_scripted_responses_sse_server(
     (format!("http://{addr}"), seen_bodies, handle)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_state() {
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
@@ -169,12 +177,37 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("rcc".into()),
-        rcc_base_url: Some(base_url),
+        rcc_base_url: Some(base_url.clone()),
         model: Some("gpt-test-scripted".into()),
         ..Default::default()
     }));
     // The fixture drives the only scheduled task. Boot patrol must not consume scripted responses.
     let rt = KernelRuntime::new(cfg.clone(), true);
+    rt.upsert_provider_pool_entry(ProviderPoolEntry {
+        id: "retry-fallback".into(),
+        kind: "http".into(),
+        label: Some("Retry fallback".into()),
+        enabled: true,
+        protocol: Some("responses".into()),
+        base_url: Some(base_url.clone()),
+        api_key: None,
+        profile: None,
+        model: Some("gpt-test-scripted".into()),
+        models: vec!["gpt-test-scripted".into()],
+        headers: BTreeMap::new(),
+        effort: None,
+        prompt_mode: None,
+        custom_system_prompt: None,
+        timeout_ms: None,
+        first_response_timeout_ms: 45_000,
+    }).unwrap();
+    rt.update_provider_defaults(None, None, BTreeMap::from([(
+        "implicit".into(),
+        SubagentDefaultConfig {
+            fallback_provider: Some("retry-fallback".into()),
+            ..Default::default()
+        },
+    )])).unwrap();
     let ws = rt.create_workspace("ws-scripted", dir.to_str().unwrap());
     let proj_id = ws.projects[0].id.clone();
     let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
@@ -261,7 +294,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         .unwrap();
     rt.enqueue(&task_id).unwrap();
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
     let result = loop {
         let cur = rt.get_task(&task_id).expect("task must exist");
         if matches!(
@@ -295,12 +328,17 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     // Verify round 2 model request actually received BOTH parallel tool outputs in original order!
     let bodies = seen_bodies.lock().unwrap().clone();
     assert!(
-        bodies.len() >= 2,
-        "expected at least 2 scripted model rounds, got {}",
+        bodies.len() >= 6,
+        "expected four failed attempts, recovery, and the following model round; got {}",
         bodies.len()
     );
-    let round2_body = &bodies[1];
-    for request in &bodies[..2] {
+    let task_bodies: Vec<_> = bodies
+        .iter()
+        .filter(|request| request.contains("KEEP-THIS-DECISION"))
+        .collect();
+    assert_eq!(task_bodies.len(), 6, "this task must send four primary attempts and two success rounds");
+    let round2_body = task_bodies[5];
+    for request in &task_bodies {
         assert!(request.contains("history-1!"));
         assert!(!request.contains("proof-1!"));
         assert!(!request.contains("proof-250!"));
@@ -315,6 +353,28 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
             .count(),
         1
     );
+    let retries: Vec<_> = rt.store.replay(&path).into_iter()
+        .filter(|e| e.kind == "task.retry")
+        .collect();
+    assert_eq!(retries.len(), 4, "four failed attempts must produce four ordered retry records");
+    for (index, retry) in retries.iter().enumerate() {
+        assert_eq!(retry.data.get("attempt").and_then(|v| v.as_u64()), Some(index as u64 + 1));
+    }
+    assert_eq!(
+        task_bodies.len(),
+        6,
+        "success must not issue an extra provider request; status={:?}, retry/failover/turn events={:?}",
+        result.snapshot.status,
+        rt.store.replay(&path).iter()
+            .filter(|event| matches!(event.kind.as_str(), "task.retry" | "provider.failover" | "task.failed" | "turn.completed"))
+            .map(|event| (event.kind.as_str(), event.data.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let failovers: Vec<_> = rt.store.replay(&path).into_iter()
+        .filter(|e| e.kind == "provider.failover")
+        .collect();
+    assert_eq!(failovers.len(), 1, "the configured fallback must receive the fifth attempt");
+    assert_eq!(failovers[0].data.get("toProvider").and_then(|v| v.as_str()), Some("retry-fallback"));
     let pos_a = round2_body
         .find("ALPHA_CONTENT_2B")
         .expect("round 2 request must contain alpha.txt tool output");

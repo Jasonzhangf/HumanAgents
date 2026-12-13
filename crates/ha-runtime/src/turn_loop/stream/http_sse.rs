@@ -13,6 +13,23 @@ type ModelAttemptSuccess = (
     Option<u64>,
 );
 
+struct StreamRetryState {
+    request: ModelRequest,
+    provider_id: String,
+    key_id: String,
+    tried_providers: std::collections::HashSet<String>,
+    used_failover: bool,
+}
+
+struct StreamRetryOutcome {
+    result: Option<Result<ModelAttemptSuccess, RetryError>>,
+    endpoint: ha_types::ModelEndpointConfig,
+    provider_id: String,
+    key_id: String,
+    tried_providers: std::collections::HashSet<String>,
+    used_failover: bool,
+}
+
 impl KernelRuntime {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_stream_loop(
@@ -179,10 +196,31 @@ impl KernelRuntime {
                     LiveStreamStepNode::InvokeModelWithRetry => {
                         let req = prepared.take().expect("only an admitted request reaches invoke");
                         let call_started = std::time::Instant::now();
-                        match self
-                            .invoke_stream_step_with_retry(task_id, req, used_failover, abort_rx)
-                            .await
-                        {
+                        let retry_outcome = self
+                            .invoke_stream_step_with_retry(
+                                task_id,
+                                req,
+                                snap,
+                                resolved_provider_id.clone(),
+                                resolved_key_id.clone(),
+                                tried_providers.clone(),
+                                used_failover,
+                                holder,
+                                &stat_project_id,
+                                stat_agent_cat,
+                                stat_work_role,
+                                tools,
+                                &messages,
+                                step_index,
+                                abort_rx,
+                            )
+                            .await;
+                        endpoint = retry_outcome.endpoint;
+                        resolved_provider_id = retry_outcome.provider_id;
+                        resolved_key_id = retry_outcome.key_id;
+                        tried_providers = retry_outcome.tried_providers;
+                        used_failover = retry_outcome.used_failover;
+                        match retry_outcome.result {
                             None => {
                                 step_flow = if *abort_rx.borrow() {
                                     ControlFlow::Break(())
@@ -256,7 +294,6 @@ impl KernelRuntime {
                                 &mut endpoint,
                                 &mut resolved_provider_id,
                                 &mut resolved_key_id,
-                                &mut used_failover,
                                 &mut tried_providers,
                                 &turn_file_changes,
                                 step_index,
@@ -265,8 +302,7 @@ impl KernelRuntime {
                                 stat_work_role,
                                 call_latency_ms,
                                 err,
-                            )
-                            .await;
+                            );
                         Some(LiveStreamStepBranch::Next)
                     }
                     LiveStreamStepNode::FinalizeStreamStep => {
@@ -295,21 +331,57 @@ impl KernelRuntime {
     }
 
     async fn invoke_stream_step_with_retry(
-        &self,
+        self: &Arc<Self>,
         task_id: &str,
         req: ModelRequest,
+        snap: &TaskSnapshot,
+        provider_id: String,
+        key_id: String,
+        tried_providers: std::collections::HashSet<String>,
         used_failover: bool,
+        holder: &str,
+        stat_project_id: &str,
+        stat_agent_cat: &str,
+        stat_work_role: &str,
+        tools: &[ha_types::ToolDefinition],
+        messages: &[ModelMessage],
+        step_index: usize,
         abort_rx: &mut watch::Receiver<bool>,
-    ) -> Option<Result<ModelAttemptSuccess, RetryError>> {
+    ) -> StreamRetryOutcome {
         let client = self.client.clone();
-        let transient_retry_limit = ha_operators::fsm::compute_transient_retry_limit(used_failover);
+        let state = Arc::new(tokio::sync::Mutex::new(StreamRetryState {
+            request: req,
+            provider_id,
+            key_id,
+            tried_providers,
+            used_failover,
+        }));
+        let runtime = Arc::clone(self);
+        let snapshot = Arc::new(snap.clone());
+        let switch_attempt = ha_operators::retry_op::TRANSIENT_RETRIES_BEFORE_FAILOVER + 1;
+        let retry_state = Arc::clone(&state);
+        let holder = holder.to_string();
+        let stat_project_id = stat_project_id.to_string();
+        let stat_agent_cat = stat_agent_cat.to_string();
+        let stat_work_role = stat_work_role.to_string();
+        let tool_names: Vec<String> = tools.iter().map(|tool| tool.name.clone()).collect();
+        let message_count = messages.len();
         let retry_fut = run_with_retry(
-            transient_retry_limit,
+            ha_operators::retry_op::MAX_TRANSIENT_RETRIES,
             2_000,
-            |_| {
+            move |attempt| {
                 let c = client.clone();
-                let r = req.clone();
+                let state = Arc::clone(&retry_state);
+                let runtime = Arc::clone(&runtime);
+                let snapshot = Arc::clone(&snapshot);
+                let holder = holder.clone();
+                let stat_project_id = stat_project_id.clone();
+                let stat_agent_cat = stat_agent_cat.clone();
+                let stat_work_role = stat_work_role.clone();
+                let tool_names = tool_names.clone();
                 async move {
+                    let mut request = state.lock().await;
+                    let r = &request.request;
                     let attempt_started = std::time::Instant::now();
                     let mut first_token_ms: Option<u64> = None;
                     let mut text = String::new();
@@ -317,7 +389,7 @@ impl KernelRuntime {
                     let mut calls: Vec<ToolCall> = Vec::new();
                     let mut usage: Option<ModelUsage> = None;
                     let mut err_opt: Option<RetryError> = None;
-                    invoke_model_codec(&c, &r, |evt| match evt {
+                    invoke_model_codec(&c, r, |evt| match evt {
                         ModelEvent::ReasoningDelta { delta } => {
                             if first_token_ms.is_none() {
                                 first_token_ms =
@@ -361,6 +433,60 @@ impl KernelRuntime {
                     .await;
                     let attempt_duration_ms = attempt_started.elapsed().as_millis() as u64;
                     if let Some(e) = err_opt {
+                        let kind = ha_operators::fsm::classify_turn_error_kind(&e.code, &e.message);
+                        let should_try_fallback = attempt < ha_operators::retry_op::MAX_TRANSIENT_RETRIES
+                            && kind != ha_operators::fsm::TurnErrorKind::Aborted
+                            && (!e.retryable || attempt == switch_attempt - 1);
+                        if should_try_fallback {
+                            let exclude: Vec<String> =
+                                request.tried_providers.iter().cloned().collect();
+                            let fallback_candidate = match runtime
+                                .resolve_next_healthy_fallback_endpoint(&snapshot, &exclude)
+                                .await
+                            {
+                                Ok(candidate) => candidate,
+                                Err(resolve_error) => {
+                                    eprintln!(
+                                        "provider fallback resolution for task {task_id}: {resolve_error}"
+                                    );
+                                    None
+                                }
+                            };
+                            let decision = ha_operators::fsm::evaluate_turn_error_transition(
+                                kind,
+                                fallback_candidate.is_some(),
+                            );
+                            if let (
+                                Some((fallback_endpoint, fallback_provider, fallback_key)),
+                                ha_operators::fsm::TurnErrorDecision::Failover { .. },
+                            ) = (fallback_candidate, decision)
+                            {
+                                request.tried_providers.insert(fallback_provider.clone());
+                                runtime.record_stream_provider_failover(
+                                    task_id,
+                                    &holder,
+                                    &request.provider_id,
+                                    &request.key_id,
+                                    &request.request.endpoint,
+                                    &fallback_provider,
+                                    &fallback_endpoint,
+                                    &e,
+                                    kind,
+                                    &request.tried_providers,
+                                    &stat_project_id,
+                                    &stat_agent_cat,
+                                    &stat_work_role,
+                                    &tool_names,
+                                    message_count,
+                                    step_index,
+                                );
+                                request.provider_id = fallback_provider;
+                                request.key_id = fallback_key;
+                                request.request.endpoint = fallback_endpoint;
+                                request.used_failover = true;
+                                return Err(RetryError { retryable: true, ..e });
+                            }
+                        }
                         Err(e)
                     } else {
                         Ok((
@@ -375,11 +501,15 @@ impl KernelRuntime {
                 }
             },
             |attempt, delay_ms, err| {
+                let total_retry_attempt = attempt;
                 let error_kind =
                     ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message);
                 let mut rm = BTreeMap::new();
-                rm.insert("attempt".into(), Value::from(attempt as u64));
-                rm.insert("maxRetries".into(), Value::from(transient_retry_limit as u64));
+                rm.insert("attempt".into(), Value::from(total_retry_attempt as u64));
+                rm.insert(
+                    "maxRetries".into(),
+                    Value::from(ha_operators::retry_op::MAX_TRANSIENT_RETRIES as u64),
+                );
                 rm.insert("delayMs".into(), Value::from(delay_ms));
                 rm.insert("errorCode".into(), Value::String(err.code.clone()));
                 rm.insert("errorKind".into(), json!(error_kind));
@@ -391,8 +521,8 @@ impl KernelRuntime {
                     "task.retry",
                     json!({
                         "taskId": task_id,
-                        "attempt": attempt,
-                        "maxRetries": transient_retry_limit,
+                        "attempt": total_retry_attempt,
+                        "maxRetries": ha_operators::retry_op::MAX_TRANSIENT_RETRIES,
                         "delayMs": delay_ms,
                         "errorCode": err.code,
                         "errorKind": error_kind,
@@ -402,9 +532,113 @@ impl KernelRuntime {
             },
         );
 
-        tokio::select! {
+        let result = tokio::select! {
+            biased;
             _ = abort_rx.changed() => None,
             r = retry_fut => Some(r),
+        };
+        let state = state.lock().await;
+        StreamRetryOutcome {
+            result,
+            endpoint: state.request.endpoint.clone(),
+            provider_id: state.provider_id.clone(),
+            key_id: state.key_id.clone(),
+            tried_providers: state.tried_providers.clone(),
+            used_failover: state.used_failover,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_stream_provider_failover(
+        &self,
+        task_id: &str,
+        holder: &str,
+        from_provider: &str,
+        from_key: &str,
+        from_endpoint: &ha_types::ModelEndpointConfig,
+        to_provider: &str,
+        to_endpoint: &ha_types::ModelEndpointConfig,
+        err: &RetryError,
+        error_kind: ha_operators::fsm::TurnErrorKind,
+        tried_providers: &std::collections::HashSet<String>,
+        stat_project_id: &str,
+        stat_agent_cat: &str,
+        stat_work_role: &str,
+        tool_names: &[String],
+        message_count: usize,
+        step_index: usize,
+    ) {
+        self.record_provider_outcome(
+            from_provider,
+            false,
+            0,
+            Some(&from_endpoint.model),
+            Some(&err.message),
+        );
+        self.record_provider_failover_event(from_provider);
+        let now_utc = chrono::Utc::now();
+        let _ = ha_operators::error_sample_op::save_error_sample(
+            &self.config.data_root,
+            ha_operators::error_sample_op::ErrorSampleRecord {
+                sample_id: format!(
+                    "err-{}-{}",
+                    now_utc.timestamp_millis(),
+                    &uuid::Uuid::new_v4().simple().to_string()[..6]
+                ),
+                ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                ts_ms: now_utc.timestamp_millis(),
+                phase: "execution.failover".into(),
+                code: err.code.clone(),
+                message: err.message.clone(),
+                retryable: err.retryable,
+                provider_id: from_provider.to_string(),
+                key_id: from_key.to_string(),
+                model: from_endpoint.model.clone(),
+                task_id: Some(task_id.to_string()),
+                agent_key: Some(holder.to_string()),
+                project_id: Some(stat_project_id.to_string()),
+                tried_providers: tried_providers.iter().cloned().collect(),
+                request_context: Some(json!({
+                    "messageCount": message_count,
+                    "toolNames": tool_names,
+                    "stepIndex": step_index,
+                    "baseUrl": from_endpoint.base_url,
+                })),
+                raw_response_tail: Vec::new(),
+            },
+        );
+        self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+            ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ts_ms: now_utc.timestamp_millis(),
+            provider_id: from_provider.to_string(),
+            key_id: from_key.to_string(),
+            model: from_endpoint.model.clone(),
+            project_id: stat_project_id.to_string(),
+            agent_key: holder.to_string(),
+            agent_category: stat_agent_cat.to_string(),
+            work_role: stat_work_role.to_string(),
+            task_id: Some(task_id.to_string()),
+            ok: false,
+            error_code: Some(err.code.clone()),
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_input_tokens: 0,
+            total_tokens: 0,
+            latency_ms: 0,
+        });
+        let mut event = BTreeMap::new();
+        event.insert("fromProvider".into(), Value::String(from_provider.to_string()));
+        event.insert("fromModel".into(), Value::String(from_endpoint.model.clone()));
+        event.insert("toProvider".into(), Value::String(to_provider.to_string()));
+        event.insert("toModel".into(), Value::String(to_endpoint.model.clone()));
+        event.insert("errorKind".into(), json!(error_kind));
+        event.insert("error".into(), Value::String(err.message.clone()));
+        if let Err(write_error) = self.store.append(
+            &self.store.journal_path(task_id),
+            "provider.failover",
+            event,
+        ) {
+            eprintln!("provider.failover {task_id}: {write_error}");
         }
     }
 
@@ -954,7 +1188,7 @@ impl KernelRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn handle_stream_step_model_error(
+    fn handle_stream_step_model_error(
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
@@ -962,10 +1196,9 @@ impl KernelRuntime {
         abort_rx: &mut watch::Receiver<bool>,
         tools: &[ha_types::ToolDefinition],
         messages: &[ModelMessage],
-        endpoint: &mut ha_types::ModelEndpointConfig,
-        resolved_provider_id: &mut String,
-        resolved_key_id: &mut String,
-        used_failover: &mut bool,
+        endpoint: &ha_types::ModelEndpointConfig,
+        resolved_provider_id: &str,
+        resolved_key_id: &str,
         tried_providers: &mut std::collections::HashSet<String>,
         turn_file_changes: &[FileChangeRecord],
         step_index: usize,
@@ -982,151 +1215,294 @@ impl KernelRuntime {
             Some(&endpoint.model),
             Some(&err.message),
         );
-        let exclude: Vec<String> = tried_providers.iter().cloned().collect();
-        let fb_candidate = self
-            .resolve_next_healthy_fallback_endpoint(snap, &exclude)
-            .await
-            .ok()
-            .flatten()
-            .filter(|(_, fb_pid, _)| !tried_providers.contains(fb_pid));
         let error_kind = if *abort_rx.borrow() {
             ha_operators::fsm::TurnErrorKind::Aborted
         } else {
             ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message)
         };
 
-        match ha_operators::fsm::evaluate_turn_error_transition(error_kind, fb_candidate.is_some())
-        {
-            ha_operators::fsm::TurnErrorDecision::Abort => ControlFlow::Break(()),
-            ha_operators::fsm::TurnErrorDecision::Failover { delay_secs } => {
-                let (fb_ep, fb_pid, fb_key) = fb_candidate.expect("checked Some");
-                tried_providers.insert(fb_pid.clone());
-                self.record_provider_failover_event(resolved_provider_id);
-                let now_utc = chrono::Utc::now();
-                let _ = ha_operators::error_sample_op::save_error_sample(
-                    &self.config.data_root,
-                    ha_operators::error_sample_op::ErrorSampleRecord {
-                        sample_id: format!(
-                            "err-{}-{}",
-                            now_utc.timestamp_millis(),
-                            &uuid::Uuid::new_v4().simple().to_string()[..6]
-                        ),
-                        ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                        ts_ms: now_utc.timestamp_millis(),
-                        phase: "execution.failover".into(),
-                        code: err.code.clone(),
-                        message: err.message.clone(),
-                        retryable: err.retryable,
-                        provider_id: resolved_provider_id.clone(),
-                        key_id: resolved_key_id.clone(),
-                        model: endpoint.model.clone(),
-                        task_id: Some(task_id.to_string()),
-                        agent_key: Some(holder.clone()),
-                        project_id: Some(stat_project_id.to_string()),
-                        tried_providers: tried_providers.iter().cloned().collect(),
-                        request_context: Some(json!({
-                            "messageCount": messages.len(),
-                            "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
-                            "stepIndex": step_index,
-                            "baseUrl": endpoint.base_url,
-                        })),
-                        raw_response_tail: Vec::new(),
-                    },
-                );
-                self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
-                    ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                    ts_ms: now_utc.timestamp_millis(),
-                    provider_id: resolved_provider_id.clone(),
-                    key_id: resolved_key_id.clone(),
-                    model: endpoint.model.clone(),
-                    project_id: stat_project_id.to_string(),
-                    agent_key: holder.clone(),
-                    agent_category: stat_agent_cat.to_string(),
-                    work_role: stat_work_role.to_string(),
-                    task_id: Some(task_id.to_string()),
-                    ok: false,
-                    error_code: Some(err.code.clone()),
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cached_input_tokens: 0,
-                    total_tokens: 0,
-                    latency_ms: call_latency_ms,
-                });
-                *used_failover = true;
-                let mut fm = BTreeMap::new();
-                fm.insert(
-                    "fromProvider".into(),
-                    Value::String(resolved_provider_id.clone()),
-                );
-                fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
-                fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
-                fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
-                fm.insert("errorKind".into(), json!(error_kind));
-                fm.insert("error".into(), Value::String(err.message.clone()));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(task_id), "provider.failover", fm);
-                *endpoint = fb_ep;
-                *resolved_provider_id = fb_pid;
-                *resolved_key_id = fb_key;
-                let failover_wait = std::time::Duration::from_secs(delay_secs);
-                tokio::select! {
-                    biased;
-                    _ = abort_rx.changed() => {
-                        if *abort_rx.borrow() {
-                            return ControlFlow::Break(());
+        if error_kind == ha_operators::fsm::TurnErrorKind::Aborted {
+            return ControlFlow::Break(());
+        }
+        let err_summary = format!(
+            "Provider 执行失败（provider={} model={} kind={:?} code={}）：{}",
+            resolved_provider_id, endpoint.model, error_kind, err.code, err.message
+        );
+        let now_utc = chrono::Utc::now();
+        self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+            ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ts_ms: now_utc.timestamp_millis(),
+            provider_id: resolved_provider_id.to_string(),
+            key_id: resolved_key_id.to_string(),
+            model: endpoint.model.clone(),
+            project_id: stat_project_id.to_string(),
+            agent_key: holder.clone(),
+            agent_category: stat_agent_cat.to_string(),
+            work_role: stat_work_role.to_string(),
+            task_id: Some(task_id.to_string()),
+            ok: false,
+            error_code: Some(err.code.clone()),
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_input_tokens: 0,
+            total_tokens: 0,
+            latency_ms: call_latency_ms,
+        });
+        self.escalate_terminal_task_failure(
+            task_id,
+            snap,
+            holder,
+            resolved_provider_id,
+            resolved_key_id,
+            &endpoint.model,
+            &err.code,
+            &err_summary,
+            turn_file_changes,
+            tried_providers,
+            Some(json!({
+                "messageCount": messages.len(),
+                "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                "stepIndex": step_index,
+                "baseUrl": endpoint.base_url,
+                "errorKind": error_kind,
+            })),
+        );
+        ControlFlow::Break(())
+    }
+}
+
+#[cfg(test)]
+mod stream_retry_failover_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides, ProviderPoolEntry, SubagentDefaultConfig};
+    use ha_operators::task_ops::TaskCreateInput;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct TestDirectory(std::path::PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn spawn_400_then_success_server() -> (
+        String,
+        Arc<AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_for_server = Arc::clone(&requests);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let request_index = requests_for_server.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_length = 0usize;
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                for line in String::from_utf8_lossy(&bytes[..pos]).lines() {
+                                    if let Some((key, value)) = line.split_once(':') {
+                                        if key.eq_ignore_ascii_case("content-length") {
+                                            content_length = value.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if header_end.is_some_and(|end| bytes.len() >= end + content_length) {
+                            break;
                         }
                     }
-                    _ = tokio::time::sleep(failover_wait) => {}
-                }
-                ControlFlow::Continue(())
-            }
-            ha_operators::fsm::TurnErrorDecision::FailTerminal => {
-                let err_summary = format!(
-                    "Provider 执行失败（provider={} model={} kind={:?} code={}）：{}",
-                    resolved_provider_id, endpoint.model, error_kind, err.code, err.message
-                );
-                let now_utc = chrono::Utc::now();
-                self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
-                    ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                    ts_ms: now_utc.timestamp_millis(),
-                    provider_id: resolved_provider_id.clone(),
-                    key_id: resolved_key_id.clone(),
-                    model: endpoint.model.clone(),
-                    project_id: stat_project_id.to_string(),
-                    agent_key: holder.clone(),
-                    agent_category: stat_agent_cat.to_string(),
-                    work_role: stat_work_role.to_string(),
-                    task_id: Some(task_id.to_string()),
-                    ok: false,
-                    error_code: Some(err.code.clone()),
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cached_input_tokens: 0,
-                    total_tokens: 0,
-                    latency_ms: call_latency_ms,
+                    if request_index == 0 {
+                        let response = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(response.as_bytes()).await;
+                    } else {
+                        let payload = format!(
+                            "event: response.completed\ndata: {}\n\n",
+                            json!({
+                                "type": "response.completed",
+                                "response": {
+                                    "id": "retry-fallback-success",
+                                    "status": "completed",
+                                    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+                                }
+                            })
+                        );
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            payload.len(), payload
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                    }
+                    let _ = socket.shutdown().await;
                 });
-                self.escalate_terminal_task_failure(
-                    task_id,
-                    snap,
-                    holder,
-                    resolved_provider_id,
-                    resolved_key_id,
-                    &endpoint.model,
-                    &err.code,
-                    &err_summary,
-                    turn_file_changes,
-                    tried_providers,
-                    Some(json!({
-                        "messageCount": messages.len(),
-                        "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
-                        "stepIndex": step_index,
-                        "baseUrl": endpoint.base_url,
-                        "errorKind": error_kind,
-                    })),
-                );
-                ControlFlow::Break(())
             }
+        });
+        (format!("http://{addr}"), requests, handle)
+    }
+
+    async fn run_http_400_case(with_fallback: bool) -> (
+        Result<ModelAttemptSuccess, RetryError>,
+        usize,
+        Vec<ha_types::JournalEntry>,
+        String,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-http-retry-failover-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _directory = TestDirectory(dir.clone());
+        let (base_url, requests, server) = spawn_400_then_success_server().await;
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("rcc".into()),
+            rcc_base_url: Some(base_url.clone()),
+            model: Some("retry-test-model".into()),
+            ..Default::default()
+        }));
+        let runtime = Arc::new(KernelRuntime::new(cfg, false));
+        if with_fallback {
+            runtime
+                .upsert_provider_pool_entry(ProviderPoolEntry {
+                    id: "retry-fallback".into(),
+                    kind: "http".into(),
+                    label: Some("Retry fallback".into()),
+                    enabled: true,
+                    protocol: Some("responses".into()),
+                    base_url: Some(base_url),
+                    api_key: None,
+                    profile: None,
+                    model: Some("retry-test-model".into()),
+                    models: vec!["retry-test-model".into()],
+                    headers: BTreeMap::new(),
+                    effort: None,
+                    prompt_mode: None,
+                    custom_system_prompt: None,
+                    timeout_ms: None,
+                    first_response_timeout_ms: 45_000,
+                })
+                .unwrap();
+            runtime
+                .update_provider_defaults(
+                    None,
+                    None,
+                    BTreeMap::from([(
+                        "implicit".into(),
+                        SubagentDefaultConfig {
+                            fallback_provider: Some("retry-fallback".into()),
+                            ..Default::default()
+                        },
+                    )]),
+                )
+                .unwrap();
         }
+        let workspace = runtime.create_workspace("retry-test", dir.to_str().unwrap());
+        let project_id = workspace.projects[0].id.clone();
+        let holder = ha_types::default_implicit_agent_for_project(&project_id);
+        let task = runtime
+            .create_task(
+                TaskCreateInput {
+                    title: "Retry HTTP 400 failover".into(),
+                    directive: "Exercise provider failover on a non-retryable HTTP error".into(),
+                    project_id: Some(project_id.clone()),
+                    agent_key: Some(holder.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let (endpoint, provider_id, key_id) = runtime
+            .resolve_live_endpoint_with_meta_for_task(&task.snapshot)
+            .await
+            .unwrap();
+        let request = ModelRequest {
+            endpoint: endpoint.clone(),
+            messages: vec![ModelMessage {
+                role: MessageRole::User,
+                content: "retry contract test".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            }],
+            tools: Vec::new(),
+            stream: true,
+            cache_key: None,
+            session_id: None,
+        };
+        let (_abort_tx, mut abort_rx) = tokio::sync::watch::channel(false);
+        let outcome = runtime
+            .invoke_stream_step_with_retry(
+                &task.snapshot.task_id,
+                request,
+                &task.snapshot,
+                provider_id.clone(),
+                key_id,
+                std::collections::HashSet::from([provider_id]),
+                false,
+                &holder,
+                &project_id,
+                "implicit",
+                "implicit",
+                &[],
+                &[],
+                1,
+                &mut abort_rx,
+            )
+            .await;
+        let result = outcome.result.unwrap();
+        let events = runtime.store.replay(&runtime.store.journal_path(&task.snapshot.task_id));
+        let final_provider = outcome.provider_id;
+        server.abort();
+        (result, requests.load(Ordering::SeqCst), events, final_provider)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn non_retryable_http_error_switches_to_an_untried_fallback_once() {
+        let (result, requests, events, final_provider) = run_http_400_case(true).await;
+        assert!(result.is_ok(), "the fallback must recover the request");
+        assert_eq!(requests, 2, "one primary 400 and one fallback request are expected");
+        assert_eq!(final_provider, "retry-fallback");
+        assert_eq!(
+            events.iter().filter(|event| event.kind == "provider.failover").count(),
+            1,
+            "a provider switch must have one durable failover record"
+        );
+        assert_eq!(
+            events.iter().filter(|event| event.kind == "task.retry").count(),
+            1,
+            "the fallback request consumes one shared retry"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn non_retryable_http_error_without_a_fallback_stays_visible_and_does_not_retry() {
+        let (result, requests, events, final_provider) = run_http_400_case(false).await;
+        let error = result.unwrap_err();
+        assert!(!error.retryable);
+        assert_eq!(error.code, "provider.400");
+        assert_eq!(requests, 1, "without a candidate, the non-retryable request must stop");
+        assert_eq!(final_provider, "rcc-responses");
+        assert!(!events.iter().any(|event| event.kind == "provider.failover"));
+        assert!(!events.iter().any(|event| event.kind == "task.retry"));
     }
 }

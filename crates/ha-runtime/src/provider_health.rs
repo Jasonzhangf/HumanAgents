@@ -490,8 +490,11 @@ impl KernelRuntime {
             alt_snap.subagent_role = None;
             alt_snap.provider_id = Some(fb_provider.clone());
             alt_snap.model_override = fb_model;
-            if let Ok((ep, pid, key_id)) = self.resolve_live_endpoint_with_meta_for_task(&alt_snap).await {
-                return Ok(Some((ep, pid, key_id)));
+            match self.resolve_live_endpoint_with_meta_for_task(&alt_snap).await {
+                Ok((ep, pid, key_id)) => return Ok(Some((ep, pid, key_id))),
+                Err(error) => {
+                    eprintln!("provider fallback endpoint {fb_provider} could not resolve: {error}");
+                }
             }
         }
         Ok(None)

@@ -10,7 +10,7 @@
 
 use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
-use ha_types::{ConsoleAgentRole, SubagentRole};
+use ha_types::ConsoleAgentRole;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_CONSECUTIVE_TOOL_FAILURES: u8 = 3;
@@ -78,9 +78,7 @@ pub enum ToolFailureDecision {
 pub struct TerminalEscalationInput<'a> {
     pub task_id: &'a str,
     pub holder: &'a str,
-    pub creator_id: Option<&'a str>,
     pub dispatch_purpose: Option<ha_types::DispatchPurposeKind>,
-    pub subagent_role: Option<SubagentRole>,
     pub parent_task_id: Option<&'a str>,
     pub parent_is_live: bool,
     pub err_summary: &'a str,
@@ -91,8 +89,8 @@ pub enum TerminalEscalationMode {
     /// Memory Agent is strictly independent: write deferred-failure record and close cleanly
     /// without waking CEO, parent, or human.
     DeferMemoryClose,
-    /// Standard business task/subagent: report to Active CEO (unless monitor), wake live parent,
-    /// and return execution ownership to creator (never synthesize a human approval).
+    /// Standard business task/subagent: wake a live parent, or report ownerless failures to the
+    /// Active CEO, then return execution ownership to creator (never synthesize human approval).
     EscalateAndReturnOwnership,
 }
 
@@ -102,7 +100,6 @@ pub struct TerminalEscalationPlan {
     pub report_to_active_ceo: bool,
     pub wake_live_parent: bool,
     pub checkpoint_process_note: &'static str,
-    pub parent_role_hint: Option<&'static str>,
     pub parent_escalation_message: Option<String>,
 }
 
@@ -320,40 +317,28 @@ pub fn evaluate_terminal_escalation(input: &TerminalEscalationInput<'_>) -> Term
             report_to_active_ceo: false,
             wake_live_parent: false,
             checkpoint_process_note: "记忆 Provider 不可用，已记录错误并放弃本轮（等待恢复或下次触发再执行）",
-            parent_role_hint: None,
             parent_escalation_message: None,
         };
     }
 
-    let report_to_active_ceo = !purpose_policy.is_some_and(|p| p.skip_error_ceo_report);
+    let report_to_active_ceo = !input.parent_is_live
+        && !purpose_policy.is_some_and(|p| p.skip_error_ceo_report);
     let wake_live_parent = input.parent_task_id.is_some() && input.parent_is_live;
-    let (parent_role_hint, parent_escalation_message) = if wake_live_parent {
-        let role_hint = match input.subagent_role {
-            Some(SubagentRole::Planner) => "Planner",
-            Some(SubagentRole::Reviewer) => "Reviewer",
-            Some(SubagentRole::Worker) => "Worker",
-            Some(SubagentRole::Auditor) => "Auditor",
-            None => "子任务",
-        };
-        let msg = format!(
-            "[Provider 失败闭合上报 · {role_hint} 子任务 {}]\n{}\n\n\
-             主/备 Provider 均未能完成该请求（框架已同步上报全局 CEO，严禁将此错误作为人类审批上报）。请立即按以下路径显式处置：\n\
-             1) 关闭该失败子任务（task.close）；\n\
-             2) 指定其他健康 providerId 重派，或若 {role_hint} 角色不可用则降级改派 Worker（规划/审查时设 writeScope=[]）替代；\n\
-             3) 若子角色均不可用，由你直接接管完成，或等待全局 CEO 修复 Provider 后恢复。",
-            input.task_id, input.err_summary
-        );
-        (Some(role_hint), Some(msg))
+    let parent_escalation_message = if wake_live_parent {
+        let parent_task_id = input.parent_task_id.expect("live parent has a task id");
+        Some(format!(
+            "Provider request for task {} failed: {}. Parent task {} retains recovery responsibility; no follow-up action is selected by the framework.",
+            input.task_id, input.err_summary, parent_task_id
+        ))
     } else {
-        (None, None)
+        None
     };
 
     TerminalEscalationPlan {
         mode: TerminalEscalationMode::EscalateAndReturnOwnership,
         report_to_active_ceo,
         wake_live_parent,
-        checkpoint_process_note: "主/备 Provider 均失败，已按闭合错误链终止并上报派发方",
-        parent_role_hint,
+        checkpoint_process_note: "Provider 请求在当前重试预算后失败，恢复责任已保留",
         parent_escalation_message,
     }
 }
@@ -407,9 +392,7 @@ mod tests {
         let mem_plan = evaluate_terminal_escalation(&TerminalEscalationInput {
             task_id: "t-mem",
             holder: "proj-1:memory",
-            creator_id: None,
             dispatch_purpose: Some(ha_types::DispatchPurposeKind::MemoryAudit),
-            subagent_role: None,
             parent_task_id: None,
             parent_is_live: false,
             err_summary: "timeout",
@@ -420,16 +403,19 @@ mod tests {
         let sub_plan = evaluate_terminal_escalation(&TerminalEscalationInput {
             task_id: "t-sub",
             holder: "proj-1:implicit",
-            creator_id: Some("proj-1:explicit"),
             dispatch_purpose: None,
-            subagent_role: Some(SubagentRole::Planner),
             parent_task_id: Some("t-parent"),
             parent_is_live: true,
             err_summary: "502",
         });
         assert_eq!(sub_plan.mode, TerminalEscalationMode::EscalateAndReturnOwnership);
-        assert!(sub_plan.report_to_active_ceo);
+        assert!(!sub_plan.report_to_active_ceo);
         assert!(sub_plan.wake_live_parent);
-        assert_eq!(sub_plan.parent_role_hint, Some("Planner"));
+        let parent_notice = sub_plan.parent_escalation_message.unwrap();
+        assert!(parent_notice.contains("task t-sub"));
+        assert!(parent_notice.contains("Parent task t-parent"));
+        assert!(!parent_notice.contains("task.close"));
+        assert!(!parent_notice.contains("ask.user"));
+        assert!(!parent_notice.contains("writeScope"));
     }
 }

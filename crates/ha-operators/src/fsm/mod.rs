@@ -235,7 +235,7 @@ pub use ticket_holder_watchdog_op::{
     HOLDER_WATCHDOG_WAKE_COOLDOWN_SECS,
 };
 pub use turn_fsm_op::{
-    check_anti_spin_breaker, classify_turn_error_kind, compute_transient_retry_limit,
+    check_anti_spin_breaker, classify_turn_error_kind,
     detect_runaway_tool_spin, enabled_turn_operations, evaluate_empty_response_retry,
     evaluate_turn_error_transition, evaluate_turn_model_output, TurnErrorDecision, TurnErrorKind,
     TurnLoopState, TurnModelOutputContext, TurnOp, TurnStepCounters, TurnStepDecision,

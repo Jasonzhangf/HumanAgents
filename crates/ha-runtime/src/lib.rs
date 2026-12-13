@@ -3677,6 +3677,16 @@ mod tests {
             woke_handler,
             "terminal provider failure on Implicit task MUST wake Explicit Agent or CEO (no dead-wait)"
         );
+        assert!(
+            rt.list_tasks(None).iter().any(|task| {
+                task.snapshot.dispatch_purpose.as_ref().is_some_and(|purpose| {
+                    purpose.kind == ha_types::DispatchPurposeKind::ProviderMonitor
+                        && purpose.source_task_id.as_deref()
+                            == Some(imp_task.snapshot.task_id.as_str())
+                })
+            }),
+            "when no live parent owns recovery, the terminal provider error must remain visible to CEO"
+        );
 
         // 2) Subagent fails while parent Implicit task is currently active ->
         //    MUST mark `pending_requeue` on parent Implicit task.
@@ -3718,6 +3728,27 @@ mod tests {
                 .pending_requeue
                 .contains(&imp_task.snapshot.task_id),
             "subagent provider failure while parent Implicit is active MUST mark pending_requeue"
+        );
+        let parent_events = rt.store.replay(&rt.store.journal_path(&imp_task.snapshot.task_id));
+        assert_eq!(
+            parent_events.iter().filter(|event| event.kind == "provider.escalation").count(),
+            1,
+            "the terminal failure must retain one durable escalation record for its live parent"
+        );
+        assert_eq!(
+            parent_events.iter().filter(|event| event.kind == "task.input").count(),
+            0,
+            "provider escalation must not invent a second task.input path"
+        );
+        assert!(
+            rt.list_tasks(None).iter().all(|task| {
+                task.snapshot.dispatch_purpose.as_ref().map_or(true, |purpose| {
+                    purpose.kind != ha_types::DispatchPurposeKind::ProviderMonitor
+                        || purpose.source_task_id.as_deref()
+                            != Some(sub_task.snapshot.task_id.as_str())
+                })
+            }),
+            "the live parent owns subagent recovery; do not create a parallel CEO monitor task"
         );
         rt.write_state()
             .active

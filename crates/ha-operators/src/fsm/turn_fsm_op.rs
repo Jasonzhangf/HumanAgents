@@ -161,12 +161,6 @@ pub fn enabled_turn_operations(state: TurnLoopState) -> Vec<EnabledOp<TurnOp>> {
     table_enabled_operations(state, ALL_TURN_OPS, TURN_TRANSITIONS, turn_deny_reason)
 }
 
-/// Pure retry-limit selector: primary retries 3 times on transient errors before backup failover;
-/// once on backup (or no backup), retries up to 10 times.
-pub fn compute_transient_retry_limit(used_failover: bool) -> usize {
-    if !used_failover { 3 } else { crate::retry_op::MAX_TRANSIENT_RETRIES }
-}
-
 /// Pure helper deciding whether empty-response failover should be attempted before another retry.
 pub fn should_try_failover_on_empty(counters: &TurnStepCounters, is_ceo_emergency_pool: bool) -> bool {
     counters.empty_nudge_count >= 2
@@ -489,7 +483,5 @@ mod tests {
             evaluate_turn_error_transition(TurnErrorKind::StreamDecode, false),
             TurnErrorDecision::FailTerminal
         );
-        assert_eq!(compute_transient_retry_limit(false), 3);
-        assert_eq!(compute_transient_retry_limit(true), 10);
     }
 }
