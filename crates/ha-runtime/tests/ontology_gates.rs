@@ -4920,10 +4920,10 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
 
 /// Ontology Gate (onto-bug-ticket-task-board-sese-20261207):
 /// 1. `reopen_bug` clears stale `resolution` so reopened bugs never display outdated closure notes.
-/// 2. Explicit `update_bug(..., Some(BugStatus::Open), ...)` without new resolution also clears stale `resolution`.
+/// 2. Explicit `update_bug(..., Some(BugStatus::Open), ...)` from Resolved transitions to Reopened and clears stale `resolution`.
 /// 3. Rejecting an obsolete sibling zombie ticket must NEVER revert an already `Resolved`/`Closed` bug.
-#[test]
-fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resolved() {
+#[tokio::test]
+async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resolved() {
     let dir = std::env::temp_dir().join(format!(
         "ha-gate-bug-reopen-{}",
         uuid::Uuid::new_v4().simple()
@@ -4933,7 +4933,7 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
         provider: Some("fake".into()),
         ..Default::default()
     }));
-    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
 
     let bug = rt
         .create_bug(
@@ -5025,6 +5025,10 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
         .expect("reopen bug");
     assert_eq!(reopened.status, ha_types::BugStatus::Reopened);
     assert_eq!(reopened.reopen_count, 1);
+    let first_reopened_at = reopened
+        .reopened_at
+        .clone()
+        .expect("reopen must persist the first reopen time");
     assert!(
         reopened.resolution.is_none(),
         "bug.reopened MUST clear stale resolution, got {:?}",
@@ -5146,7 +5150,7 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
     );
     assert_eq!(after.resolution.as_deref(), Some("最终结案说明"));
 
-    // Explicit transition back to Open without resolution clears stale resolution
+    // Requesting Open from a resolved Bug follows the authoritative reopen transition.
     let back_open = rt
         .update_bug(
             &bug.bug_id,
@@ -5157,12 +5161,27 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
             None,
             "user",
         )
-        .expect("rollback to open");
-    assert_eq!(back_open.status, ha_types::BugStatus::Open);
+        .expect("reopen resolved bug");
+    assert_eq!(back_open.status, ha_types::BugStatus::Reopened);
+    assert_eq!(back_open.reopen_count, 2);
+    let second_reopened_at = back_open
+        .reopened_at
+        .as_ref()
+        .expect("reopen transition must persist its time");
+    assert_ne!(second_reopened_at, &first_reopened_at);
     assert!(
         back_open.resolution.is_none(),
-        "transition to Open without resolution MUST clear stale resolution"
+        "transition from Resolved to Reopened MUST clear stale resolution"
     );
+
+    drop(rt);
+    let rt_rebuilt = ha_runtime::KernelRuntime::new(cfg, false);
+    let rebuilt = rt_rebuilt.get_bug(&bug.bug_id).expect("get rebuilt bug");
+    assert_eq!(rebuilt.status, ha_types::BugStatus::Reopened);
+    assert_eq!(rebuilt.reopen_count, 2);
+    assert_eq!(rebuilt.reopened_at, back_open.reopened_at);
+    assert!(rebuilt.resolution.is_none());
+    drop(rt_rebuilt);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -88,28 +88,22 @@ pub fn fold_bug_journal(
                         // (Resolved, Closed, or Unknown can transition into Reopened and
                         // increment `reopen_count`). Duplicate `bug.reopened` events on an
                         // already-active bug append evidence without inflating count.
-                        let can_reopen =
-                            crate::fsm::is_bug_op_enabled(rec.status, crate::fsm::BugOp::Reopen);
-                        if can_reopen {
-                            if let Ok(plan) =
-                                crate::fsm::evaluate_bug_transition(rec, BugStatus::Reopened, false)
-                            {
-                                *rec = ha_types::BugRecord {
-                                    status: plan.next_status,
-                                    ..rec.clone()
-                                };
-                                if plan.increment_reopen_count {
-                                    rec.reopen_count = rec.reopen_count.saturating_add(1);
-                                }
-                                if plan.clear_resolution {
-                                    rec.resolution = None;
-                                }
-                                rec.reopened_at = Some(e.ts.clone());
-                                rec.discarded = false;
-                            }
+                        let plan = crate::fsm::evaluate_bug_transition(rec, BugStatus::Reopened, false)
+                            .expect("persisted bug.reopened event must follow the Bug transition table");
+                        *rec = ha_types::BugRecord {
+                            status: plan.next_status,
+                            ..rec.clone()
+                        };
+                        if plan.increment_reopen_count {
+                            rec.reopen_count = rec.reopen_count.saturating_add(1);
+                            rec.reopened_at = Some(e.ts.clone());
+                            rec.discarded = false;
+                        }
+                        if plan.clear_resolution {
+                            rec.resolution = None;
                         }
                         if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
-                            let tag = if can_reopen {
+                            let tag = if plan.increment_reopen_count {
                                 format!("[Reopen #{}] {}", rec.reopen_count, reason.trim())
                             } else {
                                 reason.trim().to_string()
@@ -130,15 +124,17 @@ pub fn fold_bug_journal(
                             .get("status")
                             .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok());
                         if let Some(st) = new_status {
-                            let reopened = rec.status.is_closed_like() && st == BugStatus::Reopened;
+                            let plan = crate::fsm::evaluate_bug_transition(rec, st, false).expect(
+                                "persisted bug.updated event must follow the Bug transition table",
+                            );
                             *rec = ha_types::BugRecord {
-                                status: st,
+                                status: plan.next_status,
                                 ..rec.clone()
                             };
-                            if matches!(rec.status, BugStatus::Open | BugStatus::Reopened) {
+                            if plan.clear_resolution {
                                 rec.resolution = None;
                             }
-                            if reopened {
+                            if plan.increment_reopen_count {
                                 rec.reopen_count = rec.reopen_count.saturating_add(1);
                                 rec.reopened_at = Some(e.ts.clone());
                                 rec.discarded = false;

@@ -482,6 +482,13 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             expect_http: StatusCode::OK,
         },
         OpStep {
+            label: "bug/update open on a closed record executes the reopened transition plan",
+            resource: "bug",
+            op: "update",
+            payload: json!({ "status": "open" }),
+            expect_http: StatusCode::OK,
+        },
+        OpStep {
             label: "legal bug/reopen Closed -> Reopened with explicit reason",
             resource: "bug",
             op: "reopen",
@@ -497,10 +504,30 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             "Bug table step `{}` failed: status={code}, body={body}",
             step.label
         );
-        if step.op == "update" && step.expect_http == StatusCode::OK {
+        if step.op == "update"
+            && step.expect_http == StatusCode::OK
+            && step.label != "bug/update open on a closed record executes the reopened transition plan"
+        {
             let ops = body["bug"]["availableOperations"].as_array().expect("availableOperations projected");
             assert!(ops.iter().any(|o| o["op"] == "reopen" && o["enabled"] == true));
             assert!(ops.iter().any(|o| o["op"] == "dispatch_ticket" && o["enabled"] == false));
+        }
+        if step.label == "bug/update open on a closed record executes the reopened transition plan" {
+            assert_eq!(body["bug"]["status"], "reopened", "{body}");
+            assert_eq!(body["bug"]["reopenCount"], 1, "{body}");
+            assert_eq!(body["bug"]["discarded"], false, "{body}");
+            let listed: Value = client
+                .get(format!("{}/api/bugs?includeClosed=true", srv.base))
+                .send().await.unwrap().json().await.unwrap();
+            let projected = listed["bugs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|bug| bug["bugId"] == bid)
+                .expect("reopened bug in rebuilt HTTP projection");
+            assert_eq!(projected["status"], "reopened", "{projected}");
+            assert_eq!(projected["reopenCount"], 1, "{projected}");
+            assert_eq!(projected["discarded"], false, "{projected}");
         }
         if step.op == "reopen" && step.expect_http == StatusCode::OK {
             assert_eq!(body["bug"]["status"], "reopened");

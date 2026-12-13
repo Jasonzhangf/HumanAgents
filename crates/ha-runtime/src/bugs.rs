@@ -336,9 +336,12 @@ impl KernelRuntime {
             )));
         };
         let closes_record = status.as_ref().is_some_and(|st| st.is_closed_like());
+        let mut transition_plan = None;
         if let Some(ref st) = status {
-            ha_operators::fsm::evaluate_bug_transition(&existing, st.clone(), false)
-                .map_err(KernelError::Invalid)?;
+            transition_plan = Some(
+                ha_operators::fsm::evaluate_bug_transition(&existing, st.clone(), false)
+                    .map_err(KernelError::Invalid)?,
+            );
             if st.is_closed_like() {
                 let live_task_ids: std::collections::HashSet<String> = self
                     .list_tasks(Some(&existing.project_id))
@@ -432,12 +435,16 @@ impl KernelRuntime {
             }
         }
         let mut data = BTreeMap::new();
-        if let Some(st) = status {
+        if let Some(plan) = &transition_plan {
+            data.insert("status".into(), json!(plan.next_status));
+        } else if let Some(st) = status {
             data.insert("status".into(), json!(st));
         }
         Self::insert_non_empty(&mut data, "note", note);
         Self::insert_non_empty(&mut data, "evidence", evidence);
-        Self::insert_non_empty(&mut data, "resolution", resolution);
+        if !transition_plan.as_ref().is_some_and(|plan| plan.clear_resolution) {
+            Self::insert_non_empty(&mut data, "resolution", resolution);
+        }
         Self::insert_non_empty(&mut data, "linkedTicketId", linked_ticket_id);
         if closes_record {
             data.insert("discarded".into(), json!(discard));

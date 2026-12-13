@@ -107,10 +107,13 @@ pub fn validate_bug_close_no_active_tickets(
     Ok(())
 }
 
-const BUG_ORPHAN_RECONCILE_TABLE: &[(BugStatus, bool, BugStatus)] = &[
-    (BugStatus::InProgress, true, BugStatus::Reopened),
-    (BugStatus::InProgress, false, BugStatus::Open),
+const BUG_ORPHAN_RECONCILE_TABLE: &[(BugStatus, bool, bool, BugStatus)] = &[
+    (BugStatus::InProgress, true, false, BugStatus::Reopened),
+    (BugStatus::InProgress, false, false, BugStatus::Open),
 ];
+
+const BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES: &[BugStatus] =
+    &[BugStatus::Resolved, BugStatus::Closed];
 
 /// Pure table-driven projection reconciler: when an `InProgress` Bug has neither active Tickets
 /// nor live Tasks, returns its canonical idle status (`Reopened` if `reopen_count > 0`, else `Open`).
@@ -119,14 +122,13 @@ pub fn reconcile_projected_bug_status(
     reopen_count: u32,
     has_active_work: bool,
 ) -> BugStatus {
-    if has_active_work {
-        return status;
-    }
     let was_reopened = reopen_count > 0;
-    BUG_ORPHAN_RECONCILE_TABLE
-        .iter()
-        .find(|(st, re, _)| *st == status && *re == was_reopened)
-        .map(|(_, _, next)| *next)
+    routecodex_v3_fsm::find_rule(
+        &BUG_ORPHAN_RECONCILE_TABLE,
+        |(st, re, active, _)| *st == status && *re == was_reopened && *active == has_active_work,
+    )
+        .expect("Bug orphan reconciliation rules must have unique matches")
+        .map(|(_, _, _, next)| *next)
         .unwrap_or(status)
 }
 
@@ -137,7 +139,13 @@ pub fn evaluate_bug_transition(
     target: BugStatus,
     from_zombie_ticket_reject: bool,
 ) -> Result<BugTransitionPlan, String> {
-    if from_zombie_ticket_reject && rec.status.is_closed_like() {
+    let zombie_reject_block = routecodex_v3_fsm::find_rule(
+        &BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES,
+        |status| *status == rec.status,
+    )
+    .map_err(|error| error.to_string())?
+    .is_some();
+    if from_zombie_ticket_reject && zombie_reject_block {
         return Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::TaskTerminalMutationForbidden,
             &format!(
@@ -153,21 +161,35 @@ pub fn evaluate_bug_transition(
             increment_reopen_count: false,
         });
     }
-    let effective_target = if !from_zombie_ticket_reject
-        && rec.status.is_closed_like()
-        && target == BugStatus::Open
-    {
-        BugStatus::Reopened
+    let reopen_target = if !from_zombie_ticket_reject && target == BugStatus::Open {
+        routecodex_v3_fsm::find_rule(&BUG_TRANSITIONS, |rule| {
+            rule.from == rec.status && rule.op == BugOp::Reopen
+        })
+        .map_err(|error| error.to_string())?
+        .map(|rule| rule.to)
     } else {
-        target
+        None
     };
-    let allowed_by_transitions = BUG_TRANSITIONS
-        .iter()
-        .any(|r| r.from == rec.status && r.to == effective_target);
-    let allowed_by_reconcile = BUG_ORPHAN_RECONCILE_TABLE
-        .iter()
-        .any(|(from, _, to)| *from == rec.status && *to == effective_target);
-    if !allowed_by_transitions && !allowed_by_reconcile {
+    let effective_target = reopen_target.unwrap_or(target);
+    let transition = routecodex_v3_fsm::find_rule(&BUG_TRANSITIONS, |rule| {
+        rule.from == rec.status && rule.to == effective_target
+    })
+    .map_err(|error| error.to_string())?;
+    let reconcile =
+        routecodex_v3_fsm::find_rule(&BUG_ORPHAN_RECONCILE_TABLE, |(from, _, _, to)| {
+            *from == rec.status && *to == effective_target
+        })
+        .map_err(|error| error.to_string())?;
+    let Some(selected_transition) = transition else {
+        if reconcile.is_some() {
+            let clear_resolution =
+                matches!(effective_target, BugStatus::Open | BugStatus::Reopened);
+            return Ok(BugTransitionPlan {
+                next_status: effective_target,
+                clear_resolution,
+                increment_reopen_count: false,
+            });
+        }
         return Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::InvalidInput,
             &format!(
@@ -175,10 +197,9 @@ pub fn evaluate_bug_transition(
                 rec.bug_id, rec.status, effective_target
             ),
         ));
-    }
+    };
     let clear_resolution = matches!(effective_target, BugStatus::Open | BugStatus::Reopened);
-    let increment_reopen_count =
-        rec.status.is_closed_like() && effective_target == BugStatus::Reopened;
+    let increment_reopen_count = selected_transition.op == BugOp::Reopen;
     Ok(BugTransitionPlan {
         next_status: effective_target,
         clear_resolution,
@@ -288,9 +309,7 @@ pub fn evaluate_bug_dispatch_gate(facts: &BugDispatchGateFacts) -> (BugDispatchG
     let has_pending_triage = facts.pending_triage > 0;
     let has_open_candidates = facts.open_count > 0;
     let cooldown_active = facts.cooldown_remaining_secs > 0;
-    let phase = BUG_DISPATCH_GATE_TABLE
-        .iter()
-        .find(|r| {
+    let phase = routecodex_v3_fsm::find_rule(&BUG_DISPATCH_GATE_TABLE, |r| {
             r.enabled.map_or(true, |v| v == facts.enabled)
                 && r.slots_full.map_or(true, |v| v == slots_full)
                 && r.has_pending_triage
@@ -299,8 +318,9 @@ pub fn evaluate_bug_dispatch_gate(facts: &BugDispatchGateFacts) -> (BugDispatchG
                     .map_or(true, |v| v == has_open_candidates)
                 && r.cooldown_active.map_or(true, |v| v == cooldown_active)
         })
-        .map(|r| r.phase)
-        .unwrap_or(BugDispatchGatePhase::Disabled);
+        .expect("Bug dispatch gate rules must have a unique match")
+        .map(|rule| rule.phase)
+        .expect("Bug dispatch gate table must cover all input facts");
 
     let in_progress = facts.in_progress;
     let effective_target = facts.effective_target;
@@ -365,6 +385,24 @@ mod tests {
         let reopen_plan = evaluate_bug_transition(&resolved, BugStatus::Reopened, false).unwrap();
         assert!(reopen_plan.clear_resolution);
         assert!(reopen_plan.increment_reopen_count);
+
+        let closed = mk_bug(BugStatus::Closed);
+        let closed_open_plan = evaluate_bug_transition(&closed, BugStatus::Open, false).unwrap();
+        assert_eq!(closed_open_plan.next_status, BugStatus::Reopened);
+        assert!(closed_open_plan.clear_resolution);
+        assert!(closed_open_plan.increment_reopen_count);
+        assert_eq!(
+            reconcile_projected_bug_status(BugStatus::InProgress, 0, false),
+            BugStatus::Open
+        );
+        assert_eq!(
+            reconcile_projected_bug_status(BugStatus::InProgress, 1, false),
+            BugStatus::Reopened
+        );
+        assert_eq!(
+            reconcile_projected_bug_status(BugStatus::InProgress, 1, true),
+            BugStatus::InProgress
+        );
 
         // Static table integrity + Unknown state fail-closed recovery check
         let all_states = [
