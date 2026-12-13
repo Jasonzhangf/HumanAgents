@@ -1,4 +1,5 @@
 use super::*;
+use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::tool_ops::{is_pure_readonly_tool, run_tool_operator_with_cancel};
 
 /// Waits until `abort_rx` observes `true`. If the sender is dropped before signalling `true`,
@@ -26,6 +27,7 @@ pub(crate) struct TurnToolState {
 pub(crate) struct ToolBatchOutcome {
     pub turn_ended: bool,
     pub state: TurnToolState,
+    pub prompt: Option<TransientPrompt>,
 }
 
 pub(crate) use ha_operators::fsm::{
@@ -679,7 +681,7 @@ impl KernelRuntime {
                     },
                 ) {
                     self.report_checkpoint_failure(task_id, &err);
-                    return ToolBatchOutcome { turn_ended, state };
+                    return ToolBatchOutcome { turn_ended, state, prompt: None };
                 }
                 let mut fm = BTreeMap::new();
                 fm.insert("code".into(), Value::String("runaway_tool_spin".into()));
@@ -696,22 +698,17 @@ impl KernelRuntime {
                 );
             }
         }
-        if let ha_operators::fsm::ToolFailureDecision::TripAndNudge { nudge_text } =
-            ha_operators::fsm::evaluate_tool_failure_breaker(
-                turn_ended,
-                state.consecutive_tool_failures,
-                state.last_failed_tool.as_deref(),
-            )
-        {
-            state.consecutive_tool_failures = 0;
-            state.messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: nudge_text,
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
-        }
+        let prompt = match ha_operators::fsm::evaluate_tool_failure_breaker(
+            turn_ended,
+            state.consecutive_tool_failures,
+            state.last_failed_tool.as_deref(),
+        ) {
+            ha_operators::fsm::ToolFailureDecision::TripAndNudge { nudge_text } => {
+                state.consecutive_tool_failures = 0;
+                Some(TransientPrompt::ToolFailure(nudge_text))
+            }
+            ha_operators::fsm::ToolFailureDecision::Continue => None,
+        };
         let seen_journal_len =
             self.compute_next_seen_journal_len(task_id, state.consumed_journal_len);
         self.save_live_turn_context_disk_only(
@@ -723,7 +720,7 @@ impl KernelRuntime {
             seen_journal_len,
             &state.messages,
         );
-        ToolBatchOutcome { turn_ended, state }
+        ToolBatchOutcome { turn_ended, state, prompt }
     }
 }
 

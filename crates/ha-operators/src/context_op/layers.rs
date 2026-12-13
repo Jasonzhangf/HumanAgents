@@ -1,6 +1,47 @@
 //! Ordered presentation policy. Storage, prompt loading and inbox IO stay in the runtime.
 use ha_types::{MessageRole, ModelMessage, TaskStage, TaskStatus};
 
+/// A decision for one inference request. Never a layer of resumable history.
+pub enum TransientPrompt {
+    ExitContract(&'static str),
+    EmptyResponse(&'static str),
+    ToolFailure(String),
+}
+
+impl TransientPrompt {
+    /// Only project into an outgoing copy, after any history compaction.
+    pub fn attach(
+        &self,
+        mut messages: Vec<ModelMessage>,
+        budget: &super::budget::Budget,
+    ) -> Result<Vec<ModelMessage>, crate::retry_op::RetryError> {
+        use super::budget::{Action, Stage};
+        let text = match self {
+            Self::ExitContract(text) | Self::EmptyResponse(text) => *text,
+            Self::ToolFailure(text) => text.as_str(),
+        };
+        messages.push(ModelMessage {
+            role: MessageRole::User,
+            content: text.to_owned(),
+            images: vec![],
+            tool_calls: vec![],
+            tool_call_id: None,
+        });
+        let tokens = budget.tokens(&messages);
+        if budget.decide(Stage::Final, tokens) != Action::Send {
+            return Err(crate::retry_op::RetryError {
+                code: "context.budget".into(),
+                message: format!(
+                    "含临时提醒的预计输入 {tokens} tokens，未低于触发线 {}",
+                    budget.trigger
+                ),
+                retryable: false,
+            });
+        }
+        Ok(messages)
+    }
+}
+
 pub struct HistoryPolicy {
     pub recent: usize,
     pub detail_chars: usize,
