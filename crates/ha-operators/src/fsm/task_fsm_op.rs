@@ -310,7 +310,7 @@ const AUTOMATIC_WAKE: &[WakeRule] = &[
     // This edge is private to a pending wake with evidence, never to manual Reopen.
     WakeRule {
         from: TaskLifecycleState::ClosedSucceeded,
-        accepts: |w| matches!(w, AutomaticWake::Pending { shared, unread } if shared || unread),
+        accepts: |w| matches!(w, AutomaticWake::Pending { unread: true, .. }),
         op: TaskOp::Reopen,
         transitions: &[TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Reopen, TaskLifecycleState::Queued)],
     },
@@ -1061,6 +1061,28 @@ mod tests {
             &enabled_task_operations(&rfr, &manager),
             TaskOp::Close
         ));
+    }
+
+    #[test]
+    fn pending_wake_reopens_closed_success_only_for_unread_input_and_keeps_idle_yielded() {
+        let closed = mk_snap(TaskStatus::Succeeded, Some(TaskStage::Closed));
+        assert_eq!(classify_task_lifecycle_state(&closed), TaskLifecycleState::ClosedSucceeded);
+        assert!(pending_wake_plan(&closed, true, false, false).unwrap().is_none());
+
+        let with_unread_input = pending_wake_plan(&closed, true, true, false)
+            .unwrap()
+            .expect("unread input must reopen a closed shared main session");
+        assert_eq!(with_unread_input.op, TaskOp::Reopen);
+        assert_eq!(with_unread_input.next_status, TaskStatus::Queued);
+        assert!(pending_wake_plan(&closed, false, true, false).unwrap().is_some());
+
+        let yielded = mk_snap(TaskStatus::Succeeded, Some(TaskStage::Executing));
+        assert_eq!(classify_task_lifecycle_state(&yielded), TaskLifecycleState::IdleYielded);
+        let yielded_wake = pending_wake_plan(&yielded, false, false, false)
+            .unwrap()
+            .expect("IdleYielded keeps its existing pending-wake reopen behavior");
+        assert_eq!(yielded_wake.op, TaskOp::Reopen);
+        assert_eq!(yielded_wake.next_status, TaskStatus::Queued);
     }
 
     #[test]
