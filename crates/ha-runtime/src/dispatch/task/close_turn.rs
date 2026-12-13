@@ -165,14 +165,31 @@ impl crate::KernelRuntime {
         outcome: &str,
         summary: &str,
     ) -> Result<(), String> {
-        let snap = self.store.rebuild_task_snapshot(tid)
-            .ok_or_else(|| ha_types::KernelError::UnknownTask(tid.into()).to_string())?;
-        self.cache_task_snapshot(tid, snap.clone());
-        self.admit_task_close(&snap, true, outcome, snap.delivery_outcome)?;
-        let closed = task_close_with_delivery_op(
-            &self.store, tid, actor, &[], outcome, Some(summary), snap.delivery_outcome,
-        ).map_err(|e| e.to_string())?;
-        self.cache_task_snapshot_and_dequeue(tid, closed);
+        let mut st = self.write_state();
+        let snap = self.store.with_task_journal(tid, |journal| {
+            let snapshot = journal.rebuild_task_snapshot(tid)
+                .ok_or_else(|| ha_types::KernelError::UnknownTask(tid.into()))?;
+            st.tasks.insert(tid.into(), snapshot.clone());
+            Ok(snapshot)
+        }).and_then(|r| r).map_err(|e| e.to_string())?;
+        drop(st);
+        self.close_turn_at_epoch(&snap, actor, outcome, summary)
+    }
+
+    fn close_turn_at_epoch(
+        &self,
+        snap: &ha_types::TaskSnapshot,
+        actor: &str,
+        outcome: &str,
+        summary: &str,
+    ) -> Result<(), String> {
+        let tid = &snap.task_id;
+        self.admit_task_close(snap, true, outcome, snap.delivery_outcome)?;
+        self.commit_turn_transition(tid, |journal| {
+            ha_operators::task_ops::task_close_at_snapshot_op(
+                journal, snap, actor, &[], outcome, Some(summary), snap.delivery_outcome,
+            )
+        }).map_err(|e| e.to_string())?;
         self.reconcile_plan_steps_on_terminal(tid, outcome);
         self.broadcast_update(
             "task.updated",
@@ -507,51 +524,52 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         },
     )?;
 
-    if effect == TurnEndEffect::Rollback {
-        let mut rb = BTreeMap::new();
-        rb.insert(
-            "checkpointId".into(),
-            Value::String(format!("rb-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])),
-        );
-        if let Some(parent_cid) = ctx
-            .args
-            .str("rollbackToCheckpointId")
-            .or_else(|| ctx.snap.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()))
-        {
-            rb.insert("parentCheckpointId".into(), Value::String(parent_cid.to_string()));
+    let operation_error = |e: ha_types::KernelError| ha_operators::fsm::format_agent_error(
+        ha_operators::fsm::AgentErrorCode::OperationFailed, &e.to_string(),
+    );
+    if effect == TurnEndEffect::Return && ctx.task_id == ctx.snap.task_id {
+        if let Some(target) = ctx.rt.resume_review_return(
+            ctx.snap, ctx.holder, &outcome, explicit_verdict.as_deref(),
+            verified_review_report_path.as_deref(), reviewed_delivery_version,
+        ).map_err(operation_error)? {
+            return ok_json(json!({
+                "committed": true, "outcome": outcome, "idleYielded": false,
+                "reviewCircuitBreakerEscalated": review_breaker_escalated,
+                "standbyWaitingChildren": false, "returnedToCreator": target,
+            }));
         }
-        rb.insert(
-            "reason".into(),
-            Value::String(ctx.args.str_or("rollbackReason", "探索回退").to_string()),
-        );
-        if let Some(p) = ctx.args.str("purpose") {
-            rb.insert("purpose".into(), Value::String(p.to_string()));
-        }
-        rb.insert("summary".into(), Value::String(summary.clone()));
-        ctx.rt
-            .store
-            .append(&ctx.rt.store.journal_path(ctx.task_id), "checkpoint.rollback", rb)
-            .map_err(|e| {
-                ha_operators::fsm::format_agent_error(
+    }
+    // Use the same lock order as queue/start admission. A checkpoint may
+    // release the lease, so carry this locked epoch into any following CAS.
+    let mut st = ctx.rt.write_state();
+    let committed = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
+        let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap, ctx.holder)
+            .map_err(operation_error)?;
+        if effect == TurnEndEffect::Rollback {
+            let mut rb = BTreeMap::from([
+                ("checkpointId".into(), json!(format!("rb-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]))),
+                ("reason".into(), json!(ctx.args.str_or("rollbackReason", "探索回退"))),
+                ("summary".into(), json!(summary)),
+            ]);
+            if let Some(parent_cid) = ctx.args.str("rollbackToCheckpointId")
+                .or_else(|| authorized.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()))
+            {
+                rb.insert("parentCheckpointId".into(), json!(parent_cid));
+            }
+            if let Some(p) = ctx.args.str("purpose") {
+                rb.insert("purpose".into(), json!(p));
+            }
+            journal.append(&journal.journal_path(ctx.task_id), "checkpoint.rollback", rb)
+                .map_err(|e| ha_operators::fsm::format_agent_error(
                     ha_operators::fsm::AgentErrorCode::OperationFailed,
                     &format!("checkpoint.rollback 落盘失败：{e}"),
-                )
-            })?;
-    } else {
-        // A checkpoint can release the live lease. Pin the authorized epoch
-        // before writing anything and carry it through the handoff CAS.
-        let return_snap = (effect == TurnEndEffect::Return)
-            .then(|| ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap, ctx.holder))
-            .transpose()
-            .map_err(|err| ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::OperationFailed, &err.to_string(),
-            ))?;
+                ))?;
+            return Ok::<_, String>(authorized);
+        }
         if let Some(parsed) = parse_delivery_outcome(ctx.args.trimmed("deliveryOutcome"))? {
             let mut upd = BTreeMap::new();
             upd.insert("deliveryOutcome".into(), Value::String(parsed.as_str().to_string()));
-            ctx.rt
-                .store
-                .append(&ctx.rt.store.journal_path(ctx.task_id), "task.updated", upd)
+            journal.append(&journal.journal_path(ctx.task_id), "task.updated", upd)
                 .map_err(|e| {
                     ha_operators::fsm::format_agent_error(
                         ha_operators::fsm::AgentErrorCode::OperationFailed,
@@ -560,7 +578,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 })?;
         }
         commit_checkpoint(
-            &ctx.rt.store,
+            journal,
             ctx.task_id,
             CommitCheckpointInput {
                 outcome: outcome.clone(),
@@ -584,6 +602,18 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 &format!("checkpoint 落盘失败：{e}"),
             )
         })?;
+        if effect == TurnEndEffect::Idle {
+            st.queue.retain(|id| id != ctx.task_id);
+        }
+        let committed = journal.rebuild_task_snapshot(ctx.task_id)
+            .ok_or_else(|| operation_error(ha_types::KernelError::UnknownTask(ctx.task_id.into())))?;
+        if effect == TurnEndEffect::Close {
+            st.tasks.insert(ctx.task_id.into(), committed.clone());
+        }
+        Ok(committed)
+    }).map_err(operation_error)??;
+    drop(st);
+    if effect != TurnEndEffect::Rollback {
         if let Err(err) = ctx.rt.store.ensure_hierarchical_checkpoint_index(
             ctx.task_id,
             0,
@@ -592,23 +622,21 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             eprintln!("checkpoint index {}: {err}", ctx.task_id);
         }
         if effect == TurnEndEffect::Close {
-            ctx.rt.close_completed_turn(ctx.task_id, "admin", &outcome, &user_summary)?;
+            ctx.rt.close_turn_at_epoch(&committed, "admin", &outcome, &user_summary)?;
         } else if effect == TurnEndEffect::Wait {
             ctx.rt.broadcast_update(
                 "task.updated",
                 json!({ "taskId": ctx.task_id, "standbyWaitingChildren": true }),
             );
         } else if effect == TurnEndEffect::Idle {
-            ctx.rt.dequeue_task(ctx.task_id);
             ctx.rt.broadcast_update(
                 "task.updated",
                 json!({ "taskId": ctx.task_id, "idleYielded": true }),
             );
-        } else if let Some(fresh_snap) = return_snap {
+        } else if effect == TurnEndEffect::Return {
             let returned_to = ctx.rt
-                .try_return_ownership_to_creator_with_report(
-                    ctx.task_id,
-                    &fresh_snap,
+                .return_authorized_turn(
+                    &committed,
                     ctx.holder,
                     &outcome,
                     explicit_verdict.as_deref(),
@@ -629,7 +657,6 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     )
                 })?;
             actual_returned_to = Some(returned_to);
-            ctx.rt.dequeue_task(ctx.task_id);
             ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
             // Execution authority has been returned. Ticket disposition belongs
             // to the ticket lifecycle and is independent of this turn's outcome.

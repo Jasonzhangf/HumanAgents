@@ -264,6 +264,25 @@ pub fn task_handoff_op(
     reason: Option<&str>,
     progress_note: Option<&str>,
 ) -> Result<TaskSnapshot, KernelError> {
+    task_handoff_with_review_op(
+        store, task_id, from_actor_id, to_owner, expected_epoch, stage, reason, progress_note, None,
+    )
+}
+
+/// A review is recoverable only from the handoff that won the epoch CAS.
+/// The parent publishes this exact receipt, including its original ID.
+pub fn task_handoff_with_review_op(
+    store: &dyn JournalSink,
+    task_id: &str,
+    from_actor_id: &str,
+    to_owner: &str,
+    expected_epoch: u64,
+    stage: TaskStage,
+    reason: Option<&str>,
+    progress_note: Option<&str>,
+    review: Option<&ha_types::ReviewReceipt>,
+) -> Result<TaskSnapshot, KernelError> {
+    let review = review.map(serde_json::to_value).transpose()?;
     let stage_val = serde_json::to_value(stage)?;
     let from_s = from_actor_id.to_string();
     let to_s = to_owner.to_string();
@@ -275,6 +294,9 @@ pub fn task_handoff_op(
         m.insert("byActorId".into(), Value::String(from_s));
         m.insert("toOwner".into(), Value::String(to_s));
         m.insert("stage".into(), stage_val);
+        if let Some(receipt) = review {
+            m.insert("reviewReceipt".into(), receipt);
+        }
         if let Some(r) = reason_s {
             m.insert("reason".into(), Value::String(r));
         }
@@ -309,7 +331,21 @@ pub fn task_close_with_delivery_op(
     let existing = store
         .rebuild_task_snapshot(task_id)
         .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
-    if !can_actor_close_task(&existing, caller_id, caller_roles) {
+    task_close_at_snapshot_op(store, &existing, caller_id, caller_roles, outcome, summary, delivery_outcome)
+}
+
+/// Close only at the epoch admitted by the caller, including after checkpoint release.
+pub fn task_close_at_snapshot_op(
+    store: &dyn JournalSink,
+    existing: &TaskSnapshot,
+    caller_id: &str,
+    caller_roles: &[TaskAuthorityRole],
+    outcome: &str,
+    summary: Option<&str>,
+    delivery_outcome: Option<DeliveryOutcome>,
+) -> Result<TaskSnapshot, KernelError> {
+    let task_id = existing.task_id.as_str();
+    if !can_actor_close_task(existing, caller_id, caller_roles) {
         return Err(KernelError::TaskCloseForbidden {
             task_id: task_id.to_string(),
             caller_id: caller_id.to_string(),

@@ -188,6 +188,207 @@ async fn unrelated_inbound_ticket_cannot_change_the_turn_receiver() {
 }
 
 #[tokio::test]
+async fn reviewer_handoff_write_failure_cannot_issue_a_receipt() {
+    let root = Root::new();
+    let rt = root.runtime(None);
+    let (parent, child, call) = review_fixture(&rt, None).await;
+    let path = rt.store.journal_path(&child.task_id);
+    let saved = make_read_only(&path);
+    let result = rt.try_return_ownership_to_creator_with_report(
+        &child.task_id, &child, "test:implicit", "succeeded", Some("ok"), "review done",
+        call.arguments["reportPath"].as_str(), Some(parent.delivery_version),
+    );
+    fs::set_permissions(path, saved).unwrap();
+    assert!(result.is_err());
+    assert!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.is_empty());
+    assert_eq!(rt.store.rebuild_task_snapshot(&child.task_id).unwrap().owner_epoch, child.owner_epoch);
+}
+
+fn make_read_only(path: &std::path::Path) -> fs::Permissions {
+    let saved = fs::metadata(path).unwrap().permissions();
+    let mut restricted = saved.clone();
+    restricted.set_readonly(true);
+    fs::set_permissions(path, restricted).unwrap();
+    saved
+}
+
+async fn review_fixture(rt: &Arc<KernelRuntime>, ticket: Option<&ha_types::TicketRecord>) -> (TaskSnapshot, TaskSnapshot, ToolCall) {
+    let owner = "test:implicit";
+    let parent = create(rt, owner, TaskCreateInput {
+        task_kind: Some(TaskKind::Work),
+        ticket_id: ticket.map(|t| t.ticket_id.clone()),
+        project_id: ticket.map(|t| t.project_id.clone()),
+        bug_ids: ticket.map(|t| t.bug_ids.clone()).unwrap_or_default(),
+        creator_id: Some("test:explicit".into()),
+        ..Default::default()
+    });
+    let child = create(rt, owner, TaskCreateInput {
+        parent_task_id: Some(parent.task_id.clone()),
+        creator_id: Some(owner.into()),
+        subagent_role: Some(ha_types::SubagentRole::Reviewer),
+        ..Default::default()
+    });
+    let report = rt.handle_kernel_tool(&child.task_id, &child, owner, &ToolCall {
+        call_id: "report".into(), name: "review.write_report".into(),
+        arguments: [("content".into(), json!("# Independent review\nFiles checked. Gate 1 behavior was exercised. Gate 2 plan was checked. Verdict: pass."))].into(),
+    }, &[]).await.unwrap();
+    assert!(report.ok, "{}", report.output);
+    let path = serde_json::from_str::<Value>(&report.output).unwrap()["reportPath"].clone();
+    (parent, child, ToolCall {
+        call_id: "return".into(), name: "turn.end".into(),
+        arguments: [
+            ("summary".into(), json!("review done")),
+            ("verdict".into(), json!("ok")),
+            ("reportPath".into(), path),
+        ].into(),
+    })
+}
+
+#[tokio::test]
+async fn reviewer_receipt_failure_resumes_one_committed_handoff() {
+    recover_review(false).await;
+}
+
+#[tokio::test]
+async fn reviewer_ticket_failure_does_not_unlock_parent_acceptance() {
+    recover_review(true).await;
+}
+
+async fn recover_review(ticket_failure: bool) {
+    let root = Root::new();
+    let rt = root.runtime(None);
+    let owner = "test:implicit";
+    let ticket = ticket_failure.then(|| {
+        let ws = rt.create_workspace("Review", root.0.to_str().unwrap());
+        let project = &ws.projects[0].id;
+        let feature = rt.create_bug(
+            Some(project), ha_types::BugKind::Feature, "review", "test ticket", None, None,
+            vec![], vec![], DEFAULT_CEO_AGENT_KEY,
+        ).unwrap();
+        rt.mint_engineering_ticket_with_bugs(
+            project, "work", "review", "test ticket", DEFAULT_CEO_AGENT_KEY, None, owner,
+            None, &[feature.bug_id],
+        ).unwrap()
+    });
+    let (parent, child, call) = review_fixture(&rt, ticket.as_ref()).await;
+    let path = if ticket_failure {
+        root.0.join("tickets.jsonl")
+    } else {
+        rt.store.journal_path(&parent.task_id)
+    };
+    let saved = make_read_only(&path);
+    let result = rt.handle_kernel_tool(&child.task_id, &child, owner, &call, &[]).await.unwrap();
+    fs::set_permissions(path, saved).unwrap();
+    assert!(!result.ok, "{}", result.output);
+    assert!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.is_empty());
+    assert!(rt.check_review_receipt_gate(&parent.task_id).is_err());
+    let handed = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+    assert_eq!(handed.owner_epoch, child.owner_epoch + 1);
+    assert_eq!(handed.stage, Some(TaskStage::Closed));
+    drop(rt);
+    let rt = root.runtime(None);
+    for input in [&child, &handed] {
+        let retry = rt.handle_kernel_tool(&child.task_id, input, owner, &call, &[]).await.unwrap();
+        assert!(retry.ok, "{}", retry.output);
+    }
+    let after = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
+    assert_eq!(after.review_receipts.len(), 1);
+    assert_eq!(after.review_receipts[0].reviewed_delivery_version, Some(parent.delivery_version));
+    assert_eq!(after.review_receipts[0].verdict, "ok");
+    if let Some(original) = ticket {
+        let ticket = rt.list_structured_tickets(None).into_iter().find(|t| t.ticket_id == original.ticket_id).unwrap();
+        assert_eq!(ticket.review_receipts, after.review_receipts);
+    }
+    assert_eq!(rt.store.rebuild_task_snapshot(&child.task_id).unwrap().owner_epoch, handed.owner_epoch);
+    assert!(rt.check_review_receipt_gate(&parent.task_id).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn reviewer_losing_handoff_cas_cannot_publish_a_verdict() {
+    let root = Root::new();
+    let rt = root.runtime(None);
+    let (parent, child, call) = review_fixture(&rt, None).await;
+    let owner = "test:implicit";
+    let barrier = std::sync::Barrier::new(2);
+    let race = |verdict| {
+        barrier.wait();
+        rt.try_return_ownership_to_creator_with_report(
+            &child.task_id, &child, owner, "succeeded", Some(verdict), "review done",
+            call.arguments["reportPath"].as_str(), Some(parent.delivery_version),
+        )
+    };
+    let (ok, reject) = std::thread::scope(|scope| {
+        let ok = scope.spawn(|| race("ok"));
+        let reject = race("rejected");
+        (ok.join().unwrap(), reject)
+    });
+    assert_ne!(ok.is_ok(), reject.is_ok(), "{ok:?} {reject:?}");
+    let receipts = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts;
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].verdict, if ok.is_ok() { "ok" } else { "rejected" });
+}
+
+#[tokio::test]
+async fn stale_self_close() {
+    stale_effect("design:closure:member", false, false).await;
+}
+
+#[tokio::test]
+async fn stale_rollback() {
+    stale_effect("test:implicit", true, false).await;
+}
+
+#[tokio::test]
+async fn stale_wait() {
+    stale_effect("test:implicit", false, true).await;
+}
+
+#[tokio::test]
+async fn stale_idle() {
+    stale_effect("test:explicit", false, false).await;
+}
+
+async fn stale_effect(owner: &str, rollback: bool, waiting: bool) {
+    let root = Root::new();
+    let rt = root.runtime(None);
+    let task = create(&rt, owner, TaskCreateInput {
+        creator_id: Some(DEFAULT_CEO_AGENT_KEY.into()),
+        ..Default::default()
+    });
+    let id = &task.task_id;
+    if waiting {
+        create(&rt, "child:implicit", TaskCreateInput {
+            parent_task_id: Some(id.clone()),
+            creator_id: Some(owner.into()),
+            ..Default::default()
+        });
+    }
+    let old = task_acquire_lease_op(&rt.store, id, owner, task.owner_epoch, false).unwrap();
+    let next = task_acquire_lease_op(&rt.store, id, owner, old.owner_epoch, true).unwrap();
+    let path = rt.store.journal_path(id);
+    let before = fs::read(&path).unwrap();
+    let result = rt.handle_kernel_tool(id, &old, owner, &ToolCall {
+        call_id: "late".into(),
+        name: "turn.end".into(),
+        arguments: [
+            ("summary".into(), json!("late response")),
+            ("shouldRollback".into(), json!(rollback)),
+            ("deliveryOutcome".into(), json!("investigated_only")),
+        ].into(),
+    }, &[]).await.unwrap();
+    assert!(!result.ok, "stale turn accepted: {}", result.output);
+    let after = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert_eq!(after.active_lease, next.active_lease);
+    assert_eq!(after.owner_epoch, next.owner_epoch);
+    assert_eq!(after.current_owner, next.current_owner);
+    assert_eq!(after.stage, next.stage);
+    assert_eq!(after.status, next.status);
+    assert_eq!(after.checkpoint, next.checkpoint);
+    assert_eq!(after.delivery_outcome, next.delivery_outcome);
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[tokio::test]
 async fn stale_return_cannot_reclaim_another_owners_lease() {
     let root = Root::new();
     let rt = root.runtime(None);
