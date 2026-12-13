@@ -165,7 +165,8 @@ impl KernelRuntime {
                 .iter()
                 .take(seen)
                 .rev()
-                .find_map(completion_boundary)
+                .find_map(|entry| completion_boundary(entry).transpose())
+                .transpose()?
                 .unwrap_or(false);
             let same = ctx.messages.starts_with(&messages)
                 && ctx.checkpoint_count == snap.checkpoints.len();
@@ -200,7 +201,13 @@ impl KernelRuntime {
                 && journal_entries[..seen.min(journal_entries.len())]
                     .iter()
                     .rev()
-                    .find(|e| e.kind == FOLD_EVENT || completion_boundary(e) == Some(true))
+                    .find_map(|entry| {
+                        if entry.kind == FOLD_EVENT { return Some(Ok(entry)); }
+                        completion_boundary(entry)
+                            .map(|boundary| (boundary == Some(true)).then_some(entry))
+                            .transpose()
+                    })
+                    .transpose()?
                     .and_then(|e| e.data.get("hasHandoff"))
                     .and_then(Value::as_bool)
                     == Some(true);

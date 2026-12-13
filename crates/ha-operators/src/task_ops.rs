@@ -232,6 +232,8 @@ pub fn task_start_op(
     start: &crate::fsm::TaskTransitionPlan,
 ) -> Result<TaskSnapshot, (StartFailure, KernelError)> {
     let id = &current.task_id;
+    start.validate_start()
+        .map_err(|code| (StartFailure::Admission, KernelError::Invalid(code.into())))?;
     let leased = task_acquire_lease_op(journal, id, holder, current.owner_epoch, false)
         .map_err(|err| match err {
             KernelError::CasConflict { .. } => (StartFailure::Conflict, err),
@@ -247,7 +249,8 @@ pub fn task_start_op(
     let started = journal.rebuild_task_snapshot(id)
         .ok_or_else(|| (StartFailure::Started, KernelError::UnknownTask(id.clone())))?;
     if started.owner_epoch != leased.owner_epoch || started.active_lease != leased.active_lease
-        || started.status != start.next_status || started.turn_count != current.turn_count.saturating_add(1)
+        || started.status != start.next_status || started.stage != start.next_stage
+        || started.turn_count != current.turn_count.saturating_add(1)
     {
         return Err((StartFailure::Started, KernelError::Invalid(format!("unconfirmed start for {id}"))));
     }

@@ -262,6 +262,17 @@ async fn interrupted_start_is_recovered_without_a_phantom_turn() {
     let current = rt.store.rebuild_task_snapshot(&id).unwrap();
     let plan =
         evaluate_task_transition(&current, TaskOp::StartExecution, &Default::default()).unwrap();
+    let mut incompatible = plan.clone();
+    incompatible.next_status = ha_types::TaskStatus::Waiting;
+    incompatible.next_stage = Some(ha_types::TaskStage::WaitingUser);
+    let path = rt.store.journal_path(&id);
+    let before = std::fs::read(&path).unwrap();
+    let refusal = rt.store.with_task_journal(&id, |journal| {
+        task_start_op(journal, &current, "lease:implicit", &incompatible)
+    }).unwrap().unwrap_err();
+    assert!(matches!(refusal, (StartFailure::Admission, KernelError::Invalid(_))));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert!(rt.store.rebuild_task_snapshot(&id).unwrap().active_lease.is_none());
     let error = rt
         .store
         .with_task_journal(&id, |journal| {

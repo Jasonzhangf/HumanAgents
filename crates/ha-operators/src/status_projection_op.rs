@@ -297,12 +297,6 @@ pub const TASK_OUTCOME_CLASSIFICATION_TABLE: &[TaskOutcomeClassificationRow] = &
     },
 ];
 
-pub fn is_rejected_outcome(outcome: &str) -> bool {
-    select(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| row.outcome == outcome)
-        .map(|row| row.is_rejected)
-        .unwrap_or(false)
-}
-
 pub fn classify_task_status(status: TaskStatus) -> &'static TaskStatusClassificationRow {
     select(TASK_STATUS_CLASSIFICATION_TABLE, |row| row.status == status)
         .expect("TASK_STATUS_CLASSIFICATION_TABLE must cover every TaskStatus")

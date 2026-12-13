@@ -143,7 +143,14 @@ pub fn input_source(kind: &str) -> Option<InputSource> {
     select(INPUTS, |r| r.0 == kind).map(|r| r.1)
 }
 
-pub fn completion_boundary(entry: &ha_types::JournalEntry) -> Option<bool> {
+pub fn completion_boundary(entry: &ha_types::JournalEntry) -> Result<Option<bool>, ha_types::KernelError> {
+    boundary_from(entry, crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE)
+}
+
+pub(crate) fn boundary_from(
+    entry: &ha_types::JournalEntry,
+    outcomes: &[crate::status_projection_op::TaskOutcomeClassificationRow],
+) -> Result<Option<bool>, ha_types::KernelError> {
     const BOUNDARIES: &[(&str, bool)] = &[
         ("task.started", false),
         ("task.closed", true),
@@ -151,11 +158,14 @@ pub fn completion_boundary(entry: &ha_types::JournalEntry) -> Option<bool> {
         ("checkpoint.rollback", true),
     ];
     if entry.kind == "checkpoint" {
-        let outcome = entry.data.get("outcome")?.as_str()?;
-        return select(crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE,
-            |row| row.outcome == outcome).map(|_| true);
+        let outcome = entry.data.get("outcome").and_then(|value| value.as_str());
+        return appsdk_table_engine::find_rule(outcomes, |row| Some(row.outcome) == outcome)
+            .map(|row| row.map(|_| true))
+            .map_err(|code| ha_types::KernelError::Invalid(code.into()));
     }
-    select(BOUNDARIES, |r| r.0 == entry.kind).map(|r| r.1)
+    appsdk_table_engine::find_rule(BOUNDARIES, |r| r.0 == entry.kind)
+        .map(|row| row.map(|r| r.1))
+        .map_err(|code| ha_types::KernelError::Invalid(code.into()))
 }
 
 #[derive(Clone, Copy)]

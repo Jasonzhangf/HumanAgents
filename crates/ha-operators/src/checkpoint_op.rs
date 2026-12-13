@@ -168,6 +168,9 @@ mod tests {
         store.append(&path, "task.closed", BTreeMap::from([
             ("outcome".into(), Value::from("succeeded")),
         ])).unwrap();
+        let checkpoint = store.append(&path, "checkpoint", BTreeMap::from([
+            ("outcome".into(), Value::from("failed")),
+        ])).unwrap();
         let before = std::fs::read(&path).unwrap();
         let failed = OUTCOMES.iter().find(|r| r.outcome == "failed").unwrap();
         let result = commit_with_outcomes(&store, "conflict", CommitCheckpointInput {
@@ -176,6 +179,11 @@ mod tests {
         }, &[*failed, *failed]);
         let after = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+        use crate::context_op::layers::boundary_from;
+        assert!(matches!(boundary_from(&checkpoint, &[*failed, *failed]),
+            Err(KernelError::Invalid(ref code)) if code == "TABLE_RULE_AMBIGUOUS"));
+        assert_eq!(boundary_from(&checkpoint, &[]).unwrap(), None);
+        assert_eq!(boundary_from(&checkpoint, OUTCOMES).unwrap(), Some(true));
         assert!(matches!(result, Err(KernelError::Invalid(ref code)) if code == "TABLE_RULE_AMBIGUOUS"), "{result:?}");
         assert_eq!(before, after);
     }

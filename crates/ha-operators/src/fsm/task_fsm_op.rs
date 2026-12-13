@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskLifecycleState {
+    /// Transition target only. Unarchive reveals the preserved lifecycle.
+    #[serde(skip)]
+    RestoreSnapshot,
     Archived,
     /// Formal terminal settlement (`stage == Some(Closed) && status == Succeeded`).
     ClosedSucceeded,
@@ -171,7 +174,7 @@ const ALL_TASK_OPS: &[TaskOp] = &[
 // @table:transitions object=Task module=task-lifecycle initial=Created,ReadyForReview terminal=Archived,ClosedSucceeded,IdleYielded,ClosedStopped,ClosedOther,Failed,Stopped
 const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     // Archived: only Unarchive is legal
-    TransitionRule::new(TaskLifecycleState::Archived, TaskOp::Unarchive, TaskLifecycleState::ClosedOther),
+    TransitionRule::new(TaskLifecycleState::Archived, TaskOp::Unarchive, TaskLifecycleState::RestoreSnapshot),
 
     // ClosedSucceeded (formal `stage == Closed && status == Succeeded`): Archive, Audit ONLY (no Reopen, no Close)
     TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Archive, TaskLifecycleState::Archived),
@@ -278,40 +281,53 @@ const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     TransitionRule::new(TaskLifecycleState::ReadyForReview, TaskOp::EscalateApproval, TaskLifecycleState::Blocked),
 ];
 
-const TASK_EVENTS: &[(TaskOp, &'static str)] = &[
-    (TaskOp::Resume, "task.resumed"),
-    (TaskOp::Reopen, "task.reopened"),
-    (TaskOp::Stop, "task.stopped"),
-    (TaskOp::Steer, "task.steered"),
-    (TaskOp::Close, "task.closed"),
-    (TaskOp::Archive, "task.archived"),
-    (TaskOp::Unarchive, "task.unarchived"),
-    (TaskOp::InspectStall, "task.stall_inspection_dispatched"),
-    (TaskOp::Audit, "task.audit_requested"),
-    (TaskOp::Enqueue, "task.queued"),
-    (TaskOp::StartExecution, "task.started"),
-    (TaskOp::AskUser, "task.waiting"),
-    (TaskOp::AskAgent, "task.blocked"),
-    (TaskOp::ApproveApproval, "task.approval_resolved"),
-    (TaskOp::RejectApproval, "task.approval_resolved"),
-    (TaskOp::EscalateApproval, "task.blocked"),
-    (TaskOp::AcceptHumanReply, "task.approval_resolved"),
-];
+// Event reducers have fixed semantics. A transition is executable only when
+// its target agrees with the event. RestoreSnapshot never changes status or stage.
+const START: TaskTransitionPlan = TaskTransitionPlan {
+    op: TaskOp::StartExecution,
+    next_status: TaskStatus::Running,
+    next_stage: Some(TaskStage::Executing),
+    event_kind: "task.started",
+};
 
-// Archiving and diagnostics leave the underlying snapshot intact.
-// A queued journal entry preserves an existing stage, unlike a reopen.
-const TASK_TARGETS: &[(fn(&TaskEdge) -> bool, fn(&TaskSnapshot) -> (TaskStatus, Option<TaskStage>))] = &[
-    (|e| matches!(e.op, TaskOp::Archive | TaskOp::Unarchive | TaskOp::Audit | TaskOp::InspectStall),
-        |s| (s.status, s.stage)),
-    (|e| e.to == TaskLifecycleState::Queued && e.op == TaskOp::Enqueue,
+impl TaskTransitionPlan {
+    pub(crate) fn validate_start(&self) -> Result<(), &'static str> {
+        appsdk_table_engine::find_rule(&[START], |expected| expected == self)?
+            .map(|_| ()).ok_or("TASK_EVENT_TARGET_MISMATCH")
+    }
+}
+
+type TaskEffect = (TaskOp, fn(&TaskEdge) -> bool, &'static str, fn(&TaskSnapshot) -> (TaskStatus, Option<TaskStage>));
+const PRESERVE: fn(&TaskSnapshot) -> (TaskStatus, Option<TaskStage>) = |s| (s.status, s.stage);
+const QUEUED: fn(&TaskSnapshot) -> (TaskStatus, Option<TaskStage>) =
+    |_| (TaskStatus::Queued, Some(TaskStage::Executing));
+const BLOCKED: fn(&TaskSnapshot) -> (TaskStatus, Option<TaskStage>) =
+    |_| (TaskStatus::Blocked, Some(TaskStage::BlockedEscalated));
+
+const TASK_EFFECTS: &[TaskEffect] = &[
+    (TaskOp::Resume, |e| e.to == TaskLifecycleState::Queued, "task.resumed", QUEUED),
+    (TaskOp::Reopen, |e| e.to == TaskLifecycleState::Queued, "task.reopened", QUEUED),
+    (TaskOp::Stop, |e| e.to == TaskLifecycleState::ClosedStopped, "task.stopped",
+        |_| (TaskStatus::Stopped, Some(TaskStage::Closed))),
+    (TaskOp::Steer, |e| e.to == TaskLifecycleState::Queued, "task.steered", QUEUED),
+    (TaskOp::Close, |e| e.to == TaskLifecycleState::ClosedSucceeded, "task.closed",
+        |_| (TaskStatus::Succeeded, Some(TaskStage::Closed))),
+    (TaskOp::Archive, |e| e.to == TaskLifecycleState::Archived, "task.archived", PRESERVE),
+    (TaskOp::Unarchive, |e| e.to == TaskLifecycleState::RestoreSnapshot, "task.unarchived", PRESERVE),
+    (TaskOp::InspectStall, |e| e.to == e.from, "task.stall_inspection_dispatched", PRESERVE),
+    (TaskOp::Audit, |e| e.to == e.from, "task.audit_requested", PRESERVE),
+    (TaskOp::Enqueue, |e| e.to == TaskLifecycleState::Queued, "task.queued",
         |s| (TaskStatus::Queued, Some(s.stage.unwrap_or(TaskStage::Dispatching)))),
-    (|e| e.to == TaskLifecycleState::Queued, |_| (TaskStatus::Queued, Some(TaskStage::Executing))),
-    (|e| e.to == TaskLifecycleState::Running, |_| (TaskStatus::Running, Some(TaskStage::Executing))),
-    (|e| e.to == TaskLifecycleState::Waiting, |_| (TaskStatus::Waiting, Some(TaskStage::WaitingUser))),
-    (|e| e.to == TaskLifecycleState::Blocked, |_| (TaskStatus::Blocked, Some(TaskStage::BlockedEscalated))),
-    (|e| e.to == TaskLifecycleState::ClosedStopped, |_| (TaskStatus::Stopped, Some(TaskStage::Closed))),
-    (|e| e.to == TaskLifecycleState::ClosedOther, |_| (TaskStatus::Failed, Some(TaskStage::Closed))),
-    (|e| e.to == TaskLifecycleState::ClosedSucceeded, |_| (TaskStatus::Succeeded, Some(TaskStage::Closed))),
+    (START.op, |e| e.to == TaskLifecycleState::Running, START.event_kind,
+        |_| (START.next_status, START.next_stage)),
+    (TaskOp::AskUser, |e| e.to == TaskLifecycleState::Waiting, "task.waiting",
+        |_| (TaskStatus::Waiting, Some(TaskStage::WaitingUser))),
+    (TaskOp::AskAgent, |e| e.to == TaskLifecycleState::Blocked, "task.blocked", BLOCKED),
+    (TaskOp::ApproveApproval, |e| e.to == TaskLifecycleState::Queued, "task.approval_resolved", QUEUED),
+    (TaskOp::RejectApproval, |e| e.to == TaskLifecycleState::ClosedOther, "task.approval_resolved",
+        |_| (TaskStatus::Failed, Some(TaskStage::Closed))),
+    (TaskOp::EscalateApproval, |e| e.to == TaskLifecycleState::Blocked, "task.blocked", BLOCKED),
+    (TaskOp::AcceptHumanReply, |e| e.to == TaskLifecycleState::Queued, "task.approval_resolved", QUEUED),
 ];
 
 const LIFECYCLE: &[(fn(&TaskSnapshot) -> bool, TaskLifecycleState)] = &[
@@ -632,10 +648,9 @@ fn task_plan(
     let edge = appsdk_table_engine::find_rule(transitions, |r| r.from == state && r.op == op)?
         .ok_or_else(|| task_table_deny_reason(snap, state, op))?;
     task_guard(snap, edge.op, ctx)?;
-    let &(op, event_kind) = appsdk_table_engine::find_rule(TASK_EVENTS, |r| r.0 == edge.op)?
-        .ok_or_else(|| format!("任务 {} 未配置唯一操作 {:?} 的迁移表项", snap.task_id, op))?;
-    let (_, project) = ordered(TASK_TARGETS, |r| r.0(edge))
-        .ok_or_else(|| format!("任务 {} 缺少目标状态 {:?} 的投影", snap.task_id, edge.to))?;
+    let &(op, _, event_kind, project) =
+        appsdk_table_engine::find_rule(TASK_EFFECTS, |r| r.0 == edge.op && r.1(edge))?
+            .ok_or("TASK_EVENT_TARGET_MISMATCH")?;
     let (next_status, next_stage) = project(snap);
     Ok(TaskTransitionPlan { op, next_status, next_stage, event_kind })
 }
@@ -697,10 +712,7 @@ mod tests {
         let original = evaluate_task_transition(&snap, op, &ctx).unwrap();
         assert_eq!(original.next_status, TaskStatus::Running);
         edge.to = TaskLifecycleState::Waiting;
-        let changed = task_plan(&snap, state, op, &ctx, &[edge]).unwrap();
-        assert_eq!(changed.next_status, TaskStatus::Waiting);
-        assert_eq!(changed.next_stage, Some(TaskStage::WaitingUser));
-        assert_eq!(changed.event_kind, original.event_kind);
+        assert_eq!(task_plan(&snap, state, op, &ctx, &[edge]).unwrap_err(), "TASK_EVENT_TARGET_MISMATCH");
         assert_eq!(
             task_plan(&snap, state, op, &ctx, &[edge, edge]).unwrap_err(),
             "TABLE_RULE_AMBIGUOUS"
@@ -748,6 +760,13 @@ mod tests {
                 }).unwrap().unwrap();
                 assert_eq!(edge.to, target, "{state:?} {op:?}");
             }
+            for op in [TaskOp::Archive, TaskOp::Unarchive] {
+                let plan = evaluate_task_transition(&snap, op, &ctx).unwrap();
+                store.append(&path, plan.event_kind, BTreeMap::new()).unwrap();
+                snap = store.rebuild_task_snapshot(id).unwrap();
+                assert_eq!((plan.next_status, plan.next_stage), (snap.status, snap.stage));
+            }
+            assert_eq!(classify_task_lifecycle_state(&snap), TaskLifecycleState::ClosedSucceeded);
         }
     }
 
