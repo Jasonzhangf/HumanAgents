@@ -1,6 +1,6 @@
 //! Request admission. Counts are estimates, never reported as measured provider usage.
 use ha_types::{MessageRole, ModelEndpointConfig, ModelMessage, ProviderProtocol, ToolDefinition};
-use routecodex_v3_fsm::{ordered, select};
+use crate::table_rows::{ordered, select};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stage {

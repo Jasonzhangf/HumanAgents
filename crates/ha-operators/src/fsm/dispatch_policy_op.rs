@@ -22,7 +22,7 @@ use ha_types::{
     ConsoleAgentRole, DispatchPurpose, DispatchPurposeKind, SubagentRole, TaskKind,
     TaskSnapshot, TaskStage, TaskStatus, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use routecodex_v3_fsm::select;
+use crate::table_rows::select;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchPurposePolicyRow {

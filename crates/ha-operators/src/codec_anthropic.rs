@@ -1,6 +1,6 @@
 use ha_types::{MessageRole, ModelEvent, ModelRequest};
 use reqwest::Client;
-use routecodex_v3_fsm::{ordered, select};
+use crate::table_rows::{ordered, select};
 use serde_json::{json, Value};
 use std::time::Duration;
 

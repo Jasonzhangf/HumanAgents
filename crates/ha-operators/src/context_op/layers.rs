@@ -1,6 +1,6 @@
 //! Ordered presentation policy. Storage, prompt loading and inbox IO stay in the runtime.
 use ha_types::{MessageRole, ModelMessage, TaskStage, TaskStatus};
-use routecodex_v3_fsm::{matching_map, ordered, position, select};
+use crate::table_rows::{matching, ordered, position, select};
 
 /// A decision for one inference request. Never a layer of resumable history.
 pub enum TransientPrompt {
@@ -222,7 +222,8 @@ impl Layers {
     ) -> Vec<ModelMessage> {
         let mut messages = Vec::new();
         enum Content { Live, Single(ModelMessage, usize) }
-        let content = matching_map(rules, |r| match r.layer {
+        let content = matching(rules, |r| r.layer == Active || self.0.contains_key(&r.layer))
+            .filter_map(|r| match r.layer {
             Active => Some(Content::Live),
             layer => self.0.remove(&layer).map(|mut msg| {
                 msg.role = r.role;

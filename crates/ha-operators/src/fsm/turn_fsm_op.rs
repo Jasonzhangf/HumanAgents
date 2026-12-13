@@ -12,7 +12,7 @@ use super::error_fsm_op::{classify_error_kind, ErrorKind};
 use super::object_coupling_table::{OutputContract, OutputEffect, OutputFacts};
 use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
-use routecodex_v3_fsm::{ordered, select, select_id};
+use crate::table_rows::{ordered, select};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -210,7 +210,7 @@ const EMPTY_RETRIES: &[(usize, (u64, bool))] = &[
 ];
 
 pub fn evaluate_empty_response_retry(counters: &TurnStepCounters) -> TurnStepDecision {
-    match select_id(EMPTY_RETRIES, counters.empty_nudge_count as usize) {
+    match select(EMPTY_RETRIES, |r| r.0 == counters.empty_nudge_count as usize).map(|r| r.1) {
         Some((delay_secs, append_nudge)) => TurnStepDecision::RetryEmptyResponse {
             next_empty_count: counters.empty_nudge_count + 1,
             delay_secs,

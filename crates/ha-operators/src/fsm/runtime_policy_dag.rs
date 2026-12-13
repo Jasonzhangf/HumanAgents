@@ -1761,28 +1761,20 @@ pub fn resolve_effective_approval_route_for_project(
     project_id: Option<&str>,
     overrides: &RuntimePolicyTableOverride,
 ) -> (ApprovalRouteTarget, bool) {
-    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(pov) = overrides.project_overrides.get(pid) {
-            if let Some(ov) = pov
-                .approval_route_overrides
-                .iter()
-                .find(|r| r.role == role && r.trigger == trigger)
-            {
-                return (ov.route, ov.requires_human);
-            }
-        }
-    }
-    if let Some(ov) = overrides
-        .approval_route_overrides
-        .iter()
-        .find(|r| r.role == role && r.trigger == trigger)
-    {
-        return (ov.route, ov.requires_human);
-    }
-    match lookup_approval_policy(role, trigger) {
-        Some(base) => (base.route, base.requires_human),
-        None => (ApprovalRouteTarget::Forbidden, false),
-    }
+    let project = project_id.map(str::trim).filter(|s| !s.is_empty())
+        .and_then(|id| overrides.project_overrides.get(id));
+    let lookup = |rules: &[ApprovalRouteOverrideRule]| {
+        appsdk_table_engine::find_rule(rules, |r| r.role == role && r.trigger == trigger)
+            .map(|row| row.map(|r| (r.route, r.requires_human)))
+    };
+    let layers = [
+        lookup(project.map_or(&[], |p| p.approval_route_overrides.as_slice())),
+        lookup(&overrides.approval_route_overrides),
+        Ok(lookup_approval_policy(role, trigger).map(|r| (r.route, r.requires_human))),
+    ];
+    crate::table_rows::ordered(&layers, |layer| !matches!(layer, Ok(None)))
+        .and_then(|layer| layer.ok().flatten())
+        .unwrap_or((ApprovalRouteTarget::Forbidden, false))
 }
 
 /// Resolves `(ApprovalRouteTarget, requires_human)` for `(role, trigger)` (global scope).

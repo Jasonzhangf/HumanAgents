@@ -1,42 +1,87 @@
 //! This consumer is compiled unchanged against both workspace bindings.
-use routecodex_v3_fsm::{
-    decide, eval_deny_guards, indexed, matching, matching_map, member, ordered, position, precedence, DecisionError,
-    select, select_id, TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
+use appsdk_table_engine::{
+    authorize, decide, decide_json, eval_deny_guards, execute, find_rule, transition, Mode, Step,
+    TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec, TransitionRule,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 
 #[test]
-fn cardinality_and_rank_are_explicit() {
-    const ROWS: &[(usize, &str)] = &[(1, "a"), (2, "b"), (1, "c")];
-    const DUPLICATE: Option<&str> = select_id(ROWS, 1);
-    assert_eq!(DUPLICATE, None);
-    assert_eq!(select_id(ROWS, 2), Some("b"));
-    assert_eq!(select(ROWS, |r| r.0 == 1), None);
-    assert_eq!(select(ROWS, |r| r.0 == 3), None);
-    assert_eq!(decide(ROWS, |r| r.0 == 1, |_| panic!("ambiguous plan")), Err::<(), _>(DecisionError::Ambiguous));
-    assert_eq!(decide(ROWS, |r| r.0 == 3, |_| panic!("missing plan")), Err::<(), _>(DecisionError::NoMatch));
-    assert_eq!(decide(ROWS, |r| r.0 == 2, |r| r.1), Ok("b"));
-    assert_eq!(ordered(ROWS, |r| r.0 == 1), Some(&ROWS[0]));
-    assert_eq!(position(ROWS, |r| r.1 == "c"), Some(2));
+fn only_a_unique_authorized_plan_can_write() {
+    use ha_operators::fsm::{table_evaluate_transition, TransitionRule as Edge};
+    let mut journal = vec![];
+    let mut commit = |rows: &[Edge<u8, u8>]| -> Result<(), String> {
+        let next = table_evaluate_transition(0, 1, rows, |_, _| "denied")?;
+        journal.push(next);
+        Ok(())
+    };
+    let first = Edge::new(0, 1, 2);
+    let changed = Edge::new(0, 1, 3);
+    assert_eq!(commit(&[first]), Ok(()));
+    assert_eq!(commit(&[changed]), Ok(()));
     assert_eq!(
-        matching(ROWS, |r| r.0 == 1).rev().collect::<Vec<_>>(),
-        [&ROWS[2], &ROWS[0]]
+        commit(&[first, changed]),
+        Err("TABLE_RULE_AMBIGUOUS".into())
+    );
+    assert_eq!(journal, [2, 3]);
+
+    let mut writes = vec![];
+    let mut apply = |rows: &[(u8, bool, u8)]| {
+        let row = authorize(rows, |r| r.0 == 1, |r| r.1, "denied", |_| Ok(()))?;
+        writes.push(row.2);
+        Ok(())
+    };
+    assert_eq!(apply(&[(1, true, 2)]), Ok(()));
+    assert_eq!(apply(&[(1, true, 3)]), Ok(()));
+    assert_eq!(
+        apply(&[(1, true, 4), (1, false, 5)]),
+        Err("TABLE_RULE_AMBIGUOUS")
+    );
+    assert_eq!(apply(&[(1, false, 6)]), Err("denied"));
+    assert_eq!(writes, [2, 3]);
+}
+
+#[test]
+fn cardinality_and_execution_are_explicit() {
+    let rows = [(1, "a"), (2, "b"), (1, "c")];
+    assert_eq!(find_rule(&rows, |r| r.0 == 3), Ok(None));
+    assert_eq!(
+        decide(
+            &rows,
+            Mode::Unique,
+            |r| r.0 == 1,
+            |_| -> Result<(), _> { panic!("ambiguous plan") }
+        ),
+        Err("TABLE_RULE_AMBIGUOUS")
     );
     assert_eq!(
-        matching_map(ROWS, |r| (r.0 == 1).then_some(r.1)).collect::<Vec<_>>(),
-        ["a", "c"]
+        decide(&rows, Mode::Ordered, |r| r.0 == 1, |r| Ok(r.1)),
+        Ok(vec!["a"])
     );
     assert_eq!(
-        precedence(ROWS, |r| Some(r.0 as i32)),
-        Err(vec![&ROWS[0], &ROWS[2]])
+        decide(&rows, Mode::All, |r| r.0 == 1, |r| Ok(r.1)),
+        Ok(vec!["a", "c"])
     );
-    assert_eq!(precedence([2, 2, 1], |n| Some(*n)), Ok(Some(1)));
-    assert_eq!(precedence([2, 2], |_| None), Ok(None));
     assert_eq!(
-        indexed(&BTreeMap::from([(String::from("a"), 1)]), "a"),
-        Some(&1)
+        decide_json(r#"{"facts":{"id":1},"rules":[{"when":{"id":1},"plan":2}]}"#),
+        Ok("2".into())
     );
-    assert!(member(&BTreeSet::from([String::from("a")]), "a"));
+    let edge = TransitionRule {
+        from: 0,
+        op: 1,
+        to: 2,
+        guard: |_: &()| Ok(()),
+    };
+    assert_eq!(transition(&[edge], 0, 1, &()), Ok(Some(2)));
+    assert_eq!(
+        transition(&[edge, edge], 0, 1, &()),
+        Err("TABLE_RULE_AMBIGUOUS")
+    );
+    let steps: &[Step<(), u8, u8>] = &[|_, state| Ok(ControlFlow::Break(state))];
+    assert_eq!(execute(steps, &(), 2), Ok(2));
+    assert_eq!(
+        execute(&steps[..0], &(), 2),
+        Err("TABLE_NO_TERMINAL_RESULT".into())
+    );
 }
 
 static SPEC: TableFsmSpec<u8, u8, bool, u8> = TableFsmSpec {
@@ -59,8 +104,8 @@ static SPEC: TableFsmSpec<u8, u8, bool, u8> = TableFsmSpec {
 
 #[test]
 fn driver_and_preview_have_the_same_guard_and_terminal_semantics() {
-    assert_eq!(SPEC.first_enabled_plan(0, &false), Some(2));
-    assert_eq!(SPEC.first_enabled_plan(0, &true), Some(1));
+    assert_eq!(SPEC.evaluate(0, 1, &false), Err("blocked".into()));
+    assert_eq!(SPEC.evaluate(0, 1, &true), Ok(1));
     assert_eq!(
         SPEC.enabled_operations(0, &false),
         [
@@ -76,7 +121,7 @@ fn driver_and_preview_have_the_same_guard_and_terminal_semantics() {
     assert_eq!(d.advance(2), Ok(2));
     assert_eq!(d.trace(), &["done"]);
     assert_eq!(d.advance(1), Err("finished".into()));
-    assert_eq!(SPEC.first_enabled_plan(2, &true), None);
+    assert_eq!(SPEC.evaluate(2, 1, &true), Err("finished".into()));
     assert!(SPEC
         .enabled_operations(2, &true)
         .iter()
@@ -106,6 +151,10 @@ fn driver_and_preview_have_the_same_guard_and_terminal_semantics() {
     };
     assert_eq!(
         duplicate.evaluate(0, 1, &true),
-        Err("operation 1 is not declared in FSM table or is ambiguous".into())
+        Err("TABLE_RULE_AMBIGUOUS".into())
     );
+    assert!(duplicate
+        .enabled_operations(0, &true)
+        .iter()
+        .all(|op| !op.enabled));
 }

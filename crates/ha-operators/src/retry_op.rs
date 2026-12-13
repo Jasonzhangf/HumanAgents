@@ -49,7 +49,8 @@ impl RetryBudget {
 
     fn admit(&mut self, retryable: bool) -> Option<usize> {
         const ADMITTED: &[(bool, bool)] = &[(true, false)];
-        routecodex_v3_fsm::select(ADMITTED, |row| *row == (retryable, self.exhausted()))?;
+        appsdk_table_engine::authorize(ADMITTED, |row| *row == (retryable, self.exhausted()),
+            |_| true, "retry denied", |_| Ok(())).ok()?;
         self.used += 1;
         Some(self.used)
     }

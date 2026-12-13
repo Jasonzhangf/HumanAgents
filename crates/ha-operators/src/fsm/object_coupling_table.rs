@@ -13,7 +13,7 @@ use super::approval_policy_op::{
     lookup_approval_policy, lookup_role_policy, ApprovalRouteTarget, ApprovalTrigger,
 };
 use ha_types::ConsoleAgentRole;
-use routecodex_v3_fsm::{ordered, select};
+use crate::table_rows::{ordered, select};
 use serde::Serialize;
 use serde_json::{json, Value};
 

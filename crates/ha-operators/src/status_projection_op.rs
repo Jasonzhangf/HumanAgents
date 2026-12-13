@@ -5,7 +5,7 @@ use ha_types::{
 pub use crate::stats_op::is_user_facing_role;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use routecodex_v3_fsm::{matching, ordered, select};
+use crate::table_rows::{matching, ordered, select};
 
 #[derive(Debug, Clone, Default)]
 pub struct RegistryStatusSummary {

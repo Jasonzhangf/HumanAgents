@@ -65,7 +65,7 @@ pub fn commit_checkpoint(
     let snapshot = store.rebuild_task_snapshot(task_id);
     let turn_count = snapshot.as_ref().map_or(input.turn_count, |s| s.turn_count);
     if let Some(snap) = snapshot.as_ref() {
-        use routecodex_v3_fsm::{ordered, select};
+        use crate::table_rows::{ordered, select};
         use crate::status_projection_op::{classify_task_status, TASK_OUTCOME_CLASSIFICATION_TABLE};
         enum Action { Reuse, Edit, Reject, Append }
         struct Facts {

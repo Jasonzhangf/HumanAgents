@@ -13,7 +13,7 @@ use super::EnabledOp;
 use ha_types::{
     ApprovalChannel, ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
 };
-use routecodex_v3_fsm::{matching_map, ordered, select};
+use crate::table_rows::{ordered, select};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -591,10 +591,10 @@ fn task_guard(snap: &TaskSnapshot, op: TaskOp, ctx: &TaskOpContext) -> Result<()
 
 pub fn enabled_task_operations(snap: &TaskSnapshot, ctx: &TaskOpContext) -> Vec<EnabledOp<TaskOp>> {
     let state = classify_task_lifecycle_state(snap);
-    matching_map(ALL_TASK_OPS, |&op| Some(match task_plan(snap, state, op, ctx, TASK_TRANSITIONS) {
+    appsdk_table_engine::decide(ALL_TASK_OPS, appsdk_table_engine::Mode::All, |_| true, |&op| Ok(match task_plan(snap, state, op, ctx, TASK_TRANSITIONS) {
         Ok(plan) => EnabledOp::allow(plan.op),
         Err(reason) => EnabledOp::deny(op, reason),
-    })).collect()
+    })).expect("declared task operations")
 }
 
 pub fn is_task_op_enabled(ops: &[EnabledOp<TaskOp>], target: TaskOp) -> bool {
@@ -613,7 +613,7 @@ fn task_plan(
     snap: &TaskSnapshot, state: TaskLifecycleState, op: TaskOp, ctx: &TaskOpContext,
     transitions: &[TaskEdge],
 ) -> Result<TaskTransitionPlan, String> {
-    let edge = select(transitions, |r| r.from == state && r.op == op)
+    let edge = appsdk_table_engine::find_rule(transitions, |r| r.from == state && r.op == op)?
         .ok_or_else(|| task_table_deny_reason(snap, state, op))?;
     task_guard(snap, edge.op, ctx)?;
     let &(op, next_status, next_stage, event_kind) = select(TASK_OP_EFFECTS, |r| r.0 == edge.op)

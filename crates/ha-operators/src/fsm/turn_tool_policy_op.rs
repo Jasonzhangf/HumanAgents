@@ -66,7 +66,7 @@ fn classify_surface_mask(
         ),
     ];
     let id = super::resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
-    let &(_, profile, mask) = routecodex_v3_fsm::select(SURFACES, |row| row.0 == id)
+    let &(_, profile, mask) = crate::table_rows::select(SURFACES, |row| row.0 == id)
         .expect("each role profile has a tool contract surface");
     (profile, mask)
 }
@@ -129,7 +129,7 @@ impl ToolJournalFailure {
     ];
 
     pub fn policy(self) -> (&'static str, &'static str, bool) {
-        let &(_, code, description, may_fail) = routecodex_v3_fsm::select(Self::POLICY, |row| row.0 == self)
+        let &(_, code, description, may_fail) = crate::table_rows::select(Self::POLICY, |row| row.0 == self)
             .expect("every tool journal failure has a policy");
         (code, description, may_fail)
     }
@@ -171,8 +171,8 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     let allow_ask_user = input.is_active_ceo_node && allowed_names.contains(&"ask.user");
 
     let definitions = core_tool_definitions();
-    let tools = routecodex_v3_fsm::matching(&definitions, |t| {
-            routecodex_v3_fsm::ordered(model_visible, |name| *name == t.name).is_some()
+    let tools = crate::table_rows::matching(&definitions, |t| {
+            model_visible.contains(&t.name.as_str())
                 && (input.is_active_ceo_node
                     || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node))
         })
@@ -211,7 +211,7 @@ pub fn authorize_turn_tool_calls(
         .enumerate()
         .map(|(idx, call)| {
             use super::error_catalog::{format_agent_error, AgentErrorCode};
-            use routecodex_v3_fsm::ordered;
+            use crate::table_rows::ordered;
             struct Facts {
                 design: bool,
                 writer: bool,

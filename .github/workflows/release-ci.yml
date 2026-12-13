@@ -17,6 +17,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Install the workspace AppSDK Table Engine
+        run: bash scripts/install-table-engine.sh
+
       - uses: pnpm/action-setup@v4
         with:
           version: 10.31.0

@@ -11,7 +11,7 @@
 use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use ha_types::{ConsoleAgentRole, SubagentRole};
-use routecodex_v3_fsm::{ordered, select};
+use crate::table_rows::{ordered, select};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_CONSECUTIVE_TOOL_FAILURES: u8 = 3;

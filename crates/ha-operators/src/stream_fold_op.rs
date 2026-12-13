@@ -12,7 +12,7 @@ use crate::fsm::{table_evaluate_transition, TransitionRule};
 use crate::retry_op::RetryError;
 use crate::tool_wire_op::decode_wire_tool_name;
 use ha_types::{ConsoleAgentRole, ModelEvent, ModelUsage, SubagentRole, ToolCall};
-use routecodex_v3_fsm::{matching, ordered, position, select};
+use crate::table_rows::{ordered, position, select};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 

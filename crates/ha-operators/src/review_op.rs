@@ -8,7 +8,7 @@ use ha_types::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use routecodex_v3_fsm::ordered;
+use crate::table_rows::ordered;
 
 /// Minimum byte length of a real standalone Markdown review report file (rejects empty/stub files).
 pub const MIN_REVIEW_REPORT_BYTES: usize = 30;

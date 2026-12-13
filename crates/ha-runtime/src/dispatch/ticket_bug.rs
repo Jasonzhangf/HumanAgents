@@ -18,43 +18,10 @@ impl KernelRuntime {
     pub(crate) fn validate_dispatch_bug_ids(
         &self,
         target_proj: &str,
-        expected_bug_kind: Option<ha_types::BugKind>,
+        admission: &ha_operators::fsm::SwarmDispatchAdmissionRow,
         raw_bug_ids: &[String],
-        require_non_empty: bool,
-        kind_label: &str,
     ) -> Result<Vec<String>, String> {
-        use ha_operators::fsm::{
-            lookup_admission_by_wire_kind, validate_dispatch_archive_facts, ArchiveRequirement,
-            CanonicalDispatchKind, DispatchBugFact, DispatchReviewPolicy,
-            SwarmDispatchAdmissionRow,
-        };
-        let synthetic_row = SwarmDispatchAdmissionRow {
-            canonical_kind: match (require_non_empty, &expected_bug_kind) {
-                (false, _) => CanonicalDispatchKind::Fast,
-                (true, Some(ha_types::BugKind::Bug)) => CanonicalDispatchKind::Bug,
-                (true, Some(ha_types::BugKind::Feature)) => CanonicalDispatchKind::Feature,
-                (true, None) => CanonicalDispatchKind::Work,
-            },
-            wire_name: match (require_non_empty, &expected_bug_kind) {
-                (false, _) => "fast",
-                (true, Some(ha_types::BugKind::Bug)) => "bug",
-                (true, Some(ha_types::BugKind::Feature)) => "feature",
-                (true, None) => "work",
-            },
-            task_kind: ha_types::TaskKind::Work,
-            archive_requirement: match (require_non_empty, expected_bug_kind) {
-                (false, _) => ArchiveRequirement::None,
-                (true, Some(ha_types::BugKind::Bug)) => ArchiveRequirement::ActiveBug,
-                (true, Some(ha_types::BugKind::Feature)) => ArchiveRequirement::ActiveFeature,
-                (true, None) => ArchiveRequirement::ActiveBugOrFeature,
-            },
-            review_policy: if require_non_empty {
-                DispatchReviewPolicy::RequiredAlways
-            } else {
-                DispatchReviewPolicy::Exempt
-            },
-        };
-        let admission = lookup_admission_by_wire_kind(kind_label).unwrap_or(&synthetic_row);
+        use ha_operators::fsm::{validate_dispatch_archive_facts, DispatchBugFact};
         let mut cleaned: Vec<String> = Vec::new();
         let mut resolved_facts: Vec<DispatchBugFact> = Vec::new();
         let mut missing_ids: Vec<String> = Vec::new();
@@ -169,10 +136,8 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         let raw_bug_ids = ctx.args.str_vec("bugIds");
                         let bug_ids = match ctx.rt.validate_dispatch_bug_ids(
                             &tctx.target_proj,
-                            policy.expected_bug_kind.clone(),
+                            policy.admission,
                             &raw_bug_ids,
-                            policy.require_bug_ids,
-                            &tctx.kind_norm,
                         ) {
                             Ok(ids) => ids,
                             Err(msg) => {

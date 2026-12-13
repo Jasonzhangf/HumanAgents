@@ -7,10 +7,12 @@ use super::task_fsm_op::{
 };
 #[cfg(test)]
 use super::task_fsm_op::{evaluate_task_transition, TaskOp, TaskOpContext};
-use routecodex_v3_fsm::{matching, matching_map, ordered, select};
+use crate::table_rows::{matching, ordered, select};
+#[cfg(test)]
+use ha_types::TaskStage;
 use ha_types::{
     canonical_project_id, default_explicit_agent_for_project,
-    is_design_agent_key, ConsoleAgentRole, InboxCategory, TaskCategory, TaskSnapshot, TaskStage,
+    is_design_agent_key, ConsoleAgentRole, InboxCategory, TaskCategory, TaskSnapshot,
     TaskStatus, TicketRecord, TicketStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -174,7 +176,7 @@ pub fn resolve_boot_recovery_plan(
         .filter_map(|t| t.linked_task_id.as_deref().map(str::trim))
         .collect();
     let mut resumed_ids = HashSet::new();
-    let resume_tasks = matching_map(tasks, |snap| {
+    let resume_tasks = tasks.iter().filter_map(|snap| {
         let holder = effective_runtime_slot(snap);
         let wake = AutomaticWake::Boot {
             linked: linked_ids.contains(snap.task_id.as_str()),
@@ -186,7 +188,7 @@ pub fn resolve_boot_recovery_plan(
         resumed_ids.insert(snap.task_id.clone()).then(|| rule.1(snap, holder))
     }).collect();
 
-    let tickets = matching_map(&active_tickets, |t| {
+    let tickets = active_tickets.iter().filter_map(|t| {
         let linked = t.linked_task_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
         let resumed = linked.is_some_and(|id| resumed_ids.contains(id));
         let state = linked.and_then(|id| task_by_id.get(id)).map(|s| classify_task_lifecycle_state(s));
@@ -200,7 +202,7 @@ pub fn resolve_boot_recovery_plan(
 
     // Keep ticket, review, approval order within each holder's inbox.
     let mut notices = [Vec::new(), Vec::new()];
-    for (notice, holder, item) in matching_map(tasks, |s| {
+    for (notice, holder, item) in tasks.iter().filter_map(|s| {
         let state = classify_task_lifecycle_state(s);
         let rule = select(TASK_NOTICES, |r| r.state == state && !pauses.task(s)
             && (r.recipient)(s).is_some_and(|key| (r.accepts)(s, key.trim())))?;

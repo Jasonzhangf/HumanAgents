@@ -728,16 +728,16 @@ pub fn resolve_role_profile_id(
     is_design_agent: bool,
     has_write_scope: bool,
 ) -> RoleProfileId {
-    routecodex_v3_fsm::decide(SWARM_ROLE_POLICY_TABLE, |row| match row.profile {
+    appsdk_table_engine::find_rule(SWARM_ROLE_POLICY_TABLE, |row| match row.profile {
         RoleProfileId::DesignAuthor => is_design_agent && has_write_scope,
         RoleProfileId::DesignReadOnly => is_design_agent && !has_write_scope,
         _ => !is_design_agent && row.scope.base_role == role
             && (role != ConsoleAgentRole::Implicit || row.scope.subagent_role == subagent_role),
-    }, |row| row.profile).expect("one profile for every role and surface")
+    }).expect("unambiguous role profile").expect("registered role profile").profile
 }
 
 pub fn lookup_swarm_role_policy(profile: RoleProfileId) -> &'static SwarmRolePolicyRow {
-    routecodex_v3_fsm::select(SWARM_ROLE_POLICY_TABLE, |r| r.profile == profile)
+    crate::table_rows::select(SWARM_ROLE_POLICY_TABLE, |r| r.profile == profile)
         .expect("SWARM_ROLE_POLICY_TABLE covers every RoleProfileId")
 }
 
@@ -1062,7 +1062,7 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
 ];
 
 pub fn lookup_sandbox_mode_policy(mode: SandboxMode) -> &'static SandboxModePolicyRule {
-    routecodex_v3_fsm::select(SANDBOX_MODE_POLICY_TABLE, |r| r.mode == mode)
+    crate::table_rows::select(SANDBOX_MODE_POLICY_TABLE, |r| r.mode == mode)
         .expect("SANDBOX_MODE_POLICY_TABLE covers every SandboxMode")
 }
 
@@ -1089,7 +1089,7 @@ pub const APPROVAL_KIND_EVENT_TABLE: &[ApprovalKindEventRow] = &[
 ];
 
 pub fn lookup_approval_kind_event(kind: ha_types::ApprovalKind) -> &'static ApprovalKindEventRow {
-    routecodex_v3_fsm::select(APPROVAL_KIND_EVENT_TABLE, |r| r.kind == kind)
+    crate::table_rows::select(APPROVAL_KIND_EVENT_TABLE, |r| r.kind == kind)
         .expect("APPROVAL_KIND_EVENT_TABLE must cover all ApprovalKind variants")
 }
 

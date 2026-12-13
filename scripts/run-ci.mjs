@@ -142,83 +142,77 @@ function buildMacosStep(projectRoot, release) {
   };
 }
 
-function planFullCi(opts) {
-  const steps = [
-    { name: 'test:rust', cmd: 'pnpm', args: ['run', 'test:rust'] },
-    { name: 'test:gates', cmd: 'pnpm', args: ['run', 'test:gates'] },
-    { name: 'dagpipe:validate', cmd: 'pnpm', args: ['run', 'dagpipe:validate'] },
-    { name: 'test:ui:syntax', cmd: 'pnpm', args: ['run', 'test:ui:syntax'] },
-    { name: 'e2e:mia:rust', cmd: 'pnpm', args: ['run', 'e2e:mia:rust'] },
-    buildMacosStep(opts.projectRoot, true),
-    buildAndroidStep(opts.projectRoot),
-  ];
-  if (opts.withRcc) {
-    steps.push({ name: 'e2e:real-rcc', cmd: 'node', args: ['tests/e2e/mia-mvp-real-rcc.mjs'] });
-  }
-  return steps;
+// All decisions run in the same AppSDK engine as the Rust operators.
+function decide(mode, facts, rules) {
+  const cli = join(homedir(), '.cargo', 'bin', 'appsdk-table-engine');
+  return JSON.parse(execFileSync(cli, [], {
+    input: JSON.stringify({ mode, facts, rules }),
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'inherit'],
+  }));
 }
 
-function planAffectedCi(changedFiles, opts) {
-  if (changedFiles.length === 0) return [];
+const FILE_RULES = [
+  { when: { file: 'Cargo.toml' }, plan: ['rust', 'gates'] },
+  { when: { file: 'Cargo.lock' }, plan: ['rust', 'gates'] },
+  ...Object.entries(CRATE_REVERSE_DEPS).map(([name, crates]) => ({
+    when: { root: 'crates', module: name }, plan: ['gates', ...crates],
+  })),
+  { when: { root: 'crates' }, plan: ['rust', 'gates'] },
+  { when: { directory: 'docs/ui' }, plan: ['ui', 'gates'] },
+  { when: { directory: 'clients/shared-bridge' }, plan: ['ui', 'gates'] },
+  { when: { directory: 'tests/release' }, plan: ['gates'] },
+  { when: { root: '.appsdk' }, plan: ['gates'] },
+  { when: { directory: 'docs/dagpipe' }, plan: ['dagpipe', 'gates'] },
+  { when: { scriptPrefix: 'scripts/dagpipe-' }, plan: ['dagpipe', 'gates'] },
+  { when: { directory: 'clients/macos' }, plan: ['macos'] },
+  { when: { directory: 'clients/android' }, plan: ['android'] },
+  { when: { file: 'tests/e2e/mia-mvp-5-gates.mjs' }, plan: ['mia'] },
+  { when: { file: 'package.json' }, plan: ['gates', 'ui', 'dagpipe'] },
+  { when: { file: 'scripts/run-ci.mjs' }, plan: ['gates', 'ui', 'dagpipe'] },
+  { when: { file: 'scripts/install-table-engine.sh' }, plan: ['gates'] },
+  { when: {}, plan: [] },
+];
 
-  const affectedCrates = new Set();
-  let runAllRust = false;
-  let runGates = false;
-  let runUiSyntax = false;
-  let runDagpipe = false;
-  let runE2eMia = false;
-  let runMacos = false;
-  let runAndroid = false;
+const STEPS = [
+  { when: { full: true }, plan: 'rust' },
+  { when: { full: false, rust: true }, plan: 'rust' },
+  { when: { full: false, rust: false, packages: true }, plan: 'packages' },
+  ...['gates', 'dagpipe', 'ui'].map(plan => ({ when: { [plan]: true }, plan })),
+  { when: { full: true }, plan: 'mia' },
+  { when: { macos: true }, plan: 'macos' },
+  { when: { android: true }, plan: 'android' },
+  { when: { full: false, mia: true }, plan: 'mia' },
+  { when: { full: true, withRcc: true }, plan: 'rcc' },
+  // An empty plan is a valid result for documentation-only changes.
+  { when: {}, plan: [] },
+];
 
+function planCi(changedFiles, opts) {
+  const full = opts.mode === 'full';
+  const flags = new Set();
   for (const file of changedFiles) {
-    if (file === 'Cargo.toml' || file === 'Cargo.lock') {
-      runAllRust = true;
-      runGates = true;
-    } else if (file.startsWith('crates/')) {
-      const crateName = file.split('/')[1];
-      const closure = CRATE_REVERSE_DEPS[crateName];
-      if (closure) {
-        for (const c of closure) affectedCrates.add(c);
-      } else {
-        runAllRust = true;
-      }
-      runGates = true;
-    } else if (file.startsWith('docs/ui/') || file.startsWith('clients/shared-bridge/')) {
-      runUiSyntax = true;
-      runGates = true;
-    } else if (file.startsWith('tests/release/') || file.startsWith('.appsdk/')) {
-      runGates = true;
-    } else if (file.startsWith('docs/dagpipe/') || file.startsWith('scripts/dagpipe-')) {
-      runDagpipe = true;
-      runGates = true;
-    } else if (file.startsWith('clients/macos/')) {
-      runMacos = true;
-    } else if (file.startsWith('clients/android/')) {
-      runAndroid = true;
-    } else if (file === 'tests/e2e/mia-mvp-5-gates.mjs') {
-      runE2eMia = true;
-    } else if (file === 'package.json' || file === 'scripts/run-ci.mjs') {
-      runGates = true;
-      runUiSyntax = true;
-      runDagpipe = true;
-    }
+    const [root, module = ''] = file.split('/');
+    const facts = { file, root, module, directory: [root, module].join('/'), scriptPrefix: file.slice(0, file.indexOf('-') + 1) };
+    for (const flag of decide('ordered', facts, FILE_RULES)) flags.add(flag);
   }
-
-  const steps = [];
-  if (runAllRust) {
-    steps.push({ name: 'test:rust', cmd: 'pnpm', args: ['run', 'test:rust'] });
-  } else if (affectedCrates.size > 0) {
-    const pkgArgs = Array.from(affectedCrates).sort().flatMap((c) => ['-p', c]);
-    steps.push({ name: `test:rust(${Array.from(affectedCrates).sort().join(',')})`, cmd: 'cargo', args: ['test', ...pkgArgs] });
-  }
-  if (runGates) steps.push({ name: 'test:gates', cmd: 'pnpm', args: ['run', 'test:gates'] });
-  if (runDagpipe) steps.push({ name: 'dagpipe:validate', cmd: 'pnpm', args: ['run', 'dagpipe:validate'] });
-  if (runUiSyntax) steps.push({ name: 'test:ui:syntax', cmd: 'pnpm', args: ['run', 'test:ui:syntax'] });
-  if (runMacos) steps.push(buildMacosStep(opts.projectRoot, false));
-  if (runAndroid) steps.push(buildAndroidStep(opts.projectRoot));
-  if (runE2eMia) steps.push({ name: 'e2e:mia:rust', cmd: 'pnpm', args: ['run', 'e2e:mia:rust'] });
-
-  return steps;
+  const crates = [...flags].filter(flag => flag.startsWith('ha-')).sort();
+  const facts = { full, withRcc: opts.withRcc, rust: flags.has('rust'), packages: crates.length > 0,
+    gates: full || flags.has('gates'), dagpipe: full || flags.has('dagpipe'), ui: full || flags.has('ui'),
+    macos: full || flags.has('macos'), android: full || flags.has('android'), mia: flags.has('mia') };
+  const pnpm = name => ({ name, cmd: 'pnpm', args: ['run', name] });
+  const operators = {
+    rust: () => pnpm('test:rust'),
+    packages: () => ({ name: `test:rust(${crates.join(',')})`, cmd: 'cargo', args: ['test', ...crates.flatMap(c => ['-p', c])] }),
+    gates: () => pnpm('test:gates'),
+    dagpipe: () => pnpm('dagpipe:validate'),
+    ui: () => pnpm('test:ui:syntax'),
+    macos: () => buildMacosStep(opts.projectRoot, full),
+    android: () => buildAndroidStep(opts.projectRoot),
+    mia: () => pnpm('e2e:mia:rust'),
+    rcc: () => ({ name: 'e2e:real-rcc', cmd: 'node', args: ['tests/e2e/mia-mvp-real-rcc.mjs'] }),
+  };
+  return decide('all', facts, STEPS).flat().map(name => operators[name]());
 }
 
 const opts = parseArgs(process.argv.slice(2));
@@ -235,7 +229,7 @@ if (opts.mode !== 'full') {
     }
   }
 }
-const steps = opts.mode === 'full' ? planFullCi(opts) : planAffectedCi(changedFiles, opts);
+const steps = planCi(changedFiles, opts);
 
 console.log(`[ci] mode=${opts.mode}${opts.dryRun ? ' (dry-run)' : ''}`);
 if (opts.mode !== 'full') {
