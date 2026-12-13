@@ -264,6 +264,12 @@ async fn review_fixture(rt: &Arc<KernelRuntime>, ticket: Option<&ha_types::Ticke
         creator_id: Some("test:explicit".into()),
         ..Default::default()
     });
+    let (child, call) = reviewer(rt, &parent).await;
+    (parent, child, call)
+}
+
+async fn reviewer(rt: &Arc<KernelRuntime>, parent: &TaskSnapshot) -> (TaskSnapshot, ToolCall) {
+    let owner = "test:implicit";
     let child = create(rt, owner, TaskCreateInput {
         parent_task_id: Some(parent.task_id.clone()),
         creator_id: Some(owner.into()),
@@ -276,7 +282,7 @@ async fn review_fixture(rt: &Arc<KernelRuntime>, ticket: Option<&ha_types::Ticke
     }, &[]).await.unwrap();
     assert!(report.ok, "{}", report.output);
     let path = serde_json::from_str::<Value>(&report.output).unwrap()["reportPath"].clone();
-    (parent, child, ToolCall {
+    (child, ToolCall {
         call_id: "return".into(), name: "turn.end".into(),
         arguments: [
             ("summary".into(), json!("review done")),
@@ -368,6 +374,60 @@ async fn reviewer_losing_handoff_cas_cannot_publish_a_verdict() {
     let receipts = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts;
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].verdict, if ok.is_ok() { "ok" } else { "rejected" });
+}
+
+#[tokio::test]
+async fn released_wait_cannot_rewrite_the_same_turn() {
+    let root = Root::new();
+    let rt = root.runtime(None);
+    let owner = "test:implicit";
+    let task = create(&rt, owner, TaskCreateInput {
+        creator_id: Some(DEFAULT_CEO_AGENT_KEY.into()), ..Default::default()
+    });
+    let id = &task.task_id;
+    create(&rt, "child:implicit", TaskCreateInput {
+        parent_task_id: Some(id.clone()), creator_id: Some(owner.into()), ..Default::default()
+    });
+    let path = rt.store.journal_path(id);
+    task_acquire_lease_op(&rt.store, id, owner, task.owner_epoch, false).unwrap();
+    rt.store.append(&path, "task.started", [("holder".into(), json!(owner))].into()).unwrap();
+    let leased = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert!(leased.active_lease.is_some());
+    let end = |result: &str| ToolCall {
+        call_id: result.into(), name: "turn.end".into(),
+        arguments: [("summary".into(), json!("waiting")), ("deliveryOutcome".into(), json!(result))].into(),
+    };
+    let first = rt.handle_kernel_tool(id, &leased, owner, &end("handed_off"), &[]).await.unwrap();
+    assert!(first.ok, "{}", first.output);
+    let released = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert_eq!(released.owner_epoch, leased.owner_epoch);
+    assert!(released.active_lease.is_none());
+    let before = fs::read(&path).unwrap();
+    let retry = rt.handle_kernel_tool(id, &leased, owner, &end("verified_delivered"), &[]).await.unwrap();
+    assert!(!retry.ok, "{}", retry.output);
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn approved_version_cannot_cover_new_self_edits() {
+    let root = Root::new();
+    let rt = root.runtime(None);
+    let (parent, child, call) = review_fixture(&rt, None).await;
+    let result = rt.handle_kernel_tool(&child.task_id, &child, "test:implicit", &call, &[]).await.unwrap();
+    assert!(result.ok, "{}", result.output);
+    let id = &parent.task_id;
+    let approved = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert!(rt.check_review_receipt_gate(id).unwrap().is_some());
+    let close = ToolCall {
+        call_id: "close".into(), name: "task.close".into(),
+        arguments: [("summary".into(), json!("done")), ("deliveryOutcome".into(), json!("verified_delivered"))].into(),
+    };
+    let changes = [ha_types::FileChangeRecord {path: "src/lib.rs".into(), added: 1, removed: 0, diff: None}];
+    let result = rt.handle_kernel_tool(id, &approved, "test:explicit", &close, &changes).await.unwrap();
+    assert!(!result.ok, "{}", result.output);
+    let current = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert_ne!(current.stage, Some(TaskStage::Closed));
+    assert!(!rt.store.replay(&rt.store.journal_path(id)).iter().any(|e| e.kind == "task.closed"));
 }
 
 #[tokio::test]
@@ -623,6 +683,10 @@ async fn run(rt: &Arc<KernelRuntime>, id: &str) -> Vec<Value> {
 }
 
 async fn plain_text(listener: TcpListener) {
+    respond(listener, "text/event-stream", "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"plain reply\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n").await;
+}
+
+async fn respond(listener: TcpListener, content_type: &str, body: &str) {
     let mut socket = BufReader::new(listener.accept().await.unwrap().0);
     let mut size = None;
     loop {
@@ -639,9 +703,35 @@ async fn plain_text(listener: TcpListener) {
         .read_exact(&mut vec![0; size.unwrap()])
         .await
         .unwrap();
-    let body = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"plain reply\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
-    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
     socket.write_all(reply.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn committed_review_stops_batch_even_when_publication_fails() {
+    let root = Root::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rt = root.runtime(Some(format!("http://{}", listener.local_addr().unwrap())));
+    let (parent, child, end) = review_fixture(&rt, None).await;
+    let path = rt.store.journal_path(&parent.task_id);
+    let saved = make_read_only(&path);
+    let report = end.arguments["reportPath"].as_str().unwrap();
+    let before = fs::read(report).unwrap();
+    let body = json!({"status":"completed","output":[
+        {"type":"function_call","call_id":"end","name":"turn.end","arguments":json!(end.arguments).to_string()},
+        {"type":"function_call","call_id":"late","name":"review.write_report","arguments":json!({"content":"# Replacement review\nFiles changed. Gate 1 failed, Gate 2 failed. Verdict: rejected."}).to_string()}
+    ]}).to_string();
+    tokio::join!(respond(listener, "application/json", &body), run(&rt, &child.task_id));
+    fs::set_permissions(path, saved).unwrap();
+    let entries = rt.store.replay(&rt.store.journal_path(&child.task_id));
+    assert!(entries.iter().any(|e| e.kind == "task.handoff"));
+    assert!(entries.iter().any(|e| e.kind == "tool.result" && e.data["name"] == "turn.end" && e.data["ok"] == false));
+    assert_eq!(entries.iter().filter(|e| e.kind == "review.report_written").count(), 1);
+    assert_eq!(fs::read(report).unwrap(), before);
+    let handed = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+    let resumed = rt.handle_kernel_tool(&child.task_id, &handed, "test:implicit", &end, &[]).await.unwrap();
+    assert!(resumed.ok, "{}", resumed.output);
+    assert_eq!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.len(), 1);
 }
 
 async fn http_reply(owner: &str, kind: Option<TaskKind>) {
@@ -697,7 +787,11 @@ async fn agy_cannot_close_unverified_engineering_work() {
     // Scope the CLI override to this exact test in a separate process.
     if std::env::var_os("HA_CLOSURE_CHILD").is_none() {
         let cli = root.0.join("agy");
-        fs::write(&cli, "#!/bin/sh\ncat >/dev/null\necho '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"AGY reply\"}}'\n").unwrap();
+        fs::write(&cli, r#"#!/bin/sh
+cat >/dev/null
+echo '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"src/change.rs"}}}}'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"AGY reply"}}'
+"#).unwrap();
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -721,6 +815,32 @@ async fn agy_cannot_close_unverified_engineering_work() {
         .unwrap(),
     )
     .unwrap();
+    let approved = create(&rt, DEFAULT_CEO_AGENT_KEY, TaskCreateInput {
+        provider_id: Some("fixture-agy".into()), task_kind: Some(TaskKind::Work), ..Default::default()
+    });
+    let id = &approved.task_id;
+    rt.store.append(&rt.store.journal_path(id), "task.updated",
+        [("deliveryOutcome".into(), json!("verified_delivered"))].into()).unwrap();
+    let (child, end) = reviewer(&rt, &approved).await;
+    let result = rt.handle_kernel_tool(&child.task_id, &child, "test:implicit", &end, &[]).await.unwrap();
+    assert!(result.ok, "{}", result.output);
+    assert!(rt.check_review_receipt_gate(id).unwrap().is_some());
+    run(&rt, id).await;
+    let edited = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert_eq!(edited.delivery_version, approved.delivery_version + 1);
+    assert_ne!(edited.stage, Some(TaskStage::Closed));
+    assert_eq!(edited.checkpoint.as_ref().unwrap().outcome, "failed");
+    assert!(rt.check_review_receipt_gate(id).is_err());
+    // Replay the reopen event without dispatching another editing CLI turn.
+    rt.store.append(&rt.store.journal_path(id), "task.reopened",
+        [("reopenedBy".into(), json!(DEFAULT_CEO_AGENT_KEY))].into()).unwrap();
+    drop(rt);
+    let rt = root.runtime(Some(format!("http://{}", listener.local_addr().unwrap())));
+    assert!(rt.check_review_receipt_gate(id).is_err());
+    let (child, end) = reviewer(&rt, &edited).await;
+    let result = rt.handle_kernel_tool(&child.task_id, &child, "test:implicit", &end, &[]).await.unwrap();
+    assert!(result.ok, "{}", result.output);
+    assert!(rt.check_review_receipt_gate(id).unwrap().is_some());
     let waiting = create(
         &rt,
         DEFAULT_CEO_AGENT_KEY,

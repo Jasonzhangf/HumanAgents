@@ -249,24 +249,9 @@ impl KernelRuntime {
         let (code, description, may_fail) = phase.policy();
         let mut message = format!("{description}，本轮已中止：{err}");
         if may_fail {
-            // turn_return_snapshot reads the authoritative journal, including
-            // the lease acquired after the loop's pre-start snapshot.
-            let write = self
-                .store
-                .with_task_journal(task_id, |journal| {
-                    let current = self.turn_return_snapshot(task_id, snap, holder)?;
-                    if !tool_turn_still_running(&current) {
-                        return Ok(false);
-                    }
-                    let failure = BTreeMap::from([
-                        ("code".into(), json!(code)),
-                        ("message".into(), json!(message)),
-                        ("retryable".into(), json!(false)),
-                    ]);
-                    journal.append(&journal.journal_path(task_id), "task.failed", failure)?;
-                    Ok::<_, KernelError>(true)
-                })
-                .flatten();
+            let write = self.record_authorized_failure(
+                crate::review_gate::TurnFailureAuthority::Running(snap, holder), code, &message,
+            );
             match write {
                 Ok(true) => {}
                 Ok(false) | Err(KernelError::CasConflict { .. }) => {
@@ -558,8 +543,11 @@ impl KernelRuntime {
                         .and_then(|v| v.as_str())
                         .unwrap_or(task_id)
                         == task_id;
-                    if kernel_tr.ok && ha_config::should_tool_end_turn(&call.name, target_is_self) {
-                        turn_ended = true;
+                    if ha_config::should_tool_end_turn(&call.name, target_is_self) {
+                        // A handoff can commit before publication of its receipt fails.
+                        // Only a rejection with a live original lease may continue.
+                        turn_ended = kernel_tr.ok || !self.turn_return_snapshot(task_id, snap, holder)
+                            .is_ok_and(|current| tool_turn_still_running(&current));
                     }
                     kernel_tr
                 } else {

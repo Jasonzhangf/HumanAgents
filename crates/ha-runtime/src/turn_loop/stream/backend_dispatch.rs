@@ -11,6 +11,7 @@ impl KernelRuntime {
         changes: &[FileChangeRecord],
     ) {
         use ha_operators::fsm::object_coupling_table::OutputEffect::*;
+        use crate::review_gate::TurnFailureAuthority::{Checkpoint, Running};
         let id = &snap.task_id;
         if effect == RecordOnly {
             return;
@@ -24,18 +25,28 @@ impl KernelRuntime {
                 return;
             }
         };
+        let report = |authority, code: &str, message: &str| {
+            let detail = match self.record_authorized_failure(authority, code, message) {
+                Ok(true) => message.to_owned(),
+                Ok(false) => format!("{message}。原轮次已结束，保留当前状态。"),
+                Err(err) => format!("{message}。无法登记原轮次失败，原因是 {err}"),
+            };
+            self.broadcast_update("task.state_anomaly", json!({
+                "taskId": id, "reason": code, "message": detail,
+            }));
+        };
         let summary: String = text.chars().take(240).collect();
         let close_actor = match effect {
             ReturnToCreator => {
                 if let Err(err) = self.finish_delegated_turn(
                     &authorized, holder, &summary, text, process, changes,
                 ) {
-                    self.report_turn_failure(id, "turn.return_failed", &err);
+                    report(Running(&authorized, holder), "turn.return_failed", &err);
                 }
                 return;
             }
             RequireExit { .. } => {
-                self.report_turn_failure(id, "missing_exit_contract", "输出缺少执行权接收方。");
+                report(Running(&authorized, holder), "missing_exit_contract", "输出缺少执行权接收方。");
                 return;
             }
             CloseAsHolder => Some(holder),
@@ -43,18 +54,18 @@ impl KernelRuntime {
             RecordOnly | WaitForDelegations { .. } | DisplayShared | WaitForTimer => None,
         };
         let admission = close_actor.map(|_| self.admit_task_close(
-            &authorized, true, "succeeded", authorized.delivery_outcome,
+            &authorized, true, "succeeded", authorized.delivery_outcome, !changes.is_empty(),
         )).transpose();
         let outcome = if admission.is_ok() { "succeeded" } else { "failed" };
         let result = self.store.with_task_journal(id, |journal| {
-            let current = self.turn_return_snapshot(id, &authorized, holder)?;
+            Self::require_admitted_snapshot(journal, &authorized)?;
             commit_checkpoint(journal, id, CommitCheckpointInput {
                 outcome: outcome.into(),
                 summary: summary.clone(),
-                turn_count: current.turn_count,
+                turn_count: authorized.turn_count,
                 compressed: Some(CompressedCheckpoint {
                     summary: summary.clone(),
-                    purpose: Some(current.title),
+                    purpose: Some(authorized.title.clone()),
                     process: Some(process.into()),
                     result: Some(text.into()),
                     key_facts: Vec::new(),
@@ -68,14 +79,8 @@ impl KernelRuntime {
         }).and_then(|result| result);
         let committed = match result {
             Ok(value) => value,
-            Err(err @ ha_types::KernelError::CasConflict { .. }) => {
-                self.broadcast_update("task.state_anomaly", json!({
-                    "taskId": id, "reason": "stale_turn", "message": err.to_string()
-                }));
-                return;
-            }
             Err(err) => {
-                self.report_checkpoint_failure(id, &err);
+                report(Running(&authorized, holder), "checkpoint.write_failed", &err.to_string());
                 return;
             }
         };
@@ -85,12 +90,12 @@ impl KernelRuntime {
             eprintln!("checkpoint index {id}: {err}");
         }
         if let Err(err) = admission {
-            self.report_turn_failure(id, "task.close_failed", &err);
+            report(Checkpoint(&committed), "task.close_failed", &err);
             return;
         }
         if let Some(actor) = close_actor {
             if let Err(err) = self.commit_admitted_close(&committed, actor, outcome, &summary) {
-                self.report_turn_failure(id, "task.close_failed", &err);
+                report(Checkpoint(&committed), "task.close_failed", &err);
             }
             return;
         }

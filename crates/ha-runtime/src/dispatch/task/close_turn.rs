@@ -25,22 +25,21 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             "没有 summary 不可以停止/关闭任务：调用 task.close 必须提供非空 summary（说明目标、过程与结果），以写入最终 checkpoint 并推进显式会话总结。",
         )
     })?;
-    let target_snap_owned = if tid != ctx.task_id {
-        Some(
-            ctx.rt
-                .get_task(tid)
-                .ok_or_else(|| {
-                    ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                        &format!("unknown task: {tid}"),
-                    )
-                })?
-                .snapshot,
+    let current = ctx.rt.store.rebuild_task_snapshot(tid).ok_or_else(|| {
+        ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+            &format!("unknown task: {tid}"),
         )
-    } else {
-        None
-    };
-    let target_snap = target_snap_owned.as_ref().unwrap_or(ctx.snap);
+    })?;
+    // A standalone task.close has its own actor authority. A close from a
+    // leased turn must also belong to that turn, including after release.
+    if tid == ctx.task_id && (ctx.snap.active_lease.is_some()
+        || current.active_lease.is_some() || ctx.snap.owner_epoch != current.owner_epoch)
+    {
+        crate::KernelRuntime::validate_turn_authority(&current, ctx.snap, ctx.holder)
+            .map_err(|e| e.to_string())?;
+    }
+    let target_snap = &current;
     let parsed_delivery_outcome = parse_delivery_outcome(ctx.args.trimmed("deliveryOutcome"))?;
     let effective_delivery_outcome = if outcome == "succeeded" {
         parsed_delivery_outcome.or(target_snap.delivery_outcome)
@@ -49,6 +48,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     };
     let verified_review_receipt_id = ctx.rt.admit_task_close(
         target_snap, tid == ctx.task_id, outcome, effective_delivery_outcome,
+        tid == ctx.task_id && !ctx.turn_file_changes.is_empty(),
     )?;
     close_task(ctx, target_snap, outcome, raw_summary, effective_delivery_outcome, verified_review_receipt_id)
 }
@@ -101,6 +101,7 @@ impl crate::KernelRuntime {
         closing_self: bool,
         outcome: &str,
         delivery: Option<ha_types::DeliveryOutcome>,
+        pending_edits: bool,
     ) -> Result<Option<String>, String> {
     let tid = target_snap.task_id.as_str();
     let is_self_shared_main_session = closing_self && Self::is_shared_main_session_task(target_snap);
@@ -155,8 +156,8 @@ impl crate::KernelRuntime {
                 ),
             ));
         }
-        self.evaluate_task_delivery_acceptance(
-            tid, ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded, delivery,
+        self.evaluate_snapshot_delivery(
+            target_snap, ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded, delivery, pending_edits,
         ).into_result().map(|receipt| receipt.map(|r| r.receipt_id))
     }
 
@@ -169,7 +170,7 @@ impl crate::KernelRuntime {
         outcome: &str,
         summary: &str,
     ) -> Result<(), String> {
-        self.admit_task_close(snap, true, outcome, snap.delivery_outcome)?;
+        self.admit_task_close(snap, true, outcome, snap.delivery_outcome, false)?;
         self.commit_admitted_close(snap, actor, outcome, summary)
     }
 
@@ -182,6 +183,7 @@ impl crate::KernelRuntime {
     ) -> Result<(), String> {
         let tid = &snap.task_id;
         self.commit_turn_transition(tid, |journal| {
+            Self::require_admitted_snapshot(journal, snap)?;
             ha_operators::task_ops::task_close_at_snapshot_op(
                 journal, snap, actor, &[], outcome, Some(summary), snap.delivery_outcome,
             )
@@ -231,19 +233,19 @@ fn close_task(
         ));
     }
     let fc = if tid == ctx.task_id { ctx.turn_file_changes } else { &[] };
-    ctx.rt.commit_terminal_summary(
-        tid, outcome, raw_summary, "完成本轮收口校验并执行 task.close 交付关闭", fc,
-    ).map_err(|e| e.to_string())?;
-    match task_close_with_delivery_op(
-        &ctx.rt.store,
-        tid,
-        ctx.holder,
-        close_roles,
-        outcome,
-        Some(raw_summary),
-        effective_delivery_outcome,
-    ) {
-        Ok(s) => {
+    let closed = ctx.rt.store.with_task_journal(tid, |journal| {
+        crate::KernelRuntime::require_admitted_snapshot(journal, target_snap)?;
+        let checkpoint = crate::KernelRuntime::commit_terminal_summary(
+            journal, target_snap, outcome, raw_summary, "完成本轮收口校验并执行 task.close 交付关闭", fc,
+        )?;
+        let closed = task_close_with_delivery_op(
+            journal, tid, ctx.holder, close_roles, outcome, Some(raw_summary), effective_delivery_outcome,
+        )?;
+        Ok((closed, checkpoint.summary))
+    }).flatten();
+    match closed {
+        Ok((s, summary)) => {
+            ctx.rt.emit_explicit_session_summary_if_top_level(tid, &summary);
             ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
             ctx.rt.record_dispatch_event(
                 tid, None, None, ctx.holder, None, None, None, "task.close", outcome,
