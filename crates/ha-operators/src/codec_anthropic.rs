@@ -340,6 +340,9 @@ pub(crate) async fn anthropic_codec_op(
         |raw| {
             let evt = serde_json::from_str(raw)
                 .map_err(|e| crate::stream_fold_op::invalid(e.to_string()))?;
+            if raw_anthropic_event_is_first_response(&evt) {
+                first_response.notify();
+            }
             let events = acc.fold_sse_event(&evt, &wire_to_internal)?;
             if events
                 .iter()
@@ -358,6 +361,36 @@ pub(crate) async fn anthropic_codec_op(
             on_event(completed);
         }
         Err(err) => crate::emit_error(err, on_event),
+    }
+}
+
+fn raw_anthropic_event_is_first_response(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("content_block_start") => event
+            .get("content_block")
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+            .is_some_and(|block| {
+                block.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                    && block.get("name").and_then(Value::as_str).is_some_and(|name| !name.is_empty())
+            }),
+        Some("content_block_delta") => event
+            .get("delta")
+            .is_some_and(|delta| match delta.get("type").and_then(Value::as_str) {
+                Some("text_delta") => delta
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                Some("thinking_delta") => delta
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                Some("input_json_delta") => delta
+                    .get("partial_json")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                _ => false,
+            }),
+        _ => false,
     }
 }
 

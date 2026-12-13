@@ -2,6 +2,7 @@ use ha_operators::invoke_model_codec;
 use ha_types::{
     MessageRole, ModelEndpointConfig, ModelEvent, ModelMessage, ModelRequest, ProviderProtocol,
 };
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -13,9 +14,56 @@ fn sse(protocol: ProviderProtocol, text: &str) -> String {
             "event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"{text}\"}}\n\n"
         ),
         ProviderProtocol::Anthropic => format!(
-            "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n"
+            "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n"
         ),
     }
+}
+
+fn terminal_sse(protocol: ProviderProtocol, tool_call: bool) -> String {
+    match (protocol, tool_call) {
+        (ProviderProtocol::Responses | ProviderProtocol::CodexResponses, _) => {
+            let response = if tool_call {
+                json!({
+                    "type": "response.completed",
+                    "response": {
+                        "status": "completed",
+                        "output": [{
+                            "type": "function_call",
+                            "status": "completed",
+                            "id": "fc1",
+                            "call_id": "call1",
+                            "name": "exec_command",
+                            "arguments": "{\"command\":\"pwd\"}"
+                        }],
+                        "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+                    }
+                })
+            } else {
+                json!({
+                    "type": "response.completed",
+                    "response": {
+                        "status": "completed",
+                        "output": [{
+                            "type": "message",
+                            "status": "completed",
+                            "content": [{"type": "output_text", "text": "answer"}]
+                        }],
+                        "output_text": "answer",
+                        "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+                    }
+                })
+            };
+            format!("event: response.completed\ndata: {}\n\n", response)
+        }
+        (ProviderProtocol::Anthropic, tool_call) => format!(
+            "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{}\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":1}}}}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n",
+            if tool_call { "tool_use" } else { "end_turn" }
+        ),
+    }
+}
+
+fn anthropic_message_start() -> &'static str {
+    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test-model\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n"
 }
 
 async fn run_http_case(
@@ -29,15 +77,27 @@ async fn run_http_case(
 ) -> (Vec<ModelEvent>, bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let tool_stream = prelude.contains("function_call") || prelude.contains("tool_use");
     let response = if streaming {
-        sse(protocol, "answer")
+        if tool_stream {
+            String::new()
+        } else if protocol == ProviderProtocol::Anthropic {
+            format!(
+                "{}event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n{}event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n{}",
+                anthropic_message_start(),
+                sse(protocol, "answer"),
+                terminal_sse(protocol, false),
+            )
+        } else {
+            format!("{}{}", sse(protocol, "answer"), terminal_sse(protocol, false))
+        }
     } else {
         match protocol {
             ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
-                r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}"#.into()
+                r#"{"id":"resp_test","object":"response","status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"answer"}]}],"output_text":"answer","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}"#.into()
             }
             ProviderProtocol::Anthropic => {
-                r#"{"content":[{"type":"text","text":"answer"}]}"#.into()
+                r#"{"id":"msg_test","type":"message","role":"assistant","model":"test-model","content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#.into()
             }
         }
     };
@@ -85,6 +145,9 @@ async fn run_http_case(
             })
             .await
             .unwrap();
+        if streaming && tool_stream && protocol == ProviderProtocol::Anthropic {
+            socket.write_all(anthropic_message_start().as_bytes()).await.unwrap();
+        }
         socket.write_all(prelude.as_bytes()).await.unwrap();
         let mut peer_close_probe = [0_u8; 1];
         let cancelled_before_response = tokio::select! {
@@ -103,6 +166,9 @@ async fn run_http_case(
         }
         if !continuation.is_empty() {
             let _ = socket.write_all(continuation.as_bytes()).await;
+        }
+        if streaming && tool_stream {
+            let _ = socket.write_all(terminal_sse(protocol, true).as_bytes()).await;
         }
         socket.shutdown().await.unwrap();
         (response_write_succeeded, false)
@@ -159,7 +225,10 @@ async fn both_protocols_ignore_pre_response_empty_events_and_cancel_at_deadline(
             protocol,
             true,
             80,
-            ": keep-alive\n\nevent: response.created\ndata: {}\n\n",
+            match protocol {
+                ProviderProtocol::Responses | ProviderProtocol::CodexResponses => ": keep-alive\n\nevent: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_test\",\"status\":\"in_progress\"}}\n\n",
+                ProviderProtocol::Anthropic => ": keep-alive\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\n",
+            },
             140,
             0,
             "",
