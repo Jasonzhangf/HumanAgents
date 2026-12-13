@@ -41,7 +41,11 @@ impl<'a> KernelToolCtx<'a> {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| {
                 let p = ha_types::project_id_from_agent_key(self.holder);
-                if p.is_empty() { DEFAULT_GLOBAL_PROJECT_ID } else { p }
+                if p.is_empty() {
+                    DEFAULT_GLOBAL_PROJECT_ID
+                } else {
+                    p
+                }
             })
     }
 }
@@ -50,7 +54,8 @@ pub(super) fn ok_json(val: impl Serialize) -> Result<String, String> {
     Ok(serde_json::to_string(&val).unwrap_or_else(|_| "{}".into()))
 }
 
-pub(super) type BoxToolFuture<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
+pub(super) type BoxToolFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
 
 #[derive(Clone, Copy)]
 pub(super) enum KernelToolHandler {
@@ -67,84 +72,362 @@ struct KernelToolRouteRow {
     pub handler: KernelToolHandler,
 }
 
-const fn kt_row(tool: &'static str, guard: &'static str, handler: KernelToolHandler) -> KernelToolRouteRow {
-    KernelToolRouteRow { tool, guard, handler }
+const fn kt_row(
+    tool: &'static str,
+    guard: &'static str,
+    handler: KernelToolHandler,
+) -> KernelToolRouteRow {
+    KernelToolRouteRow {
+        tool,
+        guard,
+        handler,
+    }
 }
 
 // @table:routes protocol=kernel_tool module=dispatch
 const KERNEL_TOOL_DISPATCH_TABLE: &[KernelToolRouteRow] = &[
     // Unified Swarm orchestration primitives (4 canonical + legacy aliases below)
-    kt_row("swarm.spawn", "explicit_or_ceo_target_only", Async(task_create::op_task_create)),
-    kt_row("swarm.send", "explicit_coalesce_only", Async(escalation_comm::op_swarm_send)),
-    kt_row("swarm.list", "readonly_query", Sync(context_memory::op_swarm_list)),
-    kt_row("swarm.read", "scoped_read", Sync(context_memory::op_swarm_read)),
+    kt_row(
+        "swarm.spawn",
+        "explicit_or_ceo_target_only",
+        Async(task_create::op_task_create),
+    ),
+    kt_row(
+        "swarm.send",
+        "explicit_coalesce_only",
+        Async(escalation_comm::op_swarm_send),
+    ),
+    kt_row(
+        "swarm.list",
+        "readonly_query",
+        Sync(context_memory::op_swarm_list),
+    ),
+    kt_row(
+        "swarm.read",
+        "scoped_read",
+        Sync(context_memory::op_swarm_read),
+    ),
     // Task lifecycle, planning, review & turn end (9)
-    kt_row("task.create", "explicit_or_ceo_target_only", Async(task_create::op_task_create)),
-    kt_row("task.inspect", "scoped_read", Sync(task_mutate::op_task_inspect)),
-    kt_row("task.handoff", "owner_epoch_cas", Sync(task_mutate::op_task_handoff)),
-    kt_row("task.resume", "live_or_paused_only", Sync(task_mutate::op_task_resume)),
-    kt_row("task.update", "non_closed_only", Async(task_mutate::op_task_update)),
-    kt_row("plan.update", "live_task_only", Sync(task_mutate::op_plan_update)),
-    kt_row("task.close", "no_live_subtasks", Sync(task_close_turn::op_task_close)),
-    kt_row("review.write_report", "review_md_contract", Sync(task_close_turn::op_review_write_report)),
-    kt_row("turn.end", "turn_end_authority_conservation", Sync(task_close_turn::op_turn_end)),
+    kt_row(
+        "task.create",
+        "explicit_or_ceo_target_only",
+        Async(task_create::op_task_create),
+    ),
+    kt_row(
+        "task.inspect",
+        "scoped_read",
+        Sync(task_mutate::op_task_inspect),
+    ),
+    kt_row(
+        "task.handoff",
+        "owner_epoch_cas",
+        Sync(task_mutate::op_task_handoff),
+    ),
+    kt_row(
+        "task.resume",
+        "live_or_paused_only",
+        Sync(task_mutate::op_task_resume),
+    ),
+    kt_row(
+        "task.update",
+        "non_closed_only",
+        Async(task_mutate::op_task_update),
+    ),
+    kt_row(
+        "task.accept",
+        "manager_current_delivery_only",
+        Sync(task_mutate::op_task_accept),
+    ),
+    kt_row(
+        "task.reject",
+        "manager_current_delivery_only",
+        Sync(task_mutate::op_task_reject),
+    ),
+    kt_row(
+        "plan.update",
+        "live_task_only",
+        Sync(task_mutate::op_plan_update),
+    ),
+    kt_row(
+        "task.close",
+        "no_live_subtasks",
+        Sync(task_close_turn::op_task_close),
+    ),
+    kt_row(
+        "review.write_report",
+        "review_md_contract",
+        Sync(task_close_turn::op_review_write_report),
+    ),
+    kt_row(
+        "turn.end",
+        "turn_end_authority_conservation",
+        Sync(task_close_turn::op_turn_end),
+    ),
     // Ticket & Bug ERP (9)
-    kt_row("ticket.create", "project_scoped", Async(ticket_bug::op_ticket_create)),
-    kt_row("ticket.list", "readonly_query", Sync(ticket_bug::op_ticket_list)),
-    kt_row("ticket.update", "ticket_holder_only", Sync(ticket_bug::op_ticket_update)),
-    kt_row("ticket.resolve", "ticket_resolve_guard", Sync(ticket_bug::op_ticket_resolve)),
-    kt_row("ticket.reject", "active_ticket_only", Sync(ticket_bug::op_ticket_reject)),
-    kt_row("bug.search", "readonly_query", Sync(ticket_bug::op_bug_search)),
-    kt_row("bug.create", "project_scoped", Sync(ticket_bug::op_bug_create)),
-    kt_row("bug.reopen", "clears_stale_resolution", Sync(ticket_bug::op_bug_reopen)),
-    kt_row("bug.update", "no_active_tickets_on_close", Sync(ticket_bug::op_bug_update)),
+    kt_row(
+        "ticket.create",
+        "project_scoped",
+        Async(ticket_bug::op_ticket_create),
+    ),
+    kt_row(
+        "ticket.list",
+        "readonly_query",
+        Sync(ticket_bug::op_ticket_list),
+    ),
+    kt_row(
+        "ticket.update",
+        "ticket_holder_only",
+        Sync(ticket_bug::op_ticket_update),
+    ),
+    kt_row(
+        "ticket.resolve",
+        "ticket_resolve_guard",
+        Sync(ticket_bug::op_ticket_resolve),
+    ),
+    kt_row(
+        "ticket.reject",
+        "active_ticket_only",
+        Sync(ticket_bug::op_ticket_reject),
+    ),
+    kt_row(
+        "bug.search",
+        "readonly_query",
+        Sync(ticket_bug::op_bug_search),
+    ),
+    kt_row(
+        "bug.create",
+        "project_scoped",
+        Sync(ticket_bug::op_bug_create),
+    ),
+    kt_row(
+        "bug.reopen",
+        "clears_stale_resolution",
+        Sync(ticket_bug::op_bug_reopen),
+    ),
+    kt_row(
+        "bug.update",
+        "no_active_tickets_on_close",
+        Sync(ticket_bug::op_bug_update),
+    ),
     // Patrol & timers (10)
-    kt_row("timer.schedule", "bounded_timer", Sync(patrol_timer::op_timer_schedule)),
-    kt_row("patrol.status", "readonly_query", Sync(patrol_timer::op_patrol_status)),
-    kt_row("patrol.silence", "extend_only_min_300s", Sync(patrol_timer::op_patrol_silence)),
-    kt_row("patrol.subscribe", "project_scoped", Sync(patrol_timer::op_patrol_subscribe)),
-    kt_row("patrol.unsubscribe", "project_scoped", Sync(patrol_timer::op_patrol_unsubscribe)),
-    kt_row("patrol.create", "project_scoped", Sync(patrol_timer::op_patrol_create)),
-    kt_row("patrol.list", "readonly_query", Sync(patrol_timer::op_patrol_list)),
-    kt_row("patrol.update", "project_scoped", Sync(patrol_timer::op_patrol_update)),
-    kt_row("patrol.delete", "project_scoped", Sync(patrol_timer::op_patrol_delete)),
-    kt_row("patrol.trigger", "patrol_fsm_gate", Sync(patrol_timer::op_patrol_trigger)),
+    kt_row(
+        "timer.schedule",
+        "bounded_timer",
+        Sync(patrol_timer::op_timer_schedule),
+    ),
+    kt_row(
+        "patrol.status",
+        "readonly_query",
+        Sync(patrol_timer::op_patrol_status),
+    ),
+    kt_row(
+        "patrol.silence",
+        "extend_only_min_300s",
+        Sync(patrol_timer::op_patrol_silence),
+    ),
+    kt_row(
+        "patrol.subscribe",
+        "project_scoped",
+        Sync(patrol_timer::op_patrol_subscribe),
+    ),
+    kt_row(
+        "patrol.unsubscribe",
+        "project_scoped",
+        Sync(patrol_timer::op_patrol_unsubscribe),
+    ),
+    kt_row(
+        "patrol.create",
+        "project_scoped",
+        Sync(patrol_timer::op_patrol_create),
+    ),
+    kt_row(
+        "patrol.list",
+        "readonly_query",
+        Sync(patrol_timer::op_patrol_list),
+    ),
+    kt_row(
+        "patrol.update",
+        "project_scoped",
+        Sync(patrol_timer::op_patrol_update),
+    ),
+    kt_row(
+        "patrol.delete",
+        "project_scoped",
+        Sync(patrol_timer::op_patrol_delete),
+    ),
+    kt_row(
+        "patrol.trigger",
+        "patrol_fsm_gate",
+        Sync(patrol_timer::op_patrol_trigger),
+    ),
     // Escalation, approval & inter-agent comm (10)
-    kt_row("qqbot.send", "configured_channel_only", Async(escalation_comm::op_qqbot_send)),
-    kt_row("permission.request", "routes_to_explicit_or_human", Sync(escalation_comm::op_permission_request)),
-    kt_row("approval.approve", "human_channel_for_human_only", Async(escalation_comm::op_approval_decision)),
-    kt_row("approval.reject", "preserves_contract_for_manager", Async(escalation_comm::op_approval_decision)),
-    kt_row("approval.escalate", "requires_existing_approval", Async(escalation_comm::op_approval_decision)),
-    kt_row("comm.inbox", "readonly_query", Sync(escalation_comm::op_comm_inbox)),
-    kt_row("comm.send", "explicit_coalesce_only", Async(escalation_comm::op_comm_send)),
-    kt_row("user.reply", "same_channel_reply", Sync(escalation_comm::op_user_reply)),
-    kt_row("ask.user", "active_ceo_node_only", Sync(escalation_comm::op_ask_user)),
-    kt_row("ask.agent", "routes_to_creator_only", Sync(escalation_comm::op_ask_agent)),
+    kt_row(
+        "qqbot.send",
+        "configured_channel_only",
+        Async(escalation_comm::op_qqbot_send),
+    ),
+    kt_row(
+        "permission.request",
+        "routes_to_explicit_or_human",
+        Sync(escalation_comm::op_permission_request),
+    ),
+    kt_row(
+        "approval.approve",
+        "human_channel_for_human_only",
+        Async(escalation_comm::op_approval_decision),
+    ),
+    kt_row(
+        "approval.reject",
+        "preserves_contract_for_manager",
+        Async(escalation_comm::op_approval_decision),
+    ),
+    kt_row(
+        "approval.escalate",
+        "requires_existing_approval",
+        Async(escalation_comm::op_approval_decision),
+    ),
+    kt_row(
+        "comm.inbox",
+        "readonly_query",
+        Sync(escalation_comm::op_comm_inbox),
+    ),
+    kt_row(
+        "comm.send",
+        "explicit_coalesce_only",
+        Async(escalation_comm::op_comm_send),
+    ),
+    kt_row(
+        "user.reply",
+        "same_channel_reply",
+        Sync(escalation_comm::op_user_reply),
+    ),
+    kt_row(
+        "ask.user",
+        "active_ceo_node_only",
+        Sync(escalation_comm::op_ask_user),
+    ),
+    kt_row(
+        "ask.agent",
+        "routes_to_creator_only",
+        Sync(escalation_comm::op_ask_agent),
+    ),
     // Context, checkpoints, inbox, workspace, policy & memory (14)
-    kt_row("scope.status", "readonly_query", Sync(context_memory::op_scope_status)),
-    kt_row("policy.manage", "explicit_or_ceo_policy", Sync(context_memory::op_policy_manage)),
-    kt_row("inbox.list", "readonly_query", Sync(context_memory::op_inbox_list)),
-    kt_row("inbox.claim", "inbox_fsm_claim", Sync(context_memory::op_inbox_claim)),
-    kt_row("inbox.complete", "inbox_fsm_complete", Sync(context_memory::op_inbox_complete)),
-    kt_row("board.read", "readonly_query", Sync(context_memory::op_board_read)),
-    kt_row("session.list", "readonly_query", Sync(context_memory::op_session_list)),
-    kt_row("checkpoint.search", "readonly_query", Sync(context_memory::op_checkpoint_search)),
-    kt_row("checkpoint.edit", "active_task_only", Sync(context_memory::op_checkpoint_edit)),
-    kt_row("checkpoint.prune", "active_task_only", Sync(context_memory::op_checkpoint_prune)),
-    kt_row("checkpoint.read", "scoped_read", Sync(context_memory::op_checkpoint_read)),
-    kt_row("workspace.create", "explicit_project_registration", Async(context_memory::op_workspace_create)),
-    kt_row("memory.commit_default", "memory_root_only", Sync(context_memory::op_memory_commit_default)),
-    kt_row("memory.propose_approval", "human_approve_required", Sync(context_memory::op_memory_propose_approval)),
+    kt_row(
+        "scope.status",
+        "readonly_query",
+        Sync(context_memory::op_scope_status),
+    ),
+    kt_row(
+        "policy.manage",
+        "explicit_or_ceo_policy",
+        Sync(context_memory::op_policy_manage),
+    ),
+    kt_row(
+        "inbox.list",
+        "readonly_query",
+        Sync(context_memory::op_inbox_list),
+    ),
+    kt_row(
+        "inbox.claim",
+        "inbox_fsm_claim",
+        Sync(context_memory::op_inbox_claim),
+    ),
+    kt_row(
+        "inbox.complete",
+        "inbox_fsm_complete",
+        Sync(context_memory::op_inbox_complete),
+    ),
+    kt_row(
+        "board.read",
+        "readonly_query",
+        Sync(context_memory::op_board_read),
+    ),
+    kt_row(
+        "session.list",
+        "readonly_query",
+        Sync(context_memory::op_session_list),
+    ),
+    kt_row(
+        "checkpoint.search",
+        "readonly_query",
+        Sync(context_memory::op_checkpoint_search),
+    ),
+    kt_row(
+        "checkpoint.edit",
+        "active_task_only",
+        Sync(context_memory::op_checkpoint_edit),
+    ),
+    kt_row(
+        "checkpoint.prune",
+        "active_task_only",
+        Sync(context_memory::op_checkpoint_prune),
+    ),
+    kt_row(
+        "checkpoint.read",
+        "scoped_read",
+        Sync(context_memory::op_checkpoint_read),
+    ),
+    kt_row(
+        "workspace.create",
+        "explicit_project_registration",
+        Async(context_memory::op_workspace_create),
+    ),
+    kt_row(
+        "memory.commit_default",
+        "memory_root_only",
+        Sync(context_memory::op_memory_commit_default),
+    ),
+    kt_row(
+        "memory.propose_approval",
+        "human_approve_required",
+        Sync(context_memory::op_memory_propose_approval),
+    ),
     // Edge capabilities (9)
-    kt_row("web.search", "non_blocking_side_branch", Async(edge_tools::op_web_search)),
-    kt_row("web.fetch", "non_blocking_side_branch", Async(edge_tools::op_web_fetch)),
-    kt_row("remote.machines", "readonly_cluster_query", Async(edge_tools::op_remote_machines)),
-    kt_row("remote.exec", "zterm_credential_and_safety", Async(edge_tools::op_remote_exec)),
-    kt_row("node.upgrade", "cluster_ota_only", Async(edge_tools::op_node_upgrade)),
-    kt_row("browser.nodes", "readonly_query", Async(edge_tools::op_browser_nodes)),
-    kt_row("browser.op", "arbitrator_agent_active", Async(edge_tools::op_browser_op)),
-    kt_row("browser.takeover", "arbitrator_human_handoff", Async(edge_tools::op_browser_takeover)),
-    kt_row("vault.request_credential", "explicit_only", Sync(edge_tools::op_vault_request_credential)),
+    kt_row(
+        "web.search",
+        "non_blocking_side_branch",
+        Async(edge_tools::op_web_search),
+    ),
+    kt_row(
+        "web.fetch",
+        "non_blocking_side_branch",
+        Async(edge_tools::op_web_fetch),
+    ),
+    kt_row(
+        "remote.machines",
+        "readonly_cluster_query",
+        Async(edge_tools::op_remote_machines),
+    ),
+    kt_row(
+        "remote.exec",
+        "zterm_credential_and_safety",
+        Async(edge_tools::op_remote_exec),
+    ),
+    kt_row(
+        "node.upgrade",
+        "cluster_ota_only",
+        Async(edge_tools::op_node_upgrade),
+    ),
+    kt_row(
+        "browser.nodes",
+        "readonly_query",
+        Async(edge_tools::op_browser_nodes),
+    ),
+    kt_row(
+        "browser.op",
+        "arbitrator_agent_active",
+        Async(edge_tools::op_browser_op),
+    ),
+    kt_row(
+        "browser.takeover",
+        "arbitrator_human_handoff",
+        Async(edge_tools::op_browser_takeover),
+    ),
+    kt_row(
+        "vault.request_credential",
+        "explicit_only",
+        Sync(edge_tools::op_vault_request_credential),
+    ),
 ];
 
 impl KernelRuntime {

@@ -451,9 +451,9 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             profile: RoleProfileId::Worker,
             base_role: ConsoleAgentRole::Implicit,
             subagent_role: Some(SubagentRole::Worker),
-            execution_scope: ExecutionScopeKind::WriteScopeOrWorkspace,
+            execution_scope: ExecutionScopeKind::ProjectWorkspace,
             external_inbound_allowed: false,
-            write_scope_extends_sandbox: true,
+            write_scope_extends_sandbox: false,
             can_hold_write_scope_lease: true,
             can_ask_user: false,
             can_approve_internal: false,
@@ -469,7 +469,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
             tool_config_authority: ToolConfigAuthority::LeafExecutionOnly,
-            rationale: "并行实施 Worker：授予的 writeScope（含独立 git worktree）自动扩展沙箱可写根，完成后经 turn.end 自动唤醒父级",
+            rationale: "并行实施 Worker：在绑定的工程工作树内执行，writeScope 仅表达分工；完成后经 turn.end 自动唤醒父级",
         },
         dispatch: leaf_no_dispatch(RoleProfileId::Worker, true),
         visibility: vis_isolated(ConsoleAgentRole::Implicit),
@@ -1298,7 +1298,7 @@ mod tests {
         assert!(!is_role_workspace_sandbox_unrestricted(ConsoleAgentRole::Implicit));
         assert!(!is_role_workspace_sandbox_unrestricted(ConsoleAgentRole::Patrol));
 
-        assert!(should_extend_sandbox_with_write_scope(
+        assert!(!should_extend_sandbox_with_write_scope(
             ConsoleAgentRole::Implicit,
             Some(SubagentRole::Worker),
             false

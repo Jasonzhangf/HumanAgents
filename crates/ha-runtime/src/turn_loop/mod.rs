@@ -73,7 +73,13 @@ impl KernelRuntime {
             let now_ms = chrono::Utc::now().timestamp_millis();
             let tripped = if self.config.provider_mode != "fake" {
                 let hist = st.recent_turn_starts.entry(task_id.to_string()).or_default();
-                check_anti_spin_breaker(hist, now_ms, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS)
+                check_anti_spin_breaker(
+                    hist,
+                    now_ms,
+                    ANTI_SPIN_WINDOW_MS,
+                    ANTI_SPIN_MAX_STARTS,
+                    self.has_unconsumed_midturn_input(task_id),
+                )
             } else {
                 None
             };
@@ -234,19 +240,145 @@ mod tests {
         // 5 rapid restarts within 50s: still below threshold (6).
         for i in 0..5 {
             assert_eq!(
-                check_anti_spin_breaker(&mut hist, 1_000_000 + i * 10_000, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS),
+                check_anti_spin_breaker(&mut hist, 1_000_000 + i * 10_000, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS, false),
                 None
             );
         }
         // 6th rapid restart within 120s trips the breaker.
         assert_eq!(
-            check_anti_spin_breaker(&mut hist, 1_000_000 + 50_000, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS),
+            check_anti_spin_breaker(&mut hist, 1_000_000 + 50_000, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS, false),
             Some(6)
         );
         // After window expires (>120s later), old timestamps are evicted and normal turn passes.
         assert_eq!(
-            check_anti_spin_breaker(&mut hist, 1_000_000 + 200_000, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS),
+            check_anti_spin_breaker(&mut hist, 1_000_000 + 200_000, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS, false),
             None
+        );
+    }
+
+    #[test]
+    fn anti_spin_breaker_resets_restart_streak_when_new_input_arrives() {
+        let mut hist = VecDeque::from([1_000_000, 1_010_000, 1_020_000, 1_030_000, 1_040_000]);
+        assert_eq!(
+            check_anti_spin_breaker(
+                &mut hist,
+                1_050_000,
+                ANTI_SPIN_WINDOW_MS,
+                ANTI_SPIN_MAX_STARTS,
+                true,
+            ),
+            None,
+            "a new task input must not be failed because earlier turns started quickly"
+        );
+        assert_eq!(hist, VecDeque::from([1_050_000]));
+        assert_eq!(
+            check_anti_spin_breaker(
+                &mut hist,
+                1_060_000,
+                ANTI_SPIN_WINDOW_MS,
+                ANTI_SPIN_MAX_STARTS,
+                false,
+            ),
+            None,
+            "the accepted new input becomes the baseline for the existing final stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_task_input_reaches_runtime_start_without_frequency_failure() {
+        use crate::{CreateTrustLevel, KernelRuntime};
+        use ha_config::{resolve_kernel_config, ConfigOverrides};
+        use ha_operators::task_ops::TaskCreateInput;
+
+        struct TestDataDir(PathBuf);
+        impl Drop for TestDataDir {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+
+        let data_dir = TestDataDir(std::env::temp_dir().join(format!(
+            "ha-anti-spin-input-{}",
+            uuid::Uuid::new_v4().simple()
+        )));
+        let dir = data_dir.0.clone();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("anthropic".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "new input survives restart history".into(),
+                    directive: "continue the task".into(),
+                    project_id: Some("p-spin".into()),
+                    agent_key: Some("p-spin:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let task_id = task.snapshot.task_id;
+        rt.enqueue_without_drain(&task_id).unwrap();
+        let journal = rt.store.journal_path(&task_id);
+        rt.store
+            .append(&journal, "task.started", BTreeMap::new())
+            .unwrap();
+        rt.store
+            .append(
+                &journal,
+                "task.input",
+                BTreeMap::from([("rawUserText".into(), Value::String("new instruction".into()))]),
+            )
+            .unwrap();
+        {
+            let mut state = rt.write_state();
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            state.recent_turn_starts.insert(
+                task_id.clone(),
+                VecDeque::from([
+                    now_ms - 50_000,
+                    now_ms - 40_000,
+                    now_ms - 30_000,
+                    now_ms - 20_000,
+                    now_ms - 10_000,
+                ]),
+            );
+            state
+                .inference_pause
+                .paused_agents
+                .insert("p-spin:implicit".into(), vec![task_id.clone()]);
+        }
+
+        let (_tx, abort_rx) = watch::channel(false);
+        rt.run_task_with_abort(&task_id, abort_rx).await;
+
+        let entries = rt.store.replay(&journal);
+        assert!(
+            !entries.iter().any(|entry| {
+                entry.kind == "task.failed"
+                    && entry.data.get("code").and_then(Value::as_str)
+                        == Some("runtime.anti_spin_breaker")
+            }),
+            "a real new input must pass the restart breaker before the paused admission gate"
+        );
+        assert_eq!(
+            rt.read_state()
+                .recent_turn_starts
+                .get(&task_id)
+                .map(VecDeque::len),
+            Some(1),
+            "the runtime entry must reset old restart history after consuming a new fact"
+        );
+        assert_eq!(
+            rt.get_task(&task_id).unwrap().snapshot.status,
+            ha_types::TaskStatus::Queued,
+            "the existing pause gate must remain authoritative after the breaker"
         );
     }
 }

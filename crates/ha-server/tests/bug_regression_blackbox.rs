@@ -353,31 +353,57 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
         .iter()
         .any(|b| b["bugId"] == bug_id));
 
-    // 3. Close bug via POST /api/op/bug/{id}
+    // 3. The CLI exposes discard as an explicit action and sends it through the same HTTP owner.
+    let discard_args = vec![
+        "bug".to_string(),
+        "discard".to_string(),
+        bug_id.clone(),
+        "--url".to_string(),
+        base.clone(),
+        "--note".to_string(),
+        "not applicable".to_string(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("bug", &discard_args)
+        .await
+        .expect("CLI discard must use the live HTTP resource operation");
     let closed: Value = client
-        .post(format!("{base}/api/op/bug/{bug_id}"))
-        .json(&json!({ "op": "update", "status": "closed", "note": "fixed and verified" }))
+        .get(format!("{base}/api/bugs?includeClosed=true"))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(closed["ok"], true);
-    assert_eq!(closed["bug"]["status"], "closed");
+    let closed = closed["bugs"].as_array().unwrap().iter().find(|b| b["bugId"] == bug_id).unwrap();
+    assert_eq!(closed["status"], "closed");
+    assert_eq!(closed["discarded"], true);
 
     // 4. Reopen bug via POST /api/op/bug/{id}
+    let reopen_args = vec![
+        "bug".to_string(),
+        "reopen".to_string(),
+        bug_id.clone(),
+        "--url".to_string(),
+        base.clone(),
+        "--reason".to_string(),
+        "regression check".to_string(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("bug", &reopen_args)
+        .await
+        .expect("CLI reopen must use the live HTTP resource operation");
     let reopened: Value = client
-        .post(format!("{base}/api/op/bug/{bug_id}"))
-        .json(&json!({ "op": "reopen", "reason": "regression check" }))
+        .get(format!("{base}/api/bugs?includeClosed=true"))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(reopened["ok"], true);
-    assert_eq!(reopened["bug"]["status"], "reopened");
+    let reopened = reopened["bugs"].as_array().unwrap().iter().find(|b| b["bugId"] == bug_id).unwrap();
+    assert_eq!(reopened["status"], "reopened");
+    assert_eq!(reopened["discarded"], false);
 
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
@@ -422,20 +448,60 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
                 .is_empty(),
             "systemPrompt must be populated from ha-runtime"
         );
-        let sys_prompt = resp["view"]["staticSections"]["systemPrompt"]
-            .as_str()
-            .unwrap_or("");
-        assert!(
-            sys_prompt.contains("Sandbox Permissions (DSH Policy"),
-            "systemPrompt for {agent_key} must document DSH sandbox permissions explicitly"
-        );
-        if role == ha_types::ConsoleAgentRole::Explicit {
-            assert!(
-                sys_prompt.contains("obsolete") && sys_prompt.contains("closed"),
-                "explicit systemPrompt must preserve obsolete -> status=closed guidance without fixed English heading coupling"
-            );
-        }
     }
+
+    // Exercise the workspace boundary through the same filesystem operator used during a turn.
+    let workspace = dir.join("permission-worktree");
+    fs::create_dir_all(&workspace).unwrap();
+    let protected_dir = workspace.join("protected");
+    fs::create_dir_all(&protected_dir).unwrap();
+    let sandbox = ha_types::SandboxConfig {
+        mode: ha_types::SandboxMode::WorkspaceWrite,
+        readonly_protected_dirs: vec!["protected".into()],
+        ..Default::default()
+    };
+    let tool_context = ha_operators::tool_ops::ToolContext {
+        task_id: "permission-boundary-probe",
+        agent_key: Some("proj-demo:implicit"),
+        workspace_root: &workspace,
+        logs_root: None,
+        sandbox: &sandbox,
+    };
+    let writable_path = workspace.join("neighbor.swift");
+    let writable = ha_operators::tool_ops::run_tool_operator(
+        &tool_context,
+        &ha_types::ToolCall {
+            call_id: "workspace-write-allowed".into(),
+            name: "write_file".into(),
+            arguments: json!({"path": writable_path, "content": "// accepted"})
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .collect(),
+        },
+    )
+    .await;
+    assert!(writable.ok, "a file in the assigned worktree must be writable: {}", writable.output);
+    assert!(writable_path.is_file(), "the allowed write must have its expected effect");
+
+    let protected_path = protected_dir.join("blocked.swift");
+    let blocked = ha_operators::tool_ops::run_tool_operator(
+        &tool_context,
+        &ha_types::ToolCall {
+            call_id: "workspace-write-blocked".into(),
+            name: "write_file".into(),
+            arguments: json!({"path": protected_path, "content": "// must stay absent"})
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .collect(),
+        },
+    )
+    .await;
+    assert!(!blocked.ok, "a protected path in the assigned worktree must stay read-only");
+    assert!(!protected_path.exists(), "a denied write must have no filesystem effect");
 
     // Live HTTP business guarantee: obsolete / non-existent issues MUST NEVER be falsely marked `resolved`!
     let created_bug: Value = client
@@ -472,7 +538,7 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         "HTTP API MUST reject marking obsolete issue as status=resolved: {false_resolved_status} {false_resolved_body}"
     );
 
-    let honest_closed: Value = client
+    let text_closed_resp = client
         .post(format!("{base}/api/op/bug/{obs_bug_id}"))
         .json(&json!({
             "op": "update",
@@ -481,12 +547,26 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         }))
         .send()
         .await
+        .unwrap();
+    assert!(!text_closed_resp.status().is_success(), "obsolete text must not authorize closing a Bug");
+
+    let discarded: Value = client
+        .post(format!("{base}/api/op/bug/{obs_bug_id}"))
+        .json(&json!({
+            "op": "update",
+            "status": "closed",
+            "discard": true,
+            "note": "issue no longer exists"
+        }))
+        .send()
+        .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(honest_closed["ok"], true);
-    assert_eq!(honest_closed["bug"]["status"], "closed");
+    assert_eq!(discarded["ok"], true);
+    assert_eq!(discarded["bug"]["status"], "closed");
+    assert_eq!(discarded["bug"]["discarded"], true);
 
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
@@ -1546,7 +1626,7 @@ async fn blackbox_business_archive_admission_before_ticket_effects() {
     let key = ha_types::default_explicit_agent_for_project(project);
     let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "wrong kind", "desc", None, None, vec![], vec![], "user").unwrap();
     let closed = rt.create_bug(Some(project), ha_types::BugKind::Feature, "closed", "desc", None, None, vec![], vec![], "user").unwrap();
-    rt.update_bug(&closed.bug_id, Some(ha_types::BugStatus::Closed), None, None, Some("no work"), None, "user").unwrap();
+    rt.discard_bug(&closed.bug_id, Some("no work"), None, "user").unwrap();
     let foreign = rt.create_bug(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), ha_types::BugKind::Feature, "foreign", "desc", None, None, vec![], vec![], "user").unwrap();
     let client = reqwest::Client::new();
     let before_tasks = rt.list_tasks(None).len();

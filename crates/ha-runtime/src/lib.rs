@@ -603,6 +603,17 @@ impl KernelRuntime {
         reason: &str,
         wakeup_msg: &str,
     ) -> bool {
+        self.wake_idle_ticket_holder_for_delivery(holder, project_id, reason, wakeup_msg, None)
+    }
+
+    pub(crate) fn wake_idle_ticket_holder_for_delivery(
+        self: &Arc<Self>,
+        holder: &str,
+        project_id: Option<&str>,
+        reason: &str,
+        wakeup_msg: &str,
+        delivery_event_id: Option<&str>,
+    ) -> bool {
         // Never spawn ticketless long-lived WakeupRelay tasks on `:implicit` — orphan ticket wakeups
         // route strictly to the project's `:explicit` main session (or global CEO) so execution stays
         // single-ticket, single-clean-context.
@@ -663,6 +674,23 @@ impl KernelRuntime {
             if !mclosed && matches!(mstatus, TaskStatus::Waiting | TaskStatus::Blocked) {
                 return false;
             }
+            if let Some(event_id) = delivery_event_id.map(str::trim).filter(|id| !id.is_empty()) {
+                return match self.wake_task_with_correlated_input(
+                    &mtid,
+                    wakeup_msg,
+                    reason,
+                    None,
+                    "ticket_wakeup",
+                    Some(event_id),
+                ) {
+                    Ok(true) => true,
+                    Ok(false) => self.enqueue_without_drain(&mtid).unwrap_or(false),
+                    Err(error) => {
+                        eprintln!("ERROR: failed to persist ticket holder delivery {event_id} for {mtid}: {error}");
+                        false
+                    }
+                };
+            }
             if mclosed
                 || matches!(
                     mstatus,
@@ -689,6 +717,51 @@ impl KernelRuntime {
                 self.write_state().tasks.insert(mtid.clone(), rebuilt);
             }
             return self.enqueue_without_drain(&mtid).unwrap_or(false);
+        }
+        if let Some(event_id) = delivery_event_id.map(str::trim).filter(|id| !id.is_empty()) {
+            let relay_id = format!(
+                "task-wakeup-{}",
+                event_id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            );
+            if let Some(existing) = self.get_task(&relay_id).map(|task| task.snapshot) {
+                if existing.consumed_delivery_ids.iter().any(|id| id == event_id) {
+                    return self.enqueue_without_drain(&relay_id).unwrap_or(false);
+                }
+                eprintln!("ERROR: wakeup relay identity {relay_id} exists with a different delivery event");
+                return false;
+            }
+            let recovered_cwd = project_id.and_then(|pid| self.find_project_cwd(pid));
+            return match self.create_task(
+                TaskCreateInput {
+                    task_id: Some(relay_id.clone()),
+                    delivery_event_id: Some(event_id.to_string()),
+                    title: format!("持票唤醒推进：{holder}"),
+                    directive: wakeup_msg.to_string(),
+                    project_id: project_id.map(str::to_string),
+                    agent_key: Some(holder.to_string()),
+                    workspace_cwd: recovered_cwd,
+                    dispatch_purpose: Some(ha_types::DispatchPurpose {
+                        kind: ha_types::DispatchPurposeKind::WakeupRelay,
+                        source_task_id: None,
+                        target_id: Some(reason.to_string()),
+                    }),
+                    task_category: Some(ha_types::TaskCategory::WakeupRelay),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            ) {
+                Ok(_) => self.enqueue_without_drain(&relay_id).unwrap_or(false),
+                Err(error) => {
+                    if self.get_task(&relay_id).is_some_and(|task| {
+                        task.snapshot.consumed_delivery_ids.iter().any(|id| id == event_id)
+                    }) {
+                        return self.enqueue_without_drain(&relay_id).unwrap_or(false);
+                    }
+                    eprintln!("[ha-runtime] {reason} failed to persist wakeup relay {relay_id}: {error}");
+                    false
+                }
+            };
         }
         let recovered_cwd = project_id.and_then(|pid| self.find_project_cwd(pid));
         let created = self.create_task(

@@ -59,11 +59,7 @@ impl Drop for ActiveTaskGuard {
                     {
                         (true, false)
                     } else {
-                        let standby_or_shared_succeeded = t.status == TaskStatus::Succeeded
-                            && (t.stage != Some(TaskStage::Closed)
-                                || KernelRuntime::is_shared_main_session_task(t));
-                        let needs_reopen = standby_or_shared_succeeded
-                            || self.rt.has_unconsumed_midturn_input(&self.task_id);
+                        let needs_reopen = self.rt.has_unconsumed_midturn_input(&self.task_id);
                         (needs_reopen, needs_reopen)
                     }
                 });
@@ -191,15 +187,6 @@ impl KernelRuntime {
                 if st.queue.is_empty() {
                     (None, Vec::new(), Vec::new())
                 } else {
-                    let active_scopes: Vec<(Option<String>, Vec<String>)> = st
-                        .active
-                        .iter()
-                        .filter_map(|aid| {
-                            st.tasks
-                                .get(aid)
-                                .map(|t| (t.workspace_cwd.clone(), t.write_scope.clone()))
-                        })
-                        .collect();
                     let mut failed_dep_blocks: Vec<(String, Vec<String>, String)> = Vec::new();
                     let mut preempt_bg_ids: Vec<String> = Vec::new();
                     let mut best: Option<(usize, usize)> = None; // (queue_idx, bottleneck_score)
@@ -217,93 +204,36 @@ impl KernelRuntime {
                         let is_direct_user_input = snap.last_input_is_human_origin;
                         // Startup crash-storm gate pauses recovered background tasks, NEVER live
                         // human-origin Explicit/CEO foreground conversations (`P0_USER_FOREGROUND`).
-                        if startup_gate_paused && !(is_control_plane && is_direct_user_input) {
-                            continue;
-                        }
-                        if Self::is_task_inference_paused_in_state(&st, snap) {
-                            continue;
-                        }
+                        let is_paused = (startup_gate_paused
+                            && !(is_control_plane && is_direct_user_input))
+                            || Self::is_task_inference_paused_in_state(&st, snap);
                         let failed_deps: Vec<String> = snap
                             .depends_on
                             .iter()
                             .filter(|dep_id| {
                                 st.tasks
                                     .get(*dep_id)
-                                    .map(|d| {
-                                        matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped)
-                                    })
+                                    .map(|dep| ha_operators::dag_sched_op::dependency_edge_readiness(
+                                        dep,
+                                        snap.dependency_requirements.get(*dep_id).copied().unwrap_or_default(),
+                                    ) == ha_operators::dag_sched_op::DependencyReadiness::Failed)
                                     .unwrap_or(true)
                             })
                             .cloned()
                             .collect();
-                        if !failed_deps.is_empty() {
-                            let owner = snap
-                                .current_owner
-                                .clone()
-                                .or_else(|| snap.agent_key.clone())
-                                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-                            failed_dep_blocks.push((tid.clone(), failed_deps, owner));
-                            continue;
-                        }
-                        let deps_ok = snap.depends_on.iter().all(|dep_id| {
+                        let dependency_waiting = snap.depends_on.iter().any(|dep_id| {
                             st.tasks
                                 .get(dep_id)
-                                .map(|d| {
-                                    matches!(
-                                        d.status,
-                                        TaskStatus::Succeeded | TaskStatus::ReadyForReview
-                                    )
-                                })
+                                .map(|dep| ha_operators::dag_sched_op::dependency_edge_readiness(
+                                    dep,
+                                    snap.dependency_requirements.get(dep_id).copied().unwrap_or_default(),
+                                ) != ha_operators::dag_sched_op::DependencyReadiness::Satisfied)
                                 .unwrap_or(false)
                         });
-                        if !deps_ok {
-                            continue;
-                        }
-                        if active_scopes.iter().any(|(acwd, s)| {
-                            ha_operators::dag_sched_op::write_scopes_conflict_in_workspaces(
-                                snap.workspace_cwd.as_deref(),
-                                &snap.write_scope,
-                                acwd.as_deref(),
-                                s,
-                            )
-                        }) {
-                            continue;
-                        }
-                        if !is_control_plane {
-                            if at_worker_cap {
-                                continue;
-                            }
-                            let cand_proj = ha_types::canonical_project_id(
-                                snap.project_id
-                                    .as_deref()
-                                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
-                            );
-                            let proj_cap = self
-                                .resolve_project_concurrency_in_state(
-                                    &st,
-                                    snap.project_id.as_deref(),
-                                )
-                                .max_concurrency
-                                .max(1);
-                            if active_workers_by_proj.get(cand_proj).copied().unwrap_or(0)
-                                >= proj_cap
-                            {
-                                continue;
-                            }
-                            if eff_policy.profile == ha_operators::fsm::RoleProfileId::Implicit
-                                && active_top_implicit_by_proj
-                                    .get(cand_proj)
-                                    .copied()
-                                    .unwrap_or(0)
-                                    >= Self::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT
-                            {
-                                continue;
-                            }
-                        }
                         let allows_concurrent = eff_policy.allows_concurrent_runtime;
+                        let mut active_bg_for_holder: Vec<String> = Vec::new();
+                        let mut has_active_human = false;
                         if !allows_concurrent {
-                            let mut has_active_human = false;
-                            let mut active_bg_for_holder: Vec<String> = Vec::new();
                             for aid in &st.active {
                                 if let Some(at) = st.tasks.get(aid) {
                                     let genuinely_running = !at.archived
@@ -326,27 +256,80 @@ impl KernelRuntime {
                                     }
                                 }
                             }
-                            match ha_operators::fsm::evaluate_control_plane_preemption(
+                        }
+                        let control_plane_action = if !allows_concurrent {
+                            ha_operators::fsm::evaluate_control_plane_preemption(
                                 ha_operators::fsm::ControlPlanePreemptionFacts {
                                     is_control_plane,
                                     incoming_is_human_origin: is_direct_user_input,
                                     has_active_human_turn: has_active_human,
                                     has_active_background_turn: !active_bg_for_holder.is_empty(),
                                 },
-                            ) {
-                                ha_operators::fsm::ControlPlanePreemptionAction::AdmitImmediately => {}
-                                ha_operators::fsm::ControlPlanePreemptionAction::PreemptActiveBackground => {
-                                    for bid in active_bg_for_holder {
-                                        if !preempt_bg_ids.contains(&bid) {
-                                            preempt_bg_ids.push(bid);
-                                        }
-                                    }
-                                    continue;
-                                }
-                                ha_operators::fsm::ControlPlanePreemptionAction::SerializeWait => {
-                                    continue;
-                                }
+                            )
+                        } else {
+                            ha_operators::fsm::ControlPlanePreemptionAction::AdmitImmediately
+                        };
+                        let cand_proj = ha_types::canonical_project_id(
+                            snap.project_id
+                                .as_deref()
+                                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                        );
+                        let proj_cap = self
+                            .resolve_project_concurrency_in_state(
+                                &st,
+                                snap.project_id.as_deref(),
+                            )
+                            .max_concurrency
+                            .max(1);
+                        let admission = ha_operators::fsm::evaluate_queue_admission(
+                            ha_operators::fsm::QueueAdmissionFacts {
+                                paused: is_paused,
+                                dependency_failed: !failed_deps.is_empty(),
+                                dependency_waiting,
+                                worker_cap_reached: !is_control_plane && at_worker_cap,
+                                project_cap_reached: !is_control_plane
+                                    && active_workers_by_proj
+                                    .get(cand_proj)
+                                    .copied()
+                                    .unwrap_or(0)
+                                    >= proj_cap,
+                                implicit_session_cap_reached: !is_control_plane
+                                    && eff_policy.profile == ha_operators::fsm::RoleProfileId::Implicit
+                                    && active_top_implicit_by_proj
+                                        .get(cand_proj)
+                                        .copied()
+                                        .unwrap_or(0)
+                                        >= Self::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT,
+                                serialized_slot_wait: matches!(
+                                    control_plane_action,
+                                    ha_operators::fsm::ControlPlanePreemptionAction::SerializeWait
+                                ),
+                                preempt_active_background: matches!(
+                                    control_plane_action,
+                                    ha_operators::fsm::ControlPlanePreemptionAction::PreemptActiveBackground
+                                ),
+                            },
+                        );
+                        match admission {
+                            ha_operators::fsm::QueueAdmissionDecision::Wait => continue,
+                            ha_operators::fsm::QueueAdmissionDecision::FailDependency => {
+                                let owner = snap
+                                    .current_owner
+                                    .clone()
+                                    .or_else(|| snap.agent_key.clone())
+                                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                                failed_dep_blocks.push((tid.clone(), failed_deps, owner));
+                                continue;
                             }
+                            ha_operators::fsm::QueueAdmissionDecision::PreemptBackground => {
+                                for bid in active_bg_for_holder {
+                                    if !preempt_bg_ids.contains(&bid) {
+                                        preempt_bg_ids.push(bid);
+                                    }
+                                }
+                                continue;
+                            }
+                            ha_operators::fsm::QueueAdmissionDecision::Run => {}
                         }
                         let base_score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);
                         let priority_bonus = ha_operators::fsm::resolve_explicit_queue_priority_bonus(
@@ -395,9 +378,23 @@ impl KernelRuntime {
                 );
                 fm.insert("message".into(), Value::String(reason.clone()));
                 fm.insert("retryable".into(), Value::Bool(false));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(&blocked_tid), "task.failed", fm);
+                if let Err(error) = self.store.append(
+                    &self.store.journal_path(&blocked_tid),
+                    "task.failed",
+                    fm,
+                ) {
+                    eprintln!(
+                        "ERROR: could not persist upstream dependency failure for task {blocked_tid}; task remains queued for recovery: {error}"
+                    );
+                    self.broadcast_update(
+                        "task.updated",
+                        json!({
+                            "taskId": blocked_tid,
+                            "dependencyFailurePersistenceError": error.to_string(),
+                        }),
+                    );
+                    return;
+                }
                 {
                     let mut st = self.write_state();
                     st.queue.retain(|id| id != &blocked_tid);
@@ -584,6 +581,69 @@ mod sese_sched_recovery_ticket_regression_tests {
         assert!(
             joined.contains("MIDTURN_EXTERNAL_CALLBACK_PAYLOAD"),
             "mid-turn task.input must NOT be erased by finalize_turn seen_journal_len: {joined}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closed_shared_main_session_is_not_reopened_for_requeue_without_new_input() {
+        let (rt, dir) = mk_runtime("closed-main-no-new-input");
+        let explicit_key = "proj-no-new-input:explicit".to_string();
+        let main = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "显式主会话已完成本轮".into(),
+                    directive: "已处理的请求".into(),
+                    project_id: Some("proj-no-new-input".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = main.task_id.clone();
+        rt.store
+            .append(&rt.store.journal_path(&tid), "task.started", BTreeMap::new())
+            .unwrap();
+        ha_operators::task_ops::task_close_op(
+            &rt.store,
+            &tid,
+            &explicit_key,
+            &[ha_types::TaskAuthorityRole::Admin],
+            "succeeded",
+            Some("本轮已完成"),
+        )
+        .unwrap();
+        let closed_snapshot = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        rt.write_state()
+            .tasks
+            .insert(tid.clone(), closed_snapshot);
+        rt.write_state().pending_requeue.insert(tid.clone());
+        rt.write_state().active.insert(tid.clone());
+
+        drop(ActiveTaskGuard {
+            rt: Arc::clone(&rt),
+            task_id: tid.clone(),
+            done: Arc::new(Notify::new()),
+        });
+
+        let closed = rt.get_task(&tid).unwrap().snapshot;
+        assert_eq!(closed.status, TaskStatus::Succeeded);
+        assert_eq!(closed.stage, Some(TaskStage::Closed));
+        assert!(rt.read_state().queue.iter().all(|queued| queued != &tid));
+        assert_eq!(
+            rt.store
+                .replay(&rt.store.journal_path(&tid))
+                .iter()
+                .filter(|event| event.kind == "task.reopened")
+                .count(),
+            0,
+            "a stale pending_requeue marker must not reopen a closed turn without unconsumed task.input"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1184,30 +1244,33 @@ mod sese_sched_recovery_ticket_regression_tests {
         let ws = rt_pres.create_workspace("PresWS", &proj_dir.display().to_string());
         let proj_id = ws.projects[0].id.clone();
 
-        let origin_tkt = rt_ceo
-            .create_structured_ticket_with_wakeup_opt(
-                ha_types::DEFAULT_GLOBAL_PROJECT_ID,
-                "simple",
-                "跨机诊断任务",
-                "在远端机器核查构建环境",
-                Some(ha_types::DEFAULT_CEO_AGENT_KEY),
-                "user",
-                None,
-                &[],
-                None,
+        let origin_task = rt_ceo
+            .create_task(
+                TaskCreateInput {
+                    title: "跨机诊断任务".into(),
+                    directive: "在远端机器核查构建环境".into(),
+                    project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+                    agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    task_kind: Some(ha_types::TaskKind::Simple),
+                    ..Default::default()
+                },
                 true,
+                CreateTrustLevel::Internal,
             )
-            .unwrap();
+            .unwrap()
+            .snapshot;
         let disp_res = rt_ceo
             .dispatch_cross_machine_ticket(
                 "pres-node",
+                &origin_task.task_id,
                 &proj_id,
-                &origin_tkt.title,
-                &origin_tkt.description,
-                &origin_tkt.kind,
-                &origin_tkt.bug_ids,
+                "跨机诊断任务",
+                "在远端机器核查构建环境",
+                "simple",
+                &[],
                 None,
-                Some(origin_tkt.ticket_id.clone()),
+                Some("origin-cross-machine-ticket-1".into()),
             )
             .unwrap();
         let dispatch: ha_operators::cluster_op::ClusterTicketDispatch =
@@ -1230,15 +1293,16 @@ mod sese_sched_recovery_ticket_regression_tests {
         );
         let report: ha_operators::cluster_op::ClusterTicketReport =
             serde_json::from_value(outbox[0].payload.clone()).unwrap();
-        assert_eq!(report.ticket_id, origin_tkt.ticket_id);
+        assert_eq!(report.ticket_id, "origin-cross-machine-ticket-1");
         assert_eq!(report.status, "completed");
 
         let applied = rt_ceo.receive_cross_machine_ticket_report(report).unwrap();
         assert_eq!(applied["localTicketSettled"], json!(true));
         let settled = rt_ceo
-            .get_structured_ticket(&origin_tkt.ticket_id)
+            .get_structured_ticket("origin-cross-machine-ticket-1")
             .expect("origin ticket exists");
         assert_eq!(settled.status, ha_types::TicketStatus::Resolved);
+        assert_eq!(settled.from_task_id.as_deref(), Some(origin_task.task_id.as_str()));
         assert_eq!(
             settled.resolution.as_deref(),
             Some("远端构建环境验证全部通过")

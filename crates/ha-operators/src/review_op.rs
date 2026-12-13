@@ -326,6 +326,7 @@ pub enum ReviewReportFileFact {
     Valid { path: String, bytes: usize },
     MissingPath,
     NotMarkdown { path: String },
+    PathMismatch { path: String, receipt_path: String },
     FileMissing { path: String },
     TooShort { path: String, bytes: usize },
     ReadError { path: String, error: String },
@@ -345,6 +346,9 @@ impl ReviewReportFileFact {
             }
             Self::NotMarkdown { path } => format!(
                 "审查报告必须是独立 .md 文件（收到 `{path}`），严禁内联正文或非 Markdown 路径。"
+            ),
+            Self::PathMismatch { path, receipt_path } => format!(
+                "发送端验证的审查报告路径与 ReviewReceipt 不一致：proof=`{path}`，receipt=`{receipt_path}`。"
             ),
             Self::FileMissing { path } => format!(
                 "审查报告文件不存在：`{path}`。请先调用 review.write_report 落盘独立 .md 审查报告。"
@@ -749,6 +753,74 @@ pub fn adjudicate_engineering_delivery_acceptance(
 
     let reason = format_acceptance_denial_message(kind, facts);
     EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason }
+}
+
+/// Validates the evidence carried by a completed cross-machine engineering return.
+/// The sender supplies the current task version and a report-file fact collected from disk;
+/// both are independent of the ReviewReceipt that is checked by the shared acceptance table.
+pub fn adjudicate_remote_engineering_delivery(
+    kind: &str,
+    project_id: &str,
+    delivery_outcome: Option<DeliveryOutcome>,
+    proof: Option<&ha_types::RemoteDeliveryProof>,
+    receipt: Option<&ReviewReceipt>,
+) -> Result<ReviewReceipt, String> {
+    let admission = crate::fsm::classify_ticket_dispatch_kind(kind)?;
+    if !admission.requires_review {
+        return Err(format!("remote engineering proof is not valid for lightweight Ticket kind `{kind}`"));
+    }
+    let outcome = delivery_outcome
+        .ok_or_else(|| "engineering return is missing its delivery outcome".to_string())?;
+    let proof = proof.ok_or_else(|| "engineering return is missing sender-validated delivery proof".to_string())?;
+    let receipt = receipt.ok_or_else(|| "engineering return is missing ReviewReceipt".to_string())?;
+    if receipt.reviewer_agent_key.trim().is_empty()
+        || ha_types::project_id_from_agent_key(&receipt.reviewer_agent_key) != project_id
+    {
+        return Err("remote ReviewReceipt reviewer is outside the delegated project".into());
+    }
+    let report_fact = if proof.review_report_path.trim().is_empty()
+        || !proof.review_report_path.to_ascii_lowercase().ends_with(".md")
+    {
+        ReviewReportFileFact::MissingPath
+    } else if receipt.report_path.as_deref() != Some(proof.review_report_path.as_str()) {
+        ReviewReportFileFact::PathMismatch {
+            path: proof.review_report_path.clone(),
+            receipt_path: receipt.report_path.clone().unwrap_or_default(),
+        }
+    } else if proof.review_report_bytes < MIN_REVIEW_REPORT_BYTES {
+        ReviewReportFileFact::TooShort {
+            path: proof.review_report_path.clone(),
+            bytes: proof.review_report_bytes,
+        }
+    } else {
+        ReviewReportFileFact::Valid {
+            path: proof.review_report_path.clone(),
+            bytes: proof.review_report_bytes,
+        }
+    };
+    let verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+        consumer: AcceptanceConsumer::TicketResolve,
+        subject_label: "跨机器工程 Ticket",
+        target_task_id: Some(proof.task_id.as_str()),
+        requires_engineering_review: true,
+        dispatch_review_policy: admission.admission.review_policy,
+        delivery_outcome: outcome,
+        has_code_or_file_changes: true,
+        has_live_children_or_delegations: false,
+        current_delivery_version: proof.delivery_version,
+        rejected_rounds: 0,
+        latest_receipt: Some(ReceiptVerificationFact {
+            receipt: receipt.clone(),
+            report_fact,
+        }),
+    });
+    match verdict {
+        EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt: Some(receipt) } => Ok(receipt),
+        EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt: None } => {
+            Err("engineering return acceptance produced no verified ReviewReceipt".into())
+        }
+        EngineeringDeliveryAcceptanceVerdict::Deny { reason, .. } => Err(reason),
+    }
 }
 
 fn format_acceptance_denial_message(

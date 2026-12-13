@@ -11,7 +11,6 @@ use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{ConsoleAgentRole, SubagentRole, TaskStage, TaskStatus, TicketStatus};
 use serde_json::{json, Value};
 
-
 // Authoritative archive lineage is folded directly into `TaskSnapshot.bug_ids` from `task.created`
 // and resolved via `KernelRuntime::resolve_bug_ids_for_task` without any bounded journal tail scan.
 
@@ -29,8 +28,9 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         // 1. Authoritative Role, Single-Swarm-Leader & Cross-Project Encapsulation Verdict
         let explicit_to_agent = ctx.args.trimmed("toAgentKey");
-        let raw_requested_role =
-            ctx.args.alias_trimmed(&["role", "subagentRole", "subagent_role"]);
+        let raw_requested_role = ctx
+            .args
+            .alias_trimmed(&["role", "subagentRole", "subagent_role"]);
         let route = evaluate_swarm_role_and_target_admission(
             ctx.holder,
             ctx.snap.subagent_role,
@@ -138,7 +138,9 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         // 3. Authoritative Task Classification Admission (`SWARM_DISPATCH_ADMISSION_TABLE`)
         let raw_task_kind = ctx.args.alias_trimmed(&["taskKind", "kind"]);
-        let raw_gate_tier = ctx.args.alias_trimmed(&["gateTier", "taskTier", "complexity"]);
+        let raw_gate_tier = ctx
+            .args
+            .alias_trimmed(&["gateTier", "taskTier", "complexity"]);
         let inherited_parent_kind = if parsed_subagent_role.is_some() {
             ctx.snap.task_kind
         } else {
@@ -271,6 +273,24 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         // 6. Subagent Circuit Breaker, Reviewer Singleton & WriteScope Sanitization
         let mut depends_on = ctx.args.str_vec("dependsOn");
+        let mut dependency_requirements = std::collections::BTreeMap::new();
+        if let Some(requirements) = ctx.call.arguments.get("dependencyRequirements").and_then(Value::as_object) {
+            for (dependency_id, raw_requirement) in requirements {
+                let requirement = match raw_requirement.as_str() {
+                    Some("submitted") => ha_types::DependencyRequirement::Submitted,
+                    Some("accepted") => ha_types::DependencyRequirement::Accepted,
+                    Some("verified") => ha_types::DependencyRequirement::Verified,
+                    _ => return Err(format_agent_error(AgentErrorCode::InvalidInput,
+                        &format!("dependencyRequirements[{dependency_id}] must be submitted, accepted, or verified"))),
+                };
+                if !depends_on.iter().any(|id| id == dependency_id) {
+                    return Err(format_agent_error(AgentErrorCode::InvalidInput,
+                        &format!("dependencyRequirements references `{dependency_id}` outside dependsOn")));
+                }
+                dependency_requirements.insert(dependency_id.clone(), requirement);
+            }
+        }
+        let requires_manager_acceptance = ctx.args.bool_or("requiresManagerAcceptance", false);
         let mut write_scope = ctx.args.str_vec("writeScope");
         let mut write_scope_stripped_for_readonly = false;
         let explicit_worktree_cwd = ctx
@@ -283,17 +303,10 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             // leaf `writeScope` belongs to `Worker` subtasks, not to top-level leaders.
             if is_cross_project {
                 depends_on.clear();
+                dependency_requirements.clear();
             }
             write_scope.clear();
         } else if let Some(sub_role) = parsed_subagent_role {
-            if let Some(ref wt) = explicit_worktree_cwd {
-                let allows_write = lookup_subagent_role_dispatch(sub_role)
-                    .map(|r| r.allows_write_scope)
-                    .unwrap_or(false);
-                if allows_write && !write_scope.iter().any(|p| p == wt) {
-                    write_scope.push(wt.clone());
-                }
-            }
             if let Some(sub_row) = lookup_subagent_role_dispatch(sub_role) {
                 if !sub_row.allows_write_scope && !write_scope.is_empty() {
                     write_scope.clear();
@@ -373,6 +386,26 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 if let Some(anchor) = ctx.rt.resolve_origin_anchor_for_task(ctx.task_id) {
                     effective_directive = format!("{anchor}\n\n{effective_directive}");
                 }
+                if sub_role == SubagentRole::Reviewer {
+                    let reviewed_version = ctx
+                        .rt
+                        .store
+                        .rebuild_task_snapshot(ctx.task_id)
+                        .map(|parent| parent.delivery_version)
+                        .ok_or_else(|| {
+                            format_agent_error(
+                                AgentErrorCode::OperationFailed,
+                                "Reviewer 派发无法从 Organ Journal 读取被审任务当前交付版本。",
+                            )
+                        })?;
+                    if let Some(evidence) = format_reviewer_worker_evidence(
+                        ctx.rt,
+                        ctx.task_id,
+                        reviewed_version,
+                    ) {
+                        effective_directive = format!("{effective_directive}\n\n{evidence}");
+                    }
+                }
             } else if sub_role == SubagentRole::Worker {
                 let (planner_contract, _) = ctx.rt.planner_dispatch_evidence(ctx.task_id);
                 if let Some((pid_task, ptitle, psummary)) = planner_contract {
@@ -404,10 +437,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     .list_tasks_for_agent(Some(&assignee_agent_key))
                     .into_iter()
                     .find(|t| {
-                        matches!(
-                            t.snapshot.status,
-                            TaskStatus::Running | TaskStatus::Waiting
-                        )
+                        matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Waiting)
                     })
                     .map(|t| t.snapshot.task_id)
             });
@@ -523,12 +553,12 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             ctx.rt.find_project_cwd(&dispatch_proj)
         } else {
             explicit_worktree_cwd
+                .or_else(|| ctx.snap.workspace_cwd.clone())
                 .or_else(|| {
                     target_proj_id
                         .as_deref()
                         .and_then(|pid| ctx.rt.find_project_cwd(pid))
                 })
-                .or_else(|| ctx.snap.workspace_cwd.clone())
         };
         let role_has_configured_provider = parsed_subagent_role
             .and_then(lookup_subagent_role_dispatch)
@@ -599,9 +629,8 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         // Determine whether an inbound same-project ticket must be bound BEFORE enqueueing a
         // newly created dedicated Implicit Leader task (preventing unowned queued execution if
         // `update_structured_ticket` fails!).
-        let requires_inbound_ticket_bind = !is_cross_project
-            && parsed_subagent_role.is_none()
-            && bound_ticket_id.is_some();
+        let requires_inbound_ticket_bind =
+            !is_cross_project && parsed_subagent_role.is_none() && bound_ticket_id.is_some();
         let has_reusable_implicit_for_ticket = requires_inbound_ticket_bind && {
             let st = ctx.rt.read_state();
             bound_ticket_id.as_deref().is_some_and(|tkt| {
@@ -627,6 +656,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 parent_task_id: effective_parent_task_id,
                 ticket_id: bound_ticket_id.clone(),
                 creator_id: Some(ctx.holder.to_string()),
+                manager_id: Some(ctx.holder.to_string()),
                 initial_owner: Some(assignee_agent_key.clone()),
                 agent_key: Some(assignee_agent_key.clone()),
                 workspace_cwd: target_cwd,
@@ -634,6 +664,8 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 task_kind: Some(admission.task_kind),
                 provider_id: effective_provider_id,
                 depends_on,
+                dependency_requirements,
+                requires_manager_acceptance,
                 write_scope,
                 bug_ids: persisted_bug_ids,
                 canonical_dispatch_kind: Some(admission.wire_name.to_string()),
@@ -769,7 +801,9 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 true,
                                 &format!("延迟投递任务栏失败，回滚新建工单：{ibx_err}"),
                             ) {
-                                extra_err.push_str(&format!("；且新建工单 `{tkt_id}` 回滚失败（{comp_err}），保留恢复责任"));
+                                extra_err.push_str(&format!(
+                                    "；且新建工单 `{tkt_id}` 回滚失败（{comp_err}），保留恢复责任"
+                                ));
                             }
                         }
                     } else if requires_inbound_ticket_bind {
@@ -824,7 +858,10 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             );
             obj.insert("inheritedBugIds".into(), json!(bug_ids));
             if write_scope_stripped_for_readonly {
-                obj.insert("writeScopeStrippedForReadonlyRole".into(), Value::Bool(true));
+                obj.insert(
+                    "writeScopeStrippedForReadonlyRole".into(),
+                    Value::Bool(true),
+                );
             }
             if let Some(hint) =
                 dispatch_next_action_hint(ConsoleAgentRole::from_agent_key(ctx.holder))
@@ -834,4 +871,141 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         }
         ok_json(out_val)
     })
+}
+
+fn format_reviewer_worker_evidence(
+    rt: &crate::KernelRuntime,
+    parent_task_id: &str,
+    reviewed_delivery_version: u64,
+) -> Option<String> {
+    let child_ids: Vec<String> = rt
+        .read_state()
+        .tasks
+        .values()
+        .filter(|task| {
+            task.parent_task_id.as_deref() == Some(parent_task_id)
+                && task.subagent_role == Some(SubagentRole::Worker)
+        })
+        .map(|task| task.task_id.clone())
+        .collect();
+
+    let snapshots = child_ids
+        .iter()
+        .filter_map(|task_id| rt.get_task_full(task_id).map(|task| task.snapshot))
+        .collect::<Vec<_>>();
+    format_reviewer_worker_evidence_from_tasks(parent_task_id, reviewed_delivery_version, snapshots)
+}
+
+fn format_reviewer_worker_evidence_from_tasks(
+    parent_task_id: &str,
+    reviewed_delivery_version: u64,
+    snapshots: impl IntoIterator<Item = ha_types::TaskSnapshot>,
+) -> Option<String> {
+    let mut deliveries = Vec::new();
+    for snapshot in snapshots {
+        if snapshot.parent_task_id.as_deref() != Some(parent_task_id)
+            || snapshot.subagent_role != Some(SubagentRole::Worker)
+            || !matches!(
+                snapshot.status,
+                TaskStatus::Succeeded | TaskStatus::ReadyForReview
+            )
+        {
+            continue;
+        }
+        let checkpoint = snapshot.checkpoints.last().or(snapshot.checkpoint.as_ref());
+        let Some(checkpoint) = checkpoint else {
+            continue;
+        };
+        let mut block = format!(
+            "- Worker `{}`: status={:?}, deliveryOutcome={:?}, deliveryVersion={}.\n  Latest checkpoint `{}`: {}",
+            snapshot.task_id,
+            snapshot.status,
+            snapshot.delivery_outcome,
+            snapshot.delivery_version,
+            checkpoint.checkpoint_id,
+            checkpoint.summary
+        );
+        if !checkpoint.detail.trim().is_empty() {
+            block.push_str(&format!(
+                "\n  Details and verification evidence: {}",
+                checkpoint.detail
+            ));
+        }
+        if let Some(compressed) = &checkpoint.compressed {
+            if !compressed.artifacts.is_empty() {
+                block.push_str(&format!(
+                    "\n  Evidence/artifacts: {}",
+                    compressed.artifacts.join(", ")
+                ));
+            }
+            if !compressed.file_changes.is_empty() {
+                let paths = compressed
+                    .file_changes
+                    .iter()
+                    .map(|change| change.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                block.push_str(&format!("\n  Changed paths: {paths}"));
+            }
+        }
+        deliveries.push(block);
+    }
+
+    (!deliveries.is_empty()).then(|| {
+        format!(
+            "[Current Worker Delivery Evidence]\nReviewed task `{parent_task_id}` is at deliveryVersion={reviewed_delivery_version}. These are the latest persisted checkpoints from its completed Worker children. Use them to locate the current result and verification evidence. Confirm applicability to the reviewed version; do not repeat completed checks unless a concrete gap requires it.\n{}",
+            deliveries.join("\n")
+        )
+    })
+}
+
+#[cfg(test)]
+mod reviewer_context_tests {
+    use super::format_reviewer_worker_evidence_from_tasks;
+
+    #[test]
+    fn reviewer_context_includes_current_worker_checkpoint_and_verification_evidence() {
+        let worker: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "worker-current",
+            "title": "Build release preflight",
+            "directive": "Create and run the package",
+            "parentTaskId": "manager-1",
+            "subagentRole": "worker",
+            "deliveryOutcome": "executed_pending_review",
+            "deliveryVersion": 3,
+            "ownerEpoch": 1,
+            "status": "succeeded",
+            "createdAt": "2026-12-12T00:00:00Z",
+            "updatedAt": "2026-12-12T00:01:00Z",
+            "checkpoints": [{
+                "checkpointId": "checkpoint-3",
+                "outcome": "succeeded",
+                "summary": "Created and ran the release preflight",
+                "detail": "Command: ./preflight.sh; result: all checks passed",
+                "compressed": {
+                    "summary": "Release checks passed",
+                    "artifacts": ["deliverables/release/README.md", "preflight.log"],
+                    "fileChanges": [{"path": "deliverables/release/preflight.sh", "added": 18, "removed": 0}]
+                }
+            }]
+        }))
+        .expect("valid worker snapshot fixture");
+
+        let context = format_reviewer_worker_evidence_from_tasks("manager-1", 7, [worker])
+            .expect("worker checkpoint should be included");
+        for evidence in [
+            "worker-current",
+            "manager-1` is at deliveryVersion=7",
+            "deliveryVersion=3",
+            "checkpoint-3",
+            "./preflight.sh",
+            "preflight.log",
+            "deliverables/release/preflight.sh",
+        ] {
+            assert!(
+                context.contains(evidence),
+                "missing reviewer evidence: {evidence}"
+            );
+        }
+    }
 }

@@ -471,7 +471,7 @@ impl KernelRuntime {
                         eprintln!("[ha-runtime] tool.call journal append failed for {task_id}: {err}");
                     }
                     let t0 = std::time::Instant::now();
-                    let tr = if let Some(kernel_tr) = self
+                    let mut tr = if let Some(kernel_tr) = self
                         .handle_kernel_tool(task_id, &snap, &holder, call, &state.turn_file_changes)
                         .await
                     {
@@ -521,6 +521,28 @@ impl KernelRuntime {
                         }
                         res
                     };
+                    if tr.ok && tr.semantic.as_ref().is_some_and(|s| s.file_change.is_some()) {
+                        let source = format!("self:write:{}", tr.call_id);
+                        let mut update = BTreeMap::new();
+                        update.insert(
+                            "accountedDeliverySources".into(),
+                            Value::Array(vec![Value::String(source)]),
+                        );
+                        if let Err(err) = self.store.append(
+                            &self.store.journal_path(task_id),
+                            "task.updated",
+                            update,
+                        ) {
+                            tr.ok = false;
+                            tr.output = format!(
+                                "文件已写入，但交付版本事实无法持久化：{err}。Reviewer 派发已阻止。"
+                            );
+                        } else if let Some(current) =
+                            self.store.rebuild_task_snapshot(task_id)
+                        {
+                            self.cache_task_snapshot(task_id, current);
+                        }
+                    }
                     results_by_idx.insert(*idx, (call.clone(), tr, t0.elapsed().as_millis()));
                     if turn_ended {
                         break;
@@ -865,6 +887,149 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn implicit_manager_reads_delivery_and_accepts_through_live_tool_policy_and_executor() {
+        let dir = std::env::temp_dir().join(format!("ha-manager-executor-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let workspace = rt.create_workspace("ManagerExecutor", &dir.to_string_lossy());
+        let project_id = workspace.projects[0].id.clone();
+        let manager_key = ha_types::default_implicit_agent_for_project(&project_id);
+        let manager = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "Implicit Manager".into(),
+            directive: "Review submitted task delivery".into(),
+            project_id: Some(project_id.clone()),
+            creator_id: Some(manager_key.clone()),
+            initial_owner: Some(manager_key.clone()),
+            agent_key: Some(manager_key.clone()),
+            task_kind: Some(ha_types::TaskKind::Fast),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let worker_key = format!("{project_id}:worker");
+        let worker = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            task_id: Some("manager-executor-worker".into()),
+            title: "Worker delivery".into(),
+            directive: "Submit result".into(),
+            project_id: Some(project_id.clone()),
+            parent_task_id: Some(manager.task_id.clone()),
+            creator_id: Some(manager_key.clone()),
+            manager_id: Some(manager_key.clone()),
+            initial_owner: Some(worker_key.clone()),
+            agent_key: Some(worker_key.clone()),
+            subagent_role: Some(ha_types::SubagentRole::Worker),
+            task_kind: Some(ha_types::TaskKind::Fast),
+            requires_manager_acceptance: true,
+            workspace_cwd: Some(dir.display().to_string()),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let submit = rt.handle_kernel_tool(&worker.task_id, &worker, &worker_key, &ToolCall {
+            call_id: "worker-submit".into(),
+            name: "turn.end".into(),
+            arguments: serde_json::from_value(json!({"outcome":"succeeded", "summary":"Submitted for Manager acceptance"})).unwrap(),
+        }, &[]).await.unwrap();
+        assert!(submit.ok, "worker could not submit: {}", submit.output);
+
+        let policy = ha_operators::fsm::resolve_turn_tool_policy(&ha_operators::fsm::TurnToolPolicyInput {
+            role: ConsoleAgentRole::Implicit,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: false,
+        });
+        assert!(policy.tools.iter().any(|tool| tool.name == "task.accept"));
+        assert!(policy.tools.iter().any(|tool| tool.name == "task.reject"));
+        let (_abort_tx, mut abort_rx) = watch::channel(false);
+        let base_state = || TurnToolState {
+            messages: Vec::new(),
+            turn_file_changes: Vec::new(),
+            turn_tool_trace: Vec::new(),
+            last_failed_tool: None,
+            consecutive_tool_failures: 0,
+            consumed_journal_len: 0,
+        };
+        let inspected = rt.execute_turn_tools(
+            &manager.task_id, &manager, &manager_key, ConsoleAgentRole::Implicit, &dir, &policy,
+            vec![ToolCall {
+                call_id: "manager-inspect-worker".into(),
+                name: "task.inspect".into(),
+                arguments: serde_json::from_value(json!({"taskId":worker.task_id})).unwrap(),
+            }], &json!({}), &mut abort_rx, base_state(),
+        ).await;
+        let tool_json = |content: &str| {
+            let json_start = content.find('{').expect("tool executor result contains a JSON object");
+            serde_json::from_str::<Value>(&content[json_start..]).expect("valid tool result JSON")
+        };
+        let inspect_result = tool_json(&inspected.state.messages.last().unwrap().content);
+        let delivery_event_id = inspect_result["checkpoint"]["checkpointId"].as_str().expect("Manager can see returned delivery ID");
+        let delivery_version = inspect_result["deliveryVersion"].as_u64().expect("Manager can see delivery version");
+        let accepted = rt.execute_turn_tools(
+            &manager.task_id, &manager, &manager_key, ConsoleAgentRole::Implicit, &dir, &policy,
+            vec![ToolCall {
+                call_id: "manager-accept-worker".into(),
+                name: "task.accept".into(),
+                arguments: serde_json::from_value(json!({"taskId":worker.task_id, "deliveryEventId":delivery_event_id, "deliveryVersion":delivery_version})).unwrap(),
+            }], &json!({}), &mut abort_rx, base_state(),
+        ).await;
+        let accepted_result = tool_json(&accepted.state.messages.last().unwrap().content);
+        assert_eq!(accepted_result["decision"], "accepted");
+        let accepted_snapshot = rt.get_task(&worker.task_id).unwrap().snapshot;
+        assert_eq!(accepted_snapshot.manager_id.as_deref(), Some(manager_key.as_str()));
+        assert!(accepted_snapshot.accepted_delivery_event_id.is_some());
+
+        let rejected_worker = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            task_id: Some("manager-executor-rejected-worker".into()),
+            title: "Worker delivery to repair".into(),
+            directive: "Submit result for review".into(),
+            project_id: Some(project_id.clone()),
+            parent_task_id: Some(manager.task_id.clone()),
+            creator_id: Some(manager_key.clone()),
+            manager_id: Some(manager_key.clone()),
+            initial_owner: Some(worker_key.clone()),
+            agent_key: Some(worker_key.clone()),
+            subagent_role: Some(ha_types::SubagentRole::Worker),
+            task_kind: Some(ha_types::TaskKind::Fast),
+            requires_manager_acceptance: true,
+            workspace_cwd: Some(dir.display().to_string()),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let reject_submit = rt.handle_kernel_tool(&rejected_worker.task_id, &rejected_worker, &worker_key, &ToolCall {
+            call_id: "worker-submit-for-reject".into(),
+            name: "turn.end".into(),
+            arguments: serde_json::from_value(json!({"outcome":"succeeded", "summary":"Submit for Manager rejection test"})).unwrap(),
+        }, &[]).await.unwrap();
+        assert!(reject_submit.ok, "worker could not submit rejection fixture: {}", reject_submit.output);
+        let inspected_rejection = rt.execute_turn_tools(
+            &manager.task_id, &manager, &manager_key, ConsoleAgentRole::Implicit, &dir, &policy,
+            vec![ToolCall {
+                call_id: "manager-inspect-worker-for-reject".into(),
+                name: "task.inspect".into(),
+                arguments: serde_json::from_value(json!({"taskId":rejected_worker.task_id})).unwrap(),
+            }], &json!({}), &mut abort_rx, base_state(),
+        ).await;
+        let rejection_inspect = tool_json(&inspected_rejection.state.messages.last().unwrap().content);
+        let rejected_event_id = rejection_inspect["checkpoint"]["checkpointId"].as_str().unwrap();
+        let rejected_version = rejection_inspect["deliveryVersion"].as_u64().unwrap();
+        let rejected = rt.execute_turn_tools(
+            &manager.task_id, &manager, &manager_key, ConsoleAgentRole::Implicit, &dir, &policy,
+            vec![ToolCall {
+                call_id: "manager-reject-worker".into(),
+                name: "task.reject".into(),
+                arguments: serde_json::from_value(json!({"taskId":rejected_worker.task_id, "deliveryEventId":rejected_event_id, "deliveryVersion":rejected_version, "reason":"Repair and resubmit"})).unwrap(),
+            }], &json!({}), &mut abort_rx, base_state(),
+        ).await;
+        let rejected_result = tool_json(&rejected.state.messages.last().unwrap().content);
+        assert_eq!(rejected_result["decision"], "rejected");
+        let repaired = rt.get_task(&rejected_worker.task_id).unwrap().snapshot;
+        assert!(matches!(repaired.status, ha_types::TaskStatus::Queued | ha_types::TaskStatus::Running));
+        assert_eq!(repaired.delivery_version, rejected_version + 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn path_args(p: &PathBuf) -> BTreeMap<String, Value> {
         let mut m = BTreeMap::new();
         m.insert("path".into(), Value::String(p.display().to_string()));
@@ -1137,23 +1302,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn worker_write_scope_extends_sandbox_beyond_workspace_cwd() {
-        // Use `/Volumes/extension/playground` (outside `$HOME`, `/tmp`, and `main_ws`) so only explicit `writeScope` permits writing.
+    async fn worker_can_write_adjacent_workspace_files_without_scope_extension() {
+        // The task's `workspaceCwd` is the Worker write boundary. `writeScope` describes work allocation only.
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let preferred_tmp = PathBuf::from(format!("/Volumes/extension/playground/ha-ws-test-{id}"));
-        let base_tmp = if std::fs::create_dir_all(&preferred_tmp).is_ok() {
-            preferred_tmp
-        } else {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target")
-                .join(format!("ha-ws-test-{id}"))
-        };
+        let base_tmp =
+            PathBuf::from("/Users/fanzhang/Library/Application Support/codex-with-chatgpt")
+                .join(format!("ha-ws-test-{id}"));
         let data_root = base_tmp.join("data");
         let main_ws = base_tmp.join("main");
-        let ext_worktree = base_tmp.join("ext-worktree");
         std::fs::create_dir_all(&data_root).unwrap();
         std::fs::create_dir_all(&main_ws).unwrap();
-        std::fs::create_dir_all(&ext_worktree).unwrap();
 
         let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
             data_root: Some(data_root.clone()),
@@ -1166,12 +1324,12 @@ mod tests {
             .create_task(
                 ha_operators::task_ops::TaskCreateInput {
                     title: "worker-ext-worktree".into(),
-                    directive: "write into bound writeScope worktree".into(),
+                    directive: "write into the assigned workspace".into(),
                     project_id: Some("p-wechat".into()),
                     agent_key: Some("p-wechat:implicit".into()),
                     workspace_cwd: Some(main_ws.display().to_string()),
                     subagent_role: Some(ha_types::SubagentRole::Worker),
-                    write_scope: vec![ext_worktree.display().to_string()],
+                    write_scope: vec![main_ws.join("neighbor").display().to_string()],
                     ..Default::default()
                 },
                 false,
@@ -1182,10 +1340,17 @@ mod tests {
         let holder = "p-wechat:implicit".to_string();
         let (_tx, mut rx) = watch::channel(false);
 
-        let target_file = ext_worktree.join("Package.swift");
-        let mut args = BTreeMap::new();
-        args.insert("path".into(), Value::String(target_file.display().to_string()));
-        args.insert("content".into(), Value::String("// swift-tools-version: 5.9\n".into()));
+        let workspace_file = main_ws.join("Package.swift");
+        let adjacent_file = main_ws.join("neighbor").join("Package.swift");
+        let file_args = |path: &PathBuf| {
+            let mut args = BTreeMap::new();
+            args.insert("path".into(), Value::String(path.display().to_string()));
+            args.insert(
+                "content".into(),
+                Value::String("// swift-tools-version: 5.9\n".into()),
+            );
+            args
+        };
 
         let policy = test_tool_policy(&["write_file"]);
         let outcome = rt
@@ -1196,11 +1361,18 @@ mod tests {
                 ConsoleAgentRole::Implicit,
                 &main_ws,
                 &policy,
-                vec![ToolCall {
-                    call_id: "w-1".into(),
-                    name: "write_file".into(),
-                    arguments: args,
-                }],
+                vec![
+                    ToolCall {
+                        call_id: "w-inside".into(),
+                        name: "write_file".into(),
+                        arguments: file_args(&workspace_file),
+                    },
+                    ToolCall {
+                        call_id: "w-adjacent".into(),
+                        name: "write_file".into(),
+                        arguments: file_args(&adjacent_file),
+                    },
+                ],
                 &json!({}),
                 &mut rx,
                 TurnToolState {
@@ -1214,12 +1386,173 @@ mod tests {
             )
             .await;
 
-        assert!(
-            target_file.is_file(),
-            "Worker with writeScope must be permitted to write into ext_worktree; output={}",
-            outcome.state.messages[0].content
-        );
-
+        let adjacent_result = outcome
+            .state
+            .messages
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("w-adjacent"))
+            .expect("adjacent workspace tool result must be returned");
+        let adjacent_file_was_written = adjacent_file.is_file();
+        let workspace_file_was_written = workspace_file.is_file();
         let _ = std::fs::remove_dir_all(&base_tmp);
+        assert!(
+            adjacent_file_was_written,
+            "Worker must be able to write adjacent workspace files; output={}",
+            adjacent_result.content
+        );
+        assert!(
+            workspace_file_was_written,
+            "Worker can write inside workspaceCwd"
+        );
+    }
+
+    #[tokio::test]
+    async fn successful_writes_advance_review_version_before_checkpoint_and_replay_once() {
+        struct TestRoot(PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = TestRoot(std::env::temp_dir().join(format!(
+            "ha-review-version-write-{}",
+            uuid::Uuid::new_v4().simple()
+        )));
+        let workspace = root.0.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(root.0.join("data")),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Review target".into(),
+                    directive: "Write two files and then request review".into(),
+                    project_id: Some("version-project".into()),
+                    agent_key: Some("version-project:implicit".into()),
+                    initial_owner: Some("version-project:implicit".into()),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    workspace_cwd: Some(workspace.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let write = |id: &str, path: &PathBuf| ToolCall {
+            call_id: id.into(),
+            name: "write_file".into(),
+            arguments: BTreeMap::from([
+                ("path".into(), Value::String(path.display().to_string())),
+                ("content".into(), Value::String(format!("{id}\n"))),
+            ]),
+        };
+        let (_abort_tx, mut abort_rx) = watch::channel(false);
+        let holder = "version-project:implicit".to_string();
+        let outcome = rt
+            .execute_turn_tools(
+                &task.task_id,
+                &task,
+                &holder,
+                ConsoleAgentRole::Implicit,
+                &workspace,
+                &test_tool_policy(&["write_file"]),
+                vec![
+                    write("write-one", &workspace.join("one.txt")),
+                    write("write-two", &workspace.join("two.txt")),
+                    write("write-outside", &root.0.join("outside.txt")),
+                ],
+                &json!({}),
+                &mut abort_rx,
+                TurnToolState {
+                    messages: Vec::new(),
+                    turn_file_changes: Vec::new(),
+                    turn_tool_trace: Vec::new(),
+                    last_failed_tool: None,
+                    consecutive_tool_failures: 0,
+                    consumed_journal_len: 0,
+                },
+            )
+            .await;
+        assert_eq!(outcome.state.messages.iter().filter(|m| m.content.contains("wrote ")).count(), 2);
+        assert_eq!(rt.store.rebuild_task_snapshot(&task.task_id).unwrap().delivery_version, 2,
+            "successful writes must be visible before turn.end");
+
+        let reviewer = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Reviewer".into(),
+                    directive: "Review the submitted work".into(),
+                    project_id: Some("version-project".into()),
+                    parent_task_id: Some(task.task_id.clone()),
+                    creator_id: Some("version-project:implicit".into()),
+                    agent_key: Some("version-project:reviewer".into()),
+                    initial_owner: Some("version-project:reviewer".into()),
+                    subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let created = rt.store.replay(&rt.store.journal_path(&reviewer.task_id)).into_iter()
+            .find(|event| event.kind == "task.created").unwrap();
+        assert_eq!(created.data.get("reviewedDeliveryVersion").and_then(Value::as_u64), Some(2));
+
+        ha_operators::checkpoint_op::commit_checkpoint(
+            &rt.store,
+            &task.task_id,
+            ha_operators::checkpoint_op::CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "Both files written".into(),
+                turn_count: 1,
+                compressed: Some(ha_types::CompressedCheckpoint {
+                    summary: "Both files written".into(),
+                    purpose: None,
+                    process: None,
+                    result: None,
+                    key_facts: Vec::new(),
+                    artifacts: Vec::new(),
+                    file_changes: outcome.state.turn_file_changes,
+                }),
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(rt.store.rebuild_task_snapshot(&task.task_id).unwrap().delivery_version, 2,
+            "checkpoint replay must not count the same write facts again");
+
+        let next_turn = rt
+            .execute_turn_tools(
+                &task.task_id,
+                &rt.store.rebuild_task_snapshot(&task.task_id).unwrap(),
+                &holder,
+                ConsoleAgentRole::Implicit,
+                &workspace,
+                &test_tool_policy(&["write_file"]),
+                vec![write("write-next-turn", &workspace.join("next.txt"))],
+                &json!({}),
+                &mut abort_rx,
+                TurnToolState {
+                    messages: Vec::new(),
+                    turn_file_changes: Vec::new(),
+                    turn_tool_trace: Vec::new(),
+                    last_failed_tool: None,
+                    consecutive_tool_failures: 0,
+                    consumed_journal_len: 0,
+                },
+            )
+            .await;
+        assert_eq!(next_turn.state.turn_file_changes.len(), 1);
+        assert_eq!(rt.store.rebuild_task_snapshot(&task.task_id).unwrap().delivery_version, 3,
+            "a later-turn write must advance the version after the earlier checkpoint");
     }
 }

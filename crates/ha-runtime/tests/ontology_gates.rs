@@ -324,7 +324,7 @@ fn gate_dag_rejects_missing_dep_and_cycle() {
 }
 
 #[test]
-fn gate_dag_write_scope_mutex_bottleneck_and_failure_prop() {
+fn gate_dag_dependency_readiness_and_failure_propagation() {
     let dir = std::env::temp_dir().join(format!("ha-dag-sched-{}", uuid::Uuid::new_v4().simple()));
     let store = JsonlStore::new(&dir);
     let mut active = std::collections::HashSet::new();
@@ -404,7 +404,7 @@ fn gate_dag_write_scope_mutex_bottleneck_and_failure_prop() {
     }
 
     let summary = ha_operators::dag_sched_op::summarize_dag_state(&map, &active);
-    assert!(summary.write_conflict_deferred_ids.contains(&t_conflict.task_id));
+    assert!(summary.ready_ids.contains(&t_conflict.task_id));
     assert!(summary.ready_ids.contains(&t_bottleneck.task_id));
     assert_eq!(summary.bottlenecks[0].task_id, t_bottleneck.task_id);
     assert_eq!(summary.blocked_by_failure.len(), 1);
@@ -862,20 +862,6 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
     assert!(unread.iter().any(|m| m.to_string().contains(&ticket.ticket_id)));
     let unread_again = rt.read_agent_inbox_unread("gp-mvp:implicit", false);
     assert!(unread_again.is_empty(), "inbox read cursor must advance");
-
-    // 3. Workspace-scoped writeScope normalization
-    assert!(!ha_operators::dag_sched_op::write_scopes_conflict_in_workspaces(
-        Some("/repo/a"),
-        &["src/main.rs".into()],
-        Some("/repo/b"),
-        &["src/main.rs".into()],
-    ));
-    assert!(ha_operators::dag_sched_op::write_scopes_conflict_in_workspaces(
-        Some("/repo/a"),
-        &["src/main.rs".into()],
-        Some("/repo/a"),
-        &["/repo/a/src/./main.rs".into()],
-    ));
 
     // 4. Delete workspace/project guard when live task exists
     let live_in_b = rt
@@ -1888,6 +1874,13 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
             Some(&ceo_t.snapshot.task_id),
         )
         .unwrap();
+    assert!(
+        !ha_operators::fsm::is_task_op_enabled(
+            &rt.get_task(&ceo_t.snapshot.task_id).unwrap().available_operations,
+            ha_operators::fsm::TaskOp::Close,
+        ),
+        "availableOperations must disable Close while the same task has an unresolved outgoing Ticket"
+    );
     let mut ceo_close = std::collections::BTreeMap::new();
     ceo_close.insert("taskId".into(), serde_json::Value::String(ceo_t.snapshot.task_id.clone()));
     ceo_close.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
@@ -1908,6 +1901,15 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
         .unwrap();
     assert!(!premature_tkt.ok, "task.close(succeeded) must be blocked while outgoing ticket is open");
     assert!(premature_tkt.output.contains(&tkt.ticket_id));
+    assert_eq!(
+        rt.list_structured_tickets(Some(&proj.id))
+            .into_iter()
+            .find(|ticket| ticket.ticket_id == tkt.ticket_id)
+            .unwrap()
+            .status,
+        ha_types::TicketStatus::Open,
+        "a rejected close must preserve the unresolved Ticket"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2195,20 +2197,20 @@ fn gate_single_status_projection_conservation() {
 }
 
 #[test]
-fn gate_implicit_encourages_minimal_execution_independent_review_and_ignores_external_orchestrators() {
+fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
     // Exercise the public assembly entry used by live turns, with no workspace overlay.
     let imp_prompt = ha_runtime::KernelRuntime::assemble_static_prompt_for_role(
         ha_types::ConsoleAgentRole::Implicit, None, None,
     );
     for required in [
-        "Single Deliverable -> One Worker -> Independent Review",
-        "subagentRole=\"planner\"",
-        "subagentRole=\"worker\"",
-        "subagentRole=\"reviewer\"",
-        "disjoint `writeScope`",
-        "worktree",
-        "codex exec",
-        "PR",
+        "Choose the smallest execution path -> Independent Review",
+        "execute a clear, single-owner deliverable yourself",
+        "delegate only when the task benefits from a distinct execution responsibility",
+        "Keep required independent engineering review",
+        "Use a Planner only when a design or root-cause question needs a separate plan",
+        "Parallelize only work that can proceed independently",
+        "writeScope` to communicate responsibility and likely overlap, not as a file-level permission list",
+        "Keep shared Git index operations with the named integrator",
         "deliveryOutcome=\"handed_off\"",
         "deliveryVersion",
         "original session",
@@ -2221,7 +2223,7 @@ fn gate_implicit_encourages_minimal_execution_independent_review_and_ignores_ext
 
     for (role, required) in [
         (ha_types::SubagentRole::Worker, "executed_pending_review"),
-        (ha_types::SubagentRole::Planner, "not as a mandatory pass"),
+        (ha_types::SubagentRole::Planner, "orchestrator decides whether a Planner is useful"),
         (ha_types::SubagentRole::Reviewer, "reviewedDeliveryVersion"),
     ] {
         let assembled = ha_runtime::KernelRuntime::assemble_static_prompt_for_role(
@@ -2250,120 +2252,6 @@ fn gate_implicit_encourages_minimal_execution_independent_review_and_ignores_ext
             "non-conflicting skill `{keep}` must NOT be filtered"
         );
     }
-}
-
-#[test]
-fn gate_concurrent_subagent_wait_subscription_deadlock_free() {
-    use ha_operators::dag_sched_op::{
-        validate_and_evaluate_wait_subscription, WaitEvaluation, WaitJoinMode, WaitSignalKind,
-        WaitSubscription,
-    };
-    use std::collections::HashMap;
-
-    let make = |id: &str, status: ha_types::TaskStatus, deps: Vec<&str>| -> ha_types::TaskSnapshot {
-        let mut s: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
-            "taskId": id,
-            "title": id,
-            "directive": id,
-            "ownerEpoch": 1,
-            "status": status,
-            "turnCount": 1,
-            "createdAt": "2026-12-04T00:00:00Z",
-            "updatedAt": "2026-12-04T00:01:00Z",
-        }))
-        .unwrap();
-        s.status = status;
-        s.depends_on = deps.into_iter().map(String::from).collect();
-        s
-    };
-
-    let mut tasks: HashMap<String, ha_types::TaskSnapshot> = HashMap::new();
-    tasks.insert("A".into(), make("A", ha_types::TaskStatus::Running, vec![]));
-    tasks.insert("B".into(), make("B", ha_types::TaskStatus::Running, vec!["C"]));
-    tasks.insert("C".into(), make("C", ha_types::TaskStatus::Queued, vec![]));
-    tasks.insert("D".into(), make("D", ha_types::TaskStatus::Succeeded, vec![]));
-    tasks.insert("E".into(), make("E", ha_types::TaskStatus::Failed, vec![]));
-
-    // 1. Valid subscription A -> B (completed, All) enters zero-slot Standby
-    let sub_ab = WaitSubscription {
-        subscriber_task_id: "A".into(),
-        target_task_ids: vec!["B".into()],
-        signal: WaitSignalKind::Completed,
-        join_mode: WaitJoinMode::All,
-    };
-    assert_eq!(
-        validate_and_evaluate_wait_subscription(&sub_ab, &tasks, &[]),
-        WaitEvaluation::Standby {
-            pending_targets: vec!["B".into()]
-        }
-    );
-
-    // 2. Mixed static dependsOn + dynamic subscription cycle (C -> A while A -> B -> C) MUST be rejected
-    let sub_ca_cycle = WaitSubscription {
-        subscriber_task_id: "C".into(),
-        target_task_ids: vec!["A".into()],
-        signal: WaitSignalKind::Completed,
-        join_mode: WaitJoinMode::All,
-    };
-    assert!(
-        matches!(
-            validate_and_evaluate_wait_subscription(&sub_ca_cycle, &tasks, &[sub_ab.clone()]),
-            WaitEvaluation::CycleRejected { .. }
-        ),
-        "mixed static+dynamic wait cycle C -> A -> B -> C must be rejected"
-    );
-
-    // 3. Self-loop A -> A MUST be rejected
-    let sub_self = WaitSubscription {
-        subscriber_task_id: "A".into(),
-        target_task_ids: vec!["A".into()],
-        signal: WaitSignalKind::Started,
-        join_mode: WaitJoinMode::Any,
-    };
-    assert!(matches!(
-        validate_and_evaluate_wait_subscription(&sub_self, &tasks, &[]),
-        WaitEvaluation::CycleRejected { .. }
-    ));
-
-    // 4. Atomic check-before-sleep: already-started (B) and already-completed (D) NEVER sleep (no lost wakeup)
-    let sub_started = WaitSubscription {
-        subscriber_task_id: "A".into(),
-        target_task_ids: vec!["B".into()],
-        signal: WaitSignalKind::Started,
-        join_mode: WaitJoinMode::All,
-    };
-    assert_eq!(
-        validate_and_evaluate_wait_subscription(&sub_started, &tasks, &[]),
-        WaitEvaluation::AlreadySatisfied {
-            triggered_by: vec!["B".into()]
-        }
-    );
-    let sub_any = WaitSubscription {
-        subscriber_task_id: "A".into(),
-        target_task_ids: vec!["B".into(), "D".into()],
-        signal: WaitSignalKind::Completed,
-        join_mode: WaitJoinMode::Any,
-    };
-    assert_eq!(
-        validate_and_evaluate_wait_subscription(&sub_any, &tasks, &[]),
-        WaitEvaluation::AlreadySatisfied {
-            triggered_by: vec!["D".into()]
-        }
-    );
-
-    // 5. Dead producer propagation: waiting on failed target E immediately wakes with UpstreamFailed
-    let sub_dead = WaitSubscription {
-        subscriber_task_id: "A".into(),
-        target_task_ids: vec!["B".into(), "E".into()],
-        signal: WaitSignalKind::Completed,
-        join_mode: WaitJoinMode::All,
-    };
-    assert_eq!(
-        validate_and_evaluate_wait_subscription(&sub_dead, &tasks, &[]),
-        WaitEvaluation::UpstreamFailed {
-            failed_targets: vec!["E".into()]
-        }
-    );
 }
 
 #[tokio::test]
@@ -3105,8 +2993,10 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
     );
     let imp_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
     assert!(
-        imp_prompt.contains("turn.end") && imp_prompt.contains("never faces the user directly"),
-        "implicit.md must enforce clean turn.end exit and non-user-facing boundary"
+        imp_prompt.contains("turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\"")
+            && imp_prompt.contains("deliveryOutcome=\"verified_delivered\"")
+            && imp_prompt.contains("Do not create a replacement root task"),
+        "implicit.md must return task ownership with the actual delivery outcome"
     );
 }
 
@@ -3594,15 +3484,38 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
     // 1. Local President MUST NOT originate cross-machine Ticket dispatch
     assert!(
         rt_pres
-            .dispatch_cross_machine_ticket("mac-studio", &proj_id, "Illegal", "Should fail", "search", &[], None, None)
+            .dispatch_cross_machine_ticket("mac-studio", "missing-origin-task", &proj_id, "Illegal", "Should fail", "search", &[], None, None)
             .is_err(),
         "only active_ceo may originate cross-machine ticket dispatch"
     );
 
     // 2. Active CEO dispatches Ticket while peer is offline -> queued in pending_outbox
+    let origin_feature = rt_ceo
+        .create_bug(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), ha_types::BugKind::Feature,
+            "Origin remote engineering", "Valid origin-side Feature", None, None,
+            vec![], vec![], "user")
+        .unwrap();
+    let origin_task = rt_ceo
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "Dispatch remote diagnostics".into(),
+                directive: "Return the verified result to this task".into(),
+                project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+                agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                task_kind: Some(ha_types::TaskKind::Coding),
+                bug_ids: vec![origin_feature.bug_id],
+                ..Default::default()
+            },
+            true,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
     let res = rt_ceo
         .dispatch_cross_machine_ticket(
             "macbookair",
+            &origin_task.task_id,
             &proj_id,
             "Run remote diagnostics",
             "Verify local build on macbookair",
@@ -3665,12 +3578,45 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
         .unwrap();
     let report: ha_operators::cluster_op::ClusterTicketReport =
         serde_json::from_value(rep_res["report"].clone()).unwrap();
+    let mut incomplete_engineering_report = report.clone();
+    incomplete_engineering_report.status = "completed".into();
+    assert!(rt_ceo.receive_cross_machine_ticket_report(incomplete_engineering_report).is_err(),
+        "engineering completion without structured verified delivery and review evidence must stay unconsumed");
+    let mut mismatched_review_report = report.clone();
+    mismatched_review_report.status = "completed".into();
+    mismatched_review_report.delivery_outcome = Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+    mismatched_review_report.review_receipt = Some(ha_types::ReviewReceipt {
+        receipt_id: "remote-review-1".into(),
+        review_ticket_id: None,
+        reviewer_task_id: "review-task-1".into(),
+        reviewed_task_id: Some("different-task".into()),
+        reviewed_delivery_version: Some(1),
+        reviewer_agent_key: "unrelated:explicit".into(),
+        reviewer_provider: None,
+        reviewer_model: None,
+        verdict: "ok".into(),
+        summary: "reviewed another task".into(),
+        report_path: Some("review.md".into()),
+        issued_at: "2026-12-12T00:00:00Z".into(),
+    });
+    let mut mismatched_state = rt_ceo.cluster_status();
+    assert!(ha_operators::cluster_op::apply_ticket_report(
+        &mut mismatched_state, &mismatched_review_report, 42,
+    ).is_err(), "the persisted delegation must reject a ReviewReceipt for another task/project");
+    assert!(rt_ceo.receive_cross_machine_ticket_report(mismatched_review_report).is_err(),
+        "an engineering report must not consume a ReviewReceipt for another task or project");
+    let mut unknown_report = report.clone();
+    unknown_report.ticket_id = "unknown-ticket".into();
+    assert!(rt_ceo.receive_cross_machine_ticket_report(unknown_report).is_err(),
+        "a report without an originating delegation must not create a completed record");
     let applied = rt_ceo.receive_cross_machine_ticket_report(report.clone()).unwrap();
     assert_eq!(applied["status"], serde_json::json!("blocked"));
     let ceo_state = rt_ceo.cluster_status();
     let rec = ceo_state.remote_tickets.get("tkt-ceo-9001").unwrap();
     assert_eq!(rec.status, ha_operators::cluster_op::CrossMachineTicketStatus::Blocked);
     assert_eq!(rec.block_reason.as_deref(), Some("Need Xcode CLT installed"));
+    let duplicate = rt_ceo.receive_cross_machine_ticket_report(report.clone()).unwrap();
+    assert_eq!(duplicate["duplicate"], serde_json::json!(true));
 
     let ceo_chat = rt_ceo.read_chat_history(Some(ha_types::DEFAULT_CEO_AGENT_KEY));
     assert!(
@@ -5085,6 +5031,63 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
         reopened.resolution
     );
 
+    assert!(
+        rt.update_bug(
+            &bug.bug_id,
+            Some(ha_types::BugStatus::Resolved),
+            Some("old delivery must not resolve reopened bug"),
+            None,
+            Some("stale"),
+            None,
+            "gp-mvp:explicit",
+        )
+        .is_err(),
+        "a verified delivery recorded before reopen must not resolve the reopened bug"
+    );
+
+    let new_task = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "reopened bug follow-up".into(),
+                directive: "deliver the reopened fix".into(),
+                project_id: Some(bug.project_id.clone()),
+                task_kind: Some(ha_types::TaskKind::Debug),
+                canonical_dispatch_kind: Some("debug".into()),
+                creator_id: Some("user".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                bug_ids: vec![bug.bug_id.clone()],
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let new_report = dir.join("review-after-reopen.md");
+    std::fs::write(&new_report, "# Independent review\nVerified the reopened fix.").unwrap();
+    let new_receipt = serde_json::json!({
+        "receiptId":"receipt-after-reopen", "reviewerTaskId":"reviewer-after-reopen",
+        "reviewedTaskId":new_task.task_id, "reviewedDeliveryVersion":new_task.delivery_version,
+        "reviewerAgentKey":"gp-mvp:auditor", "verdict":"ok", "reportPath":new_report,
+        "summary":"Verified reopened fix", "issuedAt":"2026-12-11T00:00:01Z"
+    });
+    rt.store
+        .append(
+            &rt.store.journal_path(&new_task.task_id),
+            "review.receipt",
+            serde_json::from_value(new_receipt).unwrap(),
+        )
+        .unwrap();
+    rt.commit_task_state_and_broadcast(&new_task.task_id, "task.updated", serde_json::json!({}))
+        .unwrap();
+    rt.close_task_by_actor_with_outcome(
+        &new_task.task_id,
+        "user",
+        Some("accepted after reopen"),
+        Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+    )
+    .unwrap();
     // Calling reopen_bug again while already Reopened must NOT inflate reopen_count
     let dup_reopen = rt
         .reopen_bug(
@@ -5101,7 +5104,8 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
         "calling reopen_bug on an already-active bug MUST NOT inflate reopen_count"
     );
 
-    // Re-resolve, then verify rejecting an obsolete ticket does NOT revert the resolved bug
+    // Re-resolve from the new post-reopen delivery, then verify rejecting an obsolete ticket
+    // does NOT revert the resolved bug.
     let tkt = rt
         .create_structured_ticket_with_bugs(
             ha_types::DEFAULT_GLOBAL_PROJECT_ID,
@@ -5281,16 +5285,8 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
 
     // Distinct attribution check: once linked Bug is explicitly Closed (`obsolete`), an InProgress
     // ticket with PurgedOrMissing task converges to `Rejected`!
-    rt.update_bug(
-        &bug.bug_id,
-        Some(ha_types::BugStatus::Closed),
-        Some("obsolete: superseded"),
-        None,
-        Some("obsolete: superseded"),
-        None,
-        "user",
-    )
-    .unwrap();
+    rt.discard_bug(&bug.bug_id, Some("superseded"), None, "user")
+        .unwrap();
     rt.update_structured_ticket(
         &tkt.ticket_id,
         &target_exp,

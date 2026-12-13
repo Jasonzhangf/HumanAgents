@@ -6,12 +6,21 @@ impl KernelRuntime {
         rec: &ha_types::TicketRecord,
         explicit: Option<ha_types::DeliveryOutcome>,
     ) -> Result<ha_types::DeliveryOutcome, String> {
-        let recorded = self.read_state().tasks.values()
-            .filter(|task| rec.linked_task_id.as_deref() == Some(task.task_id.as_str())
-                || (!Self::is_shared_main_session_task(task) && task.subagent_role.is_none()
-                    && task.ticket_id.as_deref() == Some(rec.ticket_id.as_str())))
-            .max_by_key(|task| task.updated_at.clone())
-            .and_then(|task| task.delivery_outcome);
+        // Ticket acceptance is bound to its current execution Task. Historical Tasks can
+        // remain attached to the same Ticket after rebinding or reopening; they cannot
+        // contribute an outcome to the current delivery.
+        let recorded = rec.remote_delivery_outcome.or_else(|| rec.linked_task_id.as_deref()
+            .and_then(|task_id| self.read_state().tasks.get(task_id).cloned())
+            .filter(|task| !task.archived)
+            .and_then(|task| task.delivery_outcome));
+        if let (Some(requested), Some(current)) = (explicit, recorded) {
+            if requested != current {
+                return Err(format!(
+                    "Ticket {} deliveryOutcome 与当前绑定 Task 的结构化结果不一致",
+                    rec.ticket_id
+                ));
+            }
+        }
         if let Some(outcome) = explicit.or(recorded) {
             return Ok(outcome);
         }
@@ -481,7 +490,7 @@ impl KernelRuntime {
                 .and_then(|pid| st.tasks.get(pid))
                 .and_then(|p| p.agent_key.as_deref())
                 .is_some_and(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit);
-            let eng_kids: Vec<String> = st
+            let eng_kids: Vec<(String, Option<ha_types::DeliveryOutcome>)> = st
                 .tasks
                 .values()
                 .filter(|c| {
@@ -493,7 +502,7 @@ impl KernelRuntime {
                             .is_some_and(|k| k.requires_plan_and_review())
                             || Self::snapshot_has_file_changes(c))
                 })
-                .map(|c| c.task_id.clone())
+                .map(|c| (c.task_id.clone(), c.delivery_outcome))
                 .collect();
             let child_fc = st.tasks.values().any(|c| {
                 !c.archived
@@ -502,13 +511,7 @@ impl KernelRuntime {
             });
             (task, live_kids, p_imp, eng_kids, child_fc)
         };
-        let has_live_outgoing_tickets = if consumer
-            == ha_operators::review_op::AcceptanceConsumer::AvailableOperations
-        {
-            false
-        } else {
-            !self.live_outgoing_ticket_ids(tid).is_empty()
-        };
+        let has_live_outgoing_tickets = !self.live_outgoing_ticket_ids(tid).is_empty();
         let has_live_children_or_delegations = has_live_kids || has_live_outgoing_tickets;
 
         let Some(task) = task_opt else {
@@ -538,8 +541,8 @@ impl KernelRuntime {
         // verification to each of its direct engineering child tasks (`Implicit`).
         if task.review_receipts.is_empty() && !direct_eng_children.is_empty() && !has_live_children_or_delegations {
             let mut last_verified = None;
-            for child_id in &direct_eng_children {
-                match self.evaluate_task_delivery_acceptance(child_id, consumer, Some(delivery_outcome)) {
+            for (child_id, child_delivery_outcome) in &direct_eng_children {
+                match self.evaluate_task_delivery_acceptance(child_id, consumer, *child_delivery_outcome) {
                     EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } => {
                         if verified_receipt.is_some() {
                             last_verified = verified_receipt;
@@ -589,7 +592,7 @@ impl KernelRuntime {
             has_live_children_or_delegations,
             current_delivery_version: task.delivery_version,
             rejected_rounds,
-            latest_receipt,
+            latest_receipt: latest_receipt.clone(),
         })
     }
 
@@ -632,18 +635,7 @@ impl KernelRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .and_then(|ltid| st.tasks.get(ltid).cloned())
-                .or_else(|| {
-                    st.tasks
-                        .values()
-                        .filter(|t| {
-                            !t.archived
-                                && !Self::is_shared_main_session_task(t)
-                                && t.subagent_role.is_none()
-                                && t.ticket_id.as_deref() == Some(rec.ticket_id.as_str())
-                        })
-                        .max_by_key(|t| t.updated_at.clone())
-                        .cloned()
-                });
+                .filter(|task| !task.archived);
             let live_kids = snap.as_ref().is_some_and(|s| {
                 st.tasks.values().any(|c| {
                     !c.archived
@@ -668,24 +660,57 @@ impl KernelRuntime {
         let has_code_or_file_changes = linked_snap
             .as_ref()
             .is_some_and(Self::snapshot_has_file_changes);
-        let current_delivery_version = linked_snap
-            .as_ref()
-            .map(|s| s.delivery_version)
-            .unwrap_or(0);
+        let remote_receipt = rec.remote_report_idempotency_key.is_some()
+            && rec.assignee_agent_key.starts_with("remote:")
+            && linked_snap.is_none();
 
         let receipts_source: &[ha_types::ReviewReceipt] = match linked_snap.as_ref() {
-            Some(s) if !s.review_receipts.is_empty() => &s.review_receipts,
-            _ => &rec.review_receipts,
+            Some(s) => &s.review_receipts,
+            None => &rec.review_receipts,
         };
         let rejected_rounds = receipts_source.iter().filter(|r| r.verdict != "ok").count();
         let latest_receipt = receipts_source.last().cloned().map(|r| {
-            let report_fact = probe_review_report_file(r.report_path.as_deref());
+            // The executor node creates this receipt only after its local turn.end validates the
+            // standalone report file. The authenticated cluster report is the proof boundary; the
+            // remote path is not readable from this node, so probe it on the sender and preserve
+            // the validated fact in the durable remote-report event.
+            let report_fact = if remote_receipt {
+                rec.remote_delivery_proof.as_ref().map(|proof| {
+                    if r.report_path.as_deref() != Some(proof.review_report_path.as_str()) {
+                        ha_operators::review_op::ReviewReportFileFact::PathMismatch {
+                            path: proof.review_report_path.clone(),
+                            receipt_path: r.report_path.clone().unwrap_or_default(),
+                        }
+                    } else if proof.review_report_bytes < ha_operators::review_op::MIN_REVIEW_REPORT_BYTES {
+                        ha_operators::review_op::ReviewReportFileFact::TooShort {
+                            path: proof.review_report_path.clone(),
+                            bytes: proof.review_report_bytes,
+                        }
+                    } else {
+                        ha_operators::review_op::ReviewReportFileFact::Valid {
+                            path: proof.review_report_path.clone(),
+                            bytes: proof.review_report_bytes,
+                        }
+                    }
+                }).unwrap_or(ha_operators::review_op::ReviewReportFileFact::MissingPath)
+            } else {
+                probe_review_report_file(r.report_path.as_deref())
+            };
             ReceiptVerificationFact {
                 receipt: r,
                 report_fact,
             }
         });
-        let target_tid = linked_snap.as_ref().map(|s| s.task_id.as_str());
+        let remote_task_id = remote_receipt
+            .then(|| rec.remote_delivery_proof.as_ref().map(|proof| proof.task_id.clone()))
+            .flatten();
+        let current_delivery_version = linked_snap
+            .as_ref()
+            .map(|s| s.delivery_version)
+            .or_else(|| remote_receipt.then(|| rec.remote_delivery_proof.as_ref()
+                .map(|proof| proof.delivery_version)).flatten())
+            .unwrap_or(0);
+        let target_tid = linked_snap.as_ref().map(|s| s.task_id.as_str()).or(remote_task_id.as_deref());
         let label = format!("Ticket `{}`（类型 `{}`）", rec.ticket_id, rec.kind);
 
         adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
@@ -695,11 +720,11 @@ impl KernelRuntime {
             requires_engineering_review,
             dispatch_review_policy,
             delivery_outcome: effective_outcome,
-            has_code_or_file_changes,
+            has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
             has_live_children_or_delegations,
             current_delivery_version,
             rejected_rounds,
-            latest_receipt,
+            latest_receipt: latest_receipt.clone(),
         })
     }
 
@@ -1189,7 +1214,7 @@ impl KernelRuntime {
                 return;
             }
         }
-        let (summary, parent_owner, task_title, task_status) = {
+        let summary = {
             let st = self.read_state();
             let snap = st.tasks.get(trigger_task_id);
             let proj_id = snap.and_then(|s| s.project_id.clone());
@@ -1200,23 +1225,7 @@ impl KernelRuntime {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let summary = ha_operators::dag_sched_op::summarize_dag_state(&scoped, &st.active);
-            let parent_owner = snap
-                .and_then(|s| s.parent_task_id.as_deref())
-                .and_then(|pid| st.tasks.get(pid))
-                .and_then(|p| p.current_owner.clone().or_else(|| p.creator_id.clone()));
-            let implicit_target = parent_owner
-                .filter(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit)
-                .or_else(|| {
-                    snap.and_then(|s| s.agent_key.clone())
-                        .filter(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit)
-                })
-                .or_else(|| proj_id.as_deref().map(ha_types::default_implicit_agent_for_project));
-            (
-                summary,
-                implicit_target,
-                snap.map(|s| s.title.clone()).unwrap_or_default(),
-                snap.map(|s| s.status),
-            )
+            summary
         };
         self.broadcast_update(
             "dag.reevaluated",
@@ -1226,22 +1235,6 @@ impl KernelRuntime {
                 "dagSummary": summary,
             }),
         );
-        if let Some(parent_key) = parent_owner {
-            if !summary.blocked_by_failure.is_empty()
-                || matches!(task_status, Some(TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Blocked))
-            {
-                let body = format!(
-                    "任务 {}（{}）触发 DAG 重评（{}）：就绪 {} 个、运行中 {} 个、受上游失败阻塞 {} 个。",
-                    task_title,
-                    trigger_task_id,
-                    trigger_kind,
-                    summary.ready_ids.len(),
-                    summary.active_ids.len(),
-                    summary.blocked_by_failure.len()
-                );
-                let _ = self.send_agent_comm("dag-scheduler", &parent_key, "DAG 重评通知", &body);
-            }
-        }
     }
 
 }
@@ -1250,7 +1243,7 @@ impl KernelRuntime {
 mod contract_gate_tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
-    use ha_types::{BugKind, BugStatus, ToolCall};
+    use ha_types::{BugKind, ToolCall};
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
 
@@ -1336,7 +1329,7 @@ mod contract_gate_tests {
         let closed_bug = rt
             .create_bug(Some(&proj_id), BugKind::Bug, "旧历史问题", "已关闭", Some("P2"), None, vec![], vec![], &explicit_key)
             .unwrap();
-        rt.update_bug(&closed_bug.bug_id, Some(BugStatus::Closed), None, None, Some("obsolete: duplicate"), None, &explicit_key)
+        rt.discard_bug(&closed_bug.bug_id, Some("duplicate"), None, &explicit_key)
             .unwrap();
 
         // 1) Cross-project ticket.create: lightweight kinds succeed WITHOUT bugIds.
@@ -2942,6 +2935,126 @@ mod contract_gate_tests {
             ha_types::TicketStatus::Open
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ticket_resolution_uses_current_execution_and_persists_that_delivery_outcome() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-ticket-current-delivery-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("DeliveryWS", dir.to_str().unwrap());
+        let project = ws.projects[0].id.clone();
+        let ticket = received_ticket(&rt, &project, "simple", "Current delivery", &[]).await;
+        let current_task_id = ticket.linked_task_id.clone().unwrap();
+        let historical = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Archived previous execution".into(),
+                    directive: "Historical attempt".into(),
+                    project_id: Some(project.clone()),
+                    ticket_id: Some(ticket.ticket_id.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        {
+            let mut state = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            state
+                .tasks
+                .get_mut(&current_task_id)
+                .unwrap()
+                .delivery_outcome = Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+            let archived = state.tasks.get_mut(&historical.task_id).unwrap();
+            archived.archived = true;
+            archived.delivery_outcome = Some(ha_types::DeliveryOutcome::Rejected);
+            archived.updated_at = "9999-12-31T23:59:59Z".into();
+        }
+
+        assert_eq!(
+            rt.ticket_delivery_outcome(&ticket, None).unwrap(),
+            ha_types::DeliveryOutcome::VerifiedDelivered,
+            "Ticket delivery must come from the current linked execution, not the newer archived attempt"
+        );
+        assert!(
+            rt.ticket_delivery_outcome(&ticket, Some(ha_types::DeliveryOutcome::Rejected))
+                .is_err(),
+            "an explicit outcome that conflicts with the current linked execution must fail"
+        );
+
+        let host_id = rt
+            .list_tasks(Some(&project))
+            .into_iter()
+            .find(|task| task.snapshot.agent_key.as_deref() == Some(ticket.assignee_agent_key.as_str()))
+            .map(|task| task.snapshot.task_id)
+            .unwrap();
+        let host = rt.get_task(&host_id).unwrap().snapshot;
+        let resolved = rt
+            .handle_kernel_tool(
+                &host_id,
+                &host,
+                &ticket.assignee_agent_key,
+                &ToolCall {
+                    call_id: "resolve-current-delivery".into(),
+                    name: "ticket.resolve".into(),
+                    arguments: mk_args(json!({
+                        "ticketId": ticket.ticket_id,
+                        "resolution": "Current linked execution verified",
+                        "deliveryOutcome": "verified_delivered",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(resolved.ok, "{}", resolved.output);
+        let persisted = rt
+            .list_structured_tickets(Some(&project))
+            .into_iter()
+            .find(|item| item.ticket_id == ticket.ticket_id)
+            .unwrap();
+        assert_eq!(persisted.status, ha_types::TicketStatus::Resolved);
+        let journal = std::fs::read_to_string(rt.tickets_journal_path_for_test()).unwrap();
+        let resolution_event = journal
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|event| {
+                event["kind"] == "ticket.resolved"
+                    && event["data"]["ticketId"] == ticket.ticket_id
+            })
+            .unwrap();
+        assert_eq!(
+            resolution_event["data"]["deliveryOutcome"],
+            "verified_delivered",
+            "the selected delivery fact must persist with the resolved Ticket"
+        );
+
+        drop(rt);
+        let resumed_cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let resumed = KernelRuntime::new(resumed_cfg, false);
+        let recovered = resumed
+            .list_structured_tickets(Some(&project))
+            .into_iter()
+            .find(|item| item.ticket_id == ticket.ticket_id)
+            .unwrap();
+        assert_eq!(recovered.status, ha_types::TicketStatus::Resolved);
+        assert_eq!(recovered.resolution.as_deref(), Some("Current linked execution verified"));
+        drop(resumed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

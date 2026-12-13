@@ -79,6 +79,10 @@ pub struct CrossMachineTicketRecord {
     pub project_name: Option<String>,
     pub title: String,
     pub directive: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub bug_ids: Vec<String>,
     pub status: CrossMachineTicketStatus,
     pub lease_epoch: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +91,14 @@ pub struct CrossMachineTicketRecord {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_report_idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_report_delivery_outcome: Option<ha_types::DeliveryOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_report_review_receipt: Option<ha_types::ReviewReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_report_delivery_proof: Option<ha_types::RemoteDeliveryProof>,
     pub updated_at_ms: u64,
 }
 
@@ -106,7 +118,9 @@ pub struct ClusterTicketDispatch {
     pub project_name: Option<String>,
     pub title: String,
     pub directive: String,
+    #[serde(default)]
     pub kind: String,
+    #[serde(default)]
     pub bug_ids: Vec<String>,
     pub lease_epoch: u64,
     pub sent_at_ms: u64,
@@ -127,6 +141,12 @@ pub struct ClusterTicketReport {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_outcome: Option<ha_types::DeliveryOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_receipt: Option<ha_types::ReviewReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_proof: Option<ha_types::RemoteDeliveryProof>,
     pub lease_epoch: u64,
     pub sent_at_ms: u64,
 }
@@ -485,6 +505,27 @@ pub fn record_incoming_ticket_dispatch(
     {
         return Err("invalid ticket dispatch protocol, target, or origin identity".into());
     }
+    if let Some(existing) = state.remote_tickets.get(&dispatch.ticket_id) {
+        if existing.issuer_node_id != dispatch.issuer_node_id
+            || existing.target_node_id != dispatch.target_node_id
+            || existing.project_id != dispatch.project_id
+            || existing.title != dispatch.title
+            || existing.directive != dispatch.directive
+            || existing.lease_epoch != dispatch.lease_epoch
+        {
+            return Err("ticket dispatch identity conflicts with original delegation".into());
+        }
+        // A persisted v1 dispatch from before `kind` and `bugIds` were added can only
+        // replay an already recorded delegation. It cannot create a new Ticket because
+        // those archived admission facts are absent from the old payload.
+        if dispatch.kind.is_empty() && dispatch.bug_ids.is_empty() {
+            return Ok(false);
+        }
+        if existing.kind != dispatch.kind || existing.bug_ids != dispatch.bug_ids {
+            return Err("ticket dispatch classification conflicts with original delegation".into());
+        }
+        return Ok(false);
+    }
     if !is_valid_epoch(dispatch.lease_epoch, state.lease_epoch) {
         return Err(format!(
             "stale_epoch: dispatch leaseEpoch {} < local leaseEpoch {}",
@@ -499,17 +540,10 @@ pub fn record_incoming_ticket_dispatch(
             state.last_ceo_heartbeat_ms = now_ms;
         }
     }
-    if let Some(existing) = state.remote_tickets.get(&dispatch.ticket_id) {
-        if existing.issuer_node_id != dispatch.issuer_node_id
-            || existing.target_node_id != dispatch.target_node_id
-            || existing.project_id != dispatch.project_id
-            || existing.title != dispatch.title
-            || existing.directive != dispatch.directive
-        {
-            return Err("ticket dispatch identity conflicts with original delegation".into());
-        }
-        return Ok(false);
+    if dispatch.kind.trim().is_empty() {
+        return Err("legacy ticket dispatch has no recorded delegation to replay".into());
     }
+    crate::fsm::evaluate_dispatch_kind_admission(Some(&dispatch.kind), None, None, None, None)?;
     state.remote_tickets.insert(
         dispatch.ticket_id.clone(),
         CrossMachineTicketRecord {
@@ -521,11 +555,17 @@ pub fn record_incoming_ticket_dispatch(
             project_name: dispatch.project_name.clone(),
             title: dispatch.title.clone(),
             directive: dispatch.directive.clone(),
+            kind: dispatch.kind.clone(),
+            bug_ids: dispatch.bug_ids.clone(),
             status: CrossMachineTicketStatus::Accepted,
             lease_epoch: dispatch.lease_epoch,
             local_task_id,
             summary: None,
             block_reason: None,
+            last_report_idempotency_key: None,
+            last_report_delivery_outcome: None,
+            last_report_review_receipt: None,
+            last_report_delivery_proof: None,
             updated_at_ms: now_ms,
         },
     );
@@ -539,6 +579,13 @@ pub fn apply_ticket_report(
     report: &ClusterTicketReport,
     now_ms: u64,
 ) -> Result<CrossMachineTicketStatus, String> {
+    if report.protocol != CLUSTER_TICKET_REPORT_PROTOCOL
+        || report.ticket_id.trim().is_empty()
+        || report.message_id.trim().is_empty()
+        || report.idempotency_key.trim().is_empty()
+    {
+        return Err("invalid ticket report protocol, origin, or message identity".into());
+    }
     if !is_valid_epoch(report.lease_epoch, state.lease_epoch) {
         return Err(format!(
             "stale_epoch: report leaseEpoch {} < local leaseEpoch {}",
@@ -559,29 +606,51 @@ pub fn apply_ticket_report(
     }
     let rec = state
         .remote_tickets
-        .entry(report.ticket_id.clone())
-        .or_insert_with(|| CrossMachineTicketRecord {
-            ticket_id: report.ticket_id.clone(),
-            parent_ticket_id: None,
-            issuer_node_id: report.origin_node_id.clone(),
-            target_node_id: report.executor_node_id.clone(),
-            project_id: report.project_id.clone(),
-            project_name: None,
-            title: report.ticket_id.clone(),
-            directive: String::new(),
-            status: CrossMachineTicketStatus::Dispatched,
-            lease_epoch: report.lease_epoch,
-            local_task_id: None,
-            summary: None,
-            block_reason: None,
-            updated_at_ms: now_ms,
-        });
-    let next_status =
-        crate::fsm::evaluate_cross_machine_ticket_transition(rec.status, ticket_op)?;
+        .get_mut(&report.ticket_id)
+        .ok_or_else(|| "ticket report has no matching origin delegation".to_string())?;
+    if rec.issuer_node_id != report.origin_node_id
+        || rec.target_node_id != report.executor_node_id
+        || (state.local_node_id != report.origin_node_id && state.local_node_id != report.executor_node_id)
+        || rec.project_id != report.project_id
+        || rec.lease_epoch != report.lease_epoch
+    {
+        return Err("ticket report conflicts with original delegation identity".into());
+    }
+    if rec.last_report_idempotency_key.as_deref() == Some(report.idempotency_key.as_str()) {
+        if rec.summary.as_deref() == Some(report.summary.as_str())
+            && rec.block_reason == report.block_reason
+            && rec.last_report_delivery_outcome == report.delivery_outcome
+            && rec.last_report_review_receipt == report.review_receipt
+            && rec.last_report_delivery_proof == report.delivery_proof
+            && rec.status == match ticket_op {
+                crate::fsm::CrossMachineTicketOp::Complete => CrossMachineTicketStatus::Completed,
+                crate::fsm::CrossMachineTicketOp::Block => CrossMachineTicketStatus::Blocked,
+                crate::fsm::CrossMachineTicketOp::Accept => CrossMachineTicketStatus::Accepted,
+            }
+        {
+            return Ok(rec.status);
+        }
+        return Err("ticket report idempotency key conflicts with persisted result".into());
+    }
+    let admission = crate::fsm::classify_ticket_dispatch_kind(&rec.kind)?;
+    if report.status.trim().eq_ignore_ascii_case("completed") && admission.requires_review {
+        crate::review_op::adjudicate_remote_engineering_delivery(
+            &rec.kind,
+            &report.project_id,
+            report.delivery_outcome,
+            report.delivery_proof.as_ref(),
+            report.review_receipt.as_ref(),
+        )?;
+    }
+    let next_status = crate::fsm::evaluate_cross_machine_ticket_transition(rec.status, ticket_op)?;
     *rec = CrossMachineTicketRecord {
         status: next_status,
         summary: Some(report.summary.clone()),
         block_reason: report.block_reason.clone(),
+        last_report_idempotency_key: Some(report.idempotency_key.clone()),
+        last_report_delivery_outcome: report.delivery_outcome,
+        last_report_review_receipt: report.review_receipt.clone(),
+        last_report_delivery_proof: report.delivery_proof.clone(),
         updated_at_ms: now_ms,
         ..rec.clone()
     };
@@ -731,6 +800,28 @@ mod tests {
             lease_epoch: 2,
             sent_at_ms: 10_000,
         };
+        studio.remote_tickets.insert(dispatch.ticket_id.clone(), CrossMachineTicketRecord {
+            ticket_id: dispatch.ticket_id.clone(),
+            parent_ticket_id: dispatch.parent_ticket_id.clone(),
+            issuer_node_id: dispatch.issuer_node_id.clone(),
+            target_node_id: dispatch.target_node_id.clone(),
+            project_id: dispatch.project_id.clone(),
+            project_name: dispatch.project_name.clone(),
+            title: dispatch.title.clone(),
+            directive: dispatch.directive.clone(),
+            kind: dispatch.kind.clone(),
+            bug_ids: dispatch.bug_ids.clone(),
+            status: CrossMachineTicketStatus::Dispatched,
+            lease_epoch: dispatch.lease_epoch,
+            local_task_id: None,
+            summary: None,
+            block_reason: None,
+            last_report_idempotency_key: None,
+            last_report_delivery_outcome: None,
+            last_report_review_receipt: None,
+            last_report_delivery_proof: None,
+            updated_at_ms: 10_000,
+        });
 
         // Duplicate delivery is idempotent
         assert_eq!(
@@ -750,6 +841,21 @@ mod tests {
         };
         assert!(record_incoming_ticket_dispatch(&mut air, &stale_dispatch, None, 10_070).is_err());
 
+        // Persisted v1 payloads without the later admission fields may only replay an existing
+        // delegation. They cannot create a new task from missing classification/archive facts.
+        let mut old_payload = serde_json::to_value(&dispatch).unwrap();
+        old_payload.as_object_mut().unwrap().remove("kind");
+        old_payload.as_object_mut().unwrap().remove("bugIds");
+        let old_dispatch: ClusterTicketDispatch = serde_json::from_value(old_payload).unwrap();
+        assert_eq!(record_incoming_ticket_dispatch(&mut air, &old_dispatch, None, 10_071), Ok(false));
+        let mut reconnected_air = air.clone();
+        reconnected_air.lease_epoch = 3;
+        assert_eq!(record_incoming_ticket_dispatch(&mut reconnected_air, &old_dispatch, None, 10_071), Ok(false),
+            "a persisted exact delegation must replay idempotently after lease advancement");
+        let mut empty_air = mk_state("macbookair", ClusterNodeRole::LocalPresident, 2);
+        assert!(record_incoming_ticket_dispatch(&mut empty_air, &old_dispatch, None, 10_072)
+            .unwrap_err().contains("no recorded delegation"));
+
         // Report back with blocked reason to Active CEO
         let report = ClusterTicketReport {
             protocol: CLUSTER_TICKET_REPORT_PROTOCOL.into(),
@@ -762,6 +868,9 @@ mod tests {
             status: "blocked".into(),
             summary: "Need API key on macbookair".into(),
             block_reason: Some("Missing provider credential".into()),
+            delivery_outcome: None,
+            review_receipt: None,
+            delivery_proof: None,
             lease_epoch: 2,
             sent_at_ms: 11_000,
         };
@@ -773,6 +882,14 @@ mod tests {
             studio.remote_tickets.get("tkt-ceo-0001").and_then(|r| r.block_reason.as_deref()),
             Some("Missing provider credential")
         );
+        let mut conflicting_duplicate = report.clone();
+        conflicting_duplicate.block_reason = Some("Different failure".into());
+        assert!(apply_ticket_report(&mut studio, &conflicting_duplicate, 11_055)
+            .unwrap_err().contains("idempotency key conflicts"));
+        let mut unknown_report = report.clone();
+        unknown_report.ticket_id = "unknown-ticket".into();
+        assert!(apply_ticket_report(&mut studio, &unknown_report, 11_060)
+            .unwrap_err().contains("no matching origin delegation"));
 
         // Outbox queueing & reconnect drain
         enqueue_outbox_item(

@@ -8,7 +8,8 @@
 //!   before any side effect (zero tasks, zero tickets, zero inbox items, zero `task.input` on existing sessions).
 //! - Internal Subtasks Zero Subtickets: Same-project handoff and `Implicit` spawning `planner` / `worker` / `reviewer`
 //!   inherit validated parent archive association and mint ZERO synthetic tickets or review subtickets.
-//! - Sample 5 & Sample 7: Parallel `Worker`s isolate `writeScope` (overlapping scope defers until active holder hands back),
+//! - Sample 5 & Sample 7: Parallel `Worker`s share a worktree; `writeScope` is advisory and explicit `dependsOn`
+//!   controls conflicting handoffs,
 //!   and `Worker` handoff (`turn.end`) delivers checkpointed results to parent while releasing execution resources.
 //! - Sample 6: Child reverse-waiting on parent/ancestor (`dependsOn` or `deliveryMode="queue"` order edge vs parent-waits-on-child)
 //!   is rejected before task creation.
@@ -239,16 +240,8 @@ async fn sample_04_invalid_role_kind_or_archive_rejected_with_zero_residue_and_z
             "user",
         )
         .unwrap();
-    rt.update_bug(
-        &closed_bug_a.bug_id,
-        Some(BugStatus::Closed),
-        Some("已验证关闭"),
-        Some("fixed"),
-        None,
-        None,
-        "user",
-    )
-    .unwrap();
+    rt.discard_bug(&closed_bug_a.bug_id, Some("已验证关闭"), Some("fixed"), "user")
+        .unwrap();
     let foreign_bug_b = rt
         .create_bug(
             Some(&proj_b),
@@ -550,16 +543,8 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
 
     // 3) Once the parent Feature archive is closed, spawning a new engineering Worker under the
     //    same Implicit task MUST verify archive validity and fail closed!
-    rt.update_bug(
-        &feat.bug_id,
-        Some(BugStatus::Closed),
-        Some("提前关闭档案"),
-        Some("closed"),
-        None,
-        None,
-        "user",
-    )
-    .unwrap();
+    rt.discard_bug(&feat.bug_id, Some("提前关闭档案"), Some("closed"), "user")
+        .unwrap();
     let stale_worker = rt
         .handle_kernel_tool(
             &imp_tid,
@@ -588,11 +573,10 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Sample 5 & Sample 7: Parallel `Worker`s isolate `writeScope`; overlapping `writeScope` defers
-/// while active Worker holds its slot, and Worker `turn.end` delivers results to parent and
-/// releases execution resources so the deferred sibling becomes runnable.
+/// Sample 5 & Sample 7: Parallel `Worker`s share a worktree; overlapping `writeScope` stays advisory,
+/// and Worker `turn.end` delivers results to parent and releases execution resources.
 #[tokio::test]
-async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_releases_slot() {
+async fn sample_05_and_07_parallel_workers_keep_write_scope_advisory_and_handoff_releases_slot() {
     let (rt, dir) = boot_isolated_runtime("s05-07");
     let ws_dir = dir.join("ws-s05");
     std::fs::create_dir_all(&ws_dir).unwrap();
@@ -600,6 +584,9 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
+
+    let root_worktree = dir.join("root-worktree-s05");
+    std::fs::create_dir_all(&root_worktree).unwrap();
 
     let bug = rt
         .create_bug(
@@ -624,6 +611,7 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
                 initial_owner: Some(implicit_key.clone()),
                 creator_id: Some(explicit_key.clone()),
                 task_kind: Some(TaskKind::Debug),
+                workspace_cwd: Some(root_worktree.to_string_lossy().into_owned()),
                 ..Default::default()
             },
             false,
@@ -631,8 +619,16 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         )
         .unwrap();
     let imp_tid = imp_leader.snapshot.task_id.clone();
+    assert_eq!(
+        imp_leader.snapshot.workspace_cwd.as_deref(),
+        Some(root_worktree.to_string_lossy().as_ref()),
+        "root task must retain the assigned engineering worktree"
+    );
 
-    let spawn_worker = |cid: &'static str, title: &'static str, scope: Vec<&'static str>| {
+    let spawn_worker = |cid: &'static str,
+                        title: &'static str,
+                        scope: Vec<&'static str>,
+                        explicit_root_cwd: bool| {
         let rt_ref = Arc::clone(&rt);
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
         let imp_tid_c = imp_tid.clone();
@@ -640,6 +636,7 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         let bug_id_c = bug.bug_id.clone();
         let cid_s = cid.to_string();
         let title_s = title.to_string();
+        let root_cwd = root_worktree.to_string_lossy().into_owned();
         async move {
             let res = rt_ref
                 .handle_kernel_tool(
@@ -656,6 +653,7 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
                             "taskKind": "debug",
                             "bugIds": [bug_id_c],
                             "writeScope": scope,
+                            "workspaceCwd": explicit_root_cwd.then_some(root_cwd),
                             "deferred": true,
                         })),
                     },
@@ -673,17 +671,27 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         }
     };
 
-    let w1 = spawn_worker("w1", "Worker ModA-1", vec!["crates/mod_a"]).await;
-    let w2 = spawn_worker("w2", "Worker ModB", vec!["crates/mod_b"]).await;
-    let w3_conflict = spawn_worker("w3", "Worker ModA-Sub", vec!["crates/mod_a/sub.rs"]).await;
+    let w1 = spawn_worker("w1", "Worker ModA-1", vec!["crates/mod_a"], false).await;
+    let w2 = spawn_worker("w2", "Worker ModB", vec!["crates/mod_b"], true).await;
+    let w3_conflict = spawn_worker("w3", "Worker ModA-Sub", vec!["crates/mod_a/sub.rs"], false).await;
+    assert_eq!(
+        rt.get_task(&w1).unwrap().snapshot.workspace_cwd.as_deref(),
+        Some(root_worktree.to_string_lossy().as_ref()),
+        "same-project Worker must inherit the root task worktree instead of the project default"
+    );
+    assert_eq!(
+        rt.get_task(&w2).unwrap().snapshot.write_scope,
+        vec!["crates/mod_b"],
+        "writeScope must remain responsibility metadata and must not absorb workspaceCwd"
+    );
     assert_eq!(
         rt.list_structured_tickets(Some(&proj_id)).len(),
         0,
         "parallel Workers under Implicit Swarm Leader MUST mint ZERO synthetic subtickets"
     );
 
-    // Simulate `w1` currently active: `w2` (disjoint `crates/mod_b`) is ready concurrently,
-    // while `w3_conflict` (`crates/mod_a/sub.rs` inside `crates/mod_a`) MUST be deferred!
+    // Simulate `w1` currently active: path overlap is only a suggested work-scope relation.
+    // All workers with satisfied explicit dependencies remain runnable.
     let mut task_map = std::collections::HashMap::new();
     for t in rt.list_tasks(Some(&proj_id)) {
         task_map.insert(t.snapshot.task_id.clone(), t.snapshot);
@@ -696,10 +704,8 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         "disjoint writeScope Worker w2 must be runnable concurrently with w1"
     );
     assert!(
-        dag_while_w1_running
-            .write_conflict_deferred_ids
-            .contains(&w3_conflict),
-        "overlapping writeScope Worker w3 must be deferred while w1 is active"
+        dag_while_w1_running.ready_ids.contains(&w3_conflict),
+        "overlapping writeScope Worker w3 remains runnable without an explicit dependency"
     );
 
     // Sample 7: Worker `w1` finishes turn (`turn.end`), delivering checkpoint summary to parent
@@ -735,7 +741,8 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         Some("已完成 crates/mod_a 无锁重构并通过单测")
     );
 
-    // Parent reads Worker result via `swarm.read` and `w3_conflict` is now unblocked in DAG!
+    // Parent reads Worker result via `swarm.read`; explicit dependencies, when present, are
+    // released by the upstream completion event rather than path comparison.
     let read_res = rt
         .handle_kernel_tool(
             &imp_tid,
@@ -1593,16 +1600,8 @@ async fn remediation_1_long_horizon_ticketless_dispatch_preserves_archive_beyond
     assert_eq!(w2_v["inheritedBugIds"], json!([feat.bug_id]));
 
     // 3) Once the Feature archive closes, spawning wave-3 Worker without explicit `bugIds` MUST fail closed
-    rt.update_bug(
-        &feat.bug_id,
-        Some(BugStatus::Resolved),
-        Some("交付完成"),
-        Some("e2e passed"),
-        Some("feature resolved"),
-        None,
-        "framework-reconcile",
-    )
-    .unwrap();
+    rt.discard_bug(&feat.bug_id, Some("旧档案不再用于派发"), Some("超过 150 条事件后继续验证档案校验"), "framework-reconcile")
+        .unwrap();
     let w3_res = rt
         .handle_kernel_tool(
             &imp_tid,

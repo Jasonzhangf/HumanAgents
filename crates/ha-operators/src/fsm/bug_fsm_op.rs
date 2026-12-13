@@ -85,15 +85,15 @@ pub fn is_bug_op_enabled(status: BugStatus, op: BugOp) -> bool {
 }
 
 /// Pure coupled guard for closing/resolving a `Bug / Feature`:
-/// Unless explicitly marked `obsolete` (discard/supersede path), a Bug/Feature cannot be closed
+/// Unless explicitly marked as discarded, a Bug/Feature cannot be closed
 /// while active (`Open | Triaged | InProgress`) Tickets are still open beneath it.
 pub fn validate_bug_close_no_active_tickets(
     rec: &BugRecord,
     target: BugStatus,
     active_ticket_ids: &[String],
-    is_obsolete: bool,
+    is_discard: bool,
 ) -> Result<(), String> {
-    if target.is_closed_like() && !is_obsolete && !active_ticket_ids.is_empty() {
+    if target.is_closed_like() && !is_discard && !active_ticket_ids.is_empty() {
         return Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd,
             &format!(
@@ -342,6 +342,8 @@ mod tests {
             severity: Some("P1".into()),
             source: "user".into(),
             reopen_count: 0,
+            reopened_at: None,
+            discarded: false,
             tags: vec![],
             evidence: vec![],
             linked_ticket_ids: vec![],

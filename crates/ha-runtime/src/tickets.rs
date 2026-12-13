@@ -15,6 +15,163 @@ pub use ha_operators::fsm::{
 };
 
 impl KernelRuntime {
+    pub(crate) fn mint_cross_machine_origin_ticket(
+        &self,
+        ticket_id: &str,
+        origin_task_id: &str,
+        target_node_id: &str,
+        kind: &str,
+        title: &str,
+        description: &str,
+    ) -> Result<TicketRecord, KernelError> {
+        let ticket_id = ticket_id.trim();
+        let origin_task_id = origin_task_id.trim();
+        let target_node_id = target_node_id.trim();
+        if ticket_id.is_empty() || origin_task_id.is_empty() || target_node_id.is_empty() {
+            return Err(KernelError::Invalid(
+                "cross-machine Ticket requires ticketId, originTaskId, and targetNodeId".into(),
+            ));
+        }
+        let task = self.get_task(origin_task_id).ok_or_else(|| {
+            KernelError::Invalid(format!("cross-machine origin task not found: {origin_task_id}"))
+        })?;
+        if task.snapshot.archived || task.snapshot.stage == Some(TaskStage::Closed) {
+            return Err(KernelError::Invalid(
+                "cross-machine origin task is closed or archived".into(),
+            ));
+        }
+        let project_id = task
+            .snapshot
+            .project_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let from_agent_key = task
+            .snapshot
+            .agent_key
+            .as_deref()
+            .filter(|key| !key.trim().is_empty())
+            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+        let bug_ids = self
+            .validate_dispatch_bug_ids(project_id, &task.snapshot.bug_ids, kind)
+            .map_err(KernelError::Invalid)?;
+        let assignee = format!("remote:{target_node_id}");
+        let lock = self.tickets_journal_path().with_extension("alloc.lock");
+        let rec = self.store.with_path_lock(&lock, || -> Result<TicketRecord, KernelError> {
+            if let Some(existing) = self.get_structured_ticket(ticket_id) {
+                if existing.project_id != project_id
+                    || existing.kind != kind
+                    || existing.title != title
+                    || existing.description != description
+                    || existing.from_task_id.as_deref() != Some(origin_task_id)
+                    || existing.assignee_agent_key != assignee
+                    || existing.bug_ids != bug_ids
+                {
+                    return Err(KernelError::Invalid(
+                        "cross-machine Ticket replay changed its origin or delegation".into(),
+                    ));
+                }
+                if existing.status.is_terminal() {
+                    return Err(KernelError::Invalid(
+                        "cross-machine Ticket is already terminal".into(),
+                    ));
+                }
+                return Ok(existing);
+            }
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let rec = TicketRecord {
+                ticket_id: ticket_id.to_string(),
+                parent_ticket_id: task.snapshot.ticket_id.clone(),
+                project_id: project_id.to_string(),
+                kind: kind.to_string(),
+                title: title.to_string(),
+                description: description.to_string(),
+                status: TicketStatus::InProgress,
+                assignee_agent_key: assignee,
+                from_agent_key: from_agent_key.to_string(),
+                from_project_id: Some(project_id.to_string()),
+                from_task_id: Some(origin_task_id.to_string()),
+                linked_task_id: None,
+                remote_origin: None,
+                bug_ids: bug_ids.clone(),
+                review_receipts: Vec::new(),
+                summary: None,
+                resolution: None,
+                remote_delivery_outcome: None,
+                remote_report_idempotency_key: None,
+                remote_report_summary: None,
+                remote_delivery_proof: None,
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            let data = serde_json::to_value(&rec)?
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            self.store.append(&self.tickets_journal_path(), "ticket.created", data)?;
+            Ok(rec)
+        })?;
+        self.link_bugs_to_ticket_and_advance(&bug_ids, &rec.ticket_id, from_agent_key)?;
+        self.broadcast_update("ticket.created", json!({ "ticket": rec }));
+        Ok(rec)
+    }
+
+    pub(crate) fn has_remote_ticket_report_id(&self, ticket_id: &str, id: &str) -> bool {
+        self.get_structured_ticket(ticket_id)
+            .is_some_and(|ticket| ticket.remote_report_idempotency_key.as_deref() == Some(id))
+    }
+
+    pub(crate) fn record_remote_ticket_report_evidence(
+        &self,
+        ticket_id: &str,
+        idempotency_key: &str,
+        summary: &str,
+        delivery_outcome: Option<ha_types::DeliveryOutcome>,
+        receipt: Option<&ha_types::ReviewReceipt>,
+        delivery_proof: Option<&ha_types::RemoteDeliveryProof>,
+    ) -> Result<(), KernelError> {
+        let key = idempotency_key.trim();
+        if key.is_empty() {
+            return Err(KernelError::Invalid("remote Ticket report requires an idempotency key".into()));
+        }
+        let ticket = self.get_structured_ticket(ticket_id)
+            .ok_or_else(|| KernelError::Invalid(format!("unknown remote Ticket: {ticket_id}")))?;
+        if !ticket.assignee_agent_key.starts_with("remote:") {
+            return Err(KernelError::Invalid("remote report cannot settle a non-remote Ticket".into()));
+        }
+        if let Some(existing) = ticket.remote_report_idempotency_key.as_deref() {
+            if existing == key
+                && ticket.remote_report_summary.as_deref() == Some(summary)
+                && ticket.remote_delivery_outcome == delivery_outcome
+                && ticket.remote_delivery_proof.as_ref() == delivery_proof
+                && receipt.is_none_or(|incoming| ticket.review_receipts.iter().any(|saved| saved == incoming))
+            {
+                return Ok(());
+            }
+            return Err(KernelError::Invalid("remote Ticket report conflicts with persisted evidence".into()));
+        }
+        let mut data = BTreeMap::new();
+        data.insert("ticketId".into(), Value::String(ticket_id.to_string()));
+        data.insert("idempotencyKey".into(), Value::String(key.to_string()));
+        data.insert("summary".into(), Value::String(summary.to_string()));
+        if let Some(outcome) = delivery_outcome {
+            data.insert("deliveryOutcome".into(), serde_json::to_value(outcome)?);
+        }
+        if let Some(receipt) = receipt {
+            let remote_task_id = receipt.reviewed_task_id.as_deref().filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| KernelError::Invalid("remote ReviewReceipt is missing reviewed task identity".into()))?;
+            data.insert("remoteTaskId".into(), Value::String(remote_task_id.to_string()));
+            data.insert("receipt".into(), serde_json::to_value(receipt)?);
+        }
+        if let Some(proof) = delivery_proof {
+            data.insert("deliveryProof".into(), serde_json::to_value(proof)?);
+        }
+        self.store.append(&self.tickets_journal_path(), "ticket.remote_report_received", data)?;
+        Ok(())
+    }
+
     fn tickets_journal_path(&self) -> PathBuf {
         self.config.data_root.join("tickets.jsonl")
     }
@@ -268,6 +425,10 @@ impl KernelRuntime {
                 review_receipts: Vec::new(),
                 summary: None,
                 resolution: None,
+                remote_delivery_outcome: None,
+                remote_report_idempotency_key: None,
+                remote_report_summary: None,
+                remote_delivery_proof: None,
                 created_at: now.clone(),
                 updated_at: now,
             };
@@ -758,6 +919,10 @@ impl KernelRuntime {
                 review_receipts: Vec::new(),
                 summary: None,
                 resolution: None,
+                remote_delivery_outcome: None,
+                remote_report_idempotency_key: None,
+                remote_report_summary: None,
+                remote_delivery_proof: None,
                 created_at: now.clone(),
                 updated_at: now,
             };
@@ -954,7 +1119,7 @@ impl KernelRuntime {
         rejected: bool,
         resolution: &str,
     ) -> Result<TicketRecord, KernelError> {
-        self.resolve_or_reject_ticket_inner(ticket_id, actor, rejected, resolution, None, false)
+        self.resolve_or_reject_ticket_inner(ticket_id, actor, rejected, resolution, None, false, None)
     }
 
     pub fn resolve_or_reject_ticket(
@@ -988,6 +1153,26 @@ impl KernelRuntime {
             resolution,
             explicit_outcome,
             actor != "system:reconcile",
+            None,
+        )
+    }
+
+    pub(crate) fn resolve_remote_ticket_report(
+        self: &Arc<Self>,
+        ticket_id: &str,
+        actor: &str,
+        resolution: &str,
+        outcome: Option<ha_types::DeliveryOutcome>,
+        idempotency_key: &str,
+    ) -> Result<TicketRecord, KernelError> {
+        self.resolve_or_reject_ticket_inner(
+            ticket_id,
+            actor,
+            false,
+            resolution,
+            outcome,
+            false,
+            Some(idempotency_key),
         )
     }
 
@@ -999,6 +1184,7 @@ impl KernelRuntime {
         resolution: &str,
         explicit_outcome: Option<ha_types::DeliveryOutcome>,
         emit_callback: bool,
+        remote_report_idempotency_key: Option<&str>,
     ) -> Result<TicketRecord, KernelError> {
         let trimmed_res = resolution.trim();
         if trimmed_res.is_empty() {
@@ -1105,6 +1291,22 @@ impl KernelRuntime {
             if rejected { "reason" } else { "resolution" }.into(),
             Value::String(trimmed_res.to_string()),
         );
+        if let Some(id) = remote_report_idempotency_key {
+            let clean_id = id.trim();
+            if clean_id.is_empty() {
+                return Err(KernelError::Invalid(
+                    "remote Ticket report requires a non-empty idempotency key".into(),
+                ));
+            }
+            data.insert(
+                "remoteReportIdempotencyKey".into(),
+                Value::String(clean_id.to_string()),
+            );
+            data.insert(
+                "remoteReportSummary".into(),
+                Value::String(trimmed_res.to_string()),
+            );
+        }
         let persisted_outcome = if rejected {
             ha_types::DeliveryOutcome::Rejected
         } else {
@@ -1652,15 +1854,6 @@ impl KernelRuntime {
         // Pass 2: Reconcile Bugs using the EXACT SAME `compute_in_flight_ticket_ids` operator as `list_bugs`
         let fresh_tickets = self.list_structured_tickets(None);
         let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&fresh_tickets);
-        let live_task_texts: Vec<String> = all_tasks
-            .iter()
-            .filter(|t| {
-                (is_live_task_status(&t.snapshot.status)
-                    || gate_pending_ids.contains(&t.snapshot.task_id))
-                    && !Self::is_shared_main_session_task(&t.snapshot)
-            })
-            .map(|t| format!("{} {}", t.snapshot.title, t.snapshot.directive).to_lowercase())
-            .collect();
         let live_ticket_ids_from_tasks: std::collections::HashSet<String> = all_tasks
             .iter()
             .filter(|t| {
@@ -1689,10 +1882,7 @@ impl KernelRuntime {
             let has_live_task_ref = b
                 .linked_ticket_ids
                 .iter()
-                .any(|id| live_ticket_ids_from_tasks.contains(id))
-                || live_task_texts
-                    .iter()
-                    .any(|txt| txt.contains(&b.bug_id.to_lowercase()));
+                .any(|id| live_ticket_ids_from_tasks.contains(id));
             let has_live_work = has_live_ticket || has_live_task_ref
                 || self.has_open_task_for_bug(&b.bug_id);
             // Reconcile MUST NEVER auto-promote a Bug/Feature to `Resolved` when tasks/tickets end;

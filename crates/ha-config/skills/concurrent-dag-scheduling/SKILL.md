@@ -1,6 +1,6 @@
 ---
 name: concurrent-dag-scheduling
-description: HumanAgent 隐式编排者按目标、依赖与验收选择最小执行 DAG；单一可执行交付直派一个 Worker，复杂工程按需规划，工程交付保留独立审查。
+description: HumanAgent 隐式编排者按目标、依赖与验收选择最小执行 DAG；模型按实际需要选择自主执行或委派，工程交付保留独立审查。
 ---
 
 # Concurrent DAG Scheduling
@@ -11,25 +11,26 @@ description: HumanAgent 隐式编排者按目标、依赖与验收选择最小�
 
 | 已确认的工作性质 | 最小执行路径 |
 | --- | --- |
-| 范围、产物与验收已明确的单一可执行交付 | 直接交一个 `task.create(subagentRole="worker", ...)`，附完整合同。一个交付中的多项检查可在一次执行中完成，不强制前置探索、Planner 或拆成多个任务 |
-| 复杂工程、未知根因或多模块设计尚未明确 | 先补缺失的只读探索，再由 `planner` 给出可执行计划；已有适用证据和计划直接复用。探索、规划按实际缺口选择，不是固定轮次 |
+| 范围、产物与验收已明确的单一可执行交付 | 由编排者按责任与任务需要选择自行执行或委派；若委派，提供完整合同。一个交付中的多项检查可在一次执行中完成，不强制拆分或前置 Planner |
+| 复杂工程、未知根因或多模块设计尚未明确 | 补齐影响决策的只读证据；模型判断是否需要 Planner 或 Worker。已有适用证据和计划直接复用，探索与规划按实际缺口选择 |
 | 存在独立交付和不相交写域 | 标明 `dependsOn` 与 `writeScope`，只对真实独立节点并发；共享契约和瓶颈先完成，不为占满槽位拆分单一交付 |
 | 工程结果已完成执行和适用真实入口验收 | 交独立只读 `reviewer`，核对结果正确性与合同/适用计划符合性，不省略独立审查 |
 
-Worker 合同包含绝对 worktree、owner、目标、allowed/forbidden paths、具体动作、产物、验收命令/通过条件与提交/资源清理责任。复杂有状态工程按 `fsm-operator-architecture` 建模；无状态检查不强套状态机。只读探索的临时线索由创建者清理。
+Worker 合同说明项目工作区、owner、目标、主要责任范围、明确禁区、产物、适用验收与提交/资源清理责任。责任范围用于协调并发和发现冲突，不限制工作区内必要修改。复杂有状态工程按 `fsm-operator-architecture` 建模；无状态检查不强套状态机。只读探索的临时线索由创建者清理。
 
 ## 二、按事件推进 DAG
 
-- 派发前若缺少当前容量、并发配置或依赖状态，调用一次 `scope.status`。使用已返回的 `availableSlots`、`dagSummary` 与子任务结果，不重复串行探测同一事实。
-- 子任务完成/失败或 checklist 变化后，只核对受影响的剩余依赖；事实不足时用 `scope.status` 或 `task.inspect` 补证。失败上游先修复或重派，实际就绪的独立节点再并发。
-- 无新缺口时继续下一步；所有验收证据充分时直接交回，不再发起探索、重编计划或重复验收。不以工具数量、任务数量或槽位使用量为门禁。
+- 只有决策依赖当前容量、并发配置或依赖状态时，才读取对应状态。复用已取得的结果；无新事实或未到解除条件时不重复唤醒和查询。
+- 子任务完成、失败或依赖变化时，核对受影响的工作并按实际状态推进。失败上游由负责人决定修复、重派或改变计划。
+- 证据已满足任务验收时直接交回，不重复探索或整套重验。不以工具数量、任务数量或槽位使用量为门禁。
 - 子任务运行中以 `deliveryOutcome="handed_off"` 结束本轮，写清接收方与等待的具体结果，由完成事件唤醒；不把待命称为交付成功，不原地轮询。
 
 ## 三、独立审查与责任交回
 
 - `simple` / `fast` / `search` / `discussion` 按对应合同完成验证后交回；不得借此重分类工程任务以免审。
 - 工程交付须由独立只读 `task.create(subagentRole="reviewer", ...)` 核查最新结果。Reviewer 通过 `review.write_report` 写独立 `.md`，再以 `turn.end` 的 `verdict` 与 `reportPath` 签发绑定 `reviewedTaskId`、`reviewedDeliveryVersion` 的 `ReviewReceipt`。同项目不建内部 Review Ticket，执行者不自签。
-- Reviewer 可复用当前版本的有效黑盒证据，并独立检查结果、补验实际疑点。保留项目要求的真实前端与公开入口验收；审后修改推进 `deliveryVersion` 并使旧回执失效。
-- `verdict="rejected"` 退原 Worker 修复；连续两轮未收敛交 Explicit/CEO 裁决，不无限重跑。
+- 派发 Reviewer 时，附上原始目标、当前交付版本、实际交付路径、已执行验证及其结果/位置、已知缺口。Reviewer 复用当前版本的有效证据，只补查真实疑点；不因审查身份重复跑已通过的整套验证。保留项目要求的真实前端与公开入口验收；审后修改推进 `deliveryVersion` 并使旧回执失效。
+- Reviewer 合并独立取证，在证据足以判断目标行为和合同符合性后及时报告，并把阻断缺陷与可选建议分开。可选建议不改变 `ok` 结论，也不触发成果重写或再次审查；收到 `ok` 后直接接受当前版本。仅对 `rejected` 中的阻断缺陷整改，修改后按新版本重审。
+- `verdict="rejected"` 后由负责人依据缺陷和当前责任分工安排整改。同一层连续两轮驳回仍未收敛时，升级给 Explicit/CEO；CEO 两轮仍未收敛时交人类裁决。不得无限重跑。
 - `turn.end` 只交回本轮执行责任。按事实填写 `investigated_only`、`plan_proposed`、`executed_pending_review`、`rejected`、`handed_off` 或 `verified_delivered`。只有验收证据充分且当前版本独立审查通过，才声明 `verified_delivered`。工程结案与 Ticket resolve 仍由权威验收算子裁决。
 - 交回原发起任务，附产物位置、实际状态、最新 deliveryVersion、验证证据、独立报告与未决项，供上游回到原会话；不得另建根任务或另开用户会话替代原交付。

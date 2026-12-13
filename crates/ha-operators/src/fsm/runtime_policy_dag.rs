@@ -1591,6 +1591,23 @@ fn validate_policy_fields(
     Ok(())
 }
 
+fn validate_worker_write_scope_extension(
+    scope_label: &str,
+    role_write_scope_extends_sandbox: &BTreeMap<String, bool>,
+) -> Result<(), String> {
+    let worker_key = profile_key(RoleProfileId::Worker);
+    if role_write_scope_extends_sandbox
+        .get(&worker_key)
+        .copied()
+        .unwrap_or(false)
+    {
+        return Err(format!(
+            "{scope_label}.roleWriteScopeExtendsSandbox[worker]: Worker writeScope cannot extend the workspace sandbox"
+        ));
+    }
+    Ok(())
+}
+
 /// Fail-closed validation for a single project's dynamic policy override.
 pub fn validate_project_policy_override(
     project_id: &str,
@@ -1605,6 +1622,10 @@ pub fn validate_project_policy_override(
         &ov.role_sandbox_unrestricted,
         &ov.role_write_scope_extends_sandbox,
         &ov.approval_route_overrides,
+    )?;
+    validate_worker_write_scope_extension(
+        &format!("projectOverrides[{pid}]"),
+        &ov.role_write_scope_extends_sandbox,
     )
 }
 
@@ -1659,6 +1680,7 @@ pub fn validate_runtime_policy_override(ov: &RuntimePolicyTableOverride) -> Resu
         &ov.role_write_scope_extends_sandbox,
         &ov.approval_route_overrides,
     )?;
+    validate_worker_write_scope_extension("global", &ov.role_write_scope_extends_sandbox)?;
     for (pid, pov) in &ov.project_overrides {
         validate_project_policy_override(pid, pov)?;
     }
@@ -1704,6 +1726,9 @@ pub fn resolve_effective_write_scope_extends_sandbox_for_project(
     overrides: &RuntimePolicyTableOverride,
 ) -> bool {
     let profile = resolve_role_profile_id(role, subagent_role, is_design_agent, false);
+    if profile == RoleProfileId::Worker {
+        return false;
+    }
     let pk = profile_key(profile);
     if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(pov) = overrides.project_overrides.get(pid) {
@@ -1854,6 +1879,47 @@ mod tests {
             ..Default::default()
         };
         assert!(validate_runtime_policy_override(&bad_destructive).is_err());
+    }
+
+    #[test]
+    fn worker_write_scope_override_cannot_extend_sandbox_globally_or_per_project() {
+        let worker_profile = resolve_role_profile_id(
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Worker),
+            false,
+            false,
+        );
+        let worker_key = profile_key(worker_profile);
+
+        let mut global_override = RuntimePolicyTableOverride::default();
+        global_override
+            .role_write_scope_extends_sandbox
+            .insert(worker_key.clone(), true);
+        assert!(validate_runtime_policy_override(&global_override).is_err());
+        assert!(!resolve_effective_write_scope_extends_sandbox_for_project(
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Worker),
+            false,
+            Some("p1"),
+            &global_override,
+        ));
+
+        let mut project_override = RuntimePolicyTableOverride::default();
+        let mut project_policy = ProjectPolicyOverride::default();
+        project_policy
+            .role_write_scope_extends_sandbox
+            .insert(worker_key, true);
+        assert!(validate_project_policy_override("p1", &project_policy).is_err());
+        project_override
+            .project_overrides
+            .insert("p1".into(), project_policy);
+        assert!(!resolve_effective_write_scope_extends_sandbox_for_project(
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Worker),
+            false,
+            Some("p1"),
+            &project_override,
+        ));
     }
 
     #[test]

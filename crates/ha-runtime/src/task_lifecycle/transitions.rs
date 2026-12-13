@@ -1,6 +1,22 @@
 use super::*;
 
 impl KernelRuntime {
+    /// Re-evaluates queued successors after a prerequisite Journal fact changes. Queue admission
+    /// remains the single readiness gate; duplicate queue entries are coalesced by
+    /// `enqueue_without_drain`.
+    pub(crate) fn wake_dependency_dependents(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
+        let dependents: Vec<String> = self.list_tasks(None).into_iter()
+            .filter(|task| task.snapshot.depends_on.iter().any(|dependency| dependency == task_id)
+                && task.snapshot.status == TaskStatus::Queued)
+            .map(|task| task.snapshot.task_id)
+            .collect();
+        for dependent_id in dependents {
+            self.enqueue_without_drain(&dependent_id)?;
+        }
+        self.drain_queue();
+        Ok(())
+    }
+
     /// Single-owner Task status transition helper for boot recovery of interrupted tasks.
     pub(crate) fn normalize_boot_interrupted_task_snapshot(snap: &mut TaskSnapshot) {
         if let Ok(plan) = ha_operators::fsm::evaluate_task_transition(

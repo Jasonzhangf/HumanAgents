@@ -14,6 +14,7 @@ use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_server::build_router;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -153,6 +154,186 @@ async fn http_engineering_close_requires_delivery_before_any_success_write() {
 }
 
 #[tokio::test]
+async fn http_task_list_preserves_current_review_and_rejects_missing_proof() {
+    let srv = boot_real_server().await;
+    let root = srv.dir.join("review-projection-project");
+    fs::create_dir_all(&root).unwrap();
+    let workspace = srv.rt.create_workspace("review projection", root.to_str().unwrap());
+    let project_id = workspace.projects[0].id.clone();
+    let owner = ha_types::default_implicit_agent_for_project(&project_id);
+    let explicit = ha_types::default_explicit_agent_for_project(&project_id);
+    let parent = srv.rt.create_task(
+        TaskCreateInput {
+            title: "reviewed delivery".into(),
+            directive: "exercise public receipt projection".into(),
+            project_id: Some(project_id),
+            creator_id: Some(explicit),
+            agent_key: Some(owner.clone()),
+            initial_owner: Some(owner.clone()),
+            task_kind: Some(ha_types::TaskKind::Work),
+            ..Default::default()
+        },
+        false,
+        CreateTrustLevel::Internal,
+    ).unwrap().snapshot;
+    let client = reqwest::Client::new();
+    srv.rt.store.append(
+        &srv.rt.store.journal_path(&parent.task_id),
+        "task.updated",
+        BTreeMap::from([("deliveryVersion".into(), Value::from(4))]),
+    ).unwrap();
+
+    let created = srv.rt.handle_kernel_tool(&parent.task_id, &parent, &owner, &ha_types::ToolCall {
+        call_id: "spawn-reviewer".into(),
+        name: "task.create".into(),
+        arguments: BTreeMap::from([
+            ("title".into(), json!("independent review")),
+            ("directive".into(), json!("review the submitted delivery")),
+            ("subagentRole".into(), json!("reviewer")),
+        ]),
+    }, &[]).await.unwrap();
+    assert!(created.ok, "Reviewer task creation failed: {}", created.output);
+    let reviewer_id = serde_json::from_str::<Value>(&created.output).unwrap()["taskId"]
+        .as_str().unwrap().to_string();
+    let reviewer = srv.rt.store.rebuild_task_snapshot(&reviewer_id).unwrap();
+    let report = srv.rt.handle_kernel_tool(&reviewer_id, &reviewer, &owner, &ha_types::ToolCall {
+        call_id: "review-report".into(),
+        name: "review.write_report".into(),
+        arguments: BTreeMap::from([("content".into(), json!("# Review\n\nThe submitted delivery passes."))]),
+    }, &[]).await.unwrap();
+    assert!(report.ok, "review report failed: {}", report.output);
+    let report_path = serde_json::from_str::<Value>(&report.output).unwrap()["reportPath"]
+        .as_str().unwrap().to_string();
+    let ended = srv.rt.handle_kernel_tool(&reviewer_id, &reviewer, &owner, &ha_types::ToolCall {
+        call_id: "review-end".into(),
+        name: "turn.end".into(),
+        arguments: BTreeMap::from([
+            ("outcome".into(), json!("succeeded")),
+            ("deliveryOutcome".into(), json!("verified_delivered")),
+            ("verdict".into(), json!("ok")),
+            ("reportPath".into(), json!(report_path)),
+            ("summary".into(), json!("review passed")),
+        ]),
+    }, &[]).await.unwrap();
+    assert!(ended.ok, "Reviewer completion failed: {}", ended.output);
+
+    let tasks: Value = client.get(format!("{}/api/tasks", srv.base)).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    let delivery = tasks["tasks"].as_array().unwrap().iter()
+        .find(|task| task["taskId"] == parent.task_id).unwrap();
+    let receipt = &delivery["reviewReceipts"][0];
+    assert_eq!(receipt["reviewerTaskId"], reviewer_id);
+    assert_eq!(receipt["reviewedTaskId"], parent.task_id);
+    assert_eq!(receipt["reviewedDeliveryVersion"], 4);
+    assert_eq!(receipt["reviewedDeliveryVersion"], delivery["deliveryVersion"],
+        "the public task list must expose the version that this receipt actually reviewed");
+    assert_eq!(receipt["verdict"], "ok");
+    assert!(receipt["reportPath"].as_str().is_some_and(|path| !path.is_empty()));
+    let reviewer_task = tasks["tasks"].as_array().unwrap().iter()
+        .find(|task| task["taskId"] == reviewer_id).unwrap();
+    assert_eq!(reviewer_task["parentTaskId"], parent.task_id);
+    assert_eq!(reviewer_task["subagentRole"], "reviewer");
+
+    let unreviewed = srv.rt.create_task(
+        TaskCreateInput {
+            title: "unreviewed delivery".into(),
+            directive: "must not show independent review proof".into(),
+            project_id: Some(workspace.projects[0].id.clone()),
+            creator_id: Some(ha_types::default_explicit_agent_for_project(&workspace.projects[0].id)),
+            agent_key: Some(owner.clone()),
+            initial_owner: Some(owner),
+            task_kind: Some(ha_types::TaskKind::Work),
+            ..Default::default()
+        },
+        false,
+        CreateTrustLevel::Internal,
+    ).unwrap().snapshot;
+    let tasks: Value = client.get(format!("{}/api/tasks", srv.base)).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    let unreviewed = tasks["tasks"].as_array().unwrap().iter()
+        .find(|task| task["taskId"] == unreviewed.task_id).unwrap();
+    assert!(unreviewed["reviewReceipts"].as_array().is_none_or(Vec::is_empty),
+        "the public projection must not fabricate review proof for an unreviewed delivery");
+}
+
+#[tokio::test]
+async fn http_bug_update_requires_explicit_discard_and_reopen_invalidates_old_resolution() {
+    let srv = boot_real_server().await;
+    let bug = srv
+        .rt
+        .create_bug(
+            None,
+            ha_types::BugKind::Bug,
+            "discard and reopen regression",
+            "verify explicit discard semantics",
+            None,
+            Some("test"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    let (text_close, _) = exec_op(
+        &reqwest::Client::new(),
+        &srv.base,
+        "bug",
+        &bug.bug_id,
+        "update",
+        json!({ "status": "closed", "resolution": "obsolete: duplicate" }),
+    )
+    .await;
+    assert_eq!(text_close, StatusCode::BAD_REQUEST);
+
+    let (discarded_code, discarded) = exec_op(
+        &reqwest::Client::new(),
+        &srv.base,
+        "bug",
+        &bug.bug_id,
+        "update",
+        json!({ "status": "closed", "discard": true, "note": "confirmed duplicate" }),
+    )
+    .await;
+    assert_eq!(discarded_code, StatusCode::OK, "{discarded}");
+    assert_eq!(discarded["bug"]["discarded"], true);
+
+    let (reopen_code, reopened) = exec_op(
+        &reqwest::Client::new(),
+        &srv.base,
+        "bug",
+        &bug.bug_id,
+        "reopen",
+        json!({ "reason": "issue recurred" }),
+    )
+    .await;
+    assert_eq!(reopen_code, StatusCode::OK, "{reopened}");
+    assert_eq!(reopened["bug"]["status"], "reopened");
+    assert_eq!(reopened["bug"]["discarded"], false);
+    assert!(reopened["bug"]["reopenedAt"].as_str().is_some());
+
+    let (old_resolution, _) = exec_op(
+        &reqwest::Client::new(),
+        &srv.base,
+        "bug",
+        &bug.bug_id,
+        "update",
+        json!({ "status": "resolved", "resolution": "obsolete: duplicate" }),
+    )
+    .await;
+    assert_eq!(old_resolution, StatusCode::BAD_REQUEST);
+    let (text_close_after_reopen, _) = exec_op(
+        &reqwest::Client::new(),
+        &srv.base,
+        "bug",
+        &bug.bug_id,
+        "update",
+        json!({ "status": "closed", "resolution": "obsolete: duplicate" }),
+    )
+    .await;
+    assert_eq!(text_close_after_reopen, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown() {
     let srv = boot_real_server().await;
     let client = reqwest::Client::new();
@@ -287,10 +468,17 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             expect_http: StatusCode::BAD_REQUEST,
         },
         OpStep {
-            label: "explicit user discard closes without claiming a fix",
+            label: "resolution text cannot mark an issue as discarded",
             resource: "bug",
             op: "update",
             payload: json!({ "status": "closed", "resolution": "obsolete: invalid sample" }),
+            expect_http: StatusCode::BAD_REQUEST,
+        },
+        OpStep {
+            label: "explicit user discard closes without claiming a fix",
+            resource: "bug",
+            op: "update",
+            payload: json!({ "status": "closed", "discard": true, "note": "invalid sample" }),
             expect_http: StatusCode::OK,
         },
         OpStep {
@@ -454,7 +642,6 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .put(format!("{}/api/system/policy-table", srv.base))
         .json(&json!({
             "roleSandboxUnrestricted": { "implicit": true },
-            "roleWriteScopeExtendsSandbox": { "worker": true },
             "approvalRouteOverrides": []
         }))
         .send()
@@ -466,6 +653,18 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         put_ok_body["runtimeOverrides"]["roleSandboxUnrestricted"]["implicit"],
         true
     );
+
+    // Dynamic permission overrides remain configurable, but Worker writeScope cannot
+    // expand access beyond the workspace sandbox.
+    let put_bad_worker_scope = client
+        .put(format!("{}/api/system/policy-table", srv.base))
+        .json(&json!({
+            "roleWriteScopeExtendsSandbox": { "worker": true }
+        }))
+        .send()
+        .await
+        .expect("PUT /api/system/policy-table worker writeScope extension");
+    assert_eq!(put_bad_worker_scope.status(), StatusCode::BAD_REQUEST);
 
     // Verify GET /api/system/policy-table reflects the live update immediately
     let get_pol: Value = client

@@ -181,20 +181,54 @@ mod tests {
             "worker prompt must enforce bottom-up FSM/Behavior Operator execution and blackbox verification"
         );
         let reviewer = reviewer_system_prompt();
-        assert!(reviewer.contains("Result Correctness") && reviewer.contains("Plan Conformance") && reviewer.contains("verdict=\"rejected\""));
         assert!(
-            reviewer.contains("enabled_operations")
-                && reviewer.contains("finalize")
-                && reviewer.contains("blackbox")
-                && reviewer.contains("是否双重实现")
-                && reviewer.contains("是否写了 fallback")
-                && reviewer.contains("防御性编程")
-                && reviewer.contains("是否硬编码")
-                && reviewer.contains("查表")
-                && reviewer.contains("最小必要性")
-                && reviewer.contains("建议实现"),
-            "reviewer prompt must enforce FSM/Operator, dual-impl, fallback, defensive-programming, hardcoding, table-driven, minimum-necessity checks and require recommended replacement implementations"
+            reviewer
+                .contains("Read the goal, contract, current result, and evidence supplied with this task")
+                && reviewer.contains("do not repeat a completed check without a reason")
+                && reviewer.contains("Keep any required public-entry blackbox acceptance")
+                && reviewer.contains("Check the assigned goal, contract, applicable plan, and delivery rules"),
+            "the compiled Reviewer role must check the assigned contract, reuse current evidence, and preserve required acceptance"
         );
+        assert!(
+            reviewer.contains("affected `enabled_operations` owner, table/FSM/Behavior Operator path, and `finalize` exit")
+                && reviewer.contains("For code or architecture changes")
+                && reviewer.contains("duplicate state logic")
+                && reviewer.contains("an unplanned fallback")
+                && reviewer.contains("swallowed errors or defensive patches")
+                && reviewer.contains("hard-coded state decisions")
+                && reviewer.contains("a specific `建议实现` for each blocking defect")
+                && reviewer.contains("assess whether added rules or layers are necessary for that acceptance")
+                && reviewer.contains("Do not scan unrelated source across the repository"),
+            "architecture counterexamples must apply to relevant code changes without requiring unrelated source scans"
+        );
+        assert!(
+            reviewer.contains("review.write_report")
+                && reviewer.contains("turn.end(outcome=\"succeeded\"")
+                && reviewer.contains("verdict=\"ok\"|\"rejected\"")
+                && reviewer.contains("reviewedDeliveryVersion"),
+            "the compiled Reviewer role must retain independent report, verdict, and version-bound receipt closure"
+        );
+        let reviewer_skills = routed_skills_for_agent(
+            ha_types::ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Reviewer),
+        )
+        .expect("Reviewer role must resolve its runtime skills");
+        assert!(reviewer_skills.contains(&"internal-collaboration-ticket"));
+        let implicit_review_skill = builtin_skill_for_role(
+            "internal-collaboration-ticket",
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        assert!(implicit_review_skill.contains("两轮仍未收敛时按 `concurrent-dag-scheduling` 升级"));
+        let implicit_schedule_skill = builtin_skill_for_role(
+            "concurrent-dag-scheduling",
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        assert!(implicit_schedule_skill.contains("同一层连续两轮驳回仍未收敛"));
+        assert!(implicit_schedule_skill.contains("CEO 两轮仍未收敛时交人类裁决"));
+        let implicit_skills = routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, None)
+            .expect("Implicit role must resolve its runtime skills");
+        assert!(implicit_skills.contains(&"concurrent-dag-scheduling"));
+        assert!(implicit_skills.contains(&"internal-collaboration-ticket"));
         let implicit = role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
         assert!(implicit.contains("fsm-operator-architecture") && implicit.contains("enabled_operations"));
         let auditor = auditor_system_prompt();

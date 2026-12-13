@@ -627,16 +627,22 @@ fn zterm_on_cluster_envelope(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     }
 }
 
-fn zterm_on_ticket_dispatch(rt: &Arc<KernelRuntime>, _: &str, body: &Value) -> Result<(), KernelError> {
+fn zterm_on_ticket_dispatch(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) -> Result<(), KernelError> {
     let dispatch = serde_json::from_value::<ha_operators::cluster_op::ClusterTicketDispatch>(body.clone())?;
+    if dispatch.issuer_node_id != sender_dev {
+        return Err(KernelError::Invalid("ticket dispatch issuer does not match transport sender".into()));
+    }
     rt.receive_cross_machine_ticket_dispatch(dispatch)?;
     Ok(())
 }
 
-fn zterm_on_ticket_report(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
-    if let Ok(report) = serde_json::from_value::<ha_operators::cluster_op::ClusterTicketReport>(body.clone()) {
-        let _ = rt.receive_cross_machine_ticket_report(report);
+fn zterm_on_ticket_report(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) -> Result<(), KernelError> {
+    let report = serde_json::from_value::<ha_operators::cluster_op::ClusterTicketReport>(body.clone())?;
+    if report.executor_node_id != sender_dev {
+        return Err(KernelError::Invalid("ticket report executor does not match transport sender".into()));
     }
+    rt.receive_cross_machine_ticket_report(report)?;
+    Ok(())
 }
 
 fn zterm_on_qqbot_send(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
@@ -823,7 +829,7 @@ fn zterm_on_sse_event(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
 pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
     zterm_topic(ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION, "zterm_cluster_lease_fence", zterm_on_cluster_envelope),
     zterm_receipt_topic(ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_dispatch),
-    zterm_topic(ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_report),
+    zterm_receipt_topic(ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_report),
     zterm_topic("qqbot.send", "zterm_authenticated_peer", zterm_on_qqbot_send),
     zterm_topic("qqbot.inbound", "zterm_authenticated_peer", zterm_on_qqbot_inbound),
     zterm_topic("provider.error", "zterm_authenticated_peer", zterm_on_provider_error),
@@ -844,6 +850,49 @@ mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn cross_machine_ticket_round_trip_uses_receipt_routes_and_replays_once() {
+        let ceo_dir = std::env::temp_dir().join(format!("ha-cluster-ceo-{}", Uuid::new_v4().simple()));
+        let pres_dir = std::env::temp_dir().join(format!("ha-cluster-pres-{}", Uuid::new_v4().simple()));
+        let project_dir = pres_dir.join("workspace");
+        std::fs::create_dir_all(&ceo_dir).unwrap();
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(ceo_dir.join("node.json"), json!({"nodeId":"ceo-node","role":"active_ceo","leaseEpoch":3}).to_string()).unwrap();
+        std::fs::write(pres_dir.join("node.json"), json!({"nodeId":"pres-node","role":"local_president","leaseEpoch":3}).to_string()).unwrap();
+        let ceo = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides { data_root: Some(ceo_dir.clone()), provider: Some("fake".into()), ..Default::default() })), true);
+        let pres = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides { data_root: Some(pres_dir.clone()), provider: Some("fake".into()), ..Default::default() })), true);
+        let project = pres.create_workspace("remote", project_dir.to_str().unwrap()).projects[0].id.clone();
+        let origin_task = ceo.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "Remote work".into(),
+                directive: "Run remote verification".into(),
+                project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+                agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                task_kind: Some(ha_types::TaskKind::Simple),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        ).unwrap().snapshot;
+        let dispatched = ceo.dispatch_cross_machine_ticket("pres-node", &origin_task.task_id, &project, "Remote work", "Run remote verification", "simple", &[], None, Some("origin-ticket-1".into())).unwrap();
+        let dispatch = dispatched["dispatch"].clone();
+        let dispatch_topic = ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL;
+        assert!(pres.dispatch_zterm_topic_message(dispatch_topic, "ceo-node", &dispatch).unwrap());
+        assert!(ceo.dispatch_zterm_topic_message(dispatch_topic, "unexpected-node", &dispatch).is_err());
+        let returned = pres.send_cross_machine_ticket_report("origin-ticket-1", "blocked", "Remote verification needs user input", Some("Missing local SDK".into())).unwrap();
+        let report = returned["report"].clone();
+        let report_topic = ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL;
+        assert!(ceo.dispatch_zterm_topic_message(report_topic, "pres-node", &report).unwrap());
+        assert!(ceo.dispatch_zterm_topic_message(report_topic, "pres-node", &report).unwrap());
+        assert!(ceo.dispatch_zterm_topic_message(report_topic, "unexpected-node", &report).is_err());
+        assert_eq!(ceo.cluster_status().remote_tickets["origin-ticket-1"].status,
+            ha_operators::cluster_op::CrossMachineTicketStatus::Blocked);
+        drop((ceo, pres));
+        std::fs::remove_dir_all(ceo_dir).unwrap();
+        std::fs::remove_dir_all(pres_dir).unwrap();
+    }
 
     #[test]
     fn zterm_topic_route_table_is_unique_and_coerces_implicit_comm_target_to_explicit() {

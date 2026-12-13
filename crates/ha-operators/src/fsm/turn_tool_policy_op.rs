@@ -4,6 +4,7 @@
 //! strictly from the global single-source `ha_config::OPERATION_CONTRACT_TABLE` (`RoleSurfaceMask`).
 
 use super::EnabledOp;
+use super::approval_policy_op::{resolve_role_profile_id, RoleProfileId};
 use crate::tool_ops::core_tool_definitions;
 use ha_config::{
     authorized_tools_for_mask, lookup_op_contract, model_exposed_tools_for_mask, RoleSurfaceMask,
@@ -27,40 +28,26 @@ pub enum ToolPolicyProfile {
     StandardRole,
 }
 
-fn classify_surface_mask(
+fn resolve_tool_surface(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
     is_design_agent: bool,
     has_write_scope: bool,
 ) -> (ToolPolicyProfile, RoleSurfaceMask) {
-    if is_design_agent {
-        return if has_write_scope {
-            (ToolPolicyProfile::DesignAuthor, RoleSurfaceMask::DESIGN_AUTHOR)
-        } else {
-            (ToolPolicyProfile::DesignReadOnly, RoleSurfaceMask::DESIGN_READONLY)
-        };
-    }
-    let effective_subagent = if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
-        None
-    } else {
-        subagent_role
-    };
-    match effective_subagent {
-        Some(SubagentRole::Auditor) => (ToolPolicyProfile::AuditorSubagent, RoleSurfaceMask::SUB_AUDITOR),
-        Some(SubagentRole::Reviewer) => (ToolPolicyProfile::ReviewerSubagent, RoleSurfaceMask::SUB_REVIEWER),
-        Some(SubagentRole::Planner) => (ToolPolicyProfile::PlannerSubagent, RoleSurfaceMask::SUB_PLANNER),
-        Some(SubagentRole::Worker) => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::SUB_WORKER),
-        None => {
-            let mask = match role {
-                ConsoleAgentRole::Ceo => RoleSurfaceMask::CEO,
-                ConsoleAgentRole::Explicit => RoleSurfaceMask::EXPLICIT,
-                ConsoleAgentRole::Patrol => RoleSurfaceMask::PATROL,
-                ConsoleAgentRole::Implicit => RoleSurfaceMask::IMPLICIT,
-                ConsoleAgentRole::Memory => RoleSurfaceMask::MEMORY,
-                ConsoleAgentRole::Auditor => RoleSurfaceMask::AUDITOR,
-            };
-            (ToolPolicyProfile::StandardRole, mask)
-        }
+    let role_profile = resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
+    match role_profile {
+        RoleProfileId::Ceo => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::CEO),
+        RoleProfileId::Explicit => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::EXPLICIT),
+        RoleProfileId::Implicit => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::IMPLICIT),
+        RoleProfileId::Worker => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::SUB_WORKER),
+        RoleProfileId::Planner => (ToolPolicyProfile::PlannerSubagent, RoleSurfaceMask::SUB_PLANNER),
+        RoleProfileId::Reviewer => (ToolPolicyProfile::ReviewerSubagent, RoleSurfaceMask::SUB_REVIEWER),
+        RoleProfileId::AuditorRole => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::AUDITOR),
+        RoleProfileId::AuditorSubagent => (ToolPolicyProfile::AuditorSubagent, RoleSurfaceMask::SUB_AUDITOR),
+        RoleProfileId::Memory => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::MEMORY),
+        RoleProfileId::Patrol => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::PATROL),
+        RoleProfileId::DesignAuthor => (ToolPolicyProfile::DesignAuthor, RoleSurfaceMask::DESIGN_AUTHOR),
+        RoleProfileId::DesignReadOnly => (ToolPolicyProfile::DesignReadOnly, RoleSurfaceMask::DESIGN_READONLY),
     }
 }
 
@@ -96,7 +83,7 @@ pub fn resolve_role_tool_definitions(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
 ) -> Vec<ToolDefinition> {
-    let (_profile, mask) = classify_surface_mask(role, subagent_role, false, false);
+    let (_profile, mask) = resolve_tool_surface(role, subagent_role, false, false);
     let model_visible = model_exposed_tools_for_mask(mask);
     core_tool_definitions()
         .into_iter()
@@ -107,7 +94,7 @@ pub fn resolve_role_tool_definitions(
 /// Computed ONCE at turn entry (preserves KV Cache), projecting model-exposed tools (`MODEL_TOOLS_*`)
 /// while retaining legacy compatibility aliases in `allowed_names` (`TOOLS_*`).
 pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPolicy {
-    let (profile, mask) = classify_surface_mask(
+    let (profile, mask) = resolve_tool_surface(
         input.role,
         input.subagent_role,
         input.is_design_agent,

@@ -80,6 +80,9 @@ pub fn compile_param_schema(params: &[ParamSpec]) -> Value {
             ParamType::BoolMap => {
                 json!({ "type": "object", "additionalProperties": { "type": "boolean" } })
             }
+            ParamType::StrMap => {
+                json!({ "type": "object", "additionalProperties": { "type": "string" } })
+            }
             ParamType::AnyArray => json!({ "type": "array" }),
             ParamType::Obj(sub) => compile_param_schema(sub),
             ParamType::ObjArray(sub) => json!({ "type": "array", "items": compile_param_schema(sub) }),
@@ -125,6 +128,9 @@ fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> 
         ParamType::BoolMap => val
             .as_object()
             .is_some_and(|obj| obj.values().all(Value::is_boolean)),
+        ParamType::StrMap => val
+            .as_object()
+            .is_some_and(|obj| obj.values().all(Value::is_string)),
         ParamType::AnyArray => val.is_array(),
         ParamType::Obj(sub) => {
             if !val.is_object() {
@@ -263,15 +269,19 @@ pub fn render_permissions_markdown() -> String {
          | --- | --- | --- | --- | --- | --- |\n",
     );
     for row in OPERATION_CONTRACT_TABLE {
-        out.push_str(&format!(
-            "| {} | agent | {} | allow | {} | {} |\n",
-            row.permission.actor, row.name, row.permission.guard, row.permission.source
-        ));
-        for alias in row.aliases {
+        for actor in std::iter::once(row.permission.actor)
+            .chain(row.permission.additional_actors.iter().copied())
+        {
             out.push_str(&format!(
                 "| {} | agent | {} | allow | {} | {} |\n",
-                row.permission.actor, alias, row.permission.guard, row.permission.source
+                actor, row.name, row.permission.guard, row.permission.source
             ));
+            for alias in row.aliases {
+                out.push_str(&format!(
+                    "| {} | agent | {} | allow | {} | {} |\n",
+                    actor, alias, row.permission.guard, row.permission.source
+                ));
+            }
         }
     }
     for law in ARCHITECTURAL_PERMISSION_LAW_TABLE {
@@ -302,6 +312,7 @@ pub fn export_global_operation_catalog_json() -> Value {
             "aliases": r.aliases,
             "exposeToModel": r.expose_to_model,
             "actor": r.permission.actor,
+            "additionalActors": r.permission.additional_actors,
             "guard": r.permission.guard,
             "schema": compile_param_schema(r.params),
         })).collect::<Vec<_>>(),

@@ -1,9 +1,10 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::{task_create_op, TaskCreateInput};
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
-use ha_types::{SubagentRole, TaskKind, ToolCall};
+use ha_types::{SubagentRole, TaskKind, TaskStatus, ToolCall};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 fn args(value: Value) -> BTreeMap<String, Value> {
     value
@@ -12,6 +13,143 @@ fn args(value: Value) -> BTreeMap<String, Value> {
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
+}
+
+// Exercise the public task admission path through a real scheduler completion. The result must
+// reach the waiting parent with one durable event identity; DAG observation must not add a second
+// ordinary progress message to the parent agent inbox.
+#[tokio::test]
+async fn scheduled_child_return_wakes_once_without_dag_inbox_duplicate() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) { std::fs::remove_dir_all(&self.0).expect("remove test runtime"); }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!("ha-flow-wake-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
+    })), false);
+    let ws = rt.create_workspace("flow wake", &root.0.to_string_lossy());
+    let project = &ws.projects[0].id;
+    let explicit = ha_types::default_explicit_agent_for_project(project);
+    let implicit = ha_types::default_implicit_agent_for_project(project);
+    let parent = rt.create_task(TaskCreateInput {
+        title: "Manager parent".into(), directive: "收取结果".into(),
+        project_id: Some(project.clone()), creator_id: Some(explicit.clone()),
+        agent_key: Some(explicit.clone()), initial_owner: Some(explicit.clone()),
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    let child = rt.create_task(TaskCreateInput {
+        title: "Worker result".into(), directive: "完成独立结果".into(),
+        project_id: Some(project.clone()), creator_id: Some(explicit.clone()),
+        parent_task_id: Some(parent.task_id.clone()), agent_key: Some(implicit.clone()),
+        initial_owner: Some(implicit), task_kind: Some(TaskKind::Fast), ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    rt.enqueue(&child.task_id).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let has_input = rt.store.replay(&rt.store.journal_path(&parent.task_id)).iter()
+                .any(|event| event.kind == "task.input");
+            if has_input { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("scheduled child result did not reach parent");
+
+    let inputs = rt.store.replay(&rt.store.journal_path(&parent.task_id)).into_iter()
+        .filter(|event| event.kind == "task.input").collect::<Vec<_>>();
+    assert_eq!(inputs.len(), 1, "one child delivery must create one parent input");
+    assert!(rt.get_task(&child.task_id).unwrap().snapshot.active_lease.is_none(),
+        "the child must release its runtime slot before the parent consumes the returned delivery");
+    let returned_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+    assert_eq!(inputs[0].data.get("deliveryEventId").and_then(Value::as_str),
+        Some(returned_child.checkpoint.as_ref().unwrap().checkpoint_id.as_str()));
+    assert!(rt.list_inbox_items(Some(&explicit), None, true).is_empty(),
+        "DAG re-evaluation must remain an observation and not duplicate the parent wake as inbox progress");
+}
+
+// A successful intermediate result with a runnable dependent belongs to the DAG. The Manager
+// should wake only when the independent final node returns its completed result.
+#[tokio::test]
+async fn automatic_successor_consumes_intermediate_result_without_manager_wake() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) { std::fs::remove_dir_all(&self.0).expect("remove test runtime"); }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!("ha-flow-auto-successor-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
+    })), true);
+    let ws = rt.create_workspace("flow successor", &root.0.to_string_lossy());
+    let project = &ws.projects[0].id;
+    let explicit = ha_types::default_explicit_agent_for_project(project);
+    let implicit = ha_types::default_implicit_agent_for_project(project);
+    let manager = rt.create_task(TaskCreateInput {
+        title: "Manager plan".into(), directive: "Run the planned chain".into(),
+        project_id: Some(project.clone()), creator_id: Some(explicit.clone()),
+        agent_key: Some(explicit.clone()), initial_owner: Some(explicit.clone()),
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    let worker = rt.create_task(TaskCreateInput {
+        title: "Intermediate worker".into(), directive: "Complete intermediate result".into(),
+        project_id: Some(project.clone()), creator_id: Some(explicit.clone()),
+        parent_task_id: Some(manager.task_id.clone()), agent_key: Some(implicit.clone()),
+        initial_owner: Some(implicit.clone()), task_kind: Some(TaskKind::Fast), ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    let final_node = rt.create_task(TaskCreateInput {
+        title: "Final worker".into(), directive: "Complete final planned work".into(),
+        project_id: Some(project.clone()), creator_id: Some(explicit.clone()),
+        parent_task_id: Some(manager.task_id.clone()), agent_key: Some(implicit.clone()),
+        initial_owner: Some(implicit.clone()), task_kind: Some(TaskKind::Fast),
+        depends_on: vec![worker.task_id.clone()],
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    rt.enqueue(&final_node.task_id).unwrap();
+    rt.resume_task_by_actor(&worker.task_id, &implicit).unwrap();
+
+    let reached_acceptance = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let task = rt.store.rebuild_task_snapshot(&final_node.task_id).unwrap();
+            match task.status {
+                TaskStatus::Succeeded => break,
+                TaskStatus::Failed | TaskStatus::Stopped | TaskStatus::ReadyForReview => panic!(
+                    "automatic successor did not complete successfully: status={:?} error={:?} outcome={:?} checkpoint={:?}",
+                    task.status, task.error, task.delivery_outcome, task.checkpoint
+                ),
+                _ => tokio::task::yield_now().await,
+            }
+        }
+    }).await.is_ok();
+    assert!(reached_acceptance, "automatic successor did not complete: final={:?} worker={:?}",
+        rt.store.rebuild_task_snapshot(&final_node.task_id),
+        rt.store.rebuild_task_snapshot(&worker.task_id));
+
+    let worker_snapshot = rt.store.rebuild_task_snapshot(&worker.task_id).unwrap();
+    let final_snapshot = rt.store.rebuild_task_snapshot(&final_node.task_id).unwrap();
+    assert_eq!(final_snapshot.status, TaskStatus::Succeeded,
+        "the automatic successor must complete successfully");
+    let final_checkpoint = final_snapshot.checkpoint.as_ref()
+        .expect("the final worker must persist its completed result checkpoint");
+    assert_eq!(final_checkpoint.outcome, "succeeded",
+        "the final worker checkpoint must record a successful result");
+    assert!(!final_checkpoint.summary.trim().is_empty(),
+        "the acceptance node must return an actual result summary");
+    let manager_inputs = rt.store.replay(&rt.store.journal_path(&manager.task_id)).into_iter()
+        .filter(|event| event.kind == "task.input").collect::<Vec<_>>();
+    assert_eq!(manager_inputs.len(), 1,
+        "the Manager must not receive one wake for the intermediate result and another for the final result");
+    assert_eq!(
+        manager_inputs[0].data.get("deliveryEventId").and_then(Value::as_str),
+        Some(final_checkpoint.checkpoint_id.as_str()),
+        "the only Manager wake must identify the final node's completed result"
+    );
+    assert_ne!(
+        manager_inputs[0].data.get("deliveryEventId").and_then(Value::as_str),
+        worker_snapshot.checkpoint.as_ref().map(|checkpoint| checkpoint.checkpoint_id.as_str()),
+        "the intermediate checkpoint must not wake the Manager"
+    );
+    assert!(rt.get_task(&worker.task_id).unwrap().snapshot.active_lease.is_none());
 }
 
 // The live trace showed a parent reporting success while its Worker was still
@@ -194,30 +332,42 @@ async fn session_cancel_of_delegated_standby_closes_parent_and_child() {
 }
 
 #[tokio::test]
-async fn report_version_is_preserved_when_parent_changes_before_reviewer_turn_end() {
-    let root = std::env::temp_dir().join(format!("ha-review-binding-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+async fn report_version_is_captured_at_reviewer_creation_and_preserved_after_changes() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) { std::fs::remove_dir_all(&self.0).expect("remove review binding runtime"); }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!("ha-review-binding-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&root.0).unwrap();
     let config = resolve_kernel_config(Some(ConfigOverrides {
-        data_root: Some(root.clone()),
+        data_root: Some(root.0.clone()),
         provider: Some("fake".into()),
         ..Default::default()
     }));
     let rt = KernelRuntime::new(config, true);
-    let project_id = "review-binding-project";
-    let owner = "project:review-binding-project:implicit";
-    let parent = task_create_op(
-        &rt.store,
+    let ws = rt.create_workspace("review binding", &root.0.to_string_lossy());
+    let project_id = ws.projects[0].id.clone();
+    let owner = ha_types::default_implicit_agent_for_project(&project_id);
+    let explicit = ha_types::default_explicit_agent_for_project(&project_id);
+    let bug = rt.create_bug(
+        Some(&project_id), ha_types::BugKind::Bug, "被审交付档案", "版本绑定回归",
+        Some("P1"), Some("user"), vec![], vec![], "user",
+    ).unwrap();
+    let parent = rt.create_task(
         TaskCreateInput {
             title: "被审任务".into(),
             directive: "验证交付版本绑定".into(),
-            project_id: Some(project_id.into()),
-            creator_id: Some(owner.into()),
-            agent_key: Some(owner.into()),
+            project_id: Some(project_id.clone()),
+            creator_id: Some(explicit.clone()),
+            agent_key: Some(owner.clone()),
+            initial_owner: Some(ha_types::default_implicit_agent_for_project(&project_id)),
             task_kind: Some(TaskKind::Work),
+            bug_ids: vec![bug.bug_id],
             ..Default::default()
         },
-    )
-    .unwrap();
+        false,
+        CreateTrustLevel::Internal,
+    ).unwrap().snapshot;
     rt.store
         .append(
             &rt.store.journal_path(&parent.task_id),
@@ -225,24 +375,31 @@ async fn report_version_is_preserved_when_parent_changes_before_reviewer_turn_en
             BTreeMap::from([("deliveryVersion".into(), Value::from(4))]),
         )
         .unwrap();
-    let reviewer = task_create_op(
-        &rt.store,
-        TaskCreateInput {
-            title: "独立审查".into(),
-            directive: "审查被审任务".into(),
-            project_id: Some(project_id.into()),
-            parent_task_id: Some(parent.task_id.clone()),
-            creator_id: Some(owner.into()),
-            initial_owner: Some(owner.into()),
-            agent_key: Some(owner.into()),
-            subagent_role: Some(SubagentRole::Reviewer),
-            task_kind: Some(TaskKind::Work),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let spawned = rt.handle_kernel_tool(&parent.task_id, &parent, &owner, &ToolCall {
+        call_id: "spawn-reviewer".into(), name: "task.create".into(),
+        arguments: args(json!({"title":"独立审查", "directive":"审查被审任务",
+            "subagentRole":"reviewer"})),
+    }, &[]).await.unwrap();
+    assert!(spawned.ok, "task.create reviewer dispatch failed: {}", spawned.output);
+    let reviewer_id = serde_json::from_str::<Value>(&spawned.output).unwrap()["taskId"]
+        .as_str().unwrap().to_string();
+    let reviewer = rt.store.rebuild_task_snapshot(&reviewer_id).unwrap();
+    let created = rt.store.replay(&rt.store.journal_path(&reviewer.task_id)).into_iter()
+        .find(|event| event.kind == "task.created").unwrap();
+    assert_eq!(created.data.get("reviewedDeliveryVersion").and_then(Value::as_u64), Some(4),
+        "public task.create must persist the version observed when its Reviewer child is created; task.created={:?}", created.data);
 
-    let report = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, owner, &ToolCall {
+    // The parent changes while the Reviewer is collecting evidence. The report
+    // must remain bound to the version present when this Reviewer was created.
+    rt.store
+        .append(
+            &rt.store.journal_path(&parent.task_id),
+            "task.updated",
+            BTreeMap::from([("deliveryVersion".into(), Value::from(5))]),
+        )
+        .unwrap();
+
+    let report = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, &owner, &ToolCall {
         call_id: "report".into(), name: "review.write_report".into(),
         arguments: args(json!({"content":"# Review\n\nFiles checked. Gate 1 behavior was exercised. Gate 2 plan was checked. Verdict: pass."})),
     }, &[]).await.unwrap();
@@ -251,6 +408,8 @@ async fn report_version_is_preserved_when_parent_changes_before_reviewer_turn_en
         "review report must be accepted: {}",
         report.output
     );
+    let report_path = serde_json::from_str::<Value>(&report.output).unwrap()["reportPath"]
+        .as_str().unwrap().to_string();
     let report_event = rt
         .store
         .replay(&rt.store.journal_path(&reviewer.task_id))
@@ -264,19 +423,20 @@ async fn report_version_is_preserved_when_parent_changes_before_reviewer_turn_en
         .append(
             &rt.store.journal_path(&parent.task_id),
             "task.updated",
-            BTreeMap::from([("deliveryVersion".into(), Value::from(5))]),
+            BTreeMap::from([("deliveryVersion".into(), Value::from(6))]),
         )
         .unwrap();
     let ended = rt
         .handle_kernel_tool(
             &reviewer.task_id,
             &reviewer,
-            owner,
+            &owner,
             &ToolCall {
                 call_id: "end".into(),
                 name: "turn.end".into(),
                 arguments: args(
-                    json!({"outcome":"succeeded", "verdict":"ok", "summary":"报告完成"}),
+                    json!({"outcome":"succeeded", "verdict":"ok", "reportPath":report_path,
+                        "summary":"报告完成"}),
                 ),
             },
             &[],
@@ -294,7 +454,28 @@ async fn report_version_is_preserved_when_parent_changes_before_reviewer_turn_en
         .last()
         .expect("runtime should issue review receipt");
     assert_eq!(receipt.reviewed_delivery_version, Some(4));
-    assert_eq!(updated_parent.delivery_version, 5);
+    assert_eq!(updated_parent.delivery_version, 6);
+
+    let search_parent = rt.create_task(TaskCreateInput {
+        title: "只读检索父任务".into(), directive: "检查搜索结果".into(),
+        project_id: Some(project_id.clone()), creator_id: Some(explicit),
+        agent_key: Some(owner.clone()), initial_owner: Some(owner.clone()),
+        task_kind: Some(TaskKind::Search), ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    let readonly_spawn = rt.handle_kernel_tool(&search_parent.task_id, &search_parent, &owner, &ToolCall {
+        call_id: "spawn-search-reviewer".into(), name: "task.create".into(),
+        arguments: args(json!({"title":"只读检索复核", "directive":"检查搜索结果",
+            "subagentRole":"reviewer", "writeScope":["src/should-not-write.rs"]})),
+    }, &[]).await.unwrap();
+    assert!(readonly_spawn.ok, "search Reviewer dispatch failed: {}", readonly_spawn.output);
+    let readonly_id = serde_json::from_str::<Value>(&readonly_spawn.output).unwrap()["taskId"]
+        .as_str().unwrap().to_string();
+    let readonly_created = rt.store.replay(&rt.store.journal_path(&readonly_id)).into_iter()
+        .find(|event| event.kind == "task.created").unwrap();
+    assert!(readonly_created.data.get("reviewedDeliveryVersion").is_none(),
+        "read-only Search review must not receive an engineering version binding");
+    assert!(readonly_created.data.get("writeScope").is_none(),
+        "read-only Reviewer must not gain write authority from a requested writeScope");
 }
 
 #[tokio::test]
@@ -397,7 +578,7 @@ async fn rejected_review_recovers_with_exact_report_path_after_runtime_rebuild()
         project_id: Some("receipt".into()), parent_task_id: Some(parent.task_id.clone()),
         creator_id: Some(owner.into()), initial_owner: Some(owner.into()),
         agent_key: Some(owner.into()), subagent_role: Some(SubagentRole::Reviewer),
-        task_kind: Some(TaskKind::Work), ..Default::default()
+        task_kind: Some(TaskKind::Work), reviewed_delivery_version: Some(0), ..Default::default()
     }).unwrap();
     let written = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, owner, &ToolCall {
         call_id: "write-report".into(), name: "review.write_report".into(),
@@ -440,6 +621,17 @@ async fn rejected_review_recovers_with_exact_report_path_after_runtime_rebuild()
         assert_eq!(rt.store.replay(&rt.store.journal_path(&parent.task_id)).len(), parent_before);
         assert!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.is_empty());
     }
+    let parent_before = rt.store.replay(&rt.store.journal_path(&parent.task_id)).len();
+    let missing_path = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, owner, &ToolCall {
+        call_id: "missing-report-path".into(), name: "turn.end".into(),
+        arguments: args(json!({"outcome":"succeeded", "verdict":"rejected",
+            "deliveryOutcome":"rejected", "summary":"报告路径缺失"})),
+    }, &[]).await.unwrap();
+    assert!(!missing_path.ok, "turn.end must require the reportPath returned by review.write_report");
+    assert!(missing_path.output.contains("reportPath"), "error must identify the missing reportPath: {}", missing_path.output);
+    assert_eq!(rt.store.replay(&rt.store.journal_path(&reviewer.task_id)).len(), events.len());
+    assert_eq!(rt.store.replay(&rt.store.journal_path(&parent.task_id)).len(), parent_before);
+    assert!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.is_empty());
     drop(rt);
     let rt = KernelRuntime::new(config(), false);
     let fresh = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();

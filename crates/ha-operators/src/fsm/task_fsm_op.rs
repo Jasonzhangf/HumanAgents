@@ -18,17 +18,29 @@ use serde::{Deserialize, Serialize};
 
 // A successful turn may delegate execution without completing the Task.
 // @table:decisions object=Task module=task-turn-settlement
-const TURN_END_STANDBY_STATUS: &[(bool, bool, Option<TaskStatus>)] = &[
-    (true, true, Some(TaskStatus::Waiting)),
-    (true, false, None),
-    (false, true, None),
-    (false, false, None),
+const TURN_END_STANDBY_STATUS: &[(bool, bool, bool, Option<TaskStatus>)] = &[
+    (true, true, false, Some(TaskStatus::Waiting)),
+    (true, true, true, Some(TaskStatus::Waiting)),
+    (true, false, false, None),
+    (true, false, true, Some(TaskStatus::ReadyForReview)),
+    (false, true, false, None),
+    (false, true, true, None),
+    (false, false, false, None),
+    (false, false, true, None),
 ];
 
-pub fn turn_end_standby_status(outcome: &str, has_inflight: bool) -> Option<TaskStatus> {
+pub fn turn_end_standby_status(
+    outcome: &str,
+    has_inflight: bool,
+    requires_manager_acceptance: bool,
+) -> Option<TaskStatus> {
     TURN_END_STANDBY_STATUS.iter()
-        .find(|(succeeded, inflight, _)| *succeeded == (outcome == "succeeded") && *inflight == has_inflight)
-        .expect("complete turn settlement matrix").2
+        .find(|(succeeded, inflight, requires_acceptance, _)| {
+            *succeeded == (outcome == "succeeded")
+                && *inflight == has_inflight
+                && *requires_acceptance == requires_manager_acceptance
+        })
+        .expect("complete turn settlement matrix").3
 }
 
 pub fn task_waits_for_approval(snap: &TaskSnapshot) -> bool {
@@ -41,8 +53,16 @@ pub fn task_waits_for_approval(snap: &TaskSnapshot) -> bool {
 fn turn_settlement_only_successful_delegation_enters_standby() {
     for outcome in ["succeeded", "failed", "stopped", "rollback"] {
         for inflight in [false, true] {
-            assert_eq!(turn_end_standby_status(outcome, inflight),
+            assert_eq!(turn_end_standby_status(outcome, inflight, false),
                 (outcome == "succeeded" && inflight).then_some(TaskStatus::Waiting));
+            assert_eq!(turn_end_standby_status(outcome, inflight, true),
+                if outcome == "succeeded" && inflight {
+                    Some(TaskStatus::Waiting)
+                } else if outcome == "succeeded" {
+                    Some(TaskStatus::ReadyForReview)
+                } else {
+                    None
+                });
         }
     }
 }

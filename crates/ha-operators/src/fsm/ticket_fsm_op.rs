@@ -577,6 +577,22 @@ pub fn apply_ticket_journal_entry(
                         rec.summary = Some(res.clone());
                         rec.resolution = Some(res);
                     }
+                    if let Some(key) = str_f("remoteReportIdempotencyKey") {
+                        rec.remote_report_idempotency_key = Some(key);
+                    }
+                    if let Some(outcome) = d.get("deliveryOutcome")
+                        .and_then(|value| serde_json::from_value::<ha_types::DeliveryOutcome>(value.clone()).ok())
+                    {
+                        rec.remote_delivery_outcome = Some(outcome);
+                    }
+                    if let Some(proof) = d.get("deliveryProof")
+                        .and_then(|value| serde_json::from_value::<ha_types::RemoteDeliveryProof>(value.clone()).ok())
+                    {
+                        rec.remote_delivery_proof = Some(proof);
+                    }
+                    if let Some(summary) = str_f("remoteReportSummary") {
+                        rec.remote_report_summary = Some(summary);
+                    }
                     rec.updated_at = entry.ts.clone();
                 }
             }
@@ -616,6 +632,39 @@ pub fn apply_ticket_journal_entry(
                             rec.updated_at = entry.ts.clone();
                         }
                     }
+                }
+            }
+        }
+        "ticket.remote_report_received" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    if let Some(key) = str_f("idempotencyKey").filter(|key| !key.trim().is_empty()) {
+                        rec.remote_report_idempotency_key = Some(key);
+                    }
+                    if let Some(summary) = str_f("summary") {
+                        rec.remote_report_summary = Some(summary);
+                    }
+                    if let Some(outcome) = d.get("deliveryOutcome")
+                        .and_then(|value| serde_json::from_value::<ha_types::DeliveryOutcome>(value.clone()).ok())
+                    {
+                        rec.remote_delivery_outcome = Some(outcome);
+                    }
+                    if let Some(proof) = d.get("deliveryProof")
+                        .and_then(|value| serde_json::from_value::<ha_types::RemoteDeliveryProof>(value.clone()).ok())
+                    {
+                        rec.remote_delivery_proof = Some(proof);
+                    }
+                    if let Some(task_id) = str_f("remoteTaskId").filter(|id| !id.trim().is_empty()) {
+                        rec.linked_task_id = Some(task_id);
+                    }
+                    if let Some(receipt) = d.get("receipt")
+                        .and_then(|value| serde_json::from_value::<ha_types::ReviewReceipt>(value.clone()).ok())
+                    {
+                        if !rec.review_receipts.iter().any(|existing| existing.receipt_id == receipt.receipt_id) {
+                            rec.review_receipts.push(receipt);
+                        }
+                    }
+                    rec.updated_at = entry.ts.clone();
                 }
             }
         }
@@ -1021,6 +1070,10 @@ mod tests {
             review_receipts: vec![],
             summary: None,
             resolution: None,
+            remote_delivery_outcome: None,
+            remote_report_idempotency_key: None,
+            remote_report_summary: None,
+            remote_delivery_proof: None,
             created_at: "2026-12-09T00:00:00Z".into(),
             updated_at: "2026-12-09T00:00:00Z".into(),
         }

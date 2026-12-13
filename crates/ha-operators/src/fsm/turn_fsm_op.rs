@@ -290,7 +290,13 @@ pub fn check_anti_spin_breaker(
     now_ms: i64,
     window_ms: i64,
     max_starts: usize,
+    has_new_facts: bool,
 ) -> Option<usize> {
+    if has_new_facts {
+        timestamps.clear();
+        timestamps.push_back(now_ms);
+        return None;
+    }
     let cutoff = now_ms.saturating_sub(window_ms);
     while timestamps.front().copied().is_some_and(|ts| ts < cutoff) {
         timestamps.pop_front();

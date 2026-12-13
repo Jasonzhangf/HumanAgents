@@ -58,7 +58,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             title: String,
             effective_desc: String,
             bug_ids: Vec<String>,
-            remote_plan: Option<(String, Option<String>, Option<String>, Value)>,
+            remote_plan: Option<(String, Option<String>, Option<String>, String, String, String, String, Vec<String>, Option<String>)>,
             output: Option<Value>,
             rejection: Option<String>,
         }
@@ -125,17 +125,17 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         Ok(Some(ha_operators::fsm::TicketLifecycleBranch::Next))
                     }
                     ha_operators::fsm::TicketLifecycleNode::EvaluateTicketFsmAndGuards => {
-                        let policy = match ha_operators::fsm::classify_ticket_dispatch_kind(
-                            &tctx.kind_norm,
-                        ) {
-                            Ok(p) => p,
-                            Err(msg) => {
-                                tctx.rejection = Some(msg);
-                                return Ok(Some(
-                                    ha_operators::fsm::TicketLifecycleBranch::Rejected,
-                                ));
-                            }
-                        };
+                        let policy =
+                            match ha_operators::fsm::classify_ticket_dispatch_kind(&tctx.kind_norm)
+                            {
+                                Ok(p) => p,
+                                Err(msg) => {
+                                    tctx.rejection = Some(msg);
+                                    return Ok(Some(
+                                        ha_operators::fsm::TicketLifecycleBranch::Rejected,
+                                    ));
+                                }
+                            };
                         let raw_bug_ids = ctx.args.str_vec("bugIds");
                         let bug_ids = match ctx.rt.validate_dispatch_bug_ids(
                             &tctx.target_proj,
@@ -176,67 +176,36 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         if let Some((remote_dev_id, remote_dev_name)) =
                             ctx.rt.remote_machine_for_project(&tctx.target_proj)
                         {
-                            let bug_ctx = ctx.rt.format_bugs_context_for_ticket(&tctx.bug_ids);
                             let default_remote_assignee = format!("remote:{remote_dev_id}");
-                            let local_origin_tkt = Some(ctx
-                                .rt
-                                .mint_dispatch_ticket_with_kind_and_bugs(
-                                    &tctx.target_proj,
-                                    parent_tkt_for_remote,
-                                    Some(&tctx.kind_norm),
-                                    &tctx.title,
-                                    &tctx.effective_desc,
-                                    ctx.holder,
-                                    Some(ctx.task_id),
-                                    tctx.assignee
-                                        .as_deref()
-                                        .unwrap_or(default_remote_assignee.as_str()),
-                                    None,
-                                    &tctx.bug_ids,
-                                )
-                                .map_err(|e| e.to_string())?
-                                .ticket_id);
-                            let (ws_id, ws_name, ws_cwd, proj_name) = ctx
-                                .rt
-                                .read_state()
-                                .workspaces
-                                .workspaces
-                                .iter()
-                                .find_map(|w| {
-                                    w.projects
-                                        .iter()
-                                        .find(|p| p.id == tctx.target_proj)
-                                        .map(|p| {
-                                            (
-                                                Some(w.id.clone()),
-                                                Some(w.name.clone()),
-                                                Some(w.cwd.clone()),
-                                                Some(p.name.clone()),
-                                            )
-                                        })
-                                })
-                                .unwrap_or((None, None, None, None));
-                            let payload = json!({
-                                "projectId": tctx.target_proj,
-                                "workspaceId": ws_id,
-                                "workspaceName": ws_name,
-                                "workspaceCwd": ws_cwd,
-                                "projectName": proj_name,
-                                "kind": tctx.kind_norm,
-                                "title": tctx.title,
-                                "description": tctx.effective_desc,
-                                "bugIds": tctx.bug_ids,
-                                "bugContext": bug_ctx,
-                                "assigneeAgentKey": tctx.assignee,
-                                "fromAgentKey": ctx.holder,
-                                "fromTaskId": ctx.task_id,
-                                "originTicketId": local_origin_tkt,
-                            });
+                            let local_origin_tkt = Some(
+                                ctx.rt
+                                    .mint_dispatch_ticket_with_kind_and_bugs(
+                                        &tctx.target_proj,
+                                        parent_tkt_for_remote,
+                                        Some(&tctx.kind_norm),
+                                        &tctx.title,
+                                        &tctx.effective_desc,
+                                        ctx.holder,
+                                        Some(ctx.task_id),
+                                        tctx.assignee
+                                            .as_deref()
+                                            .unwrap_or(default_remote_assignee.as_str()),
+                                        None,
+                                        &tctx.bug_ids,
+                                    )
+                                    .map_err(|e| e.to_string())?
+                                    .ticket_id,
+                            );
                             tctx.remote_plan = Some((
                                 remote_dev_id,
                                 remote_dev_name,
                                 local_origin_tkt,
-                                payload,
+                                tctx.target_proj.clone(),
+                                tctx.kind_norm.clone(),
+                                tctx.title.clone(),
+                                tctx.effective_desc.clone(),
+                                tctx.bug_ids.clone(),
+                                parent_tkt_for_remote.map(str::to_string),
                             ));
                             return Ok(Some(
                                 ha_operators::fsm::TicketLifecycleBranch::RemotePlanned,
@@ -274,20 +243,32 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         if let Some(err) = tctx.rejection {
             return Err(err);
         }
-        if let Some((remote_dev_id, remote_dev_name, local_origin_tkt, payload)) = tctx.remote_plan
+        if let Some((remote_dev_id, remote_dev_name, local_origin_tkt, project_id, kind, title, directive, bug_ids, parent_ticket_id)) = tctx.remote_plan
         {
-            let res = ctx
-                .rt
-                .send_remote_envelope(&remote_dev_id, "ticket.create", payload, "durable_queue")
-                .await
-                .map_err(|e| {
+            let ticket_id = local_origin_tkt.as_deref().ok_or_else(|| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::OperationFailed,
+                    "跨机器 Ticket 缺少已持久化的 origin Ticket id。",
+                )
+            })?;
+            let res = ctx.rt.dispatch_cross_machine_ticket(
+                &remote_dev_id,
+                ctx.task_id,
+                &project_id,
+                &title,
+                &directive,
+                &kind,
+                &bug_ids,
+                parent_ticket_id,
+                Some(ticket_id.to_string()),
+            ).map_err(|e| {
                     ha_operators::fsm::format_agent_error(
                         ha_operators::fsm::AgentErrorCode::OperationFailed,
                         &format!("跨机器 Ticket 投递到 {remote_dev_id} 失败：{e}"),
                     )
                 })?;
             return ok_json(json!({
-                "created": res.ok,
+                "created": res["ok"],
                 "remote": true,
                 "originTicketId": local_origin_tkt,
                 "targetMachineId": remote_dev_id,
@@ -455,8 +436,9 @@ pub(super) fn op_bug_reopen(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         ctx.holder,
                     ) {
                         Ok(rec) => {
-                            bctx.output =
-                                Some(json!({ "reopened": true, "bug": project_bug_with_ops(&rec) }));
+                            bctx.output = Some(
+                                json!({ "reopened": true, "bug": project_bug_with_ops(&rec) }),
+                            );
                             Ok(Some(ha_operators::fsm::BugLifecycleBranch::Next))
                         }
                         Err(e) => {
@@ -945,7 +927,15 @@ mod tests {
         assert_eq!(rt.get_bug(&bug_id).unwrap().status, BugStatus::Open);
 
         let tkt = rt
-            .create_structured_ticket(&proj_id, "fast", "轻量工单", "测试", Some(&explicit_key), "user", None)
+            .create_structured_ticket(
+                &proj_id,
+                "fast",
+                "轻量工单",
+                "测试",
+                Some(&explicit_key),
+                "user",
+                None,
+            )
             .unwrap();
         let mut bad_tkt_upd = BTreeMap::new();
         bad_tkt_upd.insert("ticketId".into(), json!(tkt.ticket_id));

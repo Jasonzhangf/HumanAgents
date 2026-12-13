@@ -2,14 +2,20 @@ use super::{ok_json, KernelToolCtx};
 use serde_json::json;
 
 pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let delay_secs = ctx.args.alias_u64(&["delaySecs", "delay_secs"]).unwrap_or(180);
+    let delay_secs = ctx
+        .args
+        .alias_u64(&["delaySecs", "delay_secs"])
+        .unwrap_or(180);
     let reason = ctx.args.str_or("reason", "定时唤醒复查");
     let target_tid = ctx
         .args
         .str("taskId")
         .map(String::from)
         .or_else(|| Some(ctx.task_id.to_string()));
-    ok_json(ctx.rt.schedule_timer(ctx.holder, target_tid, delay_secs, reason))
+    ok_json(
+        ctx.rt
+            .schedule_timer(ctx.holder, target_tid, delay_secs, reason),
+    )
 }
 
 pub(super) fn op_patrol_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -26,9 +32,10 @@ pub(super) fn op_patrol_status(ctx: &KernelToolCtx<'_>) -> Result<String, String
 
 pub(super) fn op_patrol_silence(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let source_id = ctx.args.alias_str(&["sourceId", "jobId"]).unwrap_or("");
-    let duration_secs = ctx
-        .args
-        .u64_or("durationSecs", crate::patrol_pool::DEFAULT_PATROL_SILENCE_SECS);
+    let duration_secs = ctx.args.u64_or(
+        "durationSecs",
+        crate::patrol_pool::DEFAULT_PATROL_SILENCE_SECS,
+    );
     let reason = ctx.args.str_or("reason", "agent_post_wakeup_silence");
     let entry = ctx
         .rt
@@ -41,7 +48,10 @@ pub(super) fn op_patrol_subscribe(ctx: &KernelToolCtx<'_>) -> Result<String, Str
     let interval_secs = ctx.args.u64_or("intervalSecs", 120);
     let task_ids = ctx.args.str_vec("taskIds");
     let reason = ctx.args.str_or("reason", "监控派发子任务状态");
-    ok_json(ctx.rt.subscribe_patrol(ctx.holder, interval_secs, task_ids, reason))
+    ok_json(
+        ctx.rt
+            .subscribe_patrol(ctx.holder, interval_secs, task_ids, reason),
+    )
 }
 
 pub(super) fn op_patrol_unsubscribe(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -120,7 +130,10 @@ pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
         if let Some(ref ej) = existing_job.as_ref().filter(|j| j.project_id != caller_pid) {
             return Err(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
-                &format!("项目巡检隔离：禁止修改其他项目（{}）的巡检任务 `{jid}`。", ej.project_id),
+                &format!(
+                    "项目巡检隔离：禁止修改其他项目（{}）的巡检任务 `{jid}`。",
+                    ej.project_id
+                ),
             ));
         }
     }
@@ -132,7 +145,9 @@ pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
         "timezone",
         "schedule",
     ]) {
-        Some(crate::patrol_jobs::parse_schedule_from_json(&ctx.args.to_value())?)
+        Some(crate::patrol_jobs::parse_schedule_from_json(
+            &ctx.args.to_value(),
+        )?)
     } else {
         None
     };

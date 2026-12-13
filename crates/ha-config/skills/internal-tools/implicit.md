@@ -7,7 +7,7 @@ description: Implicit 编排者专属内置工具分类与调用规范（子 Age
 
 ## 1. 代码检索与工作区写入
 - 优先使用 `code.search`、`code.symbols`、`code.calls`、`code.value_flow`、`code.query` 与 `read_file`。
-- `write_file` / `edit_file` / `exec_command`：仅在隔离 Git worktree 与指定 `writeScope` 内使用。
+- `write_file` / `edit_file` / `exec_command`：在任务指定的项目工作树内使用。`writeScope` 记录责任分工和冲突风险，不是逐文件权限表；重叠写入由任务负责人协调，接手前重读当前文件。
 
 ## 2. 子 Agent 编排与状态控制
 - `task.create(subagentRole="planner"|"worker"|"reviewer")`、`task.inspect`、`task.resume`、`task.update(deliveryMode="steer"|"queue")`、`approval.approve`、`approval.reject`。

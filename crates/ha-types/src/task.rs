@@ -32,6 +32,18 @@ pub enum TaskCategory {
     WakeupRelay,
 }
 
+/// Required lifecycle point for one `dependsOn` edge. Missing entries preserve legacy
+/// successful-task dependency behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyRequirement {
+    Submitted,
+    Accepted,
+    Verified,
+    #[default]
+    LegacySuccess,
+}
+
 impl TaskCategory {
     pub fn is_standard(&self) -> bool {
         matches!(self, Self::Standard)
@@ -531,6 +543,10 @@ pub struct TaskSnapshot {
     /// Worker records newly un-accounted file modifications, invalidating stale `ReviewReceipt`s.
     #[serde(default)]
     pub delivery_version: u64,
+    /// Manager-selected node acceptance gate. A successful worker turn remains submitted until
+    /// the Manager closes this task successfully; the field is journal-derived and survives restart.
+    #[serde(default)]
+    pub requires_manager_acceptance: bool,
     /// Deduplicated modification source tokens (`self:<checkpoint_id>`, `child:<task_id>:ckpt:<checkpoint_id>`,
     /// `child:<task_id>:v:<delivery_version>`) already folded into `delivery_version`, preventing
     /// duplicate returns of the same child result from advancing `delivery_version` twice.
@@ -579,6 +595,16 @@ pub struct TaskSnapshot {
     pub model_override: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependency_requirements: BTreeMap<String, DependencyRequirement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_delivery_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_delivery_version: Option<u64>,
+    /// Exact Manager feedback for the current rejected delivery. The rejected checkpoint remains
+    /// the worker's submitted result; this field carries only the Manager's correction request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_rejection_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub write_scope: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

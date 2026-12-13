@@ -1,9 +1,64 @@
 use super::*;
 use lease::now_epoch_ms;
+
+fn cluster_ticket_delivery_facts(
+    rt: &KernelRuntime,
+    remote: &CrossMachineTicketRecord,
+    status: &str,
+) -> Result<(
+    Option<ha_types::DeliveryOutcome>,
+    Option<ha_types::ReviewReceipt>,
+    Option<ha_types::RemoteDeliveryProof>,
+), KernelError> {
+    let admission = ha_operators::fsm::classify_ticket_dispatch_kind(&remote.kind)
+        .map_err(KernelError::Invalid)?;
+    if status != "completed" || !admission.requires_review {
+        return Ok((None, None, None));
+    }
+    let local_ticket = rt.get_structured_ticket(remote.local_task_id.as_deref().unwrap_or(""))
+        .ok_or_else(|| KernelError::Invalid("engineering return has no local ticket record".into()))?;
+    let task_id = local_ticket.linked_task_id.as_deref()
+        .ok_or_else(|| KernelError::Invalid("engineering return has no linked execution task".into()))?;
+    let task = rt.get_task(task_id)
+        .ok_or_else(|| KernelError::Invalid("engineering return execution task is missing".into()))?;
+    let outcome = task.snapshot.delivery_outcome
+        .filter(|value| *value == ha_types::DeliveryOutcome::VerifiedDelivered)
+        .ok_or_else(|| KernelError::Invalid("engineering return requires verified_delivered outcome".into()))?;
+    let receipt = local_ticket.review_receipts.iter()
+        .chain(task.snapshot.review_receipts.iter())
+        .filter(|receipt| {
+            receipt.verdict == "ok"
+                && receipt.reviewed_task_id.as_deref() == Some(task_id)
+                && receipt.reviewed_delivery_version == Some(task.snapshot.delivery_version)
+        })
+        .last()
+        .cloned()
+        .ok_or_else(|| KernelError::Invalid("engineering return requires a current independent ReviewReceipt".into()))?;
+    let (report_path, report_bytes) = match ha_operators::review_op::probe_review_report_file(receipt.report_path.as_deref()) {
+        ha_operators::review_op::ReviewReportFileFact::Valid { path, bytes } => (path, bytes),
+        fact => return Err(KernelError::Invalid(fact.describe_failure())),
+    };
+    let proof = ha_types::RemoteDeliveryProof {
+        task_id: task_id.to_string(),
+        delivery_version: task.snapshot.delivery_version,
+        review_report_path: report_path,
+        review_report_bytes: report_bytes,
+    };
+    ha_operators::review_op::adjudicate_remote_engineering_delivery(
+        &remote.kind,
+        &remote.project_id,
+        Some(outcome),
+        Some(&proof),
+        Some(&receipt),
+    ).map_err(KernelError::Invalid)?;
+    Ok((Some(outcome), Some(receipt), Some(proof)))
+}
+
 impl KernelRuntime {
     pub fn dispatch_cross_machine_ticket(
         self: &Arc<Self>,
         target_node_id: &str,
+        origin_task_id: &str,
         project_id: &str,
         title: &str,
         directive: &str,
@@ -24,6 +79,46 @@ impl KernelRuntime {
         }
         ha_operators::fsm::evaluate_dispatch_kind_admission(Some(kind), None, None, None, None)
             .map_err(KernelError::Invalid)?;
+        if self.read_cluster().role != ClusterNodeRole::ActiveCeo {
+            return Err(KernelError::Invalid(
+                "only active_ceo can originate cross-machine ticket dispatch".into(),
+            ));
+        }
+
+        let ticket_id = explicit_ticket_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| KernelError::Invalid(
+                "cross-machine dispatch requires a stable origin Ticket id".into(),
+            ))?;
+        let origin_ticket = match self.get_structured_ticket(ticket_id) {
+            Some(existing) => {
+                let expected_assignee = format!("remote:{target}");
+                if existing.project_id != pid
+                    || existing.kind != kind
+                    || existing.title != clean_title
+                    || existing.description != clean_dir
+                    || existing.from_task_id.as_deref() != Some(origin_task_id.trim())
+                    || existing.assignee_agent_key != expected_assignee
+                    || existing.bug_ids != bug_ids
+                    || existing.status.is_terminal()
+                {
+                    return Err(KernelError::Invalid(
+                        "existing origin Ticket does not match the requested cross-machine dispatch".into(),
+                    ));
+                }
+                existing
+            }
+            None => self.mint_cross_machine_origin_ticket(
+                ticket_id,
+                origin_task_id,
+                target,
+                kind,
+                clean_title,
+                clean_dir,
+            )?,
+        };
 
         let (dispatch, peer_online) = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
             if cluster.role != ClusterNodeRole::ActiveCeo {
@@ -31,11 +126,7 @@ impl KernelRuntime {
                     "only active_ceo can originate cross-machine ticket dispatch".into(),
                 ));
             }
-            let ticket_id = explicit_ticket_id
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    format!("tkt-ceo-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
-                });
+            let ticket_id = origin_ticket.ticket_id.clone();
             let project_name = cluster
                 .peers
                 .get(target)
@@ -79,11 +170,17 @@ impl KernelRuntime {
                     project_name,
                     title: dispatch.title.clone(),
                     directive: dispatch.directive.clone(),
+                    kind: dispatch.kind.clone(),
+                    bug_ids: dispatch.bug_ids.clone(),
                     status: CrossMachineTicketStatus::Dispatched,
                     lease_epoch: dispatch.lease_epoch,
                     local_task_id: None,
                     summary: None,
                     block_reason: None,
+                    last_report_idempotency_key: None,
+                    last_report_delivery_outcome: None,
+                    last_report_review_receipt: None,
+                    last_report_delivery_proof: None,
                     updated_at_ms: now,
                 },
             );
@@ -215,24 +312,35 @@ impl KernelRuntime {
         block_reason: Option<String>,
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
-        let (report, origin_online) = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
-            let rec = cluster
-                .remote_tickets
-                .get(ticket_id)
-                .or_else(|| {
-                    cluster
-                        .remote_tickets
-                        .values()
-                        .find(|r| r.local_task_id.as_deref() == Some(ticket_id))
-                })
+        let rec = {
+            let cluster = self.read_cluster();
+            cluster.remote_tickets.get(ticket_id)
+                .or_else(|| cluster.remote_tickets.values()
+                    .find(|r| r.local_task_id.as_deref() == Some(ticket_id)))
                 .cloned()
+        }
+            .ok_or_else(|| KernelError::Invalid(format!("remote ticket not found: {ticket_id}")))?;
+        // Delivery facts read Task and Ticket state. Capture them before taking the Cluster
+        // write lock, because RuntimeState owns both stores and nested reads would deadlock.
+        let (delivery_outcome, review_receipt, delivery_proof) = cluster_ticket_delivery_facts(self, &rec, status)?;
+        let (report, origin_online) = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
+            let current = cluster
+                .remote_tickets
+                .get(&rec.ticket_id)
                 .ok_or_else(|| KernelError::Invalid(format!("remote ticket not found: {ticket_id}")))?;
+            if current.issuer_node_id != rec.issuer_node_id
+                || current.local_task_id != rec.local_task_id
+                || current.project_id != rec.project_id
+            {
+                return Err(KernelError::Invalid("remote Ticket binding changed while delivery facts were captured".into()));
+            }
             let canonical_tid = rec.ticket_id.clone();
-            let msg_id = format!("ctr-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+            let idempotency_key = format!("report:{canonical_tid}:{status}:{}", cluster.lease_epoch);
+            let msg_id = format!("ctr-{}", idempotency_key.replace(':', "-"));
             let report = ClusterTicketReport {
                 protocol: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
                 message_id: msg_id.clone(),
-                idempotency_key: format!("report:{canonical_tid}:{status}:{}", cluster.lease_epoch),
+                idempotency_key,
                 ticket_id: canonical_tid,
                 origin_node_id: rec.issuer_node_id.clone(),
                 executor_node_id: cluster.local_node_id.clone(),
@@ -240,6 +348,9 @@ impl KernelRuntime {
                 status: status.to_string(),
                 summary: summary.to_string(),
                 block_reason: block_reason.clone(),
+                delivery_outcome,
+                review_receipt,
+                delivery_proof,
                 lease_epoch: cluster.lease_epoch,
                 sent_at_ms: now,
             };
@@ -264,7 +375,7 @@ impl KernelRuntime {
             }
             Ok((report, origin_online))
         })?;
-        self.persist_cluster_state();
+        self.try_persist_cluster_state()?;
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
 
         if origin_online && tokio::runtime::Handle::try_current().is_ok() {
@@ -314,10 +425,22 @@ impl KernelRuntime {
         report: ClusterTicketReport,
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
-        let next_status = self
-            .mutate_cluster(|cluster| apply_ticket_report(cluster, &report, now))
-            .map_err(KernelError::Invalid)?;
-        self.persist_cluster_state();
+        if report.origin_node_id != self.read_cluster().local_node_id {
+            return Err(KernelError::Invalid("ticket report is addressed to a different origin node".into()));
+        }
+        let already_applied = self.read_cluster().remote_tickets.get(&report.ticket_id)
+            .is_some_and(|record| record.last_report_idempotency_key.as_deref() == Some(report.idempotency_key.as_str()));
+        let mut preview = self.read_cluster().clone();
+        let next_status = apply_ticket_report(&mut preview, &report, now).map_err(KernelError::Invalid)?;
+        if already_applied {
+            return Ok(json!({
+                "ok": true,
+                "duplicate": true,
+                "ticketId": report.ticket_id,
+                "status": next_status,
+                "localTicketSettled": next_status == CrossMachineTicketStatus::Completed,
+            }));
+        }
         let status_label = match next_status {
             CrossMachineTicketStatus::Completed => "已完成",
             CrossMachineTicketStatus::Blocked => "受阻待决策",
@@ -338,84 +461,149 @@ impl KernelRuntime {
             reason_line
         );
         let remote_actor = format!("remote:{}", report.executor_node_id);
-        self.gateway_append_chat(
-            "system",
-            &report_msg,
-            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
-            None,
-            &[],
-        );
-        let _ = self.send_agent_comm(
-            &remote_actor,
-            ha_types::DEFAULT_CEO_AGENT_KEY,
-            &format!("跨机器 Ticket {} {}", report.ticket_id, status_label),
-            &report_msg,
-        );
         let mut local_ticket_settled = false;
+        let mut origin_task_id = None;
         match next_status {
             CrossMachineTicketStatus::Completed => {
-                if self
-                    .get_structured_ticket(&report.ticket_id)
-                    .is_some_and(|t| !t.status.is_terminal())
-                {
-                    if self
-                        .resolve_or_reject_ticket(
+                let ticket = self.get_structured_ticket(&report.ticket_id)
+                    .ok_or_else(|| KernelError::Invalid("origin ticket not found for report".into()))?;
+                origin_task_id = ticket.from_task_id.clone();
+                if let Some(origin_tid) = origin_task_id.as_deref() {
+                    let delivery_id = format!("remote-ticket-report:{}", report.idempotency_key);
+                    let already_delivered = self.store.replay(&self.store.journal_path(origin_tid))
+                        .iter()
+                        .any(|entry| entry.kind == "task.input"
+                            && entry.data.get("deliveryEventId").and_then(|value| value.as_str()) == Some(delivery_id.as_str()));
+                    let origin_task = self.get_task(origin_tid)
+                        .ok_or_else(|| KernelError::Invalid("origin task for remote report is missing".into()))?;
+                    if (origin_task.snapshot.archived || origin_task.snapshot.stage == Some(ha_types::TaskStage::Closed))
+                        && !already_delivered
+                    {
+                        return Err(KernelError::Invalid("origin task is closed before remote report delivery".into()));
+                    }
+                }
+                self.record_remote_ticket_report_evidence(
+                    &report.ticket_id,
+                    &report.idempotency_key,
+                    &report.summary,
+                    report.delivery_outcome,
+                    report.review_receipt.as_ref(),
+                    report.delivery_proof.as_ref(),
+                )?;
+                if !matches!(ticket.kind.as_str(), "simple" | "fast" | "search" | "discussion") {
+                    let outcome = report.delivery_outcome.ok_or_else(|| KernelError::Invalid("engineering report is missing delivery outcome".into()))?;
+                    let receipt = report.review_receipt.as_ref().ok_or_else(|| KernelError::Invalid("engineering report is missing ReviewReceipt".into()))?;
+                    let settled = self.get_structured_ticket(&report.ticket_id)
+                        .ok_or_else(|| KernelError::Invalid("origin ticket disappeared while attaching ReviewReceipt".into()))?;
+                    if settled.status.is_terminal() {
+                        if settled.resolution.as_deref() != Some(report.summary.as_str())
+                            || !settled.review_receipts.iter().any(|saved| saved.receipt_id == receipt.receipt_id)
+                            || !self.has_remote_ticket_report_id(&report.ticket_id, &report.idempotency_key)
+                        {
+                            return Err(KernelError::Invalid("origin ticket has a conflicting prior settlement".into()));
+                        }
+                    } else {
+                        self.resolve_remote_ticket_report(
                             &report.ticket_id,
                             &remote_actor,
-                            false,
                             &report.summary,
-                        )
-                        .is_ok()
+                            Some(outcome),
+                            &report.idempotency_key,
+                        )?;
+                    }
+                } else {
+                    if ticket.status.is_terminal() {
+                        if ticket.resolution.as_deref() != Some(report.summary.as_str())
+                            || !self.has_remote_ticket_report_id(&report.ticket_id, &report.idempotency_key)
+                        {
+                            return Err(KernelError::Invalid("origin ticket has a conflicting prior settlement".into()));
+                        }
+                    } else {
+                        self.resolve_remote_ticket_report(
+                            &report.ticket_id,
+                            &remote_actor,
+                            &report.summary,
+                            report.delivery_outcome,
+                            &report.idempotency_key,
+                        )?;
+                    }
+                }
+                if let Some(origin_tid) = origin_task_id.as_deref() {
+                    let delivery_id = format!("remote-ticket-report:{}", report.idempotency_key);
+                    let already_delivered = self.store.replay(&self.store.journal_path(origin_tid))
+                        .iter()
+                        .any(|entry| entry.kind == "task.input"
+                            && entry.data.get("deliveryEventId").and_then(|value| value.as_str()) == Some(delivery_id.as_str()));
+                    let origin_task = self.get_task(origin_tid)
+                        .ok_or_else(|| KernelError::Invalid("origin task for remote report is missing".into()))?;
+                    if (origin_task.snapshot.archived || origin_task.snapshot.stage == Some(ha_types::TaskStage::Closed))
+                        && !already_delivered
                     {
-                        local_ticket_settled = true;
+                        return Err(KernelError::Invalid("origin task is closed before remote report delivery".into()));
+                    }
+                    if !already_delivered {
+                        let callback = format!(
+                            "[跨机器交付回执 · 节点 {} · 已完成] {}\n{}",
+                            report.executor_node_id, report.ticket_id, report.summary,
+                        );
+                        let woke = self.wake_task_with_correlated_input(
+                            origin_tid,
+                            &callback,
+                            &format!("ticket.callback: {}", report.ticket_id),
+                            None,
+                            "ticket_wakeup",
+                            Some(&delivery_id),
+                        )?;
+                        if !woke {
+                            let delivered_after_wake = self.store.replay(&self.store.journal_path(origin_tid))
+                                .iter()
+                                .any(|entry| entry.kind == "task.input"
+                                    && entry.data.get("deliveryEventId").and_then(|value| value.as_str()) == Some(delivery_id.as_str()));
+                            if !delivered_after_wake {
+                                return Err(KernelError::Invalid("origin task did not consume remote report".into()));
+                            }
+                        }
                     }
                 }
-                if !local_ticket_settled {
-                    let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                        target_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
-                        project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
-                        category: ha_types::InboxCategory::Task,
-                        priority: ha_types::InboxPriority::P1,
-                        title: format!("跨机器 Ticket {} 已完成", report.ticket_id),
-                        summary: report_msg.chars().take(600).collect(),
-                        source: remote_actor,
-                        dedupe_key: Some(format!("remote_ticket_done:{}", report.ticket_id)),
-                        ref_task_id: None,
-                        ref_ticket_id: Some(report.ticket_id.clone()),
-                    });
-                    if self.wake_idle_ticket_holder(
-                        ha_types::DEFAULT_CEO_AGENT_KEY,
-                        Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
-                        "cross_machine_ticket_completed",
-                        &report_msg,
-                    ) {
-                        self.drain_queue();
-                    }
-                }
+                local_ticket_settled = true;
             }
             CrossMachineTicketStatus::Blocked => {
-                let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                     target_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
                     project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
                     category: ha_types::InboxCategory::Approval,
                     priority: ha_types::InboxPriority::P1,
                     title: format!("跨机器 Ticket {} 受阻待裁决", report.ticket_id),
                     summary: report_msg.chars().take(600).collect(),
-                    source: remote_actor,
+                    source: remote_actor.clone(),
                     dedupe_key: Some(format!("remote_ticket_blocked:{}", report.ticket_id)),
                     ref_task_id: None,
                     ref_ticket_id: Some(report.ticket_id.clone()),
-                });
-                if self.wake_idle_ticket_holder(
-                    ha_types::DEFAULT_CEO_AGENT_KEY,
-                    Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
-                    "cross_machine_ticket_blocked",
-                    &report_msg,
-                ) {
-                    self.drain_queue();
-                }
+                })?;
             }
             _ => {}
+        }
+        self.mutate_cluster(|cluster| apply_ticket_report(cluster, &report, now))
+            .map_err(KernelError::Invalid)?;
+        self.try_persist_cluster_state()?;
+        if next_status == CrossMachineTicketStatus::Blocked
+            && self.wake_idle_ticket_holder(
+                ha_types::DEFAULT_CEO_AGENT_KEY,
+                Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                "cross_machine_ticket_blocked",
+                &report_msg,
+            )
+        {
+            self.drain_queue();
+        }
+        if next_status != CrossMachineTicketStatus::Completed || origin_task_id.is_none() {
+            self.gateway_append_chat("system", &report_msg, Some(ha_types::DEFAULT_CEO_AGENT_KEY), None, &[]);
+            self.send_agent_comm(
+                &remote_actor,
+                ha_types::DEFAULT_CEO_AGENT_KEY,
+                &format!("跨机器 Ticket {} {}", report.ticket_id, status_label),
+                &report_msg,
+            )?;
         }
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
         Ok(json!({

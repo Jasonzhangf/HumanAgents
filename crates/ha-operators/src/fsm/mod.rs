@@ -31,6 +31,7 @@ pub mod memory_approval_fsm_op;
 pub mod memory_reconcile_fsm_op;
 pub mod object_coupling_table;
 pub mod patrol_fsm_op;
+pub mod queue_admission_op;
 pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
 pub mod runtime_policy_dag;
@@ -151,6 +152,10 @@ pub use object_coupling_table::{
 pub use patrol_fsm_op::{
     enabled_patrol_operations, evaluate_patrol_trigger, PatrolOp, PatrolStateView,
     PatrolTriggerDecision,
+};
+pub use queue_admission_op::{
+    evaluate_queue_admission, QueueAdmissionDecision, QueueAdmissionFacts,
+    QUEUE_ADMISSION_TABLE,
 };
 pub use pause_fsm_op::{
     enabled_pause_operations, evaluate_pause_transition, PauseOp, PauseStatus,

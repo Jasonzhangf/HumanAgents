@@ -539,6 +539,31 @@ impl KernelRuntime {
                     }
                     ha_operators::fsm::TaskCreateNode::ValidateTicketCoupling => {
                         let inp = ctx.input.as_mut().expect("input present");
+                        if inp.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+                            if let Some(parent_id) = inp.parent_task_id.as_deref() {
+                                let parent = self.store.rebuild_task_snapshot(parent_id)
+                                    .ok_or_else(|| format!("Reviewer parent task `{parent_id}` is unavailable"))?;
+                                if matches!(
+                                    parent.task_kind,
+                                    Some(
+                                        ha_types::TaskKind::Coding
+                                            | ha_types::TaskKind::Debug
+                                            | ha_types::TaskKind::Work
+                                    )
+                                ) {
+                                    inp.reviewed_delivery_version = Some(parent.delivery_version);
+                                }
+                            } else if matches!(
+                                inp.task_kind,
+                                Some(
+                                    ha_types::TaskKind::Coding
+                                        | ha_types::TaskKind::Debug
+                                        | ha_types::TaskKind::Work
+                                )
+                            ) {
+                                return Err("independent engineering Reviewer task requires a parent task".into());
+                            }
+                        }
                         // Pre-allocate deterministic candidate task_id and normalize bare `:role`
                         // keys BEFORE any session reuse or disk write so all wait-graph, lineage,
                         // and authority checks fail closed with zero side effects.

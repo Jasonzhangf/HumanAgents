@@ -4,8 +4,15 @@ use serde_json::{json, Value};
 
 pub(super) fn op_web_search(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let pid = ctx.snap.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        let res = ctx.rt.execute_web_search(ctx.task_id, pid, &ctx.args.to_value()).await;
+        let pid = ctx
+            .snap
+            .project_id
+            .as_deref()
+            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+        let res = ctx
+            .rt
+            .execute_web_search(ctx.task_id, pid, &ctx.args.to_value())
+            .await;
         if res.get("ok").and_then(Value::as_bool).unwrap_or(false) {
             Ok(res.to_string())
         } else {
@@ -16,8 +23,15 @@ pub(super) fn op_web_search(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
 pub(super) fn op_web_fetch(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let pid = ctx.snap.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        let res = ctx.rt.execute_web_fetch(ctx.task_id, pid, &ctx.args.to_value()).await;
+        let pid = ctx
+            .snap
+            .project_id
+            .as_deref()
+            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+        let res = ctx
+            .rt
+            .execute_web_fetch(ctx.task_id, pid, &ctx.args.to_value())
+            .await;
         if res.get("ok").and_then(Value::as_bool).unwrap_or(false) {
             Ok(res.to_string())
         } else {
@@ -57,8 +71,8 @@ pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 )
             })?;
         let op_val = ctx.args.raw("op").cloned().unwrap_or(Value::Null);
-        let op: ha_operators::browser_bridge_op::BrowserOpKind =
-            serde_json::from_value(op_val).map_err(|e| {
+        let op: ha_operators::browser_bridge_op::BrowserOpKind = serde_json::from_value(op_val)
+            .map_err(|e| {
                 ha_operators::fsm::format_agent_error(
                     ha_operators::fsm::AgentErrorCode::InvalidInput,
                     &format!("invalid browser.op `op`: {e}"),
@@ -84,7 +98,11 @@ pub(super) fn op_browser_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         };
         let resp = ctx.rt.browser_exec(device, req).await?;
         let out = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into());
-        if resp.ok { Ok(out) } else { Err(out) }
+        if resp.ok {
+            Ok(out)
+        } else {
+            Err(out)
+        }
     })
 }
 
@@ -132,7 +150,11 @@ pub(super) fn op_browser_takeover(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             return ok_json(&takeover_resp);
         }
         let timeout_sec = ctx.args.u64_or("timeoutSec", 300);
-        match ctx.rt.browser_wait_takeover_resume(session_id, timeout_sec).await {
+        match ctx
+            .rt
+            .browser_wait_takeover_resume(session_id, timeout_sec)
+            .await
+        {
             Ok(resumed) => ok_json(json!({
                 "ok": true,
                 "status": "resumed_from_human_takeover",
@@ -152,7 +174,10 @@ pub(super) fn op_browser_takeover(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
 pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let device = ctx.args.alias_trimmed(&["device", "deviceId", "nodeId"]).unwrap_or("");
+        let device = ctx
+            .args
+            .alias_trimmed(&["device", "deviceId", "nodeId"])
+            .unwrap_or("");
         let raw_cmd = ctx.args.alias_trimmed(&["command", "cmd"]).unwrap_or("");
         if device.is_empty() || raw_cmd.is_empty() {
             return Err(ha_operators::fsm::format_agent_error(
@@ -172,14 +197,20 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let (effective_cmd, used_vault_sudo) = if use_sudo {
             if let Some(pw) = ha_operators::vault_op::resolve_vault_sudo_password(&vault, device) {
                 secrets.push(pw.to_string());
-                (ha_operators::vault_op::wrap_command_with_vault_sudo(raw_cmd, pw), true)
+                (
+                    ha_operators::vault_op::wrap_command_with_vault_sudo(raw_cmd, pw),
+                    true,
+                )
             } else {
                 let purpose_hint = ctx
                     .args
                     .trimmed("purpose")
                     .map(String::from)
                     .unwrap_or_else(|| {
-                        format!("执行远端提权命令：{}", raw_cmd.chars().take(120).collect::<String>())
+                        format!(
+                            "执行远端提权命令：{}",
+                            raw_cmd.chars().take(120).collect::<String>()
+                        )
                     });
                 ctx.rt.broadcast_update(
                     "vault.credential_required",
@@ -203,10 +234,22 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         } else {
             (raw_cmd.to_string(), false)
         };
-        let timeout_sec = ctx.args.alias_u64(&["timeoutSec", "timeout_sec"]).unwrap_or(60).clamp(5, 300);
+        let timeout_sec = ctx
+            .args
+            .alias_u64(&["timeoutSec", "timeout_sec"])
+            .unwrap_or(60)
+            .clamp(5, 300);
         let started = std::time::Instant::now();
         let fut = tokio::process::Command::new("zterm")
-            .args(["exec", "--device", device, "--", "sh", "-lc", &effective_cmd])
+            .args([
+                "exec",
+                "--device",
+                device,
+                "--",
+                "sh",
+                "-lc",
+                &effective_cmd,
+            ])
             .output();
         match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec), fut).await {
             Ok(Ok(out)) => {
@@ -228,7 +271,11 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     "stdout": stdout,
                     "stderr": stderr,
                 });
-                if out.status.success() { ok_json(payload) } else { Err(payload.to_string()) }
+                if out.status.success() {
+                    ok_json(payload)
+                } else {
+                    Err(payload.to_string())
+                }
             }
             Ok(Err(e)) => Err(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::OperationFailed,
@@ -244,12 +291,15 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
 pub(super) fn op_node_upgrade(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let node_id = ctx.args.alias_trimmed(&["nodeId", "node_id"]).ok_or_else(|| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                "node.upgrade requires `nodeId` (target nodeId or \"all\")",
-            )
-        })?;
+        let node_id = ctx
+            .args
+            .alias_trimmed(&["nodeId", "node_id"])
+            .ok_or_else(|| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                    "node.upgrade requires `nodeId` (target nodeId or \"all\")",
+                )
+            })?;
         let force = ctx.args.bool_or("force", true);
         let restart = ctx.args.bool_or("restart", true);
         let only_silent = ctx.args.bool_or("onlySilentPlatforms", true);
@@ -295,7 +345,11 @@ pub(super) fn op_node_upgrade(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             })?;
         let status_ok = resp.status().is_success();
         let text = resp.text().await.unwrap_or_default();
-        if status_ok { Ok(text) } else { Err(text) }
+        if status_ok {
+            Ok(text)
+        } else {
+            Err(text)
+        }
     })
 }
 
@@ -312,16 +366,21 @@ pub(super) fn op_vault_request_credential(ctx: &KernelToolCtx<'_>) -> Result<Str
             "角色边界红线：非显式 Agent（隐式/Worker/巡检/记忆/子 Agent）禁止直接调用 vault.request_credential 向人类索要凭据；请调用 ask.agent 向上游显式 Agent 申请由其发起凭据请求。",
         ));
     }
-    let device = ctx.args.alias_trimmed(&["device", "deviceKey"]).ok_or_else(|| {
-        ha_operators::fsm::format_agent_error(
-            ha_operators::fsm::AgentErrorCode::InvalidInput,
-            "vault.request_credential requires non-empty `device`",
-        )
-    })?;
+    let device = ctx
+        .args
+        .alias_trimmed(&["device", "deviceKey"])
+        .ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "vault.request_credential requires non-empty `device`",
+            )
+        })?;
     let machine_name = ctx.args.trimmed_or("machineName", device);
     let username = ctx.args.trimmed_or("username", "root");
     let cred_kind = ctx.args.str_or("credentialKind", "login");
-    let reason = ctx.args.str_or("reason", "需要填写该机器的账号与密码以继续执行");
+    let reason = ctx
+        .args
+        .str_or("reason", "需要填写该机器的账号与密码以继续执行");
     let mut screenshot_data_url = ctx
         .args
         .trimmed("screenshotDataUrl")
