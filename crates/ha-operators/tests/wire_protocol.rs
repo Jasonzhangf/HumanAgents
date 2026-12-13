@@ -136,6 +136,33 @@ async fn failure_diagnostic_excludes_buffered_payloads() {
 }
 
 #[tokio::test]
+async fn responses_text_must_agree_with_the_declared_output() {
+    let mut body = serde_json::json!({"status":"completed","output":[
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"first"}]},
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"fi"},{"type":"output_text","text":"nal"}]}
+    ]});
+    for (declared, expected) in [
+        (None, "firstfinal"),
+        (Some("firstfinal"), "firstfinal"),
+        (Some("final"), "final"),
+    ] {
+        if let Some(value) = declared {
+            body["output_text"] = value.into();
+        }
+        let events = replay(Responses, &body.to_string()).await;
+        let deltas: String = events.iter().filter_map(|event| match event {
+            ModelEvent::TextDelta { delta } => Some(delta.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(deltas, expected);
+        assert!(matches!(events.last(), Some(ModelEvent::Completed {text, ..}) if text == expected));
+    }
+    body["output_text"] = "unrelated".into();
+    let events = replay(Responses, &body.to_string()).await;
+    assert!(matches!(events.as_slice(), [ModelEvent::Error { .. }]), "{events:?}");
+}
+
+#[tokio::test]
 async fn preserves_compatible_frames_and_split_utf8() {
     for (protocol, body) in [
         (Responses, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"世界\"}\n\ndata: {\"type\":\"response.done\",\"response\":{}}\n\ndata: [DONE]\n\n"),

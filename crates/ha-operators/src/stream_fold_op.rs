@@ -713,8 +713,34 @@ impl ResponsesStreamAccumulator {
         if !streaming || data.get("output").is_some() {
             let items = array(data, "output")?;
             let emit_text = self.output.text.is_empty();
+            let mut last_message = None;
             for item in items {
+                if !streaming && item["type"] == "message" {
+                    last_message = Some((self.output.text.len(), out.len()));
+                }
                 self.finish_item(item, names, emit_text, out)?;
+            }
+            // RCC can return several assistant messages and explicitly select the
+            // final one. Never infer a selection from the contents of a message.
+            if !streaming && !data["output_text"].is_null() {
+                let declared = string(data, "output_text")?;
+                let all = self.output.text.as_str();
+                let selected = last_message.filter(|(start, _)| {
+                    !declared.is_empty() && declared == &all[*start..]
+                });
+                // @table:decisions object=ResponsesText module=stream_fold
+                let choices = [
+                    (declared == all, None),
+                    (selected.is_some(), selected),
+                ];
+                let (_, selection) = choices.into_iter().find(|(matches, _)| *matches)
+                    .ok_or_else(|| invalid("output_text conflicts with response messages"))?;
+                if let Some((start, index)) = selection {
+                    self.output.text.drain(..start);
+                    let tail = out.split_off(index);
+                    out.retain(|event| !matches!(event, ModelEvent::TextDelta { .. }));
+                    out.extend(tail);
+                }
             }
         }
         if !self.pending.is_empty() {
