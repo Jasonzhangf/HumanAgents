@@ -5,6 +5,25 @@
 
 use super::EnabledOp;
 
+/// The first matching declaration wins. An absent row is never a default
+/// transition. Domain operators own the meaning of a missing decision.
+pub fn table_select<R>(rows: &[R], matches: impl Fn(&R) -> bool) -> Option<&R> {
+    rows.iter().find(|row| matches(row))
+}
+
+/// Exact-key decisions can have a different result type from the input.
+pub fn table_lookup<K: PartialEq, V: Copy>(rows: &[(K, V)], key: K) -> Option<V> {
+    table_select(rows, |row| row.0 == key).map(|row| row.1)
+}
+
+/// A guard is a pure predicate over the caller's typed facts. Function
+/// pointers keep the policy static and prevent capturing a runtime instance.
+pub type DecisionRule<F, A> = (fn(&F) -> bool, A);
+
+pub fn table_decide<F, A: Copy>(facts: &F, rows: &[DecisionRule<F, A>]) -> Option<A> {
+    table_select(rows, |row| row.0(facts)).map(|row| row.1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransitionRule<S: Copy + Eq, Op: Copy + Eq> {
     pub from: S,
@@ -33,7 +52,7 @@ where
     all_ops
         .iter()
         .map(|&op| {
-            if rules.iter().any(|r| r.from == state && r.op == op) {
+            if table_is_op_enabled(state, op, rules) {
                 EnabledOp::allow(op)
             } else {
                 EnabledOp::deny(op, deny_reason(state, op))
@@ -54,11 +73,15 @@ where
     Op: Copy + Eq,
     F: Fn(S, Op) -> &'static str,
 {
-    if let Some(rule) = rules.iter().find(|r| r.from == state && r.op == op) {
-        Ok(rule.to)
-    } else {
-        Err(deny_reason(state, op).to_string())
-    }
+    transition_target(state, op, rules).ok_or_else(|| deny_reason(state, op).to_string())
+}
+
+fn transition_target<S: Copy + Eq, Op: Copy + Eq>(
+    state: S,
+    op: Op,
+    rules: &[TransitionRule<S, Op>],
+) -> Option<S> {
+    table_select(rules, |r| r.from == state && r.op == op).map(|rule| rule.to)
 }
 
 /// Zero-allocation check whether `(state, op)` is allowed by a declarative rule table.
@@ -67,7 +90,7 @@ pub fn table_is_op_enabled<S: Copy + Eq, Op: Copy + Eq>(
     op: Op,
     rules: &[TransitionRule<S, Op>],
 ) -> bool {
-    rules.iter().any(|r| r.from == state && r.op == op)
+    transition_target(state, op, rules).is_some()
 }
 
 /// Static table integrity validator (used by unit tests across all FSM operators):
@@ -199,6 +222,20 @@ mod tests {
     enum S { A, B, Unknown }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum O { Go, Reset }
+
+    #[test]
+    fn shared_decisions_keep_priority_and_do_not_invent_missing_rows() {
+        const RULES: &[DecisionRule<u8, S>] = &[
+            (|value| *value >= 9, S::B),
+            (|value| *value >= 4, S::A),
+        ];
+        assert_eq!(table_decide(&9, RULES), Some(S::B));
+        assert_eq!(table_decide(&4, RULES), Some(S::A));
+        assert_eq!(table_decide(&3, RULES), None);
+        let keys = [(O::Go, S::B)];
+        assert_eq!(table_lookup(&keys, O::Go), Some(S::B));
+        assert_eq!(table_lookup(&keys, O::Reset), None);
+    }
 
     #[test]
     fn validate_transition_table_rejects_duplicate_and_unregistered_entries() {
