@@ -16,6 +16,37 @@ use ha_types::{
 };
 use serde::{Deserialize, Serialize};
 
+// A successful turn may delegate execution without completing the Task.
+// @table:decisions object=Task module=task-turn-settlement
+const TURN_END_STANDBY_STATUS: &[(bool, bool, Option<TaskStatus>)] = &[
+    (true, true, Some(TaskStatus::Waiting)),
+    (true, false, None),
+    (false, true, None),
+    (false, false, None),
+];
+
+pub fn turn_end_standby_status(outcome: &str, has_inflight: bool) -> Option<TaskStatus> {
+    TURN_END_STANDBY_STATUS.iter()
+        .find(|(succeeded, inflight, _)| *succeeded == (outcome == "succeeded") && *inflight == has_inflight)
+        .expect("complete turn settlement matrix").2
+}
+
+pub fn task_waits_for_approval(snap: &TaskSnapshot) -> bool {
+    snap.status == TaskStatus::Blocked
+        || (snap.status == TaskStatus::Waiting && snap.pending_approval.is_some())
+}
+
+#[cfg(test)]
+#[test]
+fn turn_settlement_only_successful_delegation_enters_standby() {
+    for outcome in ["succeeded", "failed", "stopped", "rollback"] {
+        for inflight in [false, true] {
+            assert_eq!(turn_end_standby_status(outcome, inflight),
+                (outcome == "succeeded" && inflight).then_some(TaskStatus::Waiting));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskLifecycleState {

@@ -360,6 +360,50 @@ mod tests {
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
     #[tokio::test]
+    async fn standby_parent_finalizes_without_notifying_ancestor_and_child_return_wakes_it() {
+        let dir = std::env::temp_dir().join(format!("ha-standby-finalize-{}", uuid::Uuid::new_v4()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        // Keep the admitted wakeup observable before the fake provider runs.
+        rt.write_state().startup_inference_gate.paused = true;
+        let ws = rt.create_workspace("standby", &dir.to_string_lossy());
+        let project = &ws.projects[0].id;
+        let explicit = ha_types::default_explicit_agent_for_project(project);
+        let implicit = ha_types::default_implicit_agent_for_project(project);
+        let make_task = |name: &str, owner: &str, parent: Option<String>, role| {
+            rt.create_task(crate::TaskCreateInput {
+                title: name.into(), directive: name.into(), project_id: Some(project.clone()),
+                creator_id: Some(explicit.clone()), initial_owner: Some(owner.into()),
+                agent_key: Some(owner.into()), parent_task_id: parent, subagent_role: role,
+                task_kind: Some(ha_types::TaskKind::Fast), ..Default::default()
+            }, false, crate::CreateTrustLevel::Internal).unwrap().snapshot
+        };
+        let root = make_task("原会话", &explicit, None, None);
+        let parent = make_task("编排", &implicit, Some(root.task_id.clone()), None);
+        let child = make_task("Worker", &implicit, Some(parent.task_id.clone()), Some(ha_types::SubagentRole::Worker));
+        let turn_end = |id: &str| ToolCall {
+            call_id: id.into(), name: "turn.end".into(),
+            arguments: BTreeMap::from([("outcome".into(), json!("succeeded")), ("summary".into(), json!(id))]),
+        };
+        let end = rt.handle_kernel_tool(&parent.task_id, &parent, &implicit, &turn_end("父待命"), &[]).await.unwrap();
+        assert!(end.ok, "{}", end.output);
+        rt.write_state().active.insert(parent.task_id.clone());
+        rt.finalize_turn(&parent.task_id, None);
+        let waiting = rt.get_task(&parent.task_id).unwrap().snapshot;
+        assert_eq!(waiting.status, ha_types::TaskStatus::Waiting);
+        assert!(!rt.read_state().active.contains(&parent.task_id));
+        assert!(!rt.store.replay(&rt.store.journal_path(&root.task_id)).iter().any(|e| e.kind == "task.input"),
+            "standby must not notify the original session that the parent completed");
+        let end = rt.handle_kernel_tool(&child.task_id, &child, &implicit, &turn_end("Worker 完成"), &[]).await.unwrap();
+        assert!(end.ok, "{}", end.output);
+        rt.finalize_turn(&child.task_id, None);
+        assert_eq!(rt.get_task(&parent.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Queued);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn delegated_failure_wakes_succeeded_explicit_parent_and_explicit_failure_reports_to_user()
     {
         let dir = std::env::temp_dir()

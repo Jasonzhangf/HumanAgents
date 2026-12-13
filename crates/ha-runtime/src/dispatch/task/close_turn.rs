@@ -1,6 +1,6 @@
 use super::{ok_json, KernelToolCtx};
 use ha_operators::{
-    checkpoint_op::{commit_checkpoint, CommitCheckpointInput},
+    checkpoint_op::{commit_checkpoint_with_task_status, CommitCheckpointInput},
     task_ops::{task_close_op, task_close_with_delivery_op},
 };
 use ha_types::{CompressedCheckpoint, TaskStage};
@@ -543,7 +543,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     )
                 })?;
         }
-        commit_checkpoint(
+        let standby_status = ha_operators::fsm::task_fsm_op::turn_end_standby_status(&outcome, has_inflight);
+        commit_checkpoint_with_task_status(
             &ctx.rt.store,
             ctx.task_id,
             CommitCheckpointInput {
@@ -561,6 +562,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 }),
                 recovery_state: None,
             },
+            standby_status,
         )
         .map_err(|e| {
             ha_operators::fsm::format_agent_error(
@@ -589,7 +591,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 "task.updated",
                 json!({ "taskId": ctx.task_id, "closed": true, "outcome": outcome }),
             );
-        } else if ctx.rt.has_inflight_delegations(ctx.task_id) {
+        } else if standby_status.is_some() {
+            ctx.rt.dequeue_task(ctx.task_id);
             ctx.rt.broadcast_update(
                 "task.updated",
                 json!({ "taskId": ctx.task_id, "standbyWaitingChildren": true }),

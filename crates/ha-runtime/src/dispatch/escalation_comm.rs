@@ -212,12 +212,15 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             ev_id.as_deref(),
                         )
                         .map_err(|e| e.to_string())?;
-                    let _ = ctx.rt.defer_requeue_if_active(target_tid);
+                    let deferred = ctx.rt.defer_requeue_if_active(target_tid);
                     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
                         ctx.rt
                             .write_state()
                             .tasks
                             .insert(target_tid.to_string(), rebuilt);
+                    }
+                    if !deferred {
+                        ctx.rt.ensure_delivery_queued(target_tid).map_err(|e| e.to_string())?;
                     }
                     return ok_json(json!({
                         "sent": true,

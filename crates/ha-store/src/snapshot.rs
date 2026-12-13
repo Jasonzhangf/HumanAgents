@@ -678,15 +678,19 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         s.resume_checkpoint_id = Some(ckpt.checkpoint_id.clone());
         s.checkpoints.push(ckpt.clone());
         s.checkpoint = Some(ckpt.clone());
-        match ckpt.outcome.as_str() {
-            "succeeded" => s.status = TaskStatus::Succeeded,
-            "stopped" => s.status = TaskStatus::Stopped,
-            "failed" => s.status = TaskStatus::Failed,
-            "ready_for_review" => {
-                s.status = TaskStatus::ReadyForReview;
-                s.stage = Some(TaskStage::ReadyForReview);
+        if let Some(status) = d.get("taskStatus").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+            s.status = status;
+        } else {
+            match ckpt.outcome.as_str() {
+                "succeeded" => s.status = TaskStatus::Succeeded,
+                "stopped" => s.status = TaskStatus::Stopped,
+                "failed" => s.status = TaskStatus::Failed,
+                "ready_for_review" => {
+                    s.status = TaskStatus::ReadyForReview;
+                    s.stage = Some(TaskStage::ReadyForReview);
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 }

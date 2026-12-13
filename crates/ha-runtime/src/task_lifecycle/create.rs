@@ -261,7 +261,9 @@ impl KernelRuntime {
         // approval/ask — `task.input` clears `pending_approval` without unblocking the task.
         // For a shared control-plane Main Session (`Explicit` / `CEO`), durably park the incoming
         // directive/ticket in Priority Inbox (`AgentInbox`) and propagate any persistence failure.
-        if !existing_closed && matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
+        let waits_for_approval = self.read_state().tasks.get(existing_tid)
+            .is_some_and(ha_operators::fsm::task_fsm_op::task_waits_for_approval);
+        if !existing_closed && waits_for_approval {
             let parked_target = {
                 let st = self.read_state();
                 st.tasks.get(existing_tid).and_then(|snap| {
@@ -471,7 +473,7 @@ impl KernelRuntime {
                 .tasks
                 .insert(existing_tid.to_string(), rebuilt);
         }
-        if !matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
+        if !waits_for_approval {
             let (is_active, preempt_tx) = {
                 let mut st = self.write_state();
                 if st.active.contains(existing_tid) {
@@ -863,10 +865,7 @@ impl KernelRuntime {
                                             && t.subagent_role.is_none()
                                             && t.agent_key.as_deref() == Some(target_key)
                                             && t.stage != Some(TaskStage::Closed)
-                                            && !matches!(
-                                                t.status,
-                                                TaskStatus::Waiting | TaskStatus::Blocked
-                                            )
+                                            && !ha_operators::fsm::task_fsm_op::task_waits_for_approval(t)
                                             && target_proj
                                                 .map(|p| t.project_id.as_deref() == Some(p))
                                                 .unwrap_or(true)

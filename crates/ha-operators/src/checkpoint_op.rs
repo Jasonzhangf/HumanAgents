@@ -40,6 +40,17 @@ pub fn commit_checkpoint(
     task_id: &str,
     input: CommitCheckpointInput,
 ) -> Result<CheckpointData, KernelError> {
+    commit_checkpoint_with_task_status(store, task_id, input, None)
+}
+
+/// Persist the turn result and an explicit nonterminal Task lifecycle effect in
+/// the same event, so a crash cannot expose an intermediate successful Task.
+pub fn commit_checkpoint_with_task_status(
+    store: &dyn JournalSink,
+    task_id: &str,
+    input: CommitCheckpointInput,
+    task_status: Option<ha_types::TaskStatus>,
+) -> Result<CheckpointData, KernelError> {
     let title = derive_checkpoint_title(&input.summary, input.compressed.as_ref());
     let detail = derive_checkpoint_detail(&input.summary, input.compressed.as_ref());
     let ckpt = CheckpointData {
@@ -56,7 +67,10 @@ pub fn commit_checkpoint(
     let Value::Object(map) = serde_json::to_value(&ckpt)? else {
         return Err(KernelError::Invalid("failed to serialize checkpoint".into()));
     };
-    let btree: BTreeMap<String, Value> = map.into_iter().collect();
+    let mut btree: BTreeMap<String, Value> = map.into_iter().collect();
+    if let Some(status) = task_status {
+        btree.insert("taskStatus".into(), serde_json::to_value(status)?);
+    }
     store.append(&store.journal_path(task_id), "checkpoint", btree)?;
     Ok(ckpt)
 }

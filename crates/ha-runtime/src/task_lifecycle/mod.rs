@@ -41,11 +41,10 @@ impl Drop for ActiveTaskGuard {
                         || is_paused
                         || matches!(
                             t.status,
-                            TaskStatus::Waiting
-                                | TaskStatus::Blocked
+                            TaskStatus::Blocked
                                 | TaskStatus::Failed
                                 | TaskStatus::ReadyForReview
-                        );
+                        ) || ha_operators::fsm::task_fsm_op::task_waits_for_approval(t);
                     if blocked_or_ineligible {
                         (false, false)
                     } else if ha_operators::fsm::evaluate_task_transition(

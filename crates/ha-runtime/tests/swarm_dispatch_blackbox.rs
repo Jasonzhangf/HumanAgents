@@ -1087,7 +1087,8 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
     );
     let ceo_main = rt.get_task(&ceo_main.snapshot.task_id).unwrap();
     let b_yielded = rt.get_task(&b_main_tid).unwrap().snapshot;
-    assert_eq!(b_yielded.status, TaskStatus::Succeeded);
+    assert_eq!(b_yielded.status, TaskStatus::Waiting,
+        "a session with an in-flight cross-project delegation waits without reporting success");
     assert_ne!(b_yielded.stage, Some(TaskStage::Closed));
 
     // 1) Cross-project targeting `<proj_b>:implicit` MUST be rejected fail-closed.
