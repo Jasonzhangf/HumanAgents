@@ -843,7 +843,7 @@ impl KernelRuntime {
             None,
             Some(err_summary),
         );
-        let _ = self.return_ownership_to_creator(task_id, snap, holder, "failed", None, err_summary);
+        self.return_failed_turn(task_id, holder, err_summary);
     }
 
 }

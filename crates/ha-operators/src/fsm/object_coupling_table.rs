@@ -480,6 +480,29 @@ pub fn evaluate_task_close_ticket_conservation_table(
     }
 }
 
+/// Effect of an admitted turn.end. A live delegation owns the next step even
+/// when the role normally closes itself. A shared session yields in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnEndEffect {
+    Rollback,
+    Wait,
+    Close,
+    Idle,
+    Return,
+}
+
+impl TurnEndEffect {
+    pub fn resolve(rollback: bool, inflight: bool, self_closes: bool, shared: bool) -> Self {
+        match (rollback, inflight, self_closes, shared) {
+            (true, _, _, _) => Self::Rollback,
+            (false, true, _, _) => Self::Wait,
+            (false, false, true, _) => Self::Close,
+            (false, false, false, true) => Self::Idle,
+            (false, false, false, false) => Self::Return,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendAutoCloseFacts {
     pub role: ConsoleAgentRole,

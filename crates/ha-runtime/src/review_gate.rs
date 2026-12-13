@@ -101,7 +101,7 @@ impl KernelRuntime {
         self.append_task_conclusion_chat(trimmed, &hub, task_id);
     }
 
-    /// Non-returning callback used by the archive and AGY dispatch paths.
+    /// Non-returning callback used by the archive path.
     pub(crate) fn ensure_terminal_checkpoint_and_summary(
         &self,
         task_id: &str,
@@ -672,29 +672,7 @@ impl KernelRuntime {
         outcome: &str,
         explicit_verdict: Option<&str>,
         summary_note: &str,
-    ) -> Option<String> {
-        self.return_ownership_to_creator_with_report(
-            task_id,
-            snap,
-            holder,
-            outcome,
-            explicit_verdict,
-            summary_note,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn return_ownership_to_creator_with_report(
-        &self,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        outcome: &str,
-        explicit_verdict: Option<&str>,
-        summary_note: &str,
-        report_path: Option<&str>,
-    ) -> Option<String> {
+    ) -> Result<String, KernelError> {
         self.try_return_ownership_to_creator_with_report(
             task_id,
             snap,
@@ -702,11 +680,68 @@ impl KernelRuntime {
             outcome,
             explicit_verdict,
             summary_note,
-            report_path,
             None,
-        )
-        .ok()
-        .flatten()
+            None,
+        )?.ok_or_else(|| KernelError::Invalid(format!("任务 {task_id} 交回未产生实际接收回执。")))
+    }
+
+    /// Stream producers have no tool-result channel. Keep the original error
+    /// visible even when the journal itself is the failing resource.
+    pub(crate) fn report_turn_failure(&self, task_id: &str, code: &str, message: &str) {
+        let failure = BTreeMap::from([
+            ("code".into(), json!(code)),
+            ("message".into(), json!(message)),
+            ("retryable".into(), json!(false)),
+        ]);
+        if let Err(err) = self.store.append(&self.store.journal_path(task_id), "task.failed", failure) {
+            eprintln!("task {task_id}: {message}; task.failed: {err}");
+        }
+        self.broadcast_update("task.state_anomaly", json!({
+            "taskId": task_id, "reason": code, "message": message,
+        }));
+    }
+
+    pub(crate) fn return_failed_turn(&self, task_id: &str, holder: &str, summary: &str) {
+        let result = self.store.rebuild_task_snapshot(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.into()))
+            .and_then(|snap| self.try_return_ownership_to_creator_with_report(
+                task_id, &snap, holder, "failed", None, summary, None, None,
+            ));
+        if let Err(err) = result {
+            self.report_turn_failure(task_id, "ownership.return_failed", &err.to_string());
+        }
+    }
+
+    pub(crate) fn turn_return_snapshot(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+    ) -> Result<TaskSnapshot, KernelError> {
+        let current = self.store.rebuild_task_snapshot(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?;
+        // Outside a live lease the responsibility owner can be the reviewer
+        // or dispatcher. It is not necessarily the execution slot.
+        if current.active_lease.as_ref().is_some_and(|lease| {
+            lease.holder != holder || current.current_owner.as_deref() != Some(holder)
+        }) {
+            return Err(KernelError::Invalid(format!("任务 {task_id} 的执行权不属于 {holder}。")));
+        }
+        // The turn loop passes its pre-acquisition snapshot. Only the lease
+        // acquired for that start may advance the caller's epoch.
+        let acquired_for_turn = snap.active_lease.is_none()
+            && snap.owner_epoch.checked_add(1) == Some(current.owner_epoch)
+            && ha_operators::fsm::effective_execution_holder(snap) == holder
+            && current.active_lease.as_ref().is_some_and(|lease| {
+                lease.turn_count_at_start == snap.turn_count
+                    && snap.turn_count.checked_add(1) == Some(current.turn_count)
+            });
+        if current.owner_epoch != snap.owner_epoch && !acquired_for_turn {
+            return Err(KernelError::CasConflict {
+                task_id: task_id.into(), expected: snap.owner_epoch, actual: current.owner_epoch,
+            });
+        }
+        Ok(current)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -721,8 +756,7 @@ impl KernelRuntime {
         report_path: Option<&str>,
         reviewed_delivery_version: Option<u64>,
     ) -> Result<Option<String>, KernelError> {
-        let effective_snap_owned = self.store.rebuild_task_snapshot(task_id);
-        let effective_snap = effective_snap_owned.as_ref().unwrap_or(snap);
+        let effective_snap = &self.turn_return_snapshot(task_id, snap, holder)?;
 
         // Memory Approval independent Reviewer callback: record advice, auto-reject only on
         // REJECT when auto mode is enabled (APPROVE always requires human confirmation), and self-close.
@@ -859,27 +893,17 @@ impl KernelRuntime {
         );
         let target_stage = disposition.target_stage;
         let reason = disposition.handoff_reason;
-        let cur_epoch = effective_snap.owner_epoch;
-        let handed_ok = match task_handoff_op(
+        let handed = task_handoff_op(
             &self.store,
             task_id,
             holder,
             &target,
-            cur_epoch,
+            effective_snap.owner_epoch,
             target_stage,
             Some(reason),
             Some(summary_note),
-        ) {
-            Ok(handed) => {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(task_id.to_string(), handed);
-                true
-            }
-            Err(e) => return Err(e),
-        };
+        )?;
+        self.cache_task_snapshot(task_id, handed);
 
         self.record_dispatch_event(
             task_id,
@@ -946,11 +970,7 @@ impl KernelRuntime {
             }
         }
 
-        if handed_ok {
-            Ok(Some(target))
-        } else {
-            Ok(None)
-        }
+        Ok(Some(target))
     }
 
     pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {

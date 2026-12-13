@@ -713,21 +713,8 @@ impl KernelRuntime {
                         self.report_checkpoint_failure(task_id, &err);
                         return ControlFlow::Break(());
                     }
-                    let mut fm = BTreeMap::new();
-                    fm.insert("code".into(), Value::String("missing_exit_contract".into()));
-                    fm.insert("message".into(), Value::String(issue_report.clone()));
-                    fm.insert("retryable".into(), Value::Bool(false));
-                    let _ = self
-                        .store
-                        .append(&self.store.journal_path(task_id), "task.failed", fm);
-                    let _ = self.return_ownership_to_creator(
-                        task_id,
-                        snap,
-                        holder,
-                        "failed",
-                        None,
-                        &issue_report,
-                    );
+                    self.report_turn_failure(task_id, "missing_exit_contract", &issue_report);
+                    self.return_failed_turn(task_id, holder, &issue_report);
                 } else {
                     let cleaned_text = Self::strip_zero_width_and_trim(&text);
                     if !cleaned_text.is_empty()
@@ -775,13 +762,7 @@ impl KernelRuntime {
                         self.report_checkpoint_failure(task_id, &err);
                         return ControlFlow::Break(());
                     }
-                    let mut fm = BTreeMap::new();
-                    fm.insert("code".into(), Value::String("missing_exit_contract".into()));
-                    fm.insert("message".into(), Value::String(fail_msg));
-                    fm.insert("retryable".into(), Value::Bool(false));
-                    let _ = self
-                        .store
-                        .append(&self.store.journal_path(task_id), "task.failed", fm);
+                    self.report_turn_failure(task_id, "missing_exit_contract", &fail_msg);
                 }
                 ControlFlow::Break(())
             }
@@ -831,41 +812,23 @@ impl KernelRuntime {
                     return ControlFlow::Break(());
                 }
                 let est_tokens = messages.iter().map(|m| m.content.len() / 4).sum();
-                let _ = self.store.ensure_hierarchical_checkpoint_index(
+                if let Err(err) = self.store.ensure_hierarchical_checkpoint_index(
                     task_id,
                     est_tokens,
                     self.config.context_window_tokens,
-                );
-                if is_design_agent {
-                    if let Ok(closed_design) = ha_operators::task_ops::task_close_op(
-                        &self.store,
-                        task_id,
-                        "admin",
-                        &[],
-                        "succeeded",
-                        Some(&summary),
+                ) {
+                    eprintln!("checkpoint index {task_id}: {err}");
+                }
+                // Plain text records a turn result. Only a Design member has
+                // an explicit self-close contract here. No handoff is implied.
+                if is_design_agent && !has_inflight_delegations && !is_already_closed {
+                    if let Err(err) = self.close_completed_turn(
+                        task_id, "admin", "succeeded", &summary,
                     ) {
-                        self.cache_task_snapshot_and_dequeue(task_id, closed_design);
+                        self.report_turn_failure(task_id, "task.close_failed", &err);
                     }
-                    self.broadcast_update(
-                        "task.updated",
-                        json!({ "taskId": task_id, "closed": true, "outcome": "succeeded" }),
-                    );
-                } else {
-                    let _ = self.return_ownership_to_creator(
-                        task_id,
-                        snap,
-                        holder,
-                        "succeeded",
-                        None,
-                        &summary,
-                    );
-                    if matches!(
-                        ConsoleAgentRole::from_agent_key(holder),
-                        ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                    ) {
-                        self.append_chat("assistant", &text, Some(holder), Some(task_id), &[]);
-                    }
+                } else if !is_design_agent && matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+                    self.append_chat("assistant", &text, Some(holder), Some(task_id), &[]);
                 }
                 ControlFlow::Break(())
             }

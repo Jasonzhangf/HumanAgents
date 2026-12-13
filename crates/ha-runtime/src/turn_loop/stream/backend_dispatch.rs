@@ -36,51 +36,48 @@ impl KernelRuntime {
                         if !agy_out.file_changes.is_empty() {
                             turn_file_changes.extend(agy_out.file_changes.clone());
                         }
-                        let latest_snap = self
-                            .store
-                            .rebuild_task_snapshot(task_id)
-                            .unwrap_or_else(|| snap.clone());
-                        let has_live_children = self.read_state().tasks.values().any(|t| {
-                            t.parent_task_id.as_deref() == Some(task_id) && t.status.is_live()
-                        });
-                        if crate::agy_backend::should_auto_close_after_agy_turn(
-                            &latest_snap,
-                            &holder,
-                            has_live_children,
-                        ) {
+                        let Some(latest_snap) = self.store.rebuild_task_snapshot(task_id) else {
+                            self.report_turn_failure(task_id, "agy.turn_failed", &ha_types::KernelError::UnknownTask(task_id.into()).to_string());
+                            return std::ops::ControlFlow::Break(());
+                        };
+                        let inflight = self.has_inflight_delegations(task_id);
+                        if crate::agy_backend::should_auto_close_after_agy_turn(&latest_snap, holder, inflight) {
                             let close_verdict = ha_operators::fsm::evaluate_backend_auto_close_table(
                                 ha_operators::fsm::BackendAutoCloseFacts {
-                                    role: ConsoleAgentRole::from_agent_key(&holder),
-                                    has_parent_task: latest_snap.parent_task_id.is_some(),
+                                    role: ConsoleAgentRole::from_agent_key(holder),
+                                    has_parent_task: latest_snap.parent_task_id.is_some() || latest_snap.subagent_role.is_some(),
                                 },
                             );
-                            if close_verdict == ha_operators::fsm::CrossObjectVerdict::ReturnToCreator {
-                                let _ = self.return_ownership_to_creator(
-                                    task_id,
-                                    &latest_snap,
-                                    &holder,
-                                    "succeeded",
-                                    None,
-                                    &agy_out.response_text,
-                                );
-                            } else {
-                                self.ensure_terminal_checkpoint_and_summary(
-                                    task_id,
-                                    "succeeded",
-                                    Some(&agy_out.response_text),
-                                    &format!("AGY ({agy_prompt_mode}) 单轮执行完成并收口"),
-                                    &turn_file_changes,
-                                );
-                                if let Err(err) = ha_operators::task_ops::task_close_op(
-                                    &self.store,
-                                    task_id,
-                                    &holder,
-                                    &[],
-                                    "succeeded",
-                                    Some(&agy_out.response_text),
-                                ) {
-                                    eprintln!("[backend_dispatch] task_close_op failed for {task_id}: {err}");
+                            let summary = &agy_out.response_text;
+                            let result = match close_verdict {
+                                ha_operators::fsm::CrossObjectVerdict::ReturnToCreator => {
+                                    self.finish_delegated_turn(
+                                        &latest_snap, holder, summary, &turn_file_changes,
+                                    )
                                 }
+                                ha_operators::fsm::CrossObjectVerdict::Allow => {
+                                    if let Err(err) = self.commit_terminal_summary(
+                                        task_id, "succeeded", summary,
+                                        &format!("AGY ({agy_prompt_mode}) 单轮执行完成"),
+                                        &turn_file_changes,
+                                    ) {
+                                        self.report_checkpoint_failure(task_id, &err);
+                                        return std::ops::ControlFlow::Break(());
+                                    }
+                                    self.close_completed_turn(task_id, holder, "succeeded", summary)
+                                }
+                                ha_operators::fsm::CrossObjectVerdict::Deny => Err("AGY 自动收口被拒绝".into()),
+                            };
+                            if let Err(err) = result {
+                                self.report_turn_failure(task_id, "agy.turn_failed", &err);
+                            }
+                        } else if inflight && crate::agy_backend::should_auto_close_after_agy_turn(
+                            &latest_snap, holder, false,
+                        ) {
+                            if let Err(err) = self.finish_delegated_turn(
+                                &latest_snap, holder, &agy_out.response_text, &turn_file_changes,
+                            ) {
+                                self.report_turn_failure(task_id, "agy.turn_failed", &err);
                             }
                         }
                         return std::ops::ControlFlow::Break(());
