@@ -1907,7 +1907,9 @@ mod contract_gate_tests {
             .unwrap();
         assert!(resolved.ok, "ticket.resolve after verified ok ReviewReceipt + .md MUST succeed: {}", resolved.output);
         let after_resolution = rt.store.rebuild_task_snapshot(&imp_tid).unwrap();
-        assert_eq!(after_resolution.stage, Some(ha_types::TaskStage::Closed));
+        assert_eq!(after_resolution.stage, imp_snap_final.stage);
+        assert_eq!(after_resolution.owner_epoch, imp_snap_final.owner_epoch);
+        assert_eq!(after_resolution.current_owner, imp_snap_final.current_owner);
 
         let final_end = rt
             .handle_kernel_tool(
@@ -1927,10 +1929,11 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(final_end.ok, "turn.end(succeeded) after verified ok ReviewReceipt + .md MUST succeed: {}", final_end.output);
-        let acknowledged = rt.store.rebuild_task_snapshot(&imp_tid).unwrap();
-        assert_eq!(acknowledged.stage, after_resolution.stage);
-        assert_eq!(acknowledged.owner_epoch, after_resolution.owner_epoch);
-        assert_eq!(acknowledged.checkpoints.len(), after_resolution.checkpoints.len());
+        let returned = rt.store.rebuild_task_snapshot(&imp_tid).unwrap();
+        assert_eq!(returned.stage, Some(ha_types::TaskStage::ReadyForReview));
+        assert_eq!(returned.owner_epoch, after_resolution.owner_epoch + 1);
+        assert_eq!(returned.checkpoints.len(), after_resolution.checkpoints.len() + 1);
+        assert_eq!(rt.get_structured_ticket(&root_ticket_id).unwrap().status, ha_types::TicketStatus::Resolved);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

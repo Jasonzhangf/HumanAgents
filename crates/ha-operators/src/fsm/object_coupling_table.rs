@@ -484,8 +484,6 @@ pub fn evaluate_task_close_ticket_conservation_table(
 /// when the role normally closes itself. A shared session yields in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnEndEffect {
-    AcknowledgeClose,
-    RejectClosed,
     Rollback,
     Wait,
     Close,
@@ -494,21 +492,8 @@ pub enum TurnEndEffect {
 }
 
 impl TurnEndEffect {
-    pub fn resolve(
-        original: &ha_types::TaskSnapshot, current: &ha_types::TaskSnapshot,
-        holder: &str, outcome: &str, rollback: bool, inflight: bool, self_closes: bool, shared: bool,
-    ) -> Self {
-        let closed = current.stage == Some(ha_types::TaskStage::Closed);
-        // ticket.resolve may already have closed this exact task. Acknowledge
-        // that receipt only, never create a second handoff or a new checkpoint.
-        let same_close = current.closed_by.as_deref() == Some(holder)
-            && current.status == ha_types::TaskStatus::Succeeded && outcome == "succeeded"
-            && current.turn_count == original.turn_count
-            && (current.owner_epoch == original.owner_epoch
-                || original.owner_epoch.checked_add(1) == Some(current.owner_epoch));
+    pub fn resolve(rollback: bool, inflight: bool, self_closes: bool, shared: bool) -> Self {
         let rules = [
-            (closed && same_close && !rollback, Self::AcknowledgeClose),
-            (closed, Self::RejectClosed),
             (rollback, Self::Rollback),
             (inflight, Self::Wait),
             (self_closes, Self::Close),

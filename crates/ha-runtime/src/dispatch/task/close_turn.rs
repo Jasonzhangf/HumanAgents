@@ -444,22 +444,10 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let mut review_breaker_escalated = false;
     let mut actual_returned_to: Option<String> = None;
     let has_inflight = ctx.rt.has_inflight_delegations(ctx.task_id);
-    let current = ctx.rt.store.rebuild_task_snapshot(ctx.task_id)
-        .ok_or_else(|| ha_types::KernelError::UnknownTask(ctx.task_id.into()).to_string())?;
     let effect = TurnEndEffect::resolve(
-        ctx.snap, &current, ctx.holder, &outcome, should_rollback, has_inflight,
-        holder_turn_policy.self_closes_on_turn_end,
+        should_rollback, has_inflight, holder_turn_policy.self_closes_on_turn_end,
         crate::KernelRuntime::is_shared_main_session_task(ctx.snap),
     );
-    match effect {
-        TurnEndEffect::AcknowledgeClose => return ok_json(json!({
-            "committed": true, "outcome": outcome, "alreadyClosed": true,
-            "idleYielded": false, "standbyWaitingChildren": false,
-            "reviewCircuitBreakerEscalated": false, "returnedToCreator": null,
-        })),
-        TurnEndEffect::RejectClosed => return Err("任务已关闭，不能覆盖已提交的收口结果".into()),
-        _ => {}
-    }
     if !should_rollback && outcome == "succeeded" && !has_inflight {
         let rejected_rounds = ctx
             .snap
@@ -693,45 +681,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             actual_returned_to = Some(returned_to);
             ctx.rt.dequeue_task(ctx.task_id);
             ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
-            // Contract 1 & Contract 4:
-            // - Internal leaf subagents (`subagent_role.is_some()`) NEVER resolve, reject, or
-            //   close any parent/inbound Ticket on `turn.end`.
-            // - Top-level driver tasks bound to an engineering Ticket ONLY reject/return on
-            //   failure/breaker (`is_rej == true`); formal resolution (`Resolved`) requires
-            //   explicit `ticket.resolve` (exempt fast/simple/search/discussion tickets may settle).
-            if fresh_snap.subagent_role.is_none() {
-                if let Some(ref bound_tkt) = fresh_snap.ticket_id {
-                    let is_rej =
-                        ha_operators::status_projection_op::is_rejected_outcome(outcome.as_str());
-                    if let Some(tkt_rec) = ctx.rt.get_structured_ticket(bound_tkt) {
-                        let is_linked_driver = tkt_rec
-                            .linked_task_id
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(|ltid| ltid == ctx.task_id)
-                            .unwrap_or(true);
-                        let requires_formal_resolve =
-                            ha_operators::fsm::ticket_kind_requires_review(&tkt_rec.kind);
-                        if is_linked_driver && (is_rej || !requires_formal_resolve) {
-                            ctx
-                                .rt
-                                .resolve_or_reject_ticket(
-                                    bound_tkt,
-                                    ctx.holder,
-                                    is_rej,
-                                    &user_summary,
-                                )
-                                .map_err(|e| {
-                                    ha_operators::fsm::format_agent_error(
-                                        ha_operators::fsm::AgentErrorCode::OperationFailed,
-                                        &format!("Ticket 结案落盘失败：{e}"),
-                                    )
-                                })?;
-                        }
-                    }
-                }
-            }
+            // Execution authority has been returned. Ticket disposition belongs
+            // to the ticket lifecycle and is independent of this turn's outcome.
         }
     }
     let ckpt_title = ctx.args.trimmed("title").or(Some(summary.as_str()));
