@@ -749,22 +749,22 @@ mod tests {
             "gemini-4-hydrogen-medium",
             "native",
             "/tmp/repo",
-        );
+            "test-agy",
+            true,
+        ).unwrap();
         assert_eq!(loaded, Some(rec.clone()));
 
-        // Model/mode/cwd drift must rotate (return None).
-        assert_eq!(
-            load_reusable_agy_session(&path, "claude-opus-5-5-medium", "native", "/tmp/repo"),
-            None
-        );
-        assert_eq!(
-            load_reusable_agy_session(&path, "gemini-4-hydrogen-medium", "humanagent", "/tmp/repo"),
-            None
-        );
-        assert_eq!(
-            load_reusable_agy_session(&path, "gemini-4-hydrogen-medium", "native", "/tmp/other"),
-            None
-        );
+        for (model, mode, cwd, provider, readonly) in [
+            ("claude-opus-5-5-medium", "native", "/tmp/repo", "test-agy", true),
+            (rec.model.as_str(), "humanagent", "/tmp/repo", "test-agy", true),
+            (&rec.model, "native", "/tmp/other", "test-agy", true),
+            (&rec.model, "native", "/tmp/repo", "other", true),
+            (&rec.model, "native", "/tmp/repo", "test-agy", false),
+        ] {
+            assert_eq!(load_reusable_agy_session(&path, model, mode, cwd, provider, readonly).unwrap(), None);
+        }
+        assert!(matches!(agy_session_policy(true), AgySessionPolicy::Isolated));
+        assert!(matches!(agy_session_policy(false), AgySessionPolicy::Reusable));
 
         // Capacity is a request property, not a fixed session expiry.
         let budget = ha_operators::context_op::budget::Budget::for_window(64_000, 0, &[]);
@@ -773,6 +773,9 @@ mod tests {
 
         clear_agy_session(&dir, ceo_scope);
         assert!(!agy_session_path(&dir, ceo_scope).exists());
+        assert!(load_reusable_agy_session(&path, &rec.model, "native", &rec.cwd, "test-agy", true).unwrap().is_none());
+        std::fs::write(&path, b"{").unwrap();
+        assert!(load_reusable_agy_session(&path, &rec.model, "native", &rec.cwd, "test-agy", true).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

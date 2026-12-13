@@ -521,8 +521,14 @@ impl KernelRuntime {
         let mut pressure = 0;
         let session = session_path
             .as_deref()
-            .and_then(|path| load_reusable_agy_session(path, &endpoint.model, mode, &cwd_name))
-            .filter(|r| r.provider_id == provider && r.readonly == readonly);
+            .map(|path| load_reusable_agy_session(path, &endpoint.model, mode, &cwd_name, provider, readonly))
+            .transpose()
+            .map_err(|err| RetryError {
+                code: "context.agy_session".into(),
+                message: format!("无法读取 AGY 会话记录：{err}"),
+                retryable: false,
+            })?
+            .flatten();
         if let Some(rec) = session {
             // The last user-role layer may be a checkpoint reference or a diagnostic.
             // Keep the user's instruction and the pending inputs together on resume.
@@ -534,7 +540,9 @@ impl KernelRuntime {
                 }
             }
             if rec.last_task_id.as_deref() != Some(task_id) {
-                delta = if mode == "native" && !readonly && snap.subagent_role.is_none() {
+                use ha_operators::stream_fold_op::{agy_prompt_template, AgyPromptTemplateKind};
+                delta = if agy_prompt_template(mode, snap.subagent_role, readonly)
+                    == AgyPromptTemplateKind::NativeOrchestratorWithKernelBridge {
                     format!("[当前任务 ID: {task_id}，kernel-tool 端点：http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool]\n{delta}")
                 } else {
                     format!("[当前任务 ID: {task_id}]\n{delta}")

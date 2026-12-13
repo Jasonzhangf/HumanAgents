@@ -27,8 +27,9 @@ pub(crate) enum AgySessionPolicy {
 
 pub(crate) fn agy_session_policy(has_transient_prompt: bool) -> AgySessionPolicy {
     use AgySessionPolicy::*;
-    const POLICY: [AgySessionPolicy; 2] = [Reusable, Isolated];
-    POLICY[usize::from(has_transient_prompt)]
+    const POLICY: &[(bool, AgySessionPolicy)] = &[(false, Reusable), (true, Isolated)];
+    appsdk_table_engine::find_rule(POLICY, |r| r.0 == has_transient_prompt)
+        .expect("unique AGY session policy").expect("both prompt modes").1
 }
 
 pub fn resolve_agy_session_scope<'a>(
@@ -104,19 +105,34 @@ pub fn load_reusable_agy_session(
     model: &str,
     prompt_mode: &str,
     cwd: &str,
-) -> Option<AgySessionRecord> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let rec: AgySessionRecord = serde_json::from_str(&raw).ok()?;
-    if rec.conversation_id.trim().is_empty() {
-        return None;
+    provider: &str,
+    readonly: bool,
+) -> std::io::Result<Option<AgySessionRecord>> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let rec: AgySessionRecord = serde_json::from_str(&raw)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    struct Binding<'a> {
+        record: &'a AgySessionRecord,
+        model: &'a str,
+        mode: &'a str,
+        cwd: &'a str,
+        provider: &'a str,
+        readonly: bool,
     }
-    if !rec.model.eq_ignore_ascii_case(model)
-        || rec.prompt_mode != prompt_mode
-        || rec.cwd != cwd
-    {
-        return None;
-    }
-    Some(rec)
+    let facts = Binding { record: &rec, model, mode: prompt_mode, cwd, provider, readonly };
+    let admitted = appsdk_table_engine::eval_deny_guards(&facts, &[
+        (|f| f.record.conversation_id.trim().is_empty(), "empty conversation"),
+        (|f| !f.record.model.eq_ignore_ascii_case(f.model), "model changed"),
+        (|f| f.record.prompt_mode != f.mode, "prompt mode changed"),
+        (|f| f.record.cwd != f.cwd, "workspace changed"),
+        (|f| f.record.provider_id != f.provider, "provider changed"),
+        (|f| f.record.readonly != f.readonly, "access changed"),
+    ]);
+    Ok(admitted.is_ok().then_some(rec))
 }
 
 pub fn clear_agy_session(data_root: &std::path::Path, scope: AgySessionScope<'_>) {

@@ -1244,6 +1244,18 @@ pub const AGY_PROMPT_TEMPLATE_TABLE: &[AgyPromptTemplateRule] = &[
     },
 ];
 
+pub fn agy_prompt_template(
+    mode: &str, role: Option<SubagentRole>, readonly: bool,
+) -> AgyPromptTemplateKind {
+    select(AGY_PROMPT_TEMPLATE_TABLE, |r| {
+        r.is_native_mode.is_none_or(|v| v == (mode == "native"))
+            && r.subagent_role.is_none_or(|v| v == role)
+            && r.is_readonly_role.is_none_or(|v| v == readonly)
+    })
+    .expect("AGY prompt requires one template per mode and role")
+    .template
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_agy_prompt_payload(
     prompt_mode: &str,
@@ -1256,16 +1268,7 @@ pub fn build_agy_prompt_payload(
     system_prompt: &str,
     user_context_prompt: &str,
 ) -> String {
-    let is_native = prompt_mode == "native";
-    let kind = select(AGY_PROMPT_TEMPLATE_TABLE, |r| {
-        r.is_native_mode.map_or(true, |v| v == is_native)
-            && r.subagent_role.map_or(true, |v| v == subagent_role)
-            && r.is_readonly_role.map_or(true, |v| v == is_readonly_role)
-    })
-    .expect("AGY prompt requires one template per mode and role")
-    .template;
-
-    match kind {
+    match agy_prompt_template(prompt_mode, subagent_role, is_readonly_role) {
         AgyPromptTemplateKind::HumanAgentFullSystem => format!(
             "[HumanAgent 角色系统提示词与执行合同]\n{system_prompt}\n\n[HumanAgent 压缩上下文与任务指令]\n{user_context_prompt}\n\n[交付要求]\n请严格遵守上述角色边界与写域约束，完成后输出清晰的 Markdown 总结（包含：目标、过程、结果、下一步建议）。"
         ),

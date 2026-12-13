@@ -1684,6 +1684,19 @@ pub fn validate_runtime_policy_override(ov: &RuntimePolicyTableOverride) -> Resu
     Ok(())
 }
 
+fn project_policy<'a>(
+    project_id: Option<&str>, overrides: &'a RuntimePolicyTableOverride,
+) -> Option<&'a ProjectPolicyOverride> {
+    project_id.map(str::trim).filter(|s| !s.is_empty())
+        .and_then(|id| overrides.project_overrides.get(id))
+}
+
+fn policy_flag(project: Option<&bool>, global: Option<&bool>, baseline: bool) -> bool {
+    let layers = [project, global, Some(&baseline)];
+    *crate::table_rows::ordered(&layers, |value| value.is_some())
+        .copied().flatten().expect("compiled policy baseline")
+}
+
 /// Resolves whether a role bypasses workspace path sandbox, applying project override ->
 /// global override -> compiled baseline in strict precedence order.
 pub fn resolve_effective_role_sandbox_unrestricted_for_project(
@@ -1692,17 +1705,11 @@ pub fn resolve_effective_role_sandbox_unrestricted_for_project(
     overrides: &RuntimePolicyTableOverride,
 ) -> bool {
     let rk = role_key(role);
-    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(pov) = overrides.project_overrides.get(pid) {
-            if let Some(&v) = pov.role_sandbox_unrestricted.get(rk) {
-                return v;
-            }
-        }
-    }
-    if let Some(&v) = overrides.role_sandbox_unrestricted.get(rk) {
-        return v;
-    }
-    is_role_workspace_sandbox_unrestricted(role)
+    policy_flag(
+        project_policy(project_id, overrides).and_then(|p| p.role_sandbox_unrestricted.get(rk)),
+        overrides.role_sandbox_unrestricted.get(rk),
+        is_role_workspace_sandbox_unrestricted(role),
+    )
 }
 
 /// Resolves whether a role bypasses workspace path sandbox (global scope).
@@ -1724,17 +1731,11 @@ pub fn resolve_effective_write_scope_extends_sandbox_for_project(
 ) -> bool {
     let profile = resolve_role_profile_id(role, subagent_role, is_design_agent, false);
     let pk = profile_key(profile);
-    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(pov) = overrides.project_overrides.get(pid) {
-            if let Some(&v) = pov.role_write_scope_extends_sandbox.get(&pk) {
-                return v;
-            }
-        }
-    }
-    if let Some(&v) = overrides.role_write_scope_extends_sandbox.get(&pk) {
-        return v;
-    }
-    should_extend_sandbox_with_write_scope(role, subagent_role, is_design_agent)
+    policy_flag(
+        project_policy(project_id, overrides).and_then(|p| p.role_write_scope_extends_sandbox.get(&pk)),
+        overrides.role_write_scope_extends_sandbox.get(&pk),
+        should_extend_sandbox_with_write_scope(role, subagent_role, is_design_agent),
+    )
 }
 
 /// Resolves whether `writeScope` extends sandbox roots (global scope).
@@ -1761,8 +1762,7 @@ pub fn resolve_effective_approval_route_for_project(
     project_id: Option<&str>,
     overrides: &RuntimePolicyTableOverride,
 ) -> (ApprovalRouteTarget, bool) {
-    let project = project_id.map(str::trim).filter(|s| !s.is_empty())
-        .and_then(|id| overrides.project_overrides.get(id));
+    let project = project_policy(project_id, overrides);
     let lookup = |rules: &[ApprovalRouteOverrideRule]| {
         appsdk_table_engine::find_rule(rules, |r| r.role == role && r.trigger == trigger)
             .map(|row| row.map(|r| (r.route, r.requires_human)))
@@ -1844,6 +1844,14 @@ mod tests {
         assert!(resolve_effective_role_sandbox_unrestricted(
             ConsoleAgentRole::Implicit,
             &ov
+        ));
+        let local = ov.project_overrides.entry("local".into()).or_default();
+        local.role_sandbox_unrestricted.insert("implicit".into(), false);
+        assert!(!resolve_effective_role_sandbox_unrestricted_for_project(
+            ConsoleAgentRole::Implicit, Some("local"), &ov,
+        ));
+        assert!(resolve_effective_role_sandbox_unrestricted_for_project(
+            ConsoleAgentRole::Implicit, Some("other"), &ov,
         ));
 
         // Unknown role must fail closed.
