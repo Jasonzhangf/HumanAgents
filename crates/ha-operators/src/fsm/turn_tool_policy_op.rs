@@ -4,7 +4,7 @@
 //! strictly from the global single-source `ha_config::OPERATION_CONTRACT_TABLE` (`RoleSurfaceMask`).
 
 use super::EnabledOp;
-use crate::tool_ops::core_tool_definitions;
+use crate::tool_ops::{core_tool_definitions, denied_result};
 use ha_config::{
     authorized_tools_for_mask, lookup_op_contract, model_exposed_tools_for_mask, RoleSurfaceMask,
 };
@@ -14,8 +14,6 @@ pub use ha_config::{
     TOOLS_DESIGN_AUTHOR as DESIGN_AUTHOR_ALLOWED_TOOLS,
     TOOLS_DESIGN_READONLY as DESIGN_READONLY_ALLOWED_TOOLS,
 };
-
-const DESIGN_WRITE_TOOLS: &[&str] = &["write_file", "edit_file", "file.write", "file.edit"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolPolicyProfile {
@@ -33,35 +31,46 @@ fn classify_surface_mask(
     is_design_agent: bool,
     has_write_scope: bool,
 ) -> (ToolPolicyProfile, RoleSurfaceMask) {
-    if is_design_agent {
-        return if has_write_scope {
-            (ToolPolicyProfile::DesignAuthor, RoleSurfaceMask::DESIGN_AUTHOR)
-        } else {
-            (ToolPolicyProfile::DesignReadOnly, RoleSurfaceMask::DESIGN_READONLY)
-        };
-    }
-    let effective_subagent = if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
-        None
-    } else {
-        subagent_role
-    };
-    match effective_subagent {
-        Some(SubagentRole::Auditor) => (ToolPolicyProfile::AuditorSubagent, RoleSurfaceMask::SUB_AUDITOR),
-        Some(SubagentRole::Reviewer) => (ToolPolicyProfile::ReviewerSubagent, RoleSurfaceMask::SUB_REVIEWER),
-        Some(SubagentRole::Planner) => (ToolPolicyProfile::PlannerSubagent, RoleSurfaceMask::SUB_PLANNER),
-        Some(SubagentRole::Worker) => (ToolPolicyProfile::StandardRole, RoleSurfaceMask::SUB_WORKER),
-        None => {
-            let mask = match role {
-                ConsoleAgentRole::Ceo => RoleSurfaceMask::CEO,
-                ConsoleAgentRole::Explicit => RoleSurfaceMask::EXPLICIT,
-                ConsoleAgentRole::Patrol => RoleSurfaceMask::PATROL,
-                ConsoleAgentRole::Implicit => RoleSurfaceMask::IMPLICIT,
-                ConsoleAgentRole::Memory => RoleSurfaceMask::MEMORY,
-                ConsoleAgentRole::Auditor => RoleSurfaceMask::AUDITOR,
-            };
-            (ToolPolicyProfile::StandardRole, mask)
-        }
-    }
+    use super::RoleProfileId as Role;
+    use RoleSurfaceMask as Mask;
+    use ToolPolicyProfile as Profile;
+
+    const SURFACES: &[(Role, Profile, Mask)] = &[
+        (Role::Ceo, Profile::StandardRole, Mask::CEO),
+        (Role::Explicit, Profile::StandardRole, Mask::EXPLICIT),
+        (Role::Implicit, Profile::StandardRole, Mask::IMPLICIT),
+        (Role::Patrol, Profile::StandardRole, Mask::PATROL),
+        (Role::Memory, Profile::StandardRole, Mask::MEMORY),
+        (Role::AuditorRole, Profile::StandardRole, Mask::AUDITOR),
+        (Role::Worker, Profile::StandardRole, Mask::SUB_WORKER),
+        (Role::Planner, Profile::PlannerSubagent, Mask::SUB_PLANNER),
+        (
+            Role::Reviewer,
+            Profile::ReviewerSubagent,
+            Mask::SUB_REVIEWER,
+        ),
+        (
+            Role::AuditorSubagent,
+            Profile::AuditorSubagent,
+            Mask::SUB_AUDITOR,
+        ),
+        (
+            Role::DesignAuthor,
+            Profile::DesignAuthor,
+            Mask::DESIGN_AUTHOR,
+        ),
+        (
+            Role::DesignReadOnly,
+            Profile::DesignReadOnly,
+            Mask::DESIGN_READONLY,
+        ),
+    ];
+    let id = super::resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
+    let &(_, profile, mask) = SURFACES
+        .iter()
+        .find(|row| row.0 == id)
+        .expect("each role profile has a tool contract surface");
+    (profile, mask)
 }
 
 #[derive(Debug, Clone)]
@@ -96,12 +105,14 @@ pub fn resolve_role_tool_definitions(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
 ) -> Vec<ToolDefinition> {
-    let (_profile, mask) = classify_surface_mask(role, subagent_role, false, false);
-    let model_visible = model_exposed_tools_for_mask(mask);
-    core_tool_definitions()
-        .into_iter()
-        .filter(|t| model_visible.contains(&t.name.as_str()))
-        .collect()
+    resolve_turn_tool_policy(&TurnToolPolicyInput {
+        role,
+        subagent_role,
+        is_design_agent: false,
+        write_scope: &[],
+        is_active_ceo_node: true,
+    })
+    .tools
 }
 
 /// Computed ONCE at turn entry (preserves KV Cache), projecting model-exposed tools (`MODEL_TOOLS_*`)
@@ -122,8 +133,7 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
         .filter(|t| {
             model_visible.contains(&t.name.as_str())
                 && (input.is_active_ceo_node
-                    || !lookup_op_contract(&t.name)
-                        .is_some_and(|r| r.requires_active_ceo_node))
+                    || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node))
         })
         .collect();
 
@@ -158,8 +168,13 @@ pub fn authorize_turn_tool_calls(
         .iter()
         .enumerate()
         .map(|(idx, call)| {
+            let contract = lookup_op_contract(&call.name);
             let design_write_blocked = policy.is_design_agent
-                && DESIGN_WRITE_TOOLS.contains(&call.name.as_str())
+                && contract.is_some_and(|row| {
+                    row.backend == ha_config::OpBackend::WorkspaceToolOp
+                        && row.exec_class == ha_config::OpExecClass::Mutating
+                        && row.roles.contains(RoleSurfaceMask::DESIGN_AUTHOR)
+                })
                 && {
                     let target_p = call
                         .arguments
@@ -173,43 +188,36 @@ pub fn authorize_turn_tool_calls(
             if design_write_blocked {
                 return (
                     idx,
-                    TurnToolAuthDecision::Denied(ToolResult {
-                        call_id: call.call_id.clone(),
-                        name: call.name.clone(),
-                        ok: false,
-                        output: super::error_catalog::format_agent_error(
+                    TurnToolAuthDecision::Denied(denied_result(
+                        call,
+                        &super::error_catalog::format_agent_error(
                             super::error_catalog::AgentErrorCode::DesignWriteScopeDenied,
                             &format!(
                                 "工具 `{}` 尝试写入非授权路径；仅允许写入设计文档 {:?}",
                                 call.name, write_scope
                             ),
                         ),
-                        semantic: None,
-                    }),
+                    )),
                 );
             }
-            let requires_ceo_node = lookup_op_contract(&call.name)
-                .is_some_and(|r| r.requires_active_ceo_node);
             let denied_by_table = !policy.allowed_names.contains(&call.name.as_str())
                 || policy.denied_names.contains(&call.name.as_str())
-                || (!policy.allow_ask_user && (call.name == "ask.user" || requires_ceo_node));
+                || (!policy.allow_ask_user && contract.is_some_and(|r| r.requires_active_ceo_node));
             if denied_by_table {
-                let allowed_preview: Vec<&str> = policy.allowed_names.iter().copied().take(16).collect();
+                let allowed_preview: Vec<&str> =
+                    policy.allowed_names.iter().copied().take(16).collect();
                 return (
                     idx,
-                    TurnToolAuthDecision::Denied(ToolResult {
-                        call_id: call.call_id.clone(),
-                        name: call.name.clone(),
-                        ok: false,
-                        output: super::error_catalog::format_agent_error(
+                    TurnToolAuthDecision::Denied(denied_result(
+                        call,
+                        &super::error_catalog::format_agent_error(
                             super::error_catalog::AgentErrorCode::RoleToolNotAllowed,
                             &format!(
                                 "工具白名单拒绝：当前角色不允许调用 `{}`；当前可用工具示例：{:?}",
                                 call.name, allowed_preview
                             ),
                         ),
-                        semantic: None,
-                    }),
+                    )),
                 );
             }
             (idx, TurnToolAuthDecision::Allowed(call.clone()))
@@ -295,7 +303,13 @@ mod tests {
                 "Explicit LLM schema must expose `{canonical}`"
             );
         }
-        for hidden in ["task.create", "inbox.claim", "inbox.complete", "comm.send", "scope.status"] {
+        for hidden in [
+            "task.create",
+            "inbox.claim",
+            "inbox.complete",
+            "comm.send",
+            "scope.status",
+        ] {
             assert!(
                 !explicit_pol.tools.iter().any(|t| t.name == hidden),
                 "Explicit LLM schema must hide legacy/clutter tool `{hidden}`"
@@ -334,6 +348,9 @@ mod tests {
         });
         assert_eq!(reviewer.profile, ToolPolicyProfile::ReviewerSubagent);
         assert!(!reviewer.tools.iter().any(|t| t.name == "ask.user"));
-        assert!(!reviewer.tools.iter().any(|t| t.name == "permission.request"));
+        assert!(!reviewer
+            .tools
+            .iter()
+            .any(|t| t.name == "permission.request"));
     }
 }

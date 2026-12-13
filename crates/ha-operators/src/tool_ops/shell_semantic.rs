@@ -709,30 +709,26 @@ pub(super) fn classify_tool_category(name: &str) -> &'static str {
 }
 
 pub(super) fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
-    fail_result_with_capability(call, &super::ShellGuardRejection::plain(msg.to_string()))
+    failure(call, msg, false, None)
+}
+
+pub(crate) fn denied_result(call: &ToolCall, msg: &str) -> ToolResult {
+    failure(call, msg, true, None)
 }
 
 pub(super) fn fail_result_with_capability(
     call: &ToolCall,
     rejection: &super::ShellGuardRejection,
 ) -> ToolResult {
-    let msg = rejection.message.as_str();
-    let lower = msg.to_ascii_lowercase();
-    let permission_blocked = [
-        "sandbox:",
-        "safety guard",
-        "turbo safety guard",
-    ]
-    .iter()
-    .any(|p| lower.starts_with(p))
-        || [
-            "outside workspace",
-            "escapes workspace",
-            "permission denied (os error 13)",
-            "eacces",
-        ]
-        .iter()
-        .any(|p| lower.contains(p));
+    failure(call, &rejection.message, true, rejection.capability)
+}
+
+fn failure(
+    call: &ToolCall,
+    msg: &str,
+    permission_blocked: bool,
+    blocked_capability: Option<ha_types::BlockedCapability>,
+) -> ToolResult {
     let parsed_shell = parse_shell_tool_call(call);
     let (category, title, action) = if let Some(ref sh) = parsed_shell {
         (
@@ -759,7 +755,7 @@ pub(super) fn fail_result_with_capability(
             diff: None,
             file_change: None,
             permission_blocked,
-            blocked_capability: rejection.capability,
+            blocked_capability,
             shell_tool: parsed_shell,
         }),
     }

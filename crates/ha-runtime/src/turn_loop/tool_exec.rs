@@ -1,4 +1,5 @@
 use super::*;
+use ha_operators::fsm::turn_fsm_op::ToolExecution;
 use ha_operators::tool_ops::{is_pure_readonly_tool, run_tool_operator_with_cancel};
 
 /// Waits until `abort_rx` observes `true`. If the sender is dropped before signalling `true`,
@@ -35,7 +36,7 @@ pub(crate) use ha_operators::fsm::{
 #[derive(Debug, Clone)]
 pub(crate) enum ToolBatchPlan {
     ParallelReadonly(Vec<(usize, ToolCall)>),
-    Sequential(Vec<(usize, ToolCall)>),
+    Sequential,
 }
 
 /// Pure batch planner operating ONLY on already-authorized calls.
@@ -47,7 +48,7 @@ pub(crate) fn plan_tool_batches(authorized: Vec<(usize, ToolCall)>) -> ToolBatch
     {
         ToolBatchPlan::ParallelReadonly(authorized)
     } else {
-        ToolBatchPlan::Sequential(authorized)
+        ToolBatchPlan::Sequential
     }
 }
 
@@ -178,10 +179,12 @@ pub(crate) fn reduce_single_tool_result(
     }
 
     if !tr.ok {
-        if last_failed_tool.as_deref() == Some(display_tool_name.as_str()) {
+        let operation =
+            ha_config::lookup_op_contract(&call.name).map_or(call.name.as_str(), |row| row.name);
+        if last_failed_tool.as_deref() == Some(operation) {
             *consecutive_tool_failures = consecutive_tool_failures.saturating_add(1);
         } else {
-            *last_failed_tool = Some(display_tool_name.clone());
+            *last_failed_tool = Some(operation.to_owned());
             *consecutive_tool_failures = 1;
         }
     } else {
@@ -211,6 +214,109 @@ fn record_escalation_failure(
 }
 
 impl KernelRuntime {
+    // A new streaming step owns a fresh batch. Only sequential create/close pairs can
+    // extend the window. A different operation or a new turn breaks the sequence.
+    fn prior_tool_window(&self, path: &std::path::Path) -> Vec<ToolExecution> {
+        let mut pending = None;
+        self.store.replay_fold(path, Vec::new(), |window, entry| {
+            match entry.kind.as_str() {
+                "task.started" => {
+                    pending = None;
+                    window.clear();
+                }
+                "tool.call" => {
+                    if pending.is_some() {
+                        window.clear();
+                    }
+                    pending = if entry
+                        .data
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(ToolExecution::participates)
+                    {
+                        serde_json::from_value::<ToolCall>(Value::Object(
+                            entry.data.into_iter().collect(),
+                        ))
+                        .ok()
+                    } else {
+                        window.clear();
+                        None
+                    };
+                }
+                "tool.result" => {
+                    let event = pending.take().and_then(|call| {
+                        if entry.data.get("callId")?.as_str()? != call.call_id {
+                            return None;
+                        }
+                        ToolExecution::from_call(&call, entry.data.get("ok")?.as_bool()?)
+                    });
+                    ToolExecution::record(window, event);
+                }
+                _ => {}
+            }
+        })
+    }
+
+    fn record_tool_call(
+        &self,
+        task_id: &str,
+        call: &ToolCall,
+    ) -> Result<(), ha_types::KernelError> {
+        let mut data = BTreeMap::from([
+            ("callId".into(), json!(call.call_id)),
+            ("name".into(), json!(call.name)),
+            ("arguments".into(), json!(call.arguments)),
+        ]);
+        if let Some(shell) = parse_shell_tool_call(call) {
+            data.insert("shellTool".into(), json!(shell));
+        }
+        self.store
+            .append(&self.store.journal_path(task_id), "tool.call", data)?;
+        Ok(())
+    }
+
+    fn stop_tool_batch(
+        &self,
+        task_id: &str,
+        phase: &str,
+        err: ha_types::KernelError,
+        pending: &[ToolCall],
+        mut state: TurnToolState,
+    ) -> ToolBatchOutcome {
+        let code = format!("{phase}.write_failed");
+        let message = format!("{phase} 写入失败，本轮已中止：{err}");
+        let failure = BTreeMap::from([
+            ("code".into(), json!(code)),
+            ("message".into(), json!(message)),
+            ("retryable".into(), json!(false)),
+        ]);
+        if let Err(write_err) =
+            self.store
+                .append(&self.store.journal_path(task_id), "task.failed", failure)
+        {
+            eprintln!("task {task_id}: {message}, failure journal: {write_err}");
+        }
+        self.broadcast_update(
+            "task.state_anomaly",
+            json!({
+                "taskId": task_id, "reason": code, "message": message,
+            }),
+        );
+        state
+            .messages
+            .extend(pending.iter().map(|call| ModelMessage {
+                role: MessageRole::Tool,
+                content: message.clone(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some(call.call_id.clone()),
+            }));
+        ToolBatchOutcome {
+            turn_ended: true,
+            state,
+        }
+    }
+
     pub(super) async fn execute_turn_tools(
         self: &Arc<Self>,
         task_id: &str,
@@ -231,14 +337,14 @@ impl KernelRuntime {
         struct ToolGateCtx {
             effective_sandbox: ha_types::SandboxConfig,
             authorized_calls: Vec<(usize, ToolCall)>,
-            results_by_idx: std::collections::HashMap<usize, (ToolCall, ha_types::ToolResult, u128)>,
-            batch_plan: Option<ToolBatchPlan>,
+            results_by_idx: std::collections::HashMap<usize, (ha_types::ToolResult, u128)>,
+            batch_plan: ToolBatchPlan,
         }
         let mut gate_ctx = ToolGateCtx {
             effective_sandbox: self.config.sandbox.clone(),
             authorized_calls: Vec::with_capacity(tool_calls.len()),
             results_by_idx: std::collections::HashMap::with_capacity(tool_calls.len()),
-            batch_plan: None,
+            batch_plan: ToolBatchPlan::Sequential,
         };
         let _gate_trace = ha_operators::fsm::execute_dag_sync(
             &ha_operators::fsm::TOOL_EXEC_GATE_DAG,
@@ -276,19 +382,7 @@ impl KernelRuntime {
                                     ctx.authorized_calls.push((idx, call));
                                 }
                                 TurnToolAuthDecision::Denied(tr) => {
-                                    let call = tool_calls[idx].clone();
-                                    let mut cm = BTreeMap::new();
-                                    cm.insert("callId".into(), Value::String(call.call_id.clone()));
-                                    cm.insert("name".into(), Value::String(call.name.clone()));
-                                    cm.insert("arguments".into(), json!(call.arguments));
-                                    if let Err(err) = self.store.append(
-                                        &self.store.journal_path(task_id),
-                                        "tool.call",
-                                        cm,
-                                    ) {
-                                        eprintln!("[ha-runtime] tool.call journal append failed for {task_id}: {err}");
-                                    }
-                                    ctx.results_by_idx.insert(idx, (call, tr, 0));
+                                    ctx.results_by_idx.insert(idx, (tr, 0));
                                 }
                             }
                         }
@@ -300,7 +394,7 @@ impl KernelRuntime {
                     }
                     ha_operators::fsm::ToolExecGateNode::PlanBatches => {
                         let calls = std::mem::take(&mut ctx.authorized_calls);
-                        ctx.batch_plan = Some(plan_tool_batches(calls));
+                        ctx.batch_plan = plan_tool_batches(calls);
                         Ok(Some(ha_operators::fsm::ToolExecGateBranch::Next))
                     }
                     ha_operators::fsm::ToolExecGateNode::FinalizeGate => Ok(None),
@@ -311,9 +405,7 @@ impl KernelRuntime {
 
         let effective_sandbox = gate_ctx.effective_sandbox;
         let mut results_by_idx = gate_ctx.results_by_idx;
-        let planned_batch = gate_ctx
-            .batch_plan
-            .unwrap_or_else(|| ToolBatchPlan::Sequential(Vec::new()));
+        let planned_batch = gate_ctx.batch_plan;
 
         let tctx = ToolContext {
             task_id,
@@ -337,248 +429,198 @@ impl KernelRuntime {
         }
         let mut turn_ended = false;
 
-        match planned_batch {
-            ToolBatchPlan::ParallelReadonly(batch) => {
-                if *abort_rx.borrow() {
-                    turn_ended = true;
-                    for (idx, call) in batch {
-                        results_by_idx.insert(
-                            idx,
-                            (
-                                call.clone(),
-                                ha_types::ToolResult {
-                                    call_id: call.call_id,
-                                    name: call.name,
-                                    ok: false,
-                                    output: "[tool skipped: task aborted or steered before execution]"
-                                        .to_string(),
-                                    semantic: None,
-                                },
-                                0,
-                            ),
-                        );
-                    }
-                } else {
-                    for (_, call) in &batch {
-                        let mut cm = BTreeMap::new();
-                        cm.insert("callId".into(), Value::String(call.call_id.clone()));
-                        cm.insert("name".into(), Value::String(call.name.clone()));
-                        cm.insert("arguments".into(), json!(call.arguments));
-                        if let Some(sh) = parse_shell_tool_call(call) {
-                            cm.insert("shellTool".into(), json!(sh));
-                        }
-                        if let Err(err) = self
-                            .store
-                            .append(&self.store.journal_path(task_id), "tool.call", cm)
-                        {
-                            eprintln!(
-                                "[ha-runtime] tool.call journal append failed for {task_id}: {err}"
-                            );
-                        }
-                    }
-                    let mut set = tokio::task::JoinSet::new();
-                    for (idx, call) in batch.iter().cloned() {
-                        let tid_owned = task_id.to_string();
-                        let akey_owned = snap.agent_key.clone();
-                        let ws_owned = ws_root.clone();
-                        let logs_owned = if save_success_logs {
-                            Some(self.config.logs_root.clone())
-                        } else {
-                            None
-                        };
-                        let sb_owned = effective_sandbox.clone();
-                        set.spawn(async move {
-                            let t0 = std::time::Instant::now();
-                            let ctx = ToolContext {
-                                task_id: &tid_owned,
-                                agent_key: akey_owned.as_deref(),
-                                workspace_root: &ws_owned,
-                                logs_root: logs_owned.as_deref(),
-                                sandbox: &sb_owned,
-                            };
-                            let res = run_tool_operator(&ctx, &call).await;
-                            (idx, call, res, t0.elapsed().as_millis())
-                        });
-                    }
-                    let mut aborted_mid_batch = false;
-                    loop {
-                        tokio::select! {
-                            biased;
-                            _ = wait_for_abort(abort_rx) => {
-                                aborted_mid_batch = true;
-                                turn_ended = true;
-                                set.abort_all();
-                                break;
-                            }
-                            joined = set.join_next() => {
-                                match joined {
-                                    Some(Ok((idx, c, r, ms))) => {
-                                        results_by_idx.insert(idx, (c, r, ms));
-                                    }
-                                    Some(Err(_)) => {}
-                                    None => break,
-                                }
-                            }
-                        }
-                    }
-                    while let Some(joined) = set.join_next().await {
-                        if let Ok((idx, c, r, ms)) = joined {
-                            results_by_idx.insert(idx, (c, r, ms));
-                        }
-                    }
-                    // Guarantee 1:1 ToolResult for every authorized parallel call even on abort or panic
-                    for (idx, call) in batch {
-                        results_by_idx.entry(idx).or_insert_with(|| {
-                            let output = if aborted_mid_batch {
-                                "[tool skipped: task aborted or steered during parallel execution]"
-                                    .to_string()
-                            } else {
-                                format!(
-                                    "readonly tool {} aborted or panicked before returning",
-                                    call.name
-                                )
-                            };
-                            let fallback = ha_types::ToolResult {
-                                call_id: call.call_id.clone(),
-                                name: call.name.clone(),
-                                ok: false,
-                                output,
-                                semantic: None,
-                            };
-                            (call, fallback, 0)
-                        });
-                    }
+        let parallel = matches!(planned_batch, ToolBatchPlan::ParallelReadonly(_));
+        if let ToolBatchPlan::ParallelReadonly(batch) = planned_batch {
+            for call in &tool_calls {
+                if let Err(err) = self.record_tool_call(task_id, call) {
+                    return self.stop_tool_batch(task_id, "tool.call", err, &tool_calls, state);
                 }
             }
-            ToolBatchPlan::Sequential(batch) => {
-                for (idx, call) in &batch {
-                    if *abort_rx.borrow() {
-                        turn_ended = true;
-                        break;
-                    }
-                    let mut cm = BTreeMap::new();
-                    cm.insert("callId".into(), Value::String(call.call_id.clone()));
-                    cm.insert("name".into(), Value::String(call.name.clone()));
-                    cm.insert("arguments".into(), json!(call.arguments));
-                    let parsed_shell_call = parse_shell_tool_call(call);
-                    if let Some(ref sh) = parsed_shell_call {
-                        cm.insert("shellTool".into(), json!(sh));
-                    }
-                    if let Err(err) = self
-                        .store
-                        .append(&self.store.journal_path(task_id), "tool.call", cm)
-                    {
-                        eprintln!("[ha-runtime] tool.call journal append failed for {task_id}: {err}");
-                    }
-                    let t0 = std::time::Instant::now();
-                    let tr = if let Some(kernel_tr) = self
-                        .handle_kernel_tool(task_id, &snap, &holder, call, &state.turn_file_changes)
-                        .await
-                    {
-                        let target_is_self = call
-                            .arguments
-                            .get("taskId")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(task_id)
-                            == task_id;
-                        if kernel_tr.ok
-                            && ha_config::should_tool_end_turn(&call.name, target_is_self)
-                        {
-                            turn_ended = true;
-                        }
-                        kernel_tr
+            if *abort_rx.borrow() {
+                turn_ended = true;
+            } else {
+                let mut set = tokio::task::JoinSet::new();
+                for (idx, call) in batch.iter().cloned() {
+                    let tid_owned = task_id.to_string();
+                    let akey_owned = snap.agent_key.clone();
+                    let ws_owned = ws_root.clone();
+                    let logs_owned = if save_success_logs {
+                        Some(self.config.logs_root.clone())
                     } else {
-                        let tool_abort_rx = abort_rx.clone();
-                        let mut res = tokio::select! {
-                            biased;
-                            _ = wait_for_abort(abort_rx) => {
-                                turn_ended = true;
-                                break;
-                            }
-                            r = run_tool_operator_with_cancel(&tctx, call, Some(tool_abort_rx), None) => r,
-                        };
-                        if let Some(fc) = res.semantic.as_ref().and_then(|s| s.file_change.clone())
-                        {
-                            state.turn_file_changes.push(fc);
-                        }
-                        if !res.ok {
-                            if res.output.contains("sandbox: bulk delete") {
-                                res.output = ha_operators::fsm::format_agent_error(
-                                    ha_operators::fsm::AgentErrorCode::SandboxBulkDeleteDenied,
-                                    &res.output,
-                                );
-                            } else if res.output.contains("sandbox: path outside workspace") {
-                                let detail = format!(
-                                    "{}（工作区根目录：`{}`）",
-                                    res.output,
-                                    ws_root.display()
-                                );
-                                res.output = ha_operators::fsm::format_agent_error(
-                                    ha_operators::fsm::AgentErrorCode::SandboxPathOutsideWorkspace,
-                                    &detail,
-                                );
-                            }
-                        }
-                        res
+                        None
                     };
-                    results_by_idx.insert(*idx, (call.clone(), tr, t0.elapsed().as_millis()));
-                    if turn_ended {
-                        break;
+                    let sb_owned = effective_sandbox.clone();
+                    set.spawn(async move {
+                        let t0 = std::time::Instant::now();
+                        let ctx = ToolContext {
+                            task_id: &tid_owned,
+                            agent_key: akey_owned.as_deref(),
+                            workspace_root: &ws_owned,
+                            logs_root: logs_owned.as_deref(),
+                            sandbox: &sb_owned,
+                        };
+                        let res = run_tool_operator(&ctx, &call).await;
+                        (idx, res, t0.elapsed().as_millis())
+                    });
+                }
+                let mut aborted_mid_batch = false;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = wait_for_abort(abort_rx) => {
+                            aborted_mid_batch = true;
+                            turn_ended = true;
+                            set.abort_all();
+                            break;
+                        }
+                        joined = set.join_next() => {
+                            match joined {
+                                Some(Ok((idx, r, ms))) => {
+                                    results_by_idx.insert(idx, (r, ms));
+                                }
+                                Some(Err(err)) => eprintln!("readonly tool failed for {task_id}: {err}"),
+                                None => break,
+                            }
+                        }
                     }
                 }
-                let skip_reason = if *abort_rx.borrow() {
-                    "[tool skipped: task aborted or steered before execution]"
-                } else {
-                    "[tool skipped: earlier tool paused or ended this turn]"
-                };
+                while let Some(joined) = set.join_next().await {
+                    if let Ok((idx, r, ms)) = joined {
+                        results_by_idx.insert(idx, (r, ms));
+                    }
+                }
+                // Guarantee 1:1 ToolResult for every authorized parallel call even on abort or panic
                 for (idx, call) in batch {
                     results_by_idx.entry(idx).or_insert_with(|| {
-                        let tr = ha_types::ToolResult {
+                        let output = if aborted_mid_batch {
+                            "[tool skipped: task aborted or steered during parallel execution]"
+                                .to_string()
+                        } else {
+                            format!(
+                                "readonly tool {} aborted or panicked before returning",
+                                call.name
+                            )
+                        };
+                        let fallback = ha_types::ToolResult {
                             call_id: call.call_id.clone(),
                             name: call.name.clone(),
                             ok: false,
-                            output: skip_reason.to_string(),
+                            output,
                             semantic: None,
                         };
-                        (call, tr, 0)
+                        (fallback, 0)
                     });
                 }
-            }
-        }
-
-        // Step 3: Reassemble strictly in original `tool_calls` order (1:1 call_id guarantee).
-        let mut executed_batch: Vec<(ToolCall, ha_types::ToolResult, u128)> =
-            Vec::with_capacity(tool_calls.len());
-        for (idx, call) in tool_calls.into_iter().enumerate() {
-            if let Some(item) = results_by_idx.remove(&idx) {
-                executed_batch.push(item);
-            } else {
-                let fallback = ha_types::ToolResult {
-                    call_id: call.call_id.clone(),
-                    name: call.name.clone(),
-                    ok: false,
-                    output: "[tool skipped: missing result entry]".to_string(),
-                    semantic: None,
-                };
-                executed_batch.push((call, fallback, 0));
             }
         }
 
         let trace_path = self.store.trace_path(task_id);
         let trace_path_display = trace_path.display().to_string();
         let journal_path = self.store.journal_path(task_id);
+        let mut spin_reason = None;
+        let mut window = if tool_calls
+            .first()
+            .is_some_and(|call| ToolExecution::participates(&call.name))
+        {
+            self.prior_tool_window(&journal_path)
+        } else {
+            Vec::new()
+        };
 
-        for (call, tr, duration_ms) in executed_batch {
+        // Only authorized reads may have run ahead. Commit every other slot before starting the next.
+        for (idx, call) in tool_calls.iter().enumerate() {
+            if !parallel {
+                if let Err(err) = self.record_tool_call(task_id, call) {
+                    return self.stop_tool_batch(
+                        task_id,
+                        "tool.call",
+                        err,
+                        &tool_calls[idx..],
+                        state,
+                    );
+                }
+            }
+            let skipped = |output: &str| ha_types::ToolResult {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                ok: false,
+                output: output.into(),
+                semantic: None,
+            };
+            let (tr, duration_ms) = if let Some(result) = results_by_idx.remove(&idx) {
+                result
+            } else if turn_ended || *abort_rx.borrow() {
+                turn_ended = true;
+                let reason = if *abort_rx.borrow() {
+                    "[tool skipped: task aborted or steered before execution]"
+                } else {
+                    "[tool skipped: earlier tool paused or ended this turn]"
+                };
+                (skipped(reason), 0)
+            } else {
+                assert!(!parallel, "every parallel call must have a result");
+                let t0 = std::time::Instant::now();
+                let tr = if let Some(kernel_tr) = self
+                    .handle_kernel_tool(task_id, snap, holder, call, &state.turn_file_changes)
+                    .await
+                {
+                    let target_is_self = call
+                        .arguments
+                        .get("taskId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(task_id)
+                        == task_id;
+                    if kernel_tr.ok && ha_config::should_tool_end_turn(&call.name, target_is_self) {
+                        turn_ended = true;
+                    }
+                    kernel_tr
+                } else {
+                    let tool_abort_rx = abort_rx.clone();
+                    tokio::select! {
+                        biased;
+                        _ = wait_for_abort(abort_rx) => {
+                            turn_ended = true;
+                            skipped("[tool skipped: task aborted or steered during execution]")
+                        }
+                        r = run_tool_operator_with_cancel(&tctx, call, Some(tool_abort_rx), None) => r,
+                    }
+                };
+                (tr, t0.elapsed().as_millis())
+            };
+            let mut last_failed = state.last_failed_tool.clone();
+            let mut failures = state.consecutive_tool_failures;
             let reduced = reduce_single_tool_result(
-                &call,
+                call,
                 &tr,
                 duration_ms,
                 round_model_timing,
                 &trace_path_display,
-                &mut state.last_failed_tool,
-                &mut state.consecutive_tool_failures,
+                &mut last_failed,
+                &mut failures,
             );
+            if let Err(err) = self
+                .store
+                .append(&journal_path, "tool.result", reduced.journal_entry)
+            {
+                return self.stop_tool_batch(
+                    task_id,
+                    "tool.result",
+                    err,
+                    &tool_calls[idx..],
+                    state,
+                );
+            }
+            state.last_failed_tool = last_failed;
+            state.consecutive_tool_failures = failures;
+            if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.clone()) {
+                state.turn_file_changes.push(fc);
+            }
             state.turn_tool_trace.push(reduced.trace_label);
+            if !turn_ended {
+                ToolExecution::record(&mut window, ToolExecution::from_call(call, tr.ok));
+                spin_reason = detect_runaway_tool_spin(&window);
+                turn_ended = spin_reason.is_some();
+            }
 
             // Diagnostic write: log explicit warning on failure without breaking main commit.
             if let Err(err) = self
@@ -586,25 +628,6 @@ impl KernelRuntime {
                 .append(&trace_path, "tool.completed", reduced.trace_entry)
             {
                 eprintln!("[ha-runtime] diagnostic trace write failed for {task_id}: {err}");
-            }
-            // Critical journal write: failure must interrupt the turn and surface the error explicitly.
-            if let Err(err) = self
-                .store
-                .append(&journal_path, "tool.result", reduced.journal_entry)
-            {
-                eprintln!("[ha-runtime] critical tool.result journal write failed for {task_id}: {err}");
-                turn_ended = true;
-                state.messages.push(ModelMessage {
-                    role: MessageRole::Tool,
-                    content: format!(
-                        "[critical journal write failed for tool {} (call_id={}): {err}; turn interrupted]",
-                        tr.name, call.call_id
-                    ),
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: Some(call.call_id.clone()),
-                });
-                break;
             }
             self.broadcast_update(
                 "tool.completed",
@@ -617,7 +640,9 @@ impl KernelRuntime {
             let spill_path = if save_success_logs && reduced.needs_spill {
                 let spill_dir = self.playground_dir().join(".ha-tmp").join("spills");
                 if let Err(err) = std::fs::create_dir_all(&spill_dir) {
-                    eprintln!("[ha-runtime] diagnostic spill dir create failed for {task_id}: {err}");
+                    eprintln!(
+                        "[ha-runtime] diagnostic spill dir create failed for {task_id}: {err}"
+                    );
                     None
                 } else {
                     let safe_call: String = call
@@ -656,45 +681,44 @@ impl KernelRuntime {
                 tool_call_id: Some(call.call_id.clone()),
             });
         }
-        if !turn_ended {
-            if let Some(spin_reason) = detect_runaway_tool_spin(&state.turn_tool_trace) {
-                turn_ended = true;
-                if let Err(err) = commit_checkpoint(
-                    &self.store,
-                    task_id,
-                    CommitCheckpointInput {
-                        outcome: "failed".into(),
+        if let Some(spin_reason) = spin_reason {
+            if let Err(err) = commit_checkpoint(
+                &self.store,
+                task_id,
+                CommitCheckpointInput {
+                    outcome: "failed".into(),
+                    summary: spin_reason.clone(),
+                    turn_count: snap.turn_count,
+                    compressed: Some(CompressedCheckpoint {
                         summary: spin_reason.clone(),
-                        turn_count: snap.turn_count,
-                        compressed: Some(CompressedCheckpoint {
-                            summary: spin_reason.clone(),
-                            purpose: Some(snap.title.clone()),
-                            process: Some("触发单轮工具空转熔断器".into()),
-                            result: Some(spin_reason.clone()),
-                            key_facts: Vec::new(),
-                            artifacts: Vec::new(),
-                            file_changes: state.turn_file_changes.clone(),
-                        }),
-                        recovery_state: None,
-                    },
-                ) {
-                    self.report_checkpoint_failure(task_id, &err);
-                    return ToolBatchOutcome { turn_ended, state };
-                }
-                let mut fm = BTreeMap::new();
-                fm.insert("code".into(), Value::String("runaway_tool_spin".into()));
-                fm.insert("message".into(), Value::String(spin_reason.clone()));
-                fm.insert("retryable".into(), Value::Bool(false));
-                let _ = self.store.append(&journal_path, "task.failed", fm);
-                self.broadcast_update(
-                    "task.state_anomaly",
-                    json!({
-                        "taskId": task_id,
-                        "reason": "runaway_tool_spin",
-                        "message": spin_reason,
+                        purpose: Some(snap.title.clone()),
+                        process: Some("触发单轮工具空转熔断器".into()),
+                        result: Some(spin_reason.clone()),
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: state.turn_file_changes.clone(),
                     }),
-                );
+                    recovery_state: None,
+                },
+            ) {
+                self.report_checkpoint_failure(task_id, &err);
+                return ToolBatchOutcome { turn_ended, state };
             }
+            let mut fm = BTreeMap::new();
+            fm.insert("code".into(), Value::String("runaway_tool_spin".into()));
+            fm.insert("message".into(), Value::String(spin_reason.clone()));
+            fm.insert("retryable".into(), Value::Bool(false));
+            if let Err(err) = self.store.append(&journal_path, "task.failed", fm) {
+                return self.stop_tool_batch(task_id, "task.failed", err, &[], state);
+            }
+            self.broadcast_update(
+                "task.state_anomaly",
+                json!({
+                    "taskId": task_id,
+                    "reason": "runaway_tool_spin",
+                    "message": spin_reason,
+                }),
+            );
         }
         if let ha_operators::fsm::ToolFailureDecision::TripAndNudge { nudge_text } =
             ha_operators::fsm::evaluate_tool_failure_breaker(
@@ -729,44 +753,43 @@ impl KernelRuntime {
 
 #[cfg(test)]
 mod tests {
-    use crate::CreateTrustLevel;
     use super::*;
+    use crate::CreateTrustLevel;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
     #[test]
     fn detect_runaway_tool_spin_trips_on_create_close_pingpong_and_allows_normal_fanout() {
-        let normal_fanout: Vec<String> = vec![
-            "task.create(ok)".into(),
-            "task.create(ok)".into(),
-            "task.create(ok)".into(),
-            "task.close(ok)".into(),
-            "task.close(ok)".into(),
-            "task.close(ok)".into(),
-        ];
+        let event = |name: &str, target: &str| {
+            ToolExecution::from_call(
+                &ToolCall {
+                    call_id: "id".into(),
+                    name: name.into(),
+                    arguments: [("taskId".into(), json!(target))].into(),
+                },
+                true,
+            )
+            .unwrap()
+        };
+        let create = event("task.create", "a");
+        let close = event("task.close", "a");
+        let mut normal_fanout = vec![create.clone(); 3];
+        normal_fanout.extend(vec![close.clone(); 3]);
         assert!(
             detect_runaway_tool_spin(&normal_fanout).is_none(),
             "legitimate parallel fanout followed by batch close must not trip spin breaker"
         );
 
-        let interleaved_work: Vec<String> = vec![
-            "task.create(ok)".into(),
-            "read_file(ok)".into(),
-            "task.close(ok)".into(),
-            "task.create(ok)".into(),
-            "task.close(ok)".into(),
-            "task.create(ok)".into(),
-        ];
+        let mut pingpong = vec![event("scope.status", "a")];
+        for _ in 0..3 {
+            pingpong.extend([create.clone(), close.clone()]);
+        }
+        let mut interleaved_work = pingpong.clone();
+        interleaved_work[3] = event("read_file", "a");
         assert!(detect_runaway_tool_spin(&interleaved_work).is_none());
-
-        let pingpong: Vec<String> = vec![
-            "scope.status(ok)".into(),
-            "task.create(ok)".into(),
-            "task.close(ok)".into(),
-            "task.create(ok)".into(),
-            "task.close(ok)".into(),
-            "task.create(ok)".into(),
-            "task.close(ok)".into(),
-        ];
+        let mut progress = pingpong.clone();
+        progress[6] = event("task.close", "b");
+        assert!(detect_runaway_tool_spin(&progress).is_none());
+        pingpong[3] = event("swarm.spawn", "a");
         assert!(
             detect_runaway_tool_spin(&pingpong).is_some(),
             "3 consecutive task.create <-> task.close cycles must trip spin breaker"
@@ -780,8 +803,8 @@ mod tests {
     /// handler is asserted to flip `ok=false` and carry the error plus the required next step.
     #[tokio::test]
     async fn failed_capability_escalation_is_surfaced_not_swallowed() {
-        let dir = std::env::temp_dir()
-            .join(format!("ha-esc-fail-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("ha-esc-fail-{}", uuid::Uuid::new_v4().simple()));
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -798,7 +821,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
-            CreateTrustLevel::Internal,
+                CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
@@ -809,15 +832,14 @@ mod tests {
         locked.set_readonly(true);
         std::fs::set_permissions(&journal, locked).unwrap();
 
-        let resolved = rt
-            .escalate_task_blocked_with_capability(
-                &tid,
-                ha_types::ApprovalKind::Permission,
-                "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval",
-                &[],
-                "p1:implicit",
-                Some(ha_types::BlockedCapability::BulkDelete),
-            );
+        let resolved = rt.escalate_task_blocked_with_capability(
+            &tid,
+            ha_types::ApprovalKind::Permission,
+            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval",
+            &[],
+            "p1:implicit",
+            Some(ha_types::BlockedCapability::BulkDelete),
+        );
         std::fs::set_permissions(&journal, readonly).unwrap();
         let err = resolved.expect_err(
             "a journal append failure must surface as Err — otherwise the block is lost silently",
@@ -831,7 +853,10 @@ mod tests {
             semantic: None,
         };
         record_escalation_failure(&mut res, "升级人类审批", &err);
-        assert!(!res.ok, "an escalation failure must never look like a successful block");
+        assert!(
+            !res.ok,
+            "an escalation failure must never look like a successful block"
+        );
         assert!(
             res.output.contains("升级人类审批失败"),
             "the real error must reach the model: {}",
@@ -876,10 +901,8 @@ mod tests {
 
     #[tokio::test]
     async fn stage2b_unauthorized_readonly_tool_never_enters_parallel_executor() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-stage2b-auth-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ha-stage2b-auth-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let secret_file = dir.join("secret.txt");
         let public_file = dir.join("public.txt");
@@ -947,19 +970,29 @@ mod tests {
 
         assert!(!outcome.turn_ended);
         assert_eq!(outcome.state.messages.len(), 2);
-        assert_eq!(outcome.state.messages[0].tool_call_id.as_deref(), Some("c-denied"));
+        assert_eq!(
+            outcome.state.messages[0].tool_call_id.as_deref(),
+            Some("c-denied")
+        );
         assert!(
             outcome.state.messages[0].content.contains("工具白名单拒绝"),
             "unauthorized readonly tool must be denied before parallel executor: {}",
             outcome.state.messages[0].content
         );
         assert!(
-            !outcome.state.messages[0].content.contains("TOP_SECRET_VALUE"),
+            !outcome.state.messages[0]
+                .content
+                .contains("TOP_SECRET_VALUE"),
             "unauthorized readonly tool must never read file contents"
         );
-        assert_eq!(outcome.state.messages[1].tool_call_id.as_deref(), Some("c-allowed"));
+        assert_eq!(
+            outcome.state.messages[1].tool_call_id.as_deref(),
+            Some("c-allowed")
+        );
         assert!(
-            outcome.state.messages[1].content.contains("PUBLIC_ALLOWED_VALUE"),
+            outcome.state.messages[1]
+                .content
+                .contains("PUBLIC_ALLOWED_VALUE"),
             "authorized sibling tool must still execute: {}",
             outcome.state.messages[1].content
         );
@@ -1128,12 +1161,25 @@ mod tests {
             )
             .await;
 
-        assert!(outcome.turn_ended, "cancelled parallel batch must set turn_ended");
+        assert!(
+            outcome.turn_ended,
+            "cancelled parallel batch must set turn_ended"
+        );
         assert_eq!(outcome.state.messages.len(), 2);
-        assert_eq!(outcome.state.messages[0].tool_call_id.as_deref(), Some("call-a"));
-        assert_eq!(outcome.state.messages[1].tool_call_id.as_deref(), Some("call-b"));
-        assert!(outcome.state.messages[0].content.contains("aborted or steered"));
-        assert!(outcome.state.messages[1].content.contains("aborted or steered"));
+        assert_eq!(
+            outcome.state.messages[0].tool_call_id.as_deref(),
+            Some("call-a")
+        );
+        assert_eq!(
+            outcome.state.messages[1].tool_call_id.as_deref(),
+            Some("call-b")
+        );
+        assert!(outcome.state.messages[0]
+            .content
+            .contains("aborted or steered"));
+        assert!(outcome.state.messages[1]
+            .content
+            .contains("aborted or steered"));
         assert!(!outcome.state.messages[0].content.contains("NEVER_READ_A"));
         assert!(!outcome.state.messages[1].content.contains("NEVER_READ_B"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1187,8 +1233,14 @@ mod tests {
 
         let target_file = ext_worktree.join("Package.swift");
         let mut args = BTreeMap::new();
-        args.insert("path".into(), Value::String(target_file.display().to_string()));
-        args.insert("content".into(), Value::String("// swift-tools-version: 5.9\n".into()));
+        args.insert(
+            "path".into(),
+            Value::String(target_file.display().to_string()),
+        );
+        args.insert(
+            "content".into(),
+            Value::String("// swift-tools-version: 5.9\n".into()),
+        );
 
         let policy = test_tool_policy(&["write_file"]);
         let outcome = rt
