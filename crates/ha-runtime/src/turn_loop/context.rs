@@ -476,6 +476,7 @@ impl KernelRuntime {
         mode: &str,
         layout: &TurnLayout,
         messages: &mut [ModelMessage],
+        prompt: Option<&ha_operators::context_op::layers::TransientPrompt>,
     ) -> Result<crate::agy_backend::AgyRequest, RetryError> {
         use crate::agy_backend::*;
         use ha_operators::context_op::budget::*;
@@ -506,23 +507,22 @@ impl KernelRuntime {
             .provider_pool
             .get(provider)
             .and_then(|e| e.custom_system_prompt.clone());
-        let scope = resolve_agy_session_scope(
-            holder,
-            task_id,
-            snap.parent_task_id.is_some(),
-            snap.subagent_role,
-        );
+        let session_path = match agy_session_policy(prompt.is_some()) {
+            AgySessionPolicy::Reusable => {
+                let scope = resolve_agy_session_scope(
+                    holder, task_id, snap.parent_task_id.is_some(), snap.subagent_role,
+                );
+                Some(agy_session_path(&self.config.data_root, scope))
+            }
+            AgySessionPolicy::Isolated => None,
+        };
         let budget = Budget::new(self.config.context_window_tokens, endpoint, &[]);
         let port = self.config.port;
         let mut pressure = 0;
-        let session = load_reusable_agy_session(
-            &self.config.data_root,
-            scope,
-            &endpoint.model,
-            mode,
-            &cwd_name,
-        )
-        .filter(|r| r.provider_id == provider && r.readonly == readonly);
+        let session = session_path
+            .as_deref()
+            .and_then(|path| load_reusable_agy_session(path, &endpoint.model, mode, &cwd_name))
+            .filter(|r| r.provider_id == provider && r.readonly == readonly);
         if let Some(rec) = session {
             // The last user-role layer may be a checkpoint reference or a diagnostic.
             // Keep the user's instruction and the pending inputs together on resume.
@@ -545,14 +545,17 @@ impl KernelRuntime {
                     cwd,
                     readonly,
                     payload: delta,
+                    session_path,
                     resume: Some(rec),
                 });
             }
             pressure = (rec.cumulative_tokens as usize).saturating_add(estimate(&delta));
         }
+        let reminder = prompt.map(|p| p.message());
         let render = |rows: &[ModelMessage]| {
             let join = |system| {
                 rows.iter()
+                    .chain(reminder.as_ref())
                     .filter(|m| (m.role == MessageRole::System) == system)
                     .map(|m| m.content.as_str())
                     .collect::<Vec<_>>()
@@ -597,6 +600,7 @@ impl KernelRuntime {
             cwd,
             readonly,
             payload,
+            session_path,
             resume: None,
         })
     }
