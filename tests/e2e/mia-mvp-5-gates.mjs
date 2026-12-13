@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { chromium } = await import('/opt/homebrew/lib/node_modules/playwright/index.mjs');
+const globalModules = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+const { chromium } = await import(join(globalModules, 'playwright', 'index.mjs'));
 
 // Chat output may arrive before the terminal checkpoint is committed.
 async function waitForCompletedTurn(baseUrl, turnCount) {
