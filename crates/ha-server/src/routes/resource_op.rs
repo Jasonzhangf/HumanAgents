@@ -590,12 +590,11 @@ fn op_agent_add_ticket(st: &AppState, id: &str, body: &Value) -> Result<Value, S
     let target_proj = if proj_id.is_empty() { ha_types::DEFAULT_GLOBAL_PROJECT_ID } else { proj_id };
     let title = opt_trimmed(body, "title").or_else(|| opt_trimmed(body, "ticket")).ok_or("工单标题（title）不能为空")?;
     let description = opt_trimmed(body, "description").unwrap_or(title);
-    let raw_kind = opt_trimmed(body, "kind").unwrap_or("simple");
+    let raw_kind = opt_trimmed(body, "kind").ok_or("必须明确指定工单类型 kind")?;
     let _policy = ha_operators::fsm::classify_ticket_dispatch_kind(raw_kind)?;
-    let effective_kind = if raw_kind.is_empty() { "simple" } else { raw_kind };
     let bug_ids = str_vec(body, "bugIds");
     st.runtime
-        .create_structured_ticket_with_bugs(target_proj, effective_kind, title, description, opt_trimmed(body, "assigneeAgentKey"), "user", None, &bug_ids)
+        .create_structured_ticket_with_bugs(target_proj, raw_kind, title, description, opt_trimmed(body, "assigneeAgentKey"), "user", None, &bug_ids)
         .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) }))
         .map_err(err_str)
 }
@@ -1260,14 +1259,15 @@ mod tests {
                 Json(json!({
                     "op": "add_ticket",
                     "kind": "feature",
-                    "title": "Unanchored feature allowed preflight",
+                    "title": "Unanchored feature rejected before persistence",
                     "assigneeAgentKey": explicit_key
                 })),
             )
             .await,
         )
         .await;
-        assert_eq!(st_feat, StatusCode::OK, "{}", body_feat);
+        assert_eq!(st_feat, StatusCode::BAD_REQUEST, "{}", body_feat);
+        assert!(rt.list_structured_tickets(Some(&proj_id)).is_empty());
 
         let (st_ok, body_ok) = decode_resp(
             post_resource_op(

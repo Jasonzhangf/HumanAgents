@@ -132,7 +132,7 @@ impl KernelRuntime {
 
     /// Mints an internal hierarchical ticket/sub-ticket bound to a `task.create` dispatch
     /// (`tkt-<8hex>` for root Explicit/CEO -> Implicit dispatch; `<parent>.N` for Implicit -> Sub-Agent).
-    fn link_bugs_to_ticket_and_advance(&self, bug_ids: &[String], ticket_id: &str, actor: &str) {
+    fn link_bugs_to_ticket_and_advance(&self, bug_ids: &[String], ticket_id: &str, actor: &str) -> Result<(), KernelError> {
         for bid in bug_ids {
             if let Some(existing_bug) = self.get_bug(bid) {
                 let next_status = if ha_operators::fsm::is_bug_op_enabled(
@@ -143,7 +143,7 @@ impl KernelRuntime {
                 } else {
                     None
                 };
-                let _ = self.update_bug(
+                self.update_bug(
                     &existing_bug.bug_id,
                     next_status,
                     None,
@@ -151,9 +151,10 @@ impl KernelRuntime {
                     None,
                     Some(ticket_id),
                     actor,
-                );
+                )?;
             }
         }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -224,6 +225,9 @@ impl KernelRuntime {
         linked_task_id: Option<&str>,
         bug_ids: &[String],
     ) -> Result<TicketRecord, KernelError> {
+        if project_id_from_agent_key(from_agent_key) == project_id {
+            return Err(KernelError::Invalid("同项目执行须使用 Task，不能合成 Ticket".into()));
+        }
         let normalized_bug_ids: Vec<String> = bug_ids
             .iter()
             .map(|s| s.trim().to_string())
@@ -278,7 +282,7 @@ impl KernelRuntime {
             Ok(rec)
         })?;
         let ticket_id = rec.ticket_id.clone();
-        self.link_bugs_to_ticket_and_advance(&normalized_bug_ids, &ticket_id, from_agent_key);
+        self.link_bugs_to_ticket_and_advance(&normalized_bug_ids, &ticket_id, from_agent_key)?;
         self.broadcast_update("ticket.created", json!({ "ticket": rec }));
         Ok(rec)
     }
@@ -532,21 +536,9 @@ impl KernelRuntime {
         remote_origin: Option<ha_types::RemoteTicketOrigin>,
         suppress_explicit_wakeup: bool,
     ) -> Result<TicketRecord, KernelError> {
-        let normalized_bug_ids: Vec<String> = bug_ids
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        for bid in &normalized_bug_ids {
-            if self.get_bug(bid).is_none() {
-                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                    &format!(
-                        "未知的 Bug/Feature ID：{bid}。请先调用 bug.search 核查或 bug.create 建单后再传入 bugIds。"
-                    ),
-                )));
-            }
-        }
+        let normalized_bug_ids = self
+            .validate_dispatch_bug_ids(target_proj, bug_ids, kind)
+            .map_err(KernelError::Invalid)?;
         let bug_context_block = self.format_bugs_context_for_ticket(&normalized_bug_ids);
         let inherited_parent_ticket = from_task_id
             .and_then(|tid| self.get_task(tid))
@@ -559,6 +551,17 @@ impl KernelRuntime {
         }
         let caller_proj = project_id_from_agent_key(from_agent_key);
         let is_cross_project = !target_proj.is_empty() && target_proj != caller_proj;
+        if !is_cross_project {
+            return Err(KernelError::Invalid("同项目执行须使用 task.create，不能创建内部 Ticket".into()));
+        }
+        let assignee = requested_assignee.map(str::trim).filter(|s| !s.is_empty())
+            .map(str::to_string).unwrap_or_else(|| default_explicit_agent_for_project(target_proj));
+        if assignee != default_explicit_agent_for_project(target_proj) {
+            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                "跨项目 Ticket 只能交给目标项目的显式 Agent",
+            )));
+        }
         let derived_task_kind =
             ha_operators::fsm::lookup_ticket_kind_spec(kind).map(|s| s.default_task_kind);
         // Single-Active-Ticket-Per-Bug Guard: if a single-bug ticket is requested and an unclosed
@@ -574,10 +577,7 @@ impl KernelRuntime {
                     up.insert("ticketId".into(), Value::String(existing_tkt.ticket_id.clone()));
                     up.insert("kind".into(), Value::String(kind.to_string()));
                     up.insert("updatedBy".into(), Value::String(from_agent_key.to_string()));
-                    if self
-                        .store
-                        .append(&self.tickets_journal_path(), "ticket.updated", up)
-                        .is_ok()
+                    self.store.append(&self.tickets_journal_path(), "ticket.updated", up)?;
                     {
                         existing_tkt.kind = kind.to_string();
                         self.broadcast_update(
@@ -592,7 +592,7 @@ impl KernelRuntime {
                 }
                 if let Some(existing_bug) = self.get_bug(&normalized_bug_ids[0]) {
                     if ha_operators::fsm::is_bug_op_enabled(existing_bug.status, ha_operators::fsm::BugOp::StartProgress) {
-                        let _ = self.update_bug(
+                        self.update_bug(
                             &existing_bug.bug_id,
                             Some(ha_types::BugStatus::InProgress),
                             None,
@@ -600,7 +600,7 @@ impl KernelRuntime {
                             None,
                             Some(&existing_tkt.ticket_id),
                             from_agent_key,
-                        );
+                        )?;
                     }
                 }
                 if is_cross_project && !suppress_explicit_wakeup {
@@ -612,7 +612,7 @@ impl KernelRuntime {
                         existing_tkt.kind,
                         existing_tkt.title
                     );
-                    let _ = self.create_task(
+                    self.create_task(
                         TaskCreateInput {
                             title: format!("续办 Ticket [{existing_id}] {}", existing_tkt.title),
                             directive: resume_directive,
@@ -624,11 +624,13 @@ impl KernelRuntime {
                             agent_key: Some(target_explicit),
                             workspace_cwd: target_cwd,
                             task_kind: derived_task_kind,
+                            delivery_event_id: Some(format!("event:ticket_received:{}", existing_tkt.ticket_id)),
+                            bug_ids: normalized_bug_ids.clone(),
                             ..Default::default()
                         },
                         true,
                         CreateTrustLevel::Internal,
-                    );
+                    )?;
                 }
                 return Ok(existing_tkt);
             }
@@ -657,33 +659,6 @@ impl KernelRuntime {
                 false,
             ),
         );
-        let caller_is_control_plane =
-            ha_operators::fsm::lookup_role_policy_for_key(from_agent_key, None, false)
-                .is_control_plane_slot;
-        let default_target = if !is_cross_project
-            && (caller_is_control_plane || caller_dispatch.strips_subagent_fields_on_local)
-        {
-            ha_types::default_implicit_agent_for_project(target_proj)
-        } else {
-            default_explicit_agent_for_project(target_proj)
-        };
-        let assignee = requested_assignee
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or(default_target);
-        if is_cross_project
-            && !ha_operators::fsm::lookup_role_policy_for_key(&assignee, None, false)
-                .external_inbound_allowed
-        {
-            let explicit_key = default_explicit_agent_for_project(target_proj);
-            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
-                &format!(
-                    "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{assignee}）。"
-                ),
-            )));
-        }
 
         // Table-driven parent inheritance guard: NEVER inherit a terminal (`Resolved`/`Rejected`)
         // or foreign-project `parentTicketId` from the caller's host task.
@@ -717,7 +692,7 @@ impl KernelRuntime {
         // so `ValidateTicketCoupling` immediately sees the persisted Ticket and concurrent calls
         // can NEVER allocate colliding `tkt-*-NNNN` sequence numbers.
         let alloc_lock = self.tickets_journal_path().with_extension("alloc.lock");
-        let mut rec = self.store.with_path_lock(&alloc_lock, || -> Result<TicketRecord, KernelError> {
+        let rec = self.store.with_path_lock(&alloc_lock, || -> Result<TicketRecord, KernelError> {
             if !norm_tkt_title.is_empty() {
                 if let Some(existing) = self
                     .list_structured_tickets(Some(target_proj))
@@ -777,14 +752,9 @@ impl KernelRuntime {
 
         // Auto-link referenced Bug/Feature records to this Ticket and advance via BugFSM table
         // BEFORE waking/dispatching the execution task so the worker sees consistent linked Bug state.
-        self.link_bugs_to_ticket_and_advance(&normalized_bug_ids, &ticket_id, from_agent_key);
+        self.link_bugs_to_ticket_and_advance(&normalized_bug_ids, &ticket_id, from_agent_key)?;
 
-        // Wake target agent:
-        // 1) Cross-project tickets always wake target project's Explicit Agent to triage internally.
-        // 2) Same-project tickets assigned to another agent (e.g. Explicit -> Implicit) MUST also
-        //    create & auto-run a bound task so dispatched tickets never stall as silent open records.
-        //    If the requested assignee is unregistered/orphan, fall back to target project's Explicit
-        //    Agent so Explicit can inspect and re-dispatch to Implicit.
+        // Cross-project commitments are received by the target project's Explicit session.
         let target_cwd = self.find_project_cwd(target_proj);
         if is_cross_project {
             if !suppress_explicit_wakeup {
@@ -795,7 +765,7 @@ impl KernelRuntime {
                 // Wake the project's shared Explicit Main Session for triage.
                 // NEVER bind a shared Explicit/CEO Main Session into `rec.linked_task_id`;
                 // `linked_task_id` is reserved exclusively for a dedicated 1:1 execution task.
-                let _ = self.create_task(
+                self.create_task(
                     TaskCreateInput {
                         title: format!("Ticket [{ticket_id}] {title}"),
                         directive: triage_directive,
@@ -809,76 +779,16 @@ impl KernelRuntime {
                         agent_key: Some(target_explicit),
                         workspace_cwd: target_cwd,
                         task_kind: derived_task_kind,
+                        delivery_event_id: Some(format!("event:ticket_received:{ticket_id}")),
+                        bug_ids: normalized_bug_ids.clone(),
                         ..Default::default()
                     },
                     true,
                     CreateTrustLevel::Internal,
-                );
-            }
-        } else if assignee != from_agent_key {
-            let target_explicit = default_explicit_agent_for_project(target_proj);
-            let assignee_registered = self.is_registered_agent(&assignee);
-            let (exec_owner, exec_directive) = if assignee_registered {
-                (
-                    assignee.clone(),
-                    format!(
-                        "[项目内 Ticket 派发 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请按工单要求执行并交付。完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 turn.end 回传结果与实测证据。"
-                    ),
-                )
-            } else {
-                (
-                    target_explicit.clone(),
-                    format!(
-                        "[孤儿 Ticket 兜底回流 {ticket_id} · 原指派目标 {assignee} 未注册]\n来源：{from_agent_key}\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n原指派目标（{assignee}）不是已注册 Agent，框架已自动兜底回流给本项目显式 Agent（{target_explicit}）。请核查后重新派发给本项目隐式 Agent 执行，或调用 ticket.reject 关闭。"
-                    ),
-                )
-            };
-            let exec_is_explicit =
-                ha_operators::fsm::lookup_role_policy_for_key(&exec_owner, None, false)
-                    .is_control_plane_slot;
-            if !(suppress_explicit_wakeup && exec_is_explicit) {
-                if let Ok(exec_task) = self.create_task(
-                    TaskCreateInput {
-                        title: format!("Ticket [{ticket_id}] {title}"),
-                        directive: exec_directive,
-                        project_id: Some(target_proj.to_string()),
-                        parent_task_id: None,
-                        ticket_id: Some(ticket_id.clone()),
-                        creator_id: Some(from_agent_key.to_string()),
-                        initial_owner: Some(exec_owner.clone()),
-                        agent_key: Some(exec_owner),
-                        workspace_cwd: target_cwd,
-                        task_kind: derived_task_kind,
-                        ..Default::default()
-                    },
-                    true,
-                    CreateTrustLevel::Internal,
-                ) {
-                    if Self::is_dedicated_ticket_execution_task(&exec_task.snapshot, &ticket_id) {
-                        let next_st = ha_operators::fsm::evaluate_ticket_transition(
-                            &rec,
-                            TicketStatus::InProgress,
-                            false,
-                        )
-                        .ok();
-                        if let Ok(updated_rec) = self.update_structured_ticket(
-                            &ticket_id,
-                            from_agent_key,
-                            next_st,
-                            Some(&exec_task.snapshot.task_id),
-                            None,
-                        ) {
-                            rec = updated_rec;
-                        }
-                    }
-                }
+                )?;
             }
         }
 
-        let notice = format!(
-            "收到新 Ticket {ticket_id} [{kind}]：{title}（发起人：{from_agent_key}）\n{description}"
-        );
-        let _ = self.send_agent_comm(from_agent_key, &assignee, &format!("新 Ticket {ticket_id}"), &notice);
         self.broadcast_update("ticket.created", json!({ "ticket": rec }));
         Ok(rec)
     }
@@ -1125,14 +1035,8 @@ impl KernelRuntime {
                 },
             )
             .map_err(KernelError::Invalid)?;
-            let effective_outcome = explicit_outcome
-                .or_else(|| {
-                    existing
-                        .linked_task_id
-                        .as_deref()
-                        .and_then(|ltid| self.read_state().tasks.get(ltid).and_then(|s| s.delivery_outcome))
-                })
-                .unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered);
+            let effective_outcome = self.ticket_delivery_outcome(&existing, explicit_outcome)
+                .map_err(KernelError::Invalid)?;
             if !existing.bug_ids.is_empty() && actor != "system:reconcile" {
                 let proj_bugs = self.list_bugs(Some(&existing.project_id), None, true);
                 let has_unresolved_linked_bug = existing.bug_ids.iter().any(|bid| {
@@ -1170,7 +1074,7 @@ impl KernelRuntime {
         let persisted_outcome = if rejected {
             ha_types::DeliveryOutcome::Rejected
         } else {
-            explicit_outcome.unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered)
+            self.ticket_delivery_outcome(&existing, explicit_outcome).map_err(KernelError::Invalid)?
         };
         data.insert(
             "deliveryOutcome".into(),

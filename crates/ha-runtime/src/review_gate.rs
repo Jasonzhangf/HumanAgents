@@ -1,6 +1,28 @@
 use super::*;
 
 impl KernelRuntime {
+    pub(crate) fn ticket_delivery_outcome(
+        &self,
+        rec: &ha_types::TicketRecord,
+        explicit: Option<ha_types::DeliveryOutcome>,
+    ) -> Result<ha_types::DeliveryOutcome, String> {
+        let recorded = self.read_state().tasks.values()
+            .filter(|task| rec.linked_task_id.as_deref() == Some(task.task_id.as_str())
+                || (!Self::is_shared_main_session_task(task) && task.subagent_role.is_none()
+                    && task.ticket_id.as_deref() == Some(rec.ticket_id.as_str())))
+            .max_by_key(|task| task.updated_at.clone())
+            .and_then(|task| task.delivery_outcome);
+        if let Some(outcome) = explicit.or(recorded) {
+            return Ok(outcome);
+        }
+        let exempt = ha_operators::fsm::lookup_admission_by_wire_kind(&rec.kind)
+            .is_some_and(|row| row.review_policy == ha_operators::fsm::DispatchReviewPolicy::Exempt);
+        if exempt {
+            return Ok(ha_types::DeliveryOutcome::VerifiedDelivered);
+        }
+        Err(format!("Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销", rec.ticket_id))
+    }
+
     pub(crate) fn is_registered_agent(&self, agent_key: &str) -> bool {
         let key = agent_key.trim();
         if key.is_empty() {
@@ -634,14 +656,12 @@ impl KernelRuntime {
             (snap, live_kids)
         };
 
-        let recorded = linked_snap.as_ref().and_then(|s| s.delivery_outcome);
-        let effective_outcome = match (explicit_outcome, recorded) {
-            (Some(outcome), _) | (None, Some(outcome)) => outcome,
-            (None, None) if !requires_engineering_review => ha_types::DeliveryOutcome::VerifiedDelivered,
-            (None, None) => {
+        let effective_outcome = match self.ticket_delivery_outcome(rec, explicit_outcome) {
+            Ok(outcome) => outcome,
+            Err(reason) => {
                 return ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
                     kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
-                    reason: format!("Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销", rec.ticket_id),
+                    reason,
                 };
             }
         };
