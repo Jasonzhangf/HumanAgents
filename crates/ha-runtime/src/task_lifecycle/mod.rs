@@ -136,6 +136,7 @@ impl KernelRuntime {
         if self.is_restarting_freeze() {
             return;
         }
+        let mut dependency_write_failures = HashSet::new();
         let startup_gate_paused = self
             .state
             .read()
@@ -153,14 +154,21 @@ impl KernelRuntime {
                         .is_control_plane_slot
                 };
                 // Control-plane orchestrators (CEO & Project Explicit) NEVER count toward worker
-                // concurrency caps and NEVER queue behind workers. Only count genuinely BUSY
-                // (`TaskStatus::Running`) non-control-plane tasks (never idle/waiting/blocked).
+                // concurrency caps and NEVER queue behind workers. `st.active` is the atomic
+                // reservation set, so claimed tasks count before their async runtime persists
+                // `task.started`; waiting/blocked tasks are not active reservations.
                 let mut worker_active_count = 0usize;
                 let mut active_workers_by_proj: HashMap<String, usize> = HashMap::new();
                 let mut active_top_implicit_by_proj: HashMap<String, usize> = HashMap::new();
                 for aid in &st.active {
                     if let Some(t) = st.tasks.get(aid) {
-                        if t.status == TaskStatus::Running {
+                        if !t.archived
+                            && t.stage != Some(TaskStage::Closed)
+                            && matches!(
+                                t.status,
+                                TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                            )
+                        {
                             let slot = ha_operators::fsm::effective_runtime_slot(t);
                             let pol = ha_operators::fsm::lookup_role_policy_for_key(
                                 slot,
@@ -191,6 +199,9 @@ impl KernelRuntime {
                     let mut preempt_bg_ids: Vec<String> = Vec::new();
                     let mut best: Option<(usize, usize)> = None; // (queue_idx, bottleneck_score)
                     for (idx, tid) in st.queue.iter().enumerate() {
+                        if dependency_write_failures.contains(tid) {
+                            continue;
+                        }
                         let Some(snap) = st.tasks.get(tid) else {
                             continue;
                         };
@@ -348,21 +359,30 @@ impl KernelRuntime {
                             preempt_txs.push(tx);
                         }
                     }
-                    let picked = best.and_then(|(i, _)| {
-                        let tid = st.queue.remove(i)?;
-                        let (abort_tx, abort_rx) = watch::channel(false);
-                        let done_notify = Arc::new(Notify::new());
-                        st.active.insert(tid.clone());
-                        st.abort_txs.insert(tid.clone(), abort_tx);
-                        st.done_notifies.insert(tid.clone(), Arc::clone(&done_notify));
-                        Some((tid, abort_rx, done_notify))
-                    });
+                    // Persist every failed-dependency transition before claiming unrelated work.
+                    // If a failure append fails below, the untouched queue remains the recovery
+                    // source and no unstarted task is stranded in `active`.
+                    let picked = failed_dep_blocks
+                        .is_empty()
+                        .then_some(best)
+                        .flatten()
+                        .and_then(|(i, _)| {
+                            let tid = st.queue.remove(i)?;
+                            let (abort_tx, abort_rx) = watch::channel(false);
+                            let done_notify = Arc::new(Notify::new());
+                            st.active.insert(tid.clone());
+                            st.abort_txs.insert(tid.clone(), abort_tx);
+                            st.done_notifies
+                                .insert(tid.clone(), Arc::clone(&done_notify));
+                            Some((tid, abort_rx, done_notify))
+                        });
                     (picked, failed_dep_blocks, preempt_txs)
                 }
             };
             for tx in preempt_txs {
                 let _ = tx.send(true);
             }
+            let had_failed_dependency_blocks = !failed_dep_blocks.is_empty();
             for (blocked_tid, failed_deps, _owner) in failed_dep_blocks {
                 // Passive Framework Invariant: an upstream dependency failure is a real failure,
                 // NOT a synthetic human approval. Fail the downstream task explicitly instead of
@@ -386,6 +406,7 @@ impl KernelRuntime {
                     eprintln!(
                         "ERROR: could not persist upstream dependency failure for task {blocked_tid}; task remains queued for recovery: {error}"
                     );
+                    dependency_write_failures.insert(blocked_tid.clone());
                     self.broadcast_update(
                         "task.updated",
                         json!({
@@ -393,7 +414,7 @@ impl KernelRuntime {
                             "dependencyFailurePersistenceError": error.to_string(),
                         }),
                     );
-                    return;
+                    continue;
                 }
                 {
                     let mut st = self.write_state();
@@ -408,6 +429,12 @@ impl KernelRuntime {
                     json!({ "taskId": blocked_tid, "status": "failed", "reason": "upstream_dependency_failed" }),
                 );
                 self.notify_dag_reevaluation(&blocked_tid, "upstream_dep_failed");
+            }
+            if had_failed_dependency_blocks {
+                // Retry the existing queue scan after terminalizing or deferring dependency
+                // failures. Write failures are skipped for this drain invocation, so unrelated
+                // ready work advances without repeatedly hitting the same failed journal append.
+                continue;
             }
             let Some((tid, abort_rx, done_notify)) = picked_with_abort else { break };
             let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -1082,7 +1109,8 @@ mod sese_sched_recovery_ticket_regression_tests {
             for tid in &cap2_workers[..2] {
                 st.queue.retain(|q| q != tid);
                 st.active.insert(tid.clone());
-                st.tasks.get_mut(tid).unwrap().status = TaskStatus::Running;
+                // A queue claim reserves capacity before `task.started` is persisted.
+                st.tasks.get_mut(tid).unwrap().status = TaskStatus::Queued;
             }
         }
         let exp_fg = rt
@@ -1183,7 +1211,8 @@ mod sese_sched_recovery_ticket_regression_tests {
             let mut st = rt.write_state();
             for tid in &imp8_ids[..8] {
                 st.active.insert(tid.clone());
-                st.tasks.get_mut(tid).unwrap().status = TaskStatus::Running;
+                // Reserved sessions count toward admission before their runtime starts.
+                st.tasks.get_mut(tid).unwrap().status = TaskStatus::Queued;
             }
         }
         rt.enqueue_without_drain(&imp8_ids[8]).unwrap();
@@ -1202,6 +1231,279 @@ mod sese_sched_recovery_ticket_regression_tests {
             );
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1-01: A failed dependency journal write must not consume an unrelated task's queue
+    /// responsibility or leave an unstarted task in the active reservation set.
+    #[tokio::test]
+    async fn p1_01_failed_dependency_persistence_keeps_other_claim_recoverable() {
+        let (rt, dir) = mk_runtime("p1-01");
+        let upstream = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "failed upstream".into(),
+                    directive: "already failed".into(),
+                    project_id: Some("proj-p1-01".into()),
+                    agent_key: Some("proj-p1-01:implicit".into()),
+                    initial_owner: Some("proj-p1-01:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&upstream.task_id),
+                "task.failed",
+                BTreeMap::new(),
+            )
+            .unwrap();
+        rt.write_state().tasks.insert(
+            upstream.task_id.clone(),
+            rt.store.rebuild_task_snapshot(&upstream.task_id).unwrap(),
+        );
+
+        let dependent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "dependent persistence failure".into(),
+                    directive: "must fail durably".into(),
+                    project_id: Some("proj-p1-01".into()),
+                    agent_key: Some("proj-p1-01:implicit".into()),
+                    initial_owner: Some("proj-p1-01:implicit".into()),
+                    depends_on: vec![upstream.task_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let independent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "independent ready task".into(),
+                    directive: "must remain recoverable".into(),
+                    project_id: Some("proj-p1-01".into()),
+                    agent_key: Some("proj-p1-01:implicit".into()),
+                    initial_owner: Some("proj-p1-01:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.enqueue_without_drain(&dependent.task_id).unwrap();
+        rt.enqueue_without_drain(&independent.task_id).unwrap();
+
+        // Make the dependent's next append fail at the journal boundary.
+        let dependent_journal = rt.store.journal_path(&dependent.task_id);
+        std::fs::remove_file(&dependent_journal).unwrap();
+        std::fs::create_dir(&dependent_journal).unwrap();
+
+        rt.drain_queue();
+
+        let st = rt.read_state();
+        assert!(
+            st.queue.iter().any(|id| id == &independent.task_id),
+            "unrelated task must stay queued when dependency failure cannot be persisted");
+        assert!(
+            !st.active.contains(&independent.task_id),
+            "unstarted unrelated task must not retain an active reservation");
+        assert!(!st.abort_txs.contains_key(&independent.task_id));
+        assert!(!st.done_notifies.contains_key(&independent.task_id));
+        assert!(
+            st.queue.iter().any(|id| id == &dependent.task_id),
+            "failed dependency must retain its recovery responsibility in the queue");
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn enqueue_failed_dependency_and_independent_worker(
+        rt: &Arc<KernelRuntime>,
+        project_id: &str,
+    ) -> (String, String) {
+        let upstream = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "failed upstream".into(),
+                    directive: "already failed".into(),
+                    project_id: Some(project_id.into()),
+                    agent_key: Some(format!("{project_id}:implicit")),
+                    initial_owner: Some(format!("{project_id}:implicit")),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&upstream.task_id),
+                "task.failed",
+                BTreeMap::new(),
+            )
+            .unwrap();
+        rt.write_state().tasks.insert(
+            upstream.task_id.clone(),
+            rt.store.rebuild_task_snapshot(&upstream.task_id).unwrap(),
+        );
+        let dependent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "dependent failure".into(),
+                    directive: "must persist failed dependency".into(),
+                    project_id: Some(project_id.into()),
+                    agent_key: Some(format!("{project_id}:implicit")),
+                    initial_owner: Some(format!("{project_id}:implicit")),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    depends_on: vec![upstream.task_id],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let independent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "independent worker".into(),
+                    directive: "must execute once".into(),
+                    project_id: Some(project_id.into()),
+                    agent_key: Some(format!("{project_id}:implicit")),
+                    initial_owner: Some(format!("{project_id}:implicit")),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.enqueue_without_drain(&dependent.task_id).unwrap();
+        rt.enqueue_without_drain(&independent.task_id).unwrap();
+        (dependent.task_id, independent.task_id)
+    }
+
+    async fn wait_until_task_succeeds(rt: &KernelRuntime, task_id: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if rt.get_task(task_id).unwrap().snapshot.status == TaskStatus::Succeeded {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("independent queued worker should complete");
+    }
+
+    fn assert_one_started_event(rt: &KernelRuntime, task_id: &str) {
+        let started = rt
+            .store
+            .replay(&rt.store.journal_path(task_id))
+            .iter()
+            .filter(|event| event.kind == "task.started")
+            .count();
+        assert_eq!(started, 1, "independent worker must start exactly once");
+    }
+
+    /// A durable failed-dependency transition must return to the same drain loop so unrelated
+    /// work starts once without depending on another queue notification.
+    #[tokio::test]
+    async fn p1_01_successful_dependency_failure_write_advances_independent_worker() {
+        let (rt, dir) = mk_runtime("p1-01-success");
+        let (dependent_id, independent_id) =
+            enqueue_failed_dependency_and_independent_worker(&rt, "proj-p1-01-success");
+
+        rt.drain_queue();
+        wait_until_task_succeeds(&rt, &independent_id).await;
+
+        assert_eq!(
+            rt.get_task(&dependent_id).unwrap().snapshot.status,
+            TaskStatus::Failed
+        );
+        assert_one_started_event(&rt, &independent_id);
+        assert!(!rt.read_state().queue.iter().any(|id| id == &independent_id));
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failed dependency journal write is attempted once per drain call; its task remains
+    /// recoverable while an independent ready task still starts and completes exactly once.
+    #[tokio::test]
+    async fn p1_01_failed_dependency_write_defers_only_that_task_and_advances_worker() {
+        let (rt, dir) = mk_runtime("p1-01-write-error");
+        let (dependent_id, independent_id) =
+            enqueue_failed_dependency_and_independent_worker(&rt, "proj-p1-01-write-error");
+        let dependent_journal = rt.store.journal_path(&dependent_id);
+        std::fs::remove_file(&dependent_journal).unwrap();
+        std::fs::create_dir(&dependent_journal).unwrap();
+
+        rt.drain_queue();
+        wait_until_task_succeeds(&rt, &independent_id).await;
+
+        let state = rt.read_state();
+        assert!(state.queue.iter().any(|id| id == &dependent_id));
+        assert!(!state.active.contains(&dependent_id));
+        assert!(state.queue.iter().all(|id| id != &independent_id));
+        drop(state);
+        assert_one_started_event(&rt, &independent_id);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P1-02: In a non-yielding scheduling batch, reservations count before any spawned runtime
+    /// can write `task.started`, so a project cap of two admits only two of four ready workers.
+    #[tokio::test(flavor = "current_thread")]
+    async fn p1_02_batch_claims_respect_project_cap_before_runtime_start() {
+        let (rt, dir) = mk_runtime("p1-02");
+        rt.set_project_concurrency("proj-p1-02", Some(false), Some(2));
+        let mut worker_ids = Vec::new();
+        for index in 0..4 {
+            let worker = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: format!("ready worker {index}"),
+                        directive: "work".into(),
+                        project_id: Some("proj-p1-02".into()),
+                        agent_key: Some("proj-p1-02:implicit".into()),
+                        initial_owner: Some("proj-p1-02:implicit".into()),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap()
+                .snapshot;
+            rt.enqueue_without_drain(&worker.task_id).unwrap();
+            worker_ids.push(worker.task_id);
+        }
+
+        // `drain_queue` runs synchronously; on current_thread the spawned runtimes cannot start
+        // until this test yields, exposing the claim-to-start admission window deterministically.
+        rt.drain_queue();
+
+        let st = rt.read_state();
+        let claimed = worker_ids
+            .iter()
+            .filter(|id| st.active.contains(*id))
+            .count();
+        assert_eq!(claimed, 2, "only the project cap may be reserved in this batch");
+        assert_eq!(st.queue.len(), 2, "the remaining ready workers must stay queued");
+        assert!(worker_ids.iter().filter(|id| st.active.contains(*id)).all(|id| {
+            st.tasks.get(id).map(|task| task.status == TaskStatus::Queued).unwrap_or(false)
+        }), "claimed tasks are reserved before task.started changes their status");
+
+        drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
