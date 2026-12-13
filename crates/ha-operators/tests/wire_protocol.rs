@@ -99,6 +99,12 @@ async fn rejects_partial_or_invalid_messages_atomically() {
         (Anthropic, "stop error", format!("{ANT_TEXT}data: {{\"type\":\"message_stop\",\"error\":{{\"message\":\"failed\"}}}}\n\n")),
         (Anthropic, "stop without tool", r#"{"stop_reason":"tool_use","content":[]}"#.into()),
         (Anthropic, "bad message delta", format!("{ANT_TEXT}data: {{\"type\":\"message_delta\",\"delta\":{{}}}}\n\n{STOP}")),
+        (Anthropic, "delta for closed block", concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"partial\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"late\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        ).into()),
         (Responses, "JSON incomplete", r#"{"status":"incomplete","output":[]}"#.into()),
         (Responses, "JSON missing terminal", r#"{"output":[]}"#.into()),
         (Responses, "JSON bad arguments", r#"{"status":"completed","output":[{"type":"function_call","name":"read","call_id":"x","arguments":"{"}]}"#.into()),
@@ -117,6 +123,16 @@ async fn rejects_partial_or_invalid_messages_atomically() {
         }
     }
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
+#[tokio::test]
+async fn failure_diagnostic_excludes_buffered_payloads() {
+    let body = format!("{TEXT}data: {{\"type\":\"response.failed\",\"response\":{{\"error\":{{\"message\":\"quota exceeded\"}}}}}}\n\n");
+    let events = replay(Responses, &body).await;
+    assert!(matches!(events.as_slice(),
+        [ModelEvent::FirstToken, ModelEvent::Error { message, .. }]
+            if message.contains("quota exceeded") && !message.contains("partial")
+    ), "{events:?}");
 }
 
 #[tokio::test]
