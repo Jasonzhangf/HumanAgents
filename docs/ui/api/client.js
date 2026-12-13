@@ -214,7 +214,7 @@ export function createNodeClient(baseUrl = null, token = null) {
   const req = async (url, options = {}) => {
     const resolvedUrl = buildDaemonUrl(url, baseUrl);
     const tok = token !== null ? String(token || '').trim() : getDaemonToken();
-    const { persistentRead = false, ...fetchOptions } = options;
+    const { persistentRead = false, otaProbe = false, ...fetchOptions } = options;
     const method = String(fetchOptions.method || 'GET').toUpperCase();
     const navSignal = (!persistentRead && (method === 'GET' || method === 'HEAD') && !fetchOptions.signal)
       ? getNavigationReadSignal()
@@ -234,7 +234,8 @@ export function createNodeClient(baseUrl = null, token = null) {
         headers,
       });
     } catch (err) {
-      if (!isAbortError(err)) reportRemoteAuthFailure({ error: err, url: resolvedUrl });
+      // A dropped connection during an OTA restart is expected, not a login prompt.
+      if (!otaProbe && !isAbortError(err)) reportRemoteAuthFailure({ error: err, url: resolvedUrl });
       throw err;
     }
     return parseGuardedApiResponse(res, resolvedUrl, baseUrl === null);
@@ -289,7 +290,7 @@ export const API_OP_METHOD_TABLE = [
   ['activateDaemonPermission', 'daemon', idArg, 'permission_activate', (id) => ({ id })],
   ['completeDaemonPermissionsSetup', 'daemon', 'local', 'permissions_complete'],
   ['restartDaemon', 'daemon', 'local', 'restart'],
-  ['applyDaemonUpdateAndRestart', 'daemon', 'local', 'apply_update_restart'],
+  ['applyDaemonUpdateAndRestart', 'daemon', 'local', 'apply_update_restart', null, { timeoutMs: 30000 }],
   ['upsertProvider', 'provider', (entry) => entry?.id || 'pool', 'upsert', (entry) => entry || {}],
   ['updateProviderDefaults', 'provider', 'defaults', 'set_defaults', (payload) => payload || {}],
   ['deleteProvider', 'provider', idArg, 'delete'],
@@ -434,13 +435,13 @@ export const API_REST_METHOD_TABLE = [
   ['getHealth', 'GET', '/api/health', null, null, { fetchOpts: { cache: 'no-store', persistentRead: true } }],
   ['getDaemonMeta', 'GET', '/api/meta', null, null, { fetchOpts: { persistentRead: true } }],
   ['getAnchorWorkspaces', 'GET', '/api/workspaces', null, NO_FALLBACK, { anchor: true, fetchOpts: { persistentRead: true } }],
-  ['getDaemonUpdateStatus', 'GET', '/api/daemon/update/status', null, null, { fetchOpts: { persistentRead: true } }],
+  ['getDaemonUpdateStatus', 'GET', '/api/daemon/update/status', null, null, { ota: true, fetchOpts: { persistentRead: true, cache: 'no-store' } }],
   ['getUiSchema', 'GET', '/api/system/ui-schema', null, null, { fetchOpts: { persistentRead: true } }],
   ['getRuntimeStatus', 'GET', '/api/runtime/status?includeTasks=false'],
   ['getProviders', 'GET', '/api/providers', null, () => ({ pool: [], subagentDefaults: {} }), { fetchOpts: { persistentRead: true } }],
   ['getUsageStats', 'GET', '/api/stats/usage', (params = {}) => params],
   ['getWorkspaces', 'GET', '/api/workspaces'],
-  ['getLiveness', 'GET', '/api/liveness'],
+  ['getLiveness', 'GET', '/api/liveness', null, NO_FALLBACK, { ota: true }],
   ['getStateSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion = null, activeLimit = 150 } = {}) => ({
     ...(Number(sinceVersion) > 0 ? { sinceVersion: Number(sinceVersion) } : {}),
     ...(Number(activeLimit) > 0 ? { activeLimit: Number(activeLimit) } : {}),
@@ -691,6 +692,12 @@ function compileDeclarativeApiMethods() {
       if (verb === 'GET') {
         const q = mapper ? encodeQueryString(mapper(...args)) : '';
         if (q) url += (url.includes('?') ? '&' : '?') + q;
+        if (opts.ota && args[0]?.otaProbe) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 5000);
+          return reqRunner(url, { otaProbe: true, cache: 'no-store', signal: controller.signal })
+            .finally(() => clearTimeout(timer));
+        }
         p = reqRunner(url, opts.fetchOpts || {});
       } else if (verb === 'POST') {
         p = mapper ? post(url, mapper(...args)) : post(url);
