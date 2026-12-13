@@ -63,6 +63,7 @@ async fn mock_responses_handler(
             StatusCode::OK,
             Json(json!({
                 "id": "resp-fallback",
+                "status": "completed",
                 "output": [],
                 "usage": { "input_tokens": 10, "output_tokens": 0, "total_tokens": 10 }
             })),
@@ -186,6 +187,7 @@ async fn await_task_status(
 fn resp_tool_call(call_id: &str, name: &str, arguments: Value) -> MockLlmReply {
     MockLlmReply::Json(json!({
         "id": format!("resp-{call_id}"),
+        "status": "completed",
         "output": [{
             "type": "function_call",
             "call_id": call_id,
@@ -199,6 +201,7 @@ fn resp_tool_call(call_id: &str, name: &str, arguments: Value) -> MockLlmReply {
 fn resp_plain_text(text: &str) -> MockLlmReply {
     MockLlmReply::Json(json!({
         "id": "resp-text",
+        "status": "completed",
         "output": [{
             "type": "message",
             "role": "assistant",
@@ -211,6 +214,7 @@ fn resp_plain_text(text: &str) -> MockLlmReply {
 fn resp_empty() -> MockLlmReply {
     MockLlmReply::Json(json!({
         "id": "resp-empty",
+        "status": "completed",
         "output": [],
         "usage": { "input_tokens": 50, "output_tokens": 0, "total_tokens": 50 }
     }))
@@ -486,6 +490,7 @@ async fn blackbox_turn_fsm_stop_releases_active_and_reopen_completes_cleanly() {
             delay: Duration::from_secs(15),
             body: json!({
                 "id": "resp-slow",
+                "status": "completed",
                 "output": [],
                 "usage": { "input_tokens": 10, "output_tokens": 0, "total_tokens": 10 }
             }),
@@ -691,6 +696,7 @@ async fn blackbox_table_engine_gates_archive_stop_and_steer_across_live_and_term
         delay: Duration::from_secs(15),
         body: json!({
             "id": "resp-slow-gate",
+            "status": "completed",
             "output": [],
             "usage": { "input_tokens": 10, "output_tokens": 0, "total_tokens": 10 }
         }),

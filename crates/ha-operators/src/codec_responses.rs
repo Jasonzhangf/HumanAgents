@@ -1,14 +1,15 @@
-use futures_util::StreamExt;
 use ha_types::{MessageRole, ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
-fn codex_turn_state_store() -> &'static RwLock<HashMap<String, String>> {
-    static STORE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
-    STORE.get_or_init(|| RwLock::new(HashMap::new()))
+pub(crate) struct TurnState {
+    url: String,
+    protocol: ProviderProtocol,
+    model: String,
+    sid: String,
+    explicit_session: bool,
+    value: String,
 }
 
 pub(crate) use crate::tool_wire_op::{build_wire_tool_name_map, encode_codex_tool_name};
@@ -17,6 +18,15 @@ pub(crate) use crate::tool_wire_op::decode_wire_tool_name;
 
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
 pub async fn responses_codec_op(
+    client: &Client,
+    req: &ModelRequest,
+    on_event: impl FnMut(ModelEvent),
+) {
+    invoke(&mut crate::ModelCodecSession::default(), client, req, on_event).await
+}
+
+pub(crate) async fn invoke(
+    session: &mut crate::ModelCodecSession,
     client: &Client,
     req: &ModelRequest,
     mut on_event: impl FnMut(ModelEvent),
@@ -196,11 +206,20 @@ pub async fn responses_codec_op(
             sent_headers.push(("x-session-id".into(), sid.to_string()));
             sent_headers.push(("x-routecodex-session-id".into(), rcc_sid.to_string()));
         }
-        if let Ok(guard) = codex_turn_state_store().read() {
-            if let Some(turn_state) = guard.get(sid) {
-                builder = builder.header("x-codex-turn-state", turn_state);
-                sent_headers.push(("x-codex-turn-state".into(), turn_state.clone()));
-            }
+        if let Some(state) = session.sticky.as_ref().filter(|state| {
+            state.sid == sid
+                && state.url == url
+                && state.protocol == req.endpoint.protocol
+                && state.explicit_session == req.session_id.is_some()
+                && state.model == req.endpoint.model
+                && !req
+                    .endpoint
+                    .extra_headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"))
+        }) {
+            builder = builder.header("x-codex-turn-state", &state.value);
+            sent_headers.push(("x-codex-turn-state".into(), state.value.clone()));
         }
     }
     let proto_label = if is_codex { "codex-responses" } else { "responses" };
@@ -266,11 +285,6 @@ pub async fn responses_codec_op(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    if let (Some(sid), Some(ts_val)) = (sticky_id, response_turn_state.as_deref()) {
-        if let Ok(mut guard) = codex_turn_state_store().write() {
-            guard.insert(sid.to_string(), ts_val.to_string());
-        }
-    }
 
     let status = resp.status();
     if !status.is_success() {
@@ -300,123 +314,50 @@ pub async fn responses_codec_op(
         return;
     }
 
-    let content_type = resp
+    let json = resp
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-
-    if content_type.contains("application/json") {
-        let Ok(json_body) = resp.json::<Value>().await else {
-            on_event(ModelEvent::Error {
-                code: "provider.parse".into(),
-                message: "invalid JSON from /v1/responses".into(),
-                retryable: true,
-            });
-            return;
-        };
-        let (events, finish_reason, usage) =
-            crate::stream_fold_op::fold_responses_json_response(&json_body, &wire_to_internal);
-        crate::model_sample_op::capture_model_sample_if_enabled(
-            proto_label,
-            &url,
-            &req.endpoint.model,
-            req.cache_key.as_deref(),
-            &sent_headers,
-            &body,
-            crate::model_sample_op::ModelSampleResponse {
-                status: status.as_u16(),
-                response_turn_state,
-                usage,
-                finish_reason: Some(finish_reason.to_string()),
-                error: None,
-            },
-        );
-        for ev in events {
-            on_event(ev);
+        .is_some_and(|s| s.contains("application/json"));
+    let result = if json {
+        match resp.json::<Value>().await {
+            Ok(data) => {
+                crate::stream_fold_op::fold_responses_json_response(&data, &wire_to_internal)
+            }
+            Err(e) => Err(crate::stream_fold_op::invalid(e.to_string())),
         }
-        return;
-    }
+    } else {
+        let mut acc = crate::stream_fold_op::ResponsesStreamAccumulator::new();
+        crate::read_sse(
+            resp,
+            req,
+            |raw| acc.fold_sse_raw_line(raw, &wire_to_internal),
+            &mut on_event,
+        )
+        .await
+        .and_then(|mut events| {
+            events.push(acc.into_completed_event()?);
+            Ok(events)
+        })
+    };
 
-    let mut acc = crate::stream_fold_op::ResponsesStreamAccumulator::new();
-    let mut buf = String::new();
-    let chunk_idle_timeout = Duration::from_millis(
-        req.endpoint
-            .timeout_ms
-            .unwrap_or(90_000)
-            .clamp(50, 120_000),
-    );
-    let mut stream = resp.bytes_stream();
-
-    loop {
-        let next_chunk = match tokio::time::timeout(chunk_idle_timeout, stream.next()).await {
-            Ok(Some(res)) => res,
-            Ok(None) => break,
-            Err(_) => {
-                on_event(ModelEvent::Error {
-                    code: "provider.stream_idle_timeout".into(),
-                    message: format!(
-                        "Responses SSE stream idle timeout after {}s with no bytes received",
-                        chunk_idle_timeout.as_secs()
-                    ),
-                    retryable: true,
-                });
-                return;
-            }
-        };
-        let bytes = match next_chunk {
-            Ok(b) => b,
-            Err(err) => {
-                on_event(ModelEvent::Error {
-                    code: "provider.stream_error".into(),
-                    message: format!("Responses SSE stream read error: {err}"),
-                    retryable: true,
-                });
-                return;
-            }
-        };
-        buf.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf = buf[pos + 1..].to_string();
-            let Some(raw) = line.strip_prefix("data:").map(str::trim) else {
-                continue;
-            };
-            match acc.fold_sse_raw_line(raw, &wire_to_internal) {
-                Ok(events) => {
-                    for ev in events {
-                        on_event(ev);
-                    }
-                }
-                Err(full_err) => {
-                    crate::model_sample_op::capture_model_sample_if_enabled(
-                        proto_label,
-                        &url,
-                        &req.endpoint.model,
-                        req.cache_key.as_deref(),
-                        &sent_headers,
-                        &body,
-                        crate::model_sample_op::ModelSampleResponse {
-                            status: status.as_u16(),
-                            response_turn_state: response_turn_state.clone(),
-                            usage: acc.usage(),
-                            finish_reason: Some("error".into()),
-                            error: Some(full_err.clone()),
-                        },
-                    );
-                    on_event(ModelEvent::Error {
-                        code: "provider.stream_error".into(),
-                        message: full_err,
-                        retryable: false,
-                    });
-                    return;
-                }
-            }
-        }
-    }
-
-    let (completed_ev, usage, finish_reason) = acc.into_completed_event();
+    let (finish_reason, usage, error) = match &result {
+        Ok(events) => match events.last() {
+            Some(ModelEvent::Completed {
+                tool_calls, usage, ..
+            }) => (
+                if tool_calls.is_empty() {
+                    "completed"
+                } else {
+                    "tool_calls"
+                },
+                usage.clone(),
+                None,
+            ),
+            _ => unreachable!("validated response ends with Completed"),
+        },
+        Err(err) => ("error", None, Some(err.message.clone())),
+    };
     crate::model_sample_op::capture_model_sample_if_enabled(
         proto_label,
         &url,
@@ -426,13 +367,28 @@ pub async fn responses_codec_op(
         &body,
         crate::model_sample_op::ModelSampleResponse {
             status: status.as_u16(),
-            response_turn_state,
+            response_turn_state: response_turn_state.clone(),
             usage,
-            finish_reason: Some(finish_reason.to_string()),
-            error: None,
+            finish_reason: Some(finish_reason.into()),
+            error,
         },
     );
-    on_event(completed_ev);
+    match result {
+        Ok(events) => {
+            if let (Some(sid), Some(value)) = (sticky_id, response_turn_state) {
+                session.sticky = Some(TurnState {
+                    url,
+                    protocol: req.endpoint.protocol,
+                    model: req.endpoint.model.clone(),
+                    sid: sid.into(),
+                    explicit_session: req.session_id.is_some(),
+                    value,
+                });
+            }
+            events.into_iter().for_each(on_event);
+        }
+        Err(err) => crate::emit_error(err, on_event),
+    }
 }
 
 #[cfg(test)]

@@ -135,7 +135,7 @@ async fn run(window: usize, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Va
 }
 
 fn response(text: &str) -> Value {
-    json!({"output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
+    json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
 }
 
 #[tokio::test]
@@ -154,7 +154,7 @@ fn call(id: &str, name: &str, args: Value) -> Value {
 }
 
 fn work(step: usize) -> Value {
-    json!({"output":[
+    json!({"status":"completed","output":[
         {"type":"message","content":[{"type":"output_text","text":format!("START-{step}{}END-{step}", "历史".repeat(70_000))}]},
         call(&format!("a-{step}"), "read_file", json!({"path":"alpha.txt"})),
         call(&format!("b-{step}"), "read_file", json!({"path":"beta.txt"}))
@@ -172,7 +172,7 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
         if step <= 4 {
             work(step)
         } else {
-            json!({"output":[call("close","task.close",json!({"summary":"complete"}))]})
+            json!({"status":"completed","output":[call("close","task.close",json!({"summary":"complete"}))]})
         }
     })
     .await;
@@ -252,7 +252,7 @@ async fn handoff_retries_preserve_provider_identity_and_do_not_release_unfolded_
             } else if attempts == 0 {
                 work(1)
             } else {
-                json!({"output":[call("close","task.close",json!({"summary":"complete"}))]})
+                json!({"status":"completed","output":[call("close","task.close",json!({"summary":"complete"}))]})
             }
         })
         .await;
@@ -287,11 +287,11 @@ async fn handoff_survives_more_work_than_the_evidence_excerpt() {
         step += 1;
         match step {
             1 | 3 => work(step),
-            2 => json!({"output":[
+            2 => json!({"status":"completed","output":[
                 {"type":"message","content":[{"type":"output_text","text":"x".repeat(42000)}]},
                 call("middle","read_file",json!({"path":"alpha.txt"}))
             ]}),
-            _ => json!({"output":[call("close","task.close",json!({"summary":"complete"}))]}),
+            _ => json!({"status":"completed","output":[call("close","task.close",json!({"summary":"complete"}))]}),
         }
     })
     .await;

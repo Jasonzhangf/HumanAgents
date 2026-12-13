@@ -1,4 +1,3 @@
-use futures_util::StreamExt;
 use ha_types::{MessageRole, ModelEvent, ModelRequest};
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -258,75 +257,36 @@ pub async fn anthropic_codec_op(
         .to_string();
 
     if !content_type.contains("text/event-stream") {
-        let Ok(data) = resp.json::<Value>().await else {
-            on_event(ModelEvent::Error {
-                code: "provider.parse".into(),
-                message: "invalid JSON from /v1/messages".into(),
-                retryable: true,
-            });
-            return;
+        let result = match resp.json::<Value>().await {
+            Ok(data) => {
+                crate::stream_fold_op::fold_anthropic_json_response(&data, &wire_to_internal)
+            }
+            Err(e) => Err(crate::stream_fold_op::invalid(e.to_string())),
         };
-        for ev in crate::stream_fold_op::fold_anthropic_json_response(&data, &wire_to_internal) {
-            on_event(ev);
+        match result {
+            Ok(events) => events.into_iter().for_each(on_event),
+            Err(err) => crate::emit_error(err, on_event),
         }
         return;
     }
 
     let mut acc = crate::stream_fold_op::AnthropicStreamAccumulator::new();
-    let mut buf = String::new();
-    let chunk_idle_timeout = Duration::from_millis(
-        req.endpoint
-            .timeout_ms
-            .unwrap_or(90_000)
-            .clamp(50, 120_000),
-    );
-    let mut stream = resp.bytes_stream();
-
-    loop {
-        let next_chunk = match tokio::time::timeout(chunk_idle_timeout, stream.next()).await {
-            Ok(Some(res)) => res,
-            Ok(None) => break,
-            Err(_) => {
-                on_event(ModelEvent::Error {
-                    code: "provider.stream_idle_timeout".into(),
-                    message: format!(
-                        "Anthropic SSE stream idle timeout after {}s with no bytes received",
-                        chunk_idle_timeout.as_secs()
-                    ),
-                    retryable: true,
-                });
-                return;
-            }
-        };
-        let bytes = match next_chunk {
-            Ok(b) => b,
-            Err(err) => {
-                on_event(ModelEvent::Error {
-                    code: "provider.stream_error".into(),
-                    message: format!("Anthropic SSE stream read error: {err}"),
-                    retryable: true,
-                });
-                return;
-            }
-        };
-        buf.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf = buf[pos + 1..].to_string();
-            let Some(raw) = line.strip_prefix("data:").map(str::trim) else {
-                continue;
-            };
-            if raw.is_empty() || raw == "[DONE]" {
-                continue;
-            }
-            let Ok(evt) = serde_json::from_str::<Value>(raw) else {
-                continue;
-            };
-            for ev in acc.fold_sse_event(&evt, &wire_to_internal) {
-                on_event(ev);
-            }
+    let result = crate::read_sse(
+        resp,
+        req,
+        |raw| {
+            let evt = serde_json::from_str(raw)
+                .map_err(|e| crate::stream_fold_op::invalid(e.to_string()))?;
+            acc.fold_sse_event(&evt, &wire_to_internal)
+        },
+        &mut on_event,
+    )
+    .await;
+    match result.and_then(|events| Ok((events, acc.into_completed_event()?))) {
+        Ok((events, completed)) => {
+            events.into_iter().for_each(&mut on_event);
+            on_event(completed);
         }
+        Err(err) => crate::emit_error(err, on_event),
     }
-
-    on_event(acc.into_completed_event());
 }
