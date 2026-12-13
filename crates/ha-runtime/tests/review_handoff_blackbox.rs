@@ -371,3 +371,87 @@ async fn turn_end_reports_the_receiver_confirmed_by_the_handoff() {
         Some(explicit.as_str())
     );
 }
+
+// RCC reviewer wrote the authoritative report, then guessed a workspace path.
+// Keep that refusal and prove the same Reviewer can recover using its receipt.
+#[tokio::test]
+async fn rejected_review_recovers_with_exact_report_path_after_runtime_rebuild() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) { std::fs::remove_dir_all(&self.0).expect("remove review runtime"); }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!("ha-review-path-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let config = || resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
+    }));
+    let rt = KernelRuntime::new(config(), false);
+    let owner = "project:receipt:implicit";
+    let parent = task_create_op(&rt.store, TaskCreateInput {
+        title: "被审交付".into(), directive: "接收独立审查".into(),
+        project_id: Some("receipt".into()), creator_id: Some(owner.into()),
+        agent_key: Some(owner.into()), task_kind: Some(TaskKind::Work), ..Default::default()
+    }).unwrap();
+    let reviewer = task_create_op(&rt.store, TaskCreateInput {
+        title: "独立审查".into(), directive: "查证后交回".into(),
+        project_id: Some("receipt".into()), parent_task_id: Some(parent.task_id.clone()),
+        creator_id: Some(owner.into()), initial_owner: Some(owner.into()),
+        agent_key: Some(owner.into()), subagent_role: Some(SubagentRole::Reviewer),
+        task_kind: Some(TaskKind::Work), ..Default::default()
+    }).unwrap();
+    let written = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, owner, &ToolCall {
+        call_id: "write-report".into(), name: "review.write_report".into(),
+        arguments: args(json!({"content":"# Independent review\nGate 1: inspected real output, blocking behavior defect remains. Gate 2: delivery does not meet contract. Verdict: rejected."})),
+    }, &[]).await.unwrap();
+    assert!(written.ok, "{}", written.output);
+    let response: Value = serde_json::from_str(&written.output).unwrap();
+    let report_path = response["reportPath"].as_str().unwrap();
+    assert!(std::path::Path::new(report_path).is_absolute());
+    let events = rt.store.replay(&rt.store.journal_path(&reviewer.task_id));
+    let report_event = events.iter().find(|e| e.kind == "review.report_written").unwrap();
+    assert_eq!(report_event.data["reportPath"], report_path);
+    let version = report_event.data["reviewedDeliveryVersion"].as_u64().unwrap();
+    let end_args = |path: &str| args(json!({"outcome":"succeeded", "verdict":"rejected",
+        "deliveryOutcome":"rejected", "reportPath":path, "summary":"阻断缺陷已记录，交回修复"}));
+    let guessed = root.0.join("deliverables/inventory/review.md");
+    std::fs::create_dir_all(guessed.parent().unwrap()).unwrap();
+    std::fs::copy(report_path, &guessed).unwrap();
+    let mut wrong_paths = vec![guessed.to_string_lossy().into_owned(),
+        format!("reviews/{}", std::path::Path::new(report_path).file_name().unwrap().to_string_lossy())];
+    // Even a filesystem alias is not the original reportPath token returned by
+    // the tool. Confirm the macOS alias really names this same file first.
+    #[cfg(target_os = "macos")]
+    {
+        let alias = if report_path.starts_with("/var/") {
+            format!("/private{report_path}")
+        } else { report_path.replacen("/private/var/", "/var/", 1) };
+        assert_ne!(alias, report_path);
+        assert_eq!(std::fs::canonicalize(&alias).unwrap(), std::fs::canonicalize(report_path).unwrap());
+        wrong_paths.push(alias);
+    }
+    for path in wrong_paths {
+        let parent_before = rt.store.replay(&rt.store.journal_path(&parent.task_id)).len();
+        let refused = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, owner, &ToolCall {
+            call_id: "wrong-report".into(), name: "turn.end".into(), arguments: end_args(&path),
+        }, &[]).await.unwrap();
+        assert!(!refused.ok, "unexpected path accepted: {path}");
+        assert!(refused.output.contains(report_path), "must expose authoritative path: {}", refused.output);
+        assert_eq!(rt.store.replay(&rt.store.journal_path(&reviewer.task_id)).len(), events.len());
+        assert_eq!(rt.store.replay(&rt.store.journal_path(&parent.task_id)).len(), parent_before);
+        assert!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.is_empty());
+    }
+    drop(rt);
+    let rt = KernelRuntime::new(config(), false);
+    let fresh = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
+    let ended = rt.handle_kernel_tool(&reviewer.task_id, &fresh, owner, &ToolCall {
+        call_id: "correct-report".into(), name: "turn.end".into(), arguments: end_args(report_path),
+    }, &[]).await.unwrap();
+    assert!(ended.ok, "rejected verdict must return successfully: {}", ended.output);
+    let after = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
+    let receipt = after.review_receipts.last().unwrap();
+    assert_eq!(receipt.verdict, "rejected");
+    assert_eq!(receipt.reviewed_delivery_version, Some(version));
+    assert_ne!(after.stage, Some(ha_types::TaskStage::Closed));
+    assert_eq!(rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap().delivery_outcome,
+        Some(ha_types::DeliveryOutcome::Rejected));
+}

@@ -24,6 +24,7 @@ fn compiled_roles_allow_one_worker_without_weakening_delivery_acceptance() {
     for clause in ["Result Correctness", "Plan Conformance", "review.write_report", "reviewedDeliveryVersion"] {
         assert!(reviewer.contains(clause));
     }
+    assert!(reviewer.contains("Copy the exact `reportPath` returned by `review.write_report`"));
 
     let scheduling = ha_config::builtin_skill_for_role("concurrent-dag-scheduling", ConsoleAgentRole::Implicit);
     assert!(scheduling.contains("单一可执行交付"));
