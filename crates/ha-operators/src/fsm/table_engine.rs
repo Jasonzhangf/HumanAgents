@@ -94,12 +94,10 @@ where
         if !all_ops.contains(&rule.op) {
             return Err(format!("rule[{idx}]: unregistered op {:?}", rule.op));
         }
-        if !table_is_op_enabled(rule.from, rule.op, rules) {
-            return Err(format!(
-                "rule[{idx}]: duplicate transition key ({:?}, {:?})",
-                rule.from, rule.op
-            ));
-        }
+        appsdk_table_engine::find_rule(&rules[..=idx], |previous| {
+            previous.from == rule.from && previous.op == rule.op
+        })
+        .map_err(str::to_owned)?;
     }
     Ok(())
 }

@@ -426,6 +426,8 @@ async fn blackbox_bug_update_cannot_orphan_active_work() {
         .await
         .unwrap();
     let bug_id = created["bug"]["bugId"].as_str().unwrap().to_string();
+    let project_id = created["bug"]["projectId"].as_str().unwrap();
+    let _ = rt.pause_project(project_id).await;
     let dispatched: Value = client
         .post(format!("{base}/api/op/bug/{bug_id}"))
         .json(&json!({"op": "dispatch_ticket"}))
@@ -436,10 +438,19 @@ async fn blackbox_bug_update_cannot_orphan_active_work() {
         .await
         .unwrap();
     assert_eq!(dispatched["dispatchedCount"], 1, "{dispatched}");
-    assert!(rt
+    let active_task = rt
         .list_tasks(None)
-        .iter()
-        .any(|task| task.snapshot.bug_ids.contains(&bug_id)));
+        .into_iter()
+        .find(|task| task.snapshot.bug_ids.contains(&bug_id))
+        .expect("dispatch must create a task linked to the Bug");
+    assert!(
+        !active_task.snapshot.archived
+            && active_task.snapshot.stage != Some(ha_types::TaskStage::Closed)
+            && active_task.snapshot.status.is_live(),
+        "the regression requires active linked work: {:?}",
+        active_task.snapshot.status
+    );
+    let journal_before_rejected_update = fs::read(dir.join("bugs.jsonl")).unwrap();
 
     let update = client
         .post(format!("{base}/api/op/bug/{bug_id}"))
@@ -449,6 +460,11 @@ async fn blackbox_bug_update_cannot_orphan_active_work() {
         .unwrap();
     assert_eq!(update.status(), reqwest::StatusCode::BAD_REQUEST);
     assert_eq!(rt.get_bug(&bug_id).unwrap().status, ha_types::BugStatus::InProgress);
+    assert_eq!(
+        fs::read(dir.join("bugs.jsonl")).unwrap(),
+        journal_before_rejected_update,
+        "a rejected update must not append a Bug journal event"
+    );
 
     handle.abort();
     let _ = fs::remove_dir_all(&dir);

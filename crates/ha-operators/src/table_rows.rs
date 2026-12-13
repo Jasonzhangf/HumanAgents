@@ -3,9 +3,16 @@
 use appsdk_table_engine::{decide, find_rule, Mode};
 
 pub(crate) fn select<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> Option<&R> {
-    // Infallible projections of fixed domain tables only. Fallible policies
-    // and journal writes use find_rule directly and propagate its error.
-    find_rule(rows, accepts).expect("ambiguous domain table")
+    // The projection API has no error channel, so ambiguity rejects selection as no row.
+    try_select(rows, accepts).unwrap_or(None)
+}
+
+/// Selects one row and preserves the shared engine's ambiguity error for fallible decisions.
+pub(crate) fn try_select<R>(
+    rows: &[R],
+    accepts: impl Fn(&R) -> bool,
+) -> Result<Option<&R>, &'static str> {
+    find_rule(rows, accepts)
 }
 
 // v1's projection lifetime is independent of the input borrow. Passing a

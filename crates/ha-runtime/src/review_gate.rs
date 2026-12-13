@@ -606,11 +606,24 @@ impl KernelRuntime {
             });
         let requires_engineering_review =
             !matches!(dispatch_review_policy, DispatchReviewPolicy::Exempt);
+        let remote_receipt = rec.remote_report_idempotency_key.is_some()
+            && rec.assignee_agent_key.starts_with("remote:");
+        let remote_receipt_project_id = remote_receipt.then(|| {
+            self.read_cluster()
+                .remote_tickets
+                .get(&rec.ticket_id)
+                .map(|ticket| ticket.project_id.clone())
+        }).flatten();
 
         let (linked_snap, has_live_children_or_delegations) = if !requires_engineering_review
             && explicit_outcome.is_none()
             && consumer == ha_operators::review_op::AcceptanceConsumer::SystemReconcile
         {
+            (None, false)
+        } else if remote_receipt {
+            // `linked_task_id` carries the executor's task identity for remote proof. It belongs
+            // to the peer's Journal and may collide with a local Task ID, so never resolve it in
+            // the issuer's task graph.
             (None, false)
         } else {
             let st = self.read_state();
@@ -646,9 +659,6 @@ impl KernelRuntime {
         let has_code_or_file_changes = linked_snap
             .as_ref()
             .is_some_and(Self::snapshot_has_file_changes);
-        let remote_receipt = rec.remote_report_idempotency_key.is_some()
-            && rec.assignee_agent_key.starts_with("remote:")
-            && linked_snap.is_none();
 
         // A Ticket may already contain a staged copy when a subsequent write
         // failed. Only a receipt present on its reviewed task is authoritative.
@@ -656,11 +666,26 @@ impl KernelRuntime {
         let receipts_source: &[ha_types::ReviewReceipt] = match linked_snap.as_ref() {
             Some(s) if !s.review_receipts.is_empty() => &s.review_receipts,
             _ => {
-                confirmed = rec.review_receipts.iter().filter(|r| {
-                    r.reviewed_task_id.as_deref()
-                        .and_then(|id| self.store.rebuild_task_snapshot(id))
-                        .is_some_and(|parent| parent.review_receipts.contains(r))
-                }).cloned().collect::<Vec<_>>();
+                confirmed = if remote_receipt {
+                    rec.review_receipts.iter().filter(|receipt| {
+                        remote_receipt_project_id.as_deref().is_some_and(|project_id| {
+                            ha_operators::review_op::adjudicate_remote_engineering_delivery(
+                                &rec.kind,
+                                project_id,
+                                rec.remote_delivery_outcome,
+                                rec.remote_delivery_proof.as_ref(),
+                                Some(receipt),
+                            )
+                            .is_ok()
+                        })
+                    }).cloned().collect::<Vec<_>>()
+                } else {
+                    rec.review_receipts.iter().filter(|r| {
+                        r.reviewed_task_id.as_deref()
+                            .and_then(|id| self.store.rebuild_task_snapshot(id))
+                            .is_some_and(|parent| parent.review_receipts.contains(r))
+                    }).cloned().collect::<Vec<_>>()
+                };
                 &confirmed
             }
         };

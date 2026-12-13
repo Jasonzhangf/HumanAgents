@@ -18,7 +18,7 @@ async fn spawn_scripted_responses_sse_server(
 ) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let round = Arc::new(AtomicUsize::new(0));
+    let task_round = Arc::new(AtomicUsize::new(0));
     let seen_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let seen_clone = Arc::clone(&seen_bodies);
 
@@ -27,7 +27,7 @@ async fn spawn_scripted_responses_sse_server(
             let Ok((mut socket, _)) = listener.accept().await else {
                 break;
             };
-            let r = round.fetch_add(1, Ordering::SeqCst);
+            let task_round = Arc::clone(&task_round);
             let seen = Arc::clone(&seen_clone);
             let sticky = Arc::clone(&sticky_round);
             let fa = file_a.clone();
@@ -52,9 +52,6 @@ async fn spawn_scripted_responses_sse_server(
                             let hdr = String::from_utf8_lossy(&buf[..pos]);
                             for line in hdr.lines() {
                                 if let Some((k, v)) = line.split_once(':') {
-                                    if k.eq_ignore_ascii_case("x-codex-turn-state") && v.trim() == "step-one" {
-                                        sticky.store(r + 1, Ordering::SeqCst);
-                                    }
                                     if k.eq_ignore_ascii_case("content-length") {
                                         content_len = v.trim().parse().unwrap_or(0);
                                     }
@@ -68,10 +65,28 @@ async fn spawn_scripted_responses_sse_server(
                         }
                     }
                 }
+                let mut task_request_round = None;
                 if let Some(hend) = header_end {
                     let body = String::from_utf8_lossy(&buf[hend..]).to_string();
+                    if body.contains("KEEP-THIS-DECISION") {
+                        let request_round = task_round.fetch_add(1, Ordering::SeqCst);
+                        task_request_round = Some(request_round);
+                        if String::from_utf8_lossy(&buf[..hend])
+                            .lines()
+                            .any(|line| line.eq_ignore_ascii_case("x-codex-turn-state: step-one"))
+                        {
+                            sticky.store(request_round + 1, Ordering::SeqCst);
+                        }
+                    }
                     seen.lock().unwrap().push(body);
                 }
+
+                let Some(r) = task_request_round else {
+                    let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    return;
+                };
 
                 if r < 4 {
                     let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";

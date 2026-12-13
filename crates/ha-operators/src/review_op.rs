@@ -8,7 +8,7 @@ use ha_types::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use crate::table_rows::{matching, ordered, select};
+use crate::table_rows::{ordered, select, try_select};
 
 /// Minimum byte length of a real standalone Markdown review report file (rejects empty/stub files).
 pub const MIN_REVIEW_REPORT_BYTES: usize = 30;
@@ -1213,23 +1213,11 @@ const REVIEW_RECEIPT_OUTCOME_TABLE: &[(&str, bool)] =
     &[("succeeded", true), ("failed", false), ("stopped", false)];
 
 fn review_receipt_outcome_is_issuable(outcome: &str) -> Result<Option<bool>, String> {
-    if matching(REVIEW_RECEIPT_OUTCOME_TABLE, |(candidate, _)| {
+    try_select(REVIEW_RECEIPT_OUTCOME_TABLE, |(candidate, _)| {
         *candidate == outcome
     })
-    .take(2)
-    .count()
-        > 1
-    {
-        return Err(format!(
-            "REVIEW_RECEIPT_OUTCOME_TABLE decision rejected: multiple rows match `{outcome}`"
-        ));
-    }
-    Ok(
-        select(REVIEW_RECEIPT_OUTCOME_TABLE, |(candidate, _)| {
-            *candidate == outcome
-        })
-        .map(|(_, issuable)| *issuable),
-    )
+    .map(|row| row.map(|(_, issuable)| *issuable))
+    .map_err(str::to_owned)
 }
 
 /// Resolves a structured verdict only for outcomes allowed by the receipt issuance table.
@@ -1244,23 +1232,11 @@ pub fn resolve_review_verdict(
         return Ok(None);
     };
     let lower = raw.to_ascii_lowercase();
-    if matching(REVIEW_VERDICT_SYNONYM_TABLE, |(synonyms, _)| {
+    try_select(REVIEW_VERDICT_SYNONYM_TABLE, |(synonyms, _)| {
         synonyms.contains(&lower.as_str())
     })
-    .take(2)
-    .count()
-        > 1
-    {
-        return Err(format!(
-            "REVIEW_VERDICT_SYNONYM_TABLE decision rejected: multiple rows match `{lower}`"
-        ));
-    }
-    Ok(
-        select(REVIEW_VERDICT_SYNONYM_TABLE, |(synonyms, _)| {
-            synonyms.contains(&lower.as_str())
-        })
-        .map(|(_, canonical)| *canonical),
-    )
+    .map(|row| row.map(|(_, canonical)| *canonical))
+    .map_err(str::to_owned)
 }
 
 /// Pure operator that builds an unforgeable runtime `ReviewReceipt` from a completed reviewer task,
@@ -1339,13 +1315,11 @@ mod tests {
     #[test]
     fn shared_select_rejects_missing_and_ambiguous_policy_rows() {
         let rows = [("same", 1), ("same", 2)];
+        assert_eq!(try_select(&rows, |row| row.0 == "absent"), Ok(None));
+        assert_eq!(select(&rows, |row| row.0 == "same"), None);
         assert_eq!(
-            select(&rows, |row| row.0 == "absent"),
-            None
-        );
-        assert_eq!(
-            select(&rows, |row| row.0 == "same"),
-            None
+            try_select(&rows, |row| row.0 == "same").unwrap_err(),
+            "TABLE_RULE_AMBIGUOUS"
         );
     }
 

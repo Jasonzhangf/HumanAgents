@@ -329,7 +329,14 @@ impl KernelRuntime {
         discard: bool,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        let Some(existing) = self.get_bug(bug_id) else {
+        // Status writes must be adjudicated against the journal's persisted state. The
+        // projected `get_bug` view may reconcile an orphaned in-progress record to an idle
+        // display status, but that projection is not authority to admit an ordinary update.
+        let Some(existing) = self
+            .list_bugs_raw(None, None, true)
+            .into_iter()
+            .find(|bug| bug.bug_id.eq_ignore_ascii_case(bug_id.trim()))
+        else {
             return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::ResourceNotFound,
                 &format!("bug not found: {bug_id}"),
@@ -1743,24 +1750,41 @@ mod tests {
                 .collect(),
             )
             .unwrap();
-        for event in ["first persisted reopen", "duplicate persisted reopen"] {
-            restarted
-                .store
-                .append(
-                    &path,
-                    "bug.reopened",
-                    [
-                        ("bugId".to_string(), json!(bug.bug_id)),
-                        ("reason".to_string(), json!(event)),
-                    ]
-                    .into_iter()
-                    .collect(),
-                )
-                .unwrap();
-        }
+        restarted
+            .store
+            .append(
+                &path,
+                "bug.reopened",
+                [
+                    ("bugId".to_string(), json!(bug.bug_id)),
+                    ("reason".to_string(), json!("first persisted reopen")),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+        let second_reopen = KernelRuntime::new(cfg.clone(), true)
+            .get_bug(&bug.bug_id)
+            .unwrap();
+        assert_eq!(second_reopen.status, BugStatus::Reopened);
+        assert_eq!(second_reopen.reopen_count, 2);
+
+        restarted
+            .store
+            .append(
+                &path,
+                "bug.reopened",
+                [
+                    ("bugId".to_string(), json!(bug.bug_id)),
+                    ("reason".to_string(), json!("duplicate persisted reopen")),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
         let replayed_reopens = KernelRuntime::new(cfg, true).get_bug(&bug.bug_id).unwrap();
         assert_eq!(replayed_reopens.status, BugStatus::Reopened);
-        assert_eq!(replayed_reopens.reopen_count, 1);
+        assert_eq!(replayed_reopens.reopen_count, 2);
         assert!(replayed_reopens
             .evidence
             .iter()

@@ -95,12 +95,9 @@ pub fn fold_bug_journal(
                             rec.reopened_at = Some(e.ts.clone());
                         }
                         if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
-                            let tag = if newly_reopened {
-                                format!("[Reopen #{}] {}", rec.reopen_count, reason.trim())
-                            } else {
-                                reason.trim().to_string()
-                            };
-                            rec.evidence.push(tag);
+                            // Replay preserves the exact persisted reason. The event already
+                            // records its reopen sequence through status and reopen_count.
+                            rec.evidence.push(reason.trim().to_string());
                         }
                         if let Some(ev) = str_f("evidence").filter(|s| !s.trim().is_empty()) {
                             rec.evidence.push(ev.trim().to_string());
