@@ -20,7 +20,7 @@ impl Drop for Root {
 }
 
 fn response(text: &str) -> Value {
-    json!({"output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
+    json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":text}]}]})
 }
 
 fn call(id: &str, name: &str, args: Value) -> Value {
@@ -135,7 +135,7 @@ async fn run_with_first_reply(
 }
 
 fn close() -> Value {
-    json!({"output":[call("close","task.close",json!({"summary":"done"}))]})
+    json!({"status":"completed","output":[call("close","task.close",json!({"summary":"done"}))]})
 }
 
 fn count(request: &Value, text: &str) -> usize {
@@ -188,7 +188,7 @@ async fn exit_prompt_skips_fold_survives_transport_retry_and_expires_on_response
         response("handoff"),
         Value::Null,
         response(""),
-        json!({"output":[call("read","read_file",json!({"path":"missing"}))]}),
+        json!({"status":"completed","output":[call("read","read_file",json!({"path":"missing"}))]}),
         close(),
     ])
     .await;
@@ -240,8 +240,8 @@ async fn tool_failure_prompt_stays_out_of_warm_history_and_keeps_pairs() {
         panic!("expected breaker reminder")
     };
     let (requests, snapshots) = run(vec![
-        json!({"output":calls}),
-        json!({"output":[call("again","read_file",json!({"path":"another"}))]}),
+        json!({"status":"completed","output":calls}),
+        json!({"status":"completed","output":[call("again","read_file",json!({"path":"another"}))]}),
         close(),
     ])
     .await;
