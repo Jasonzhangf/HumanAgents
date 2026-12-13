@@ -34,8 +34,9 @@ impl KernelRuntime {
         session_id: Option<String>,
         debug_path: PathBuf,
         role: ConsoleAgentRole,
-        journal_len_at_start: usize,
+        layout: super::super::context::TurnLayout,
     ) -> Vec<ModelMessage> {
+        let journal_len_at_start = layout.journal_len;
         let tools = &tool_policy.tools;
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut turn_tool_trace: Vec<String> = Vec::new();
@@ -43,7 +44,6 @@ impl KernelRuntime {
         let mut last_clock_at = std::time::Instant::now();
         let mut empty_nudge_count: u8 = 0;
         let mut authority_nudge_count: u8 = 0;
-        let mut live_compactions: u8 = 0;
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
 
@@ -70,6 +70,7 @@ impl KernelRuntime {
             let mut call_latency_ms: u64 = 0;
             let mut model_ok: Option<ModelAttemptSuccess> = None;
             let mut model_err: Option<RetryError> = None;
+            let mut prepared = None;
             let mut reached_exit = false;
 
             for _ in 0..LIVE_STREAM_STEP_DAG.nodes.len() {
@@ -131,29 +132,44 @@ impl KernelRuntime {
                             });
                             last_clock_at = std::time::Instant::now();
                         }
-                        (messages, live_compactions) = self
-                            .compact_turn_context(
-                                task_id,
-                                snap,
-                                &endpoint,
-                                tools,
-                                &cache_key,
-                                &session_id,
-                                messages,
-                                live_compactions,
-                            )
-                            .await;
-                        Some(LiveStreamStepBranch::Next)
-                    }
-                    LiveStreamStepNode::InvokeModelWithRetry => {
-                        let req = ModelRequest {
+                        let mut req = ModelRequest {
                             endpoint: endpoint.clone(),
-                            messages: messages.clone(),
+                            messages: std::mem::take(&mut messages),
                             tools: tools.clone(),
                             stream: true,
                             cache_key: cache_key.clone(),
                             session_id: session_id.clone(),
                         };
+                        let result = self.compact_turn_context(task_id, snap, &layout, &mut req).await;
+                        match result {
+                            Ok(()) => {
+                                messages = req.messages.clone();
+                                prepared = Some(req);
+                                Some(LiveStreamStepBranch::Next)
+                            }
+                            Err(reason) => {
+                                // A local window rejection is not a provider outage.
+                                messages = req.messages;
+                                let failure = BTreeMap::from([
+                                    ("code".into(), json!("context.budget")),
+                                    ("message".into(), json!(reason)),
+                                    ("retryable".into(), json!(false)),
+                                ]);
+                                if let Err(err) = self.store.append(
+                                    &self.store.journal_path(task_id), "task.failed", failure,
+                                ) {
+                                    eprintln!("context.budget {task_id}: {reason}, journal: {err}");
+                                }
+                                self.ensure_terminal_checkpoint_and_summary(
+                                    task_id, "failed", Some(&reason), "上下文预算检查", &turn_file_changes,
+                                );
+                                step_flow = ControlFlow::Break(());
+                                Some(LiveStreamStepBranch::BudgetRejected)
+                            }
+                        }
+                    }
+                    LiveStreamStepNode::InvokeModelWithRetry => {
+                        let req = prepared.take().expect("only an admitted request reaches invoke");
                         let call_started = std::time::Instant::now();
                         match self
                             .invoke_stream_step_with_retry(task_id, req, used_failover, abort_rx)

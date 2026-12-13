@@ -485,6 +485,9 @@ mod tests {
 
         // Simulate Explicit finishing Turn 1 via task.close(outcome="succeeded")
         let _ = task_close_op(&rt.store, &tid, &explicit_key, &[ha_types::TaskAuthorityRole::Admin], "succeeded", Some("第一轮完成")).unwrap();
+        let frozen_system = KernelRuntime::assemble_static_prompt_for_role(
+            ConsoleAgentRole::Explicit, None, main_snap.workspace_cwd.as_deref(),
+        );
         let warm_ctx = crate::LiveTurnContext {
             holder: explicit_key.clone(),
             role: ConsoleAgentRole::Explicit,
@@ -494,7 +497,7 @@ mod tests {
             messages: vec![
                 ModelMessage {
                     role: MessageRole::System,
-                    content: "WARM_EXPLICIT_STATIC_SYS_PREFIX".into(),
+                    content: frozen_system.clone(),
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
@@ -546,7 +549,7 @@ mod tests {
         );
         assert_eq!(
             assembled[0].content,
-            "WARM_EXPLICIT_STATIC_SYS_PREFIX",
+            frozen_system,
             "reopened Explicit Main Session MUST resume warm KV-cache prefix instead of rebuilding cold"
         );
         assert!(
@@ -555,6 +558,9 @@ mod tests {
                 .any(|m| m.content.contains("继续分析缓存命中率")),
             "follow-up user input must be appended cleanly at the tail of the warm prefix"
         );
+
+        assert!(!assembled.iter().any(|m| m.role == MessageRole::Assistant && m.content == "第一轮回复"));
+        assert!(assembled.iter().any(|m| m.content.contains(&reused.checkpoints.last().unwrap().checkpoint_id)));
 
         // By contrast, a dedicated `:implicit` worker task ending in Succeeded MUST still clear disk context
         let imp_snap = rt

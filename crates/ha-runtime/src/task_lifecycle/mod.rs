@@ -521,6 +521,9 @@ mod sese_sched_recovery_ticket_regression_tests {
         )
         .unwrap();
 
+        let frozen_system = KernelRuntime::assemble_static_prompt_for_role(
+            ConsoleAgentRole::Explicit, None, main.workspace_cwd.as_deref(),
+        );
         let warm_ctx = crate::LiveTurnContext {
             holder: explicit_key.clone(),
             role: ConsoleAgentRole::Explicit,
@@ -530,7 +533,7 @@ mod sese_sched_recovery_ticket_regression_tests {
             messages: vec![
                 ha_types::ModelMessage {
                     role: ha_types::MessageRole::System,
-                    content: "STATIC_SYS_PREFIX".into(),
+                    content: frozen_system.clone(),
                     images: vec![],
                     tool_calls: vec![],
                     tool_call_id: None,
@@ -576,7 +579,7 @@ mod sese_sched_recovery_ticket_regression_tests {
             &explicit_key,
             ConsoleAgentRole::Explicit,
         );
-        assert_eq!(assembled[0].content, "STATIC_SYS_PREFIX");
+        assert_eq!(assembled[0].content, frozen_system);
         let joined = assembled
             .iter()
             .map(|m| m.content.as_str())

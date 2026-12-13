@@ -1119,6 +1119,7 @@ pub enum LiveStreamStepNode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveStreamStepBranch {
+    BudgetRejected,
     Aborted,
     HandledByAgy,
     HttpStream,
@@ -1183,6 +1184,12 @@ pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranc
             LiveStreamStepBranch::HttpStream,
             LiveStreamStepNode::PrepareClockAndCompaction,
             "进入 HTTP SSE 流式单步",
+        ),
+        DagEdge::new(
+            LiveStreamStepNode::PrepareClockAndCompaction,
+            LiveStreamStepBranch::BudgetRejected,
+            LiveStreamStepNode::FinalizeStreamStep,
+            "请求无法在上下文预算内安全发送，保留失败原因并收口",
         ),
         DagEdge::new(
             LiveStreamStepNode::PrepareClockAndCompaction,

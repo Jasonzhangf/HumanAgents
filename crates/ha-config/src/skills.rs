@@ -114,25 +114,42 @@ pub fn install_builtin_skills(data_root: &Path) {
     }
 }
 
+pub struct PromptProfile {
+    pub id: &'static str,
+    pub prompt: &'static str,
+    role: Option<ConsoleAgentRole>,
+    subagent: Option<ha_types::SubagentRole>,
+    pub shared_subagent_cache: bool,
+    pub manager_diagnosis: bool,
+}
+
+use ha_types::SubagentRole;
+
+// @table:decisions object=PromptProfile module=config kind=context
+const PROMPT_PROFILES: &[PromptProfile] = &[
+    PromptProfile { id: "ceo", prompt: COMPILED_PROMPT_CEO, role: Some(ConsoleAgentRole::Ceo), subagent: None, shared_subagent_cache: false, manager_diagnosis: true },
+    PromptProfile { id: "explicit", prompt: COMPILED_PROMPT_EXPLICIT, role: Some(ConsoleAgentRole::Explicit), subagent: None, shared_subagent_cache: false, manager_diagnosis: true },
+    PromptProfile { id: "implicit", prompt: COMPILED_PROMPT_IMPLICIT, role: Some(ConsoleAgentRole::Implicit), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
+    PromptProfile { id: "memory", prompt: COMPILED_PROMPT_MEMORY, role: Some(ConsoleAgentRole::Memory), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
+    PromptProfile { id: "patrol", prompt: COMPILED_PROMPT_PATROL, role: Some(ConsoleAgentRole::Patrol), subagent: None, shared_subagent_cache: false, manager_diagnosis: false },
+    PromptProfile { id: "auditor", prompt: COMPILED_PROMPT_AUDITOR, role: Some(ConsoleAgentRole::Auditor), subagent: Some(SubagentRole::Auditor), shared_subagent_cache: true, manager_diagnosis: false },
+    PromptProfile { id: "planner", prompt: COMPILED_PROMPT_PLANNER, role: None, subagent: Some(SubagentRole::Planner), shared_subagent_cache: true, manager_diagnosis: false },
+    PromptProfile { id: "worker", prompt: COMPILED_PROMPT_WORKER, role: None, subagent: Some(SubagentRole::Worker), shared_subagent_cache: false, manager_diagnosis: false },
+    PromptProfile { id: "reviewer", prompt: COMPILED_PROMPT_REVIEWER, role: None, subagent: Some(SubagentRole::Reviewer), shared_subagent_cache: true, manager_diagnosis: false },
+];
+
+pub fn prompt_profile(role: ConsoleAgentRole, subagent: Option<SubagentRole>) -> &'static PromptProfile {
+    PROMPT_PROFILES.iter().find(|p| match subagent {
+        Some(_) => p.subagent == subagent,
+        None => p.role == Some(role),
+    }).expect("every supported agent must have a compiled prompt")
+}
+
 pub fn routed_skills_for_agent(
     role: ConsoleAgentRole,
-    subagent_role: Option<ha_types::SubagentRole>,
+    subagent_role: Option<SubagentRole>,
 ) -> Option<&'static [&'static str]> {
-    let role_id = match subagent_role {
-        Some(ha_types::SubagentRole::Auditor) => "auditor",
-        Some(ha_types::SubagentRole::Planner) => "planner",
-        Some(ha_types::SubagentRole::Worker) => "worker",
-        Some(ha_types::SubagentRole::Reviewer) => "reviewer",
-        None => match role {
-            ConsoleAgentRole::Ceo => "ceo",
-            ConsoleAgentRole::Explicit => "explicit",
-            ConsoleAgentRole::Implicit => "implicit",
-            ConsoleAgentRole::Memory => "memory",
-            ConsoleAgentRole::Patrol => "patrol",
-            ConsoleAgentRole::Auditor => "auditor",
-        },
-    };
-    crate::prompt_table::routed_skills_for_role(role_id)
+    crate::prompt_table::routed_skills_for_role(prompt_profile(role, subagent_role).id)
 }
 
 const COMPILED_PROMPT_CEO: &str =
@@ -179,33 +196,11 @@ const BUILTIN_SKILL_SKILL_CREATOR: &str = include_str!("../skills/skill-creator/
 const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
 
 pub fn compiled_role_prompt(role_id: &str) -> Option<&'static str> {
-    match role_id {
-        "ceo" => Some(COMPILED_PROMPT_CEO),
-        "explicit" => Some(COMPILED_PROMPT_EXPLICIT),
-        "implicit" => Some(COMPILED_PROMPT_IMPLICIT),
-        "memory" => Some(COMPILED_PROMPT_MEMORY),
-        "patrol" => Some(COMPILED_PROMPT_PATROL),
-        "auditor" => Some(COMPILED_PROMPT_AUDITOR),
-        "planner" => Some(COMPILED_PROMPT_PLANNER),
-        "worker" => Some(COMPILED_PROMPT_WORKER),
-        "reviewer" => Some(COMPILED_PROMPT_REVIEWER),
-        _ => None,
-    }
+    PROMPT_PROFILES.iter().find(|p| p.id == role_id).map(|p| p.prompt)
 }
 
 pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
-    let role_id = match role {
-        ConsoleAgentRole::Ceo => "ceo",
-        ConsoleAgentRole::Explicit => "explicit",
-        ConsoleAgentRole::Implicit => "implicit",
-        ConsoleAgentRole::Memory => "memory",
-        ConsoleAgentRole::Patrol => "patrol",
-        ConsoleAgentRole::Auditor => "auditor",
-    };
-    compiled_role_prompt(role_id)
-        .unwrap_or(COMPILED_PROMPT_EXPLICIT)
-        .trim()
-        .to_string()
+    prompt_profile(role, None).prompt.trim().to_owned()
 }
 
 pub fn auditor_system_prompt() -> String {
@@ -225,14 +220,7 @@ pub fn reviewer_system_prompt() -> String {
 }
 
 pub fn builtin_skill_for_role(skill_name: &str, role: ConsoleAgentRole) -> &'static str {
-    let role_id = match role {
-        ConsoleAgentRole::Ceo => "ceo",
-        ConsoleAgentRole::Explicit => "explicit",
-        ConsoleAgentRole::Implicit => "implicit",
-        ConsoleAgentRole::Memory => "memory",
-        ConsoleAgentRole::Patrol => "patrol",
-        ConsoleAgentRole::Auditor => "auditor",
-    };
+    let role_id = prompt_profile(role, None).id;
     if let Some(rule) = crate::prompt_table::SKILL_ROLE_VARIANT_TABLE
         .iter()
         .find(|r| r.skill_name == skill_name && r.role_id == role_id)

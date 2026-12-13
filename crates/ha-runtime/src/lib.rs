@@ -2297,22 +2297,12 @@ mod tests {
         );
 
         // (b2) Live-resume turn whose persisted window starts BEFORE the refusal.
-        let live_messages = vec![
-            ha_types::ModelMessage {
-                role: MessageRole::System,
-                content: "SYS_PREFIX".into(),
-                images: vec![],
-                tool_calls: vec![],
-                tool_call_id: None,
-            },
-            ha_types::ModelMessage {
-                role: MessageRole::User,
-                content: original.into(),
-                images: vec![],
-                tool_calls: vec![],
-                tool_call_id: None,
-            },
-        ];
+        let directive_at = fresh_msgs.iter().position(|m| m.content == original).unwrap();
+        let mut live_messages = fresh_msgs[..=directive_at].to_vec();
+        live_messages.push(ha_types::ModelMessage {
+            role: MessageRole::Assistant, content: "unfinished work".into(),
+            images: vec![], tool_calls: vec![], tool_call_id: None,
+        });
         let save_live = |seen: usize| {
             rt.save_live_turn_context(
                 &tid,
@@ -2329,11 +2319,11 @@ mod tests {
         save_live(live_seen);
         let (resumed_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
         assert!(
-            resumed_msgs.iter().any(|m| m.content == "SYS_PREFIX"),
+            resumed_msgs.starts_with(&live_messages),
             "the live-resume path must be the one exercised here"
         );
         assert_eq!(
-            resumed_msgs[0].content, "SYS_PREFIX",
+            resumed_msgs[0].content, fresh_msgs[0].content,
             "the reused KV-cache prefix stays byte-identical"
         );
         let resumed = joined(&resumed_msgs);
@@ -2357,9 +2347,10 @@ mod tests {
         save_live(seen_after_refusal);
         let (late_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
         assert_eq!(
-            late_msgs[0].content, "SYS_PREFIX",
+            late_msgs[0].content, fresh_msgs[0].content,
             "the real-ordering case must still be the live-resume path"
         );
+        assert!(late_msgs.starts_with(&live_messages));
         let late = joined(&late_msgs);
         assert!(
             late.contains(notice.as_str()),

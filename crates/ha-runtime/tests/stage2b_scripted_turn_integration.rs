@@ -143,11 +143,18 @@ async fn spawn_scripted_responses_sse_server(
 
 #[tokio::test]
 async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_state() {
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
     let dir = std::env::temp_dir().join(format!(
         "ha-stage2b-scripted-turn-{}",
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = Cleanup(dir.clone());
     let file_a = dir.join("alpha.txt");
     let file_b = dir.join("beta.txt");
     std::fs::write(&file_a, "ALPHA_CONTENT_2B").unwrap();
@@ -166,7 +173,8 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         model: Some("gpt-test-scripted".into()),
         ..Default::default()
     }));
-    let rt = KernelRuntime::new(cfg.clone(), false);
+    // The fixture drives the only scheduled task. Boot patrol must not consume scripted responses.
+    let rt = KernelRuntime::new(cfg.clone(), true);
     let ws = rt.create_workspace("ws-scripted", dir.to_str().unwrap());
     let proj_id = ws.projects[0].id.clone();
     let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
@@ -200,11 +208,58 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
                 workspace_cwd: Some(dir.display().to_string()),
                 ..Default::default()
             },
-            true,
+            false,
             CreateTrustLevel::Internal,
         )
         .unwrap();
     let task_id = created.snapshot.task_id.clone();
+    // Only the size of the old evidence forces a fold. No pre-seeded fold event.
+    let path = rt.store.journal_path(&task_id);
+    for n in 1..=350 {
+        let evidence = if n <= 250 {
+            "历史记录".repeat(250)
+        } else {
+            String::new()
+        };
+        rt.store
+            .append(
+                &path,
+                "checkpoint",
+                [
+                    ("checkpointId".into(), json!(format!("wire-{n}"))),
+                    ("summary".into(), json!(format!("history-{n}!"))),
+                    ("detail".into(), json!(format!("proof-{n}!{evidence}"))),
+                    ("outcome".into(), json!("succeeded")),
+                    ("turnCount".into(), json!(n)),
+                ]
+                .into(),
+            )
+            .unwrap();
+    }
+    rt.store
+        .append(
+            &path,
+            "task.input",
+            [
+                ("source".into(), json!("user")),
+                ("text".into(), json!("KEEP-THIS-DECISION")),
+            ]
+            .into(),
+        )
+        .unwrap();
+    for _ in 0..9 {
+        rt.store
+            .append(
+                &path,
+                "task.stall_self_wake",
+                [("nudge".into(), json!("wake"))].into(),
+            )
+            .unwrap();
+    }
+    rt.store
+        .append(&path, "task.reopened", Default::default())
+        .unwrap();
+    rt.enqueue(&task_id).unwrap();
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     let result = loop {
@@ -228,8 +283,10 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
     assert!(
-        matches!(result.snapshot.status, TaskStatus::Succeeded | TaskStatus::Waiting)
-            || result.snapshot.stage == Some(TaskStage::ReadyForReview),
+        matches!(
+            result.snapshot.status,
+            TaskStatus::Succeeded | TaskStatus::Waiting
+        ) || result.snapshot.stage == Some(TaskStage::ReadyForReview),
         "unexpected final status={:?} stage={:?}",
         result.snapshot.status,
         result.snapshot.stage
@@ -243,6 +300,21 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         bodies.len()
     );
     let round2_body = &bodies[1];
+    for request in &bodies[..2] {
+        assert!(request.contains("history-1!"));
+        assert!(!request.contains("proof-1!"));
+        assert!(!request.contains("proof-250!"));
+        assert!(request.contains("proof-251!") && request.contains("proof-350!"));
+        assert!(request.contains("KEEP-THIS-DECISION"));
+    }
+    assert_eq!(
+        rt.store
+            .replay(&path)
+            .iter()
+            .filter(|e| e.kind == "turn.compacted")
+            .count(),
+        1
+    );
     let pos_a = round2_body
         .find("ALPHA_CONTENT_2B")
         .expect("round 2 request must contain alpha.txt tool output");
@@ -260,7 +332,8 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         .get_task(&task_id)
         .expect("restarted runtime must recover persisted task");
     assert_eq!(recovered.snapshot.task_id, task_id);
+    let visible = rt_restarted.build_task_checkpoints_context(&recovered.snapshot);
+    assert!(!visible.contains("proof-250!") && visible.contains("proof-251!"));
 
     srv_handle.abort();
-    let _ = std::fs::remove_dir_all(&dir);
 }

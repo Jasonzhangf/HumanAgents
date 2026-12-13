@@ -1,5 +1,13 @@
 use super::*;
 
+/// Positions produced by the layer table, independent of the user's message text.
+pub(crate) struct TurnLayout {
+    pub journal_len: usize,
+    pub frozen_len: usize,
+    pub history_boundary: usize,
+    pub latest_instruction: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentDebugContextProjection {
     pub role: ConsoleAgentRole,
@@ -10,14 +18,26 @@ pub struct AgentDebugContextProjection {
 }
 
 impl KernelRuntime {
-    /// Single source of truth for resolving role-scoped and subagent-scoped tool definitions.
-    /// Delegates directly to `ha_operators::fsm::resolve_role_tool_definitions` so live turn
-    /// execution and `debug_context_projection` stay strictly identical.
+    /// Role-only catalogue for clients without a task or node context.
     pub fn resolve_tools_for_role(
         role: ConsoleAgentRole,
         subagent_role: Option<ha_types::SubagentRole>,
     ) -> Vec<ToolDefinition> {
         ha_operators::fsm::resolve_role_tool_definitions(role, subagent_role)
+    }
+
+    pub(super) fn turn_tool_policy(
+        &self,
+        role: ConsoleAgentRole,
+        task: Option<&TaskSnapshot>,
+    ) -> ha_operators::fsm::TurnToolPolicy {
+        ha_operators::fsm::resolve_turn_tool_policy(&ha_operators::fsm::TurnToolPolicyInput {
+            role,
+            subagent_role: task.and_then(|s| s.subagent_role),
+            is_design_agent: task.is_some_and(|s| s.is_design_member()),
+            write_scope: task.map_or(&[], |s| s.write_scope.as_slice()),
+            is_active_ceo_node: self.is_active_ceo_node(),
+        })
     }
 
     /// Single source of truth for static system prompt assembly (role prompt + workspace overlay).
@@ -26,16 +46,10 @@ impl KernelRuntime {
         subagent_role: Option<ha_types::SubagentRole>,
         workspace_cwd: Option<&str>,
     ) -> String {
-        let role_prompt = match subagent_role {
-            Some(ha_types::SubagentRole::Auditor) => ha_config::auditor_system_prompt(),
-            Some(ha_types::SubagentRole::Planner) => ha_config::planner_system_prompt(),
-            Some(ha_types::SubagentRole::Worker) => ha_config::worker_system_prompt(),
-            Some(ha_types::SubagentRole::Reviewer) => ha_config::reviewer_system_prompt(),
-            None => role_system_prompt(role),
-        };
+        let role_prompt = ha_config::prompt_profile(role, subagent_role).prompt.trim();
         let routed_skills = ha_config::routed_skills_for_agent(role, subagent_role);
         ha_operators::context_op::assemble_static_system_prompt_with_skills(
-            &role_prompt,
+            role_prompt,
             workspace_cwd,
             routed_skills,
         )
@@ -53,19 +67,15 @@ impl KernelRuntime {
         let effective_cwd = latest_task
             .and_then(|t| t.snapshot.workspace_cwd.clone())
             .or_else(|| Some(self.config.agent_cwd.display().to_string()));
-        let role_prompt = match subagent_role {
-            Some(ha_types::SubagentRole::Auditor) => ha_config::auditor_system_prompt(),
-            Some(ha_types::SubagentRole::Planner) => ha_config::planner_system_prompt(),
-            Some(ha_types::SubagentRole::Worker) => ha_config::worker_system_prompt(),
-            Some(ha_types::SubagentRole::Reviewer) => ha_config::reviewer_system_prompt(),
-            None => role_system_prompt(role),
-        };
-        let system_prompt = Self::assemble_static_prompt_for_role(
-            role,
-            subagent_role,
-            effective_cwd.as_deref(),
-        );
-        let tools = Self::resolve_tools_for_role(role, subagent_role);
+        let role_prompt = ha_config::prompt_profile(role, subagent_role)
+            .prompt
+            .trim()
+            .to_owned();
+        let system_prompt =
+            Self::assemble_static_prompt_for_role(role, subagent_role, effective_cwd.as_deref());
+        let tools = self
+            .turn_tool_policy(role, latest_task.map(|t| &t.snapshot))
+            .tools;
         AgentDebugContextProjection {
             role,
             system_prompt,
@@ -81,177 +91,177 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         holder: &String,
         role: ConsoleAgentRole,
-    ) -> (Vec<ModelMessage>, usize) {
+    ) -> (Vec<ModelMessage>, TurnLayout) {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
         let journal_len_at_start = journal_entries.len();
-        let saved_ctx = self.take_live_turn_context(task_id);
-        let is_shared_main = Self::is_shared_main_session_task(snap);
-        let can_resume_live = saved_ctx
-            .as_ref()
-            .map(|ctx| {
-                let est_tokens: usize = ctx
-                    .messages
-                    .iter()
-                    .map(|m| m.content.chars().count() / 3 + 16)
-                    .sum();
-                !ctx.messages.is_empty()
-                    && ctx.holder == *holder
-                    && ctx.role == role
-                    && ctx.workspace_cwd == snap.workspace_cwd
-                    && !snap.archived
-                    && snap.stage != Some(ha_types::TaskStage::Closed)
-                    && snap.status != ha_types::TaskStatus::Failed
-                    && (is_shared_main || snap.status != ha_types::TaskStatus::Succeeded)
-                    && est_tokens <= (self.config.context_window_tokens * 3) / 4
-            })
-            .unwrap_or(false);
-
-        let (mut messages, journal_scan_start, resumed_live) = if can_resume_live {
-            let mut ctx = saved_ctx.unwrap();
-            let _ = ha_operators::context_op::sanitize_tool_call_pairing(&mut ctx.messages);
-            let start_idx = ctx.seen_journal_len.min(journal_len_at_start);
-            (ctx.messages, start_idx, true)
-        } else {
-            let mem_ctx = self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref());
-            let persona_user_ref = self.build_explicit_persona_and_user_prompt(role);
-            let static_sys = Self::assemble_static_prompt_for_role(
-                role,
-                snap.subagent_role,
-                snap.workspace_cwd.as_deref(),
-            );
-            // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH/pi
-            // KV-cache prefix discipline):
-            //   0. Frozen static system prompt (global -> role -> project)
-            //   1. Scoped curated core memory (CEO: global memory.md; Project: project memory.md)
-            //   2. Persona & user profile (SOUL.md -> USER.md; ONLY for Ceo/Explicit, omitted if absent)
-            //   3. Stable task directive (never prefixed with dynamic wall-clock timestamps)
-            //   4. Append-only historical checkpoints (chronological, never rewrites earlier lines)
-            //   5+. Dynamic tail: followup inputs, active provider notices, unread inbox, scope diagnosis
-            let mut fresh = vec![ModelMessage {
-                role: MessageRole::System,
-                content: static_sys,
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            }];
-            if let Some(mem_ref) =
-                ha_operators::context_op::build_memory_reference_message(&mem_ctx)
-            {
-                fresh.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: mem_ref,
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
-            }
-            if let Some(pu_ref) = persona_user_ref {
-                fresh.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: pu_ref,
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
-            }
-            fresh.push(ModelMessage {
-                role: MessageRole::User,
-                content: snap.directive.clone(),
-                images: snap.images.clone(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
-            if let Some(ckpt_ref) =
-                ha_operators::context_op::build_checkpoints_reference_message(&snap.checkpoints)
-            {
-                fresh.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: ckpt_ref,
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
-            }
-            (fresh, 0, false)
+        use ha_operators::context_op::{build_memory_reference_message, layers::*, wrap_history};
+        let mut layers = Layers::default();
+        let (prefix_rules, tail_rules) = turn_sections();
+        let system = Self::assemble_static_prompt_for_role(
+            role,
+            snap.subagent_role,
+            snap.workspace_cwd.as_deref(),
+        );
+        layers.put(Layer::System, system, vec![]);
+        let memory = self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref());
+        if let Some(message) = build_memory_reference_message(&memory) {
+            layers.put(Layer::Memory, message, vec![]);
+        }
+        if let Some(message) = self.build_explicit_persona_and_user_prompt(role) {
+            layers.put(Layer::Persona, message, vec![]);
+        }
+        layers.put(
+            Layer::Directive,
+            snap.directive.clone(),
+            snap.images.clone(),
+        );
+        let history_boundary =
+            ha_operators::context_op::committed_boundary(&snap.checkpoints, &journal_entries);
+        let history = ha_operators::context_op::render_history(&snap.checkpoints, history_boundary);
+        if let Some(message) = wrap_history(history) {
+            layers.put(Layer::Checkpoints, message, vec![]);
+        }
+        let mut messages = layers.compose(prefix_rules, vec![]);
+        let mut layout = TurnLayout {
+            journal_len: journal_len_at_start,
+            frozen_len: messages.len(),
+            history_boundary,
+            latest_instruction: snap.directive.clone(),
         };
-        // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
-        // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
-        // ALWAYS see the user's latest decision and never re-ask an already-answered question.
-        // When resuming an active (non-ended) turn, only append entries newly added since
-        // `journal_scan_start` so the entire prior KV-cache prefix stays byte-identical.
-        let mut followup_inputs: Vec<String> = Vec::new();
-        let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
-        let mut active_provider_notices: Vec<String> = Vec::new();
-        for entry in &journal_entries[journal_scan_start..] {
-            if entry.kind == "task.input" {
-                let src = entry.data.get("source").and_then(|v| v.as_str());
-                let is_steer = entry
-                    .data
-                    .get("isSteer")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let is_answer = entry
-                    .data
-                    .get("isAnswer")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let spec = ha_operators::fsm::classify_task_input_source(src, is_steer, is_answer);
-                if let Some(txt) = entry
-                    .data
-                    .get("text")
-                    .or_else(|| entry.data.get("directive"))
-                    .and_then(|v| v.as_str())
-                {
-                    let t = txt.trim();
-                    if !t.is_empty()
-                        && t != snap.directive.trim()
-                        && !t.starts_with("[Provider 失败闭合上报")
+        let mut journal_scan_start = 0;
+        let mut live = vec![];
+        let mut resumed_live = false;
+        if let Some(mut ctx) = self.take_live_turn_context(task_id) {
+            let seen = ctx.seen_journal_len;
+            let valid = ctx.holder == *holder
+                && ctx.role == role
+                && ctx.workspace_cwd == snap.workspace_cwd
+                && !ctx.messages.is_empty()
+                && seen <= journal_len_at_start;
+            let completed = journal_entries
+                .iter()
+                .take(seen)
+                .rev()
+                .find_map(completion_boundary)
+                .unwrap_or(false);
+            let same = ctx.messages.starts_with(&messages)
+                && ctx.checkpoint_count == snap.checkpoints.len();
+            match resume(
+                valid,
+                snap.status,
+                snap.stage,
+                snap.archived,
+                completed,
+                same,
+            ) {
+                Resume::Continue => {
+                    journal_scan_start = seen;
+                    resumed_live = true;
+                    live = ctx.messages.split_off(messages.len());
+                }
+                Resume::Refresh => {
+                    // Never retain a stale system, directive, memory or checkpoint block.
+                    // A still-active assistant's work and tool results remain paired.
+                    if let Some(i) = ctx
+                        .messages
+                        .iter()
+                        .position(|m| m.role == MessageRole::Assistant)
                     {
-                        followup_inputs.push(format!(
-                            "[{} @ {}]\n{}",
-                            spec.model_tag_zh, entry.ts, t
+                        live = ctx.messages.split_off(i);
+                    }
+                }
+                Resume::Rebuild => {}
+            }
+            ha_operators::context_op::sanitize_tool_call_pairing(&mut live);
+        }
+        let mut followup_inputs = Vec::new();
+        let mut latest_human = None;
+        let mut active_provider_notices = Vec::new();
+        for (position, entry) in journal_entries.iter().enumerate() {
+            match input_source(&entry.kind) {
+                None => continue,
+                Some(source) if position < journal_scan_start && source != InputSource::Input => {
+                    continue
+                }
+                Some(InputSource::Input) => {
+                    let src = entry.data.get("source").and_then(|v| v.as_str());
+                    let is_steer = entry
+                        .data
+                        .get("isSteer")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let is_answer = entry
+                        .data
+                        .get("isAnswer")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let spec =
+                        ha_operators::fsm::classify_task_input_source(src, is_steer, is_answer);
+                    let text = entry
+                        .data
+                        .get("text")
+                        .or_else(|| entry.data.get("directive"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if spec.is_human_origin && !text.is_empty() {
+                        layout.latest_instruction = text.to_string();
+                    }
+                    if position < journal_scan_start {
+                        continue;
+                    }
+                    let images = entry
+                        .data
+                        .get("images")
+                        .and_then(|v| {
+                            serde_json::from_value::<Vec<ha_types::ImageAttachment>>(v.clone()).ok()
+                        })
+                        .unwrap_or_default();
+                    if !text.is_empty() || !images.is_empty() {
+                        if spec.is_human_origin {
+                            latest_human = Some(followup_inputs.len());
+                        }
+                        followup_inputs.push((
+                            format!("[{} @ {}]\n{}", spec.model_tag_zh, entry.ts, text),
+                            images,
                         ));
                     }
                 }
-                if let Some(imgs_val) = entry.data.get("images") {
-                    if let Ok(imgs) =
-                        serde_json::from_value::<Vec<ha_types::ImageAttachment>>(imgs_val.clone())
+                Some(InputSource::Wake) => {
+                    if let Some(txt) = entry
+                        .data
+                        .get("nudge")
+                        .or_else(|| entry.data.get("directive"))
+                        .and_then(|v| v.as_str())
                     {
-                        followup_images.extend(imgs);
+                        let t = txt.trim();
+                        if !t.is_empty() {
+                            followup_inputs
+                                .push((format!("[框架自愈唤醒 @ {}]\n{}", entry.ts, t), vec![]));
+                        }
                     }
                 }
-            } else if entry.kind == "task.stall_self_wake" {
-                if let Some(txt) = entry
-                    .data
-                    .get("nudge")
-                    .or_else(|| entry.data.get("directive"))
-                    .and_then(|v| v.as_str())
-                {
-                    let t = txt.trim();
-                    if !t.is_empty() {
-                        followup_inputs.push(format!("[框架自愈唤醒 @ {}]\n{}", entry.ts, t));
-                    }
-                }
-            } else if entry.kind == "provider.escalation" {
-                let child_tid = entry
-                    .data
-                    .get("childTaskId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let still_failed = if child_tid.is_empty() {
-                    false
-                } else {
-                    self.get_task(child_tid)
-                        .map(|p| {
-                            !p.snapshot.archived
-                                && p.snapshot.status == ha_types::TaskStatus::Failed
-                                && p.snapshot.stage != Some(ha_types::TaskStage::Closed)
-                        })
-                        .unwrap_or(false)
-                };
-                if still_failed {
-                    if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
-                        active_provider_notices.push(txt.trim().to_string());
+                Some(InputSource::Provider) => {
+                    let child_tid = entry
+                        .data
+                        .get("childTaskId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let still_failed = if child_tid.is_empty() {
+                        false
+                    } else {
+                        self.get_task(child_tid)
+                            .map(|p| {
+                                !p.snapshot.archived
+                                    && p.snapshot.status == ha_types::TaskStatus::Failed
+                                    && p.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                            })
+                            .unwrap_or(false)
+                    };
+                    if still_failed {
+                        if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                            active_provider_notices.push(txt.trim().to_string());
+                        }
                     }
                 }
             }
@@ -275,60 +285,38 @@ impl KernelRuntime {
             .map(|t| vec![format!("[运行时阻断通知]\n{t}")])
             .unwrap_or_default();
         if !followup_inputs.is_empty() {
-            let tail_start = followup_inputs.len().saturating_sub(8);
-            let recent_inputs = followup_inputs[tail_start..].join("\n\n");
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: format!(
-                    "<latest-user-decisions count=\"{}\">\n以下是用户或派发方对你上一轮提问/审批的最新明确回复与补充指令。你必须严格按最新回复立即推进执行或派发，严禁重复提出用户已经拍板的问题：\n\n{}\n</latest-user-decisions>",
-                    followup_inputs.len() - tail_start,
-                    recent_inputs
-                ),
-                images: followup_images,
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
+            let start = followup_inputs.len().saturating_sub(RECENT_INPUTS);
+            let mut images = Vec::new();
+            let mut recent = Vec::new();
+            for (index, (text, attachments)) in followup_inputs.into_iter().enumerate() {
+                if index < start && Some(index) != latest_human {
+                    continue;
+                }
+                recent.push(text);
+                images.extend(attachments);
+            }
+            layers.put(Layer::Followup, format!(
+                "<latest-user-decisions count=\"{}\">\n以下为按时间排列的最新回复与补充指令，用户的最新决定优先。\n\n{}\n</latest-user-decisions>",
+                recent.len(), recent.join("\n\n")
+            ), images);
         }
         if !executor_notices.is_empty() {
-            let recent_notices = executor_notices.join("\n\n");
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: format!(
-                    "<runtime-executor-notice count=\"{}\">\n以下为运行时因权限/能力受阻下发给你的阻断通知（来自任务受阻状态，不属于用户输入）。请严格按通知执行：不要再重试被拒的命令，其余工作继续推进，受阻项在收口中登记为待处理。\n\n{}\n</runtime-executor-notice>",
-                    executor_notices.len(),
-                    recent_notices
-                ),
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
+            layers.put(Layer::Executor, format!(
+                "<runtime-executor-notice count=\"{}\">\n运行时阻断通知，禁止重试被拒的命令，其余工作继续推进，收口时登记待处理项。\n{}\n</runtime-executor-notice>",
+                executor_notices.len(), executor_notices.join("\n\n")
+            ), vec![]);
         }
         if !active_provider_notices.is_empty() {
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: format!(
-                    "<runtime-provider-notice count=\"{}\">\n以下为尚未收口的子任务 Provider 故障控制信号（不属于会话上下文；关闭或重派子任务后将自动清除）：\n\n{}\n</runtime-provider-notice>",
-                    active_provider_notices.len(),
-                    active_provider_notices.join("\n\n")
-                ),
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
+            layers.put(Layer::Provider, format!(
+                "<runtime-provider-notice count=\"{}\">\n尚未收口的子任务 Provider 故障通知，不属于用户输入。\n{}\n</runtime-provider-notice>",
+                active_provider_notices.len(), active_provider_notices.join("\n\n")
+            ), vec![]);
         }
-        let already_has_identical_notice = |msgs: &[ModelMessage], candidate: &str| -> bool {
-            resumed_live
-                && msgs
-                    .iter()
-                    .rev()
-                    .take(8)
-                    .any(|m| m.role == MessageRole::User && m.content == candidate)
-        };
-        let unread_inbox = self.read_agent_inbox_unread(&holder, false);
+        let unread_inbox = self.read_agent_inbox_unread(holder, false);
         if !unread_inbox.is_empty() {
             let inbox_lines: Vec<String> = unread_inbox
                 .iter()
-                .take(12)
+                .take(INBOX_LIMIT)
                 .map(|e| {
                     let d = e.get("data").unwrap_or(e);
                     let from = d.get("from").and_then(|v| v.as_str()).unwrap_or("unknown");
@@ -336,7 +324,7 @@ impl KernelRuntime {
                     let body = d.get("body").and_then(|v| v.as_str()).unwrap_or("");
                     format!(
                         "- [来自 {from} · {subj}] {}",
-                        body.chars().take(300).collect::<String>()
+                        body.chars().take(INBOX_BODY_CHARS).collect::<String>()
                     )
                 })
                 .collect();
@@ -345,17 +333,9 @@ impl KernelRuntime {
                 unread_inbox.len(),
                 inbox_lines.join("\n")
             );
-            if !already_has_identical_notice(&messages, &unread_xml) {
-                messages.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: unread_xml,
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
-            }
+            layers.put(Layer::Inbox, unread_xml, vec![]);
         }
-        if !resumed_live && matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+        if !resumed_live && ha_config::prompt_profile(role, snap.subagent_role).manager_diagnosis {
             let diag = self.diagnose_project_scope(snap.project_id.as_deref());
             if !diag.anomalies.is_empty()
                 || (snap.turn_count > 0 && !diag.prioritized_runnable.is_empty())
@@ -387,9 +367,7 @@ impl KernelRuntime {
                         )
                     })
                     .collect();
-                messages.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: format!(
+                layers.put(Layer::Diagnosis, format!(
                         "<manager-scope-diagnosis anomalies=\"{}\" runnable=\"{}\">\n\
                         启动/恢复推理四步自检快照（请先定位状态、修复异常、再按优先级并发推进）：\n\
                         [状态统计] total={} running={} queued={} ready_for_review={} waiting={} blocked={} stopped={} failed={}\n\
@@ -415,119 +393,164 @@ impl KernelRuntime {
                             diag.concurrent_batch_ids.join(", ")
                         },
                     ),
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
+                    vec![],
+                );
             }
         }
 
         if let Some(inbox_block) =
             self.drain_and_consume_agent_inbox_for_turn(holder, Some(task_id))
         {
-            let swarm_updates_xml =
-                format!("<swarm-updates>\n{inbox_block}\n</swarm-updates>");
-            if !already_has_identical_notice(&messages, &swarm_updates_xml) {
-                messages.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: swarm_updates_xml,
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
-            }
+            let swarm_updates_xml = format!("<swarm-updates>\n{inbox_block}\n</swarm-updates>");
+            layers.put(Layer::Swarm, swarm_updates_xml, vec![]);
         }
 
-        (messages, journal_len_at_start)
+        messages.extend(layers.compose(tail_rules, live));
+        (messages, layout)
     }
 
     pub(super) async fn compact_turn_context(
         &self,
         task_id: &str,
         snap: &TaskSnapshot,
-        endpoint: &ha_types::ModelEndpointConfig,
-        tools: &Vec<ToolDefinition>,
-        cache_key: &Option<String>,
-        session_id: &Option<String>,
-        mut messages: Vec<ModelMessage>,
-        mut live_compactions: u8,
-    ) -> (Vec<ModelMessage>, u8) {
-        // Live-Turn Mid-Execution Compaction (>75% window): preserve frozen system prefix,
-        // latest user directive, completed task summaries, and last 2 recent messages.
-        let est_tokens: usize = messages
-            .iter()
-            .map(|m| m.content.chars().count() / 3 + 16)
-            .sum();
-        if est_tokens > (self.config.context_window_tokens * 3) / 4
-            && messages.len() > 6
-            && live_compactions < 3
-        {
-            let compact_instr = ha_operators::context_op::build_live_turn_compaction_instruction(
-                &snap.directive,
-                &snap.checkpoints,
-            );
-            let mut compact_msgs = messages.clone();
-            compact_msgs.push(ModelMessage {
-                role: MessageRole::User,
-                content: compact_instr,
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
-            let compact_req = ModelRequest {
-                endpoint: endpoint.clone(),
-                messages: compact_msgs,
-                tools: tools.clone(),
-                stream: false,
-                cache_key: cache_key.clone(),
-                session_id: session_id.clone(),
-            };
-            let compacted_text = self
-                .invoke_model_single_turn(&compact_req, 2, "context_compact")
-                .await
-                .map(|(txt, _)| txt)
-                .unwrap_or_default();
-            if !compacted_text.trim().is_empty() {
-                live_compactions += 1;
-                let sys_msg = messages[0].clone();
-                let tail_keep: Vec<ModelMessage> = messages
-                    .iter()
-                    .rev()
-                    .take(2)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                messages = vec![
-                    sys_msg,
-                    ModelMessage {
-                        role: MessageRole::User,
-                        content: format!(
-                            "<live-turn-compaction>\n{}\n</live-turn-compaction>\n\n请直接基于以上轮内压缩交接与用户最新指令继续执行，不要重复已完成步骤。",
-                            compacted_text.trim()
-                        ),
-                        images: Vec::new(),
-                        tool_calls: Vec::new(),
-                        tool_call_id: None,
-                    },
-                ];
-                messages.extend(tail_keep);
-                let mut cm = BTreeMap::new();
-                cm.insert(
-                    "estimatedTokensBefore".into(),
-                    Value::from(est_tokens as u64),
-                );
-                cm.insert(
-                    "compactionCount".into(),
-                    Value::from(live_compactions as u64),
-                );
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(task_id), "turn.compacted", cm);
-            }
+        layout: &TurnLayout,
+        request: &mut ModelRequest,
+    ) -> Result<(), String> {
+        use ha_operators::context_op::{budget::*, folded_history, layers::FOLD_EVENT};
+        let budget = Budget::new(
+            self.config.context_window_tokens,
+            &request.endpoint,
+            &request.tools,
+        );
+        let before = budget.tokens(&request.messages);
+        if budget.decide(Stage::Live, before) == Action::Send {
+            return Ok(());
         }
-        (messages, live_compactions)
+
+        // The final frozen layer is the checkpoint reference. Only a real
+        // pressure event may replace it. Never advance it on a normal append.
+        let mut through = None;
+        if let Some((id, history)) = folded_history(&snap.checkpoints, layout.history_boundary) {
+            through = Some(id);
+            request.messages[layout.frozen_len - 1].content = history;
+        }
+        let folded = budget.tokens(&request.messages);
+        if budget.decide(Stage::Folded, folded) == Action::Summarize {
+            self.summarize_live_work(request, layout, snap, &budget)
+                .await?;
+        }
+        let after = budget.tokens(&request.messages);
+        if budget.decide(Stage::Final, after) != Action::Send {
+            return Err(format!(
+                "折叠后预计输入 {after} tokens，未低于触发线 {}",
+                budget.trigger
+            ));
+        }
+        let receipt = BTreeMap::from([
+            ("estimatedTokensBefore".into(), json!(before)),
+            ("estimatedTokensAfter".into(), json!(after)),
+            ("historyThroughId".into(), json!(through)),
+        ]);
+        self.store
+            .append(&self.store.journal_path(task_id), FOLD_EVENT, receipt)
+            .map_err(|err| format!("无法记录折叠边界 {err}"))?;
+        Ok(())
+    }
+
+    async fn summarize_live_work(
+        &self,
+        request: &mut ModelRequest,
+        layout: &TurnLayout,
+        snap: &TaskSnapshot,
+        budget: &ha_operators::context_op::budget::Budget,
+    ) -> Result<(), String> {
+        use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
+        let tail = &request.messages[layout.frozen_len..];
+        let latest = tail
+            .iter()
+            .rposition(|m| m.role == MessageRole::Assistant)
+            .ok_or_else(|| {
+                format!(
+                    "固定上下文和当前输入已达到折叠阈值 {}，没有可折叠的轮内工作",
+                    budget.trigger
+                )
+            })?;
+        // Keep user messages, then the entire newest assistant/tool batch.
+        // Older work is evidence for the handoff only, never unpaired wire calls.
+        let mut prefix = request.messages[..layout.frozen_len].to_vec();
+        prefix.extend(
+            tail[..latest]
+                .iter()
+                .filter(|m| m.role == MessageRole::User)
+                .cloned(),
+        );
+        let mut recent = tail[latest..].to_vec();
+        let mut compact = ModelRequest {
+            endpoint: request.endpoint.clone(),
+            tools: request.tools.clone(),
+            cache_key: request.cache_key.clone(),
+            session_id: request.session_id.clone(),
+            stream: false,
+            messages: prefix.clone(),
+        };
+        let mut instruction =
+            build_live_turn_compaction_instruction(&layout.latest_instruction, &snap.checkpoints);
+        let mut evidence = Vec::new();
+        let mut left = (budget.trigger / 4).min(32768);
+        for item in tail[..latest]
+            .iter()
+            .rev()
+            .filter(|m| m.role != MessageRole::User)
+        {
+            if left == 0 {
+                break;
+            }
+            let line = format!("{:?} {:?} {}", item.role, item.tool_calls, item.content);
+            let part: String = line.chars().take(left).collect();
+            left -= part.chars().count();
+            evidence.push(part);
+        }
+        if !evidence.is_empty() {
+            evidence.reverse();
+            instruction = format!(
+                "<prior-work>\n{}\n</prior-work>\n{instruction}",
+                evidence.join("\n")
+            );
+        }
+        let prompt = ModelMessage {
+            role: MessageRole::User,
+            content: instruction,
+            images: vec![],
+            tool_calls: vec![],
+            tool_call_id: None,
+        };
+        compact.messages.extend_from_slice(&recent);
+        compact.messages.push(prompt);
+        if budget.decide(Stage::Folded, budget.tokens(&compact.messages)) == Action::Summarize {
+            excerpt_work(&mut recent, (budget.trigger / 8).clamp(256, 8192));
+            let len = prefix.len();
+            compact.messages[len..len + recent.len()].clone_from_slice(&recent);
+        }
+        let (summary, _) = self
+            .invoke_model_single_turn(&compact, 2, "context_compact")
+            .await
+            .map_err(|err| format!("轮内交接失败 {}", err.message))?;
+        if summary.trim().is_empty() {
+            return Err("轮内交接为空".into());
+        }
+        prefix.push(ModelMessage {
+            role: MessageRole::Assistant,
+            content: format!(
+                "<live-turn-compaction>\n{}\n</live-turn-compaction>",
+                summary.trim()
+            ),
+            images: vec![],
+            tool_calls: vec![],
+            tool_call_id: None,
+        });
+        prefix.extend(recent);
+        request.messages = prefix;
+        Ok(())
     }
 
     /// Computes the next safe `seen_journal_len` cursor when persisting `LiveTurnContext`:
@@ -544,12 +567,7 @@ impl KernelRuntime {
         let start = consumed_journal_len.min(entries.len());
         entries[start..]
             .iter()
-            .position(|e| {
-                matches!(
-                    e.kind.as_str(),
-                    "task.input" | "provider.escalation" | "task.stall_self_wake"
-                )
-            })
+            .position(|e| ha_operators::context_op::layers::input_source(&e.kind).is_some())
             .map(|rel| start + rel)
             .unwrap_or(entries.len())
     }
@@ -567,10 +585,7 @@ impl KernelRuntime {
             .unwrap_or(0);
         entries.iter().any(|e| {
             e.seq > last_started_seq
-                && matches!(
-                    e.kind.as_str(),
-                    "task.input" | "provider.escalation" | "task.stall_self_wake"
-                )
+                && ha_operators::context_op::layers::input_source(&e.kind).is_some()
         })
     }
 }

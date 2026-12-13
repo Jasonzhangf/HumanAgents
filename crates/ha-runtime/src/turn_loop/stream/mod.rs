@@ -24,6 +24,16 @@ impl KernelRuntime {
                 retryable: false,
             });
         }
+        use ha_operators::context_op::budget::{Action, Budget, Stage};
+        let budget = Budget::new(self.config.context_window_tokens, &req.endpoint, &req.tools);
+        let cost = budget.tokens(&req.messages);
+        if budget.decide(Stage::Auxiliary, cost) == Action::Reject {
+            return Err(RetryError {
+                code: "context.budget".into(),
+                message: format!("{purpose} 预计输入 {cost} tokens，超过可用预算 {}", budget.limit),
+                retryable: false,
+            });
+        }
         let client = self.client.clone();
         let t0 = std::time::Instant::now();
         let res = run_with_retry(
@@ -99,18 +109,11 @@ impl KernelRuntime {
         let role = ConsoleAgentRole::from_agent_key(&holder);
         // Single-owner Turn Tool Policy computed ONCE at turn entry so the `tools` prefix sent
         // to upstream LLMs stays byte-stable across steps (preserving Prompt KV Cache!).
-        let tool_policy = ha_operators::fsm::resolve_turn_tool_policy(
-            &ha_operators::fsm::TurnToolPolicyInput {
-                role,
-                subagent_role: snap.subagent_role,
-                is_design_agent: snap.is_design_member(),
-                write_scope: &snap.write_scope,
-                is_active_ceo_node: self.is_active_ceo_node(),
-            },
-        );
+        let tool_policy = self.turn_tool_policy(role, Some(snap));
 
-        let (mut messages, journal_len_at_start) =
+        let (mut messages, layout) =
             self.assemble_turn_context(task_id, snap, holder, role);
+        let journal_len_at_start = layout.journal_len;
 
         // Honor task-level exponential error backoff before hitting providers again
         // (prevents back-to-back retry storms when child escalations or patrol wakeups re-enqueue a failing task).
@@ -260,14 +263,9 @@ impl KernelRuntime {
         // Stateless read-only subagents (Planner / Reviewer / Auditor) share a project+role
         // `prompt_cache_key` so sequential & concurrent plans/reviews warm and hit the same
         // upstream sticky KV-cache prefix; stateful execution tasks isolate by `task_id`.
-        let task_cache_scope = match snap.subagent_role {
-            Some(
-                ha_types::SubagentRole::Planner
-                | ha_types::SubagentRole::Reviewer
-                | ha_types::SubagentRole::Auditor,
-            ) => None,
-            _ => Some(task_id),
-        };
+        let profile = ha_config::prompt_profile(role, snap.subagent_role);
+        let task_cache_scope = (!(snap.subagent_role.is_some() && profile.shared_subagent_cache))
+            .then_some(task_id);
         let cache_key = Some(ha_operators::context_op::build_prompt_cache_key(
             snap.project_id.as_deref(),
             role,
@@ -296,7 +294,7 @@ impl KernelRuntime {
                 session_id,
                 debug_path,
                 role,
-                journal_len_at_start,
+                layout,
             )
             .await;
         Some(crate::LiveTurnContext {
