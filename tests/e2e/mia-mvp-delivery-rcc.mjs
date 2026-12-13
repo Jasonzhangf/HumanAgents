@@ -218,7 +218,18 @@ async function runWorkspaceTask(page, taskSpec) {
   const historyAfterResponse = await fetch(historyUrl, { signal: AbortSignal.timeout(10000) });
   assert.equal(historyAfterResponse.status, 200, `GET /api/chat/history returned ${historyAfterResponse.status}`);
   const historyAfter = await historyAfterResponse.json();
-  const transcript = JSON.stringify(historyAfter.messages.filter(m => m.seq > historyBefore.latestSeq));
+  const historyPages = [historyAfter];
+  let cursor = historyAfter;
+  while (cursor.hasMoreBefore && cursor.oldestSeq > historyBefore.latestSeq) {
+    const older = await fetch(`${historyUrl}&beforeSeq=${cursor.oldestSeq}`, { signal: AbortSignal.timeout(10000) });
+    assert.equal(older.status, 200, 'cannot read older chat history');
+    const previous = await older.json();
+    assert.ok(previous.messages.length && previous.oldestSeq < cursor.oldestSeq, 'history cursor did not advance');
+    historyPages.push(previous);
+    cursor = previous;
+  }
+  const messages = historyPages.reverse().flatMap(p => p.messages).filter(m => m.seq > historyBefore.latestSeq);
+  const transcript = JSON.stringify(messages);
   assert.ok(transcript.includes(taskSpec.prompt.slice(0, 40)), `${taskSpec.id}: original session history does not retain the submitted request`);
   assert.ok(transcript.includes(rootId), `${taskSpec.id}: original session history does not show the completed root Task`);
 
@@ -243,6 +254,8 @@ async function runWorkspaceTask(page, taskSpec) {
     journal: detail.journal,
     trace: detail.trace,
     originalSessionHistoryRetained: true,
+    historyPageCount: historyPages.length,
+    submittedTurnMessages: messages,
     historyBefore,
     historyAfter,
   };
