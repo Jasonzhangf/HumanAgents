@@ -100,6 +100,52 @@ pub enum TurnToolAuthDecision {
     Denied(ToolResult),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolJournalFailure {
+    Call,
+    Result,
+    TaskFailure,
+}
+
+impl ToolJournalFailure {
+    // @table:decisions object=ToolJournalFailure module=ha_operators
+    const POLICY: &[(Self, &'static str, &'static str, bool)] = &[
+        (
+            Self::Call,
+            "tool.call.write_failed",
+            "工具调用未记入账本，已停止执行",
+            true,
+        ),
+        (
+            Self::Result,
+            "tool.result.write_failed",
+            "工具结果未记入账本，已生效的操作不会撤销",
+            true,
+        ),
+        (
+            Self::TaskFailure,
+            "task.failed.write_failed",
+            "任务失败记录写入失败",
+            false,
+        ),
+    ];
+
+    pub fn policy(self) -> (&'static str, &'static str, bool) {
+        let &(_, code, description, may_fail) = Self::POLICY
+            .iter()
+            .find(|row| row.0 == self)
+            .expect("every tool journal failure has a policy");
+        (code, description, may_fail)
+    }
+}
+
+/// The caller has already fenced the turn's epoch and holder. A checkpoint
+/// or a wait can release the lease without changing the epoch.
+pub fn tool_turn_still_running(current: &ha_types::TaskSnapshot) -> bool {
+    super::classify_task_lifecycle_state(current) == super::TaskLifecycleState::Running
+        && current.active_lease.is_some()
+}
+
 /// Resolves model-visible `ToolDefinition`s directly from `OPERATION_CONTRACT_TABLE`.
 pub fn resolve_role_tool_definitions(
     role: ConsoleAgentRole,

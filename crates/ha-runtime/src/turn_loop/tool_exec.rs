@@ -1,6 +1,7 @@
 use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::turn_fsm_op::ToolExecution;
+use ha_operators::fsm::turn_tool_policy_op::{tool_turn_still_running, ToolJournalFailure};
 use ha_operators::tool_ops::{is_pure_readonly_tool, run_tool_operator_with_cancel};
 
 /// Waits until `abort_rx` observes `true`. If the sender is dropped before signalling `true`,
@@ -237,29 +238,55 @@ impl KernelRuntime {
 
     fn stop_tool_batch(
         &self,
-        task_id: &str,
-        phase: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        phase: ToolJournalFailure,
         err: ha_types::KernelError,
         pending: &[ToolCall],
         mut state: TurnToolState,
     ) -> ToolBatchOutcome {
-        let code = format!("{phase}.write_failed");
-        let message = format!("{phase} 写入失败，本轮已中止：{err}");
-        let failure = BTreeMap::from([
-            ("code".into(), json!(code)),
-            ("message".into(), json!(message)),
-            ("retryable".into(), json!(false)),
-        ]);
-        if let Err(write_err) =
-            self.store
-                .append(&self.store.journal_path(task_id), "task.failed", failure)
-        {
-            eprintln!("task {task_id}: {message}, failure journal: {write_err}");
+        let task_id = &snap.task_id;
+        let (code, description, may_fail) = phase.policy();
+        let mut message = format!("{description}，本轮已中止：{err}");
+        if may_fail {
+            // turn_return_snapshot reads the authoritative journal, including
+            // the lease acquired after the loop's pre-start snapshot.
+            let write = self
+                .store
+                .with_task_journal(task_id, |journal| {
+                    let current = self.turn_return_snapshot(task_id, snap, holder)?;
+                    if !tool_turn_still_running(&current) {
+                        return Ok(false);
+                    }
+                    let failure = BTreeMap::from([
+                        ("code".into(), json!(code)),
+                        ("message".into(), json!(message)),
+                        ("retryable".into(), json!(false)),
+                    ]);
+                    journal.append(&journal.journal_path(task_id), "task.failed", failure)?;
+                    Ok::<_, KernelError>(true)
+                })
+                .flatten();
+            match write {
+                Ok(true) => {}
+                Ok(false) | Err(KernelError::CasConflict { .. }) => {
+                    message.push_str("。本轮已无执行权，保留当前任务状态。");
+                }
+                Err(write_err) => {
+                    message.push_str(&format!("。未能登记任务失败，原因是 {write_err}"));
+                    eprintln!("task {task_id}: {message}");
+                }
+            }
         }
+        let call_id = pending
+            .first()
+            .filter(|_| phase == ToolJournalFailure::Result)
+            .map(|call| &call.call_id);
         self.broadcast_update(
             "task.state_anomaly",
             json!({
                 "taskId": task_id, "reason": code, "message": message,
+                "callId": call_id,
             }),
         );
         state
@@ -394,7 +421,14 @@ impl KernelRuntime {
         if let ToolBatchPlan::ParallelReadonly(batch) = planned_batch {
             for call in &tool_calls {
                 if let Err(err) = self.record_tool_call(task_id, call) {
-                    return self.stop_tool_batch(task_id, "tool.call", err, &tool_calls, state);
+                    return self.stop_tool_batch(
+                        snap,
+                        holder,
+                        ToolJournalFailure::Call,
+                        err,
+                        &tool_calls,
+                        state,
+                    );
                 }
             }
             if *abort_rx.borrow() {
@@ -480,14 +514,14 @@ impl KernelRuntime {
         let journal_path = self.store.journal_path(task_id);
         let mut spin_reason = None;
 
-
         // Only authorized reads may have run ahead. Commit every other slot before starting the next.
         for (idx, call) in tool_calls.iter().enumerate() {
             if !parallel {
                 if let Err(err) = self.record_tool_call(task_id, call) {
                     return self.stop_tool_batch(
-                        task_id,
-                        "tool.call",
+                        snap,
+                        holder,
+                        ToolJournalFailure::Call,
                         err,
                         &tool_calls[idx..],
                         state,
@@ -552,13 +586,17 @@ impl KernelRuntime {
                 &mut last_failed,
                 &mut failures,
             );
-            if let Err(err) = self
-                .store
-                .append(&journal_path, "tool.result", reduced.journal_entry)
-            {
+            let receipt = {
+                #[cfg(test)]
+                let _fault = tests::fail_result_once(&journal_path);
+                self.store
+                    .append(&journal_path, "tool.result", reduced.journal_entry)
+            };
+            if let Err(err) = receipt {
                 return self.stop_tool_batch(
-                    task_id,
-                    "tool.result",
+                    snap,
+                    holder,
+                    ToolJournalFailure::Result,
                     err,
                     &tool_calls[idx..],
                     state,
@@ -656,14 +694,25 @@ impl KernelRuntime {
                 },
             ) {
                 self.report_checkpoint_failure(task_id, &err);
-                return ToolBatchOutcome { turn_ended, state, prompt: None };
+                return ToolBatchOutcome {
+                    turn_ended,
+                    state,
+                    prompt: None,
+                };
             }
             let mut fm = BTreeMap::new();
             fm.insert("code".into(), Value::String("runaway_tool_spin".into()));
             fm.insert("message".into(), Value::String(spin_reason.clone()));
             fm.insert("retryable".into(), Value::Bool(false));
             if let Err(err) = self.store.append(&journal_path, "task.failed", fm) {
-                return self.stop_tool_batch(task_id, "task.failed", err, &[], state);
+                return self.stop_tool_batch(
+                    snap,
+                    holder,
+                    ToolJournalFailure::TaskFailure,
+                    err,
+                    &[],
+                    state,
+                );
             }
             self.broadcast_update(
                 "task.state_anomaly",
@@ -696,7 +745,11 @@ impl KernelRuntime {
             seen_journal_len,
             &state.messages,
         );
-        ToolBatchOutcome { turn_ended, state, prompt }
+        ToolBatchOutcome {
+            turn_ended,
+            state,
+            prompt,
+        }
     }
 }
 
@@ -705,6 +758,195 @@ mod tests {
     use super::*;
     use crate::CreateTrustLevel;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_types::{TaskStage, TaskStatus};
+    use std::fs;
+
+    // The fixture runs enqueue on a current-thread runtime. Only the selected
+    // task's next receipt is read-only, including when other tests run in parallel.
+    thread_local! {
+        static FAIL_RESULT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) struct RestoreWrite(PathBuf, fs::Permissions);
+    impl Drop for RestoreWrite {
+        fn drop(&mut self) {
+            fs::set_permissions(&self.0, self.1.clone()).unwrap();
+        }
+    }
+
+    pub(super) fn fail_result_once(path: &PathBuf) -> Option<RestoreWrite> {
+        FAIL_RESULT.with_borrow_mut(|target| {
+            if target.as_ref() != Some(path) {
+                return None;
+            }
+            let restore = RestoreWrite(
+                target.take().unwrap(),
+                fs::metadata(path).unwrap().permissions(),
+            );
+            let mut mode = restore.1.clone();
+            mode.set_readonly(true);
+            fs::set_permissions(path, mode).unwrap();
+            Some(restore)
+        })
+    }
+
+    async fn lost_receipt(name: &str, replace_lease: bool) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        struct Root(PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+        let root = Root(std::env::temp_dir().join(format!("ha-receipt-{}", uuid::Uuid::new_v4())));
+        fs::create_dir(&root.0).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(root.0.clone()),
+                provider: Some("rcc".into()),
+                rcc_base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                model: Some("gpt-test-scripted".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let ws = rt.create_workspace("receipt", root.0.to_str().unwrap());
+        let project = &ws.projects[0].id;
+        let receiver = ha_types::default_explicit_agent_for_project(project);
+        let owner = if name == "task.close" {
+            receiver.clone()
+        } else {
+            ha_types::default_implicit_agent_for_project(project)
+        };
+        let task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "receipt".into(),
+                    directive: "check receipt".into(),
+                    project_id: Some(project.clone()),
+                    creator_id: Some(receiver.clone()),
+                    initial_owner: Some(owner.clone()),
+                    agent_key: Some(owner.clone()),
+                    workspace_cwd: Some(root.0.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let id = &task.snapshot.task_id;
+        let path = rt.store.journal_path(id);
+        let marker = root.0.join("must-not-run");
+        let mut events = rt.subscribe_events();
+        FAIL_RESULT.set(Some(path.clone()));
+        rt.enqueue(id).unwrap();
+        let replacement = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(socket);
+            let mut size = None;
+            loop {
+                let mut line = String::new();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" { break; }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    size = Some(n.trim().parse::<usize>().unwrap());
+                }
+            }
+            stream.read_exact(&mut vec![0; size.unwrap()]).await.unwrap();
+            // A second execution by the same holder is still a different lease.
+            let replacement = replace_lease.then(|| {
+                let started = rt.store.rebuild_task_snapshot(id).unwrap();
+                assert!(started.active_lease.is_some());
+                ha_operators::task_ops::task_acquire_lease_op(
+                    &rt.store, id, &owner, started.owner_epoch, true,
+                ).unwrap()
+            });
+            let call = |id: &str, tool: &str, args: Value| json!({
+                "type":"function_call","call_id":id,"name":tool,"arguments":args.to_string()
+            });
+            let args = match name {
+                "task.handoff" => json!({"toOwner":receiver}),
+                "read_file" => json!({"path":"missing"}),
+                _ => json!({"summary":"done"}),
+            };
+            let body = json!({"status":"completed","output":[
+                call("first", name, args),
+                call("later", "exec_command", json!({"command":format!("touch '{}'", marker.display())}))
+            ]}).to_string();
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            let mut anomaly = false;
+            loop {
+                let event = events.recv().await.unwrap();
+                if event["data"]["taskId"] != *id { continue; }
+                if event["kind"] == "task.state_anomaly" && event["data"]["reason"] == "tool.result.write_failed" {
+                    assert_eq!(event["data"]["callId"], "first");
+                    anomaly = true;
+                }
+                if anomaly && event["kind"] == "task.updated" { break; }
+            }
+            replacement
+        }).await.unwrap();
+        let entries = rt.store.replay(&path);
+        assert_eq!(entries.iter().filter(|e| e.kind == "tool.call").count(), 1);
+        assert!(!fs::metadata(&path).unwrap().permissions().readonly());
+        assert!(!entries.iter().any(|e| e.kind == "tool.result"));
+        assert!(!marker.exists());
+        let snap = rt.store.rebuild_task_snapshot(id).unwrap();
+        if let Some(replacement) = replacement {
+            assert_eq!(snap.owner_epoch, replacement.owner_epoch);
+            assert_eq!(snap.active_lease, replacement.active_lease);
+            assert_eq!(snap.status, TaskStatus::Running);
+            assert!(!entries.iter().any(|e| e.kind == "task.failed"));
+            return;
+        }
+        assert!(snap.active_lease.is_none());
+        if name == "read_file" {
+            assert_eq!(snap.status, TaskStatus::Failed);
+            assert_eq!(snap.error.unwrap().code, "tool.result.write_failed");
+            return;
+        }
+        let (event, status, stage) = if name == "task.close" {
+            ("task.closed", TaskStatus::Succeeded, TaskStage::Closed)
+        } else {
+            (
+                "task.handoff",
+                TaskStatus::ReadyForReview,
+                TaskStage::ReadyForReview,
+            )
+        };
+        let committed = entries
+            .iter()
+            .find(|e| e.kind == event)
+            .expect("lifecycle operation committed");
+        assert_eq!(snap.current_owner.as_ref(), Some(&receiver));
+        assert_eq!(snap.owner_epoch, committed.data["ownerEpoch"]);
+        assert_eq!(snap.stage, Some(stage));
+        assert_eq!(snap.status, status, "{name} overwritten after lost receipt");
+        assert!(!entries.iter().any(|e| e.kind == "task.failed"));
+    }
+
+    #[tokio::test]
+    async fn lost_receipt_after_handoff() {
+        lost_receipt("task.handoff", false).await;
+    }
+    #[tokio::test]
+    async fn lost_receipt_after_return() {
+        lost_receipt("turn.end", false).await;
+    }
+    #[tokio::test]
+    async fn lost_receipt_after_close() {
+        lost_receipt("task.close", false).await;
+    }
+    #[tokio::test]
+    async fn lost_receipt_with_live_lease() {
+        lost_receipt("read_file", false).await;
+    }
+    #[tokio::test]
+    async fn lost_receipt_with_replacement_lease() {
+        lost_receipt("read_file", true).await;
+    }
 
     #[test]
     fn detect_runaway_tool_spin_trips_on_create_close_pingpong_and_allows_normal_fanout() {
