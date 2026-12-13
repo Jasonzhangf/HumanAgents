@@ -145,24 +145,36 @@ async fn turn_return_never_settles_a_ticket_and_ticket_disposition_never_closes_
 async fn unrelated_inbound_ticket_cannot_change_the_turn_receiver() {
     let root = Root::new();
     let rt = root.runtime(None);
-    let holder = "test:explicit";
+    let ws = rt.create_workspace("turn", root.0.to_str().unwrap());
+    let project = ws.projects[0].id.as_str();
+    let key = ha_types::default_explicit_agent_for_project(project);
+    let holder = key.as_str();
     let task = create(
         &rt,
         holder,
         TaskCreateInput {
-            project_id: Some("test".into()),
+            project_id: Some(project.into()),
             creator_id: Some("user".into()),
             ..Default::default()
         },
     );
     assert!(task.ticket_id.is_none());
+    let bug = rt
+        .create_bug(
+            Some(project), ha_types::BugKind::Bug, "other work", "independent goal",
+            Some("p1"), Some("test"), vec![], vec![], holder,
+        )
+        .unwrap();
     let ticket = rt
         .mint_dispatch_ticket_with_bugs(
-            "test", None, "other request", "question", DEFAULT_CEO_AGENT_KEY,
-            None, holder, None, &[],
+            project, None, "other request", "question", DEFAULT_CEO_AGENT_KEY,
+            None, holder, None, std::slice::from_ref(&bug.bug_id),
         )
         .unwrap();
     assert!(ticket.linked_task_id.is_none());
+    let bug_status = || rt.list_bugs(Some(project), None, true).into_iter()
+        .find(|b| b.bug_id == bug.bug_id).unwrap().status;
+    let before = bug_status();
     let result = rt
         .handle_kernel_tool(
             &task.task_id,
@@ -179,12 +191,42 @@ async fn unrelated_inbound_ticket_cannot_change_the_turn_receiver() {
         .unwrap();
     assert!(!result.ok && result.output.contains("HA-ERR-GATE-005"), "{}", result.output);
     assert!(!result.output.contains(&ticket.ticket_id));
+    assert!(rt.store.rebuild_task_snapshot(&task.task_id).unwrap().checkpoints.is_empty());
+    let delegated = create(
+        &rt,
+        holder,
+        TaskCreateInput {
+            project_id: Some(project.into()),
+            creator_id: Some(DEFAULT_CEO_AGENT_KEY.into()),
+            parent_task_id: Some(task.task_id.clone()),
+            ..Default::default()
+        },
+    );
+    assert!(delegated.ticket_id.is_none());
+    let returned = rt
+        .handle_kernel_tool(
+            &delegated.task_id,
+            &delegated,
+            holder,
+            &ToolCall {
+                call_id: "return".into(),
+                name: "turn.end".into(),
+                arguments: [("summary".into(), json!("return to creator"))].into(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(returned.ok, "{}", returned.output);
+    let after = rt.store.rebuild_task_snapshot(&delegated.task_id).unwrap();
+    assert_eq!(after.current_owner.as_deref(), Some(DEFAULT_CEO_AGENT_KEY));
+    assert_eq!(after.checkpoints.len(), 1);
+    assert_eq!(bug_status(), before);
     assert_eq!(
-        rt.list_structured_tickets(Some("test")).iter()
+        rt.list_structured_tickets(Some(project)).iter()
             .find(|t| t.ticket_id == ticket.ticket_id).unwrap().status,
         ticket.status
     );
-    assert!(rt.store.rebuild_task_snapshot(&task.task_id).unwrap().checkpoints.is_empty());
 }
 
 #[tokio::test]
