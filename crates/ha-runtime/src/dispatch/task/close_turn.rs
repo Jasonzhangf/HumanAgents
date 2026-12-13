@@ -1,7 +1,8 @@
 use super::{ok_json, KernelToolCtx};
 use ha_operators::{
     checkpoint_op::{commit_checkpoint, CommitCheckpointInput},
-    task_ops::{task_close_op, task_close_with_delivery_op},
+    fsm::object_coupling_table::TurnEndEffect,
+    task_ops::task_close_with_delivery_op,
 };
 use ha_types::{CompressedCheckpoint, TaskStage};
 use serde_json::{json, Value};
@@ -40,15 +41,74 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         None
     };
     let target_snap = target_snap_owned.as_ref().unwrap_or(ctx.snap);
-    let is_self_shared_main_session =
-        tid == ctx.task_id && crate::KernelRuntime::is_shared_main_session_task(target_snap);
+    let parsed_delivery_outcome = parse_delivery_outcome(ctx.args.trimmed("deliveryOutcome"))?;
+    let effective_delivery_outcome = if outcome == "succeeded" {
+        parsed_delivery_outcome.or(target_snap.delivery_outcome)
+    } else {
+        Some(ha_types::DeliveryOutcome::Rejected)
+    };
+    let verified_review_receipt_id = ctx.rt.admit_task_close(
+        target_snap, tid == ctx.task_id, outcome, effective_delivery_outcome,
+    )?;
+    close_task(ctx, target_snap, outcome, raw_summary, effective_delivery_outcome, verified_review_receipt_id)
+}
+
+fn parse_delivery_outcome(raw: Option<&str>) -> Result<Option<ha_types::DeliveryOutcome>, String> {
+    raw.map(|value| ha_types::DeliveryOutcome::parse_loose(value).ok_or_else(|| {
+        ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::InvalidInput,
+            &format!("非法 deliveryOutcome `{value}`：仅允许 investigated_only | plan_proposed | executed_pending_review | verified_delivered | rejected | handed_off。"),
+        )
+    })).transpose()
+}
+
+impl crate::KernelRuntime {
+    /// AGY supplies a result, never a review verdict or delivery classification.
+    /// Reuse the same conservation, checkpoint and receiver contract as turn.end.
+    pub(crate) fn finish_delegated_turn(
+        self: &std::sync::Arc<Self>,
+        snap: &ha_types::TaskSnapshot,
+        holder: &str,
+        summary: &str,
+        changes: &[ha_types::FileChangeRecord],
+    ) -> Result<(), String> {
+        let call = ha_types::ToolCall {
+            call_id: String::new(),
+            name: "turn.end".into(),
+            arguments: BTreeMap::from([
+                ("summary".into(), json!(summary)),
+                ("purpose".into(), json!(snap.title)),
+                ("process".into(), json!("AGY 单轮执行")),
+                ("result".into(), json!(summary)),
+            ]),
+        };
+        op_turn_end(&KernelToolCtx {
+            rt: self,
+            task_id: &snap.task_id,
+            snap,
+            holder,
+            call: &call,
+            args: ha_types::JsonOpArgs(&call.arguments),
+            turn_file_changes: changes,
+        }).map(|_| ())
+    }
+
+    fn admit_task_close(
+        &self,
+        target_snap: &ha_types::TaskSnapshot,
+        closing_self: bool,
+        outcome: &str,
+        delivery: Option<ha_types::DeliveryOutcome>,
+    ) -> Result<Option<String>, String> {
+    let tid = target_snap.task_id.as_str();
+    let is_self_shared_main_session = closing_self && Self::is_shared_main_session_task(target_snap);
     let unsettled_inbound_tkt_id: Option<String> = if is_self_shared_main_session {
         target_snap
             .ticket_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|btid| ctx.rt.get_structured_ticket(btid))
+            .and_then(|btid| self.get_structured_ticket(btid))
             .filter(|t| {
                 !t.status.is_terminal()
                     && t.linked_task_id
@@ -68,26 +128,11 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             active_ticket_id: unsettled_inbound_tkt_id.as_deref(),
         },
     )?;
-    let parsed_delivery_outcome = match ctx.args.trimmed("deliveryOutcome") {
-        Some(raw) => Some(ha_types::DeliveryOutcome::parse_loose(raw).ok_or_else(|| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                &format!(
-                    "非法 deliveryOutcome `{raw}`：仅允许 investigated_only | plan_proposed | executed_pending_review | verified_delivered | rejected | handed_off。"
-                ),
-            )
-        })?),
-        None => None,
-    };
-    let effective_delivery_outcome = if outcome == "succeeded" {
-        parsed_delivery_outcome.or(target_snap.delivery_outcome)
-    } else {
-        Some(ha_types::DeliveryOutcome::Rejected)
-    };
-    let mut verified_review_receipt_id: Option<String> = None;
-    if outcome == "succeeded" {
-        let live_kids = ctx.rt.live_child_ids(tid);
-        let live_tickets = ctx.rt.live_outgoing_ticket_ids(tid);
+        if outcome != "succeeded" {
+            return Ok(None);
+        }
+        let live_kids = self.live_child_ids(tid);
+        let live_tickets = self.live_outgoing_ticket_ids(tid);
         if !live_kids.is_empty() || !live_tickets.is_empty() {
             let mut parts = Vec::new();
             if !live_kids.is_empty() {
@@ -108,18 +153,44 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 ),
             ));
         }
-        if let Some(rec) = ctx
-            .rt
-            .evaluate_task_delivery_acceptance(
-                tid,
-                ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
-                effective_delivery_outcome,
-            )
-            .into_result()?
-        {
-            verified_review_receipt_id = Some(rec.receipt_id);
-        }
+        self.evaluate_task_delivery_acceptance(
+            tid, ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded, delivery,
+        ).into_result().map(|receipt| receipt.map(|r| r.receipt_id))
     }
+
+    pub(crate) fn close_completed_turn(
+        &self,
+        tid: &str,
+        actor: &str,
+        outcome: &str,
+        summary: &str,
+    ) -> Result<(), String> {
+        let snap = self.store.rebuild_task_snapshot(tid)
+            .ok_or_else(|| ha_types::KernelError::UnknownTask(tid.into()).to_string())?;
+        self.cache_task_snapshot(tid, snap.clone());
+        self.admit_task_close(&snap, true, outcome, snap.delivery_outcome)?;
+        let closed = task_close_with_delivery_op(
+            &self.store, tid, actor, &[], outcome, Some(summary), snap.delivery_outcome,
+        ).map_err(|e| e.to_string())?;
+        self.cache_task_snapshot_and_dequeue(tid, closed);
+        self.reconcile_plan_steps_on_terminal(tid, outcome);
+        self.broadcast_update(
+            "task.updated",
+            json!({ "taskId": tid, "closed": true, "outcome": outcome }),
+        );
+        Ok(())
+    }
+}
+
+fn close_task(
+    ctx: &KernelToolCtx<'_>,
+    target_snap: &ha_types::TaskSnapshot,
+    outcome: &str,
+    raw_summary: &str,
+    effective_delivery_outcome: Option<ha_types::DeliveryOutcome>,
+    verified_review_receipt_id: Option<String>,
+) -> Result<String, String> {
+    let tid = target_snap.task_id.as_str();
     let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
     let has_manager_authority = match holder_policy.close_authority_scope {
         ha_operators::fsm::TaskCloseAuthorityScope::GlobalAdmin => true,
@@ -150,7 +221,6 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     ctx.rt.commit_terminal_summary(
         tid, outcome, raw_summary, "完成本轮收口校验并执行 task.close 交付关闭", fc,
     ).map_err(|e| e.to_string())?;
-    ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
     match task_close_with_delivery_op(
         &ctx.rt.store,
         tid,
@@ -161,6 +231,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         effective_delivery_outcome,
     ) {
         Ok(s) => {
+            ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
             ctx.rt.record_dispatch_event(
                 tid, None, None, ctx.holder, None, None, None, "task.close", outcome,
                 verified_review_receipt_id.as_deref(), Some(raw_summary),
@@ -379,10 +450,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     );
     let mut review_breaker_escalated = false;
     let mut actual_returned_to: Option<String> = None;
-    if !should_rollback
-        && outcome == "succeeded"
-        && !ctx.rt.has_inflight_delegations(ctx.task_id)
-    {
+    let has_inflight = ctx.rt.has_inflight_delegations(ctx.task_id);
+    if !should_rollback && outcome == "succeeded" && !has_inflight {
         let rejected_rounds = ctx
             .snap
             .review_receipts
@@ -430,7 +499,6 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
         || ctx.snap.subagent_role.is_some();
-    let has_inflight = ctx.rt.has_inflight_delegations(ctx.task_id);
     let all_proj_tickets = ctx.rt.list_structured_tickets(ctx.snap.project_id.as_deref());
     let bound_tid = ctx.snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty());
     let active_holder_ticket = all_proj_tickets.iter().find(|t| {
@@ -492,7 +560,13 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         },
     )?;
 
-    if should_rollback {
+    let effect = TurnEndEffect::resolve(
+        should_rollback,
+        has_inflight,
+        holder_turn_policy.self_closes_on_turn_end,
+        crate::KernelRuntime::is_shared_main_session_task(ctx.snap),
+    );
+    if effect == TurnEndEffect::Rollback {
         let mut rb = BTreeMap::new();
         rb.insert(
             "checkpointId".into(),
@@ -523,13 +597,15 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 )
             })?;
     } else {
-        if let Some(raw_do) = ctx.args.trimmed("deliveryOutcome") {
-            let parsed = ha_types::DeliveryOutcome::parse_loose(raw_do).ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    &format!("非法 deliveryOutcome `{raw_do}`。"),
-                )
-            })?;
+        // A checkpoint can release the live lease. Pin the authorized epoch
+        // before writing anything and carry it through the handoff CAS.
+        let return_snap = (effect == TurnEndEffect::Return)
+            .then(|| ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap, ctx.holder))
+            .transpose()
+            .map_err(|err| ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::OperationFailed, &err.to_string(),
+            ))?;
+        if let Some(parsed) = parse_delivery_outcome(ctx.args.trimmed("deliveryOutcome"))? {
             let mut upd = BTreeMap::new();
             upd.insert("deliveryOutcome".into(), Value::String(parsed.as_str().to_string()));
             ctx.rt
@@ -574,41 +650,20 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ) {
             eprintln!("checkpoint index {}: {err}", ctx.task_id);
         }
-        if holder_turn_policy.self_closes_on_turn_end {
-            ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
-            let closed_mem = task_close_op(
-                &ctx.rt.store,
-                ctx.task_id,
-                "admin",
-                &[],
-                &outcome,
-                Some(&user_summary),
-            ).map_err(|e| e.to_string())?;
-            ctx.rt.cache_task_snapshot_and_dequeue(ctx.task_id, closed_mem);
-            ctx.rt.broadcast_update(
-                "task.updated",
-                json!({ "taskId": ctx.task_id, "closed": true, "outcome": outcome }),
-            );
-        } else if ctx.rt.has_inflight_delegations(ctx.task_id) {
+        if effect == TurnEndEffect::Close {
+            ctx.rt.close_completed_turn(ctx.task_id, "admin", &outcome, &user_summary)?;
+        } else if effect == TurnEndEffect::Wait {
             ctx.rt.broadcast_update(
                 "task.updated",
                 json!({ "taskId": ctx.task_id, "standbyWaitingChildren": true }),
             );
-        } else if crate::KernelRuntime::is_shared_main_session_task(ctx.snap) {
+        } else if effect == TurnEndEffect::Idle {
             ctx.rt.dequeue_task(ctx.task_id);
             ctx.rt.broadcast_update(
                 "task.updated",
                 json!({ "taskId": ctx.task_id, "idleYielded": true }),
             );
-        } else {
-            ctx.rt.dequeue_task(ctx.task_id);
-            ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
-            let fresh_snap = ctx
-                .rt
-                .store
-                .rebuild_task_snapshot(ctx.task_id)
-                .unwrap_or_else(|| ctx.snap.clone());
-            ctx.rt.cache_task_snapshot(ctx.task_id, fresh_snap.clone());
+        } else if let Some(fresh_snap) = return_snap {
             let returned_to = ctx.rt
                 .try_return_ownership_to_creator_with_report(
                     ctx.task_id,
@@ -633,6 +688,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     )
                 })?;
             actual_returned_to = Some(returned_to);
+            ctx.rt.dequeue_task(ctx.task_id);
+            ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
             // Contract 1 & Contract 4:
             // - Internal leaf subagents (`subagent_role.is_some()`) NEVER resolve, reject, or
             //   close any parent/inbound Ticket on `turn.end`.
@@ -654,7 +711,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         let requires_formal_resolve =
                             ha_operators::fsm::ticket_kind_requires_review(&tkt_rec.kind);
                         if is_linked_driver && (is_rej || !requires_formal_resolve) {
-                            let _ = ctx
+                            ctx
                                 .rt
                                 .resolve_or_reject_ticket(
                                     bound_tkt,
@@ -678,19 +735,13 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.rt
             .append_chat("assistant", &user_summary, Some(ctx.holder), Some(ctx.task_id), &[]);
     }
-    let standby_waiting_children =
-        !should_rollback && ctx.rt.has_inflight_delegations(ctx.task_id);
-    let is_shared_idle_yield = !should_rollback
-        && !standby_waiting_children
-        && !holder_turn_policy.self_closes_on_turn_end
-        && crate::KernelRuntime::is_shared_main_session_task(ctx.snap);
     let returned_to = actual_returned_to.as_deref();
     ok_json(json!({
         "committed": true,
         "outcome": outcome,
-        "idleYielded": is_shared_idle_yield,
+        "idleYielded": effect == TurnEndEffect::Idle,
         "reviewCircuitBreakerEscalated": review_breaker_escalated,
-        "standbyWaitingChildren": standby_waiting_children,
+        "standbyWaitingChildren": effect == TurnEndEffect::Wait,
         "returnedToCreator": returned_to,
     }))
 }
