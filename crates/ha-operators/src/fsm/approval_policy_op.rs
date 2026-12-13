@@ -181,7 +181,6 @@ pub struct RoleScopeAndToolRule {
     pub can_manage_global_workspace: bool,
     pub self_closes_on_turn_end: bool,
     pub requires_review_receipt_on_turn_end: bool,
-    pub blocks_unresolved_bug_on_turn_end: bool,
     pub is_control_plane_slot: bool,
     pub allows_concurrent_runtime: bool,
     pub close_authority_scope: TaskCloseAuthorityScope,
@@ -341,7 +340,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: true,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: true,
             allows_concurrent_runtime: false,
             close_authority_scope: TaskCloseAuthorityScope::GlobalAdmin,
@@ -382,7 +380,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: true,
             allows_concurrent_runtime: false,
             close_authority_scope: TaskCloseAuthorityScope::ProjectAdmin,
@@ -423,7 +420,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -464,7 +460,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -495,7 +490,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -526,7 +520,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -557,7 +550,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: false,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -588,7 +580,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -619,7 +610,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: true,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: false,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -650,7 +640,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: false,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -691,7 +680,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: true,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -722,7 +710,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: true,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: false,
             allows_concurrent_runtime: true,
             close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
@@ -1219,10 +1206,8 @@ mod tests {
             assert!(!seen.contains(&row.profile), "duplicate profile {:?}", row.profile);
             assert_eq!(row.scope.profile, row.profile);
             assert_eq!(row.dispatch.profile, row.profile);
-            // Contract 4: turn.end is decoupled from full delivery Review across all roles;
-            // Explicit retains active-ticket driver conservation on turn.end.
+            // Only formal delivery requires a review receipt.
             assert!(!row.scope.requires_review_receipt_on_turn_end);
-            assert!(!row.scope.blocks_unresolved_bug_on_turn_end);
             seen.push(row.profile);
         }
         assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 12);

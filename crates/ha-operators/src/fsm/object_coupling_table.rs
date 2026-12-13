@@ -183,54 +183,39 @@ fn matches_opt(rule: Option<bool>, actual: bool) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TurnEndConservationFacts<'a> {
+pub struct TurnEndConservationFacts {
     pub should_rollback: bool,
     pub is_design_agent: bool,
-    pub outcome_is_succeeded: bool,
     pub is_closed: bool,
     pub has_parent_or_subagent: bool,
     pub has_agent_creator: bool,
-    pub has_active_ticket: bool,
-    pub active_ticket_id: Option<&'a str>,
     pub has_inflight_delegations: bool,
-    /// True when an Explicit Agent still owns an unresolved Bug (open/reopened/in_progress)
-    /// with NO active Implicit/downstream Ticket or running delegation carrying it forward.
-    pub has_unresolved_bug_without_implicit_driver: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnEndConservationRule {
     pub should_rollback: Option<bool>,
     pub is_design_agent: Option<bool>,
-    pub outcome_is_succeeded: Option<bool>,
     pub is_closed: Option<bool>,
     pub has_parent_or_subagent: Option<bool>,
     pub has_agent_creator: Option<bool>,
-    pub has_active_ticket: Option<bool>,
     pub has_inflight_delegations: Option<bool>,
-    pub has_unresolved_bug_without_implicit_driver: Option<bool>,
     pub verdict: CrossObjectVerdict,
     pub error_code: Option<super::error_catalog::AgentErrorCode>,
     pub reason: &'static str,
 }
 
 /// @table:decisions object=CrossObjectExit module=cross_object_lifecycle
-/// Single exhaustive decision table for `turn.end` execution-authority conservation.
-/// Enforces BOTH task-ticket conservation AND Bug-Ticket-Implicit driver conservation:
-/// an Explicit Agent carrying an ACTIVE non-terminal Ticket (`has_active_ticket == true`)
-/// tied to an unresolved Bug CANNOT stop (`turn.end`) while no Implicit Agent / downstream
-/// Ticket is running; already-terminal historical tickets NEVER trigger `HA-ERR-GATE-003`.
+/// A turn yields execution to a receiver. Task and ticket disposition have
+/// separate admission rules at their own write entry points.
 pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
     TurnEndConservationRule {
         should_rollback: Some(true),
         is_design_agent: None,
-        outcome_is_succeeded: None,
         is_closed: None,
         has_parent_or_subagent: None,
         has_agent_creator: None,
-        has_active_ticket: None,
         has_inflight_delegations: None,
-        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
         reason: "回滚分支允许退出本轮",
@@ -238,134 +223,81 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
     TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(true),
-        outcome_is_succeeded: None,
         is_closed: None,
         has_parent_or_subagent: None,
         has_agent_creator: None,
-        has_active_ticket: None,
         has_inflight_delegations: None,
-        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
-        reason: "Design 会审成员通过 turn.end 交回会审编排器",
+        reason: "Design 会审成员将执行权交回会审编排器",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
-        outcome_is_succeeded: None,
         is_closed: None,
         has_parent_or_subagent: Some(true),
         has_agent_creator: None,
-        has_active_ticket: None,
         has_inflight_delegations: None,
-        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
-        reason: "子任务或 subagent 合法通过 turn.end 将执行权交回父任务",
+        reason: "子任务将执行权交回父任务",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
-        outcome_is_succeeded: None,
-        is_closed: None,
-        has_parent_or_subagent: Some(false),
-        has_agent_creator: None,
-        has_active_ticket: Some(true),
-        has_inflight_delegations: Some(false),
-        has_unresolved_bug_without_implicit_driver: Some(true),
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd),
-        reason: "[CrossObjectTable Bug-Ticket 守恒拒绝停机] 当前显式 Agent 名下仍有未结案的活跃 Ticket 关联未解决的 Bug，且没有任何隐式 Agent 或下游活跃 Ticket 在运行。严禁仅发 user.reply 宣称等待裁决、严禁伪造空转待命 Ticket 绕过门禁；必须拆解并派发真实下一步 Ticket 给隐式 Agent，或若确需人类拍板必须显式调用 ask.user（填满 6 项审批要素与可执行选项）移交人类审批。",
-    },
-    TurnEndConservationRule {
-        should_rollback: Some(false),
-        is_design_agent: Some(false),
-        outcome_is_succeeded: None,
         is_closed: None,
         has_parent_or_subagent: Some(false),
         has_agent_creator: Some(true),
-        has_active_ticket: None,
         has_inflight_delegations: None,
-        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
-        reason: "受托 Agent 任务合法通过 turn.end 将执行权交回发起 Agent",
+        reason: "受托任务将执行权交回发起 Agent",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
-        outcome_is_succeeded: None,
         is_closed: None,
         has_parent_or_subagent: Some(false),
         has_agent_creator: Some(false),
-        has_active_ticket: None,
         has_inflight_delegations: Some(true),
-        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
-        reason: "顶层任务存在在途子任务或跨项目 Ticket，合法让出等待回调",
+        reason: "顶层任务已有在途委派，可以等待回调",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
-        outcome_is_succeeded: Some(true),
-        is_closed: None,
-        has_parent_or_subagent: Some(false),
-        has_agent_creator: Some(false),
-        has_active_ticket: Some(true),
-        has_inflight_delegations: Some(false),
-        has_unresolved_bug_without_implicit_driver: None,
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd),
-        reason: "[CrossObjectTable 守恒拒绝停机] 当前任务或主会话名下仍有未结案的活跃 Ticket，且无任何在途委派。严禁以 succeeded 静默结束本轮；请先调用 ticket.resolve / ticket.reject 结案，或调用 task.create 继续派发执行。",
-    },
-    TurnEndConservationRule {
-        should_rollback: Some(false),
-        is_design_agent: Some(false),
-        outcome_is_succeeded: None,
         is_closed: Some(false),
         has_parent_or_subagent: Some(false),
         has_agent_creator: Some(false),
-        has_active_ticket: None,
         has_inflight_delegations: Some(false),
-        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Deny,
         error_code: Some(super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned),
-        reason: "[CrossObjectTable 执行权守恒拒绝停机] 当前任务尚未关闭（stage != closed），且没有任何在途子任务、跨项目 Ticket 或其他 Agent 接收方（执行权仍在你手中）。必须选择合法出口：1) task.create / task.handoff / ticket.create 移交执行权；2) ask.user 移交人类；3) task.close 正式关闭任务。",
+        reason: "当前任务尚未关闭且没有执行权接收方。请先移交执行权、按需询问用户或通过 task.close 正式关闭任务。",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
         is_design_agent: Some(false),
-        outcome_is_succeeded: None,
         is_closed: Some(true),
         has_parent_or_subagent: Some(false),
         has_agent_creator: Some(false),
-        has_active_ticket: None,
         has_inflight_delegations: Some(false),
-        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         error_code: None,
         reason: "已关闭顶层任务允许结束本轮",
     },
 ];
 
-/// Evaluates `turn.end` conservation strictly from `TURN_END_CONSERVATION_TABLE` (Fail-Closed).
 pub fn evaluate_turn_end_conservation_table(
-    facts: TurnEndConservationFacts<'_>,
+    facts: TurnEndConservationFacts,
 ) -> Result<(), String> {
     let Some(rule) = TURN_END_CONSERVATION_TABLE.iter().find(|r| {
         matches_opt(r.should_rollback, facts.should_rollback)
             && matches_opt(r.is_design_agent, facts.is_design_agent)
-            && matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
             && matches_opt(r.is_closed, facts.is_closed)
             && matches_opt(r.has_parent_or_subagent, facts.has_parent_or_subagent)
             && matches_opt(r.has_agent_creator, facts.has_agent_creator)
-            && matches_opt(r.has_active_ticket, facts.has_active_ticket)
             && matches_opt(r.has_inflight_delegations, facts.has_inflight_delegations)
-            && matches_opt(
-                r.has_unresolved_bug_without_implicit_driver,
-                facts.has_unresolved_bug_without_implicit_driver,
-            )
     }) else {
         return Err(format!(
             "[CrossObjectTable Fail-Closed] 未覆盖的 turn.end 守恒组合：{facts:?}"
@@ -374,15 +306,10 @@ pub fn evaluate_turn_end_conservation_table(
     match rule.verdict {
         CrossObjectVerdict::Allow => Ok(()),
         CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator => {
-            let code = rule.error_code.unwrap_or(
-                super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned,
-            );
-            let detail = if let Some(tid) = facts.active_ticket_id {
-                format!("{} (ticketId={tid})", rule.reason)
-            } else {
-                rule.reason.to_string()
-            };
-            Err(super::error_catalog::format_agent_error(code, &detail))
+            Err(super::error_catalog::format_agent_error(
+                rule.error_code.expect("turn-end denial declares its error code"),
+                rule.reason,
+            ))
         }
     }
 }
@@ -1093,13 +1020,10 @@ pub fn export_cross_object_coupling_table_json() -> Value {
                 "action": CrossObjectExitAction::TurnEndSucceeded,
                 "shouldRollback": r.should_rollback,
                 "isDesignAgent": r.is_design_agent,
-                "outcomeIsSucceeded": r.outcome_is_succeeded,
                 "isClosed": r.is_closed,
                 "hasParentOrSubagent": r.has_parent_or_subagent,
                 "hasAgentCreator": r.has_agent_creator,
-                "hasActiveTicket": r.has_active_ticket,
                 "hasInflightDelegations": r.has_inflight_delegations,
-                "hasUnresolvedBugWithoutImplicitDriver": r.has_unresolved_bug_without_implicit_driver,
                 "verdict": r.verdict,
                 "reason": r.reason,
             })
@@ -1186,100 +1110,23 @@ mod tests {
     }
 
     #[test]
-    fn turn_end_conservation_table_covers_all_256_boolean_combinations() {
-        for should_rollback in [false, true] {
-            for is_design_agent in [false, true] {
-                for outcome_is_succeeded in [false, true] {
-                    for is_closed in [false, true] {
-                        for has_parent_or_subagent in [false, true] {
-                            for has_agent_creator in [false, true] {
-                                for has_active_ticket in [false, true] {
-                                    for has_inflight_delegations in [false, true] {
-                                      for has_unresolved_bug_without_implicit_driver in [false, true] {
-                                        let facts = TurnEndConservationFacts {
-                                            should_rollback,
-                                            is_design_agent,
-                                            outcome_is_succeeded,
-                                            is_closed,
-                                            has_parent_or_subagent,
-                                            has_agent_creator,
-                                            has_active_ticket,
-                                            active_ticket_id: has_active_ticket
-                                                .then_some("tkt-test-1"),
-                                            has_inflight_delegations,
-                                            has_unresolved_bug_without_implicit_driver,
-                                        };
-                                        let res = evaluate_turn_end_conservation_table(facts);
-                                        if let Err(ref msg) = res {
-                                            assert!(
-                                                !msg.contains("未覆盖"),
-                                                "unhandled combination: {facts:?}"
-                                            );
-                                        }
-                                        let bug_driver_deny = !should_rollback
-                                            && !is_design_agent
-                                            && !has_parent_or_subagent
-                                            && has_active_ticket
-                                            && !has_inflight_delegations
-                                            && has_unresolved_bug_without_implicit_driver;
-                                        let top_level_no_deleg = !should_rollback
-                                            && !is_design_agent
-                                            && !has_parent_or_subagent
-                                            && !has_agent_creator
-                                            && !has_inflight_delegations;
-                                        let expected_deny = bug_driver_deny
-                                            || (top_level_no_deleg
-                                                && ((outcome_is_succeeded && has_active_ticket)
-                                                    || !is_closed));
-                                        assert_eq!(
-                                            res.is_err(),
-                                            expected_deny,
-                                            "mismatch for {facts:?}: {res:?}"
-                                        );
-                                      }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+    fn turn_end_requires_a_receiver_for_every_open_top_level_task() {
+        for mask in 0..64 {
+            let facts = TurnEndConservationFacts {
+                should_rollback: mask & 1 != 0,
+                is_design_agent: mask & 2 != 0,
+                has_parent_or_subagent: mask & 4 != 0,
+                has_agent_creator: mask & 8 != 0,
+                has_inflight_delegations: mask & 16 != 0,
+                is_closed: mask & 32 != 0,
+            };
+            let result = evaluate_turn_end_conservation_table(facts);
+            if mask == 0 {
+                assert!(result.unwrap_err().contains("HA-ERR-GATE-005"));
+            } else {
+                assert!(result.is_ok(), "missing receiver for {facts:?}: {result:?}");
             }
         }
-    }
-
-    #[test]
-    fn closed_historical_ticket_never_triggers_bug_conservation_deadlock() {
-        let closed_ticket_res = evaluate_turn_end_conservation_table(TurnEndConservationFacts {
-            should_rollback: false,
-            is_design_agent: false,
-            outcome_is_succeeded: true,
-            is_closed: true,
-            has_parent_or_subagent: false,
-            has_agent_creator: false,
-            has_active_ticket: false,
-            active_ticket_id: None,
-            has_inflight_delegations: false,
-            has_unresolved_bug_without_implicit_driver: true,
-        });
-        assert!(
-            closed_ticket_res.is_ok(),
-            "terminal historical ticket must NEVER trigger HA-ERR-GATE-003 deadlock: {closed_ticket_res:?}"
-        );
-
-        let active_ticket_err = evaluate_turn_end_conservation_table(TurnEndConservationFacts {
-            should_rollback: false,
-            is_design_agent: false,
-            outcome_is_succeeded: true,
-            is_closed: true,
-            has_parent_or_subagent: false,
-            has_agent_creator: false,
-            has_active_ticket: true,
-            active_ticket_id: Some("tkt-active-1"),
-            has_inflight_delegations: false,
-            has_unresolved_bug_without_implicit_driver: true,
-        })
-        .unwrap_err();
-        assert!(active_ticket_err.contains("HA-ERR-GATE-003"));
     }
 
     #[test]

@@ -496,64 +496,14 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
         || ctx.snap.subagent_role.is_some();
-    let all_proj_tickets = ctx.rt.list_structured_tickets(ctx.snap.project_id.as_deref());
-    let bound_tid = ctx.snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty());
-    let active_holder_ticket = all_proj_tickets.iter().find(|t| {
-        matches!(
-            t.status,
-            ha_types::TicketStatus::Open
-                | ha_types::TicketStatus::Triaged
-                | ha_types::TicketStatus::InProgress
-        ) && (bound_tid.is_some_and(|btid| t.ticket_id == btid)
-            || (bound_tid.is_none()
-                && t.assignee_agent_key == ctx.holder
-                && t.linked_task_id.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true)))
-    });
-    let effective_tid = bound_tid.or_else(|| active_holder_ticket.map(|t| t.ticket_id.as_str()));
-    // Strictly require an ACTIVE (non-terminal) holder ticket; NEVER resurrect an already-closed
-    // historical ticket (`Resolved` / `Rejected`) to trap `turn.end` in `HA-ERR-GATE-003`.
-    let linked_ticket_for_bug = active_holder_ticket;
-    let has_unresolved_bug_without_implicit_driver = if holder_turn_policy.blocks_unresolved_bug_on_turn_end
-        && !has_inflight
-    {
-        if let Some(tkt) = linked_ticket_for_bug.filter(|t| !t.bug_ids.is_empty()) {
-            let proj_bugs = ctx.rt.list_bugs(ctx.snap.project_id.as_deref(), None, true);
-            let has_unresolved_bug = tkt.bug_ids.iter().any(|bid| {
-                proj_bugs.iter().any(|b| {
-                    b.bug_id.eq_ignore_ascii_case(bid)
-                        && !matches!(b.status, ha_types::BugStatus::Resolved | ha_types::BugStatus::Closed)
-                })
-            });
-            has_unresolved_bug
-                && !all_proj_tickets.iter().any(|ot| {
-                    ot.ticket_id != tkt.ticket_id
-                        && ot.assignee_agent_key != ctx.holder
-                        && matches!(
-                            ot.status,
-                            ha_types::TicketStatus::Open
-                                | ha_types::TicketStatus::Triaged
-                                | ha_types::TicketStatus::InProgress
-                        )
-                        && ot.bug_ids.iter().any(|b| tkt.bug_ids.iter().any(|tb| tb.eq_ignore_ascii_case(b)))
-                })
-        } else {
-            false
-        }
-    } else {
-        false
-    };
     ha_operators::fsm::evaluate_turn_end_conservation_table(
         ha_operators::fsm::TurnEndConservationFacts {
             should_rollback,
             is_design_agent,
-            outcome_is_succeeded: outcome == "succeeded",
             is_closed: ctx.snap.stage == Some(TaskStage::Closed),
             has_parent_or_subagent: has_parent_task,
             has_agent_creator,
-            has_active_ticket: active_holder_ticket.is_some(),
-            active_ticket_id: effective_tid,
             has_inflight_delegations: has_inflight,
-            has_unresolved_bug_without_implicit_driver,
         },
     )?;
 

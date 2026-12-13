@@ -142,6 +142,52 @@ async fn turn_return_never_settles_a_ticket_and_ticket_disposition_never_closes_
 }
 
 #[tokio::test]
+async fn unrelated_inbound_ticket_cannot_change_the_turn_receiver() {
+    let root = Root::new();
+    let rt = root.runtime(None);
+    let holder = "test:explicit";
+    let task = create(
+        &rt,
+        holder,
+        TaskCreateInput {
+            project_id: Some("test".into()),
+            creator_id: Some("user".into()),
+            ..Default::default()
+        },
+    );
+    assert!(task.ticket_id.is_none());
+    let ticket = rt
+        .mint_dispatch_ticket_with_bugs(
+            "test", None, "other request", "question", DEFAULT_CEO_AGENT_KEY,
+            None, holder, None, &[],
+        )
+        .unwrap();
+    assert!(ticket.linked_task_id.is_none());
+    let result = rt
+        .handle_kernel_tool(
+            &task.task_id,
+            &task,
+            holder,
+            &ToolCall {
+                call_id: "end".into(),
+                name: "turn.end".into(),
+                arguments: [("summary".into(), json!("no receiver"))].into(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!result.ok && result.output.contains("HA-ERR-GATE-005"), "{}", result.output);
+    assert!(!result.output.contains(&ticket.ticket_id));
+    assert_eq!(
+        rt.list_structured_tickets(Some("test")).iter()
+            .find(|t| t.ticket_id == ticket.ticket_id).unwrap().status,
+        ticket.status
+    );
+    assert!(rt.store.rebuild_task_snapshot(&task.task_id).unwrap().checkpoints.is_empty());
+}
+
+#[tokio::test]
 async fn stale_return_cannot_reclaim_another_owners_lease() {
     let root = Root::new();
     let rt = root.runtime(None);
