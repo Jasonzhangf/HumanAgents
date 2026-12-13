@@ -100,12 +100,23 @@ function taskSnapshot(task) {
   };
 }
 
-function verifiedDelivery(current) {
-  return current.find(t => t.status === 'succeeded' && t.deliveryOutcome === 'verified_delivered'
-    && t.reviewReceipts?.some(r => r.verdict === 'ok' && r.reviewedTaskId === t.taskId
-      && r.reviewedDeliveryVersion === t.deliveryVersion && r.reportPath
-      && current.some(child => child.taskId === r.reviewerTaskId && child.parentTaskId === t.taskId
-        && child.subagentRole === 'reviewer')));
+async function verifiedDelivery(current) {
+  // GET /api/tasks deliberately omits receipts. Confirm the reviewed version
+  // against the full task, including on the final read after the root returns.
+  for (const t of current) {
+    if (t.status !== 'succeeded' || t.deliveryOutcome !== 'verified_delivered'
+        || t.subagentRole === 'reviewer') continue;
+    const { task } = await getTaskDetail(t.taskId);
+    if (task.status !== t.status || task.deliveryOutcome !== t.deliveryOutcome
+        || task.deliveryVersion !== t.deliveryVersion) continue;
+    const receipt = task.reviewReceipts?.at(-1);
+    if (receipt?.verdict === 'ok' && receipt.reviewedTaskId === task.taskId
+        && receipt.reviewedDeliveryVersion === task.deliveryVersion && receipt.reportPath
+        && current.some(child => child.taskId === receipt.reviewerTaskId
+          && child.parentTaskId === task.taskId && child.subagentRole === 'reviewer'
+          && child.status === 'succeeded')) return task;
+  }
+  return null;
 }
 
 async function runWorkspaceTask(page, taskSpec) {
@@ -162,7 +173,7 @@ async function runWorkspaceTask(page, taskSpec) {
         previousFingerprint = fingerprint;
       }
       const root = tasks.find((task) => task.taskId === rootId);
-      if (root?.status === 'succeeded' && !verifiedDelivery(currentWork(chain))) {
+      if (root?.status === 'succeeded' && !(await verifiedDelivery(currentWork(chain)))) {
         // A shared session can yield while a delegated task is still running.
         yieldedTurn = Math.max(yieldedTurn, root.turnCount);
       } else if (root && (['failed', 'cancelled', 'closed', 'stopped'].includes(root.status)
@@ -186,7 +197,7 @@ async function runWorkspaceTask(page, taskSpec) {
 
   const detail = await getTaskDetail(rootId);
   const latestRoot = detail.task;
-  const delivery = verifiedDelivery(current);
+  const delivery = await verifiedDelivery(current);
   assert.ok(delivery, `${taskSpec.id}: missing verified delivery with a current independent review`);
   const receipts = delivery.reviewReceipts;
 
