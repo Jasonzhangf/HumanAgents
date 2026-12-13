@@ -1,4 +1,5 @@
 use super::*;
+use ha_operators::context_op::{budget::Budget, layers::TransientPrompt};
 use ha_operators::fsm::{
     dag_next, LiveStreamStepBranch, LiveStreamStepNode, LIVE_STREAM_STEP_DAG,
 };
@@ -46,6 +47,7 @@ impl KernelRuntime {
         let mut authority_nudge_count: u8 = 0;
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
+        let mut prompt: Option<TransientPrompt> = None;
 
         let (stat_agent_cat, stat_work_role) =
             crate::stats::classify_task_agent_and_role(holder, snap);
@@ -63,6 +65,7 @@ impl KernelRuntime {
                 .map(|s| ha_types::canonical_project_id(s).to_string())
                 .unwrap_or_else(|| holder_proj.to_string())
         };
+
 
         loop {
             let mut current = LIVE_STREAM_STEP_DAG.entry;
@@ -82,6 +85,15 @@ impl KernelRuntime {
                         } else if let Some((agy_prompt_mode, agy_effort)) =
                             crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url)
                         {
+                            // AGY checks the rendered template or resume delta against its budget.
+                            let mut outgoing;
+                            let agy_messages = if let Some(input) = &prompt {
+                                outgoing = messages.clone();
+                                outgoing.push(input.message());
+                                &mut outgoing
+                            } else {
+                                &mut messages
+                            };
                             (
                                 step_flow,
                                 endpoint,
@@ -101,7 +113,7 @@ impl KernelRuntime {
                                     used_failover,
                                     tried_providers,
                                     turn_file_changes,
-                                    &mut messages,
+                                    agy_messages,
                                     &layout,
                                     agy_prompt_mode,
                                     agy_effort,
@@ -141,20 +153,32 @@ impl KernelRuntime {
                             cache_key: cache_key.clone(),
                             session_id: session_id.clone(),
                         };
+                        let prepare = async {
+                            let folded = self
+                                .compact_turn_context(task_id, snap, &mut layout, &mut req)
+                                .await?;
+                            if folded {
+                                messages = req.messages.clone();
+                            }
+                            if let Some(input) = &prompt {
+                                let budget = Budget::new(
+                                    self.config.context_window_tokens, &req.endpoint, tools,
+                                );
+                                req.messages = input.attach(req.messages, &budget)?;
+                            }
+                            Ok(req)
+                        };
                         let result = tokio::select! {
                             biased;
                             _ = abort_rx.changed() => None,
-                            result = self.compact_turn_context(task_id, snap, &mut layout, &mut req) => Some(result),
+                            result = prepare => Some(result),
                         };
                         match result {
                             None => {
                                 step_flow = ControlFlow::Break(());
                                 Some(LiveStreamStepBranch::Aborted)
                             }
-                            Some(Ok(folded)) => {
-                                if folded {
-                                    messages = req.messages.clone();
-                                }
+                            Some(Ok(req)) => {
                                 prepared = Some(req);
                                 Some(LiveStreamStepBranch::Next)
                             }
@@ -196,6 +220,9 @@ impl KernelRuntime {
                         let ok_out = model_ok
                             .take()
                             .expect("ModelSucceeded edge guarantees model_ok");
+                        // Transport retries and provider switches retain the current input.
+                        // A completed response can issue a fresh prompt for the next request.
+                        prompt = None;
                         step_flow = self
                             .handle_stream_step_model_output(
                                 task_id,
@@ -205,6 +232,7 @@ impl KernelRuntime {
                                 abort_rx,
                                 tool_policy,
                                 &mut messages,
+                                &mut prompt,
                                 &mut endpoint,
                                 &mut resolved_provider_id,
                                 &mut resolved_key_id,
@@ -407,6 +435,7 @@ impl KernelRuntime {
         abort_rx: &mut watch::Receiver<bool>,
         tool_policy: &ha_operators::fsm::TurnToolPolicy,
         messages: &mut Vec<ModelMessage>,
+        prompt: &mut Option<TransientPrompt>,
         endpoint: &mut ha_types::ModelEndpointConfig,
         resolved_provider_id: &mut String,
         resolved_key_id: &mut String,
@@ -637,13 +666,7 @@ impl KernelRuntime {
                     _ = tokio::time::sleep(std::time::Duration::from_secs(delay_secs)) => {}
                 }
                 if append_nudge {
-                    messages.push(ModelMessage {
-                        role: MessageRole::User,
-                        content: nudge_text.to_string(),
-                        images: Vec::new(),
-                        tool_calls: Vec::new(),
-                        tool_call_id: None,
-                    });
+                    *prompt = Some(TransientPrompt::EmptyResponse(nudge_text));
                 }
                 ControlFlow::Continue(())
             }
@@ -685,13 +708,7 @@ impl KernelRuntime {
                     tool_call_id: None,
                 });
                 *authority_nudge_count = next_authority_count;
-                messages.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: nudge_text.to_string(),
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
+                *prompt = Some(TransientPrompt::ExitContract(nudge_text));
                 ControlFlow::Continue(())
             }
             ha_operators::fsm::TurnStepDecision::FailMissingExitContract { for_non_explicit } => {
@@ -928,6 +945,7 @@ impl KernelRuntime {
                     )
                     .await;
                 let turn_ended = batch_outcome.turn_ended;
+                *prompt = batch_outcome.prompt;
                 *messages = batch_outcome.state.messages;
                 *turn_file_changes = batch_outcome.state.turn_file_changes;
                 *turn_tool_trace = batch_outcome.state.turn_tool_trace;
