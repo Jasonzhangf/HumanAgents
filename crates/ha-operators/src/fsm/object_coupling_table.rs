@@ -13,6 +13,7 @@ use super::approval_policy_op::{
     lookup_approval_policy, lookup_role_policy, ApprovalRouteTarget, ApprovalTrigger,
 };
 use ha_types::ConsoleAgentRole;
+use routecodex_v3_fsm::{find_rule, ordered};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -86,9 +87,8 @@ pub fn evaluate_comm_send_route(
     auto_fix: bool,
 ) -> &'static CommSendRouteRule {
     let target_policy = lookup_role_policy(target_role, None, false);
-    COMM_SEND_ROUTE_TABLE
-        .iter()
-        .find(|r| {
+    // COMM_SEND_ROUTE_TABLE rows are ordered from specific denial to general delivery.
+    ordered(COMM_SEND_ROUTE_TABLE, |r| {
             r.is_cross_project
                 .map_or(true, |v| v == is_cross_project)
                 && r.target_external_inbound_allowed
@@ -353,7 +353,8 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
 pub fn evaluate_turn_end_conservation_table(
     facts: TurnEndConservationFacts<'_>,
 ) -> Result<(), String> {
-    let Some(rule) = TURN_END_CONSERVATION_TABLE.iter().find(|r| {
+    // TURN_END_CONSERVATION_TABLE declaration order resolves overlapping guards.
+    let Some(rule) = ordered(TURN_END_CONSERVATION_TABLE, |r| {
         matches_opt(r.should_rollback, facts.should_rollback)
             && matches_opt(r.is_design_agent, facts.is_design_agent)
             && matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
@@ -449,7 +450,8 @@ pub const TASK_CLOSE_TICKET_CONSERVATION_TABLE: &[TaskCloseTicketConservationRul
 pub fn evaluate_task_close_ticket_conservation_table(
     facts: TaskCloseTicketConservationFacts<'_>,
 ) -> Result<(), String> {
-    let Some(rule) = TASK_CLOSE_TICKET_CONSERVATION_TABLE.iter().find(|r| {
+    // TASK_CLOSE_TICKET_CONSERVATION_TABLE declaration order resolves overlapping guards.
+    let Some(rule) = ordered(TASK_CLOSE_TICKET_CONSERVATION_TABLE, |r| {
         matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
             && matches_opt(
                 r.is_self_shared_main_session,
@@ -530,10 +532,9 @@ pub const COMM_SEND_PARENT_POLICY_TABLE: &[CommSendParentPolicy] = &[
 ];
 
 pub fn evaluate_comm_send_parent_policy(sender_role: ConsoleAgentRole) -> CommSendParentPolicy {
-    COMM_SEND_PARENT_POLICY_TABLE
-        .iter()
+    find_rule(&COMM_SEND_PARENT_POLICY_TABLE, |r| r.role == sender_role)
+        .expect("COMM_SEND_PARENT_POLICY_TABLE keys are unique")
         .copied()
-        .find(|r| r.role == sender_role)
         .unwrap_or(CommSendParentPolicy {
             role: sender_role,
             attach_sender_as_parent: false,
@@ -574,9 +575,8 @@ pub fn evaluate_review_wakeup_route(
     target_owner: &str,
 ) -> ReviewWakeupRouteAction {
     let holder_matches_owner = task_runtime_holder.trim() == target_owner.trim();
-    REVIEW_WAKEUP_ROUTING_TABLE
-        .iter()
-        .find(|r| r.holder_matches_owner == holder_matches_owner)
+    find_rule(&REVIEW_WAKEUP_ROUTING_TABLE, |r| r.holder_matches_owner == holder_matches_owner)
+        .expect("REVIEW_WAKEUP_ROUTING_TABLE keys are unique")
         .map(|r| r.action)
         .unwrap_or(ReviewWakeupRouteAction::WakeTargetOwnerRuntime)
 }
@@ -763,9 +763,8 @@ pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
 pub fn evaluate_task_outcome_notification_table(
     facts: TaskOutcomeNotifyFacts,
 ) -> TaskOutcomeNotifyAction {
-    TASK_OUTCOME_NOTIFICATION_TABLE
-        .iter()
-        .find(|r| {
+    // TASK_OUTCOME_NOTIFICATION_TABLE declaration order resolves overlapping guards.
+    ordered(TASK_OUTCOME_NOTIFICATION_TABLE, |r| {
             matches_opt(r.is_user_facing_role, facts.is_user_facing_role)
                 && matches_opt(r.is_delegated_child, facts.is_delegated_child)
                 && matches_opt(r.is_background_internal, facts.is_background_internal)
@@ -887,9 +886,7 @@ pub fn resolve_explicit_queue_priority_bonus(
     is_control_plane: bool,
     is_direct_user_input: bool,
 ) -> usize {
-    EXPLICIT_PRIORITY_TABLE
-        .iter()
-        .find(|r| {
+    ordered(EXPLICIT_PRIORITY_TABLE, |r| {
             r.is_control_plane == is_control_plane
                 && (!is_control_plane || r.is_direct_user_input == is_direct_user_input)
         })
@@ -967,10 +964,14 @@ pub fn evaluate_bug_ticket_conservation(
     {
         return Ok(());
     }
-    let rule = BUG_TICKET_CONSERVATION_TABLE
-        .iter()
-        .find(|r| r.verdict == CrossObjectVerdict::Deny)
-        .expect("BUG_TICKET_CONSERVATION_TABLE must declare a Deny row");
+    let rule = find_rule(BUG_TICKET_CONSERVATION_TABLE, |r| {
+        r.verdict == CrossObjectVerdict::Deny
+    })
+    .ok()
+    .flatten();
+    let Some(rule) = rule else {
+        return Err("BUG_TICKET_CONSERVATION_TABLE has no unique Deny row".into());
+    };
     Err(super::error_catalog::format_agent_error(
         rule.error_code.unwrap_or(
             super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd,
@@ -1034,9 +1035,9 @@ pub const SESSION_CHAT_VISIBILITY_TABLE: &[SessionChatVisibilityRule] = &[
 ];
 
 pub fn evaluate_session_chat_visibility(source: SessionChatSource) -> CrossObjectVerdict {
-    SESSION_CHAT_VISIBILITY_TABLE
-        .iter()
-        .find(|r| r.source == source)
+    find_rule(SESSION_CHAT_VISIBILITY_TABLE, |r| r.source == source)
+        .ok()
+        .flatten()
         .map(|r| r.verdict)
         .unwrap_or(CrossObjectVerdict::Deny)
 }
@@ -1663,7 +1664,10 @@ pub fn classify_task_input_source(
     is_answer: bool,
 ) -> &'static TaskInputSourceSpec {
     if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(found) = TASK_INPUT_SOURCE_TABLE.iter().find(|row| row.source == src) {
+        if let Some(found) = find_rule(TASK_INPUT_SOURCE_TABLE, |row| row.source == src)
+            .ok()
+            .flatten()
+        {
             return found;
         }
     }
@@ -1674,9 +1678,9 @@ pub fn classify_task_input_source(
     } else {
         "legacy_untagged"
     };
-    TASK_INPUT_SOURCE_TABLE
-        .iter()
-        .find(|row| row.source == fallback_key)
+    find_rule(TASK_INPUT_SOURCE_TABLE, |row| row.source == fallback_key)
+        .ok()
+        .flatten()
         .unwrap_or(&TASK_INPUT_SOURCE_TABLE[TASK_INPUT_SOURCE_TABLE.len() - 1])
 }
 
@@ -1802,10 +1806,14 @@ pub const TASK_TICKET_REUSE_TABLE: &[TaskTicketReuseRule] = &[
 ];
 
 pub fn evaluate_task_ticket_reuse(facts: TaskTicketReuseFacts) -> TaskTicketReuseAction {
-    TASK_TICKET_REUSE_TABLE.iter().find(|row|
+    find_rule(TASK_TICKET_REUSE_TABLE, |row|
         row.blocked_closed == (facts.candidate_is_closed && !facts.authorized_restart)
             && row.mismatch == (facts.kind_mismatch || facts.parent_mismatch)
-    ).expect("complete ticket reuse decision table").action
+    )
+    .ok()
+    .flatten()
+    .map(|row| row.action)
+    .unwrap_or(TaskTicketReuseAction::SpawnFreshTask)
 }
 
 // ---------------------------------------------------------------------------
@@ -1876,9 +1884,7 @@ pub const CONTROL_PLANE_PREEMPTION_TABLE: &[ControlPlanePreemptionRule] = &[
 pub fn evaluate_control_plane_preemption(
     facts: ControlPlanePreemptionFacts,
 ) -> ControlPlanePreemptionAction {
-    CONTROL_PLANE_PREEMPTION_TABLE
-        .iter()
-        .find(|r| {
+    ordered(CONTROL_PLANE_PREEMPTION_TABLE, |r| {
             matches_opt(r.is_control_plane, facts.is_control_plane)
                 && matches_opt(r.incoming_is_human_origin, facts.incoming_is_human_origin)
                 && matches_opt(r.has_active_human_turn, facts.has_active_human_turn)
