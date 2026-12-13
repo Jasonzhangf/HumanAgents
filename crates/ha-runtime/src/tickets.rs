@@ -1701,6 +1701,15 @@ mod stage2a_ticket_fold_tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
+    impl KernelRuntime {
+        pub(crate) fn seed_legacy_ticket_kind_for_test(&self, ticket_id: &str, kind: &str) {
+            let mut data = BTreeMap::new();
+            data.insert("ticketId".into(), json!(ticket_id));
+            data.insert("kind".into(), json!(kind));
+            self.store.append(&self.tickets_journal_path(), "ticket.updated", data).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn fold_ticket_journal_matches_runtime_and_cold_hot_reads_have_zero_side_effects() {
         let dir = std::env::temp_dir().join(format!(
@@ -1721,19 +1730,24 @@ mod stage2a_ticket_fold_tests {
         let proj_beta = ws_b.projects[0].id.clone();
         let proj_beta_explicit = ha_types::default_explicit_agent_for_project(&proj_beta);
 
+        let alpha_feature = rt.create_bug(Some(&proj_alpha), ha_types::BugKind::Feature,
+            "Alpha feature", "fold fixture", Some("P2"), None, vec![], vec![], "user").unwrap();
+        let beta_bug = rt.create_bug(Some(&proj_beta), ha_types::BugKind::Bug,
+            "Beta bug", "fold fixture", Some("P1"), None, vec![], vec![], "user").unwrap();
         let t1 = rt
-            .create_structured_ticket(
+            .create_structured_ticket_with_wakeup_opt(
                 &proj_alpha,
                 "feature",
                 "Ticket Alpha",
                 "desc alpha",
                 None,
-                &proj_alpha_explicit,
+                ha_types::DEFAULT_CEO_AGENT_KEY,
                 None,
+                &[alpha_feature.bug_id], None, true,
             )
             .unwrap();
         let t2 = rt
-            .create_structured_ticket(
+            .create_structured_ticket_with_wakeup_opt(
                 &proj_beta,
                 "bug",
                 "Ticket Beta",
@@ -1741,6 +1755,7 @@ mod stage2a_ticket_fold_tests {
                 None,
                 ha_types::DEFAULT_CEO_AGENT_KEY,
                 None,
+                &[beta_bug.bug_id], None, true,
             )
             .unwrap();
         rt.update_structured_ticket(

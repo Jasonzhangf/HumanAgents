@@ -1261,6 +1261,29 @@ mod contract_gate_tests {
             .unwrap_or_default()
     }
 
+    // Receive a real cross-project commitment, then let its local Explicit dispatch execution.
+    async fn received_ticket(
+        rt: &Arc<KernelRuntime>, project: &str, kind: &str, title: &str, bugs: &[String],
+    ) -> ha_types::TicketRecord {
+        let explicit = ha_types::default_explicit_agent_for_project(project);
+        let ticket = rt.create_structured_ticket_with_wakeup_opt(
+            project, kind, title, title, Some(&explicit), ha_types::DEFAULT_CEO_AGENT_KEY,
+            None, bugs, None, true,
+        ).unwrap();
+        let host = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "接收跨项目委托".into(), directive: title.into(),
+            project_id: Some(project.into()), agent_key: Some(explicit.clone()),
+            creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+            ..Default::default()
+        }, false, crate::CreateTrustLevel::Internal).unwrap();
+        let dispatched = rt.handle_kernel_tool(&host.snapshot.task_id, &host.snapshot, &explicit,
+            &ToolCall { call_id: format!("dispatch-{}", ticket.ticket_id), name: "task.create".into(),
+                arguments: mk_args(json!({"title": title, "directive": title, "taskKind": kind,
+                    "ticketId": ticket.ticket_id, "bugIds": bugs})) }, &[]).await.unwrap();
+        assert!(dispatched.ok, "{}", dispatched.output);
+        rt.get_structured_ticket(&ticket.ticket_id).unwrap()
+    }
+
     #[tokio::test]
     async fn contract_gate_dispatch_classification_and_bug_ids() {
         let dir = std::env::temp_dir().join(format!(
@@ -1297,6 +1320,12 @@ mod contract_gate_tests {
             .unwrap();
         let exp_tid = exp_task.snapshot.task_id.clone();
         let exp_snap = exp_task.snapshot.clone();
+        let origin = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "CEO 跨项目委托会话".into(), directive: "验证派发准入".into(),
+            project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+            agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+            ..Default::default()
+        }, false, crate::CreateTrustLevel::Internal).unwrap();
 
         let open_bug = rt
             .create_bug(Some(&proj_id), BugKind::Bug, "空指针崩溃", "复现路径", Some("P1"), None, vec![], vec![], &explicit_key)
@@ -1310,13 +1339,13 @@ mod contract_gate_tests {
         rt.update_bug(&closed_bug.bug_id, Some(BugStatus::Closed), None, None, Some("obsolete: duplicate"), None, &explicit_key)
             .unwrap();
 
-        // 1) ticket.create: simple / fast succeed WITHOUT bugIds
+        // 1) Cross-project ticket.create: lightweight kinds succeed WITHOUT bugIds.
         for kind in ["simple", "fast", "search"] {
             let res = rt
                 .handle_kernel_tool(
-                    &exp_tid,
-                    &exp_snap,
-                    &explicit_key,
+                    &origin.snapshot.task_id,
+                    &origin.snapshot,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
                     &ToolCall {
                         call_id: format!("tkt-{kind}"),
                         name: "ticket.create".into(),
@@ -1325,7 +1354,7 @@ mod contract_gate_tests {
                             "kind": kind,
                             "title": format!("{kind} inquiry"),
                             "description": "no bug needed",
-                            "assigneeAgentKey": implicit_key,
+                            "assigneeAgentKey": explicit_key,
                         })),
                     },
                     &[],
@@ -1337,16 +1366,18 @@ mod contract_gate_tests {
 
         // 2) ticket.create: omitted kind, legacy kind="task", or engineering kind without bugIds MUST fail closed
         for bad_args in [
-            json!({ "projectId": proj_id, "title": "missing kind", "description": "auto work", "assigneeAgentKey": implicit_key }),
-            json!({ "projectId": proj_id, "kind": "task", "title": "task kind", "description": "lightweight task", "assigneeAgentKey": implicit_key }),
-            json!({ "projectId": proj_id, "kind": "debug", "title": "debug without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": implicit_key }),
-            json!({ "projectId": proj_id, "kind": "dev", "title": "dev without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": implicit_key }),
+            json!({ "projectId": proj_id, "title": "missing kind", "description": "auto work", "assigneeAgentKey": explicit_key }),
+            json!({ "projectId": proj_id, "kind": "task", "title": "task kind", "description": "lightweight task", "assigneeAgentKey": explicit_key }),
+            json!({ "projectId": proj_id, "kind": "debug", "title": "debug without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": explicit_key }),
+            json!({ "projectId": proj_id, "kind": "dev", "title": "dev without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": explicit_key }),
         ] {
+            let tickets_before = rt.list_structured_tickets(None);
+            let tasks_before = rt.read_state().tasks.len();
             let res = rt
                 .handle_kernel_tool(
-                    &exp_tid,
-                    &exp_snap,
-                    &explicit_key,
+                    &origin.snapshot.task_id,
+                    &origin.snapshot,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
                     &ToolCall {
                         call_id: "tkt-bad-preflight".into(),
                         name: "ticket.create".into(),
@@ -1357,6 +1388,9 @@ mod contract_gate_tests {
                 .await
                 .unwrap();
             assert!(!res.ok, "unclassified/fuzzy/unlinked engineering ticket.create MUST fail: {}", res.output);
+            assert!(res.output.contains("派发"), "{}", res.output);
+            assert_eq!(rt.list_structured_tickets(None), tickets_before);
+            assert_eq!(rt.read_state().tasks.len(), tasks_before);
         }
 
         // 3) ticket.create: explicitly passed nonexistent, closed, or mismatched bugIds STILL fail validation
@@ -1368,11 +1402,13 @@ mod contract_gate_tests {
             ("work", json!(["BUG-missing-0001"]), "work with missing bugId"),
         ];
         for (kind, bugs, label) in invalid_cases {
+            let tickets_before = rt.list_structured_tickets(None);
+            let tasks_before = rt.read_state().tasks.len();
             let res = rt
                 .handle_kernel_tool(
-                    &exp_tid,
-                    &exp_snap,
-                    &explicit_key,
+                    &origin.snapshot.task_id,
+                    &origin.snapshot,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
                     &ToolCall {
                         call_id: format!("tkt-invalid-{kind}"),
                         name: "ticket.create".into(),
@@ -1382,7 +1418,7 @@ mod contract_gate_tests {
                             "title": format!("invalid {label}"),
                             "description": "should fail",
                             "bugIds": bugs,
-                            "assigneeAgentKey": implicit_key,
+                            "assigneeAgentKey": explicit_key,
                         })),
                     },
                     &[],
@@ -1390,6 +1426,9 @@ mod contract_gate_tests {
                 .await
                 .unwrap();
             assert!(!res.ok, "ticket.create({label}) MUST fail explicitly, got: {}", res.output);
+            assert!(res.output.contains("派发"), "{}", res.output);
+            assert_eq!(rt.list_structured_tickets(None), tickets_before);
+            assert_eq!(rt.read_state().tasks.len(), tasks_before);
         }
 
         // 4) ticket.create: valid matching bugIds succeed
@@ -1401,9 +1440,9 @@ mod contract_gate_tests {
         ] {
             let res = rt
                 .handle_kernel_tool(
-                    &exp_tid,
-                    &exp_snap,
-                    &explicit_key,
+                    &origin.snapshot.task_id,
+                    &origin.snapshot,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
                     &ToolCall {
                         call_id: format!("tkt-ok-{kind}"),
                         name: "ticket.create".into(),
@@ -1413,7 +1452,7 @@ mod contract_gate_tests {
                             "title": format!("valid {kind} dispatch"),
                             "description": "has valid open bugId",
                             "bugIds": [bid],
-                            "assigneeAgentKey": implicit_key,
+                            "assigneeAgentKey": explicit_key,
                         })),
                     },
                     &[],
@@ -1485,6 +1524,14 @@ mod contract_gate_tests {
             .unwrap();
         assert!(!dev_no_bug.ok, "top-level swarm.spawn(taskKind=dev) without bugIds MUST fail: {}", dev_no_bug.output);
 
+        // Keep the first leader deferred so fake-provider completion cannot race the duplicate check.
+        let first_leader = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "既有唯一执行负责人".into(), directive: "实现导出".into(),
+            project_id: Some(proj_id.clone()), agent_key: Some(implicit_key.clone()),
+            creator_id: Some(explicit_key.clone()), task_kind: Some(ha_types::TaskKind::Work),
+            bug_ids: vec![open_feat.bug_id.clone()], ..Default::default()
+        }, false, crate::CreateTrustLevel::Internal).unwrap();
+        assert!(!first_leader.snapshot.status.is_terminal());
         let dup_work = rt
             .handle_kernel_tool(
                 &exp_tid,
@@ -1573,32 +1620,9 @@ mod contract_gate_tests {
             .create_bug(Some(&proj_id), BugKind::Bug, "状态未同步", "复现", Some("P1"), None, vec![], vec![], &explicit_key)
             .unwrap();
 
-        // Dispatch a `debug` ticket bound to the Bug -> automatically creates linked `:implicit` task
-        let tkt_res = rt
-            .handle_kernel_tool(
-                &exp_task.snapshot.task_id,
-                &exp_task.snapshot,
-                &explicit_key,
-                &ToolCall {
-                    call_id: "tkt-debug".into(),
-                    name: "ticket.create".into(),
-                    arguments: mk_args(json!({
-                        "projectId": proj_id,
-                        "kind": "debug",
-                        "title": "修复状态同步 Bug",
-                        "description": "根因修复并验证",
-                        "bugIds": [bug.bug_id],
-                        "assigneeAgentKey": implicit_key,
-                    })),
-                },
-                &[],
-            )
-            .await
-            .unwrap();
-        assert!(tkt_res.ok, "debug ticket.create must succeed: {}", tkt_res.output);
-        let tkt_json: Value = serde_json::from_str(&tkt_res.output).unwrap();
-        let root_ticket_id = tkt_json["ticket"]["ticketId"].as_str().unwrap().to_string();
-        let imp_tid = tkt_json["ticket"]["linkedTaskId"].as_str().unwrap().to_string();
+        let ticket = received_ticket(&rt, &proj_id, "debug", "修复状态同步 Bug", &[bug.bug_id.clone()]).await;
+        let root_ticket_id = ticket.ticket_id;
+        let imp_tid = ticket.linked_task_id.unwrap();
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
 
         // 1) Non-reviewer (executor) attempting to forge `review.write_report` MUST FAIL
@@ -1984,7 +2008,7 @@ mod contract_gate_tests {
         let legacy_tkt = rt
             .create_structured_ticket(
                 &proj_id,
-                "task",
+                "simple",
                 "迁移前遗留工单",
                 "升级前已建单但无 bugIds",
                 Some(&explicit_key),
@@ -1992,6 +2016,8 @@ mod contract_gate_tests {
                 None,
             )
             .unwrap();
+        rt.seed_legacy_ticket_kind_for_test(&legacy_tkt.ticket_id, "task");
+        let legacy_tkt = rt.get_structured_ticket(&legacy_tkt.ticket_id).unwrap();
         assert_eq!(legacy_tkt.kind, "task");
         assert!(legacy_tkt.bug_ids.is_empty());
 
@@ -2095,18 +2121,7 @@ mod contract_gate_tests {
         let mig_bug = rt
             .create_bug(Some(&proj_id), BugKind::Bug, "迁移门禁回归", "复现", Some("P1"), None, vec![], vec![], &explicit_key)
             .unwrap();
-        let bug_tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "bug",
-                "迁移门禁回归工单",
-                "修复并验证",
-                Some(&implicit_key),
-                &explicit_key,
-                None,
-                &[mig_bug.bug_id.clone()],
-            )
-            .unwrap();
+        let bug_tkt = received_ticket(&rt, &proj_id, "bug", "迁移门禁回归工单", &[mig_bug.bug_id.clone()]).await;
         let imp_tid = bug_tkt.linked_task_id.clone().expect("bug ticket must bind implicit task");
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
         let early_resolve = rt
@@ -2286,18 +2301,7 @@ mod contract_gate_tests {
                 &explicit_key,
             )
             .unwrap();
-        let eng_tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "bug",
-                "工程缺陷工单 0024",
-                "修复两处缺陷",
-                Some(&implicit_key),
-                &explicit_key,
-                None,
-                &[b1.bug_id.clone(), b2.bug_id.clone()],
-            )
-            .unwrap();
+        let eng_tkt = received_ticket(&rt, &proj_id, "bug", "工程缺陷工单 0024", &[b1.bug_id.clone(), b2.bug_id.clone()]).await;
         let imp_tid = eng_tkt
             .linked_task_id
             .clone()
@@ -2363,17 +2367,7 @@ mod contract_gate_tests {
 
         // 2) Fail-closed on lightweight ticket: engineering `taskKind="debug"` under a `fast` ticket
         //    MUST be rejected BEFORE minting any subticket.
-        let fast_tkt = rt
-            .create_structured_ticket(
-                &proj_id,
-                "fast",
-                "轻量工单",
-                "轻量核查",
-                Some(&implicit_key),
-                &explicit_key,
-                None,
-            )
-            .unwrap();
+        let fast_tkt = received_ticket(&rt, &proj_id, "fast", "轻量工单", &[]).await;
         let fast_tid = fast_tkt.linked_task_id.clone().unwrap();
         let fast_snap = rt.get_task(&fast_tid).unwrap().snapshot;
         let tickets_before_reject = rt.list_structured_tickets(Some(&proj_id)).len();
@@ -2647,18 +2641,12 @@ mod contract_gate_tests {
             vec![b1.bug_id.clone(), b2.bug_id.clone()]
         );
 
-        let minted_tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "debug",
-                "修复派发与熔断死锁",
-                "完成两项缺陷根因修复",
-                Some(&implicit_key),
-                &explicit_key,
-                None,
-                &[b1.bug_id.clone(), b2.bug_id.clone()],
-            )
-            .unwrap();
+        let closed = rt.handle_kernel_tool(&exp_task.snapshot.task_id, &exp_task.snapshot,
+            &explicit_key, &ToolCall { call_id: "finish-ticketless-probe".into(), name: "task.close".into(),
+                arguments: mk_args(json!({"taskId":ticketless_imp_tid, "outcome":"failed",
+                    "summary":"结束独立的同项目准入样本"})) }, &[]).await.unwrap();
+        assert!(closed.ok, "{}", closed.output);
+        let minted_tkt = received_ticket(&rt, &proj_id, "debug", "修复派发与熔断死锁", &[b1.bug_id.clone(), b2.bug_id.clone()]).await;
         let minted_tkt_id = minted_tkt.ticket_id.clone();
         assert!(
             ha_operators::fsm::ticket_kind_requires_review(&minted_tkt.kind),

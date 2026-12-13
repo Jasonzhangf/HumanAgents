@@ -775,8 +775,8 @@ mod sese_sched_recovery_ticket_regression_tests {
     /// P1-1 & P1-2:
     /// 1) Concurrent `create_structured_ticket` calls serialize under `tickets.alloc.lock` with zero
     ///    ID collisions and persist `"ticket.created"` before `create_task`.
-    /// 2) `op_task_create` automatically rolls back a newly minted Ticket to `Rejected` when
-    ///    `create_task` fails (e.g. invalid `dependsOn`), leaving zero orphan `InProgress` tickets.
+    /// 2) Ticketless same-project dispatch rejects invalid `dependsOn` before persistence,
+    ///    leaving both the Task set and the external Ticket set unchanged.
     #[tokio::test]
     async fn p1_1_and_p1_2_atomic_ticket_alloc_and_failed_dispatch_orphan_ticket_rollback() {
         let (rt, dir) = mk_runtime("p1-12");
@@ -815,28 +815,15 @@ mod sese_sched_recovery_ticket_regression_tests {
         }
         assert_eq!(ids.len(), 6);
 
-        // 2) `op_task_create` mints a sub-ticket, then `create_task` fails on nonexistent `dependsOn`.
+        // 2) Same-project dispatch is ticketless; a missing dependency must leave no Task or Ticket.
         let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
-        let root_tkt = rt
-            .mint_dispatch_ticket_with_bugs(
-                &proj_id,
-                None,
-                "父级工单",
-                "desc",
-                &explicit_key,
-                None,
-                &implicit_key,
-                None,
-                &[],
-            )
-            .unwrap();
         let parent_imp = rt
             .create_task(
                 TaskCreateInput {
                     title: "隐式父任务".into(),
                     directive: "orchestrate".into(),
+                    task_kind: Some(ha_types::TaskKind::Fast),
                     project_id: Some(proj_id.clone()),
-                    ticket_id: Some(root_tkt.ticket_id.clone()),
                     creator_id: Some(explicit_key),
                     initial_owner: Some(implicit_key.clone()),
                     agent_key: Some(implicit_key.clone()),
@@ -853,6 +840,8 @@ mod sese_sched_recovery_ticket_regression_tests {
         bad_args.insert("directive".into(), json!("执行子任务"));
         bad_args.insert("subagentRole".into(), json!("worker"));
         bad_args.insert("dependsOn".into(), json!(["task-does-not-exist"]));
+        let tickets_before = rt.list_structured_tickets(None);
+        let tasks_before = rt.read_state().tasks.len();
         let failed_res = rt
             .handle_kernel_tool(
                 &parent_imp.task_id,
@@ -869,11 +858,9 @@ mod sese_sched_recovery_ticket_regression_tests {
             .unwrap();
         assert!(!failed_res.ok);
 
-        let sub_tkt_id = format!("{}.1", root_tkt.ticket_id);
-        assert!(
-            rt.get_structured_ticket(&sub_tkt_id).is_none(),
-            "Contract 1 & 2: internal subagent dispatch must NEVER mint a sub-ticket (<root>.1), even when create_task fails"
-        );
+        assert_eq!(rt.list_structured_tickets(None), tickets_before);
+        assert_eq!(rt.read_state().tasks.len(), tasks_before);
+        assert!(failed_res.output.contains("task-does-not-exist"), "{}", failed_res.output);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
