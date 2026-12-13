@@ -21,6 +21,7 @@ pub use shell_semantic::{
     parse_shell_command, parse_shell_tool_call, SHELL_SETUP_BUILTINS, SHELL_SUBCOMMAND_CLI_TABLE,
     SHELL_WRAPPER_TOOLS,
 };
+pub(crate) use shell_semantic::denied_result;
 use shell_semantic::{classify_tool_category, fail_result, fail_result_with_capability};
 use std::{fs, path::Path, time::Duration};
 use tokio::{process::Command, sync::watch};
@@ -106,13 +107,16 @@ pub async fn run_tool_operator_with_cancel(
                 return fail_result(call, "path is required for read_file");
             };
             match check_workspace_boundary(ctx.workspace_root, path_arg, ctx.sandbox, false) {
-                Ok(p) => fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display())),
-                Err(e) => Err(e),
+                Ok(p) => match fs::read_to_string(&p) {
+                    Ok(text) => Ok(text),
+                    Err(e) => return io_failure(call, &format!("read {}", p.display()), e),
+                },
+                Err(e) => return denied_result(call, &e),
             }
         }
         "write_file" | "file.write" => {
             if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return fail_result(call, "sandbox: read-only mode forbids write_file");
+                return denied_result(call, "sandbox: read-only mode forbids write_file");
             }
             let Some(path_arg) = arg_str(call, "path") else {
                 return fail_result(call, "path is required for write_file");
@@ -121,27 +125,28 @@ pub async fn run_tool_operator_with_cancel(
             match check_workspace_boundary(ctx.workspace_root, path_arg, ctx.sandbox, true) {
                 Ok(p) => {
                     if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
-                        return fail_result(call, &format!("safety guard blocked file write: {reason}"));
+                        return denied_result(call, &format!("safety guard blocked file write: {reason}"));
                     }
                     let before = fs::read_to_string(&p).unwrap_or_default();
                     if let Some(parent) = p.parent() {
-                        let _ = fs::create_dir_all(parent);
+                        if let Err(e) = fs::create_dir_all(parent) {
+                            return io_failure(call, &format!("create {}", parent.display()), e);
+                        }
                     }
                     let fc = build_line_diff(path_arg, &before, content);
-                    let res = fs::write(&p, content)
-                        .map(|_| format!("wrote {} (+{} -{})", p.display(), fc.added, fc.removed))
-                        .map_err(|e| format!("write {}: {e}", p.display()));
-                    if res.is_ok() {
-                        file_change = Some(fc);
+                    if let Err(e) = fs::write(&p, content) {
+                        return io_failure(call, &format!("write {}", p.display()), e);
                     }
-                    res
+                    let message = format!("wrote {} (+{} -{})", p.display(), fc.added, fc.removed);
+                    file_change = Some(fc);
+                    Ok(message)
                 }
-                Err(e) => Err(e),
+                Err(e) => return denied_result(call, &e),
             }
         }
         "edit_file" | "file.edit" => {
             if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return fail_result(call, "sandbox: read-only mode forbids edit_file");
+                return denied_result(call, "sandbox: read-only mode forbids edit_file");
             }
             let Some(path_arg) = arg_str(call, "path") else {
                 return fail_result(call, "path is required for edit_file");
@@ -161,7 +166,7 @@ pub async fn run_tool_operator_with_cancel(
             match check_workspace_boundary(ctx.workspace_root, path_arg, ctx.sandbox, true) {
                 Ok(p) => {
                     if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
-                        return fail_result(call, &format!("safety guard blocked file edit: {reason}"));
+                        return denied_result(call, &format!("safety guard blocked file edit: {reason}"));
                     }
                     match fs::read_to_string(&p) {
                     Ok(orig) => {
@@ -170,19 +175,18 @@ pub async fn run_tool_operator_with_cancel(
                         } else {
                             let updated = orig.replacen(old_text, new_text, 1);
                             let fc = build_line_diff(path_arg, &orig, &updated);
-                            let res = fs::write(&p, &updated)
-                                .map(|_| format!("edited {} (+{} -{})", p.display(), fc.added, fc.removed))
-                                .map_err(|e| format!("edit {}: {e}", p.display()));
-                            if res.is_ok() {
-                                file_change = Some(fc);
+                            if let Err(e) = fs::write(&p, &updated) {
+                                return io_failure(call, &format!("edit {}", p.display()), e);
                             }
-                            res
+                            let message = format!("edited {} (+{} -{})", p.display(), fc.added, fc.removed);
+                            file_change = Some(fc);
+                            Ok(message)
                         }
                     }
-                    Err(e) => Err(format!("read {}: {e}", p.display())),
+                    Err(e) => return io_failure(call, &format!("read {}", p.display()), e),
                     }
                 }
-                Err(e) => Err(e),
+                Err(e) => return denied_result(call, &e),
             }
         }
         "exec_command" | "shell" => {
@@ -203,20 +207,19 @@ pub async fn run_tool_operator_with_cancel(
             // untagged `rm -rf` rule hit, so the approval layer would fall back to the ordinary
             // implicit→explicit chain and the `approve → retry → blocked` loop would survive.
             // Both guards still refuse; only the *attribution* of the refusal is ordered here.
-            match check_shell_command_workspace_paths(cmd, ctx.workspace_root, ctx.sandbox) {
-                Err(rejection) if rejection.capability.is_some() => {
-                    return fail_result_with_capability(call, &rejection);
+            let boundary = check_shell_command_workspace_paths(cmd, ctx.workspace_root, ctx.sandbox);
+            if let Err(rejection) = &boundary {
+                if rejection.capability.is_some() {
+                    return fail_result_with_capability(call, rejection);
                 }
-                Err(_) => {}
-                Ok(()) => {}
             }
             if let Some(reason) = detect_dangerous_shell_command_with_config(cmd, &ctx.sandbox.safety_guard) {
-                return fail_result(
+                return denied_result(
                     call,
                     &format!("safety guard blocked dangerous command (requires explicit refusal or authorization): {reason}"),
                 );
             }
-            if let Err(rejection) = check_shell_command_workspace_paths(cmd, ctx.workspace_root, ctx.sandbox) {
+            if let Err(rejection) = boundary {
                 return fail_result_with_capability(call, &rejection);
             }
             let explicit_timeout_ms = call
@@ -260,24 +263,12 @@ pub async fn run_tool_operator_with_cancel(
                         sb_cmd.arg("-p").arg(profile).arg("/bin/bash").arg("-lc").arg(cmd);
                         sb_cmd
                     } else {
-                        return ToolResult {
-                            call_id: call.call_id.clone(),
-                            name: call.name.clone(),
-                            ok: false,
-                            output: "sandbox: OS-level write-scope isolation (/usr/bin/sandbox-exec) is unavailable; refusing unsandboxed subprocess execution".into(),
-                            semantic: None,
-                        };
+                        return denied_result(call, "sandbox: OS-level write-scope isolation (/usr/bin/sandbox-exec) is unavailable; refusing unsandboxed subprocess execution");
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    return ToolResult {
-                        call_id: call.call_id.clone(),
-                        name: call.name.clone(),
-                        ok: false,
-                        output: "sandbox: OS-level write-scope isolation is unavailable on this host; refusing unsandboxed subprocess execution".into(),
-                        semantic: None,
-                    };
+                    return denied_result(call, "sandbox: OS-level write-scope isolation is unavailable on this host; refusing unsandboxed subprocess execution");
                 }
             } else {
                 let mut bash_cmd = Command::new("/bin/bash");
@@ -347,7 +338,7 @@ pub async fn run_tool_operator_with_cancel(
                         Err(e) => Err(e),
                     }
                 }
-                Err(e) => Err(format!("shell spawn failed: {e}")),
+                Err(e) => return io_failure(call, "shell spawn failed", e),
             }
             }
         }
@@ -463,6 +454,14 @@ pub async fn run_tool_operator_with_cancel(
             }
         }
         Err(err) => fail_result(call, &err),
+    }
+}
+
+fn io_failure(call: &ToolCall, action: &str, error: std::io::Error) -> ToolResult {
+    let message = format!("{action}: {error}");
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => denied_result(call, &message),
+        _ => fail_result(call, &message),
     }
 }
 #[cfg(test)]

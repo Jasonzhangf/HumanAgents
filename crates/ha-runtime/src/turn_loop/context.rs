@@ -9,6 +9,19 @@ pub(crate) struct TurnLayout {
     pub latest_instruction: String,
 }
 
+impl TurnLayout {
+    fn fold_history<'a>(
+        &self,
+        snap: &'a TaskSnapshot,
+        messages: &mut [ModelMessage],
+    ) -> Option<&'a str> {
+        let (id, history) =
+            ha_operators::context_op::folded_history(&snap.checkpoints, self.history_boundary)?;
+        messages[self.frozen_len - 1].content = history;
+        Some(id)
+    }
+}
+
 fn context_error(code: &str, message: impl Into<String>) -> RetryError {
     RetryError {
         code: code.into(),
@@ -100,7 +113,7 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         holder: &String,
         role: ConsoleAgentRole,
-    ) -> (Vec<ModelMessage>, TurnLayout) {
+    ) -> Result<(Vec<ModelMessage>, TurnLayout), ha_types::KernelError> {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
         let journal_len_at_start = journal_entries.len();
         use ha_operators::context_op::{build_memory_reference_message, layers::*, wrap_history};
@@ -152,7 +165,8 @@ impl KernelRuntime {
                 .iter()
                 .take(seen)
                 .rev()
-                .find_map(completion_boundary)
+                .find_map(|entry| completion_boundary(entry).transpose())
+                .transpose()?
                 .unwrap_or(false);
             let same = ctx.messages.starts_with(&messages)
                 && ctx.checkpoint_count == snap.checkpoints.len();
@@ -187,7 +201,13 @@ impl KernelRuntime {
                 && journal_entries[..seen.min(journal_entries.len())]
                     .iter()
                     .rev()
-                    .find(|e| e.kind == FOLD_EVENT || completion_boundary(e) == Some(true))
+                    .find_map(|entry| {
+                        if entry.kind == FOLD_EVENT { return Some(Ok(entry)); }
+                        completion_boundary(entry)
+                            .map(|boundary| (boundary == Some(true)).then_some(entry))
+                            .transpose()
+                    })
+                    .transpose()?
                     .and_then(|e| e.data.get("hasHandoff"))
                     .and_then(Value::as_bool)
                     == Some(true);
@@ -214,7 +234,7 @@ impl KernelRuntime {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     let spec =
-                        ha_operators::fsm::classify_task_input_source(src, is_steer, is_answer);
+                        ha_operators::fsm::classify_task_input_source(src, is_steer, is_answer)?;
                     let text = entry
                         .data
                         .get("text")
@@ -424,50 +444,228 @@ impl KernelRuntime {
         }
 
         messages.extend(layers.compose(tail_rules, live));
-        (messages, layout)
+        Ok((messages, layout))
+    }
+
+    pub(super) fn fail_context_preparation(
+        &self,
+        task_id: &str,
+        reason: &RetryError,
+        changes: &[FileChangeRecord],
+    ) {
+        let failure = BTreeMap::from([
+            ("code".into(), json!(reason.code)),
+            ("message".into(), json!(reason.message)),
+            ("retryable".into(), json!(reason.retryable)),
+        ]);
+        if let Err(err) =
+            self.store
+                .append(&self.store.journal_path(task_id), "task.failed", failure)
+        {
+            eprintln!("prepare context {task_id}: {reason}, journal: {err}");
+        }
+        self.ensure_terminal_checkpoint_and_summary(
+            task_id,
+            "failed",
+            Some(&reason.to_string()),
+            "上下文准备",
+            changes,
+        );
+    }
+
+    pub(super) fn prepare_agy_context(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        provider: &str,
+        endpoint: &ha_types::ModelEndpointConfig,
+        mode: &str,
+        layout: &TurnLayout,
+        messages: &mut [ModelMessage],
+        prompt: Option<&ha_operators::context_op::layers::TransientPrompt>,
+    ) -> Result<crate::agy_backend::AgyRequest, RetryError> {
+        use crate::agy_backend::*;
+        use ha_operators::context_op::budget::*;
+        use ha_operators::fsm::approval_policy_op::{
+            lookup_role_scope_and_tool, resolve_role_profile_id, ExecutionScopeKind,
+        };
+        let cwd = snap
+            .workspace_cwd
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| self.config.agent_cwd.clone());
+        let cwd_name = cwd.display().to_string();
+        let profile = resolve_role_profile_id(
+            ConsoleAgentRole::from_agent_key(holder),
+            snap.subagent_role,
+            snap.is_design_member(),
+            !snap.write_scope.is_empty(),
+        );
+        let readonly = matches!(
+            lookup_role_scope_and_tool(profile).execution_scope,
+            ExecutionScopeKind::ReadOnly
+                | ExecutionScopeKind::Global
+                | ExecutionScopeKind::MemoryRootOnly
+        );
+        let custom = self
+            .read_state()
+            .provider_pool
+            .get(provider)
+            .and_then(|e| e.custom_system_prompt.clone());
+        let session_path = match agy_session_policy(prompt.is_some()) {
+            AgySessionPolicy::Reusable => {
+                let scope = resolve_agy_session_scope(
+                    holder, task_id, snap.parent_task_id.is_some(), snap.subagent_role,
+                );
+                Some(agy_session_path(&self.config.data_root, scope))
+            }
+            AgySessionPolicy::Isolated => None,
+        };
+        let budget = Budget::new(self.config.context_window_tokens, endpoint, &[]);
+        let port = self.config.port;
+        let mut pressure = 0;
+        let session = session_path
+            .as_deref()
+            .map(|path| load_reusable_agy_session(path, &endpoint.model, mode, &cwd_name, provider, readonly))
+            .transpose()
+            .map_err(|err| RetryError {
+                code: "context.agy_session".into(),
+                message: format!("无法读取 AGY 会话记录：{err}"),
+                retryable: false,
+            })?
+            .flatten();
+        if let Some(rec) = session {
+            // The last user-role layer may be a checkpoint reference or a diagnostic.
+            // Keep the user's instruction and the pending inputs together on resume.
+            let mut delta = layout.latest_instruction.clone();
+            for msg in &messages[layout.frozen_len..] {
+                if msg.role == MessageRole::User && msg.content != layout.latest_instruction {
+                    delta.push_str("\n\n");
+                    delta.push_str(&msg.content);
+                }
+            }
+            if rec.last_task_id.as_deref() != Some(task_id) {
+                use ha_operators::stream_fold_op::{agy_prompt_template, AgyPromptTemplateKind};
+                delta = if agy_prompt_template(mode, snap.subagent_role, readonly)
+                    == AgyPromptTemplateKind::NativeOrchestratorWithKernelBridge {
+                    format!("[当前任务 ID: {task_id}，kernel-tool 端点：http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool]\n{delta}")
+                } else {
+                    format!("[当前任务 ID: {task_id}]\n{delta}")
+                };
+            }
+            if budget.admits_resume(rec.cumulative_tokens, &delta) {
+                return Ok(AgyRequest {
+                    cwd,
+                    readonly,
+                    payload: delta,
+                    session_path,
+                    resume: Some(rec),
+                });
+            }
+            pressure = (rec.cumulative_tokens as usize).saturating_add(estimate(&delta));
+        }
+        let reminder = prompt.map(|p| p.message());
+        let render = |rows: &[ModelMessage]| {
+            let join = |system| {
+                rows.iter()
+                    .chain(reminder.as_ref())
+                    .filter(|m| (m.role == MessageRole::System) == system)
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
+            let mut system = join(true);
+            let mut user = join(false);
+            if let Some(extra) = custom.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if mode == "native" {
+                    user = format!("[深度客制化提示词]\n{extra}\n\n{user}");
+                } else {
+                    system = format!("{system}\n\n[深度客制化提示词]\n{extra}");
+                }
+            }
+            build_agy_prompt_payload(
+                mode,
+                snap.subagent_role,
+                readonly,
+                task_id,
+                holder,
+                &cwd_name,
+                port,
+                &system,
+                &user,
+            )
+        };
+        let mut payload = render(messages);
+        let before = pressure.max(estimate(&payload));
+        if budget.decide(Stage::Live, before) == Action::Fold {
+            let through = layout.fold_history(snap, messages);
+            payload = render(messages);
+            self.commit_fold(
+                task_id,
+                layout,
+                &budget,
+                before,
+                estimate(&payload),
+                through,
+            )?;
+        }
+        Ok(AgyRequest {
+            cwd,
+            readonly,
+            payload,
+            session_path,
+            resume: None,
+        })
     }
 
     pub(super) async fn compact_turn_context(
         &self,
         task_id: &str,
+        provider_id: &str,
         snap: &TaskSnapshot,
         layout: &mut TurnLayout,
         request: &mut ModelRequest,
+        prompt: Option<&ModelMessage>,
+        retries: &mut RetryBudget,
     ) -> Result<bool, RetryError> {
-        use ha_operators::context_op::{budget::*, folded_history, layers::FOLD_EVENT};
+        use ha_operators::context_op::budget::*;
         let budget = Budget::new(
             self.config.context_window_tokens,
             &request.endpoint,
             &request.tools,
         );
-        let before = budget.tokens(&request.messages);
+        let before = budget.tokens_with_prompt(&request.messages, prompt);
         if budget.decide(Stage::Live, before) == Action::Send {
             return Ok(false);
         }
 
         // The final frozen layer is the checkpoint reference. Only a real
         // pressure event may replace it. Never advance it on a normal append.
-        let mut through = None;
-        if let Some((id, history)) = folded_history(&snap.checkpoints, layout.history_boundary) {
-            through = Some(id);
-            request.messages[layout.frozen_len - 1].content = history;
-        }
-        let folded = budget.tokens(&request.messages);
+        let through = layout.fold_history(snap, &mut request.messages);
+        let folded = budget.tokens_with_prompt(&request.messages, prompt);
         if budget.decide(Stage::Folded, folded) == Action::Summarize {
-            self.summarize_live_work(request, layout, snap, &budget)
+            self.summarize_live_work(request, provider_id, layout, snap, &budget, retries)
                 .await?;
             layout.has_handoff = true;
         }
-        let after = budget.tokens(&request.messages);
-        if budget.decide(Stage::Final, after) != Action::Send {
-            return Err(context_error(
-                "context.budget",
-                format!(
-                    "折叠后预计输入 {after} tokens，未低于触发线 {}",
-                    budget.trigger
-                ),
-            ));
-        }
+        let after = budget.tokens_with_prompt(&request.messages, prompt);
+        self.commit_fold(task_id, layout, &budget, before, after, through)?;
+        Ok(true)
+    }
+
+    fn commit_fold(
+        &self,
+        task_id: &str,
+        layout: &TurnLayout,
+        budget: &ha_operators::context_op::budget::Budget,
+        before: usize,
+        after: usize,
+        through: Option<&str>,
+    ) -> Result<(), RetryError> {
+        use ha_operators::context_op::layers::FOLD_EVENT;
+        budget.require_final(after)?;
         let receipt = BTreeMap::from([
             ("estimatedTokensBefore".into(), json!(before)),
             ("estimatedTokensAfter".into(), json!(after)),
@@ -477,15 +675,17 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), FOLD_EVENT, receipt)
             .map_err(|err| context_error("context.journal", format!("无法记录折叠边界 {err}")))?;
-        Ok(true)
+        Ok(())
     }
 
     async fn summarize_live_work(
         &self,
         request: &mut ModelRequest,
+        provider_id: &str,
         layout: &TurnLayout,
         snap: &TaskSnapshot,
         budget: &ha_operators::context_op::budget::Budget,
+        retries: &mut RetryBudget,
     ) -> Result<(), RetryError> {
         use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
         let tail = &request.messages[layout.frozen_len..];
@@ -569,12 +769,9 @@ impl KernelRuntime {
             compact.messages[recent_start..recent_start + recent.len()].clone_from_slice(&recent);
         }
         let (summary, _) = self
-            .invoke_model_single_turn(
-                &compact,
-                ha_operators::retry_op::MAX_TRANSIENT_RETRIES,
-                "context_compact",
-            )
-            .await?;
+            .invoke_auxiliary_model(&compact, provider_id, "context_compact", Some(&snap.task_id), retries)
+            .await
+            .map_err(|err| RetryError { retryable: false, ..err })?;
         if summary.trim().is_empty() {
             return Err(context_error(
                 "context.budget.empty_handoff",

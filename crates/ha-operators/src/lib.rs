@@ -35,6 +35,7 @@ pub mod stats_op;
 pub mod status_projection_op;
 pub mod stream_fold_op;
 pub mod system_metrics_op;
+mod table_rows;
 pub mod task_ops;
 pub mod tool_ops;
 pub mod tool_wire_op;
@@ -75,21 +76,119 @@ pub mod effects {
     pub use crate::tool_ops;
 }
 
+use futures_util::StreamExt;
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
+use retry_op::RetryError;
 
-/// Unified protocol dispatcher preserving independent Responses, Codex OAuth Responses, and Anthropic codec implementations.
+/// A single logical inference turn owns its sticky headers. Drop at turn end.
+/// Keep this value across tool steps and retries, never across accounts.
+#[derive(Default)]
+pub struct ModelCodecSession {
+    sticky: Option<codec_responses::TurnState>,
+}
+
+impl ModelCodecSession {
+    pub async fn invoke(
+        &mut self,
+        client: &Client,
+        req: &ModelRequest,
+        on_event: impl FnMut(ModelEvent),
+    ) {
+        match req.endpoint.protocol {
+            ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
+                codec_responses::invoke(self, client, req, on_event).await
+            }
+            ProviderProtocol::Anthropic => {
+                codec_anthropic::anthropic_codec_op(client, req, on_event).await
+            }
+        }
+    }
+}
+
+/// One-shot dispatcher. Use ModelCodecSession::invoke for a multi-step turn.
 pub async fn invoke_model_codec(
     client: &Client,
     req: &ModelRequest,
     on_event: impl FnMut(ModelEvent),
 ) {
-    match req.endpoint.protocol {
-        ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
-            codec_responses::responses_codec_op(client, req, on_event).await
+    ModelCodecSession::default()
+        .invoke(client, req, on_event)
+        .await
+}
+
+fn emit_error(err: RetryError, mut on_event: impl FnMut(ModelEvent)) {
+    on_event(ModelEvent::Error {
+        code: err.code,
+        message: err.message,
+        retryable: err.retryable,
+    });
+}
+
+/// HTTP framing is shared. Protocol-specific events stay provisional until EOF
+/// and terminal validation. Only TTFT can be observed on a rejected attempt.
+async fn read_sse(
+    response: reqwest::Response,
+    req: &ModelRequest,
+    mut fold: impl FnMut(&str) -> Result<Vec<ModelEvent>, RetryError>,
+    mut on_event: impl FnMut(ModelEvent),
+) -> Result<Vec<ModelEvent>, RetryError> {
+    let idle = std::time::Duration::from_millis(
+        req.endpoint.timeout_ms.unwrap_or(90_000).clamp(50, 120_000),
+    );
+    let mut stream = response.bytes_stream();
+    let mut events = Vec::new();
+    let mut line = Vec::new();
+    let mut data = String::new();
+    let mut dispatch = |data: &mut String| -> Result<(), RetryError> {
+        let raw = data.trim();
+        if !raw.is_empty() && raw != "[DONE]" {
+            for event in fold(raw)? {
+                if matches!(event, ModelEvent::FirstToken) {
+                    on_event(event);
+                } else {
+                    events.push(event);
+                }
+            }
         }
-        ProviderProtocol::Anthropic => codec_anthropic::anthropic_codec_op(client, req, on_event).await,
+        data.clear();
+        Ok(())
+    };
+    while let Some(chunk) = tokio::time::timeout(idle, stream.next())
+        .await
+        .map_err(|_| RetryError {
+            code: "provider.stream_idle_timeout".into(),
+            message: format!("SSE stream idle timeout after {}ms", idle.as_millis()),
+            retryable: true,
+        })?
+    {
+        let bytes = chunk.map_err(|err| RetryError {
+            code: "provider.stream_error".into(),
+            message: format!("SSE stream read error: {err}"),
+            retryable: true,
+        })?;
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            line.extend_from_slice(part);
+            if !line.ends_with(b"\n") {
+                continue;
+            }
+            let text = std::str::from_utf8(&line)
+                .map_err(|e| stream_fold_op::invalid(e.to_string()))?
+                .trim_end_matches(['\r', '\n']);
+            if text.is_empty() {
+                dispatch(&mut data)?;
+            } else if let Some(raw) = text.strip_prefix("data:") {
+                data.push_str(raw);
+                data.push('\n');
+            }
+            line.clear();
+        }
     }
+    if !line.is_empty() {
+        return Err(stream_fold_op::invalid("unterminated SSE line"));
+    }
+    dispatch(&mut data)?;
+    Ok(events)
 }
 
 #[cfg(test)]
@@ -243,7 +342,8 @@ mod tests {
         let mut extra_headers = std::collections::BTreeMap::new();
         extra_headers.insert("chatgpt-account-id".into(), "acct_codex_99".into());
         let mut codex_events = Vec::new();
-        invoke_model_codec(
+        let mut session = ModelCodecSession::default();
+        session.invoke(
             &client,
             &ModelRequest {
                 endpoint: ModelEndpointConfig {
@@ -303,7 +403,7 @@ mod tests {
 
         // Second request with the same cache_key must echo the sticky `x-codex-turn-state` header
         let mut codex_events_2 = Vec::new();
-        invoke_model_codec(
+        session.invoke(
             &client,
             &ModelRequest {
                 endpoint: ModelEndpointConfig {
@@ -353,7 +453,7 @@ mod tests {
             }
         });
         let mut codex_events_3 = Vec::new();
-        invoke_model_codec(
+        session.invoke(
             &client,
             &ModelRequest {
                 endpoint: ModelEndpointConfig {

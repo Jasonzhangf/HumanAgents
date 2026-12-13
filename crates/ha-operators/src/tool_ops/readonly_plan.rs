@@ -19,7 +19,7 @@
 
 use super::safety_guard::strip_heredoc_bodies;
 use super::shell_semantic::{
-    classify_shell_tool_category, fail_result, is_setup_builtin, parse_segment_into_shell_tool,
+    classify_shell_tool_category, denied_result, is_setup_builtin, parse_segment_into_shell_tool,
     split_shell_segments_with_links, tool_basename, ShellLink,
 };
 use ha_types::{ToolCall, ToolResult};
@@ -959,9 +959,9 @@ pub async fn exec_readonly_shell(
 }
 
 /// Convenience wrapper for the `exec_command | shell` branch so the module-owned refusal wording
-/// and the `fail_result` shaping stay in one place.
+/// and the permission semantics stay in one place.
 pub fn readonly_refusal(call: &ToolCall) -> ToolResult {
-    fail_result(call, READONLY_REFUSAL)
+    denied_result(call, READONLY_REFUSAL)
 }
 
 // ---------------------------------------------------------------------------------------------

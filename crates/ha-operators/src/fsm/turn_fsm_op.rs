@@ -3,20 +3,22 @@
 //! Strictly separates:
 //! 1. `enabled_turn_operations(state)` — which runtime step operations are legal in each turn phase
 //! 2. `evaluate_turn_model_output(counters, ctx)` — pure deterministic step transition after a model response
-//! 3. `evaluate_turn_provider_error(aborted, can_failover)` — pure deterministic error/failover transition
+//! 3. `TurnStepCounters::error_decision` — submission retry budget and per-step provider selection
 //! 4. Pure safety circuit breakers (`check_anti_spin_breaker`, `detect_runaway_tool_spin`)
 //!
 //! Zero IO, zero async, zero KV-cache mutations. Preserves append-only messages and fixed per-turn tool prefix.
 
 use super::error_fsm_op::{classify_error_kind, ErrorKind};
+use super::object_coupling_table::{OutputContract, OutputEffect, OutputFacts};
 use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
+use crate::table_rows::{ordered, select};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 pub const ANTI_SPIN_WINDOW_MS: i64 = 120_000;
 pub const ANTI_SPIN_MAX_STARTS: usize = 6;
-pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = 5;
+pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = EMPTY_RETRIES.len() as u8;
 pub const MAX_AUTHORITY_NUDGES: u8 = 2;
 
 pub const EMPTY_RESPONSE_NUDGE_TEXT: &str = "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用 turn.end / task.close / ask.user 合法收口。";
@@ -44,13 +46,19 @@ pub enum TurnLoopState {
 pub type TurnErrorKind = ErrorKind;
 
 /// Delegates directly to unified `ErrorFSM::classify_error_kind` (zero duplicate logic).
-pub fn classify_turn_error_kind(code: &str, message: &str) -> TurnErrorKind {
-    classify_error_kind(code, message)
+pub fn classify_turn_error_kind(code: &str, _message: &str) -> TurnErrorKind {
+    classify_error_kind(code, "")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnOp {
+    Empty,
+    SwitchEmpty,
+    Retry,
+    Finish,
+    Abort,
+    Fail,
     CompactContext,
     CallModel,
     ExecuteTools,
@@ -61,6 +69,9 @@ pub enum TurnOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TurnStepCounters {
+    pub phase: TurnLoopState,
+    pub retry_budget: crate::retry_op::RetryBudget,
+    pub step_retries: usize,
     pub step_index: usize,
     pub empty_nudge_count: u8,
     pub authority_nudge_count: u8,
@@ -70,14 +81,9 @@ pub struct TurnStepCounters {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnModelOutputContext {
+    pub output_facts: OutputFacts,
     pub has_tool_calls: bool,
     pub has_text: bool,
-    pub is_design_agent: bool,
-    pub is_non_explicit_worker: bool,
-    pub has_agent_creator: bool,
-    pub is_already_closed: bool,
-    pub has_inflight_delegations: bool,
-    pub has_pending_timer: bool,
     pub is_ceo_emergency_pool: bool,
 }
 
@@ -105,17 +111,24 @@ pub enum TurnStepDecision {
     /// Exhausted exit-contract nudges -> explicit `missing_exit_contract` failure (never synthetic approval).
     FailMissingExitContract { for_non_explicit: bool },
     /// Legal plain-text completion (Design panelist, already-closed task, or active delegation/timer holder).
-    CompletePlainText,
+    CompletePlainText(OutputEffect),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnErrorDecision {
+    Retry,
     Abort,
     Failover { delay_secs: u64 },
     FailTerminal,
 }
 
 pub(crate) const ALL_TURN_OPS: &[TurnOp] = &[
+    TurnOp::Empty,
+    TurnOp::SwitchEmpty,
+    TurnOp::Retry,
+    TurnOp::Finish,
+    TurnOp::Abort,
+    TurnOp::Fail,
     TurnOp::CompactContext,
     TurnOp::CallModel,
     TurnOp::ExecuteTools,
@@ -124,8 +137,34 @@ pub(crate) const ALL_TURN_OPS: &[TurnOp] = &[
     TurnOp::Finalize,
 ];
 
-// @table:transitions object=TurnLoop module=turn-loop initial=Preparing,CallingModel,ExecutingTools,RecoveringEmptyResponse,NudgingExitContract,Finalizing,Unknown terminal=Done,Failed,Aborted
+impl Default for TurnLoopState {
+    fn default() -> Self { Self::Preparing }
+}
+
+// @table:transitions object=TurnLoop module=turn-loop initial=Preparing,Unknown terminal=Done,Failed,Aborted
 pub(crate) const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::ExecuteTools, TurnLoopState::ExecutingTools),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Empty, TurnLoopState::RecoveringEmptyResponse),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::SwitchEmpty, TurnLoopState::FailingOver),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Failover, TurnLoopState::FailingOver),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Retry, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Nudge, TurnLoopState::NudgingExitContract),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Finish, TurnLoopState::Finalizing),
+    TransitionRule::new(TurnLoopState::ExecutingTools, TurnOp::Finish, TurnLoopState::Finalizing),
+    TransitionRule::new(TurnLoopState::Preparing, TurnOp::Fail, TurnLoopState::Failed),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Fail, TurnLoopState::Failed),
+    TransitionRule::new(TurnLoopState::FailingOver, TurnOp::Fail, TurnLoopState::Failed),
+    TransitionRule::new(TurnLoopState::RecoveringEmptyResponse, TurnOp::Fail, TurnLoopState::Failed),
+    TransitionRule::new(TurnLoopState::NudgingExitContract, TurnOp::Fail, TurnLoopState::Failed),
+    TransitionRule::new(TurnLoopState::Preparing, TurnOp::Abort, TurnLoopState::Aborted),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Abort, TurnLoopState::Aborted),
+    TransitionRule::new(TurnLoopState::ExecutingTools, TurnOp::Abort, TurnLoopState::Aborted),
+    TransitionRule::new(TurnLoopState::FailingOver, TurnOp::Abort, TurnLoopState::Aborted),
+    TransitionRule::new(TurnLoopState::RecoveringEmptyResponse, TurnOp::Abort, TurnLoopState::Aborted),
+    TransitionRule::new(TurnLoopState::NudgingExitContract, TurnOp::Abort, TurnLoopState::Aborted),
+    TransitionRule::new(TurnLoopState::RecoveringEmptyResponse, TurnOp::CompactContext, TurnLoopState::RecoveringEmptyResponse),
+    TransitionRule::new(TurnLoopState::NudgingExitContract, TurnOp::CompactContext, TurnLoopState::NudgingExitContract),
+    TransitionRule::new(TurnLoopState::FailingOver, TurnOp::CompactContext, TurnLoopState::FailingOver),
     TransitionRule::new(TurnLoopState::Preparing, TurnOp::CompactContext, TurnLoopState::Preparing),
     TransitionRule::new(TurnLoopState::CallingModel, TurnOp::CompactContext, TurnLoopState::CallingModel),
     TransitionRule::new(TurnLoopState::Preparing, TurnOp::CallModel, TurnLoopState::CallingModel),
@@ -134,10 +173,6 @@ pub(crate) const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
     TransitionRule::new(TurnLoopState::NudgingExitContract, TurnOp::CallModel, TurnLoopState::CallingModel),
     TransitionRule::new(TurnLoopState::FailingOver, TurnOp::CallModel, TurnLoopState::CallingModel),
     TransitionRule::new(TurnLoopState::ExecutingTools, TurnOp::ExecuteTools, TurnLoopState::Preparing),
-    TransitionRule::new(TurnLoopState::RecoveringEmptyResponse, TurnOp::Nudge, TurnLoopState::CallingModel),
-    TransitionRule::new(TurnLoopState::NudgingExitContract, TurnOp::Nudge, TurnLoopState::CallingModel),
-    TransitionRule::new(TurnLoopState::RecoveringEmptyResponse, TurnOp::Failover, TurnLoopState::FailingOver),
-    TransitionRule::new(TurnLoopState::FailingOver, TurnOp::Failover, TurnLoopState::FailingOver),
     TransitionRule::new(TurnLoopState::Finalizing, TurnOp::Finalize, TurnLoopState::Done),
     TransitionRule::new(TurnLoopState::Done, TurnOp::Finalize, TurnLoopState::Done),
     TransitionRule::new(TurnLoopState::Failed, TurnOp::Finalize, TurnLoopState::Failed),
@@ -147,6 +182,8 @@ pub(crate) const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
 
 fn turn_deny_reason(_state: TurnLoopState, op: TurnOp) -> &'static str {
     match op {
+        TurnOp::Empty | TurnOp::SwitchEmpty | TurnOp::Retry => "当前阶段不允许重试模型请求",
+        TurnOp::Finish | TurnOp::Abort | TurnOp::Fail => "当前阶段不允许此结束操作",
         TurnOp::CompactContext => "仅在准备或调用模型前允许压缩上下文",
         TurnOp::CallModel => "当前轮次阶段不允许发起模型请求",
         TurnOp::ExecuteTools => "仅在模型返回工具调用后进入工具执行阶段",
@@ -161,128 +198,238 @@ pub fn enabled_turn_operations(state: TurnLoopState) -> Vec<EnabledOp<TurnOp>> {
     table_enabled_operations(state, ALL_TURN_OPS, TURN_TRANSITIONS, turn_deny_reason)
 }
 
-/// Pure retry-limit selector: primary retries 3 times on transient errors before backup failover;
-/// once on backup (or no backup), retries up to 10 times.
+/// Retry ordinal at which to consult the configured backup chain. The request
+/// retains its original budget even if no provider can take over.
 pub fn compute_transient_retry_limit(used_failover: bool) -> usize {
-    if !used_failover { 3 } else { crate::retry_op::MAX_TRANSIENT_RETRIES }
+    const BEFORE_SWITCH: &[(bool, usize)] = &[(false, 3), (true, crate::retry_op::MAX_TRANSIENT_RETRIES)];
+    select(BEFORE_SWITCH, |r| r.0 == used_failover).expect("both provider phases").1
 }
 
-/// Pure helper deciding whether empty-response failover should be attempted before another retry.
-pub fn should_try_failover_on_empty(counters: &TurnStepCounters, is_ceo_emergency_pool: bool) -> bool {
-    counters.empty_nudge_count >= 2
-        && (!counters.used_failover || (is_ceo_emergency_pool && counters.tried_provider_count < 16))
-}
+const EMPTY_RETRIES: &[(usize, (u64, bool))] = &[
+    (0, (1, true)), (1, (2, false)), (2, (4, true)), (3, (6, false)), (4, (8, false)),
+];
 
-/// Pure retry decision after empty-response failover was either skipped or had no available fallback.
 pub fn evaluate_empty_response_retry(counters: &TurnStepCounters) -> TurnStepDecision {
-    if counters.empty_nudge_count < MAX_EMPTY_RESPONSE_RETRIES {
-        let next = counters.empty_nudge_count + 1;
-        let delay_secs = match next {
-            1 => 1,
-            2 => 2,
-            3 => 4,
-            4 => 6,
-            _ => 8,
-        };
-        TurnStepDecision::RetryEmptyResponse {
-            next_empty_count: next,
+    match select(EMPTY_RETRIES, |r| r.0 == counters.empty_nudge_count as usize).map(|r| r.1) {
+        Some((delay_secs, append_nudge)) => TurnStepDecision::RetryEmptyResponse {
+            next_empty_count: counters.empty_nudge_count + 1,
             delay_secs,
-            append_nudge: next == 1 || next == 3,
+            append_nudge,
             nudge_text: EMPTY_RESPONSE_NUDGE_TEXT,
-        }
-    } else {
-        TurnStepDecision::FailTerminalEmptyResponse {
-            max_retries: MAX_EMPTY_RESPONSE_RETRIES,
-        }
+        },
+        None => TurnStepDecision::FailTerminalEmptyResponse { max_retries: MAX_EMPTY_RESPONSE_RETRIES },
     }
 }
 
-/// Pure deterministic FSM step transition evaluator after receiving a model response.
+#[derive(Clone, Copy)]
+enum OutputAction { Tools, Empty, Switch, ResolveExit }
+
+/// First matching row wins. Delegation, timer and creator facts are distinct
+/// because a worker cannot stop solely because it has a creator.
+const OUTPUT_RULES: &[(fn(&TurnStepCounters, &TurnModelOutputContext) -> bool, OutputAction)] = &[
+    (|_, f| f.has_tool_calls, OutputAction::Tools),
+    (|s, f| !f.has_text && s.empty_nudge_count >= 2 && !f.output_facts.is_design_agent
+        && (!s.used_failover || (f.is_ceo_emergency_pool && s.tried_provider_count < 16)), OutputAction::Switch),
+    (|_, f| !f.has_text, OutputAction::Empty),
+    (|_, f| f.has_text, OutputAction::ResolveExit),
+];
+
 pub fn evaluate_turn_model_output(
     counters: &TurnStepCounters,
     ctx: &TurnModelOutputContext,
 ) -> TurnStepDecision {
-    // 1. Empty response (no text AND no tool calls)
-    if !ctx.has_tool_calls && !ctx.has_text {
-        if should_try_failover_on_empty(counters, ctx.is_ceo_emergency_pool) {
-            return TurnStepDecision::TryFailoverOnEmptyResponse;
-        }
-        return evaluate_empty_response_retry(counters);
+    use OutputAction::*;
+    match ordered(OUTPUT_RULES, |(guard, _)| guard(counters, ctx))
+        .expect("output rules cover every model result").1 {
+        Tools => TurnStepDecision::ExecuteToolCalls,
+        Empty => evaluate_empty_response_retry(counters),
+        Switch => TurnStepDecision::TryFailoverOnEmptyResponse,
+        ResolveExit => match ctx.output_facts.resolve(OutputContract::PlainText) {
+            OutputEffect::RequireExit { worker } => {
+                const EXIT: &[(bool, bool, Option<&str>)] = &[
+                    (true, true, None), (true, false, None),
+                    (false, true, Some(NON_EXPLICIT_EXIT_NUDGE_TEXT)),
+                    (false, false, Some(EXPLICIT_EXIT_NUDGE_TEXT)),
+                ];
+                let limit = counters.authority_nudge_count >= MAX_AUTHORITY_NUDGES;
+                match select(EXIT, |r| (r.0, r.1) == (limit, worker)).expect("exit matrix").2 {
+                    None => TurnStepDecision::FailMissingExitContract { for_non_explicit: worker },
+                    Some(nudge_text) => TurnStepDecision::NudgeExitContract {
+                        next_authority_count: counters.authority_nudge_count + 1,
+                        for_non_explicit: worker,
+                        nudge_text,
+                    },
+                }
+            },
+            effect => TurnStepDecision::CompletePlainText(effect),
+        },
     }
-
-    // 2. Model emitted tool calls -> enter tool execution stage
-    if ctx.has_tool_calls {
-        return TurnStepDecision::ExecuteToolCalls;
-    }
-
-    // 3. Plain text with zero tool calls -> enforce Execution-Authority Conservation Law
-    if ctx.is_non_explicit_worker
-        && !ctx.is_already_closed
-        && !ctx.has_inflight_delegations
-        && !ctx.has_pending_timer
-    {
-        if counters.authority_nudge_count < MAX_AUTHORITY_NUDGES {
-            return TurnStepDecision::NudgeExitContract {
-                next_authority_count: counters.authority_nudge_count + 1,
-                for_non_explicit: true,
-                nudge_text: NON_EXPLICIT_EXIT_NUDGE_TEXT,
-            };
-        }
-        return TurnStepDecision::FailMissingExitContract {
-            for_non_explicit: true,
-        };
-    }
-
-    if !ctx.is_design_agent
-        && !ctx.has_agent_creator
-        && !ctx.is_already_closed
-        && !ctx.has_inflight_delegations
-    {
-        if counters.authority_nudge_count < MAX_AUTHORITY_NUDGES {
-            return TurnStepDecision::NudgeExitContract {
-                next_authority_count: counters.authority_nudge_count + 1,
-                for_non_explicit: false,
-                nudge_text: EXPLICIT_EXIT_NUDGE_TEXT,
-            };
-        }
-        return TurnStepDecision::FailMissingExitContract {
-            for_non_explicit: false,
-        };
-    }
-
-    TurnStepDecision::CompletePlainText
 }
 
-/// Pure typed error/failover transition evaluator with explicit `TurnErrorKind::Unknown` handling:
-/// - `Aborted` -> `Abort`
-/// - `Client4xx` -> `Failover` if backup exists, otherwise `FailTerminal`
-/// - `StreamDecode | StreamIdleTimeout | HeaderTimeout | RateLimited | Network | Upstream5xx | Unknown`
-///   -> `Failover` if backup exists, otherwise `FailTerminal` (never silently swallowed or stuck).
-pub fn evaluate_turn_error_transition(
-    kind: TurnErrorKind,
-    has_fallback: bool,
-) -> TurnErrorDecision {
-    match kind {
-        TurnErrorKind::Aborted => TurnErrorDecision::Abort,
-        TurnErrorKind::StreamDecode
-        | TurnErrorKind::StreamIdleTimeout
-        | TurnErrorKind::HeaderTimeout
-        | TurnErrorKind::RateLimited
-        | TurnErrorKind::Network
-        | TurnErrorKind::Upstream5xx
-        | TurnErrorKind::Client4xx
-        | TurnErrorKind::NonRetryableConfig
-        | TurnErrorKind::ToolFailure
-        | TurnErrorKind::Unknown => {
-            if has_fallback {
-                TurnErrorDecision::Failover { delay_secs: 2 }
-            } else {
-                TurnErrorDecision::FailTerminal
+impl TurnStepDecision {
+    /// None means the lookup produced no candidate. Some(true) means
+    /// endpoint resolution returned an identity already tried this step.
+    pub fn empty_lookup_result(counters: &TurnStepCounters, already_tried: Option<bool>) -> Self {
+        const LOOKUP: &[(Option<bool>, fn(&TurnStepCounters) -> TurnStepDecision)] = &[
+            (None, evaluate_empty_response_retry),
+            (Some(true), evaluate_empty_response_retry),
+            (Some(false), |_| TurnStepDecision::TryFailoverOnEmptyResponse),
+        ];
+        let (_, effect) = select(LOOKUP, |r| r.0 == already_tried).expect("backup lookup result");
+        effect(counters)
+    }
+
+    pub fn operation(&self) -> TurnOp {
+        use TurnStepDecision::*;
+        match self {
+            TryFailoverOnEmptyResponse => TurnOp::SwitchEmpty,
+            RetryEmptyResponse { .. } => TurnOp::Empty,
+            ExecuteToolCalls => TurnOp::ExecuteTools,
+            NudgeExitContract { .. } => TurnOp::Nudge,
+            FailTerminalEmptyResponse { .. } | FailMissingExitContract { .. } => TurnOp::Fail,
+            CompletePlainText(_) => TurnOp::Finish,
+        }
+    }
+}
+
+/// A lookup has no effects on retry counters. Only its actual result admits a switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnErrorPlan {
+    Ready(TurnErrorDecision),
+    Lookup { missing: TurnErrorDecision },
+}
+
+impl TurnErrorPlan {
+    pub fn needs_backup(self) -> bool {
+        matches!(self, Self::Lookup { .. })
+    }
+
+    pub fn resolve(self, available: bool, cancelled: bool) -> TurnErrorDecision {
+        use TurnErrorDecision::*;
+        let original = match self {
+            Self::Ready(d) | Self::Lookup { missing: d } => d,
+        };
+        let outcomes = [
+            (cancelled, Abort),
+            (self.needs_backup() && available, Failover { delay_secs: 2 }),
+            (true, original),
+        ];
+        ordered(&outcomes, |r| r.0).expect("provider lookup outcome").1
+    }
+}
+
+fn provider_plan(kind: ErrorKind, missing: TurnErrorDecision) -> TurnErrorPlan {
+    use TurnErrorDecision::*;
+    const ROUTE: &[(ErrorKind, TurnErrorDecision)] = &[
+        (ErrorKind::Aborted, Abort),
+        (ErrorKind::NonRetryableConfig, FailTerminal),
+        (ErrorKind::ToolFailure, FailTerminal),
+    ];
+    select(ROUTE, |r| r.0 == kind)
+        .map_or(TurnErrorPlan::Lookup { missing }, |r| TurnErrorPlan::Ready(r.1))
+}
+
+pub fn evaluate_turn_error_transition(kind: TurnErrorKind, has_fallback: bool) -> TurnErrorDecision {
+    provider_plan(kind, TurnErrorDecision::FailTerminal).resolve(has_fallback, false)
+}
+
+impl TurnStepCounters {
+    pub fn request_index(&self) -> usize {
+        self.step_index + usize::from(matches!(self.phase, TurnLoopState::Preparing | TurnLoopState::NudgingExitContract))
+    }
+
+    pub fn error_decision(&self, kind: ErrorKind, retryable: bool, design: bool, backup: bool) -> TurnErrorDecision {
+        self.error_plan(kind, retryable, design, false).resolve(backup, false)
+    }
+
+    pub fn error_plan(&self, kind: ErrorKind, retryable: bool, design: bool, cancelled: bool) -> TurnErrorPlan {
+        use super::error_fsm_op::{evaluate_retry_policy, ErrorRetryDecision::*};
+        use TurnErrorDecision as D;
+        use TurnErrorPlan::Ready;
+        let policy = evaluate_retry_policy(kind, self.step_retries.saturating_add(1), self.used_failover, design);
+        struct Facts {
+            cancel: bool,
+            exhausted: bool,
+            switch_due: bool,
+            can_retry: bool,
+            design: bool,
+            kind: ErrorKind,
+        }
+        const ACTIONS: &[(fn(&Facts) -> bool, fn(&Facts) -> TurnErrorPlan)] = &[
+            (|f| f.cancel, |_| Ready(D::Abort)),
+            (|f| f.exhausted, |_| Ready(D::FailTerminal)),
+            (|f| f.can_retry && (f.design || !f.switch_due), |_| Ready(D::Retry)),
+            (|f| f.design, |_| Ready(D::FailTerminal)),
+            (|f| f.can_retry, |f| provider_plan(f.kind, D::Retry)),
+            (|_| true, |f| provider_plan(f.kind, D::FailTerminal)),
+        ];
+        let facts = Facts {
+            cancel: cancelled || matches!(policy, Abort),
+            exhausted: self.retry_budget.exhausted() || matches!(policy, Exhausted { .. }),
+            switch_due: self.step_retries >= compute_transient_retry_limit(self.used_failover),
+            can_retry: matches!(policy, Retry { .. }) && (retryable || (design && kind == ErrorKind::Client4xx)),
+            design, kind,
+        };
+        let (_, plan) = ordered(ACTIONS, |(guard, _)| guard(&facts)).expect("complete turn error policy");
+        plan(&facts)
+    }
+
+    pub fn transition(&mut self, op: TurnOp) -> Result<(), String> {
+        let next = super::table_engine::table_evaluate_transition(
+            self.phase, op, TURN_TRANSITIONS, turn_deny_reason,
+        )?;
+        use TurnOp::*;
+        // Effects are keyed by the admitted operation. Empty recoveries are
+        // part of the same request and never replenish transient retries.
+        match op {
+            Retry | Failover => {
+                self.retry_budget.consume().ok_or("本次提交的暂态重试额度已用完")?;
+                self.step_retries += 1;
+                self.used_failover |= op == Failover;
             }
+            SwitchEmpty => {
+                self.used_failover = true;
+                self.empty_nudge_count = 0;
+            }
+            Empty => self.empty_nudge_count += 1,
+            ExecuteTools | Nudge | Finish => {
+                self.empty_nudge_count = 0;
+                self.step_retries = 0;
+                self.authority_nudge_count = if op == Nudge { self.authority_nudge_count + 1 } else { 0 };
+            }
+            CallModel => self.step_index = self.request_index(),
+            CompactContext | Abort | Fail | Finalize => {}
         }
+        self.phase = next;
+        Ok(())
+    }
+
+    pub fn after_output(&mut self, ended: bool, aborted: bool) -> Result<(), String> {
+        use TurnLoopState::*;
+        // A missing row is illegal. None means the output action already
+        // committed the complete transition, including any terminal state.
+        const AFTER: &[(TurnLoopState, bool, bool, Option<TurnOp>)] = &[
+            (ExecutingTools, false, false, Some(TurnOp::ExecuteTools)),
+            (ExecutingTools, true, false, Some(TurnOp::Finish)),
+            (ExecutingTools, false, true, Some(TurnOp::Abort)),
+            (ExecutingTools, true, true, Some(TurnOp::Abort)),
+            (RecoveringEmptyResponse, false, false, None),
+            (RecoveringEmptyResponse, true, false, Some(TurnOp::Abort)),
+            (RecoveringEmptyResponse, false, true, Some(TurnOp::Abort)),
+            (RecoveringEmptyResponse, true, true, Some(TurnOp::Abort)),
+            (NudgingExitContract, false, false, None),
+            (NudgingExitContract, false, true, Some(TurnOp::Abort)),
+            (NudgingExitContract, true, true, Some(TurnOp::Abort)),
+            (Finalizing, true, false, None),
+            (Finalizing, true, true, None),
+            (Failed, true, false, None),
+            (Failed, true, true, None),
+        ];
+        let op = select(AFTER, |&(s, e, a, _)| (s, e, a) == (self.phase, ended, aborted))
+            .ok_or_else(|| format!("无效模型输出状态 {:?}", self.phase))?.3;
+        op.map_or(Ok(()), |op| self.transition(op))
     }
 }
-
 /// Pure framework-level anti-spin circuit breaker: trips if the same task starts >= `max_starts`
 /// times within `window_ms`.
 pub fn check_anti_spin_breaker(
@@ -303,49 +450,77 @@ pub fn check_anti_spin_breaker(
     }
 }
 
-/// Pure runaway in-turn tool-spin detector (`task.create <-> task.close` 3x ping-pong).
-pub fn detect_runaway_tool_spin(trace: &[String]) -> Option<String> {
-    if trace.len() < 6 {
-        return None;
+/// One completed call. Display text, provider call IDs and error prose are not work identity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolExecution {
+    operation: &'static str,
+    target: std::collections::BTreeMap<String, serde_json::Value>,
+    ok: bool,
+}
+
+impl ToolExecution {
+    pub fn participates(name: &str) -> bool {
+        ha_config::lookup_op_contract(name)
+            .is_some_and(|row| ordered(SPIN_PAIRS, |pair| pair.0 == row.name).is_some())
     }
-    let tail = &trace[trace.len() - 6..];
-    let is_create = |s: &str| s.starts_with("task.create(") || s.starts_with("task.create:");
-    let is_close = |s: &str| s.starts_with("task.close(") || s.starts_with("task.close:");
-    let create_close_pingpong = (is_create(&tail[0])
-        && is_close(&tail[1])
-        && is_create(&tail[2])
-        && is_close(&tail[3])
-        && is_create(&tail[4])
-        && is_close(&tail[5]))
-        || (is_close(&tail[0])
-            && is_create(&tail[1])
-            && is_close(&tail[2])
-            && is_create(&tail[3])
-            && is_close(&tail[4])
-            && is_create(&tail[5]));
-    if create_close_pingpong {
-        return Some(
-            "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。"
-                .to_string(),
-        );
+
+    pub fn from_call(call: &ha_types::ToolCall, ok: bool) -> Option<Self> {
+        let operation = ha_config::lookup_op_contract(&call.name)?.name;
+        let target = if Self::participates(operation) {
+            call.arguments.iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "purpose" | "summary"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        } else {
+            Default::default()
+        };
+        Some(Self { operation, target, ok })
     }
-    None
+
+    pub fn record(window: &mut Vec<Self>, event: Option<Self>) {
+        if let Some(event) = event.filter(|e| Self::participates(e.operation)) {
+            if window.len() == SPIN_WINDOW {
+                window.remove(0);
+            }
+            window.push(event);
+        } else {
+            window.clear();
+        }
+    }
+}
+
+const SPIN_PAIRS: &[(&str, &str)] = &[
+    ("swarm.spawn", "task.close"),
+    ("task.close", "swarm.spawn"),
+];
+const SPIN_WINDOW: usize = 6;
+
+/// Three identical cycles (including outcomes) in either direction, within one turn.
+pub fn detect_runaway_tool_spin(events: &[ToolExecution]) -> Option<String> {
+    let tail = events.get(events.len().checked_sub(SPIN_WINDOW)?..)?;
+    let pair = (tail[0].operation, tail[1].operation);
+    (select(SPIN_PAIRS, |p| *p == pair).is_some() && tail.chunks_exact(2).all(|chunk| chunk == &tail[..2]))
+        .then(|| "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fsm::object_coupling_table::{BackendAutoCloseFacts, OutputDisposition};
+    use ha_types::ConsoleAgentRole;
 
     fn base_ctx() -> TurnModelOutputContext {
         TurnModelOutputContext {
+            output_facts: OutputFacts {
+                disposition: OutputDisposition::CheckAuthority,
+                authority: BackendAutoCloseFacts {
+                    role: ConsoleAgentRole::Explicit, has_parent_task: false,
+                },
+                is_design_agent: false, shared: false, has_agent_creator: false,
+                has_pending_timer: false,
+            },
             has_tool_calls: false,
             has_text: false,
-            is_design_agent: false,
-            is_non_explicit_worker: false,
-            has_agent_creator: false,
-            is_already_closed: false,
-            has_inflight_delegations: false,
-            has_pending_timer: false,
             is_ceo_emergency_pool: false,
         }
     }
@@ -403,6 +578,10 @@ mod tests {
         );
 
         // Exhausted retries after failover -> terminal failure
+        for result in [None, Some(true)] {
+            assert_eq!(TurnStepDecision::empty_lookup_result(&c, result), evaluate_empty_response_retry(&c));
+        }
+        assert_eq!(TurnStepDecision::empty_lookup_result(&c, Some(false)).operation(), TurnOp::SwitchEmpty);
         c.used_failover = true;
         c.empty_nudge_count = MAX_EMPTY_RESPONSE_RETRIES;
         assert_eq!(
@@ -436,17 +615,18 @@ mod tests {
         );
 
         // With active inflight delegation -> plain text completes cleanly (no spurious failure)
-        explicit_ctx.has_inflight_delegations = true;
+        explicit_ctx.output_facts.disposition = OutputDisposition::FinishDelegated;
+        explicit_ctx.output_facts.shared = true;
         assert_eq!(
             evaluate_turn_model_output(&c, &explicit_ctx),
-            TurnStepDecision::CompletePlainText
+            TurnStepDecision::CompletePlainText(OutputEffect::WaitForDelegations { display: true })
         );
 
         // Implicit worker without delegation or timer -> non-explicit nudge/fail
         let mut implicit_ctx = base_ctx();
         implicit_ctx.has_text = true;
-        implicit_ctx.is_non_explicit_worker = true;
-        implicit_ctx.has_agent_creator = true;
+        implicit_ctx.output_facts.authority.role = ConsoleAgentRole::Implicit;
+        implicit_ctx.output_facts.has_agent_creator = true;
         c.authority_nudge_count = 0;
         assert!(matches!(
             evaluate_turn_model_output(&c, &implicit_ctx),
@@ -457,10 +637,10 @@ mod tests {
             }
         ));
         // With pending timer -> completes cleanly
-        implicit_ctx.has_pending_timer = true;
+        implicit_ctx.output_facts.has_pending_timer = true;
         assert_eq!(
             evaluate_turn_model_output(&c, &implicit_ctx),
-            TurnStepDecision::CompletePlainText
+            TurnStepDecision::CompletePlainText(OutputEffect::WaitForTimer)
         );
     }
 

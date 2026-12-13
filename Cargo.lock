@@ -27,6 +27,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "appsdk-table-engine"
+version = "0.1.0"
+source = "git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902#ae45194cbfd7a55b6878e9078e9730a4e0630902"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "async-compression"
 version = "0.4.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -385,6 +394,7 @@ dependencies = [
 name = "ha-operators"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "chrono",
  "futures-util",
  "ha-code-intel",
@@ -403,6 +413,7 @@ dependencies = [
 name = "ha-runtime"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "chrono",
  "ha-config",
  "ha-operators",

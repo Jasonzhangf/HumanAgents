@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const { chromium } = await import('/opt/homebrew/lib/node_modules/playwright/index.mjs');
@@ -11,7 +11,8 @@ mkdirSync(evidenceDir, { recursive: true });
 
 const isolatedHome = mkdtempSync(join(tmpdir(), 'ha-real-rcc-home-'));
 const dataRoot = mkdtempSync(join(tmpdir(), 'ha-real-rcc-data-'));
-const workspaceRoot = mkdtempSync(join(tmpdir(), 'ha-real-rcc-workspace-'));
+// macOS temporary folders live under /var, where file writes are prohibited.
+const workspaceRoot = mkdtempSync(join(homedir(), 'ha-real-rcc-workspace-'));
 const binPath = process.env.HUMANAGENT_BIN || join(process.cwd(), 'target', 'release', 'humanagent-rs');
 const env = {
   ...process.env,
@@ -91,11 +92,31 @@ function taskSnapshot(task) {
     stage: task.stage || null,
     semanticStage: task.semanticStage || null,
     deliveryOutcome: task.deliveryOutcome || null,
+    deliveryVersion: task.deliveryVersion,
     turnCount: task.turnCount ?? null,
     updatedAt: task.updatedAt || null,
     reviewReceipts: task.reviewReceipts || [],
     checkpoint: task.checkpoint || null,
   };
+}
+
+async function verifiedDelivery(current) {
+  // GET /api/tasks deliberately omits receipts. Confirm the reviewed version
+  // against the full task, including on the final read after the root returns.
+  for (const t of current) {
+    if (t.status !== 'succeeded' || t.deliveryOutcome !== 'verified_delivered'
+        || t.subagentRole === 'reviewer') continue;
+    const { task } = await getTaskDetail(t.taskId);
+    if (task.status !== t.status || task.deliveryOutcome !== t.deliveryOutcome
+        || task.deliveryVersion !== t.deliveryVersion) continue;
+    const receipt = task.reviewReceipts?.at(-1);
+    if (receipt?.verdict === 'ok' && receipt.reviewedTaskId === task.taskId
+        && receipt.reviewedDeliveryVersion === task.deliveryVersion && receipt.reportPath
+        && current.some(child => child.taskId === receipt.reviewerTaskId
+          && child.parentTaskId === task.taskId && child.subagentRole === 'reviewer'
+          && child.status === 'succeeded')) return task;
+  }
+  return null;
 }
 
 async function runWorkspaceTask(page, taskSpec) {
@@ -106,14 +127,32 @@ async function runWorkspaceTask(page, taskSpec) {
   const historyBefore = await historyBeforeResponse.json();
   await page.fill('#chat-input', taskSpec.prompt);
   await page.screenshot({ path: join(evidenceDir, `${taskSpec.id}-input.png`), fullPage: true });
-  await page.click('#send-btn');
+  const [submission] = await Promise.all([
+    page.waitForResponse(response => response.url() === `${baseUrl}/api/chat`
+      && response.request().method() === 'POST', { timeout: 12 * 60 * 1000 }),
+    page.click('#send-btn'),
+  ]);
+  const submitted = await submission.json();
+  writeFileSync(join(evidenceDir, taskSpec.id + '-submission.json'), JSON.stringify({
+    status: submission.status(),
+    decision: submitted.decision?.kind,
+    taskId: submitted.task?.snapshot?.taskId ?? submitted.task?.taskId,
+    error: submitted.error,
+  }, null, 2));
+  assert.ok(submission.ok(), `${taskSpec.id}: POST /api/chat failed with ${submission.status()}`);
 
-  const deadline = Date.now() + 12 * 60 * 1000;
+  // Keep the 12 minute stall limit per observed stage. Polling, reordered
+  // snapshots and timestamp-only updates cannot extend it.
+  const stallLimit = 12 * 60 * 1000;
+  const deadline = Date.now() + 60 * 60 * 1000;
+  let progressDeadline = Date.now() + stallLimit;
   const snapshots = [];
   let rootId = null;
   let previousFingerprint = '';
   let terminalRoot = null;
-  while (Date.now() < deadline) {
+  let yieldedTurn = 0;
+  const currentWork = chain => chain.filter(t => !before.has(t.taskId) || t.turnCount > before.get(t.taskId).turnCount);
+  while (Date.now() < Math.min(progressDeadline, deadline)) {
     const tasks = await getTasks();
     const matched = tasks.filter(task => !task.parentTaskId && task.agentKey === evidence.agentKey
       && (!before.has(task.taskId) || task.updatedAt !== before.get(task.taskId).updatedAt));
@@ -123,15 +162,22 @@ async function runWorkspaceTask(page, taskSpec) {
     if (rootId) {
       const chain = descendantsOf(rootId, tasks);
       const reduced = chain.map(taskSnapshot);
-      const fingerprint = JSON.stringify(reduced);
+      const fingerprint = JSON.stringify(reduced.map(t => [
+        t.taskId, t.status, t.stage, t.turnCount, t.deliveryVersion, t.deliveryOutcome,
+        t.checkpoint?.checkpointId, t.reviewReceipts.map(r => r.receiptId),
+      ]).sort(([a], [b]) => a.localeCompare(b)));
       if (fingerprint !== previousFingerprint) {
+        progressDeadline = Date.now() + stallLimit;
         snapshots.push({ observedAt: new Date().toISOString(), source: 'GET /api/tasks', tasks: reduced });
         writeFileSync(join(evidenceDir, taskSpec.id + '-progress.json'), JSON.stringify(snapshots, null, 2));
         previousFingerprint = fingerprint;
       }
       const root = tasks.find((task) => task.taskId === rootId);
-      if (root && ['succeeded', 'failed', 'cancelled', 'closed'].includes(root.status)
-          && (root.status !== 'succeeded' || root.turnCount > (before.get(rootId)?.turnCount ?? 0))) {
+      if (root?.status === 'succeeded' && !(await verifiedDelivery(currentWork(chain)))) {
+        // A shared session can yield while a delegated task is still running.
+        yieldedTurn = Math.max(yieldedTurn, root.turnCount);
+      } else if (root && (['failed', 'cancelled', 'closed', 'stopped'].includes(root.status)
+          || (root.status === 'succeeded' && root.turnCount > Math.max(yieldedTurn, before.get(rootId)?.turnCount ?? 0)))) {
         terminalRoot = root;
         break;
       }
@@ -140,22 +186,27 @@ async function runWorkspaceTask(page, taskSpec) {
   }
 
   assert.ok(rootId, `${taskSpec.id}: submitting through the UI did not create a root Task`);
-  assert.ok(terminalRoot, `${taskSpec.id}: root Task did not reach a terminal state within 12 minutes`);
+  assert.ok(terminalRoot, `${taskSpec.id}: verified delivery and subsequent root completion missing after ${Date.now() >= deadline ? 'one hour' : '12 minutes without a task transition'}`);
   assert.equal(terminalRoot.status, 'succeeded', `${taskSpec.id}: root Task ended as ${terminalRoot.status}`);
   const latestTasks = await getTasks();
   const chain = descendantsOf(rootId, latestTasks);
-  const current = chain.filter(t => !before.has(t.taskId) || t.turnCount > before.get(t.taskId).turnCount);
-  const roles = new Set(current.map((task) => String(task.subagentRole || '').toLowerCase()));
+  const current = currentWork(chain);
+  // Implicit is a project agent role. Worker and Reviewer are task roles,
+  // and can share the same agent key. Never count the root or a Reviewer as the executor.
+  const registry = await fetch(`${baseUrl}/api/workspaces`, { signal: AbortSignal.timeout(10000) });
+  assert.equal(registry.status, 200, 'cannot verify project agent roles');
+  const projects = (await registry.json()).workspaces.flatMap(ws => ws.projects)
+    .filter(p => p.agents.some(a => a.key === evidence.agentKey));
+  assert.equal(projects.length, 1, 'session must belong to one registered workspace project');
+  const agentRoles = new Map(projects[0].agents.map(a => [a.key, a.role]));
+  const roles = new Set(current.filter(t => t.taskId !== rootId)
+    .map(t => t.subagentRole ?? agentRoles.get(t.agentKey)).filter(Boolean));
   assert.ok(roles.has('worker') || roles.has('implicit'), `${taskSpec.id}: no Implicit/Worker child visible in task tree`);
   assert.ok(roles.has('reviewer'), `${taskSpec.id}: no independent Reviewer child visible in task tree`);
 
   const detail = await getTaskDetail(rootId);
   const latestRoot = detail.task;
-  const delivery = current.find(t => t.status === 'succeeded' && t.deliveryOutcome === 'verified_delivered'
-    && t.reviewReceipts?.some(r => r.verdict === 'ok' && r.reviewedTaskId === t.taskId
-      && r.reviewedDeliveryVersion === t.deliveryVersion && r.reportPath
-      && current.some(child => child.taskId === r.reviewerTaskId && child.parentTaskId === t.taskId
-        && child.subagentRole === 'reviewer')));
+  const delivery = await verifiedDelivery(current);
   assert.ok(delivery, `${taskSpec.id}: missing verified delivery with a current independent review`);
   const receipts = delivery.reviewReceipts;
 
@@ -167,7 +218,18 @@ async function runWorkspaceTask(page, taskSpec) {
   const historyAfterResponse = await fetch(historyUrl, { signal: AbortSignal.timeout(10000) });
   assert.equal(historyAfterResponse.status, 200, `GET /api/chat/history returned ${historyAfterResponse.status}`);
   const historyAfter = await historyAfterResponse.json();
-  const transcript = JSON.stringify(historyAfter.messages.filter(m => m.seq > historyBefore.latestSeq));
+  const historyPages = [historyAfter];
+  let cursor = historyAfter;
+  while (cursor.hasMoreBefore && cursor.oldestSeq > historyBefore.latestSeq) {
+    const older = await fetch(`${historyUrl}&beforeSeq=${cursor.oldestSeq}`, { signal: AbortSignal.timeout(10000) });
+    assert.equal(older.status, 200, 'cannot read older chat history');
+    const previous = await older.json();
+    assert.ok(previous.messages.length && previous.oldestSeq < cursor.oldestSeq, 'history cursor did not advance');
+    historyPages.push(previous);
+    cursor = previous;
+  }
+  const messages = historyPages.reverse().flatMap(p => p.messages).filter(m => m.seq > historyBefore.latestSeq);
+  const transcript = JSON.stringify(messages);
   assert.ok(transcript.includes(taskSpec.prompt.slice(0, 40)), `${taskSpec.id}: original session history does not retain the submitted request`);
   assert.ok(transcript.includes(rootId), `${taskSpec.id}: original session history does not show the completed root Task`);
 
@@ -192,6 +254,8 @@ async function runWorkspaceTask(page, taskSpec) {
     journal: detail.journal,
     trace: detail.trace,
     originalSessionHistoryRetained: true,
+    historyPageCount: historyPages.length,
+    submittedTurnMessages: messages,
     historyBefore,
     historyAfter,
   };

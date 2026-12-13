@@ -2288,7 +2288,7 @@ mod tests {
 
         // (b1) Fresh turn (no saved live context at all).
         rt.clear_live_turn_context(&tid);
-        let (fresh_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        let (fresh_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role).unwrap();
         let fresh = joined(&fresh_msgs);
         assert!(fresh.contains(notice.as_str()), "fresh turn must read the notice: {fresh}");
         assert!(
@@ -2317,7 +2317,7 @@ mod tests {
             );
         };
         save_live(live_seen);
-        let (resumed_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        let (resumed_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role).unwrap();
         assert!(
             resumed_msgs.starts_with(&live_messages),
             "the live-resume path must be the one exercised here"
@@ -2345,7 +2345,7 @@ mod tests {
             "the refusal must really be appended before the live context is saved"
         );
         save_live(seen_after_refusal);
-        let (late_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        let (late_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role).unwrap();
         assert_eq!(
             late_msgs[0].content, fresh_msgs[0].content,
             "the real-ordering case must still be the live-resume path"
@@ -2387,7 +2387,7 @@ mod tests {
             decided.executor_notice, None,
             "a decided request must clear the notice at the snapshot level"
         );
-        let (after_msgs, _) = rt.assemble_turn_context(&tid, &decided, &holder, role);
+        let (after_msgs, _) = rt.assemble_turn_context(&tid, &decided, &holder, role).unwrap();
         let after = joined(&after_msgs);
         assert!(
             !after.contains("[系统 · 审批能力拒绝通知]"),
@@ -2774,7 +2774,7 @@ mod tests {
             None,
             "done",
         );
-        assert_eq!(handed.as_deref(), Some("global:implicit"));
+        assert_eq!(handed.expect("confirmed handoff"), "global:implicit");
         assert_eq!(
             rt.get_task(&child.snapshot.task_id).unwrap().snapshot.status,
             TaskStatus::ReadyForReview

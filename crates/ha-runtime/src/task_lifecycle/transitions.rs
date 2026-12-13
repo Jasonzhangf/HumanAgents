@@ -13,56 +13,20 @@ impl KernelRuntime {
         snap.active_lease = None;
     }
 
-    /// Single-owner Task status fallback helper when journal rebuild fails on anti-spin breaker.
-    pub(crate) fn mark_task_failed_in_memory_fallback(&self, task_id: &str) {
-        if let Some(cur) = self.write_state().tasks.get_mut(task_id) {
-            cur.status = ha_types::TaskStatus::Failed;
-            cur.updated_at = chrono::Utc::now().to_rfc3339();
-        }
-    }
-
     /// Appends `task.queued`, refreshes snapshot in RAM, and pushes `task_id` into `st.queue`
     /// without draining. Used by batch boot/gate recovery so dependent tasks are all queued
     /// before `drain_queue()` evaluates `depends_on`.
     pub(crate) fn enqueue_without_drain(&self, task_id: &str) -> Result<bool, KernelError> {
         let mut st = self.write_state();
-        let Some(snap) = st.tasks.get(task_id) else {
-            return Err(KernelError::UnknownTask(task_id.to_string()));
-        };
         if st.active.contains(task_id) {
             return Ok(false);
         }
         if st.queue.iter().any(|id| id == task_id) {
             return Ok(true);
         }
-        // Single authoritative FSM queue admission gate (`TaskOp::Enqueue`):
-        // never resurrect archived, closed, non-stopped terminal, paused, or human-waiting tasks.
-        let is_paused = Self::is_task_inference_paused_in_state(&st, snap);
-        if ha_operators::fsm::evaluate_task_transition(
-            snap,
-            ha_operators::fsm::TaskOp::Enqueue,
-            &ha_operators::fsm::TaskOpContext {
-                is_paused,
-                ..Default::default()
-            },
-        )
-        .is_err()
-        {
-            return Ok(false);
-        }
-        self.store.append(
-            &self.store.journal_path(task_id),
-            "task.queued",
-            BTreeMap::new(),
-        )?;
-        let rebuilt = self.store.rebuild_task_snapshot(task_id).ok_or_else(|| {
-            KernelError::Invalid(format!(
-                "task {task_id} missing task.created fact before task.queued"
-            ))
-        })?;
-        st.tasks.insert(task_id.to_string(), rebuilt);
-        st.queue.push_back(task_id.to_string());
-        Ok(true)
+        commit_queue_transition(self, &mut st, task_id).inspect_err(|err| {
+            self.report_admission_error(task_id, StartFailure::Requeue, err);
+        })
     }
 
     pub fn enqueue(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
@@ -190,7 +154,7 @@ impl KernelRuntime {
             Some(source),
             source == "steer",
             source == "answer",
-        );
+        )?;
         let mut inp = BTreeMap::new();
         let text_key = if use_directive_field { "directive" } else { "text" };
         inp.insert(text_key.into(), Value::String(text.to_string()));
@@ -854,6 +818,8 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         input_source: &str,
     ) -> Result<ProjectedTask, KernelError> {
+        let human = ha_operators::fsm::classify_task_input_source(Some(input_source), false, false)?
+            .is_human_origin;
         let needs_stop = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let snap = st
@@ -891,8 +857,6 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", upd)?;
 
-        let human = ha_operators::fsm::classify_task_input_source(Some(input_source), false, false)
-            .is_human_origin;
         let steer_directive = if human {
             format!(
             "[用户 Steer 转向指令 · 立即生效]\n用户在任务执行中途发来新的纠偏/转向要求：\n{corrected_directive}\n\n你必须立即：\n1. 停止此前与新要求冲突的探索、工具调用或执行路径（严禁忽略本次用户输入继续跑旧步骤）；\n2. 优先调用 `plan.update` 按新要求重写或调整后续执行计划；\n3. 按更新后的计划重新推理并执行。"
@@ -1122,15 +1086,20 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) fn cache_task_snapshot_and_dequeue(&self, task_id: &str, snapshot: TaskSnapshot) {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        st.tasks.insert(task_id.to_string(), snapshot);
-        st.queue.retain(|id| id != task_id);
-    }
-
-    pub(crate) fn dequeue_task(&self, task_id: &str) {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        st.queue.retain(|id| id != task_id);
+    /// Match scheduler lock order. A new owner cannot be queued between a
+    /// completed transition and removal of the previous owner's queue entry.
+    pub(crate) fn commit_turn_transition(
+        &self,
+        task_id: &str,
+        transition: impl FnOnce(&dyn ha_types::JournalSink) -> Result<TaskSnapshot, KernelError>,
+    ) -> Result<(), KernelError> {
+        let mut st = self.write_state();
+        self.store.with_task_journal(task_id, |journal| {
+            let snapshot = transition(journal)?;
+            st.tasks.insert(task_id.into(), snapshot);
+            st.queue.retain(|id| id != task_id);
+            Ok(())
+        })?
     }
 }
 

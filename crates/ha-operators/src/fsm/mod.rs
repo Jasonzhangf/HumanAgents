@@ -8,8 +8,6 @@
 //!    the next canonical state / transition plan or a structured refusal reason.
 //! 3. `apply_*_event` / `fold_*_journal` — pure deterministic state fold (zero IO).
 
-use serde::{Deserialize, Serialize};
-
 pub mod approval_policy_op;
 pub mod board_fsm_op;
 pub mod boot_fsm_op;
@@ -242,29 +240,4 @@ pub use turn_tool_policy_op::{
     TurnToolPolicyInput,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EnabledOp<Op> {
-    pub op: Op,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl<Op> EnabledOp<Op> {
-    pub fn allow(op: Op) -> Self {
-        Self {
-            op,
-            enabled: true,
-            reason: None,
-        }
-    }
-
-    pub fn deny(op: Op, reason: impl Into<String>) -> Self {
-        Self {
-            op,
-            enabled: false,
-            reason: Some(reason.into()),
-        }
-    }
-}
+pub use appsdk_table_engine::TableFsmEnabledOp as EnabledOp;

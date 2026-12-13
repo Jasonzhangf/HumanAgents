@@ -8,6 +8,7 @@ use ha_types::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use crate::table_rows::ordered;
 
 /// Minimum byte length of a real standalone Markdown review report file (rejects empty/stub files).
 pub const MIN_REVIEW_REPORT_BYTES: usize = 30;
@@ -93,9 +94,7 @@ pub const REVIEW_GATE_POLICY_TABLE: &[ReviewGatePolicyRule] = &[
 
 pub fn evaluate_review_gate_requirement(facts: ReviewGateFacts) -> ReviewGateRequirement {
     let matches_opt = |rule_val: Option<bool>, actual: bool| rule_val.map_or(true, |v| v == actual);
-    REVIEW_GATE_POLICY_TABLE
-        .iter()
-        .find(|r| {
+    ordered(REVIEW_GATE_POLICY_TABLE, |r| {
             matches_opt(r.skips_gate_by_kind, facts.skips_gate_by_kind)
                 && matches_opt(r.requires_gate_by_kind, facts.requires_gate_by_kind)
                 && matches_opt(r.is_explicit_or_ceo_root, facts.is_explicit_or_ceo_root)
@@ -226,9 +225,7 @@ pub fn classify_non_exempt_engineering_child(
         is_non_subagent_with_file_changes: child.subagent_role.is_none() && child_has_file_changes,
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ENGINEERING_CHILD_CLASSIFICATION_TABLE
-        .iter()
-        .find(|r| {
+    ordered(ENGINEERING_CHILD_CLASSIFICATION_TABLE, |r| {
             m(r.is_archived_or_unrelated, facts.is_archived_or_unrelated)
                 && m(r.is_write_scoped_worker, facts.is_write_scoped_worker)
                 && m(r.skips_gate_by_kind, facts.skips_gate_by_kind)
@@ -300,9 +297,7 @@ pub fn evaluate_review_receipt_gate_scope(
     facts: ReviewReceiptGateScopeFacts,
 ) -> ReviewReceiptGateScope {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    REVIEW_RECEIPT_GATE_SCOPE_TABLE
-        .iter()
-        .find(|r| {
+    ordered(REVIEW_RECEIPT_GATE_SCOPE_TABLE, |r| {
             m(r.requires_plan_and_review, facts.requires_plan_and_review)
                 && m(r.is_leaf_subagent, facts.is_leaf_subagent)
                 && m(
@@ -534,7 +529,22 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         report_valid: None,
         failure: Some(EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve),
     },
-    // 3. Exempt tasks (or `bug`/`feature` closing as pure `InvestigatedOnly`/`PlanProposed` with 0 code edits) pass.
+    // Read-only process closure does not settle a business delivery.
+    AcceptanceDecisionRow {
+        has_live_children: Some(false),
+        outcome_resolves_delivery: Some(false),
+        allow_non_delivery_task_close: Some(true),
+        requires_review_now: None,
+        has_receipt: None,
+        is_self_signed: None,
+        target_matches: None,
+        verdict_is_ok: None,
+        breaker_tripped: None,
+        version_fresh: None,
+        report_valid: None,
+        failure: None,
+    },
+    // 3. Exempt tasks pass.
     AcceptanceDecisionRow {
         has_live_children: Some(false),
         outcome_resolves_delivery: None,
@@ -695,14 +705,6 @@ pub fn adjudicate_engineering_delivery_acceptance(
     ) && !facts.has_code_or_file_changes
         && facts.dispatch_review_policy != DispatchReviewPolicy::RequiredAlways;
 
-    let requires_review_now = if !facts.requires_engineering_review {
-        false
-    } else if allow_non_delivery_task_close && !outcome_resolves_delivery {
-        false
-    } else {
-        true
-    };
-
     let has_receipt = facts.latest_receipt.is_some();
     let (is_self_signed, target_matches, verdict_is_ok, version_fresh, report_valid) =
         if let Some(ref rf) = facts.latest_receipt {
@@ -722,11 +724,11 @@ pub fn adjudicate_engineering_delivery_acceptance(
     let breaker_tripped = facts.rejected_rounds >= MAX_REVIEW_REJECT_ROUNDS;
 
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let matched = ENGINEERING_DELIVERY_ACCEPTANCE_TABLE.iter().find(|r| {
+    let matched = ordered(ENGINEERING_DELIVERY_ACCEPTANCE_TABLE, |r| {
         m(r.has_live_children, facts.has_live_children_or_delegations)
             && m(r.outcome_resolves_delivery, outcome_resolves_delivery)
             && m(r.allow_non_delivery_task_close, allow_non_delivery_task_close)
-            && m(r.requires_review_now, requires_review_now)
+            && m(r.requires_review_now, facts.requires_engineering_review)
             && m(r.has_receipt, has_receipt)
             && m(r.is_self_signed, is_self_signed)
             && m(r.target_matches, target_matches)
@@ -736,10 +738,7 @@ pub fn adjudicate_engineering_delivery_acceptance(
             && m(r.report_valid, report_valid)
     });
 
-    let failure = match matched {
-        Some(row) => row.failure,
-        None => Some(EngineeringAcceptanceFailureKind::MissingReceipt),
-    };
+    let failure = matched.expect("complete engineering acceptance policy").failure;
 
     let Some(kind) = failure else {
         return EngineeringDeliveryAcceptanceVerdict::Allow {
@@ -987,9 +986,7 @@ pub fn evaluate_ownership_return_disposition(
     let is_leaf_subagent = subagent_role.is_some();
     let is_reviewer_subagent = subagent_role == Some(SubagentRole::Reviewer);
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    OWNERSHIP_RETURN_DISPOSITION_TABLE
-        .iter()
-        .find(|r| {
+    ordered(OWNERSHIP_RETURN_DISPOSITION_TABLE, |r| {
             m(r.outcome_is_failed, outcome_is_failed)
                 && m(r.outcome_is_stopped, outcome_is_stopped)
                 && m(r.is_leaf_subagent, is_leaf_subagent)

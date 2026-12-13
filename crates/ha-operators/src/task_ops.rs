@@ -1,3 +1,4 @@
+use crate::fsm::task_fsm_op::StartFailure;
 use ha_types::{
     is_ceo_agent, DeliveryOutcome, ImageAttachment, JournalSink, KernelError, SubagentRole,
     TaskAuthorityRole, TaskSnapshot, TaskStage,
@@ -222,6 +223,40 @@ pub fn task_acquire_lease_op(
     Ok(snap)
 }
 
+/// Called with the task journal locked through both writes. A failed start
+/// leaves only an interrupted lease for recovery, never permission to infer.
+pub fn task_start_op(
+    journal: &dyn JournalSink,
+    current: &TaskSnapshot,
+    holder: &str,
+    start: &crate::fsm::TaskTransitionPlan,
+) -> Result<TaskSnapshot, (StartFailure, KernelError)> {
+    let id = &current.task_id;
+    start.validate_start()
+        .map_err(|code| (StartFailure::Admission, KernelError::Invalid(code.into())))?;
+    let leased = task_acquire_lease_op(journal, id, holder, current.owner_epoch, false)
+        .map_err(|err| match err {
+            KernelError::CasConflict { .. } => (StartFailure::Conflict, err),
+            _ => (StartFailure::Lease, err),
+        })?;
+    let lease = leased.active_lease.as_ref().ok_or_else(|| {
+        (StartFailure::Lease, KernelError::Invalid(format!("missing committed execution lease for {id}")))
+    })?;
+    journal.append(&journal.journal_path(id), start.event_kind, BTreeMap::from([
+        ("holder".into(), Value::from(holder)),
+        ("runId".into(), Value::from(lease.run_id.clone())),
+    ])).map_err(|err| (StartFailure::Started, err))?;
+    let started = journal.rebuild_task_snapshot(id)
+        .ok_or_else(|| (StartFailure::Started, KernelError::UnknownTask(id.clone())))?;
+    if started.owner_epoch != leased.owner_epoch || started.active_lease != leased.active_lease
+        || started.status != start.next_status || started.stage != start.next_stage
+        || started.turn_count != current.turn_count.saturating_add(1)
+    {
+        return Err((StartFailure::Started, KernelError::Invalid(format!("unconfirmed start for {id}"))));
+    }
+    Ok(started)
+}
+
 pub fn task_handoff_op(
     store: &dyn JournalSink,
     task_id: &str,
@@ -232,6 +267,25 @@ pub fn task_handoff_op(
     reason: Option<&str>,
     progress_note: Option<&str>,
 ) -> Result<TaskSnapshot, KernelError> {
+    task_handoff_with_review_op(
+        store, task_id, from_actor_id, to_owner, expected_epoch, stage, reason, progress_note, None,
+    )
+}
+
+/// A review is recoverable only from the handoff that won the epoch CAS.
+/// The parent publishes this exact receipt, including its original ID.
+pub fn task_handoff_with_review_op(
+    store: &dyn JournalSink,
+    task_id: &str,
+    from_actor_id: &str,
+    to_owner: &str,
+    expected_epoch: u64,
+    stage: TaskStage,
+    reason: Option<&str>,
+    progress_note: Option<&str>,
+    review: Option<&ha_types::ReviewReceipt>,
+) -> Result<TaskSnapshot, KernelError> {
+    let review = review.map(serde_json::to_value).transpose()?;
     let stage_val = serde_json::to_value(stage)?;
     let from_s = from_actor_id.to_string();
     let to_s = to_owner.to_string();
@@ -243,6 +297,9 @@ pub fn task_handoff_op(
         m.insert("byActorId".into(), Value::String(from_s));
         m.insert("toOwner".into(), Value::String(to_s));
         m.insert("stage".into(), stage_val);
+        if let Some(receipt) = review {
+            m.insert("reviewReceipt".into(), receipt);
+        }
         if let Some(r) = reason_s {
             m.insert("reason".into(), Value::String(r));
         }
@@ -277,7 +334,21 @@ pub fn task_close_with_delivery_op(
     let existing = store
         .rebuild_task_snapshot(task_id)
         .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
-    if !can_actor_close_task(&existing, caller_id, caller_roles) {
+    task_close_at_snapshot_op(store, &existing, caller_id, caller_roles, outcome, summary, delivery_outcome)
+}
+
+/// Close only at the epoch admitted by the caller, including after checkpoint release.
+pub fn task_close_at_snapshot_op(
+    store: &dyn JournalSink,
+    existing: &TaskSnapshot,
+    caller_id: &str,
+    caller_roles: &[TaskAuthorityRole],
+    outcome: &str,
+    summary: Option<&str>,
+    delivery_outcome: Option<DeliveryOutcome>,
+) -> Result<TaskSnapshot, KernelError> {
+    let task_id = existing.task_id.as_str();
+    if !can_actor_close_task(existing, caller_id, caller_roles) {
         return Err(KernelError::TaskCloseForbidden {
             task_id: task_id.to_string(),
             caller_id: caller_id.to_string(),
