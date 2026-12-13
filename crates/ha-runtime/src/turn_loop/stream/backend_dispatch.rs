@@ -12,7 +12,8 @@ impl KernelRuntime {
         mut used_failover: bool,
         mut tried_providers: std::collections::HashSet<String>,
         mut turn_file_changes: Vec<FileChangeRecord>,
-        messages: &[ModelMessage],
+        messages: &mut [ModelMessage],
+        layout: &super::super::context::TurnLayout,
         agy_prompt_mode: String,
         agy_effort: Option<String>,
         abort_rx: &mut watch::Receiver<bool>,
@@ -29,40 +30,16 @@ impl KernelRuntime {
         let mut resolved_provider_id = resolved_provider_id;
         let mut resolved_key_id = resolved_key_id;
         let flow = async {
-                let custom_prompt_opt = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.provider_pool
-                        .get(&resolved_provider_id)
-                        .and_then(|e| e.custom_system_prompt.clone())
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                };
-                let mut agy_sys = messages
-                    .iter()
-                    .filter(|m| m.role == MessageRole::System)
-                    .map(|m| m.content.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let mut agy_user = messages
-                    .iter()
-                    .filter(|m| m.role != MessageRole::System)
-                    .map(|m| m.content.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let agy_incremental_user = messages
-                    .iter()
-                    .rev()
-                    .find(|m| m.role == MessageRole::User && !m.content.trim().is_empty())
-                    .map(|m| m.content.clone());
-                if let Some(ref csp) = custom_prompt_opt {
-                    if agy_prompt_mode == "native" {
-                        agy_user = format!("[深度客制化提示词]\n{csp}\n\n{agy_user}");
-                    } else if agy_sys.is_empty() {
-                        agy_sys = format!("[深度客制化提示词]\n{csp}");
-                    } else {
-                        agy_sys = format!("{agy_sys}\n\n[深度客制化提示词]\n{csp}");
+                let request = match self.prepare_agy_context(
+                    task_id, snap, holder, &resolved_provider_id, &endpoint,
+                    &agy_prompt_mode, layout, messages,
+                ) {
+                    Ok(request) => Arc::new(request),
+                    Err(reason) => {
+                        self.fail_context_preparation(task_id, &reason, &turn_file_changes);
+                        return std::ops::ControlFlow::Break(());
                     }
-                }
+                };
                 let agy_started = std::time::Instant::now();
                 let agy_exec_res = ha_operators::retry_op::run_with_retry_cancelable(
                     10,
@@ -77,9 +54,7 @@ impl KernelRuntime {
                         let model_c = endpoint.model.clone();
                         let pm_c = agy_prompt_mode.clone();
                         let eff_c = agy_effort.clone();
-                        let sys_c = agy_sys.clone();
-                        let usr_c = agy_user.clone();
-                        let inc_c = agy_incremental_user.clone();
+                        let request = Arc::clone(&request);
                         let mut rx_c = abort_rx.clone();
                         async move {
                             rt.run_agy_turn(
@@ -90,9 +65,7 @@ impl KernelRuntime {
                                 &model_c,
                                 &pm_c,
                                 eff_c.as_deref(),
-                                &sys_c,
-                                &usr_c,
-                                inc_c.as_deref(),
+                                &request,
                                 &mut rx_c,
                             )
                             .await

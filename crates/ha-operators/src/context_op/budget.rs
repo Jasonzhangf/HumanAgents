@@ -79,12 +79,26 @@ impl Budget {
                 .unwrap_or(0) as usize,
             ProviderProtocol::Responses | ProviderProtocol::CodexResponses => 0,
         };
+        Self::for_window(window, thinking, tools)
+    }
+
+    pub fn for_window(window: usize, thinking: usize, tools: &[ToolDefinition]) -> Self {
         let limit = window.saturating_sub(4096 + thinking);
         Self {
             trigger: (window.saturating_mul(3) / 4).min(limit),
             limit,
             tools: tool_tokens(tools),
         }
+    }
+
+    pub fn admits_resume(&self, prior: u64, delta: &str) -> bool {
+        prior > 0
+            && self.decide(
+                Stage::Live,
+                usize::try_from(prior)
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(estimate(delta)),
+            ) == Action::Send
     }
 
     pub fn tokens(&self, messages: &[ModelMessage]) -> usize {

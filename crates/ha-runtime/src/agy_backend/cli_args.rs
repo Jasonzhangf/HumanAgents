@@ -10,8 +10,6 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-pub const AGY_SESSION_COMPACT_TOKEN_LIMIT: u64 = 180_000;
-
 /// Persistence scope for AGY CLI `--conversation` reuse resolved via `AGY_SESSION_SCOPE_TABLE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgySessionScope<'a> {
@@ -60,6 +58,10 @@ fn sanitize_agent_dir_key(agent_key: &str) -> String {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgySessionRecord {
+    #[serde(default)]
+    pub provider_id: String,
+    #[serde(default)]
+    pub readonly: bool,
     pub conversation_id: String,
     pub model: String,
     pub prompt_mode: String,
@@ -99,7 +101,6 @@ pub fn load_reusable_agy_session(
     if !rec.model.eq_ignore_ascii_case(model)
         || rec.prompt_mode != prompt_mode
         || rec.cwd != cwd
-        || rec.cumulative_tokens >= AGY_SESSION_COMPACT_TOKEN_LIMIT
     {
         return None;
     }

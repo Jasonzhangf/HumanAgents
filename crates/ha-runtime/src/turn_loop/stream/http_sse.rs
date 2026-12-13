@@ -101,7 +101,8 @@ impl KernelRuntime {
                                     used_failover,
                                     tried_providers,
                                     turn_file_changes,
-                                    &messages,
+                                    &mut messages,
+                                    &layout,
                                     agy_prompt_mode,
                                     agy_effort,
                                     abort_rx,
@@ -158,19 +159,7 @@ impl KernelRuntime {
                                 Some(LiveStreamStepBranch::Next)
                             }
                             Some(Err(reason)) => {
-                                let failure = BTreeMap::from([
-                                    ("code".into(), json!(reason.code)),
-                                    ("message".into(), json!(reason.message)),
-                                    ("retryable".into(), json!(reason.retryable)),
-                                ]);
-                                if let Err(err) = self.store.append(
-                                    &self.store.journal_path(task_id), "task.failed", failure,
-                                ) {
-                                    eprintln!("prepare context {task_id}: {reason}, journal: {err}");
-                                }
-                                self.ensure_terminal_checkpoint_and_summary(
-                                    task_id, "failed", Some(&reason.to_string()), "上下文准备", &turn_file_changes,
-                                );
+                                self.fail_context_preparation(task_id, &reason, &turn_file_changes);
                                 step_flow = ControlFlow::Break(());
                                 Some(LiveStreamStepBranch::PreparationFailed)
                             }
