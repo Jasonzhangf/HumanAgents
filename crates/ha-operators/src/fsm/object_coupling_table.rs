@@ -484,6 +484,8 @@ pub fn evaluate_task_close_ticket_conservation_table(
 /// when the role normally closes itself. A shared session yields in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnEndEffect {
+    AcknowledgeClose,
+    RejectClosed,
     Rollback,
     Wait,
     Close,
@@ -492,14 +494,28 @@ pub enum TurnEndEffect {
 }
 
 impl TurnEndEffect {
-    pub fn resolve(rollback: bool, inflight: bool, self_closes: bool, shared: bool) -> Self {
-        match (rollback, inflight, self_closes, shared) {
-            (true, _, _, _) => Self::Rollback,
-            (false, true, _, _) => Self::Wait,
-            (false, false, true, _) => Self::Close,
-            (false, false, false, true) => Self::Idle,
-            (false, false, false, false) => Self::Return,
-        }
+    pub fn resolve(
+        original: &ha_types::TaskSnapshot, current: &ha_types::TaskSnapshot,
+        holder: &str, outcome: &str, rollback: bool, inflight: bool, self_closes: bool, shared: bool,
+    ) -> Self {
+        let closed = current.stage == Some(ha_types::TaskStage::Closed);
+        // ticket.resolve may already have closed this exact task. Acknowledge
+        // that receipt only, never create a second handoff or a new checkpoint.
+        let same_close = current.closed_by.as_deref() == Some(holder)
+            && current.status == ha_types::TaskStatus::Succeeded && outcome == "succeeded"
+            && current.turn_count == original.turn_count
+            && (current.owner_epoch == original.owner_epoch
+                || original.owner_epoch.checked_add(1) == Some(current.owner_epoch));
+        let rules = [
+            (closed && same_close && !rollback, Self::AcknowledgeClose),
+            (closed, Self::RejectClosed),
+            (rollback, Self::Rollback),
+            (inflight, Self::Wait),
+            (self_closes, Self::Close),
+            (shared, Self::Idle),
+            (!shared, Self::Return),
+        ];
+        rules.into_iter().find(|row| row.0).expect("complete turn-end policy").1
     }
 }
 
@@ -513,16 +529,16 @@ pub struct BackendAutoCloseFacts {
 /// Driven directly by `APPROVAL_AUTHORITY_TABLE` (`ApprovalTrigger::TaskCloseSelfOrChild`) so
 /// read-only/background roles (`Auditor`, `Memory`, `Patrol`) never trigger `TASK_CLOSE_FORBIDDEN`.
 pub fn evaluate_backend_auto_close_table(facts: BackendAutoCloseFacts) -> CrossObjectVerdict {
-    if facts.has_parent_task || facts.role == ConsoleAgentRole::Implicit {
-        return CrossObjectVerdict::ReturnToCreator;
-    }
     let can_self_close = lookup_approval_policy(facts.role, ApprovalTrigger::TaskCloseSelfOrChild)
         .is_some_and(|r| r.route == ApprovalRouteTarget::SelfDecideNoApproval);
-    if can_self_close {
-        CrossObjectVerdict::Allow
-    } else {
-        CrossObjectVerdict::ReturnToCreator
-    }
+    use CrossObjectVerdict::{Allow, ReturnToCreator};
+    let rules = [
+        (facts.has_parent_task, ReturnToCreator),
+        (facts.role == ConsoleAgentRole::Implicit, ReturnToCreator),
+        (can_self_close, Allow),
+        (!can_self_close, ReturnToCreator),
+    ];
+    rules.into_iter().find(|row| row.0).expect("complete backend close policy").1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

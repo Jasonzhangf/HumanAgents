@@ -434,13 +434,6 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         })?
         .to_string();
     let mut user_summary = ctx.args.trimmed("userSummary").unwrap_or(&summary).to_string();
-    let ckpt_title = ctx.args.trimmed("title").or(Some(summary.as_str()));
-    if let (Some(pid), Some(auto_name)) = (
-        ctx.snap.project_id.as_deref(),
-        ha_operators::intake_op::derive_auto_project_name(ckpt_title, None, &ctx.snap.title),
-    ) {
-        ctx.rt.auto_rename_project_if_unlocked(pid, &auto_name);
-    }
     let should_rollback = ctx.args.bool_or("shouldRollback", false);
     let is_design_agent = ctx.snap.is_design_member();
     let holder_turn_policy = ha_operators::fsm::lookup_role_policy_for_key(
@@ -451,6 +444,22 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let mut review_breaker_escalated = false;
     let mut actual_returned_to: Option<String> = None;
     let has_inflight = ctx.rt.has_inflight_delegations(ctx.task_id);
+    let current = ctx.rt.store.rebuild_task_snapshot(ctx.task_id)
+        .ok_or_else(|| ha_types::KernelError::UnknownTask(ctx.task_id.into()).to_string())?;
+    let effect = TurnEndEffect::resolve(
+        ctx.snap, &current, ctx.holder, &outcome, should_rollback, has_inflight,
+        holder_turn_policy.self_closes_on_turn_end,
+        crate::KernelRuntime::is_shared_main_session_task(ctx.snap),
+    );
+    match effect {
+        TurnEndEffect::AcknowledgeClose => return ok_json(json!({
+            "committed": true, "outcome": outcome, "alreadyClosed": true,
+            "idleYielded": false, "standbyWaitingChildren": false,
+            "reviewCircuitBreakerEscalated": false, "returnedToCreator": null,
+        })),
+        TurnEndEffect::RejectClosed => return Err("任务已关闭，不能覆盖已提交的收口结果".into()),
+        _ => {}
+    }
     if !should_rollback && outcome == "succeeded" && !has_inflight {
         let rejected_rounds = ctx
             .snap
@@ -560,12 +569,6 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         },
     )?;
 
-    let effect = TurnEndEffect::resolve(
-        should_rollback,
-        has_inflight,
-        holder_turn_policy.self_closes_on_turn_end,
-        crate::KernelRuntime::is_shared_main_session_task(ctx.snap),
-    );
     if effect == TurnEndEffect::Rollback {
         let mut rb = BTreeMap::new();
         rb.insert(
@@ -730,6 +733,13 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 }
             }
         }
+    }
+    let ckpt_title = ctx.args.trimmed("title").or(Some(summary.as_str()));
+    if let (Some(pid), Some(auto_name)) = (
+        ctx.snap.project_id.as_deref(),
+        ha_operators::intake_op::derive_auto_project_name(ckpt_title, None, &ctx.snap.title),
+    ) {
+        ctx.rt.auto_rename_project_if_unlocked(pid, &auto_name);
     }
     if !user_summary.trim().is_empty() && holder_turn_policy.can_emit_user_chat {
         ctx.rt

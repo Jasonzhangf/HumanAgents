@@ -1906,6 +1906,8 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(resolved.ok, "ticket.resolve after verified ok ReviewReceipt + .md MUST succeed: {}", resolved.output);
+        let after_resolution = rt.store.rebuild_task_snapshot(&imp_tid).unwrap();
+        assert_eq!(after_resolution.stage, Some(ha_types::TaskStage::Closed));
 
         let final_end = rt
             .handle_kernel_tool(
@@ -1925,6 +1927,10 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(final_end.ok, "turn.end(succeeded) after verified ok ReviewReceipt + .md MUST succeed: {}", final_end.output);
+        let acknowledged = rt.store.rebuild_task_snapshot(&imp_tid).unwrap();
+        assert_eq!(acknowledged.stage, after_resolution.stage);
+        assert_eq!(acknowledged.owner_epoch, after_resolution.owner_epoch);
+        assert_eq!(acknowledged.checkpoints.len(), after_resolution.checkpoints.len());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

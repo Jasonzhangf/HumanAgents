@@ -1194,14 +1194,17 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
 
     // 2. Simulate Reviewer completion callback and verify GET /api/approvals/inbox exposes advice
     let rev_snap = rt.get_task(&reviewer_tid).unwrap().snapshot;
-    rt.return_ownership_to_creator(
+    let recipient = rt.try_return_ownership_to_creator_with_report(
         &reviewer_tid,
         &rev_snap,
         "proj-demo:reviewer",
         "succeeded",
         None,
         "VERDICT: REVISE\n请不要回滚，直接按单入口方案 B 补齐最小回归测试。",
-    );
+        None,
+        None,
+    ).expect("independent audit callback must commit");
+    assert!(recipient.is_none(), "independent audit closes itself");
 
     let inbox: Value = client
         .get(format!("{base}/api/approvals/inbox"))
