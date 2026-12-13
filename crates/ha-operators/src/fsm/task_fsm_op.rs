@@ -16,31 +16,58 @@ use ha_types::{
 };
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnEndStandbyRule {
+    outcome: &'static str,
+    has_inflight: bool,
+    requires_manager_acceptance: bool,
+    status: Option<TaskStatus>,
+}
+
 // A successful turn may delegate execution without completing the Task.
 // @table:decisions object=Task module=task-turn-settlement
-const TURN_END_STANDBY_STATUS: &[(bool, bool, bool, Option<TaskStatus>)] = &[
-    (true, true, false, Some(TaskStatus::Waiting)),
-    (true, true, true, Some(TaskStatus::Waiting)),
-    (true, false, false, None),
-    (true, false, true, Some(TaskStatus::ReadyForReview)),
-    (false, true, false, None),
-    (false, true, true, None),
-    (false, false, false, None),
-    (false, false, true, None),
+const TURN_END_STANDBY_STATUS: &[TurnEndStandbyRule] = &[
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: true, requires_manager_acceptance: false, status: Some(TaskStatus::Waiting) },
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: true, requires_manager_acceptance: true, status: Some(TaskStatus::Waiting) },
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: false, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: false, requires_manager_acceptance: true, status: Some(TaskStatus::ReadyForReview) },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: false, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: false, requires_manager_acceptance: true, status: None },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: true, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: true, requires_manager_acceptance: true, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: false, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: false, requires_manager_acceptance: true, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: true, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: true, requires_manager_acceptance: true, status: None },
 ];
 
-pub fn turn_end_standby_status(
+fn select_turn_end_standby_status(
+    rules: &[TurnEndStandbyRule],
+    outcome: &str,
+    has_inflight: bool,
+    requires_manager_acceptance: bool,
+) -> Result<Option<TaskStatus>, String> {
+    routecodex_v3_fsm::find_rule(rules, |row| {
+        row.outcome == outcome
+            && row.has_inflight == has_inflight
+            && row.requires_manager_acceptance == requires_manager_acceptance
+    })
+    .map(|rule| rule.and_then(|row| row.status))
+    .map_err(|error| error.to_string())
+}
+
+pub fn evaluate_turn_end_standby(
     outcome: &str,
     has_inflight: bool,
     requires_manager_acceptance: bool,
 ) -> Option<TaskStatus> {
-    TURN_END_STANDBY_STATUS.iter()
-        .find(|(succeeded, inflight, requires_acceptance, _)| {
-            *succeeded == (outcome == "succeeded")
-                && *inflight == has_inflight
-                && *requires_acceptance == requires_manager_acceptance
-        })
-        .expect("complete turn settlement matrix").3
+    select_turn_end_standby_status(
+        TURN_END_STANDBY_STATUS,
+        outcome,
+        has_inflight,
+        requires_manager_acceptance,
+    )
+    .expect("turn-end standby decision table must have unique keys")
 }
 
 pub fn task_waits_for_approval(snap: &TaskSnapshot) -> bool {
@@ -53,9 +80,9 @@ pub fn task_waits_for_approval(snap: &TaskSnapshot) -> bool {
 fn turn_settlement_only_successful_delegation_enters_standby() {
     for outcome in ["succeeded", "failed", "stopped", "rollback"] {
         for inflight in [false, true] {
-            assert_eq!(turn_end_standby_status(outcome, inflight, false),
+            assert_eq!(evaluate_turn_end_standby(outcome, inflight, false),
                 (outcome == "succeeded" && inflight).then_some(TaskStatus::Waiting));
-            assert_eq!(turn_end_standby_status(outcome, inflight, true),
+            assert_eq!(evaluate_turn_end_standby(outcome, inflight, true),
                 if outcome == "succeeded" && inflight {
                     Some(TaskStatus::Waiting)
                 } else if outcome == "succeeded" {
@@ -65,6 +92,13 @@ fn turn_settlement_only_successful_delegation_enters_standby() {
                 });
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn turn_end_standby_selector_rejects_ambiguous_rules() {
+    let duplicated = [TURN_END_STANDBY_STATUS[0], TURN_END_STANDBY_STATUS[0]];
+    assert!(select_turn_end_standby_status(&duplicated, "succeeded", true, false).is_err());
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

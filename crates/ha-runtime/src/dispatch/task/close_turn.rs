@@ -620,7 +620,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     )
                 })?;
         }
-        let standby_status = ha_operators::fsm::task_fsm_op::turn_end_standby_status(
+        let standby_status = ha_operators::fsm::task_fsm_op::evaluate_turn_end_standby(
             &outcome,
             has_inflight,
             ctx.snap.requires_manager_acceptance,

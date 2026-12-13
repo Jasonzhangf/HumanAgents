@@ -247,34 +247,61 @@ pub fn evaluate_turn_model_output(
     TurnStepDecision::CompletePlainText
 }
 
-/// Pure typed error/failover transition evaluator with explicit `TurnErrorKind::Unknown` handling:
-/// - `Aborted` -> `Abort`
-/// - `Client4xx` -> `Failover` if backup exists, otherwise `FailTerminal`
-/// - `StreamDecode | StreamIdleTimeout | HeaderTimeout | RateLimited | Network | Upstream5xx | Unknown`
-///   -> `Failover` if backup exists, otherwise `FailTerminal` (never silently swallowed or stuck).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnErrorTransitionRule {
+    kind: TurnErrorKind,
+    has_fallback: bool,
+    decision: TurnErrorDecision,
+}
+
+// @table:decisions object=TurnLoop module=turn-error-transition
+const TURN_ERROR_TRANSITION_TABLE: &[TurnErrorTransitionRule] = &[
+    TurnErrorTransitionRule { kind: TurnErrorKind::Aborted, has_fallback: false, decision: TurnErrorDecision::Abort },
+    TurnErrorTransitionRule { kind: TurnErrorKind::Aborted, has_fallback: true, decision: TurnErrorDecision::Abort },
+    TurnErrorTransitionRule { kind: TurnErrorKind::StreamDecode, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::StreamDecode, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+    TurnErrorTransitionRule { kind: TurnErrorKind::StreamIdleTimeout, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::StreamIdleTimeout, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+    TurnErrorTransitionRule { kind: TurnErrorKind::HeaderTimeout, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::HeaderTimeout, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+    TurnErrorTransitionRule { kind: TurnErrorKind::RateLimited, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::RateLimited, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+    TurnErrorTransitionRule { kind: TurnErrorKind::Network, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::Network, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+    TurnErrorTransitionRule { kind: TurnErrorKind::Upstream5xx, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::Upstream5xx, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+    TurnErrorTransitionRule { kind: TurnErrorKind::Client4xx, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::Client4xx, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+    TurnErrorTransitionRule { kind: TurnErrorKind::NonRetryableConfig, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::NonRetryableConfig, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+    TurnErrorTransitionRule { kind: TurnErrorKind::ToolFailure, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::ToolFailure, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+    TurnErrorTransitionRule { kind: TurnErrorKind::Unknown, has_fallback: false, decision: TurnErrorDecision::FailTerminal },
+    TurnErrorTransitionRule { kind: TurnErrorKind::Unknown, has_fallback: true, decision: TurnErrorDecision::Failover { delay_secs: 2 } },
+];
+
+fn select_turn_error_transition(
+    rules: &[TurnErrorTransitionRule],
+    kind: TurnErrorKind,
+    has_fallback: bool,
+) -> Result<TurnErrorDecision, String> {
+    routecodex_v3_fsm::find_rule(rules, |row| {
+        row.kind == kind && row.has_fallback == has_fallback
+    })
+    .map(|rule| rule.map(|row| row.decision))
+    .map_err(|error| error.to_string())
+    .and_then(|decision| decision.ok_or_else(|| {
+        format!("no turn-error transition rule for {kind:?}, has_fallback={has_fallback}")
+    }))
+}
+
+/// Uses the shared table engine for the typed error/failover decision.
 pub fn evaluate_turn_error_transition(
     kind: TurnErrorKind,
     has_fallback: bool,
 ) -> TurnErrorDecision {
-    match kind {
-        TurnErrorKind::Aborted => TurnErrorDecision::Abort,
-        TurnErrorKind::StreamDecode
-        | TurnErrorKind::StreamIdleTimeout
-        | TurnErrorKind::HeaderTimeout
-        | TurnErrorKind::RateLimited
-        | TurnErrorKind::Network
-        | TurnErrorKind::Upstream5xx
-        | TurnErrorKind::Client4xx
-        | TurnErrorKind::NonRetryableConfig
-        | TurnErrorKind::ToolFailure
-        | TurnErrorKind::Unknown => {
-            if has_fallback {
-                TurnErrorDecision::Failover { delay_secs: 2 }
-            } else {
-                TurnErrorDecision::FailTerminal
-            }
-        }
-    }
+    select_turn_error_transition(TURN_ERROR_TRANSITION_TABLE, kind, has_fallback)
+        .expect("turn-error transition table must cover every unique input")
 }
 
 /// Pure framework-level anti-spin circuit breaker: trips if the same task starts >= `max_starts`
@@ -377,6 +404,38 @@ mod tests {
             evaluate_turn_error_transition(TurnErrorKind::Unknown, false),
             TurnErrorDecision::FailTerminal
         );
+    }
+
+    #[test]
+    fn turn_error_selector_rejects_ambiguous_rules() {
+        let duplicated = [TURN_ERROR_TRANSITION_TABLE[0], TURN_ERROR_TRANSITION_TABLE[0]];
+        assert!(select_turn_error_transition(&duplicated, TurnErrorKind::Aborted, false).is_err());
+    }
+
+    #[test]
+    fn turn_error_table_covers_each_class_with_and_without_fallback() {
+        let kinds = [
+            TurnErrorKind::Aborted,
+            TurnErrorKind::StreamDecode,
+            TurnErrorKind::StreamIdleTimeout,
+            TurnErrorKind::HeaderTimeout,
+            TurnErrorKind::RateLimited,
+            TurnErrorKind::Network,
+            TurnErrorKind::Upstream5xx,
+            TurnErrorKind::Client4xx,
+            TurnErrorKind::NonRetryableConfig,
+            TurnErrorKind::ToolFailure,
+            TurnErrorKind::Unknown,
+        ];
+        for kind in kinds {
+            for has_fallback in [false, true] {
+                assert!(select_turn_error_transition(
+                    TURN_ERROR_TRANSITION_TABLE,
+                    kind,
+                    has_fallback,
+                ).is_ok());
+            }
+        }
     }
 
     #[test]
