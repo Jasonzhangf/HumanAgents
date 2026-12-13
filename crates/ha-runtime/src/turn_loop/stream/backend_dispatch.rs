@@ -1,6 +1,72 @@
 use super::*;
 
 impl KernelRuntime {
+    pub(crate) fn execute_turn_output(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        effect: ha_operators::fsm::object_coupling_table::OutputEffect,
+        outcome: &str,
+        summary: &str,
+        display_summary: Option<&str>,
+        process: &str,
+        changes: &[FileChangeRecord],
+    ) -> Result<(), String> {
+        use ha_operators::fsm::object_coupling_table::OutputEffect::*;
+        match effect {
+            RecordOnly => Ok(()),
+            RequireExit { .. } => Err("输出出口表要求显式停止或交回。".into()),
+            RejectUnverifiedEngineering => {
+                self.commit_terminal_summary(task_id, "failed", summary, process, changes)
+                    .map_err(|e| e.to_string())?;
+                self.report_turn_failure(
+                    task_id,
+                    "delivery.acceptance_required",
+                    "Design 工程任务不能通过普通文本输出验收；需要显式 verified_delivered 与 ReviewReceipt。",
+                );
+                Ok(())
+            }
+            WaitForDelegations { display } => {
+                self.commit_terminal_summary(task_id, outcome, summary, process, changes)
+                    .map_err(|e| e.to_string())?;
+                if display {
+                    if let Some(text) = display_summary {
+                        self.append_chat("assistant", text, Some(holder), Some(task_id), &[]);
+                    }
+                }
+                self.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": task_id, "standbyWaitingChildren": true }),
+                );
+                Ok(())
+            }
+            WaitForTimer => {
+                self.commit_terminal_summary(task_id, outcome, summary, process, changes)
+                    .map_err(|e| e.to_string())?;
+                self.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": task_id, "waitingForTimer": true }),
+                );
+                Ok(())
+            }
+            DisplayShared => {
+                self.commit_terminal_summary(task_id, outcome, summary, process, changes)
+                    .map_err(|e| e.to_string())?;
+                if let Some(text) = display_summary {
+                    self.append_chat("assistant", text, Some(holder), Some(task_id), &[]);
+                }
+                Ok(())
+            }
+            ReturnToCreator => self.finish_delegated_turn(snap, holder, summary, changes),
+            CloseAsHolder | CloseAsCoordinator => {
+                self.commit_terminal_summary(task_id, outcome, summary, process, changes)
+                    .map_err(|e| e.to_string())?;
+                self.close_completed_turn(task_id, holder, outcome, summary)
+            }
+        }
+    }
+
     pub(super) async fn run_agy_stream_branch(
         self: &Arc<Self>,
         task_id: &str,
@@ -56,26 +122,22 @@ impl KernelRuntime {
                     );
                     return std::ops::ControlFlow::Break(());
                 };
-                use crate::agy_backend::AgyTurnAction;
-                use ha_operators::fsm::CrossObjectVerdict;
-                let action = crate::agy_backend::agy_turn_action(
+                use ha_operators::fsm::object_coupling_table::{
+                    OutputContract, OutputEffect, OutputFacts,
+                };
+                let effect = OutputFacts::from_task(
                     &latest_snap,
                     holder,
+                    ha_operators::fsm::lookup_role_policy(
+                        ha_types::ConsoleAgentRole::from_agent_key(holder), None,
+                        latest_snap.is_design_member(),
+                    ).is_control_plane_slot && latest_snap.parent_task_id.is_none(),
                     self.has_inflight_delegations(task_id),
-                );
-                let verdict = match action {
-                    AgyTurnAction::Preserve => return std::ops::ControlFlow::Break(()),
-                    AgyTurnAction::FinishDelegated => CrossObjectVerdict::ReturnToCreator,
-                    AgyTurnAction::CheckAuthority => {
-                        ha_operators::fsm::evaluate_backend_auto_close_table(
-                            ha_operators::fsm::BackendAutoCloseFacts {
-                                role: ConsoleAgentRole::from_agent_key(holder),
-                                has_parent_task: latest_snap.parent_task_id.is_some()
-                                    || latest_snap.subagent_role.is_some(),
-                            },
-                        )
-                    }
-                };
+                    false,
+                ).resolve(OutputContract::CompletedRun);
+                if matches!(effect, OutputEffect::RecordOnly) {
+                    return std::ops::ControlFlow::Break(());
+                }
                 // Keep the original lease as the caller's authority. An obsolete
                 // result must not mark a replacement turn failed or complete.
                 if let Err(err) = self.turn_return_snapshot(task_id, snap, holder) {
@@ -85,25 +147,10 @@ impl KernelRuntime {
                     return std::ops::ControlFlow::Break(());
                 }
                 let summary = &agy_out.response_text;
-                let result = match verdict {
-                    CrossObjectVerdict::ReturnToCreator => {
-                        self.finish_delegated_turn(snap, holder, summary, turn_file_changes)
-                    }
-                    CrossObjectVerdict::Allow => {
-                        if let Err(err) = self.commit_terminal_summary(
-                            task_id,
-                            "succeeded",
-                            summary,
-                            &format!("AGY ({agy_prompt_mode}) 单轮执行完成"),
-                            turn_file_changes,
-                        ) {
-                            self.report_checkpoint_failure(task_id, &err);
-                            return std::ops::ControlFlow::Break(());
-                        }
-                        self.close_completed_turn(task_id, holder, "succeeded", summary)
-                    }
-                    CrossObjectVerdict::Deny => Err("AGY 自动收口被拒绝".into()),
-                };
+                let result = self.execute_turn_output(
+                    task_id, &latest_snap, holder, effect, "succeeded", summary, None,
+                    &format!("AGY ({agy_prompt_mode}) 单轮执行完成"), turn_file_changes,
+                );
                 if let Err(err) = result {
                     self.report_turn_failure(task_id, "agy.turn_failed", &err);
                 }
