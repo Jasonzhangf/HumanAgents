@@ -490,11 +490,18 @@ pub fn stage_pending_release(
 
 /// Applies the staged `pending_release` (binary + macOS App Bundle codesign + staged UI sync),
 /// clears `pending_release`, and leaves the caller to trigger daemon self-restart.
-pub fn apply_pending_release(data_root: &Path, ui_root: &Path) -> Result<Value, String> {
+pub fn apply_pending_release(
+    data_root: &Path,
+    ui_root: &Path,
+    expected_release_id: &str,
+) -> Result<Value, String> {
     let manifest = read_release_manifest(data_root);
     let Some(pending) = manifest.pending_release else {
-        return Err("当前没有已下载就绪的待更新版本，无法执行 OTA 更新".to_string());
+        return Err("当前没有就绪的待更新版本，请重新确认更新。".to_string());
     };
+    if pending.release_id != expected_release_id {
+        return Err("待更新版本已更换，请重新确认更新。".to_string());
+    }
     let pending_bin = PathBuf::from(&pending.binary_path);
     if !pending_bin.is_file() {
         return Err(format!(
