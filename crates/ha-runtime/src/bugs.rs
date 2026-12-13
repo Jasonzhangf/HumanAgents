@@ -437,8 +437,6 @@ impl KernelRuntime {
         let mut data = BTreeMap::new();
         if let Some(plan) = &transition_plan {
             data.insert("status".into(), json!(plan.next_status));
-        } else if let Some(st) = status {
-            data.insert("status".into(), json!(st));
         }
         Self::insert_non_empty(&mut data, "note", note);
         Self::insert_non_empty(&mut data, "evidence", evidence);
@@ -1641,6 +1639,132 @@ mod tests {
                 None, ha_types::DEFAULT_CEO_AGENT_KEY, None, &[id.clone()], None, true,
             ).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn replayed_bug_updated_open_keeps_persisted_status() {
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                if self.0.exists() {
+                    if let Err(error) = std::fs::remove_dir_all(&self.0) {
+                        eprintln!("failed to remove test data {:?}: {error}", self.0);
+                    }
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "ha-bug-replay-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _cleanup = RemoveOnDrop(dir.clone());
+        let proj_dir = dir.join("demo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg.clone(), true);
+        let ws = rt.create_workspace("demo", &proj_dir.display().to_string());
+        let bug = rt
+            .create_bug(
+                Some(&ws.projects[0].id),
+                BugKind::Bug,
+                "persisted open status",
+                "legacy journal status must be replayed as stored",
+                None,
+                None,
+                vec![],
+                vec![],
+                "test",
+            )
+            .unwrap();
+        let path = dir.join("bugs.jsonl");
+        rt.store
+            .append(
+                &path,
+                "bug.updated",
+                [
+                    ("bugId".to_string(), json!(bug.bug_id)),
+                    ("status".to_string(), json!(BugStatus::Closed)),
+                    ("discarded".to_string(), json!(true)),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &path,
+                "bug.updated",
+                [
+                    ("bugId".to_string(), json!(bug.bug_id)),
+                    ("status".to_string(), json!(BugStatus::Open)),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &path,
+                "bug.reopened",
+                [
+                    ("bugId".to_string(), json!(bug.bug_id)),
+                    ("reason".to_string(), json!("legacy evidence")),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+
+        let restarted = KernelRuntime::new(cfg.clone(), true);
+        let replayed = restarted.get_bug(&bug.bug_id).unwrap();
+        assert_eq!(replayed.status, BugStatus::Open);
+        assert_eq!(replayed.reopen_count, 0);
+        assert!(replayed
+            .evidence
+            .iter()
+            .any(|item| item == "legacy evidence"));
+
+        restarted
+            .store
+            .append(
+                &path,
+                "bug.updated",
+                [
+                    ("bugId".to_string(), json!(bug.bug_id)),
+                    ("status".to_string(), json!(BugStatus::Closed)),
+                    ("discarded".to_string(), json!(true)),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+        for event in ["first persisted reopen", "duplicate persisted reopen"] {
+            restarted
+                .store
+                .append(
+                    &path,
+                    "bug.reopened",
+                    [
+                        ("bugId".to_string(), json!(bug.bug_id)),
+                        ("reason".to_string(), json!(event)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )
+                .unwrap();
+        }
+        let replayed_reopens = KernelRuntime::new(cfg, true).get_bug(&bug.bug_id).unwrap();
+        assert_eq!(replayed_reopens.status, BugStatus::Reopened);
+        assert_eq!(replayed_reopens.reopen_count, 1);
+        assert!(replayed_reopens
+            .evidence
+            .iter()
+            .any(|item| item == "duplicate persisted reopen"));
     }
 
     #[tokio::test]

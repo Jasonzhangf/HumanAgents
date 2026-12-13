@@ -88,22 +88,41 @@ pub fn fold_bug_journal(
                         // (Resolved, Closed, or Unknown can transition into Reopened and
                         // increment `reopen_count`). Duplicate `bug.reopened` events on an
                         // already-active bug append evidence without inflating count.
-                        let plan = crate::fsm::evaluate_bug_transition(rec, BugStatus::Reopened, false)
-                            .expect("persisted bug.reopened event must follow the Bug transition table");
-                        *rec = ha_types::BugRecord {
-                            status: plan.next_status,
-                            ..rec.clone()
+                        let can_reopen = crate::fsm::is_bug_op_enabled(
+                            rec.status,
+                            crate::fsm::BugOp::Reopen,
+                        );
+                        let plan = if can_reopen {
+                            match crate::fsm::evaluate_bug_transition(
+                                rec,
+                                BugStatus::Reopened,
+                                false,
+                            ) {
+                                Ok(plan) => Some(plan),
+                                Err(error) => {
+                                    eprintln!("cannot fold persisted bug.reopened event: {error}");
+                                    None
+                                }
+                            }
+                        } else {
+                            None
                         };
-                        if plan.increment_reopen_count {
-                            rec.reopen_count = rec.reopen_count.saturating_add(1);
-                            rec.reopened_at = Some(e.ts.clone());
-                            rec.discarded = false;
-                        }
-                        if plan.clear_resolution {
-                            rec.resolution = None;
+                        if let Some(plan) = &plan {
+                            *rec = ha_types::BugRecord {
+                                status: plan.next_status,
+                                ..rec.clone()
+                            };
+                            if plan.increment_reopen_count {
+                                rec.reopen_count = rec.reopen_count.saturating_add(1);
+                                rec.reopened_at = Some(e.ts.clone());
+                                rec.discarded = false;
+                            }
+                            if plan.clear_resolution {
+                                rec.resolution = None;
+                            }
                         }
                         if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
-                            let tag = if plan.increment_reopen_count {
+                            let tag = if plan.is_some_and(|plan| plan.increment_reopen_count) {
                                 format!("[Reopen #{}] {}", rec.reopen_count, reason.trim())
                             } else {
                                 reason.trim().to_string()
@@ -124,17 +143,15 @@ pub fn fold_bug_journal(
                             .get("status")
                             .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok());
                         if let Some(st) = new_status {
-                            let plan = crate::fsm::evaluate_bug_transition(rec, st, false).expect(
-                                "persisted bug.updated event must follow the Bug transition table",
-                            );
-                            *rec = ha_types::BugRecord {
-                                status: plan.next_status,
-                                ..rec.clone()
-                            };
-                            if plan.clear_resolution {
+                            // Journal replay folds accepted historical facts. Do not re-run
+                            // today's admission rules or reinterpret a persisted `open` as
+                            // an explicit reopen operation.
+                            let was_reopened = rec.status.is_closed_like() && st == BugStatus::Reopened;
+                            rec.status = st;
+                            if matches!(st, BugStatus::Open | BugStatus::Reopened) {
                                 rec.resolution = None;
                             }
-                            if plan.increment_reopen_count {
+                            if was_reopened {
                                 rec.reopen_count = rec.reopen_count.saturating_add(1);
                                 rec.reopened_at = Some(e.ts.clone());
                                 rec.discarded = false;

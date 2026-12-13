@@ -310,13 +310,13 @@ pub fn evaluate_bug_dispatch_gate(facts: &BugDispatchGateFacts) -> (BugDispatchG
     let has_open_candidates = facts.open_count > 0;
     let cooldown_active = facts.cooldown_remaining_secs > 0;
     let phase = routecodex_v3_fsm::find_rule(&BUG_DISPATCH_GATE_TABLE, |r| {
-            r.enabled.map_or(true, |v| v == facts.enabled)
-                && r.slots_full.map_or(true, |v| v == slots_full)
-                && r.has_pending_triage
-                    .map_or(true, |v| v == has_pending_triage)
-                && r.has_open_candidates
-                    .map_or(true, |v| v == has_open_candidates)
-                && r.cooldown_active.map_or(true, |v| v == cooldown_active)
+        r.enabled.map_or(true, |v| v == facts.enabled)
+            && r.slots_full.map_or(true, |v| v == slots_full)
+            && r.has_pending_triage
+                .map_or(true, |v| v == has_pending_triage)
+            && r.has_open_candidates
+                .map_or(true, |v| v == has_open_candidates)
+            && r.cooldown_active.map_or(true, |v| v == cooldown_active)
         })
         .expect("Bug dispatch gate rules must have a unique match")
         .map(|rule| rule.phase)
