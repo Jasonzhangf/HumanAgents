@@ -302,7 +302,7 @@ impl KernelRuntime {
         else {
             return Ok(None);
         };
-        let receipt = ha_operators::review_op::build_review_receipt_versioned(
+        let Some(receipt) = ha_operators::review_op::build_review_receipt_versioned(
             reviewer_snap,
             reviewer_holder,
             Some(parent_tid),
@@ -311,7 +311,9 @@ impl KernelRuntime {
             explicit_verdict,
             summary_note,
             report_path,
-        );
+        ) else {
+            return Ok(None);
+        };
         let Value::Object(map) = serde_json::to_value(&receipt)
             .map_err(|e| KernelError::Invalid(format!("serialize review receipt: {e}")))?
         else {

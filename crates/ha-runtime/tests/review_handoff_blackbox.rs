@@ -592,6 +592,25 @@ async fn rejected_review_recovers_with_exact_report_path_after_runtime_rebuild()
     let report_event = events.iter().find(|e| e.kind == "review.report_written").unwrap();
     assert_eq!(report_event.data["reportPath"], report_path);
     let version = report_event.data["reviewedDeliveryVersion"].as_u64().unwrap();
+    for (call_id, verdict) in [("missing-verdict", None), ("illegal-verdict", Some("unclear"))] {
+        let mut input = json!({"outcome":"succeeded", "deliveryOutcome":"rejected",
+            "reportPath":report_path, "summary":"验证 verdict 必填"});
+        if let Some(verdict) = verdict {
+            input["verdict"] = json!(verdict);
+        }
+        let reviewer_events_before = rt.store.replay(&rt.store.journal_path(&reviewer.task_id)).len();
+        let parent_events_before = rt.store.replay(&rt.store.journal_path(&parent.task_id)).len();
+        let refused = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, owner, &ToolCall {
+            call_id: call_id.into(), name: "turn.end".into(), arguments: args(input),
+        }, &[]).await.unwrap();
+        assert!(!refused.ok, "{call_id} must be rejected without auto-filling a verdict");
+        assert!(refused.output.contains("verdict"), "must explain the missing or illegal verdict: {}", refused.output);
+        assert_eq!(rt.store.replay(&rt.store.journal_path(&reviewer.task_id)).len(), reviewer_events_before,
+            "a rejected verdict must not close or otherwise mutate the Reviewer task");
+        assert_eq!(rt.store.replay(&rt.store.journal_path(&parent.task_id)).len(), parent_events_before,
+            "a rejected verdict must not issue or consume a ReviewReceipt");
+        assert!(rt.store.rebuild_task_snapshot(&parent.task_id).unwrap().review_receipts.is_empty());
+    }
     let end_args = |path: &str| args(json!({"outcome":"succeeded", "verdict":"rejected",
         "deliveryOutcome":"rejected", "reportPath":path, "summary":"阻断缺陷已记录，交回修复"}));
     let guessed = root.0.join("deliverables/inventory/review.md");
@@ -646,4 +665,48 @@ async fn rejected_review_recovers_with_exact_report_path_after_runtime_rebuild()
     assert_ne!(after.stage, Some(ha_types::TaskStage::Closed));
     assert_eq!(rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap().delivery_outcome,
         Some(ha_types::DeliveryOutcome::Rejected));
+}
+
+// A technical Reviewer failure must return its failure to the creator without minting a
+// business rejection receipt. Only a successful review with a validated report is a verdict.
+#[tokio::test]
+async fn failed_reviewer_turn_returns_without_review_rejection_receipt() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) { std::fs::remove_dir_all(&self.0).expect("remove review runtime"); }
+    }
+    let root = TestRoot(std::env::temp_dir().join(format!("ha-review-failure-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
+    })), false);
+    let owner = "project:review-failure:implicit";
+    let parent = task_create_op(&rt.store, TaskCreateInput {
+        title: "交付任务".into(), directive: "需要独立审查".into(),
+        project_id: Some("review-failure".into()), creator_id: Some(owner.into()),
+        agent_key: Some(owner.into()), task_kind: Some(TaskKind::Work), ..Default::default()
+    }).unwrap();
+    let reviewer = task_create_op(&rt.store, TaskCreateInput {
+        title: "独立审查".into(), directive: "审查当前交付".into(),
+        project_id: Some("review-failure".into()), parent_task_id: Some(parent.task_id.clone()),
+        creator_id: Some(owner.into()), initial_owner: Some(owner.into()),
+        agent_key: Some(owner.into()), subagent_role: Some(SubagentRole::Reviewer),
+        task_kind: Some(TaskKind::Work), reviewed_delivery_version: Some(0), ..Default::default()
+    }).unwrap();
+
+    let failed = rt.handle_kernel_tool(&reviewer.task_id, &reviewer, owner, &ToolCall {
+        call_id: "review-provider-failed".into(), name: "turn.end".into(),
+        arguments: args(json!({"outcome":"failed", "summary":"provider.first_response_timeout"})),
+    }, &[]).await.unwrap();
+    assert!(failed.ok, "failed review must be handed back with its failure: {}", failed.output);
+    let handoff: Value = serde_json::from_str(&failed.output).unwrap();
+    assert_eq!(handoff["outcome"], "failed", "the technical failure must remain visible on handoff");
+    assert!(handoff["returnedToCreator"].as_str().is_some_and(|target| !target.trim().is_empty()),
+        "the technical failure must reach a concrete recovery owner");
+
+    let parent_after = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
+    assert!(parent_after.review_receipts.is_empty(),
+        "a provider failure is not an independent reviewer verdict and must not count toward the rejection circuit breaker");
+    assert_eq!(parent_after.current_owner.as_deref(), Some(owner),
+        "failed review must preserve the creator as recovery owner");
 }

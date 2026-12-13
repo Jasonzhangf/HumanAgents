@@ -1079,21 +1079,35 @@ const REVIEW_VERDICT_SYNONYM_TABLE: &[(&[&str], &str)] = &[
     (&["ok", "pass", "passed", "approved", "approve"], "ok"),
 ];
 
-/// Resolves a structured review verdict strictly via `REVIEW_VERDICT_SYNONYM_TABLE`.
-pub fn resolve_review_verdict(explicit_verdict: Option<&str>, outcome: &str) -> &'static str {
-    if let Some(raw) = explicit_verdict.map(str::trim).filter(|s| !s.is_empty()) {
-        let lower = raw.to_ascii_lowercase();
-        for &(synonyms, canonical) in REVIEW_VERDICT_SYNONYM_TABLE {
-            if synonyms.contains(&lower.as_str()) {
-                return canonical;
-            }
+const REVIEW_RECEIPT_OUTCOME_TABLE: &[(&str, bool)] = &[
+    ("succeeded", true),
+    ("failed", false),
+    ("stopped", false),
+];
+
+fn review_receipt_outcome_is_issuable(outcome: &str) -> bool {
+    REVIEW_RECEIPT_OUTCOME_TABLE
+        .iter()
+        .find(|(candidate, _)| *candidate == outcome)
+        .is_some_and(|(_, issuable)| *issuable)
+}
+
+/// Resolves a structured verdict only for outcomes allowed by the receipt issuance table.
+pub fn resolve_review_verdict(
+    explicit_verdict: Option<&str>,
+    outcome: &str,
+) -> Option<&'static str> {
+    if !review_receipt_outcome_is_issuable(outcome) {
+        return None;
+    }
+    let raw = explicit_verdict.map(str::trim).filter(|s| !s.is_empty())?;
+    let lower = raw.to_ascii_lowercase();
+    for &(synonyms, canonical) in REVIEW_VERDICT_SYNONYM_TABLE {
+        if synonyms.contains(&lower.as_str()) {
+            return Some(canonical);
         }
     }
-    if outcome != "succeeded" {
-        "rejected"
-    } else {
-        "ok"
-    }
+    None
 }
 
 /// Pure operator that builds an unforgeable runtime `ReviewReceipt` from a completed reviewer task,
@@ -1107,9 +1121,17 @@ pub fn build_review_receipt_versioned(
     explicit_verdict: Option<&str>,
     summary_note: &str,
     report_path: Option<&str>,
-) -> ReviewReceipt {
-    let verdict = resolve_review_verdict(explicit_verdict, outcome);
-    ReviewReceipt {
+) -> Option<ReviewReceipt> {
+    let report_path = report_path
+        .map(str::trim)
+        .filter(|path| !path.is_empty())?;
+    let reviewed_task_id = reviewed_task_id
+        .or(reviewer_snap.parent_task_id.as_deref())
+        .map(str::trim)
+        .filter(|task_id| !task_id.is_empty())?;
+    let reviewed_delivery_version = reviewed_delivery_version?;
+    let verdict = resolve_review_verdict(explicit_verdict, outcome)?;
+    Some(ReviewReceipt {
         receipt_id: format!("rev-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
         review_ticket_id: reviewer_snap
             .ticket_id
@@ -1118,23 +1140,16 @@ pub fn build_review_receipt_versioned(
             .filter(|s| !s.is_empty())
             .map(ToString::to_string),
         reviewer_task_id: reviewer_snap.task_id.clone(),
-        reviewed_task_id: reviewed_task_id
-            .or(reviewer_snap.parent_task_id.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-        reviewed_delivery_version,
+        reviewed_task_id: Some(reviewed_task_id.to_string()),
+        reviewed_delivery_version: Some(reviewed_delivery_version),
         reviewer_agent_key: reviewer_holder.to_string(),
         reviewer_provider: reviewer_snap.provider_id.clone(),
         reviewer_model: reviewer_snap.model_override.clone(),
         verdict: verdict.to_string(),
         summary: summary_note.chars().take(400).collect(),
-        report_path: report_path
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
+        report_path: Some(report_path.to_string()),
         issued_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-    }
+    })
 }
 
 pub fn build_review_receipt(
@@ -1144,7 +1159,7 @@ pub fn build_review_receipt(
     explicit_verdict: Option<&str>,
     summary_note: &str,
     report_path: Option<&str>,
-) -> ReviewReceipt {
+) -> Option<ReviewReceipt> {
     build_review_receipt_versioned(
         reviewer_snap,
         reviewer_holder,
@@ -1163,10 +1178,13 @@ mod tests {
 
     #[test]
     fn typed_verdict_takes_precedence_over_prose_and_outcome() {
-        assert_eq!(resolve_review_verdict(Some("rejected"), "succeeded"), "rejected");
-        assert_eq!(resolve_review_verdict(Some("ok"), "failed"), "ok");
-        assert_eq!(resolve_review_verdict(None, "failed"), "rejected");
-        assert_eq!(resolve_review_verdict(None, "succeeded"), "ok");
+        assert_eq!(resolve_review_verdict(Some("rejected"), "succeeded"), Some("rejected"));
+        assert_eq!(resolve_review_verdict(Some("ok"), "succeeded"), Some("ok"));
+        assert_eq!(resolve_review_verdict(Some(""), "succeeded"), None);
+        assert_eq!(resolve_review_verdict(Some("unclear"), "succeeded"), None);
+        assert_eq!(resolve_review_verdict(None, "succeeded"), None);
+        assert_eq!(resolve_review_verdict(Some("rejected"), "failed"), None);
+        assert_eq!(resolve_review_verdict(None, "failed"), None);
     }
 
     #[test]

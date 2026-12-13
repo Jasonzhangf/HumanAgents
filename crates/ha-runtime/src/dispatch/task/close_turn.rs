@@ -329,19 +329,11 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let mut verified_review_report_path: Option<String> = None;
     let mut reviewed_delivery_version: Option<u64> = None;
     if is_reviewer_turn && requires_review_report && outcome == "succeeded" {
-        let has_explicit_verdict = matches!(
+        let has_explicit_verdict = ha_operators::review_op::resolve_review_verdict(
             explicit_verdict.as_deref(),
-            Some(
-                "ok" | "pass"
-                    | "passed"
-                    | "approved"
-                    | "approve"
-                    | "rejected"
-                    | "reject"
-                    | "failed"
-                    | "fail"
-            )
-        );
+            &outcome,
+        )
+        .is_some();
         if !has_explicit_verdict {
             return Err(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::InvalidInput,
