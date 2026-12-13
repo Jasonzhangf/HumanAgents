@@ -7,7 +7,7 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
-use ha_types::{SubagentRole, TaskKind, TaskStage, TaskStatus};
+use ha_types::{SubagentRole, TaskKind, TaskStage, TaskStatus, ToolCall};
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -216,7 +216,7 @@ async fn scripted_handoff_server() -> (String, tokio::task::JoinHandle<()>) {
                         1 => (
                             "handoff-first",
                             "turn.end",
-                            json!({"outcome":"handed_off", "summary":"first result ready"}),
+                            json!({"outcome":"succeeded", "deliveryOutcome":"handed_off", "summary":"first result ready"}),
                             "first-handoff",
                         ),
                         2 => (
@@ -418,10 +418,12 @@ async fn same_scope_handoff_reads_and_preserves_prior_worker_result() {
                 project_id: Some(project.clone()),
                 agent_key: Some(agent.clone()),
                 creator_id: Some(agent.clone()),
+                manager_id: Some(agent.clone()),
                 parent_task_id: Some(parent.snapshot.task_id.clone()),
                 workspace_cwd: Some(root.display().to_string()),
                 write_scope: vec!["shared.txt".into()],
                 depends_on,
+                requires_manager_acceptance: true,
                 subagent_role: Some(SubagentRole::Worker),
                 task_kind: Some(TaskKind::Debug),
                 ..Default::default()
@@ -449,6 +451,108 @@ async fn same_scope_handoff_reads_and_preserves_prior_worker_result() {
         );
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let first_now = rt.get_task(&first.snapshot.task_id).unwrap().snapshot;
+        if first_now.status == TaskStatus::ReadyForReview {
+            assert_eq!(first_now.delivery_outcome, Some(ha_types::DeliveryOutcome::HandedOff));
+            assert!(first_now.accepted_delivery_event_id.is_none());
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "first worker did not submit a manager-reviewable delivery: {:?}/{:?}",
+            first_now.status,
+            first_now.stage
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    let waiting_second = rt.get_task(&second.snapshot.task_id).unwrap().snapshot;
+    assert_eq!(waiting_second.status, TaskStatus::Queued);
+    assert_eq!(waiting_second.dependency_requirements.len(), 0);
+    let first_submitted = rt.get_task(&first.snapshot.task_id).unwrap().snapshot;
+    assert_eq!(
+        ha_operators::dag_sched_op::dependency_edge_readiness(
+            &first_submitted,
+            ha_types::DependencyRequirement::LegacySuccess,
+        ),
+        ha_operators::dag_sched_op::DependencyReadiness::Waiting,
+        "a submitted HandedOff result must remain pending until Manager acceptance"
+    );
+
+    let inspection = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &agent,
+            &ToolCall {
+                call_id: "inspect-first-delivery".into(),
+                name: "task.inspect".into(),
+                arguments: serde_json::from_value(json!({"taskId": first.snapshot.task_id})).unwrap(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(inspection.ok, "Manager could not inspect submitted delivery: {}", inspection.output);
+    let inspection: Value = serde_json::from_str(&inspection.output).unwrap();
+    let delivery_event_id = inspection["checkpoint"]["checkpointId"]
+        .as_str()
+        .expect("Manager-visible delivery event ID");
+    let delivery_version = inspection["deliveryVersion"]
+        .as_u64()
+        .expect("Manager-visible delivery version");
+    let accepted = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &agent,
+            &ToolCall {
+                call_id: "accept-first-delivery".into(),
+                name: "task.accept".into(),
+                arguments: serde_json::from_value(json!({
+                    "taskId": first.snapshot.task_id,
+                    "deliveryEventId": delivery_event_id,
+                    "deliveryVersion": delivery_version,
+                }))
+                .unwrap(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(accepted.ok, "Manager could not accept submitted delivery: {}", accepted.output);
+    let accepted_first = rt.get_task(&first.snapshot.task_id).unwrap().snapshot;
+    assert!(accepted_first.accepted_delivery_event_id.is_some());
+    assert_eq!(accepted_first.status, TaskStatus::Succeeded);
+    assert_eq!(
+        ha_operators::dag_sched_op::dependency_edge_readiness(
+            &accepted_first,
+            ha_types::DependencyRequirement::LegacySuccess,
+        ),
+        ha_operators::dag_sched_op::DependencyReadiness::Satisfied,
+        "a persisted Manager acceptance must release the default legacy-success dependency"
+    );
+    let mut stale_handoff_after_stop = accepted_first.clone();
+    stale_handoff_after_stop.status = TaskStatus::Stopped;
+    stale_handoff_after_stop.stage = Some(TaskStage::Closed);
+    stale_handoff_after_stop.delivery_outcome = Some(ha_types::DeliveryOutcome::HandedOff);
+    stale_handoff_after_stop.accepted_delivery_event_id = None;
+    stale_handoff_after_stop.accepted_delivery_version = None;
+    for requirement in [
+        ha_types::DependencyRequirement::Submitted,
+        ha_types::DependencyRequirement::Accepted,
+        ha_types::DependencyRequirement::Verified,
+        ha_types::DependencyRequirement::LegacySuccess,
+    ] {
+        assert_eq!(
+            ha_operators::dag_sched_op::dependency_edge_readiness(
+                &stale_handoff_after_stop,
+                requirement,
+            ),
+            ha_operators::dag_sched_op::DependencyReadiness::Failed,
+            "a stopped task cannot satisfy {requirement:?} from a stale HandedOff outcome"
+        );
+    }
     loop {
         let first_now = rt.get_task(&first.snapshot.task_id).unwrap().snapshot;
         let second_now = rt.get_task(&second.snapshot.task_id).unwrap().snapshot;
