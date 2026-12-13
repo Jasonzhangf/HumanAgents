@@ -1204,6 +1204,8 @@ mod sese_sched_recovery_ticket_regression_tests {
                 &proj_id,
                 &origin_tkt.title,
                 &origin_tkt.description,
+                &origin_tkt.kind,
+                &origin_tkt.bug_ids,
                 None,
                 Some(origin_tkt.ticket_id.clone()),
             )

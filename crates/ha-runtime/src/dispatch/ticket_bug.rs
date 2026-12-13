@@ -180,9 +180,10 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             let default_remote_assignee = format!("remote:{remote_dev_id}");
                             let local_origin_tkt = Some(ctx
                                 .rt
-                                .mint_dispatch_ticket_with_bugs(
+                                .mint_dispatch_ticket_with_kind_and_bugs(
                                     &tctx.target_proj,
                                     parent_tkt_for_remote,
+                                    Some(&tctx.kind_norm),
                                     &tctx.title,
                                     &tctx.effective_desc,
                                     ctx.holder,

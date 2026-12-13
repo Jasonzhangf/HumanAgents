@@ -3540,11 +3540,14 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
     );
     let ws = rt_pres.create_workspace("air-ws", proj_dir.to_str().unwrap());
     let proj_id = ws.projects[0].id.clone();
+    let feature = rt_pres.create_bug(Some(&proj_id), ha_types::BugKind::Feature,
+        "Remote build verification", "Verify local build on macbookair", None, None,
+        vec![], vec![], "user").unwrap();
 
     // 1. Local President MUST NOT originate cross-machine Ticket dispatch
     assert!(
         rt_pres
-            .dispatch_cross_machine_ticket("mac-studio", &proj_id, "Illegal", "Should fail", None, None)
+            .dispatch_cross_machine_ticket("mac-studio", &proj_id, "Illegal", "Should fail", "search", &[], None, None)
             .is_err(),
         "only active_ceo may originate cross-machine ticket dispatch"
     );
@@ -3556,6 +3559,8 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
             &proj_id,
             "Run remote diagnostics",
             "Verify local build on macbookair",
+            "dev",
+            &[feature.bug_id.clone()],
             None,
             Some("tkt-ceo-9001".into()),
         )
@@ -3565,12 +3570,42 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
     let dispatch: ha_operators::cluster_op::ClusterTicketDispatch =
         serde_json::from_value(res["dispatch"].clone()).unwrap();
 
+    // Invalid classification, archive, protocol, and epoch must reject before any write.
+    for invalid in [
+        ha_operators::cluster_op::ClusterTicketDispatch { kind: "task".into(), ..dispatch.clone() },
+        ha_operators::cluster_op::ClusterTicketDispatch { bug_ids: vec![], ..dispatch.clone() },
+        ha_operators::cluster_op::ClusterTicketDispatch { target_node_id: "other-node".into(), ..dispatch.clone() },
+        ha_operators::cluster_op::ClusterTicketDispatch { lease_epoch: 1, ..dispatch.clone() },
+    ] {
+        assert!(rt_pres.receive_cross_machine_ticket_dispatch(invalid).is_err());
+        assert!(rt_pres.list_structured_tickets(Some(&proj_id)).is_empty());
+        assert!(rt_pres.cluster_status().remote_tickets.is_empty());
+    }
+
+    // A failed durable cluster receipt must be visible. Replay repairs the same delegation.
+    let cluster_path = dir_pres.join("cluster-state.json");
+    std::fs::create_dir(&cluster_path).unwrap();
+    assert!(rt_pres.receive_cross_machine_ticket_dispatch(dispatch.clone()).is_err());
+    assert_eq!(rt_pres.list_structured_tickets(Some(&proj_id)).len(), 1);
+    std::fs::remove_dir(&cluster_path).unwrap();
+    drop(rt_pres);
+    let rt_pres = ha_runtime::KernelRuntime::new(
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir_pres.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+
     // 3. Local President receives dispatch -> idempotently creates local structured ticket
     let acc1 = rt_pres.receive_cross_machine_ticket_dispatch(dispatch.clone()).unwrap();
     assert_eq!(acc1["accepted"], serde_json::json!(true));
     assert!(acc1["localTicketId"].as_str().is_some());
     let acc2 = rt_pres.receive_cross_machine_ticket_dispatch(dispatch.clone()).unwrap();
     assert_eq!(acc2["duplicate"], serde_json::json!(true));
+    assert_eq!(acc2["localTicketId"], acc1["localTicketId"]);
+    assert_eq!(rt_pres.list_structured_tickets(Some(&proj_id)).len(), 1);
+    let changed = ha_operators::cluster_op::ClusterTicketDispatch {
+        title: "Changed delegation".into(), ..dispatch.clone()
+    };
+    assert!(rt_pres.receive_cross_machine_ticket_dispatch(changed).is_err());
 
     // 4. Local President reports blocked status back -> Active CEO records Blocked & notifies CEO chat
     let rep_res = rt_pres

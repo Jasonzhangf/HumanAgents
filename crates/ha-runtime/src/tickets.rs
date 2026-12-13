@@ -212,7 +212,7 @@ impl KernelRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn mint_dispatch_ticket_with_kind_and_bugs(
+    pub(crate) fn mint_dispatch_ticket_with_kind_and_bugs(
         &self,
         project_id: &str,
         parent_ticket_id: Option<&str>,
@@ -536,6 +536,26 @@ impl KernelRuntime {
         remote_origin: Option<ha_types::RemoteTicketOrigin>,
         suppress_explicit_wakeup: bool,
     ) -> Result<TicketRecord, KernelError> {
+        if let Some(origin) = remote_origin.as_ref() {
+            if let Some(existing) = self.list_structured_tickets(None).into_iter().find(|t| {
+                t.remote_origin.as_ref().is_some_and(|o|
+                    o.node_id == origin.node_id && o.origin_ticket_id == origin.origin_ticket_id)
+            }) {
+                if existing.project_id != target_proj || existing.kind != kind
+                    || existing.title != title || existing.description != description
+                    || existing.bug_ids != bug_ids
+                {
+                    return Err(KernelError::Invalid("remote Ticket replay changed original delegation".into()));
+                }
+                if !existing.status.is_terminal() {
+                    self.link_bugs_to_ticket_and_advance(&existing.bug_ids, &existing.ticket_id, from_agent_key)?;
+                    if !suppress_explicit_wakeup {
+                        self.wake_structured_ticket_receiver(&existing)?;
+                    }
+                }
+                return Ok(existing);
+            }
+        }
         let normalized_bug_ids = self
             .validate_dispatch_bug_ids(target_proj, bug_ids, kind)
             .map_err(KernelError::Invalid)?;
@@ -571,6 +591,9 @@ impl KernelRuntime {
             if let Some(mut existing_tkt) =
                 self.find_active_ticket_for_bug(target_proj, &normalized_bug_ids[0])
             {
+                if remote_origin.is_some() && existing_tkt.remote_origin != remote_origin {
+                    return Err(KernelError::Invalid("Bug already has an active Ticket for a different delegation".into()));
+                }
                 if ha_operators::fsm::should_upgrade_ticket_kind_on_reuse(&existing_tkt.kind, kind)
                 {
                     let mut up = BTreeMap::new();
@@ -755,9 +778,24 @@ impl KernelRuntime {
         self.link_bugs_to_ticket_and_advance(&normalized_bug_ids, &ticket_id, from_agent_key)?;
 
         // Cross-project commitments are received by the target project's Explicit session.
-        let target_cwd = self.find_project_cwd(target_proj);
         if is_cross_project {
             if !suppress_explicit_wakeup {
+                self.wake_structured_ticket_receiver(&rec)?;
+            }
+        }
+
+        self.broadcast_update("ticket.created", json!({ "ticket": rec }));
+        Ok(rec)
+    }
+
+    fn wake_structured_ticket_receiver(self: &Arc<Self>, rec: &TicketRecord) -> Result<(), KernelError> {
+                let target_proj = &rec.project_id;
+                let ticket_id = &rec.ticket_id;
+                let title = &rec.title;
+                let kind = &rec.kind;
+                let description = &rec.description;
+                let from_agent_key = &rec.from_agent_key;
+                let bug_context_block = self.format_bugs_context_for_ticket(&rec.bug_ids);
                 let target_explicit = default_explicit_agent_for_project(target_proj);
                 let triage_directive = format!(
                     "[跨项目 Ticket 挂单 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请作为项目「{target_proj}」的显式 Agent 评估此 Ticket：\n1. 调用 ticket.update(ticketId=\"{ticket_id}\", status=\"in_progress\") 接单，并按需拆解派发给本项目内部隐式 Agent 执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket_id}\", reason=\"...\") 回传结案结果给发起方。"
@@ -777,20 +815,16 @@ impl KernelRuntime {
                         creator_id: Some(from_agent_key.to_string()),
                         initial_owner: Some(target_explicit.clone()),
                         agent_key: Some(target_explicit),
-                        workspace_cwd: target_cwd,
-                        task_kind: derived_task_kind,
+                        workspace_cwd: self.find_project_cwd(target_proj),
+                        task_kind: ha_operators::fsm::lookup_ticket_kind_spec(kind).map(|s| s.default_task_kind),
                         delivery_event_id: Some(format!("event:ticket_received:{ticket_id}")),
-                        bug_ids: normalized_bug_ids.clone(),
+                        bug_ids: rec.bug_ids.clone(),
                         ..Default::default()
                     },
                     true,
                     CreateTrustLevel::Internal,
                 )?;
-            }
-        }
-
-        self.broadcast_update("ticket.created", json!({ "ticket": rec }));
-        Ok(rec)
+        Ok(())
     }
 
     pub fn update_structured_ticket(
