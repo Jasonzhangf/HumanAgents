@@ -14,7 +14,7 @@ use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_CONSECUTIVE_TOOL_FAILURES: u8 = 3;
-pub const DESIGN_MAX_RETRY_ATTEMPTS: usize = 10;
+pub const DESIGN_MAX_RETRY_ATTEMPTS: usize = crate::retry_op::MAX_TRANSIENT_RETRIES;
 pub const DESIGN_MAX_4XX_RETRY_ATTEMPTS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -161,131 +161,86 @@ pub fn enabled_error_operations(state: ErrorHandlingState) -> Vec<EnabledOp<Erro
 /// Pure deterministic error classifier mapping any provider/runtime/design/tool error
 /// into a canonical `ErrorKind`. Unrecognized codes/messages explicitly map to `ErrorKind::Unknown`.
 pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
-    let c = code.trim().to_ascii_lowercase();
-    let m = message.trim();
-    let ml = m.to_ascii_lowercase();
-    if c == "task.aborted"
-        || ml.contains("cancelled")
-        || ml.contains("aborted")
-        || m.contains("已取消")
-        || m.contains("已由用户手动取消")
-    {
-        ErrorKind::Aborted
-    } else if m.contains("未找到 Provider")
-        || m.contains("已被停用")
-        || m.contains("缺少 chatgpt_account_id")
-        || m.contains("未配置有效 baseUrl")
-    {
-        ErrorKind::NonRetryableConfig
-    } else if c == "provider.stream_error"
-        || ml.contains("error decoding response body")
-        || ml.contains("sse stream read error")
-    {
-        ErrorKind::StreamDecode
-    } else if c == "provider.stream_idle_timeout" || ml.contains("stream idle timeout") {
-        ErrorKind::StreamIdleTimeout
-    } else if c == "provider.header_timeout" || ml.contains("header timeout") {
-        ErrorKind::HeaderTimeout
-    } else if c.contains("429") || ml.contains("rate limit") || ml.contains("too many requests") {
-        ErrorKind::RateLimited
-    } else if c == "provider.network" || ml.contains("connection refused") || ml.contains("dns") {
-        ErrorKind::Network
-    } else if c.starts_with("provider.5") || ml.contains("http 50") || ml.contains("bad gateway") {
-        ErrorKind::Upstream5xx
-    } else if c.starts_with("provider.4")
-        || ml.contains("http 404")
-        || ml.contains("404 not found")
-        || ml.contains("http 400")
-        || ml.contains("http 401")
-        || ml.contains("http 403")
-    {
-        ErrorKind::Client4xx
-    } else if c.starts_with("tool.") {
-        ErrorKind::ToolFailure
-    } else {
-        ErrorKind::Unknown
+    use ErrorKind::*;
+    let code = code.trim().to_ascii_lowercase();
+    // Historical Design diagnostics had no code. No internal control decision reads prose.
+    if code.is_empty() {
+        const LEGACY: &[(&str, ErrorKind)] = &[
+            ("未找到 Provider", NonRetryableConfig),
+            ("Responses HTTP 404", Client4xx),
+            ("Responses SSE stream read error", StreamDecode),
+        ];
+        return LEGACY.iter().find(|(prefix, _)| message.starts_with(prefix))
+            .map_or(Unknown, |&(_, kind)| kind);
+    }
+    const CODES: &[(&str, ErrorKind)] = &[
+        ("task.aborted", Aborted),
+        ("provider.stream_error", StreamDecode),
+        ("provider.parse", StreamDecode),
+        ("provider.stream_idle_timeout", StreamIdleTimeout),
+        ("provider.header_timeout", HeaderTimeout),
+        ("provider.network", Network),
+        ("provider.resolve_failed", NonRetryableConfig),
+        ("provider.design_pinned_unavailable", NonRetryableConfig),
+        ("agy.non_retryable", NonRetryableConfig),
+    ];
+    if let Some(&(_, kind)) = CODES.iter().find(|(c, _)| *c == code) {
+        return kind;
+    }
+    if code.starts_with("tool.") {
+        return ToolFailure;
+    }
+    match code.strip_prefix("provider.").and_then(|s| s.parse::<u16>().ok()) {
+        Some(429) => RateLimited,
+        Some(400..=499) => Client4xx,
+        Some(500..=599) => Upstream5xx,
+        _ => Unknown,
     }
 }
 
 /// Single authoritative predicate determining whether an error `(code, message)` is a
 /// provider/model-transport failure (as opposed to tool/contract/abort failure).
-pub fn is_provider_error(code: &str, message: &str) -> bool {
-    let c = code.trim();
-    if c.starts_with("provider.") || c == "UPSTREAM_EMPTY_RESPONSE" || c == "agy.exec_failed" {
-        return true;
-    }
-    matches!(
-        classify_error_kind(c, message),
-        ErrorKind::StreamDecode
-            | ErrorKind::StreamIdleTimeout
-            | ErrorKind::HeaderTimeout
-            | ErrorKind::RateLimited
-            | ErrorKind::Network
-            | ErrorKind::Upstream5xx
-            | ErrorKind::Client4xx
-            | ErrorKind::NonRetryableConfig
-    )
+pub fn is_provider_error(code: &str, _message: &str) -> bool {
+    let code = code.trim();
+    code.starts_with("provider.") || matches!(code,
+        "UPSTREAM_EMPTY_RESPONSE" | "agy.exec_failed" | "agy.transient" | "agy.non_retryable")
 }
 
-/// Unified backoff + retry limit evaluator (replaces standalone design retry helpers).
-/// `failed_attempt` is 1-based (1 after first failure).
+/// `failed_attempt` is one-based. A retry after failure ten is request eleven.
+/// Design's explicit 4xx allowance counts attempts, not retries.
 pub fn evaluate_retry_policy(
     kind: ErrorKind,
     failed_attempt: usize,
-    used_failover: bool,
+    _used_failover: bool,
     is_design: bool,
 ) -> ErrorRetryDecision {
-    match kind {
-        ErrorKind::Aborted => ErrorRetryDecision::Abort,
-        ErrorKind::NonRetryableConfig => ErrorRetryDecision::StopNoRetry,
-        ErrorKind::Client4xx => {
-            if is_design {
-                if failed_attempt >= DESIGN_MAX_4XX_RETRY_ATTEMPTS {
-                    ErrorRetryDecision::Exhausted {
-                        max_attempts: DESIGN_MAX_4XX_RETRY_ATTEMPTS,
-                    }
-                } else {
-                    ErrorRetryDecision::Retry {
-                        delay_secs: compute_retry_backoff_secs(failed_attempt),
-                        max_attempts: DESIGN_MAX_4XX_RETRY_ATTEMPTS,
-                    }
-                }
-            } else {
-                ErrorRetryDecision::StopNoRetry
-            }
-        }
-        ErrorKind::StreamDecode
-        | ErrorKind::StreamIdleTimeout
-        | ErrorKind::HeaderTimeout
-        | ErrorKind::RateLimited
-        | ErrorKind::Network
-        | ErrorKind::Upstream5xx
-        | ErrorKind::ToolFailure
-        | ErrorKind::Unknown => {
-            let max_attempts = if is_design || used_failover {
-                DESIGN_MAX_RETRY_ATTEMPTS
-            } else {
-                3
-            };
-            if failed_attempt >= max_attempts {
-                ErrorRetryDecision::Exhausted { max_attempts }
-            } else {
-                ErrorRetryDecision::Retry {
-                    delay_secs: compute_retry_backoff_secs(failed_attempt),
-                    max_attempts,
-                }
-            }
-        }
+    use ErrorKind::*;
+    use ErrorRetryDecision::*;
+    // (kind, design-only, allowed retries, reported limit). Unknown transport
+    // codes additionally require the codec's explicit retryable flag.
+    const MAX: usize = crate::retry_op::MAX_TRANSIENT_RETRIES;
+    const LIMITS: &[(ErrorKind, bool, usize, usize)] = &[
+        (Client4xx, true, DESIGN_MAX_4XX_RETRY_ATTEMPTS - 1, DESIGN_MAX_4XX_RETRY_ATTEMPTS),
+        (StreamDecode, false, MAX, MAX),
+        (StreamIdleTimeout, false, MAX, MAX),
+        (HeaderTimeout, false, MAX, MAX),
+        (RateLimited, false, MAX, MAX),
+        (Network, false, MAX, MAX),
+        (Upstream5xx, false, MAX, MAX),
+        (Unknown, false, MAX, MAX),
+    ];
+    if kind == Aborted { return Abort; }
+    let Some(&(_, _, retries, max_attempts)) = LIMITS.iter()
+        .find(|&&(k, design_only, ..)| k == kind && (!design_only || is_design))
+    else { return StopNoRetry };
+    if failed_attempt > retries {
+        return Exhausted { max_attempts };
     }
-}
-
-fn compute_retry_backoff_secs(failed_attempt: usize) -> u64 {
-    match failed_attempt {
-        0 | 1 => 2,
-        2 => 4,
-        3 => 8,
-        4 => 16,
-        _ => 30,
+    Retry {
+        delay_secs: crate::retry_op::compute_backoff_delay_ms(
+            failed_attempt, 2_000, crate::retry_op::DEFAULT_MAX_BACKOFF_MS, 20,
+        ) / 1_000,
+        max_attempts,
     }
 }
 

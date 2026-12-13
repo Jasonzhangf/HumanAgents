@@ -921,7 +921,7 @@ impl KernelRuntime {
             )),
             session_id: Some(format!("ha-intake-{agent_key}")),
         };
-        let intake_res = self.invoke_model_single_turn(&req, 3, "intake").await;
+        let intake_res = self.invoke_model_single_turn(&req, &live_provider_id, "intake").await;
         let (raw_text, usage) = match intake_res {
             Ok(pair) => pair,
             Err(e) => {

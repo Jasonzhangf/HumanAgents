@@ -1,7 +1,7 @@
 use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::{
-    dag_next, LiveStreamStepBranch, LiveStreamStepNode, LIVE_STREAM_STEP_DAG,
+    dag_next, LiveStreamStepBranch, LiveStreamStepNode, TurnOp, TurnStepCounters, LIVE_STREAM_STEP_DAG,
 };
 use std::ops::ControlFlow;
 
@@ -28,7 +28,7 @@ impl KernelRuntime {
         mut endpoint: ha_types::ModelEndpointConfig,
         mut resolved_provider_id: String,
         mut resolved_key_id: String,
-        mut used_failover: bool,
+        used_failover: bool,
         mut tried_providers: std::collections::HashSet<String>,
         is_ceo_emergency_pool: bool,
         cache_key: Option<String>,
@@ -41,10 +41,8 @@ impl KernelRuntime {
         let tools = &tool_policy.tools;
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut turn_tool_trace: Vec<String> = Vec::new();
-        let mut step_index: usize = 0;
+        let mut committed = TurnStepCounters { used_failover, ..Default::default() };
         let mut last_clock_at = std::time::Instant::now();
-        let mut empty_nudge_count: u8 = 0;
-        let mut authority_nudge_count: u8 = 0;
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
         let mut prompt: Option<TransientPrompt> = None;
@@ -66,8 +64,12 @@ impl KernelRuntime {
                 .unwrap_or_else(|| holder_proj.to_string())
         };
 
-
+        let mut codec = ha_operators::ModelCodecSession::default();
+        let mut agy_request = None;
+        let result: Result<(), String> = async {
         loop {
+            let mut next = committed;
+            let turn = &mut next;
             let mut current = LIVE_STREAM_STEP_DAG.entry;
             let mut step_flow = ControlFlow::Continue(());
             let mut call_latency_ms: u64 = 0;
@@ -78,56 +80,64 @@ impl KernelRuntime {
 
             for _ in 0..LIVE_STREAM_STEP_DAG.nodes.len() {
                 let branch = match current {
-                    LiveStreamStepNode::CheckAbortOrAgyBranch => {
+                    LiveStreamStepNode::CheckAbortOrAgyBranch => 'backend: {
                         if *abort_rx.borrow() {
+                            turn.transition(TurnOp::Abort)?;
                             step_flow = ControlFlow::Break(());
                             Some(LiveStreamStepBranch::Aborted)
                         } else if let Some((agy_prompt_mode, agy_effort)) =
                             crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url)
                         {
-                            // AGY checks the rendered template or resume delta against its budget.
-                            let mut outgoing;
-                            let agy_messages = if let Some(input) = &prompt {
-                                outgoing = messages.clone();
-                                outgoing.push(input.message());
-                                &mut outgoing
-                            } else {
-                                &mut messages
-                            };
-                            (
-                                step_flow,
-                                endpoint,
-                                resolved_provider_id,
-                                resolved_key_id,
-                                used_failover,
-                                tried_providers,
-                                turn_file_changes,
-                            ) = self
-                                .run_agy_stream_branch(
-                                    task_id,
-                                    snap,
-                                    holder,
-                                    endpoint,
-                                    resolved_provider_id,
-                                    resolved_key_id,
-                                    used_failover,
-                                    tried_providers,
-                                    turn_file_changes,
-                                    agy_messages,
-                                    &layout,
-                                    agy_prompt_mode,
-                                    agy_effort,
-                                    abort_rx,
-                                )
-                                .await;
-                            Some(LiveStreamStepBranch::HandledByAgy)
+                            if agy_request.is_none() {
+                                turn.transition(TurnOp::CompactContext)?;
+                                let mut outgoing;
+                                let rows = if let Some(input) = &prompt {
+                                    outgoing = messages.clone();
+                                    outgoing.push(input.message());
+                                    &mut outgoing
+                                } else {
+                                    &mut messages
+                                };
+                                match self.prepare_agy_context(
+                                    task_id, snap, holder, &resolved_provider_id, &endpoint,
+                                    &agy_prompt_mode, &layout, rows,
+                                ) {
+                                    Ok(input) => agy_request = Some(input),
+                                    Err(reason) => {
+                                        turn.transition(TurnOp::Fail)?;
+                                        self.fail_context_preparation(task_id, &reason, &turn_file_changes);
+                                        step_flow = ControlFlow::Break(());
+                                        break 'backend Some(LiveStreamStepBranch::HandledByAgy);
+                                    }
+                                }
+                            }
+                            turn.transition(TurnOp::CallModel)?;
+                            let started = std::time::Instant::now();
+                            match self.run_agy_stream_branch(
+                                task_id, snap, holder, &endpoint, &resolved_provider_id,
+                                &mut turn_file_changes, agy_request.as_ref().expect("admitted AGY request"),
+                                agy_prompt_mode, agy_effort, abort_rx,
+                            ).await {
+                                ControlFlow::Break(()) => {
+                                    turn.transition(TurnOp::Finish)?;
+                                    self.clear_task_error_backoff(task_id);
+                                    step_flow = ControlFlow::Break(());
+                                    Some(LiveStreamStepBranch::HandledByAgy)
+                                }
+                                ControlFlow::Continue(err) => {
+                                    call_latency_ms = started.elapsed().as_millis() as u64;
+                                    model_err = Some(err);
+                                    Some(LiveStreamStepBranch::ModelFailed)
+                                }
+                            }
                         } else {
                             Some(LiveStreamStepBranch::HttpStream)
                         }
                     }
                     LiveStreamStepNode::PrepareClockAndCompaction => {
-                        step_index += 1;
-                        if step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
+                        turn.transition(TurnOp::CompactContext)?;
+                        let step_index = turn.request_index();
+                        if turn.retries == 0 && step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
                             let step_iso = chrono::Utc::now()
                                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                             let anchor = ha_operators::context_op::build_step_clock_anchor(
@@ -156,7 +166,7 @@ impl KernelRuntime {
                         let prepare = async {
                             let reminder = prompt.as_ref().map(TransientPrompt::message);
                             let folded = self
-                                .compact_turn_context(task_id, snap, &mut layout, &mut req, reminder.as_ref())
+                                .compact_turn_context(task_id, &resolved_provider_id, snap, &mut layout, &mut req, reminder.as_ref())
                                 .await?;
                             if folded {
                                 messages = req.messages.clone();
@@ -166,11 +176,12 @@ impl KernelRuntime {
                         };
                         let result = tokio::select! {
                             biased;
-                            _ = abort_rx.changed() => None,
+                            _ = abort_rx.wait_for(|v| *v) => None,
                             result = prepare => Some(result),
                         };
                         match result {
                             None => {
+                                turn.transition(TurnOp::Abort)?;
                                 step_flow = ControlFlow::Break(());
                                 Some(LiveStreamStepBranch::Aborted)
                             }
@@ -179,25 +190,24 @@ impl KernelRuntime {
                                 Some(LiveStreamStepBranch::Next)
                             }
                             Some(Err(reason)) => {
+                                turn.transition(TurnOp::Fail)?;
                                 self.fail_context_preparation(task_id, &reason, &turn_file_changes);
                                 step_flow = ControlFlow::Break(());
                                 Some(LiveStreamStepBranch::PreparationFailed)
                             }
                         }
                     }
-                    LiveStreamStepNode::InvokeModelWithRetry => {
+                    LiveStreamStepNode::InvokeModel => {
+                        turn.transition(TurnOp::CallModel)?;
                         let req = prepared.take().expect("only an admitted request reaches invoke");
                         let call_started = std::time::Instant::now();
                         match self
-                            .invoke_stream_step_with_retry(task_id, req, used_failover, abort_rx)
+                            .invoke_stream_attempt(&mut codec, req, abort_rx)
                             .await
                         {
                             None => {
-                                step_flow = if *abort_rx.borrow() {
-                                    ControlFlow::Break(())
-                                } else {
-                                    ControlFlow::Continue(())
-                                };
+                                turn.transition(TurnOp::Abort)?;
+                                step_flow = ControlFlow::Break(());
                                 Some(LiveStreamStepBranch::Aborted)
                             }
                             Some(Ok(ok_out)) => {
@@ -232,15 +242,12 @@ impl KernelRuntime {
                                 &mut endpoint,
                                 &mut resolved_provider_id,
                                 &mut resolved_key_id,
-                                &mut used_failover,
+                                turn,
                                 &mut tried_providers,
                                 is_ceo_emergency_pool,
                                 &debug_path,
                                 role,
                                 journal_len_at_start,
-                                step_index,
-                                &mut empty_nudge_count,
-                                &mut authority_nudge_count,
                                 &mut turn_file_changes,
                                 &mut turn_tool_trace,
                                 &mut last_failed_tool,
@@ -251,7 +258,7 @@ impl KernelRuntime {
                                 call_latency_ms,
                                 ok_out,
                             )
-                            .await;
+                            .await?;
                         Some(LiveStreamStepBranch::Next)
                     }
                     LiveStreamStepNode::HandleModelErrorFsm => {
@@ -269,17 +276,16 @@ impl KernelRuntime {
                                 &mut endpoint,
                                 &mut resolved_provider_id,
                                 &mut resolved_key_id,
-                                &mut used_failover,
+                                turn,
                                 &mut tried_providers,
                                 &turn_file_changes,
-                                step_index,
                                 &stat_project_id,
                                 stat_agent_cat,
                                 stat_work_role,
                                 call_latency_ms,
                                 err,
                             )
-                            .await;
+                            .await?;
                         Some(LiveStreamStepBranch::Next)
                     }
                     LiveStreamStepNode::FinalizeStreamStep => {
@@ -292,37 +298,41 @@ impl KernelRuntime {
                     break;
                 }
                 let cond = branch.expect("non-exit node in LIVE_STREAM_STEP_DAG must emit branch");
-                current = dag_next(&LIVE_STREAM_STEP_DAG, current, cond)
-                    .expect("LIVE_STREAM_STEP_DAG edge must be registered");
+                current = dag_next(&LIVE_STREAM_STEP_DAG, current, cond)?;
             }
 
-            debug_assert!(
-                reached_exit,
-                "LIVE_STREAM_STEP_DAG must reach FinalizeStreamStep within node budget"
-            );
-            if matches!(step_flow, ControlFlow::Break(())) {
-                break;
+            if !reached_exit {
+                return Err("LIVE_STREAM_STEP_DAG 未到达单步出口".into());
             }
+            if step_flow.is_break() {
+                turn.transition(TurnOp::Finalize)?;
+                return Ok(());
+            }
+            if turn.phase == ha_operators::fsm::TurnLoopState::FailingOver {
+                // A new provider/key owns a separate transport and resume state.
+                codec = ha_operators::ModelCodecSession::default();
+                agy_request = None;
+            }
+            committed = next;
+        }
+        }.await;
+        if let Err(reason) = result {
+            self.escalate_terminal_task_failure(
+                task_id, snap, holder, &resolved_provider_id, &resolved_key_id, &endpoint.model,
+                "turn.step_failed", &reason, &turn_file_changes, &tried_providers, None,
+            );
         }
         messages
     }
 
-    async fn invoke_stream_step_with_retry(
+    async fn invoke_stream_attempt(
         &self,
-        task_id: &str,
-        req: ModelRequest,
-        used_failover: bool,
+        codec: &mut ha_operators::ModelCodecSession,
+        r: ModelRequest,
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Option<Result<ModelAttemptSuccess, RetryError>> {
-        let client = self.client.clone();
-        let transient_retry_limit = ha_operators::fsm::compute_transient_retry_limit(used_failover);
-        let retry_fut = run_with_retry(
-            transient_retry_limit,
-            2_000,
-            |_| {
-                let c = client.clone();
-                let r = req.clone();
-                async move {
+        let c = &self.client;
+        let attempt = async {
                     let attempt_started = std::time::Instant::now();
                     let mut first_token_ms: Option<u64> = None;
                     let mut text = String::new();
@@ -330,7 +340,7 @@ impl KernelRuntime {
                     let mut calls: Vec<ToolCall> = Vec::new();
                     let mut usage: Option<ModelUsage> = None;
                     let mut err_opt: Option<RetryError> = None;
-                    invoke_model_codec(&c, &r, |evt| match evt {
+                    codec.invoke(c, &r, |evt| match evt {
                         ModelEvent::ReasoningDelta { delta } => {
                             if first_token_ms.is_none() {
                                 first_token_ms =
@@ -385,39 +395,11 @@ impl KernelRuntime {
                             first_token_ms,
                         ))
                     }
-                }
-            },
-            |attempt, delay_ms, err| {
-                let error_kind =
-                    ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message);
-                let mut rm = BTreeMap::new();
-                rm.insert("attempt".into(), Value::from(attempt as u64));
-                rm.insert("maxRetries".into(), Value::from(transient_retry_limit as u64));
-                rm.insert("delayMs".into(), Value::from(delay_ms));
-                rm.insert("errorCode".into(), Value::String(err.code.clone()));
-                rm.insert("errorKind".into(), json!(error_kind));
-                rm.insert("error".into(), Value::String(err.message.clone()));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(task_id), "task.retry", rm);
-                self.broadcast_update(
-                    "task.retry",
-                    json!({
-                        "taskId": task_id,
-                        "attempt": attempt,
-                        "maxRetries": transient_retry_limit,
-                        "delayMs": delay_ms,
-                        "errorCode": err.code,
-                        "errorKind": error_kind,
-                        "error": err.message,
-                    }),
-                );
-            },
-        );
-
+        };
         tokio::select! {
-            _ = abort_rx.changed() => None,
-            r = retry_fut => Some(r),
+            biased;
+            _ = abort_rx.wait_for(|aborted| *aborted) => None,
+            r = attempt => Some(r),
         }
     }
 
@@ -435,15 +417,12 @@ impl KernelRuntime {
         endpoint: &mut ha_types::ModelEndpointConfig,
         resolved_provider_id: &mut String,
         resolved_key_id: &mut String,
-        used_failover: &mut bool,
+        turn: &mut TurnStepCounters,
         tried_providers: &mut std::collections::HashSet<String>,
         is_ceo_emergency_pool: bool,
         debug_path: &PathBuf,
         role: ConsoleAgentRole,
         journal_len_at_start: usize,
-        step_index: usize,
-        empty_nudge_count: &mut u8,
-        authority_nudge_count: &mut u8,
         turn_file_changes: &mut Vec<FileChangeRecord>,
         turn_tool_trace: &mut Vec<String>,
         last_failed_tool: &mut Option<String>,
@@ -453,11 +432,10 @@ impl KernelRuntime {
         stat_work_role: &str,
         call_latency_ms: u64,
         ok_out: ModelAttemptSuccess,
-    ) -> ControlFlow<()> {
+    ) -> Result<ControlFlow<()>, String> {
         let (text, reasoning, tool_calls, usage, model_duration_ms, first_token_ms) = ok_out;
         let tools = &tool_policy.tools;
 
-        self.clear_task_error_backoff(task_id);
         let now_utc = chrono::Utc::now();
         let u_in = usage.as_ref().and_then(|u| u.input_tokens).unwrap_or(0);
         let u_out = usage.as_ref().and_then(|u| u.output_tokens).unwrap_or(0);
@@ -478,6 +456,7 @@ impl KernelRuntime {
             first_token_ms,
         );
         if !(tool_calls.is_empty() && text.trim().is_empty()) {
+            self.clear_task_error_backoff(task_id);
             self.record_provider_outcome(
                 resolved_provider_id,
                 true,
@@ -575,13 +554,8 @@ impl KernelRuntime {
         let has_pending_timer =
             tool_calls.is_empty() && !text.trim().is_empty() && self.has_pending_timer(task_id);
 
-        let counters = ha_operators::fsm::TurnStepCounters {
-            step_index,
-            empty_nudge_count: *empty_nudge_count,
-            authority_nudge_count: *authority_nudge_count,
-            used_failover: *used_failover,
-            tried_provider_count: tried_providers.len(),
-        };
+        turn.tried_provider_count = tried_providers.len();
+        let step_index = turn.step_index;
         let output_ctx = ha_operators::fsm::TurnModelOutputContext {
             has_tool_calls: !tool_calls.is_empty(),
             has_text: !text.trim().is_empty(),
@@ -593,19 +567,18 @@ impl KernelRuntime {
             has_pending_timer,
             is_ceo_emergency_pool,
         };
-        let mut decision = ha_operators::fsm::evaluate_turn_model_output(&counters, &output_ctx);
+        let mut decision = ha_operators::fsm::evaluate_turn_model_output(turn, &output_ctx);
 
         if matches!(
             decision,
             ha_operators::fsm::TurnStepDecision::TryFailoverOnEmptyResponse
         ) {
-            if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+            if let Some((fb_ep, fb_pid, fb_key)) = self
                 .resolve_next_fallback_endpoint_with_meta_for_task(snap, tried_providers)
-                .await
+                .await?
             {
                 if tried_providers.insert(fb_pid.clone()) {
-                    *used_failover = true;
-                    *empty_nudge_count = 0;
+                    turn.transition(decision.operation())?;
                     let mut fm = BTreeMap::new();
                     fm.insert(
                         "fromProvider".into(),
@@ -618,47 +591,42 @@ impl KernelRuntime {
                         "error".into(),
                         Value::String("consecutive_empty_responses".into()),
                     );
-                    let _ = self
-                        .store
-                        .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                    self.store.append(&self.store.journal_path(task_id), "provider.failover", fm)
+                        .map_err(|e| e.to_string())?;
                     *endpoint = fb_ep;
                     *resolved_provider_id = fb_pid;
                     *resolved_key_id = fb_key;
-                    return ControlFlow::Continue(());
+                    self.note_task_live_endpoint(task_id, resolved_provider_id, &endpoint.model);
+                    return Ok(ControlFlow::Continue(()));
                 }
             }
-            decision = ha_operators::fsm::evaluate_empty_response_retry(&counters);
+            decision = ha_operators::fsm::evaluate_empty_response_retry(turn);
         }
 
+        turn.transition(decision.operation())?;
+        if let ha_operators::fsm::TurnStepDecision::RetryEmptyResponse { next_empty_count, delay_secs, .. } = decision {
+            let receipt = BTreeMap::from([
+                ("attempt".into(), json!(next_empty_count)),
+                ("delaySecs".into(), json!(delay_secs)),
+                ("reason".into(), json!("upstream_empty_response")),
+            ]);
+            self.store.append(&self.store.journal_path(task_id), "task.empty_response_retry", receipt)
+                .map_err(|err| err.to_string())?;
+        }
+        let flow = async {
         match decision {
             ha_operators::fsm::TurnStepDecision::TryFailoverOnEmptyResponse => {
                 unreachable!("handled above")
             }
             ha_operators::fsm::TurnStepDecision::RetryEmptyResponse {
-                next_empty_count,
                 delay_secs,
                 append_nudge,
                 nudge_text,
+                ..
             } => {
-                *empty_nudge_count = next_empty_count;
-                let mut rm = BTreeMap::new();
-                rm.insert("attempt".into(), Value::from(*empty_nudge_count as u64));
-                rm.insert("delaySecs".into(), Value::from(delay_secs));
-                rm.insert(
-                    "reason".into(),
-                    Value::String("upstream_empty_response".into()),
-                );
-                let _ = self.store.append(
-                    &self.store.journal_path(task_id),
-                    "task.empty_response_retry",
-                    rm,
-                );
                 tokio::select! {
-                    _ = abort_rx.changed() => {
-                        if *abort_rx.borrow() {
-                            return ControlFlow::Break(());
-                        }
-                    }
+                    biased;
+                    _ = abort_rx.wait_for(|v| *v) => return ControlFlow::Break(()),
                     _ = tokio::time::sleep(std::time::Duration::from_secs(delay_secs)) => {}
                 }
                 if append_nudge {
@@ -692,7 +660,6 @@ impl KernelRuntime {
                 ControlFlow::Break(())
             }
             ha_operators::fsm::TurnStepDecision::NudgeExitContract {
-                next_authority_count,
                 nudge_text,
                 ..
             } => {
@@ -703,7 +670,6 @@ impl KernelRuntime {
                     tool_calls: Vec::new(),
                     tool_call_id: None,
                 });
-                *authority_nudge_count = next_authority_count;
                 *prompt = Some(TransientPrompt::ExitContract(nudge_text));
                 ControlFlow::Continue(())
             }
@@ -954,6 +920,10 @@ impl KernelRuntime {
                 }
             }
         }
+        }.await;
+        let aborted = *abort_rx.borrow();
+        turn.after_output(flow.is_break(), aborted)?;
+        Ok(if aborted { ControlFlow::Break(()) } else { flow })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -968,45 +938,69 @@ impl KernelRuntime {
         endpoint: &mut ha_types::ModelEndpointConfig,
         resolved_provider_id: &mut String,
         resolved_key_id: &mut String,
-        used_failover: &mut bool,
+        turn: &mut TurnStepCounters,
         tried_providers: &mut std::collections::HashSet<String>,
         turn_file_changes: &[FileChangeRecord],
-        step_index: usize,
         stat_project_id: &str,
         stat_agent_cat: &str,
         stat_work_role: &str,
         call_latency_ms: u64,
         err: RetryError,
-    ) -> ControlFlow<()> {
-        self.record_provider_outcome(
-            resolved_provider_id,
-            false,
-            0,
-            Some(&endpoint.model),
-            Some(&err.message),
-        );
-        let exclude: Vec<String> = tried_providers.iter().cloned().collect();
-        let fb_candidate = self
-            .resolve_next_healthy_fallback_endpoint(snap, &exclude)
-            .await
-            .ok()
-            .flatten()
-            .filter(|(_, fb_pid, _)| !tried_providers.contains(fb_pid));
-        let error_kind = if *abort_rx.borrow() {
-            ha_operators::fsm::TurnErrorKind::Aborted
+    ) -> Result<ControlFlow<()>, String> {
+        use ha_operators::fsm::TurnErrorDecision as Decision;
+        let error_kind = ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message);
+        let decide = |available| turn.error_decision(error_kind, err.retryable, snap.is_design_member(), available);
+        let fb_candidate = if !*abort_rx.borrow() && matches!(decide(true), Decision::Failover { .. }) {
+            let exclude = tried_providers.iter().cloned().collect::<Vec<_>>();
+            self.resolve_next_healthy_fallback_endpoint(snap, &exclude).await?
         } else {
-            ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message)
+            None
         };
-
-        match ha_operators::fsm::evaluate_turn_error_transition(error_kind, fb_candidate.is_some())
-        {
-            ha_operators::fsm::TurnErrorDecision::Abort => ControlFlow::Break(()),
-            ha_operators::fsm::TurnErrorDecision::Failover { delay_secs } => {
+        let decision = if *abort_rx.borrow() { Decision::Abort } else { decide(fb_candidate.is_some()) };
+        let op = match decision {
+            Decision::Abort => TurnOp::Abort,
+            Decision::FailTerminal => TurnOp::Fail,
+            Decision::Retry => TurnOp::Retry,
+            Decision::Failover { .. } => TurnOp::Failover,
+        };
+        turn.transition(op)?;
+        let step_index = turn.step_index;
+        if matches!(decision, Decision::Retry | Decision::Failover { .. }) {
+            use ha_operators::retry_op::{retry_delay_ms, MAX_TRANSIENT_RETRIES};
+            let delay_ms = retry_delay_ms(turn.retries, 2_000);
+            let mut receipt = BTreeMap::from([
+                ("attempt".to_string(), json!(turn.retries)),
+                ("maxRetries".into(), json!(MAX_TRANSIENT_RETRIES)),
+                ("delayMs".into(), json!(delay_ms)),
+                ("errorCode".into(), json!(err.code)),
+                ("errorKind".into(), json!(error_kind)),
+                ("error".into(), json!(err.message)),
+            ]);
+            self.store.append(&self.store.journal_path(task_id), "task.retry", receipt.clone())
+                .map_err(|e| e.to_string())?;
+            receipt.insert("taskId".into(), json!(task_id));
+            self.broadcast_update("task.retry", json!(receipt));
+            tokio::select! {
+                biased;
+                _ = abort_rx.wait_for(|aborted| *aborted) => {
+                    turn.transition(TurnOp::Abort)?;
+                    return Ok(ControlFlow::Break(()));
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
+            }
+        }
+        if matches!(decision, Decision::FailTerminal | Decision::Failover { .. }) {
+            self.record_provider_outcome(resolved_provider_id, false, call_latency_ms, Some(&endpoint.model), Some(&err.message));
+        }
+        Ok(match decision {
+            Decision::Abort => ControlFlow::Break(()),
+            Decision::Retry => ControlFlow::Continue(()),
+            Decision::Failover { .. } => {
                 let (fb_ep, fb_pid, fb_key) = fb_candidate.expect("checked Some");
                 tried_providers.insert(fb_pid.clone());
                 self.record_provider_failover_event(resolved_provider_id);
                 let now_utc = chrono::Utc::now();
-                let _ = ha_operators::error_sample_op::save_error_sample(
+                let sample = ha_operators::error_sample_op::save_error_sample(
                     &self.config.data_root,
                     ha_operators::error_sample_op::ErrorSampleRecord {
                         sample_id: format!(
@@ -1055,7 +1049,6 @@ impl KernelRuntime {
                     total_tokens: 0,
                     latency_ms: call_latency_ms,
                 });
-                *used_failover = true;
                 let mut fm = BTreeMap::new();
                 fm.insert(
                     "fromProvider".into(),
@@ -1065,26 +1058,19 @@ impl KernelRuntime {
                 fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
                 fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
                 fm.insert("errorKind".into(), json!(error_kind));
+                if let Some(path) = sample {
+                    fm.insert("errorSamplePath".into(), json!(path));
+                }
                 fm.insert("error".into(), Value::String(err.message.clone()));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                self.store.append(&self.store.journal_path(task_id), "provider.failover", fm)
+                    .map_err(|e| e.to_string())?;
                 *endpoint = fb_ep;
                 *resolved_provider_id = fb_pid;
                 *resolved_key_id = fb_key;
-                let failover_wait = std::time::Duration::from_secs(delay_secs);
-                tokio::select! {
-                    biased;
-                    _ = abort_rx.changed() => {
-                        if *abort_rx.borrow() {
-                            return ControlFlow::Break(());
-                        }
-                    }
-                    _ = tokio::time::sleep(failover_wait) => {}
-                }
+                self.note_task_live_endpoint(task_id, resolved_provider_id, &endpoint.model);
                 ControlFlow::Continue(())
             }
-            ha_operators::fsm::TurnErrorDecision::FailTerminal => {
+            Decision::FailTerminal => {
                 let err_summary = format!(
                     "Provider 执行失败（provider={} model={} kind={:?} code={}）：{}",
                     resolved_provider_id, endpoint.model, error_kind, err.code, err.message
@@ -1130,6 +1116,6 @@ impl KernelRuntime {
                 );
                 ControlFlow::Break(())
             }
-        }
+        })
     }
 }

@@ -20,6 +20,14 @@ impl std::error::Error for RetryError {}
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
 pub const MAX_TRANSIENT_RETRIES: usize = 10;
 
+pub fn retry_delay_ms(attempt: usize, base_delay_ms: u64) -> u64 {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    compute_backoff_delay_ms(attempt, base_delay_ms, DEFAULT_MAX_BACKOFF_MS, seed)
+}
+
 /// Computes capped exponential backoff with +/-20% jitter.
 /// `attempt` is 1-based (`1, 2, 3, ...`).
 pub fn compute_backoff_delay_ms(
@@ -105,17 +113,7 @@ where
                     return Err(err);
                 }
                 attempt += 1;
-                // +/-20% jitter using subsec nanos to avoid synchronized thundering-herd retries
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_nanos() as u64)
-                    .unwrap_or(0);
-                let delay_ms = compute_backoff_delay_ms(
-                    attempt,
-                    base_delay_ms,
-                    DEFAULT_MAX_BACKOFF_MS,
-                    nanos,
-                );
+                let delay_ms = retry_delay_ms(attempt, base_delay_ms);
                 on_retry(attempt, delay_ms, &err);
                 if let Some(ref mut rx) = abort_rx {
                     tokio::select! {

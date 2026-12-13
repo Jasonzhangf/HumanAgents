@@ -1,0 +1,65 @@
+use ha_operators::fsm::*;
+
+#[test]
+fn structured_error_is_not_reclassified_from_prose() {
+    assert_eq!(classify_error_kind("provider.500", "cancelled by upstream"), ErrorKind::Upstream5xx);
+    assert_eq!(classify_error_kind("tool.exec", "HTTP 500"), ErrorKind::ToolFailure);
+    assert_eq!(classify_error_kind("future.code", "rate limit"), ErrorKind::Unknown);
+}
+
+#[test]
+fn calling_model_admits_tools_and_failover_only_after_dispatch() {
+    for op in [TurnOp::ExecuteTools, TurnOp::Failover] {
+        assert!(!enabled_turn_operations(TurnLoopState::Preparing).iter().any(|r| r.op == op && r.enabled));
+        assert!(enabled_turn_operations(TurnLoopState::CallingModel).iter().any(|r| r.op == op && r.enabled));
+    }
+}
+
+#[test]
+fn alternating_backends_and_empty_results_do_not_refill_the_request() {
+    let mut state = TurnStepCounters::default();
+    assert!(state.transition(TurnOp::Retry).is_err());
+    assert_eq!(state, TurnStepCounters::default());
+    state.transition(TurnOp::CallModel).unwrap();
+    for attempt in 1..=10 {
+        let decision = state.error_decision(ErrorKind::Upstream5xx, true, false, true);
+        if attempt == 4 {
+            assert!(matches!(decision, TurnErrorDecision::Failover { .. }));
+            state.transition(TurnOp::Failover).unwrap();
+        } else {
+            assert_eq!(decision, TurnErrorDecision::Retry);
+            state.transition(TurnOp::Retry).unwrap();
+        }
+        state.transition(TurnOp::CallModel).unwrap();
+        if attempt == 5 {
+            state.transition(TurnOp::Empty).unwrap();
+            state.transition(TurnOp::CallModel).unwrap();
+        }
+        assert_eq!(state.step_index, 1);
+        assert_eq!(state.retries, attempt);
+    }
+    assert_eq!(state.error_decision(ErrorKind::Unknown, true, false, true), TurnErrorDecision::FailTerminal);
+    assert_eq!(state.error_decision(ErrorKind::Aborted, true, false, true), TurnErrorDecision::Abort);
+    state.transition(TurnOp::ExecuteTools).unwrap();
+    state.after_output(false, false).unwrap();
+    state.transition(TurnOp::CallModel).unwrap();
+    assert_eq!((state.retries, state.empty_nudge_count, state.step_index), (0, 0, 2));
+    state.transition(TurnOp::Nudge).unwrap();
+    state.transition(TurnOp::CallModel).unwrap();
+    assert_eq!(state.authority_nudge_count, 1);
+    state.transition(TurnOp::ExecuteTools).unwrap();
+    assert_eq!(state.authority_nudge_count, 0);
+    state.after_output(true, true).unwrap();
+    state.transition(TurnOp::Finalize).unwrap();
+    assert_eq!(state.phase, TurnLoopState::Aborted);
+    assert!(state.transition(TurnOp::CallModel).is_err());
+}
+
+#[test]
+fn design_pin_and_cancel_take_precedence_over_routing() {
+    let state = TurnStepCounters { retries: 3, ..Default::default() };
+    assert_eq!(state.error_decision(ErrorKind::Upstream5xx, true, true, true), TurnErrorDecision::Retry);
+    assert_eq!(state.error_decision(ErrorKind::Client4xx, false, true, true), TurnErrorDecision::FailTerminal);
+    assert_eq!(state.error_decision(ErrorKind::Aborted, false, false, true), TurnErrorDecision::Abort);
+    assert_eq!(classify_turn_error_kind("", "Responses HTTP 404"), ErrorKind::Unknown);
+}
