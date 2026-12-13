@@ -1,6 +1,6 @@
 //! HumanAgent FSM type projection over the shared RouteCodex table engine.
 //!
-//! The matching and single-result decisions live in `routecodex-v3-fsm`.
+//! Matching and single-result decisions live in the pinned `appsdk-table-engine` dependency.
 //! This module keeps the existing HumanAgent transition-row shape and projects
 //! its results into the existing `EnabledOp` contract.
 
@@ -34,8 +34,8 @@ where
     all_ops
         .iter()
         .map(|&op| {
-            if routecodex_v3_fsm::select(rules, |rule| rule.from == state && rule.op == op)
-                .is_some()
+            if routecodex_v3_fsm::find_rule(rules, |rule| rule.from == state && rule.op == op)
+                .is_ok_and(|rule| rule.is_some())
             {
                 EnabledOp::allow(op)
             } else {
@@ -57,17 +57,10 @@ where
     Op: Copy + Eq,
     F: Fn(S, Op) -> &'static str,
 {
-    if let Some(rule) = routecodex_v3_fsm::select(rules, |rule| rule.from == state && rule.op == op)
-    {
-        return Ok(rule.to);
-    }
-    if routecodex_v3_fsm::matching(rules, |rule| rule.from == state && rule.op == op)
-        .next()
-        .is_some()
-    {
-        return Err("ambiguous transition key".to_string());
-    }
-    Err(deny_reason(state, op).to_string())
+    routecodex_v3_fsm::find_rule(rules, |rule| rule.from == state && rule.op == op)
+        .map_err(|error| error.to_string())?
+        .map(|rule| rule.to)
+        .ok_or_else(|| deny_reason(state, op).to_string())
 }
 
 /// Reports enabled only when the shared engine finds one unambiguous row.
@@ -76,7 +69,8 @@ pub fn table_is_op_enabled<S: Copy + Eq, Op: Copy + Eq>(
     op: Op,
     rules: &[TransitionRule<S, Op>],
 ) -> bool {
-    routecodex_v3_fsm::select(rules, |rule| rule.from == state && rule.op == op).is_some()
+    routecodex_v3_fsm::find_rule(rules, |rule| rule.from == state && rule.op == op)
+        .is_ok_and(|rule| rule.is_some())
 }
 
 /// Checks registration and uses the shared selector to reject duplicate keys.
@@ -91,7 +85,10 @@ where
 {
     for (idx, rule) in rules.iter().enumerate() {
         if !all_states.contains(&rule.from) {
-            return Err(format!("rule[{idx}]: unregistered from-state {:?}", rule.from));
+            return Err(format!(
+                "rule[{idx}]: unregistered from-state {:?}",
+                rule.from
+            ));
         }
         if !all_states.contains(&rule.to) {
             return Err(format!("rule[{idx}]: unregistered to-state {:?}", rule.to));
@@ -99,16 +96,10 @@ where
         if !all_ops.contains(&rule.op) {
             return Err(format!("rule[{idx}]: unregistered op {:?}", rule.op));
         }
-        if routecodex_v3_fsm::select(&rules[..=idx], |previous| {
+        routecodex_v3_fsm::find_rule(&rules[..=idx], |previous| {
             previous.from == rule.from && previous.op == rule.op
         })
-        .is_none()
-        {
-            return Err(format!(
-                "rule[{idx}]: duplicate transition key ({:?}, {:?})",
-                rule.from, rule.op
-            ));
-        }
+        .map_err(str::to_string)?;
     }
     Ok(())
 }
@@ -197,21 +188,27 @@ mod tests {
     #[test]
     fn validate_transition_table_rejects_duplicate_and_unregistered_entries() {
         let valid = [TransitionRule::new(S::A, O::Go, S::B)];
-        assert!(validate_transition_table(&[S::A, S::B, S::Unknown], &[O::Go, O::Reset], &valid).is_ok());
+        assert!(
+            validate_transition_table(&[S::A, S::B, S::Unknown], &[O::Go, O::Reset], &valid)
+                .is_ok()
+        );
 
         let duplicate = [
             TransitionRule::new(S::A, O::Go, S::B),
             TransitionRule::new(S::A, O::Go, S::Unknown),
         ];
-        assert!(validate_transition_table(&[S::A, S::B, S::Unknown], &[O::Go], &duplicate)
-            .unwrap_err()
-            .contains("duplicate transition key"));
+        assert_eq!(
+            validate_transition_table(&[S::A, S::B, S::Unknown], &[O::Go], &duplicate).unwrap_err(),
+            "TABLE_RULE_AMBIGUOUS"
+        );
         assert!(validate_transition_table(&[S::A], &[O::Go], &valid)
             .unwrap_err()
             .contains("unregistered to-state"));
-        assert!(validate_transition_table(&[S::A, S::B], &[O::Reset], &valid)
-            .unwrap_err()
-            .contains("unregistered op"));
+        assert!(
+            validate_transition_table(&[S::A, S::B], &[O::Reset], &valid)
+                .unwrap_err()
+                .contains("unregistered op")
+        );
     }
 
     #[test]
@@ -221,6 +218,13 @@ mod tests {
             TransitionRule::new(S::A, O::Go, S::Unknown),
         ];
         let result = table_evaluate_transition(S::A, O::Go, &conflicting, |_, _| "denied");
-        assert!(result.unwrap_err().contains("ambiguous"));
+        assert_eq!(result.unwrap_err(), "TABLE_RULE_AMBIGUOUS");
+    }
+
+    #[test]
+    fn table_evaluate_transition_preserves_declared_denial_for_no_match() {
+        let rules = [TransitionRule::new(S::A, O::Go, S::B)];
+        let result = table_evaluate_transition(S::A, O::Reset, &rules, |_, _| "denied by table");
+        assert_eq!(result.unwrap_err(), "denied by table");
     }
 }

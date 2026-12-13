@@ -27,6 +27,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "appsdk-table-engine"
+version = "0.1.0"
+source = "git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902#ae45194cbfd7a55b6878e9078e9730a4e0630902"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "async-compression"
 version = "0.4.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -376,8 +385,8 @@ dependencies = [
 name = "ha-config"
 version = "0.1.0"
 dependencies = [
+ "ha-table-binding",
  "ha-types",
- "routecodex-v3-fsm",
  "serde",
  "serde_json",
 ]
@@ -391,10 +400,10 @@ dependencies = [
  "ha-code-intel",
  "ha-config",
  "ha-store",
+ "ha-table-binding",
  "ha-types",
  "regex",
  "reqwest",
- "routecodex-v3-fsm",
  "serde",
  "serde_json",
  "tokio",
@@ -409,9 +418,9 @@ dependencies = [
  "ha-config",
  "ha-operators",
  "ha-store",
+ "ha-table-binding",
  "ha-types",
  "reqwest",
- "routecodex-v3-fsm",
  "rustls",
  "serde",
  "serde_json",
@@ -450,6 +459,13 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "ha-table-binding"
+version = "0.1.0"
+dependencies = [
+ "appsdk-table-engine",
 ]
 
 [[package]]
@@ -1004,13 +1020,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "routecodex-v3-fsm"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]

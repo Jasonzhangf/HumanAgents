@@ -26,6 +26,7 @@ tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "time", "pr
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
 regex = "1.11"
-routecodex-v3-fsm = { path = "crates/routecodex-v3-fsm" }
+routecodex-v3-fsm = { package = "ha-table-binding", path = "crates/routecodex-v3-fsm" }
+appsdk_table_engine = { package = "appsdk-table-engine", git = "https://github.com/Jasonzhangf/routecodex.git", rev = "ae45194cbfd7a55b6878e9078e9730a4e0630902" }
 axum = { version = "0.8", features = ["json"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
