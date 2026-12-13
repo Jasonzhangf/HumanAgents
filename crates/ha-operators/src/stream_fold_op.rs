@@ -363,6 +363,7 @@ pub struct AnthropicStreamAccumulator {
     output: StreamOutput,
     stop: Option<Terminal>,
     block: Option<(Option<u64>, Option<AnthropicContentBlockKind>)>,
+    last_closed_index: Option<u64>,
     current_tool: Option<AnthropicTool>,
 }
 
@@ -430,6 +431,9 @@ impl AnthropicStreamAccumulator {
         if started != index {
             return Err(invalid("content block index mismatch"));
         }
+        if index.is_some() {
+            self.last_closed_index = index;
+        }
         if let Some(tool) = self.current_tool.take() {
             let arguments = match tool.partial {
                 Some(raw) => parse_object_json_args(&raw)?,
@@ -470,6 +474,10 @@ impl AnthropicStreamAccumulator {
             .get("index")
             .map(|v| v.as_u64().ok_or_else(|| invalid("invalid block index")))
             .transpose()?;
+        // Indexed blocks are sequential. Standalone deltas may omit the index.
+        if matches!((index, self.last_closed_index), (Some(i), Some(last)) if i <= last) {
+            return Err(invalid("event for a closed content block"));
+        }
         let mut out = Vec::new();
         match kind {
             AnthropicSseEventKind::MessageStart => {
@@ -803,14 +811,15 @@ impl ResponsesStreamAccumulator {
         names: &BTreeMap<String, String>,
     ) -> Result<Vec<ModelEvent>, RetryError> {
         let evt: Value = serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))?;
-        let Some(kind) = lookup(RESPONSES_SSE_EVENT_TABLE, identity(&evt, "type")?) else {
+        let event_type = identity(&evt, "type")?;
+        let Some(kind) = lookup(RESPONSES_SSE_EVENT_TABLE, event_type) else {
             return Ok(vec![]); // Forward-compatible provider extensions.
         };
         self.output.advance(Frame::Data)?;
         if self.sse_tail.len() >= 3 {
             self.sse_tail.pop_front();
         }
-        self.sse_tail.push_back(raw.chars().take(400).collect());
+        self.sse_tail.push_back(event_type.to_owned());
         let mut out = Vec::new();
         match kind {
             ResponsesSseEventKind::OutputTextDelta => {
