@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const { chromium } = await import('/opt/homebrew/lib/node_modules/playwright/index.mjs');
@@ -11,7 +11,8 @@ mkdirSync(evidenceDir, { recursive: true });
 
 const isolatedHome = mkdtempSync(join(tmpdir(), 'ha-real-rcc-home-'));
 const dataRoot = mkdtempSync(join(tmpdir(), 'ha-real-rcc-data-'));
-const workspaceRoot = mkdtempSync(join(tmpdir(), 'ha-real-rcc-workspace-'));
+// macOS temporary folders live under /var, where file writes are prohibited.
+const workspaceRoot = mkdtempSync(join(homedir(), 'ha-real-rcc-workspace-'));
 const binPath = process.env.HUMANAGENT_BIN || join(process.cwd(), 'target', 'release', 'humanagent-rs');
 const env = {
   ...process.env,
