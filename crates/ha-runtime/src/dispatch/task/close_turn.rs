@@ -1,6 +1,6 @@
 use super::{ok_json, KernelToolCtx};
 use ha_operators::{
-    checkpoint_op::{commit_checkpoint, CommitCheckpointInput},
+    checkpoint_op::{commit_checkpoint_with_task_status, CommitCheckpointInput},
     fsm::object_coupling_table::TurnEndEffect,
     task_ops::task_close_with_delivery_op,
 };
@@ -560,6 +560,11 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
         || ctx.snap.subagent_role.is_some();
+    let turn_end_task_status = ha_operators::fsm::task_fsm_op::evaluate_turn_end_standby(
+        &outcome,
+        has_inflight,
+        ctx.snap.requires_manager_acceptance,
+    );
     ha_operators::fsm::evaluate_turn_end_conservation_table(
         ha_operators::fsm::TurnEndConservationFacts {
             should_rollback,
@@ -624,7 +629,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     )
                 })?;
         }
-        commit_checkpoint(
+        commit_checkpoint_with_task_status(
             journal,
             ctx.task_id,
             CommitCheckpointInput {
@@ -642,6 +647,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 }),
                 recovery_state: None,
             },
+            turn_end_task_status,
         )
         .map_err(|e| {
             ha_operators::fsm::format_agent_error(
@@ -705,6 +711,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 })?;
             actual_returned_to = Some(returned_to);
             ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
+            ctx.rt
+                .wake_dependency_dependents(ctx.task_id)
+                .map_err(operation_error)?;
             // Execution authority has been returned. Ticket disposition belongs
             // to the ticket lifecycle and is independent of this turn's outcome.
         }

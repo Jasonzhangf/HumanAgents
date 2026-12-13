@@ -418,7 +418,14 @@ fn reduce_handoff(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
     s.proxy_agent = str_field(d, "proxyAgent");
     if let Some(st) = str_field(d, "stage").and_then(|x| parse_stage(&x)) {
-        s.stage = Some(st);
+        // Returning ownership does not complete a submitted delivery. The checkpoint's
+        // manager-review status is already durable and takes precedence over a generic
+        // leaf handoff stage of `closed` until the Manager accepts or rejects it.
+        s.stage = Some(if s.status == TaskStatus::ReadyForReview && st == TaskStage::Closed {
+            TaskStage::ReadyForReview
+        } else {
+            st
+        });
     }
     if let Some(v) = str_field(d, "progressNote") {
         s.progress_note = Some(v);

@@ -55,6 +55,7 @@ impl KernelRuntime {
         epoch: u64,
         abort: &watch::Receiver<bool>,
     ) -> Result<Option<(TaskSnapshot, String)>, (StartFailure, KernelError)> {
+        let has_new_input = self.has_unconsumed_midturn_input(id);
         let mut st = self.write_state();
         if *abort.borrow() || !st.abort_txs.contains_key(id) || self.is_restarting_freeze() {
             return Ok(None);
@@ -71,6 +72,17 @@ impl KernelRuntime {
                     task_id: id.into(), expected: epoch, actual: current.owner_epoch,
                 }));
             }
+            if live {
+                if let Some(count) = check_anti_spin_breaker(
+                    &mut history, chrono::Utc::now().timestamp_millis(),
+                    ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS, has_new_input,
+                ) {
+                    return Err((StartFailure::Spin, KernelError::Invalid(format!(
+                        "任务 {id} 在 {} 秒内连续启动 {count} 次，已触发防空转熔断。",
+                        ANTI_SPIN_WINDOW_MS / 1000
+                    ))));
+                }
+            }
             let ctx = TaskOpContext {
                 is_paused: Self::is_task_inference_paused_in_state(&st, &current),
                 ..Default::default()
@@ -80,18 +92,6 @@ impl KernelRuntime {
             let holder = resolve_and_validate_execution_lease(&current)
                 .map_err(|reason| (StartFailure::Authority, KernelError::Invalid(reason)))?
                 .holder.to_owned();
-            if live {
-                if let Some(count) = check_anti_spin_breaker(
-                    &mut history, chrono::Utc::now().timestamp_millis(),
-                    ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS,
-                    current.last_input_is_human_origin,
-                ) {
-                    return Err((StartFailure::Spin, KernelError::Invalid(format!(
-                        "任务 {id} 在 {} 秒内连续启动 {count} 次，已触发防空转熔断。",
-                        ANTI_SPIN_WINDOW_MS / 1000
-                    ))));
-                }
-            }
             if *abort.borrow() {
                 return Ok(None);
             }
@@ -128,6 +128,9 @@ impl KernelRuntime {
                     }));
                 } else if let Some(latest) = self.store.rebuild_task_snapshot(id) {
                     st.tasks.insert(id.into(), latest);
+                    if live && has_new_input {
+                        st.recent_turn_starts.insert(id.into(), history);
+                    }
                 }
                 Err((failure, err))
             }
@@ -291,6 +294,15 @@ mod tests {
             .append(&journal, "task.started", BTreeMap::new())
             .unwrap();
         rt.store
+            .append(&journal, "task.closed", BTreeMap::new())
+            .unwrap();
+        rt.store
+            .append(&journal, "task.reopened", BTreeMap::new())
+            .unwrap();
+        rt.store
+            .append(&journal, "task.queued", BTreeMap::new())
+            .unwrap();
+        rt.store
             .append(
                 &journal,
                 "task.input",
@@ -316,11 +328,40 @@ mod tests {
                 .insert("p-spin:implicit".into(), vec![task_id.clone()]);
         }
 
-        let (_tx, abort_rx) = watch::channel(false);
+        let (abort_tx, abort_rx) = watch::channel(false);
         let epoch = rt.get_task(&task_id).unwrap().snapshot.owner_epoch;
+        {
+            let mut state = rt.write_state();
+            state.active.insert(task_id.clone());
+            state.abort_txs.insert(task_id.clone(), abort_tx);
+        }
+        assert_eq!(
+            rt.store.rebuild_task_snapshot(&task_id).unwrap().status,
+            ha_types::TaskStatus::Queued,
+            "the fixture must present the queued input turn to admission"
+        );
+        assert!(KernelRuntime::is_task_inference_paused_in_state(
+            &rt.read_state(),
+            &rt.get_task(&task_id).unwrap().snapshot,
+        ));
         rt.run_task_with_abort(&task_id, epoch, abort_rx).await;
+        {
+            let mut state = rt.write_state();
+            state.active.remove(&task_id);
+            state.abort_txs.remove(&task_id);
+        }
 
         let entries = rt.store.replay(&journal);
+        assert_eq!(
+            entries.iter().filter(|entry| entry.kind == "task.started").count(),
+            1,
+            "a paused admission must not append a new task.started fact"
+        );
+        assert_eq!(
+            rt.store.rebuild_task_snapshot(&task_id).unwrap().status,
+            ha_types::TaskStatus::Queued,
+            "a paused admission must retain its persisted queued state"
+        );
         assert!(
             !entries.iter().any(|entry| {
                 entry.kind == "task.failed"
@@ -394,8 +435,15 @@ mod tests {
         )
         .unwrap();
 
-        let (_tx, abort_rx) = watch::channel(false);
-        rt.run_task_with_abort(&created.task_id, queued.owner_epoch, abort_rx).await;
+        let (_guard, reservation_epoch, abort_rx) = rt
+            .reserve_direct_turn(&created.task_id)
+            .expect("the current scheduler reservation must be present before admission");
+        rt.write_state()
+            .queue
+            .retain(|queued| queued != &created.task_id);
+        assert_eq!(reservation_epoch, queued.owner_epoch);
+        rt.run_task_with_abort(&created.task_id, reservation_epoch, abort_rx).await;
+        drop(_guard);
 
         let journal = rt.store.replay(&rt.store.journal_path(&created.task_id));
         assert_eq!(journal.iter().filter(|e| e.kind == "task.lease_acquired").count(), 1);
@@ -467,14 +515,15 @@ mod tests {
             original,
         };
         let mut events = rt.subscribe_events();
-        let (abort_tx, abort_rx) = watch::channel(false);
-        {
-            let mut state = rt.write_state();
-            state.active.insert(created.task_id.clone());
-            state.abort_txs.insert(created.task_id.clone(), abort_tx);
-        }
+        let (guard, epoch, abort_rx) = rt
+            .reserve_direct_turn(&created.task_id)
+            .expect("the runtime admission must own its execution reservation");
+        rt.write_state()
+            .queue
+            .retain(|queued| queued != &created.task_id);
 
-        rt.run_task_with_abort(&created.task_id, created.owner_epoch, abort_rx).await;
+        rt.run_task_with_abort(&created.task_id, epoch, abort_rx).await;
+        drop(guard);
         drop(restore_permissions);
 
         let journal = rt.store.replay(&journal_path);
@@ -484,7 +533,7 @@ mod tests {
         let mut saw_started_broadcast = false;
         while let Ok(event) = events.try_recv() {
             saw_start_failure |= event["kind"] == "task.state_anomaly"
-                && event["data"]["reason"] == "runtime.task_start_persistence_failed";
+                && event["data"]["reason"] == "runtime.lease_commit_failed";
             saw_started_broadcast |= event["kind"] == "task.started";
         }
         assert!(saw_start_failure, "startup persistence failure must be visible to observers");
