@@ -102,9 +102,19 @@ impl Budget {
     }
 
     pub fn tokens(&self, messages: &[ModelMessage]) -> usize {
+        self.tokens_with_prompt(messages, None)
+    }
+
+    /// Count the outgoing reminder without making it part of resumable history.
+    pub fn tokens_with_prompt(
+        &self,
+        messages: &[ModelMessage],
+        prompt: Option<&ModelMessage>,
+    ) -> usize {
         self.tools
             + messages
                 .iter()
+                .chain(prompt)
                 .map(|m| {
                     let calls = if m.tool_calls.is_empty() {
                         0
@@ -119,6 +129,17 @@ impl Budget {
                         + m.images.len() * 2048
                 })
                 .sum::<usize>()
+    }
+
+    pub fn require_final(&self, tokens: usize) -> Result<(), crate::retry_op::RetryError> {
+        if self.decide(Stage::Final, tokens) == Action::Send {
+            return Ok(());
+        }
+        Err(crate::retry_op::RetryError {
+            code: "context.budget".into(),
+            message: format!("折叠后预计输入 {tokens} tokens，未低于触发线 {}", self.trigger),
+            retryable: false,
+        })
     }
 
     pub fn decide(&self, stage: Stage, tokens: usize) -> Action {

@@ -1,5 +1,5 @@
 use super::*;
-use ha_operators::context_op::{budget::Budget, layers::TransientPrompt};
+use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::{
     dag_next, LiveStreamStepBranch, LiveStreamStepNode, LIVE_STREAM_STEP_DAG,
 };
@@ -154,19 +154,15 @@ impl KernelRuntime {
                             session_id: session_id.clone(),
                         };
                         let prepare = async {
+                            let reminder = prompt.as_ref().map(TransientPrompt::message);
                             let folded = self
-                                .compact_turn_context(task_id, snap, &mut layout, &mut req)
+                                .compact_turn_context(task_id, snap, &mut layout, &mut req, reminder.as_ref())
                                 .await?;
                             if folded {
                                 messages = req.messages.clone();
                             }
-                            if let Some(input) = &prompt {
-                                let budget = Budget::new(
-                                    self.config.context_window_tokens, &req.endpoint, tools,
-                                );
-                                req.messages = input.attach(req.messages, &budget)?;
-                            }
-                            Ok(req)
+                            req.messages.extend(reminder);
+                            Ok::<_, RetryError>(req)
                         };
                         let result = tokio::select! {
                             biased;

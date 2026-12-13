@@ -23,27 +23,6 @@ impl TransientPrompt {
         }
     }
 
-    /// Only project into an outgoing copy, after any history compaction.
-    pub fn attach(
-        &self,
-        mut messages: Vec<ModelMessage>,
-        budget: &super::budget::Budget,
-    ) -> Result<Vec<ModelMessage>, crate::retry_op::RetryError> {
-        use super::budget::{Action, Stage};
-        messages.push(self.message());
-        let tokens = budget.tokens(&messages);
-        if budget.decide(Stage::Final, tokens) != Action::Send {
-            return Err(crate::retry_op::RetryError {
-                code: "context.budget".into(),
-                message: format!(
-                    "含临时提醒的预计输入 {tokens} tokens，未低于触发线 {}",
-                    budget.trigger
-                ),
-                retryable: false,
-            });
-        }
-        Ok(messages)
-    }
 }
 
 pub struct HistoryPolicy {

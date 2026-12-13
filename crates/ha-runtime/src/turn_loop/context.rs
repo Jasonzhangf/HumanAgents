@@ -607,6 +607,7 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         layout: &mut TurnLayout,
         request: &mut ModelRequest,
+        prompt: Option<&ModelMessage>,
     ) -> Result<bool, RetryError> {
         use ha_operators::context_op::budget::*;
         let budget = Budget::new(
@@ -614,7 +615,7 @@ impl KernelRuntime {
             &request.endpoint,
             &request.tools,
         );
-        let before = budget.tokens(&request.messages);
+        let before = budget.tokens_with_prompt(&request.messages, prompt);
         if budget.decide(Stage::Live, before) == Action::Send {
             return Ok(false);
         }
@@ -622,13 +623,13 @@ impl KernelRuntime {
         // The final frozen layer is the checkpoint reference. Only a real
         // pressure event may replace it. Never advance it on a normal append.
         let through = layout.fold_history(snap, &mut request.messages);
-        let folded = budget.tokens(&request.messages);
+        let folded = budget.tokens_with_prompt(&request.messages, prompt);
         if budget.decide(Stage::Folded, folded) == Action::Summarize {
             self.summarize_live_work(request, layout, snap, &budget)
                 .await?;
             layout.has_handoff = true;
         }
-        let after = budget.tokens(&request.messages);
+        let after = budget.tokens_with_prompt(&request.messages, prompt);
         self.commit_fold(task_id, layout, &budget, before, after, through)?;
         Ok(true)
     }
@@ -642,16 +643,8 @@ impl KernelRuntime {
         after: usize,
         through: Option<&str>,
     ) -> Result<(), RetryError> {
-        use ha_operators::context_op::{budget::*, layers::FOLD_EVENT};
-        if budget.decide(Stage::Final, after) != Action::Send {
-            return Err(context_error(
-                "context.budget",
-                format!(
-                    "折叠后预计输入 {after} tokens，未低于触发线 {}",
-                    budget.trigger
-                ),
-            ));
-        }
+        use ha_operators::context_op::layers::FOLD_EVENT;
+        budget.require_final(after)?;
         let receipt = BTreeMap::from([
             ("estimatedTokensBefore".into(), json!(before)),
             ("estimatedTokensAfter".into(), json!(after)),

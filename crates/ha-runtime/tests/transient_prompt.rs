@@ -30,6 +30,13 @@ fn call(id: &str, name: &str, args: Value) -> Value {
 // A null reply simulates a transient provider error. Inspect the warm resume file
 // while the next request is in flight, before finalization removes it.
 async fn run(script: Vec<Value>) -> (Vec<Value>, Vec<Vec<ModelMessage>>) {
+    run_with_first_reply(script, None).await
+}
+
+async fn run_with_first_reply(
+    script: Vec<Value>,
+    first: Option<fn(&Value, &ha_operators::context_op::budget::Budget) -> Value>,
+) -> (Vec<Value>, Vec<Vec<ModelMessage>>) {
     let dir = std::env::temp_dir().join(format!("ha-transient-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
     let root = Root(dir);
@@ -53,7 +60,7 @@ async fn run(script: Vec<Value>) -> (Vec<Value>, Vec<Vec<ModelMessage>>) {
                 // Real input deliberately identical to an internal prompt.
                 directive: EXPLICIT_EXIT_NUDGE_TEXT.into(),
                 agent_key: Some(key.clone()),
-                creator_id: Some(key),
+                creator_id: Some(key.clone()),
                 project_id: Some(project),
                 workspace_cwd: Some(cwd.into()),
                 ..Default::default()
@@ -63,13 +70,22 @@ async fn run(script: Vec<Value>) -> (Vec<Value>, Vec<Vec<ModelMessage>>) {
         )
         .unwrap();
     let id = &task.snapshot.task_id;
+    let tools = rt.debug_context_projection(&key, Some(&task)).tools;
+    let budget = ha_operators::context_op::budget::Budget::for_window(131072, 0, &tools);
     let live = root.0.join("tasks").join(id).join("live-turn-context.json");
     rt.enqueue(id).unwrap();
     let mut requests = vec![];
     let mut snapshots = vec![];
     let server = async {
         for reply in script {
-            let (socket, _) = listener.accept().await.unwrap();
+            let (socket, _) = tokio::select! {
+                socket = listener.accept() => socket.unwrap(),
+                _ = async {
+                    while !rt.get_task(id).unwrap().snapshot.status.is_terminal() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                } => panic!("task terminated before request {}", requests.len() + 1),
+            };
             let mut socket = BufReader::new(socket);
             let mut length = None;
             loop {
@@ -85,6 +101,10 @@ async fn run(script: Vec<Value>) -> (Vec<Value>, Vec<Vec<ModelMessage>>) {
             let mut bytes = vec![0; length.unwrap()];
             socket.read_exact(&mut bytes).await.unwrap();
             requests.push(serde_json::from_slice(&bytes).unwrap());
+            let reply = match (first, requests.len()) {
+                (Some(build), 1) => build(&requests[0], &budget),
+                _ => reply,
+            };
             if live.exists() {
                 let mut saved: Value =
                     serde_json::from_slice(&std::fs::read(&live).unwrap()).unwrap();
@@ -125,6 +145,40 @@ fn count(request: &Value, text: &str) -> usize {
         .iter()
         .filter(|m| m["role"] == "user" && m["content"] == text)
         .count()
+}
+
+#[tokio::test]
+async fn reminder_alone_can_trigger_a_fold_without_entering_the_handoff() {
+    let (requests, _) = run_with_first_reply(
+        vec![Value::Null, response("handoff"), close()],
+        Some(|request, budget| {
+            let mut input: Vec<_> = request["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| ModelMessage {
+                    role: ha_types::MessageRole::User,
+                    content: m["content"].as_str().unwrap().into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                })
+                .collect();
+            input.push(ModelMessage {
+                role: ha_types::MessageRole::Assistant,
+                content: String::new(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            });
+            // Immediately below the threshold until the exit prompt is added.
+            response(&"文".repeat(budget.trigger - budget.tokens(&input) - 1))
+        }),
+    )
+    .await;
+    assert_eq!(requests[1]["stream"], false);
+    assert_eq!(count(&requests[1], EXPLICIT_EXIT_NUDGE_TEXT), 1);
+    assert_eq!(count(&requests[2], EXPLICIT_EXIT_NUDGE_TEXT), 2);
 }
 
 #[tokio::test]
@@ -221,12 +275,14 @@ fn transient_message_counts_toward_final_request_budget() {
     };
     let mut budget = Budget::new(131072, &endpoint, &[]);
     let prompt = TransientPrompt::EmptyResponse(EMPTY_RESPONSE_NUDGE_TEXT);
-    let outgoing = prompt.attach(vec![], &budget).unwrap();
-    budget.trigger = budget.tokens(&outgoing);
+    let reminder = prompt.message();
+    let tokens = budget.tokens_with_prompt(&[], Some(&reminder));
+    assert_eq!(tokens, budget.tokens(&[reminder]));
+    budget.trigger = tokens;
     assert!(budget.tokens(&[]) < budget.trigger);
-    let error = prompt.attach(vec![], &budget).unwrap_err();
+    let error = budget.require_final(tokens).unwrap_err();
     assert_eq!(error.code, "context.budget");
     assert!(!error.retryable);
     budget.trigger += 1;
-    assert_eq!(prompt.attach(vec![], &budget).unwrap(), outgoing);
+    budget.require_final(tokens).unwrap();
 }
