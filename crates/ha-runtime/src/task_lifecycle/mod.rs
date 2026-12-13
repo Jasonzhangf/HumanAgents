@@ -608,7 +608,7 @@ mod sese_sched_recovery_ticket_regression_tests {
             &reopened_snap,
             &explicit_key,
             ConsoleAgentRole::Explicit,
-        );
+        ).unwrap();
         assert_eq!(assembled[0].content, frozen_system);
         let joined = assembled
             .iter()
@@ -1041,7 +1041,7 @@ mod sese_sched_recovery_ticket_regression_tests {
             &child_snap,
             &implicit_key,
             ConsoleAgentRole::Implicit,
-        );
+        ).unwrap();
         assert!(
             child_msgs
                 .iter()

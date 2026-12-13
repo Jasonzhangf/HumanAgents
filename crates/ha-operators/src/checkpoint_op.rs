@@ -57,6 +57,15 @@ pub fn commit_checkpoint(
     task_id: &str,
     input: CommitCheckpointInput,
 ) -> Result<CheckpointData, KernelError> {
+    commit_with_outcomes(store, task_id, input, crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE)
+}
+
+fn commit_with_outcomes(
+    store: &dyn JournalSink,
+    task_id: &str,
+    input: CommitCheckpointInput,
+    outcomes: &[crate::status_projection_op::TaskOutcomeClassificationRow],
+) -> Result<CheckpointData, KernelError> {
     if input.summary.trim().is_empty() {
         return Err(KernelError::Invalid(
             "checkpoint requires a nonempty summary".into(),
@@ -65,8 +74,8 @@ pub fn commit_checkpoint(
     let snapshot = store.rebuild_task_snapshot(task_id);
     let turn_count = snapshot.as_ref().map_or(input.turn_count, |s| s.turn_count);
     if let Some(snap) = snapshot.as_ref() {
-        use crate::table_rows::{ordered, select};
-        use crate::status_projection_op::{classify_task_status, TASK_OUTCOME_CLASSIFICATION_TABLE};
+        use crate::table_rows::ordered;
+        use crate::status_projection_op::classify_task_status;
         enum Action { Reuse, Edit, Reject, Append }
         struct Facts {
             closed: bool,
@@ -88,21 +97,29 @@ pub fn commit_checkpoint(
             terminal: classify_task_status(snap.status).terminal_outcome_str,
             existing: existing.is_some(),
             same_summary: existing.is_some_and(|c| c.summary == input.summary),
-            task_outcome: select(TASK_OUTCOME_CLASSIFICATION_TABLE, |r| r.outcome == input.outcome).is_some(),
+            task_outcome: appsdk_table_engine::find_rule(outcomes, |r| r.outcome == input.outcome)
+                .map_err(|code| KernelError::Invalid(code.into()))?.is_some(),
         };
         match ordered(COMMIT, |(guard, _)| guard(&facts, &input.outcome)).expect("commit policy").1 {
             Action::Reuse => return Ok(existing.expect("reused checkpoint").clone()),
             Action::Edit => {
                 // Refine the handoff summary without replacing recovery state or evidence.
                 let id = &existing.expect("edited checkpoint").checkpoint_id;
+                let unique = |s: &TaskSnapshot| {
+                    appsdk_table_engine::find_rule(&s.checkpoints, |c| &c.checkpoint_id == id)
+                        .map_err(|code| KernelError::Invalid(code.into()))?
+                        .cloned()
+                        .ok_or_else(|| KernelError::Invalid(format!("missing checkpoint {id} for {task_id}")))
+                };
+                unique(snap)?;
                 let edit = BTreeMap::from([
                     ("checkpointId".into(), Value::String(id.clone())),
                     ("summary".into(), Value::String(input.summary)),
                 ]);
                 store.append(&store.journal_path(task_id), "checkpoint.edited", edit)?;
-                return store.rebuild_task_snapshot(task_id)
-                    .and_then(|s| select(&s.checkpoints, |c| &c.checkpoint_id == id).cloned())
-                    .ok_or_else(|| KernelError::Invalid(format!("missing updated checkpoint for {task_id}")));
+                let updated = store.rebuild_task_snapshot(task_id)
+                    .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?;
+                return unique(&updated);
             }
             Action::Reject => return Err(KernelError::Invalid(format!(
                 "checkpoint {} conflicts with task {task_id} status {:?}", input.outcome, snap.status
@@ -137,6 +154,31 @@ pub fn commit_checkpoint(
 mod tests {
     use super::*;
     use ha_store::JsonlStore;
+
+    #[test]
+    fn conflicting_outcomes_never_append_a_checkpoint() {
+        use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE as OUTCOMES;
+        let dir = std::env::temp_dir().join(format!("ha-ckpt-conflict-{}", Uuid::new_v4()));
+        let store = JsonlStore::new(&dir);
+        let path = store.journal_path("conflict");
+        store.append(&path, "task.created", BTreeMap::from([
+            ("title".into(), Value::from("conflict")),
+            ("directive".into(), Value::from("work")),
+        ])).unwrap();
+        store.append(&path, "task.closed", BTreeMap::from([
+            ("outcome".into(), Value::from("succeeded")),
+        ])).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let failed = OUTCOMES.iter().find(|r| r.outcome == "failed").unwrap();
+        let result = commit_with_outcomes(&store, "conflict", CommitCheckpointInput {
+            outcome: "failed".into(), summary: "cannot replace success".into(),
+            turn_count: 0, compressed: None, recovery_state: None,
+        }, &[*failed, *failed]);
+        let after = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(result, Err(KernelError::Invalid(ref code)) if code == "TABLE_RULE_AMBIGUOUS"), "{result:?}");
+        assert_eq!(before, after);
+    }
 
     #[test]
     fn gate_checkpoint_3layer_contract() {

@@ -3,16 +3,24 @@
 use appsdk_table_engine::{decide, find_rule, Mode};
 
 pub(crate) fn select<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> Option<&R> {
-    find_rule(rows, accepts).ok().flatten()
+    // Infallible projections of fixed domain tables only. Fallible policies
+    // and journal writes use find_rule directly and propagate its error.
+    find_rule(rows, accepts).expect("ambiguous domain table")
 }
 
 // v1's projection lifetime is independent of the input borrow. Passing a
 // slice of references lets it return borrowed rows without cloning their data.
 pub(crate) fn ordered<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> Option<&R> {
     let refs: Vec<_> = rows.iter().collect();
-    decide(&refs, Mode::Ordered, |r| accepts(*r), |r| Ok(*r))
-        .ok()?
-        .pop()
+    ordered_plan(decide(&refs, Mode::Ordered, |r| accepts(*r), |r| Ok(*r)))
+}
+
+fn ordered_plan<T>(result: Result<Vec<T>, &'static str>) -> Option<T> {
+    match result {
+        Ok(mut plans) => plans.pop(),
+        Err("TABLE_NO_MATCH") => None,
+        Err(code) => panic!("infallible projection failed: {code}"),
+    }
 }
 
 pub(crate) fn matching<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> std::vec::IntoIter<&R> {
@@ -26,12 +34,10 @@ pub(crate) fn matching<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> std::vec:
 
 pub(crate) fn position<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> Option<usize> {
     let indexed: Vec<_> = rows.iter().enumerate().collect();
-    decide(
+    ordered_plan(decide(
         &indexed,
         Mode::Ordered,
         |(_, r)| accepts(r),
         |(i, _)| Ok(*i),
-    )
-    .ok()?
-    .pop()
+    ))
 }

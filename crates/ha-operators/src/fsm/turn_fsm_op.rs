@@ -267,6 +267,18 @@ pub fn evaluate_turn_model_output(
 }
 
 impl TurnStepDecision {
+    /// None means the lookup produced no candidate. Some(true) means
+    /// endpoint resolution returned an identity already tried this step.
+    pub fn empty_lookup_result(counters: &TurnStepCounters, already_tried: Option<bool>) -> Self {
+        const LOOKUP: &[(Option<bool>, fn(&TurnStepCounters) -> TurnStepDecision)] = &[
+            (None, evaluate_empty_response_retry),
+            (Some(true), evaluate_empty_response_retry),
+            (Some(false), |_| TurnStepDecision::TryFailoverOnEmptyResponse),
+        ];
+        let (_, effect) = select(LOOKUP, |r| r.0 == already_tried).expect("backup lookup result");
+        effect(counters)
+    }
+
     pub fn operation(&self) -> TurnOp {
         use TurnStepDecision::*;
         match self {
@@ -280,17 +292,45 @@ impl TurnStepDecision {
     }
 }
 
-pub fn evaluate_turn_error_transition(kind: TurnErrorKind, has_fallback: bool) -> TurnErrorDecision {
+/// A lookup has no effects on retry counters. Only its actual result admits a switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnErrorPlan {
+    Ready(TurnErrorDecision),
+    Lookup { missing: TurnErrorDecision },
+}
+
+impl TurnErrorPlan {
+    pub fn needs_backup(self) -> bool {
+        matches!(self, Self::Lookup { .. })
+    }
+
+    pub fn resolve(self, available: bool, cancelled: bool) -> TurnErrorDecision {
+        use TurnErrorDecision::*;
+        let original = match self {
+            Self::Ready(d) | Self::Lookup { missing: d } => d,
+        };
+        let outcomes = [
+            (cancelled, Abort),
+            (self.needs_backup() && available, Failover { delay_secs: 2 }),
+            (true, original),
+        ];
+        ordered(&outcomes, |r| r.0).expect("provider lookup outcome").1
+    }
+}
+
+fn provider_plan(kind: ErrorKind, missing: TurnErrorDecision) -> TurnErrorPlan {
     use TurnErrorDecision::*;
-    const ROUTE: &[(Option<ErrorKind>, Option<bool>, TurnErrorDecision)] = &[
-        (Some(ErrorKind::Aborted), None, Abort),
-        (Some(ErrorKind::NonRetryableConfig), None, FailTerminal),
-        (Some(ErrorKind::ToolFailure), None, FailTerminal),
-        (None, Some(true), Failover { delay_secs: 2 }),
-        (None, Some(false), FailTerminal),
+    const ROUTE: &[(ErrorKind, TurnErrorDecision)] = &[
+        (ErrorKind::Aborted, Abort),
+        (ErrorKind::NonRetryableConfig, FailTerminal),
+        (ErrorKind::ToolFailure, FailTerminal),
     ];
-    ordered(ROUTE, |r| r.0.is_none_or(|k| k == kind) && r.1.is_none_or(|b| b == has_fallback))
-        .expect("complete provider routes").2
+    select(ROUTE, |r| r.0 == kind)
+        .map_or(TurnErrorPlan::Lookup { missing }, |r| TurnErrorPlan::Ready(r.1))
+}
+
+pub fn evaluate_turn_error_transition(kind: TurnErrorKind, has_fallback: bool) -> TurnErrorDecision {
+    provider_plan(kind, TurnErrorDecision::FailTerminal).resolve(has_fallback, false)
 }
 
 impl TurnStepCounters {
@@ -299,30 +339,36 @@ impl TurnStepCounters {
     }
 
     pub fn error_decision(&self, kind: ErrorKind, retryable: bool, design: bool, backup: bool) -> TurnErrorDecision {
+        self.error_plan(kind, retryable, design, false).resolve(backup, false)
+    }
+
+    pub fn error_plan(&self, kind: ErrorKind, retryable: bool, design: bool, cancelled: bool) -> TurnErrorPlan {
         use super::error_fsm_op::{evaluate_retry_policy, ErrorRetryDecision::*};
         use TurnErrorDecision as D;
-        let attempt = self.step_retries.saturating_add(1);
-        let policy = evaluate_retry_policy(kind, attempt, self.used_failover, design);
+        use TurnErrorPlan::Ready;
+        let policy = evaluate_retry_policy(kind, self.step_retries.saturating_add(1), self.used_failover, design);
         struct Facts {
-            policy: super::error_fsm_op::ErrorRetryDecision,
+            cancel: bool,
             exhausted: bool,
             switch_due: bool,
-            backup: bool,
-            retryable: bool,
+            can_retry: bool,
             design: bool,
             kind: ErrorKind,
         }
-        const ACTIONS: &[(fn(&Facts) -> bool, fn(&Facts) -> D)] = &[
-            (|f| matches!(f.policy, Abort), |_| D::Abort),
-            (|f| f.exhausted || matches!(f.policy, Exhausted { .. }), |_| D::FailTerminal),
-            (|f| f.switch_due && f.backup && !f.design, |f| evaluate_turn_error_transition(f.kind, true)),
-            (|f| matches!(f.policy, Retry { .. }) && (f.retryable || (f.design && f.kind == ErrorKind::Client4xx)), |_| D::Retry),
-            (|_| true, |f| evaluate_turn_error_transition(f.kind, f.backup && !f.design)),
+        const ACTIONS: &[(fn(&Facts) -> bool, fn(&Facts) -> TurnErrorPlan)] = &[
+            (|f| f.cancel, |_| Ready(D::Abort)),
+            (|f| f.exhausted, |_| Ready(D::FailTerminal)),
+            (|f| f.can_retry && (f.design || !f.switch_due), |_| Ready(D::Retry)),
+            (|f| f.design, |_| Ready(D::FailTerminal)),
+            (|f| f.can_retry, |f| provider_plan(f.kind, D::Retry)),
+            (|_| true, |f| provider_plan(f.kind, D::FailTerminal)),
         ];
         let facts = Facts {
-            policy, exhausted: self.retry_budget.exhausted(),
+            cancel: cancelled || matches!(policy, Abort),
+            exhausted: self.retry_budget.exhausted() || matches!(policy, Exhausted { .. }),
             switch_due: self.step_retries >= compute_transient_retry_limit(self.used_failover),
-            backup, retryable, design, kind,
+            can_retry: matches!(policy, Retry { .. }) && (retryable || (design && kind == ErrorKind::Client4xx)),
+            design, kind,
         };
         let (_, plan) = ordered(ACTIONS, |(guard, _)| guard(&facts)).expect("complete turn error policy");
         plan(&facts)
@@ -532,6 +578,10 @@ mod tests {
         );
 
         // Exhausted retries after failover -> terminal failure
+        for result in [None, Some(true)] {
+            assert_eq!(TurnStepDecision::empty_lookup_result(&c, result), evaluate_empty_response_retry(&c));
+        }
+        assert_eq!(TurnStepDecision::empty_lookup_result(&c, Some(false)).operation(), TurnOp::SwitchEmpty);
         c.used_failover = true;
         c.empty_nudge_count = MAX_EMPTY_RESPONSE_RETRIES;
         assert_eq!(

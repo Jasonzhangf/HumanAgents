@@ -257,6 +257,11 @@ impl KernelRuntime {
             }
         }
 
+        let spec = ha_operators::fsm::classify_task_input_source(
+            Some(input_source),
+            input_source == "steer",
+            input_source == "answer",
+        )?;
         // Never append `task.input` onto a task currently `Blocked` or `Waiting` on an active
         // approval/ask — `task.input` clears `pending_approval` without unblocking the task.
         // For a shared control-plane Main Session (`Explicit` / `CEO`), durably park the incoming
@@ -310,11 +315,6 @@ impl KernelRuntime {
             // at most ONE concurrent caller wins the CAS and writes `task.input` + `deliveryEventId`,
             // while all concurrent redeliveries observe `consumed_delivery_ids` after CasConflict
             // and return idempotently without duplicate `task.input` or `task.reopened` entries.
-            let spec = ha_operators::fsm::classify_task_input_source(
-                Some(input_source),
-                input_source == "steer",
-                input_source == "answer",
-            );
             let mut won_cas = false;
             for _ in 0..16 {
                 let Some(latest) = self.store.rebuild_task_snapshot(existing_tid) else {
@@ -460,12 +460,7 @@ impl KernelRuntime {
             .get(existing_tid)
             .map(|t| t.last_input_is_human_origin)
             .unwrap_or(false);
-        let incoming_is_human = ha_operators::fsm::classify_task_input_source(
-            Some(input_source),
-            input_source == "steer",
-            input_source == "answer",
-        )
-        .is_human_origin;
+        let incoming_is_human = spec.is_human_origin;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(existing_tid) {
             self.write_state()
                 .tasks

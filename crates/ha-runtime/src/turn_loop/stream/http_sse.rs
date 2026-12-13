@@ -556,43 +556,35 @@ impl KernelRuntime {
             has_text: !text.trim().is_empty(),
             is_ceo_emergency_pool,
         };
-        let mut decision = ha_operators::fsm::evaluate_turn_model_output(turn, &output_ctx);
-
-        if matches!(
-            decision,
-            ha_operators::fsm::TurnStepDecision::TryFailoverOnEmptyResponse
-        ) {
-            if let Some((fb_ep, fb_pid, fb_key)) = self
-                .resolve_next_fallback_endpoint_with_meta_for_task(snap, tried_providers)
-                .await?
-            {
-                if tried_providers.insert(fb_pid.clone()) {
-                    turn.transition(decision.operation())?;
-                    let mut fm = BTreeMap::new();
-                    fm.insert(
-                        "fromProvider".into(),
-                        Value::String(resolved_provider_id.clone()),
-                    );
-                    fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
-                    fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
-                    fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
-                    fm.insert(
-                        "error".into(),
-                        Value::String("consecutive_empty_responses".into()),
-                    );
-                    self.store.append(&self.store.journal_path(task_id), "provider.failover", fm)
-                        .map_err(|e| e.to_string())?;
-                    *endpoint = fb_ep;
-                    *resolved_provider_id = fb_pid;
-                    *resolved_key_id = fb_key;
-                    self.note_task_live_endpoint(task_id, resolved_provider_id, &endpoint.model);
-                    return Ok(ControlFlow::Continue(()));
-                }
+        use ha_operators::fsm::TurnStepDecision;
+        let plan = ha_operators::fsm::evaluate_turn_model_output(turn, &output_ctx);
+        let (decision, candidate) = match plan {
+            TurnStepDecision::TryFailoverOnEmptyResponse => {
+                let candidate = self.resolve_next_fallback_endpoint_with_meta_for_task(snap, tried_providers).await?;
+                let tried = candidate.as_ref().map(|(_, pid, _)| tried_providers.contains(pid));
+                (TurnStepDecision::empty_lookup_result(turn, tried), candidate)
             }
-            decision = ha_operators::fsm::evaluate_empty_response_retry(turn);
-        }
-
+            decision => (decision, None),
+        };
         turn.transition(decision.operation())?;
+        if let TurnStepDecision::TryFailoverOnEmptyResponse = decision {
+            let (fb_ep, fb_pid, fb_key) = candidate.ok_or("missing admitted backup endpoint")?;
+            let fm = BTreeMap::from([
+                ("fromProvider".into(), Value::String(resolved_provider_id.clone())),
+                ("fromModel".into(), Value::String(endpoint.model.clone())),
+                ("toProvider".into(), Value::String(fb_pid.clone())),
+                ("toModel".into(), Value::String(fb_ep.model.clone())),
+                ("error".into(), Value::String("consecutive_empty_responses".into())),
+            ]);
+            self.store.append(&self.store.journal_path(task_id), "provider.failover", fm)
+                .map_err(|e| e.to_string())?;
+            tried_providers.insert(fb_pid.clone());
+            *endpoint = fb_ep;
+            *resolved_provider_id = fb_pid;
+            *resolved_key_id = fb_key;
+            self.note_task_live_endpoint(task_id, resolved_provider_id, &endpoint.model);
+            return Ok(ControlFlow::Continue(()));
+        }
         if let ha_operators::fsm::TurnStepDecision::RetryEmptyResponse { next_empty_count, delay_secs, .. } = decision {
             let receipt = BTreeMap::from([
                 ("attempt".into(), json!(next_empty_count)),
@@ -862,14 +854,14 @@ impl KernelRuntime {
     ) -> Result<ControlFlow<()>, String> {
         use ha_operators::fsm::TurnErrorDecision as Decision;
         let error_kind = ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message);
-        let decide = |available| turn.error_decision(error_kind, err.retryable, snap.is_design_member(), available);
-        let fb_candidate = if !*abort_rx.borrow() && matches!(decide(true), Decision::Failover { .. }) {
+        let plan = turn.error_plan(error_kind, err.retryable, snap.is_design_member(), *abort_rx.borrow());
+        let fb_candidate = if plan.needs_backup() {
             let exclude = tried_providers.iter().cloned().collect::<Vec<_>>();
             self.resolve_next_healthy_fallback_endpoint(snap, &exclude).await?
         } else {
             None
         };
-        let decision = if *abort_rx.borrow() { Decision::Abort } else { decide(fb_candidate.is_some()) };
+        let decision = plan.resolve(fb_candidate.is_some(), *abort_rx.borrow());
         let op = match decision {
             Decision::Abort => TurnOp::Abort,
             Decision::FailTerminal => TurnOp::Fail,

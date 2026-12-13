@@ -1315,23 +1315,26 @@ mod tests {
 
     #[test]
     fn task_input_source_table_distinguishes_human_and_internal_wakeups() {
-        let timer = classify_task_input_source(Some("timer"), false, false);
+        let timer = classify_task_input_source(Some("timer"), false, false).unwrap();
         assert!(!timer.is_human_origin);
         assert!(!timer.mirror_to_chat);
         assert_eq!(timer.ui_tag_label, "定时器到期唤醒");
 
-        let steer = classify_task_input_source(Some("steer"), false, false);
+        let steer = classify_task_input_source(Some("steer"), false, false).unwrap();
         assert!(steer.is_human_origin);
         assert!(steer.mirror_to_chat);
         assert_eq!(steer.ui_tag_label, "用户 Steer 转向");
 
-        let legacy_steer = classify_task_input_source(None, true, false);
+        let legacy_steer = classify_task_input_source(None, true, false).unwrap();
         assert_eq!(legacy_steer.source, "steer");
         assert!(legacy_steer.is_human_origin);
 
-        let legacy_untagged = classify_task_input_source(None, false, false);
+        let legacy_untagged = classify_task_input_source(None, false, false).unwrap();
         assert_eq!(legacy_untagged.source, "legacy_untagged");
         assert!(!legacy_untagged.is_human_origin);
+        let duplicate = [*timer, *timer, *steer];
+        assert_eq!(input_source_from(&duplicate, Some("timer"), true, false), Err("TABLE_RULE_AMBIGUOUS"));
+        assert_eq!(input_source_from(&duplicate, None, true, false), Ok(steer));
     }
 
     #[test]
@@ -1558,18 +1561,26 @@ pub fn classify_task_input_source(
     source: Option<&str>,
     is_steer: bool,
     is_answer: bool,
-) -> &'static TaskInputSourceSpec {
+) -> Result<&'static TaskInputSourceSpec, ha_types::KernelError> {
+    input_source_from(TASK_INPUT_SOURCE_TABLE, source, is_steer, is_answer)
+        .map_err(|code| ha_types::KernelError::Invalid(code.into()))
+}
+
+fn input_source_from<'a>(
+    rows: &'a [TaskInputSourceSpec], source: Option<&str>, is_steer: bool, is_answer: bool,
+) -> Result<&'a TaskInputSourceSpec, &'static str> {
     const LEGACY: &[(Option<bool>, Option<bool>, &str)] = &[
         (Some(true), None, "steer"),
         (Some(false), Some(true), "answer"),
         (Some(false), Some(false), "legacy_untagged"),
     ];
-    let explicit = select(TASK_INPUT_SOURCE_TABLE, |row| Some(row.source) == source.map(str::trim));
-    explicit.unwrap_or_else(|| {
-        let key = select(LEGACY, |r| matches_opt(r.0, is_steer) && matches_opt(r.1, is_answer))
-            .expect("complete legacy input flags").2;
-        select(TASK_INPUT_SOURCE_TABLE, |row| row.source == key).expect("registered legacy input source")
-    })
+    use appsdk_table_engine::find_rule;
+    if let Some(spec) = find_rule(rows, |row| Some(row.source) == source.map(str::trim))? {
+        return Ok(spec);
+    }
+    let key = find_rule(LEGACY, |r| matches_opt(r.0, is_steer) && matches_opt(r.1, is_answer))?
+        .ok_or("TABLE_NO_MATCH")?.2;
+    find_rule(rows, |row| row.source == key)?.ok_or("TABLE_NO_MATCH")
 }
 
 // ---------------------------------------------------------------------------

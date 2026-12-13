@@ -62,6 +62,28 @@ fn alternating_backends_and_empty_results_do_not_refill_the_request() {
 }
 
 #[test]
+fn only_an_admitted_lookup_uses_the_actual_backup_result() {
+    use ErrorKind::Upstream5xx;
+    use TurnErrorDecision::*;
+    let mut state = TurnStepCounters::default();
+    state.transition(TurnOp::CallModel).unwrap();
+    assert!(!state.error_plan(Upstream5xx, true, false, false).needs_backup());
+    for _ in 0..3 {
+        state.transition(TurnOp::Retry).unwrap();
+        state.transition(TurnOp::CallModel).unwrap();
+    }
+    let plan = state.error_plan(Upstream5xx, true, false, false);
+    assert!(plan.needs_backup());
+    assert_eq!(plan.resolve(false, false), Retry);
+    assert_eq!(plan.resolve(true, false), Failover { delay_secs: 2 });
+    assert_eq!(plan.resolve(true, true), Abort);
+    assert!(!state.error_plan(Upstream5xx, true, false, true).needs_backup());
+    assert!(!state.error_plan(Upstream5xx, true, true, false).needs_backup());
+    assert!(!state.error_plan(ErrorKind::ToolFailure, false, false, false).needs_backup());
+    assert_eq!(state.retry_budget.used(), 3);
+}
+
+#[test]
 fn design_pin_and_cancel_take_precedence_over_routing() {
     let mut state = TurnStepCounters::default();
     state.transition(TurnOp::CallModel).unwrap();

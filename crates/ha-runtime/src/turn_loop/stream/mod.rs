@@ -136,8 +136,13 @@ impl KernelRuntime {
         // to upstream LLMs stays byte-stable across steps (preserving Prompt KV Cache!).
         let tool_policy = self.turn_tool_policy(role, Some(snap));
 
-        let (mut messages, layout) =
-            self.assemble_turn_context(task_id, snap, holder, role);
+        let (mut messages, layout) = match self.assemble_turn_context(task_id, snap, holder, role) {
+            Ok(context) => context,
+            Err(err) => {
+                self.report_turn_failure(task_id, "context.input_source", &err.to_string());
+                return None;
+            }
+        };
         let journal_len_at_start = layout.journal_len;
 
         // Honor task-level exponential error backoff before hitting providers again

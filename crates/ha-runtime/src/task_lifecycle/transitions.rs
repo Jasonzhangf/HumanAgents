@@ -154,7 +154,7 @@ impl KernelRuntime {
             Some(source),
             source == "steer",
             source == "answer",
-        );
+        )?;
         let mut inp = BTreeMap::new();
         let text_key = if use_directive_field { "directive" } else { "text" };
         inp.insert(text_key.into(), Value::String(text.to_string()));
@@ -818,6 +818,8 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         input_source: &str,
     ) -> Result<ProjectedTask, KernelError> {
+        let human = ha_operators::fsm::classify_task_input_source(Some(input_source), false, false)?
+            .is_human_origin;
         let needs_stop = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let snap = st
@@ -855,8 +857,6 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", upd)?;
 
-        let human = ha_operators::fsm::classify_task_input_source(Some(input_source), false, false)
-            .is_human_origin;
         let steer_directive = if human {
             format!(
             "[用户 Steer 转向指令 · 立即生效]\n用户在任务执行中途发来新的纠偏/转向要求：\n{corrected_directive}\n\n你必须立即：\n1. 停止此前与新要求冲突的探索、工具调用或执行路径（严禁忽略本次用户输入继续跑旧步骤）；\n2. 优先调用 `plan.update` 按新要求重写或调整后续执行计划；\n3. 按更新后的计划重新推理并执行。"

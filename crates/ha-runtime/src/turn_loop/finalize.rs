@@ -552,7 +552,7 @@ mod tests {
             &reused,
             &explicit_key,
             ConsoleAgentRole::Explicit,
-        );
+        ).unwrap();
         assert_eq!(
             assembled[0].content,
             frozen_system,

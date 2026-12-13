@@ -113,7 +113,7 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         holder: &String,
         role: ConsoleAgentRole,
-    ) -> (Vec<ModelMessage>, TurnLayout) {
+    ) -> Result<(Vec<ModelMessage>, TurnLayout), ha_types::KernelError> {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
         let journal_len_at_start = journal_entries.len();
         use ha_operators::context_op::{build_memory_reference_message, layers::*, wrap_history};
@@ -227,7 +227,7 @@ impl KernelRuntime {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     let spec =
-                        ha_operators::fsm::classify_task_input_source(src, is_steer, is_answer);
+                        ha_operators::fsm::classify_task_input_source(src, is_steer, is_answer)?;
                     let text = entry
                         .data
                         .get("text")
@@ -437,7 +437,7 @@ impl KernelRuntime {
         }
 
         messages.extend(layers.compose(tail_rules, live));
-        (messages, layout)
+        Ok((messages, layout))
     }
 
     pub(super) fn fail_context_preparation(
