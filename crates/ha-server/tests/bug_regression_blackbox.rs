@@ -50,6 +50,79 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, std::path::PathBuf,
 const TERMINAL_STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const TERMINAL_STATE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
+#[tokio::test]
+async fn blackbox_bug_center_user_dispatch_is_ticketless_and_idempotent() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let workspace = rt.create_workspace("Bug Center", &dir.display().to_string());
+    let project = &workspace.projects[0].id;
+    rt.pause_project(project).await;
+    let client = reqwest::Client::new();
+    let mut ids = Vec::new();
+    for kind in ["bug", "feature"] {
+        let created: Value = client.post(format!("{base}/api/bugs"))
+            .json(&json!({"projectId": project, "kind": kind, "title": format!("Local {kind}"), "description": "Fix through local ownership"}))
+            .send().await.unwrap().json().await.unwrap();
+        ids.push(created["bug"]["bugId"].as_str().unwrap().to_string());
+    }
+    assert!(rt.list_tasks(Some(project)).is_empty(), "archive creation must not dispatch");
+    assert!(rt.list_structured_tickets(Some(project)).is_empty());
+    let single: Value = client.post(format!("{base}/api/op/bug/{}", ids[0]))
+        .json(&json!({"op": "dispatch_ticket"})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(single["dispatchedCount"], 1, "{single}");
+    assert!(rt.list_structured_tickets(Some(project)).is_empty(), "user dispatch must not create local Tickets");
+    let batch: Value = client.post(format!("{base}/api/op/bug/batch"))
+        .json(&json!({"op": "dispatch_batch", "bugIds": ids})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(batch["dispatchedCount"], 2, "{batch}");
+    assert_eq!(batch["dispatched"][0]["taskId"], single["dispatched"][0]["taskId"]);
+    assert_eq!(batch["dispatched"][0]["reused"], true);
+    assert!(rt.list_structured_tickets(Some(project)).is_empty());
+    let reconcile = rt.reconcile_global_ticket_and_bug_states();
+    assert_eq!(reconcile["reconciledBugs"], 0, "accepted local tasks retain archive responsibility");
+    for id in &ids {
+        assert_eq!(rt.get_bug(id).unwrap().status, ha_types::BugStatus::InProgress);
+    }
+    let tasks = rt.list_tasks(Some(project));
+    assert_eq!(tasks.len(), 2);
+    for task in tasks {
+        assert_eq!(task.snapshot.agent_key.as_deref(), Some(format!("{project}:explicit").as_str()));
+        assert_eq!(task.snapshot.bug_ids.len(), 1);
+        assert!(task.snapshot.ticket_id.is_none());
+        assert!(task.snapshot.canonical_dispatch_kind.is_some());
+    }
+    let partial: Value = client.post(format!("{base}/api/op/bug/batch"))
+        .json(&json!({"op": "dispatch_batch", "bugIds": [ids[0], "BUG-does-not-exist"]}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(partial["ok"], false);
+    assert_eq!(partial["dispatchedCount"], 1);
+    assert_eq!(partial["errorCount"], 1);
+    assert_eq!(partial["errors"][0]["bugId"], "BUG-does-not-exist");
+    assert_eq!(rt.list_tasks(Some(project)).len(), 2, "partial retry must not duplicate accepted work");
+    let retry_bug: Value = client.post(format!("{base}/api/bugs"))
+        .json(&json!({"projectId": project, "kind": "bug", "title": "Retry after storage fault"}))
+        .send().await.unwrap().json().await.unwrap();
+    let retry_id = retry_bug["bug"]["bugId"].as_str().unwrap();
+    let tasks_dir = dir.join("tasks");
+    let saved_tasks = dir.join("tasks-held-for-fault");
+    fs::rename(&tasks_dir, &saved_tasks).unwrap();
+    fs::write(&tasks_dir, "injected write failure").unwrap();
+    let failed: Value = client.post(format!("{base}/api/op/bug/{retry_id}"))
+        .json(&json!({"op": "dispatch_ticket"})).send().await.unwrap().json().await.unwrap();
+    fs::remove_file(&tasks_dir).unwrap();
+    fs::rename(&saved_tasks, &tasks_dir).unwrap();
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed["errorCount"], 1);
+    assert_eq!(rt.list_tasks(Some(project)).len(), 2, "rejected persistence must not add a phantom task");
+    let retried: Value = client.post(format!("{base}/api/op/bug/{retry_id}"))
+        .json(&json!({"op": "dispatch_ticket"})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(retried["dispatchedCount"], 1, "{retried}");
+    assert_eq!(rt.list_tasks(Some(project)).len(), 3);
+    assert!(rt.list_structured_tickets(Some(project)).is_empty());
+    handle.abort();
+    handle.await.expect_err("server aborted");
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Blocks until `GET /api/tasks/{id}` projects a terminal task (`stage == "closed"` and
 /// `status ∈ {succeeded, stopped, failed}`), returning the last observed projection.
 ///

@@ -107,7 +107,8 @@ impl KernelRuntime {
                         .iter()
                         .any(|tid| active_ticket_ids.contains(tid));
                     let needle = b.bug_id.to_lowercase();
-                    let has_live_task = live_task_bug_ids.contains(&needle)
+                    let has_live_task = self.has_open_task_for_bug(&b.bug_id)
+                        || live_task_bug_ids.contains(&needle)
                         || live_task_texts.iter().any(|txt| txt.contains(&needle));
                     b.status = ha_operators::fsm::reconcile_projected_bug_status(
                         b.status,
@@ -128,6 +129,16 @@ impl KernelRuntime {
         self.list_bugs(None, None, true)
             .into_iter()
             .find(|b| b.bug_id.eq_ignore_ascii_case(needle))
+    }
+
+    /// Structured archive responsibility survives an idle Explicit turn and a paused
+    /// Created task. Only formal task closure or archival releases that responsibility.
+    pub(crate) fn has_open_task_for_bug(&self, bug_id: &str) -> bool {
+        self.read_state().tasks.values().any(|task| {
+            !task.archived && task.stage != Some(ha_types::TaskStage::Closed)
+                && task.task_category.is_standard()
+                && task.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(bug_id))
+        })
     }
 
     pub fn search_bugs(
@@ -458,8 +469,7 @@ impl KernelRuntime {
     }
 
     /// Dispatch 1..N bugs from the Bug Center to their owning project's Explicit Agent.
-    /// Creates an independent canonical Ticket per bug (auto-linking and marking `in_progress`),
-    /// waking `<projectId>:explicit` to assign each bug to an independent Implicit Agent concurrently.
+    /// Persists a dedicated Task per archive; external Tickets are only reused, never synthesized.
     fn normalize_unique_bug_ids(bug_ids: &[String]) -> Result<Vec<String>, KernelError> {
         let mut unique_ids: Vec<String> = Vec::new();
         for raw in bug_ids {
@@ -499,203 +509,114 @@ impl KernelRuntime {
         let unique_ids = Self::normalize_unique_bug_ids(bug_ids)?;
         let mut dispatched = Vec::new();
         let mut errors = Vec::new();
-        let is_batch = !to_implicit && unique_ids.len() > 1;
-        let batch_hint = if unique_ids.len() > 1 {
-            format!("（本次批量共派发 {} 个独立 Bug/需求，请为每个单据分别分配独立的隐式 Agent 并发处理，避免串行阻塞）", unique_ids.len())
-        } else {
-            "（若当前已有其他并发 Bug/需求在处理中，请为其分配独立的隐式 Agent 并发推进，避免相互阻塞）".to_string()
-        };
-        let mut batch_by_proj: BTreeMap<String, Vec<(String, String, String, String, bool)>> = BTreeMap::new();
-
-        for bid in &unique_ids {
-            let Some(bug) = self.get_bug(bid) else {
-                errors.push(json!({ "bugId": bid, "error": format!("未找到 Bug：{bid}") }));
-                continue;
-            };
-            if !ha_operators::fsm::is_bug_op_enabled(bug.status, ha_operators::fsm::BugOp::DispatchTicket) {
-                errors.push(json!({ "bugId": bug.bug_id, "error": "该单据已关闭/解决，请先重新打开后再派发" }));
-                continue;
-            }
-            let target_proj = bug.project_id.clone();
-            let explicit_key = ha_types::default_explicit_agent_for_project(&target_proj);
-            let kind_str = if bug.kind == BugKind::Feature { "feature" } else { "bug" };
-            let ticket_title = format!("[{}] {}", bug.bug_id, bug.title);
-
-            if !to_implicit {
-                let ticket_desc = format!(
-                    "来自 Bug 中心人工派发处理（{}）。{}\n\n要求：\n1. 请作为项目显式 Agent 立即接单，独立派发给一个空闲或新建的隐式 Agent 执行根因修复与真实入口验证；\n2. 完成后调用 bug.update 更新状态并关闭本 Ticket。\n\n原始描述：\n{}",
-                    actor, batch_hint, bug.description
-                );
-                let had_existing_ticket = self.find_active_ticket_for_bug(&target_proj, &bug.bug_id).is_some();
-                match self.create_structured_ticket_with_wakeup_opt(
-                    &target_proj, kind_str, &ticket_title, &ticket_desc,
-                    Some(&explicit_key), actor, None, &[bug.bug_id.clone()], None, is_batch,
-                ) {
-                    Ok(tkt) => {
-                        if is_batch {
-                            batch_by_proj.entry(target_proj.clone()).or_default().push((
-                                tkt.ticket_id.clone(),
-                                bug.bug_id.clone(),
-                                bug.title.clone(),
-                                bug.severity.clone().unwrap_or_else(|| "p2".into()),
-                                had_existing_ticket,
-                            ));
-                        }
-                        dispatched.push(json!({
-                            "bugId": bug.bug_id,
-                            "ticketId": tkt.ticket_id,
-                            "projectId": target_proj,
-                            "explicitAgent": explicit_key,
-                            "reused": had_existing_ticket,
-                        }));
-                    }
-                    Err(e) => errors.push(json!({ "bugId": bug.bug_id, "error": e.to_string() })),
+        for bid in unique_ids {
+            // Serialize the read/create/receive sequence for this archive, including retries
+            // after a durable task was written but its later projection update failed.
+            let lock = self.bugs_journal_path().with_extension("dispatch.lock");
+            let result = self.store.with_path_lock(&lock, || -> Result<Value, KernelError> {
+                let bug = self.get_bug(&bid)
+                    .ok_or_else(|| KernelError::Invalid(format!("未找到 Bug：{bid}")))?;
+                if !ha_operators::fsm::is_bug_op_enabled(bug.status, ha_operators::fsm::BugOp::DispatchTicket) {
+                    return Err(KernelError::Invalid("该单据已关闭/解决，请先重新打开后再派发".into()));
                 }
-                continue;
-            }
-
-            let implicit_key = ha_types::default_implicit_agent_for_project(&target_proj);
-            let target_cwd = self.find_project_cwd(&target_proj);
-            let task_kind = if bug.kind == BugKind::Feature {
-                ha_types::TaskKind::Coding
-            } else {
-                ha_types::TaskKind::Debug
-            };
-            let full_desc = format!(
-                "项目自动派单执行（{}）：请作为项目隐式编排 Agent（{}）直接承接并推进本单根因修复与真实入口验证。\n\n要求：\n1. 在独立 Git worktree 中定位根因并实施最小闭环修复（禁止补丁绕过）；\n2. 通过真实入口验证并按项目门禁完成审查与交付；\n3. 完成后调用 ticket.resolve 与 bug.update(status=\"resolved\", ...) 正式收口，并通过 turn.end 交回 {}。\n\n原始描述：\n{}",
-                actor, implicit_key, explicit_key, bug.description
-            );
-
-            if let Some(existing_tkt) = self.find_active_ticket_for_bug(&target_proj, &bug.bug_id) {
-                let already_live = existing_tkt.linked_task_id.as_deref().map_or(false, |ltid| {
-                    let st = self.read_state();
-                    st.tasks.get(ltid).map_or(false, |snap| {
-                        !snap.archived
-                            && snap.stage != Some(ha_types::TaskStage::Closed)
-                            && !Self::is_shared_main_session_task(snap)
-                            && Self::effective_task_status_in_state(&st, snap).is_in_flight()
-                    })
+                let kind = bug.kind.as_str();
+                let admission = ha_operators::fsm::evaluate_dispatch_kind_admission(
+                    Some(kind), None, None, None, None,
+                ).map_err(KernelError::Invalid)?;
+                let bug_ids = self.validate_dispatch_bug_ids(
+                    &bug.project_id, &[bug.bug_id.clone()], kind,
+                ).map_err(KernelError::Invalid)?;
+                let explicit = ha_types::default_explicit_agent_for_project(&bug.project_id);
+                let target = if to_implicit {
+                    ha_types::default_implicit_agent_for_project(&bug.project_id)
+                } else {
+                    explicit.clone()
+                };
+                // Existing external/legacy commitments retain their identity. This entry
+                // never mints a Ticket; only its existing execution relation is reused.
+                let ticket = self.find_active_ticket_for_bug(&bug.project_id, &bug.bug_id);
+                if !to_implicit {
+                    if let Some(ticket) = &ticket {
+                        let task = self.create_task(ha_operators::task_ops::TaskCreateInput {
+                            title: ticket.title.clone(),
+                            directive: format!("继续处理已有外部委托 {}。用 task.create 绑定 ticketId 和 bugIds 派发隐式执行任务，完成真实验收后按原委托交回。\n{}", ticket.ticket_id, self.format_bugs_context_for_ticket(&bug_ids)),
+                            project_id: Some(bug.project_id.clone()),
+                            creator_id: Some(ticket.from_agent_key.clone()),
+                            agent_key: Some(explicit.clone()),
+                            task_kind: Some(admission.task_kind),
+                            delivery_event_id: Some(format!("event:ticket_received:{}", ticket.ticket_id)),
+                            ..Default::default()
+                        }, true, crate::CreateTrustLevel::Internal)?;
+                        return Ok(json!({"bugId": bug.bug_id, "ticketId": ticket.ticket_id,
+                            "taskId": task.snapshot.task_id, "projectId": bug.project_id,
+                            "explicitAgent": explicit, "reused": true}));
+                    }
+                }
+                let existing = self.list_tasks(Some(&bug.project_id)).into_iter().find(|t| {
+                    let s = &t.snapshot;
+                    !s.archived && s.stage != Some(ha_types::TaskStage::Closed)
+                        && s.task_category.is_standard() && s.subagent_role.is_none()
+                        && (s.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(&bug.bug_id))
+                            || ticket.as_ref().is_some_and(|t| t.linked_task_id.as_deref() == Some(&s.task_id)))
                 });
-                if already_live {
-                    dispatched.push(json!({
-                        "bugId": bug.bug_id,
-                        "ticketId": existing_tkt.ticket_id,
-                        "taskId": existing_tkt.linked_task_id,
-                        "projectId": target_proj,
-                        "implicitAgent": implicit_key,
-                        "reused": true,
-                        "alreadyLive": true,
-                    }));
-                    continue;
-                }
-                let bug_ctx = self.format_bugs_context_for_ticket(&[bug.bug_id.clone()]);
-                let exec_directive = format!(
-                    "[续办持久化 Ticket {} · 来自 {}]\n类型：{}\n标题：{}\n详情：{}{}\n\n请按工单要求执行并交付。完成后调用 ticket.resolve(ticketId=\"{}\", resolution=\"...\") 与 bug.update 更新状态并 turn.end 回传结果。",
-                    existing_tkt.ticket_id, explicit_key, kind_str, existing_tkt.title, full_desc, bug_ctx, existing_tkt.ticket_id
-                );
-                match self.create_task(
-                    ha_operators::task_ops::TaskCreateInput {
-                        title: format!("Ticket [{}] {}", existing_tkt.ticket_id, existing_tkt.title),
-                        directive: exec_directive,
-                        project_id: Some(target_proj.clone()),
-                        ticket_id: Some(existing_tkt.ticket_id.clone()),
-                        creator_id: Some(explicit_key.clone()),
-                        initial_owner: Some(implicit_key.clone()),
-                        agent_key: Some(implicit_key.clone()),
-                        workspace_cwd: target_cwd,
-                        task_kind: Some(task_kind),
-                        ..Default::default()
-                    },
-                    true,
-                    crate::CreateTrustLevel::Internal,
-                ) {
-                    Ok(exec_task) => {
-                        let _ = self.update_structured_ticket(
-                            &existing_tkt.ticket_id,
-                            &explicit_key,
-                            Some(ha_types::TicketStatus::InProgress),
-                            Some(&exec_task.snapshot.task_id),
-                            None,
-                        );
-                        if ha_operators::fsm::is_bug_op_enabled(bug.status, ha_operators::fsm::BugOp::StartProgress) {
-                            let _ = self.update_bug(
-                                &bug.bug_id, Some(BugStatus::InProgress), None, None, None, Some(&existing_tkt.ticket_id), actor,
-                            );
-                        }
-                        dispatched.push(json!({
-                            "bugId": bug.bug_id,
-                            "ticketId": existing_tkt.ticket_id,
-                            "taskId": exec_task.snapshot.task_id,
-                            "projectId": target_proj,
-                            "implicitAgent": implicit_key,
-                            "reused": true,
-                        }));
+                let reused = existing.is_some();
+                let task = match existing {
+                    Some(task) => task,
+                    None => {
+                        let directive = if to_implicit {
+                            format!("项目自动派单（{actor}）：处理 {}。在独立工作树完成根因修复、真实入口验证和独立审查，交回 {explicit} 验收。通过 task.close 与 bug.update 正式收口。", bug.bug_id)
+                        } else {
+                            format!("来自 Bug 中心的处理请求（{actor}）：请作为项目显式 Agent 接单 {}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。", bug.bug_id, bug.bug_id)
+                        };
+                        let ticket_instruction = ticket.as_ref().map(|t| format!(
+                            "\n保留已有外部委托 {}，执行任务绑定该 ticketId，验收后按委托合同关闭该 Ticket。", t.ticket_id,
+                        )).unwrap_or_default();
+                        self.create_task(ha_operators::task_ops::TaskCreateInput {
+                            title: format!("[{}] {}", bug.bug_id, bug.title),
+                            directive: format!("{directive}{ticket_instruction}\n\n{}", self.format_bugs_context_for_ticket(&bug_ids)),
+                            project_id: Some(bug.project_id.clone()),
+                            ticket_id: if to_implicit { ticket.as_ref().map(|t| t.ticket_id.clone()) } else { None },
+                            bug_ids,
+                            canonical_dispatch_kind: Some(admission.canonical_kind.as_str().to_string()),
+                            creator_id: Some(if to_implicit { explicit.clone() } else { actor.to_string() }),
+                            initial_owner: Some(target.clone()),
+                            agent_key: Some(target.clone()),
+                            workspace_cwd: self.find_project_cwd(&bug.project_id),
+                            task_kind: Some(admission.task_kind),
+                            ..Default::default()
+                        }, false, crate::CreateTrustLevel::Internal)?
                     }
-                    Err(e) => errors.push(json!({ "bugId": bug.bug_id, "error": e.to_string() })),
+                };
+                let tid = &task.snapshot.task_id;
+                if to_implicit && task.snapshot.ticket_id.is_some() {
+                    if let Some(ticket) = &ticket {
+                        self.update_structured_ticket(&ticket.ticket_id, &explicit,
+                            Some(ha_types::TicketStatus::InProgress), Some(tid), None)?;
+                    }
                 }
-            } else {
-                match self.create_structured_ticket_with_wakeup_opt(
-                    &target_proj, kind_str, &ticket_title, &full_desc,
-                    Some(&implicit_key), &explicit_key, None, &[bug.bug_id.clone()], None, false,
-                ) {
-                    Ok(tkt) => dispatched.push(json!({
-                        "bugId": bug.bug_id,
-                        "ticketId": tkt.ticket_id,
-                        "taskId": tkt.linked_task_id,
-                        "projectId": target_proj,
-                        "implicitAgent": implicit_key,
-                        "reused": false,
-                    })),
-                    Err(e) => errors.push(json!({ "bugId": bug.bug_id, "error": e.to_string() })),
+                if ha_operators::fsm::is_bug_op_enabled(bug.status, ha_operators::fsm::BugOp::StartProgress) {
+                    self.update_bug(&bug.bug_id, Some(BugStatus::InProgress), None, None, None, None, actor)?;
                 }
-            }
-        }
-
-        let mut woke_any_batch_holder = false;
-        for (target_proj, items) in batch_by_proj {
-            let explicit_key = ha_types::default_explicit_agent_for_project(&target_proj);
-            let list_block = items
-                .iter()
-                .map(|(tid, bid, title, sev, reused)| {
-                    format!("- {tid} ({}) | [{bid}] ({sev}) {title}", if *reused { "续办已有持久化单" } else { "新单" })
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            let batch_directive = format!(
-                "[批量 Bug 派发清单 · 共 {} 单 · 来自 {}]\n{}\n\n请作为项目「{}」显式 Agent 一次性完成分诊并并发派发：\n1. 对以上持久化 Ticket（含续办已有单）分别调用 task.create 派发给独立隐式 Agent 并发执行（绑定对应 ticketId）；\n2. 若发现重复或已解决项，直接调用 ticket.reject / ticket.resolve 正式关闭该 Ticket；\n3. 未关闭的 Ticket 会持久保留，切勿串行阻塞。",
-                items.len(), actor, list_block, target_proj
-            );
-            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                target_agent_key: explicit_key.clone(),
-                project_id: Some(target_proj.clone()),
-                category: ha_types::InboxCategory::Task,
-                priority: ha_types::InboxPriority::P1,
-                title: format!("批量派发 Bug 分诊（{} 单）", items.len()),
-                summary: batch_directive.chars().take(280).collect(),
-                source: actor.to_string(),
-                dedupe_key: Some(format!("batch-bug-dispatch:{target_proj}")),
-                ref_task_id: None,
-                ref_ticket_id: items.first().map(|(tid, _, _, _, _)| tid.clone()),
+                // Created is the durable retry anchor. Waiting/Blocked/ReadyForReview are
+                // owned states and must not be unblocked by a duplicate dispatch request.
+                if task.snapshot.status == ha_types::TaskStatus::Created {
+                    self.enqueue_created_task_verified(tid, &explicit)?;
+                }
+                Ok(json!({
+                    "bugId": bug.bug_id, "taskId": tid,
+                    "ticketId": ticket.as_ref().map(|t| &t.ticket_id),
+                    "projectId": bug.project_id, "explicitAgent": explicit,
+                    "agentKey": task.snapshot.agent_key, "reused": reused,
+                }))
             });
-            if self.wake_idle_ticket_holder(
-                &explicit_key,
-                Some(&target_proj),
-                "batch_bug_dispatch",
-                &batch_directive,
-            ) {
-                woke_any_batch_holder = true;
+            match result {
+                Ok(receipt) => dispatched.push(receipt),
+                Err(error) => errors.push(json!({"bugId": bid, "error": error.to_string()})),
             }
         }
-        if woke_any_batch_holder {
-            self.drain_queue();
-        }
-
         Ok(json!({
-            "ok": !dispatched.is_empty(),
-            "dispatchedCount": dispatched.len(),
-            "errorCount": errors.len(),
-            "dispatched": dispatched,
-            "errors": errors,
+            "ok": errors.is_empty(), "dispatchedCount": dispatched.len(),
+            "errorCount": errors.len(), "dispatched": dispatched, "errors": errors,
         }))
     }
 
@@ -1491,6 +1412,7 @@ impl KernelRuntime {
         // real inference outcomes naturally drive observability in the 10-minute rolling window.
         let mut audits_triggered: Vec<Value> = Vec::new();
         let mut bugs_dispatched: Vec<Value> = Vec::new();
+        let mut dispatch_errors: Vec<Value> = Vec::new();
 
         for proj in enabled_projects {
             if self.is_project_paused(&proj.id) {
@@ -1631,9 +1553,15 @@ impl KernelRuntime {
                         }
                     }
                     if !candidate_ids.is_empty() {
-                        if let Ok(res) =
-                            self.dispatch_bugs_to_implicit(&candidate_ids, "auto-dispatch")
-                        {
+                        match self.dispatch_bugs_to_implicit(&candidate_ids, "auto-dispatch") {
+                          Ok(res) => {
+                            if res["errorCount"].as_u64().unwrap_or(0) > 0 {
+                                dispatch_errors.push(json!({"projectId": proj.id, "errors": res["errors"]}));
+                            }
+                            let accepted_count = res["dispatchedCount"].as_u64().unwrap_or(0) as usize;
+                            if accepted_count == 0 {
+                                continue;
+                            }
                             let ticket_ids: Vec<String> = res
                                 .get("dispatched")
                                 .and_then(|v| v.as_array())
@@ -1650,7 +1578,7 @@ impl KernelRuntime {
                             self.record_auto_dispatch_state(
                                 &proj.id,
                                 now_ms,
-                                candidate_ids.len(),
+                                accepted_count,
                                 ticket_ids,
                             );
                             bugs_dispatched.push(json!({
@@ -1661,6 +1589,8 @@ impl KernelRuntime {
                                 "cooldownSecs": dispatch_cooldown_secs,
                                 "result": res,
                             }));
+                          }
+                          Err(error) => dispatch_errors.push(json!({"projectId": proj.id, "error": error.to_string()})),
                         }
                     }
                 }
@@ -1668,9 +1598,10 @@ impl KernelRuntime {
         }
 
         json!({
-            "ok": true,
+            "ok": dispatch_errors.is_empty(),
             "auditsTriggered": audits_triggered,
             "bugsDispatched": bugs_dispatched,
+            "dispatchErrors": dispatch_errors,
         })
     }
 }
@@ -1679,6 +1610,18 @@ impl KernelRuntime {
 mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    // These recovery cases exercise real cross-project commitments. Local Bug Center
+    // requests have separate ticketless coverage and must never supply the tickets here.
+    fn delegate_external_bugs(rt: &std::sync::Arc<KernelRuntime>, ids: &[String]) {
+        for id in ids {
+            let bug = rt.get_bug(id).unwrap();
+            rt.create_structured_ticket_with_wakeup_opt(
+                &bug.project_id, bug.kind.as_str(), &bug.title, &bug.description,
+                None, ha_types::DEFAULT_CEO_AGENT_KEY, None, &[id.clone()], None, true,
+            ).unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn bug_lifecycle_search_reopen_and_ticket_injection() {
@@ -2026,6 +1969,7 @@ mod tests {
                 .unwrap();
             bug_ids.push(b.bug_id);
         }
+        delegate_external_bugs(&rt, &bug_ids);
         let disp = rt
             .dispatch_bugs_to_explicit(&bug_ids, "auto-dispatch")
             .expect("batch dispatch");
@@ -2218,6 +2162,7 @@ mod tests {
                     .unwrap();
                 phase_b_bugs.push(b.bug_id);
             }
+            delegate_external_bugs(&rt, &phase_b_bugs);
             let disp_b = rt
                 .dispatch_bugs_to_implicit(&phase_b_bugs, "auto-dispatch")
                 .expect("dispatch_bugs_to_implicit");
@@ -2252,10 +2197,7 @@ mod tests {
                     .unwrap();
                 phase_a_bugs.push(b.bug_id);
             }
-            let disp_a = rt
-                .dispatch_bugs_to_explicit(&phase_a_bugs, "user")
-                .expect("dispatch_bugs_to_explicit");
-            assert_eq!(disp_a["dispatchedCount"], 2);
+            delegate_external_bugs(&rt, &phase_a_bugs);
             // Close the pre-crash batch triage Explicit task so before restart there is NO live
             // Explicit task; restart recovery must keep Phase-A tickets Open without waking Explicit.
             for t in rt.list_tasks(Some(&proj_id)) {
@@ -2378,6 +2320,7 @@ mod tests {
                     .unwrap();
                 bug_ids.push(b.bug_id);
             }
+            delegate_external_bugs(&rt, &bug_ids);
             let disp = rt
                 .dispatch_bugs_to_implicit(&bug_ids, "auto-dispatch")
                 .expect("dispatch_bugs_to_implicit");

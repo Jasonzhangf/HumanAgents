@@ -1693,7 +1693,8 @@ impl KernelRuntime {
                 || live_task_texts
                     .iter()
                     .any(|txt| txt.contains(&b.bug_id.to_lowercase()));
-            let has_live_work = has_live_ticket || has_live_task_ref;
+            let has_live_work = has_live_ticket || has_live_task_ref
+                || self.has_open_task_for_bug(&b.bug_id);
             // Reconcile MUST NEVER auto-promote a Bug/Feature to `Resolved` when tasks/tickets end;
             // stagnant `InProgress` bugs with no live work always roll back to `Open`/`Reopened`
             // until an agent explicitly calls `bug.update(status="resolved"|"closed", ...)` with real evidence.
