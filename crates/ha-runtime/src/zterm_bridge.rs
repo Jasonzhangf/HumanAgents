@@ -351,12 +351,15 @@ impl KernelRuntime {
         topic: &str,
         sender_dev: &str,
         body: &Value,
-    ) -> bool {
+    ) -> Result<bool, KernelError> {
         let Some(row) = ZTERM_TOPIC_ROUTE_TABLE.iter().find(|r| r.topic == topic) else {
-            return false;
+            return Ok(false);
         };
-        (row.handler)(self, sender_dev, body);
-        true
+        match row.handler {
+            ZTermTopicHandler::Notification(handler) => handler(self, sender_dev, body),
+            ZTermTopicHandler::Receipt(handler) => handler(self, sender_dev, body)?,
+        }
+        Ok(true)
     }
 
     async fn handle_zterm_inbound_record(
@@ -364,12 +367,17 @@ impl KernelRuntime {
         zt: &ha_operators::zterm_bridge_op::ZTermDaemonRuntime,
         rec: ZTermInboundRecord,
     ) {
-        self.dispatch_zterm_topic_message(
+        if let Err(error) = self.dispatch_zterm_topic_message(
             rec.envelope.topic.as_str(),
             &rec.sender_device_id,
             &rec.envelope.body,
-        );
-        let _ = zterm_consume_message(&self.client, zt, &rec.message_id).await;
+        ) {
+            eprintln!("[ha-runtime][zterm] message {} not consumed: {error}", rec.message_id);
+            return;
+        }
+        if let Err(error) = zterm_consume_message(&self.client, zt, &rec.message_id).await {
+            eprintln!("[ha-runtime][zterm] consume {} failed: {error}", rec.message_id);
+        }
     }
 
     /// Executes an inbound ZTerm-tunneled HTTP request against this Daemon's own local HTTP server.
@@ -585,7 +593,12 @@ impl KernelRuntime {
 pub struct ZTermTopicRouteRow {
     pub topic: &'static str,
     pub guard: &'static str,
-    pub handler: fn(&Arc<KernelRuntime>, &str, &Value),
+    pub handler: ZTermTopicHandler,
+}
+
+pub enum ZTermTopicHandler {
+    Notification(fn(&Arc<KernelRuntime>, &str, &Value)),
+    Receipt(fn(&Arc<KernelRuntime>, &str, &Value) -> Result<(), KernelError>),
 }
 
 const fn zterm_topic(
@@ -593,7 +606,15 @@ const fn zterm_topic(
     guard: &'static str,
     handler: fn(&Arc<KernelRuntime>, &str, &Value),
 ) -> ZTermTopicRouteRow {
-    ZTermTopicRouteRow { topic, guard, handler }
+    ZTermTopicRouteRow { topic, guard, handler: ZTermTopicHandler::Notification(handler) }
+}
+
+const fn zterm_receipt_topic(
+    topic: &'static str,
+    guard: &'static str,
+    handler: fn(&Arc<KernelRuntime>, &str, &Value) -> Result<(), KernelError>,
+) -> ZTermTopicRouteRow {
+    ZTermTopicRouteRow { topic, guard, handler: ZTermTopicHandler::Receipt(handler) }
 }
 
 fn zterm_str<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
@@ -606,10 +627,10 @@ fn zterm_on_cluster_envelope(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     }
 }
 
-fn zterm_on_ticket_dispatch(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
-    if let Ok(dispatch) = serde_json::from_value::<ha_operators::cluster_op::ClusterTicketDispatch>(body.clone()) {
-        let _ = rt.receive_cross_machine_ticket_dispatch(dispatch);
-    }
+fn zterm_on_ticket_dispatch(rt: &Arc<KernelRuntime>, _: &str, body: &Value) -> Result<(), KernelError> {
+    let dispatch = serde_json::from_value::<ha_operators::cluster_op::ClusterTicketDispatch>(body.clone())?;
+    rt.receive_cross_machine_ticket_dispatch(dispatch)?;
+    Ok(())
 }
 
 fn zterm_on_ticket_report(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
@@ -663,47 +684,35 @@ fn zterm_on_workspace_sync(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     }
 }
 
-fn zterm_on_ticket_create(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
-    let project_id = zterm_str(body, "projectId").unwrap_or("");
-    if project_id.is_empty() {
-        return;
-    }
-    if !rt.project_exists(project_id) {
-        if let Some(ws_cwd) = zterm_str(body, "workspaceCwd").filter(|s| !s.trim().is_empty()) {
-            let _ = rt.upsert_synced_workspace(
-                zterm_str(body, "workspaceId"),
-                zterm_str(body, "workspaceName").unwrap_or(""),
-                ws_cwd,
-                Some(project_id),
-                zterm_str(body, "projectName"),
-                true,
-            );
-        }
-    }
-    if !rt.project_exists(project_id) {
-        return;
-    }
+fn zterm_on_ticket_create(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) -> Result<(), KernelError> {
+    let required = |key| zterm_str(body, key).filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| KernelError::Invalid(format!("ticket.create requires {key}")));
+    let project_id = required("projectId")?;
     let desc = zterm_str(body, "description").unwrap_or("");
     let bug_ctx = zterm_str(body, "bugContext").unwrap_or("");
     let full_desc = if bug_ctx.trim().is_empty() { desc.to_string() } else { format!("{desc}{bug_ctx}") };
-    let from_agent = zterm_str(body, "fromAgentKey").unwrap_or("remote");
+    let from_agent = required("fromAgentKey")?;
     let remote_origin = ha_types::RemoteTicketOrigin {
         node_id: sender_dev.to_string(),
         from_agent_key: from_agent.to_string(),
-        origin_ticket_id: zterm_str(body, "originTicketId").unwrap_or("").to_string(),
+        origin_ticket_id: required("originTicketId")?.to_string(),
     };
-    let _ = rt.create_structured_ticket_with_wakeup_opt(
+    let bug_ids: Vec<String> = serde_json::from_value(body.get("bugIds").cloned()
+        .ok_or_else(|| KernelError::Invalid("ticket.create requires bugIds".into()))?)?;
+    let lock_path = rt.data_root().join("cluster-ticket-receive.lock");
+    rt.store.with_path_lock(&lock_path, || rt.create_structured_ticket_with_wakeup_opt(
         project_id,
-        zterm_str(body, "kind").unwrap_or("task"),
-        zterm_str(body, "title").unwrap_or("跨机器 Ticket"),
+        required("kind")?,
+        required("title")?,
         &full_desc,
         None,
         &format!("remote:{sender_dev}:{from_agent}"),
         None,
-        &[],
+        &bug_ids,
         Some(remote_origin),
         false,
-    );
+    ))?;
+    Ok(())
 }
 
 fn finish_remote_ticket(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value, rejected: bool) {
@@ -813,13 +822,13 @@ fn zterm_on_sse_event(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
 // @table:routes protocol=zterm_envelope module=zterm_bridge
 pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
     zterm_topic(ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION, "zterm_cluster_lease_fence", zterm_on_cluster_envelope),
-    zterm_topic(ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_dispatch),
+    zterm_receipt_topic(ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_dispatch),
     zterm_topic(ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_report),
     zterm_topic("qqbot.send", "zterm_authenticated_peer", zterm_on_qqbot_send),
     zterm_topic("qqbot.inbound", "zterm_authenticated_peer", zterm_on_qqbot_inbound),
     zterm_topic("provider.error", "zterm_authenticated_peer", zterm_on_provider_error),
     zterm_topic("workspace.sync", "zterm_authenticated_peer", zterm_on_workspace_sync),
-    zterm_topic("ticket.create", "zterm_project_scope_gate", zterm_on_ticket_create),
+    zterm_receipt_topic("ticket.create", "zterm_project_scope_gate", zterm_on_ticket_create),
     zterm_topic("ticket.resolved", "zterm_origin_ticket_gate", zterm_on_ticket_resolved),
     zterm_topic("ticket.rejected", "zterm_origin_ticket_gate", zterm_on_ticket_rejected),
     zterm_topic("comm.send", "zterm_explicit_target_coercion", zterm_on_comm_send),
@@ -867,8 +876,33 @@ mod tests {
             "workspace.sync",
             "dev-remote",
             &json!({ "name": "synced-ws", "cwd": ws_dir.display().to_string(), "projectId": "proj-z", "projectName": "ProjZ" })
-        ));
+        ).unwrap());
         assert!(rt.project_exists("proj-z"));
+
+        let mut ticket_body = json!({
+            "projectId": "proj-z", "kind": "dev", "title": "Remote feature work",
+            "description": "Implement the explicitly filed feature", "fromAgentKey": "global:ceo",
+            "originTicketId": "tkt-remote-1", "bugIds": []
+        });
+        assert!(rt.dispatch_zterm_topic_message("ticket.create", "dev-remote", &ticket_body).is_err());
+        assert!(rt.list_structured_tickets(Some("proj-z")).is_empty());
+        let feature = rt.create_bug(Some("proj-z"), ha_types::BugKind::Feature,
+            "Remote feature", "Explicit feature archive", None, None, vec![], vec![], "user").unwrap();
+        ticket_body["bugIds"] = json!([feature.bug_id]);
+        let ticket_journal = dir.join("tickets.jsonl");
+        std::fs::create_dir_all(&ticket_journal).unwrap();
+        assert!(rt.dispatch_zterm_topic_message("ticket.create", "dev-remote", &ticket_body).is_err());
+        assert!(rt.list_structured_tickets(Some("proj-z")).is_empty());
+        std::fs::remove_dir(&ticket_journal).unwrap();
+        assert!(rt.dispatch_zterm_topic_message("ticket.create", "dev-remote", &ticket_body).unwrap());
+        let tickets = rt.list_structured_tickets(Some("proj-z"));
+        assert_eq!(tickets.len(), 1);
+        let task_count = rt.list_tasks(Some("proj-z")).len();
+        assert!(rt.dispatch_zterm_topic_message("ticket.create", "dev-remote", &ticket_body).unwrap());
+        assert_eq!(rt.list_structured_tickets(Some("proj-z")), tickets);
+        assert_eq!(rt.list_tasks(Some("proj-z")).len(), task_count);
+        ticket_body["kind"] = json!("task");
+        assert!(rt.dispatch_zterm_topic_message("ticket.create", "dev-remote", &ticket_body).is_err());
 
         let implicit_target = ha_types::agent_key_for_project("proj-z", ConsoleAgentRole::Implicit);
         let explicit_target = ha_types::agent_key_for_project("proj-z", ConsoleAgentRole::Explicit);
@@ -881,10 +915,10 @@ mod tests {
                 "subject": "跨机同步",
                 "body": "测试封装边界"
             })
-        ));
+        ).unwrap());
         let explicit_inbox = rt.list_agent_inbox(&explicit_target);
         assert!(!explicit_inbox.is_empty(), "remote comm to :implicit must coerce to :explicit");
-        assert!(!rt.dispatch_zterm_topic_message("unknown.topic", "dev-remote", &json!({})));
+        assert!(!rt.dispatch_zterm_topic_message("unknown.topic", "dev-remote", &json!({})).unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

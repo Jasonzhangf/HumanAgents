@@ -106,6 +106,8 @@ pub struct ClusterTicketDispatch {
     pub project_name: Option<String>,
     pub title: String,
     pub directive: String,
+    pub kind: String,
+    pub bug_ids: Vec<String>,
     pub lease_epoch: u64,
     pub sent_at_ms: u64,
 }
@@ -476,6 +478,13 @@ pub fn record_incoming_ticket_dispatch(
     local_task_id: Option<String>,
     now_ms: u64,
 ) -> Result<bool, String> {
+    if dispatch.protocol != CLUSTER_TICKET_DISPATCH_PROTOCOL
+        || dispatch.target_node_id != state.local_node_id
+        || dispatch.ticket_id.trim().is_empty()
+        || dispatch.issuer_node_id.trim().is_empty()
+    {
+        return Err("invalid ticket dispatch protocol, target, or origin identity".into());
+    }
     if !is_valid_epoch(dispatch.lease_epoch, state.lease_epoch) {
         return Err(format!(
             "stale_epoch: dispatch leaseEpoch {} < local leaseEpoch {}",
@@ -490,7 +499,15 @@ pub fn record_incoming_ticket_dispatch(
             state.last_ceo_heartbeat_ms = now_ms;
         }
     }
-    if state.remote_tickets.contains_key(&dispatch.ticket_id) {
+    if let Some(existing) = state.remote_tickets.get(&dispatch.ticket_id) {
+        if existing.issuer_node_id != dispatch.issuer_node_id
+            || existing.target_node_id != dispatch.target_node_id
+            || existing.project_id != dispatch.project_id
+            || existing.title != dispatch.title
+            || existing.directive != dispatch.directive
+        {
+            return Err("ticket dispatch identity conflicts with original delegation".into());
+        }
         return Ok(false);
     }
     state.remote_tickets.insert(
@@ -709,6 +726,8 @@ mod tests {
             project_name: Some("AirDemo".into()),
             title: "Run local checks".into(),
             directive: "Run cargo test on macbookair".into(),
+            kind: "dev".into(),
+            bug_ids: vec!["feat-air-1".into()],
             lease_epoch: 2,
             sent_at_ms: 10_000,
         };

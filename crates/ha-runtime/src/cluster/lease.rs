@@ -71,16 +71,17 @@ pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
 
 impl KernelRuntime {
     pub(crate) fn persist_cluster_state(&self) {
+        if let Err(e) = self.try_persist_cluster_state() {
+            eprintln!("[ha-runtime][cluster] persist failed: {e}");
+        }
+    }
+
+    pub(crate) fn try_persist_cluster_state(&self) -> Result<(), KernelError> {
         let snap = {
             self.read_cluster().clone()
         };
         let state_path = cluster_state_path(self.data_root());
-        if let Err(e) = ha_store::write_json_document(&state_path, &snap) {
-            eprintln!(
-                "[ha-runtime][cluster] persist cluster state failed ({}): {e}",
-                state_path.display()
-            );
-        }
+        ha_store::write_json_document(&state_path, &snap)?;
         // Keep node.json role & leaseEpoch in sync when present so /api/health always reflects live state
         let node_path = self.data_root().join("node.json");
         match ha_store::read_json_document::<Value>(&node_path) {
@@ -94,22 +95,13 @@ impl KernelRuntime {
                         }),
                     );
                     obj.insert("leaseEpoch".into(), Value::Number(snap.lease_epoch.into()));
-                    if let Err(e) = ha_store::write_json_document(&node_path, &v) {
-                        eprintln!(
-                            "[ha-runtime][cluster] persist node.json lease sync failed ({}): {e}",
-                            node_path.display()
-                        );
-                    }
+                    ha_store::write_json_document(&node_path, &v)?;
                 }
             }
             Ok(None) => {}
-            Err(e) => {
-                eprintln!(
-                    "[ha-runtime][cluster] read node.json for lease sync failed ({}): {e}",
-                    node_path.display()
-                );
-            }
+            Err(e) => return Err(e.into()),
         }
+        Ok(())
     }
 
     pub fn cluster_status(&self) -> ClusterState {

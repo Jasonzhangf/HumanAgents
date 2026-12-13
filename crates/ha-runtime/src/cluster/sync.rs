@@ -7,6 +7,8 @@ impl KernelRuntime {
         project_id: &str,
         title: &str,
         directive: &str,
+        kind: &str,
+        bug_ids: &[String],
         parent_ticket_id: Option<String>,
         explicit_ticket_id: Option<String>,
     ) -> Result<Value, KernelError> {
@@ -20,6 +22,8 @@ impl KernelRuntime {
                 "targetNodeId, projectId, and title are required".into(),
             ));
         }
+        ha_operators::fsm::evaluate_dispatch_kind_admission(Some(kind), None, None, None, None)
+            .map_err(KernelError::Invalid)?;
 
         let (dispatch, peer_online) = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
             if cluster.role != ClusterNodeRole::ActiveCeo {
@@ -61,6 +65,8 @@ impl KernelRuntime {
                 },
                 lease_epoch: cluster.lease_epoch,
                 sent_at_ms: now,
+                kind: kind.to_string(),
+                bug_ids: bug_ids.to_vec(),
             };
             cluster.remote_tickets.insert(
                 ticket_id.clone(),
@@ -97,7 +103,7 @@ impl KernelRuntime {
             Ok((dispatch, peer_online))
         })?;
 
-        self.persist_cluster_state();
+        self.try_persist_cluster_state()?;
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
 
         if peer_online && tokio::runtime::Handle::try_current().is_ok() {
@@ -147,20 +153,26 @@ impl KernelRuntime {
         dispatch: ClusterTicketDispatch,
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
-        let created_local_ticket_id = if self.project_exists(&dispatch.project_id) {
+        let lock_path = self.data_root().join("cluster-ticket-receive.lock");
+        self.store.with_path_lock(&lock_path, || {
+        // Run the pure protocol/epoch admission before any Ticket side effect.
+        let mut preview = self.read_cluster().clone();
+        record_incoming_ticket_dispatch(&mut preview, &dispatch, None, now)
+            .map_err(KernelError::Invalid)?;
+        let created_local_ticket_id = {
             let remote_from = ha_types::agent_key_for_project(
                 &format!("remote:{}", dispatch.issuer_node_id),
                 ha_types::ConsoleAgentRole::Ceo,
             );
             self.create_structured_ticket_with_wakeup_opt(
                 &dispatch.project_id,
-                "task",
+                &dispatch.kind,
                 &dispatch.title,
                 &dispatch.directive,
                 None,
                 &remote_from,
                 None,
-                &[],
+                &dispatch.bug_ids,
                 Some(ha_types::RemoteTicketOrigin {
                     node_id: dispatch.issuer_node_id.clone(),
                     from_agent_key: remote_from.clone(),
@@ -168,10 +180,7 @@ impl KernelRuntime {
                 }),
                 false,
             )
-            .ok()
-            .map(|t| t.ticket_id)
-        } else {
-            None
+            ?.ticket_id
         };
 
         let newly_accepted = self
@@ -179,12 +188,12 @@ impl KernelRuntime {
                 record_incoming_ticket_dispatch(
                     cluster,
                     &dispatch,
-                    created_local_ticket_id.clone(),
+                    Some(created_local_ticket_id.clone()),
                     now,
                 )
             })
             .map_err(KernelError::Invalid)?;
-        self.persist_cluster_state();
+        self.try_persist_cluster_state()?;
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
         Ok(json!({
             "ok": true,
@@ -193,6 +202,7 @@ impl KernelRuntime {
             "ticketId": dispatch.ticket_id,
             "localTicketId": created_local_ticket_id,
         }))
+        })
     }
 
     /// Sends a cross-machine Ticket return report (`completed` or `blocked`) from `LocalPresident`
