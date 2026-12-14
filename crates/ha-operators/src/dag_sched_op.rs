@@ -132,11 +132,264 @@ pub const DEPENDENCY_EDGE_READINESS_TABLE: &[DependencyEdgeRule] = &[
     DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Failed, op: DependencyReadiness::Failed },
 ];
 
-/// Applies one edge's declared completion requirement to the upstream Journal projection.
-pub fn dependency_edge_readiness(
-    prerequisite: &TaskSnapshot,
-    requirement: ha_types::DependencyRequirement,
-) -> DependencyReadiness {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamProducerAvailability {
+    ActiveOrPendingExecution,
+    ExpectedFutureProducer,
+    NoFutureProducer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyWaitReason {
+    None,
+    AwaitingUpstreamSubmission,
+    AwaitingManagerAcceptance,
+    AwaitingVerifiedClosure,
+    UpstreamFailedOrStopped,
+    UpstreamTerminalWithoutProducer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyRecoveryOwnerKind {
+    UpstreamManager,
+    DownstreamManager,
+    TaskOwner,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DependencyWaitEdgePlan {
+    pub requirement: ha_types::DependencyRequirement,
+    pub milestone: DependencyMilestone,
+    pub readiness: DependencyReadiness,
+    pub wait_reason: DependencyWaitReason,
+    pub producer_availability: UpstreamProducerAvailability,
+    pub retain_wait_graph_edge: bool,
+    pub requires_explicit_failure_recovery: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpstreamProducerAvailabilityRule {
+    pub upstream_exists: bool,
+    pub upstream_archived: Option<bool>,
+    pub upstream_failed_or_stopped: Option<bool>,
+    pub upstream_active_or_submitted: Option<bool>,
+    pub upstream_succeeded_unclosed: Option<bool>,
+    pub has_live_settlement_producer: Option<bool>,
+    pub availability: UpstreamProducerAvailability,
+}
+
+// @table:decisions object=UpstreamProducerAvailability module=dag_sched_op
+pub const UPSTREAM_PRODUCER_AVAILABILITY_TABLE: &[UpstreamProducerAvailabilityRule] = &[
+    UpstreamProducerAvailabilityRule {
+        upstream_exists: false,
+        upstream_archived: None,
+        upstream_failed_or_stopped: None,
+        upstream_active_or_submitted: None,
+        upstream_succeeded_unclosed: None,
+        has_live_settlement_producer: None,
+        availability: UpstreamProducerAvailability::NoFutureProducer,
+    },
+    UpstreamProducerAvailabilityRule {
+        upstream_exists: true,
+        upstream_archived: Some(true),
+        upstream_failed_or_stopped: None,
+        upstream_active_or_submitted: None,
+        upstream_succeeded_unclosed: None,
+        has_live_settlement_producer: None,
+        availability: UpstreamProducerAvailability::NoFutureProducer,
+    },
+    UpstreamProducerAvailabilityRule {
+        upstream_exists: true,
+        upstream_archived: Some(false),
+        upstream_failed_or_stopped: Some(true),
+        upstream_active_or_submitted: None,
+        upstream_succeeded_unclosed: None,
+        has_live_settlement_producer: None,
+        availability: UpstreamProducerAvailability::NoFutureProducer,
+    },
+    UpstreamProducerAvailabilityRule {
+        upstream_exists: true,
+        upstream_archived: Some(false),
+        upstream_failed_or_stopped: Some(false),
+        upstream_active_or_submitted: Some(true),
+        upstream_succeeded_unclosed: None,
+        has_live_settlement_producer: None,
+        availability: UpstreamProducerAvailability::ActiveOrPendingExecution,
+    },
+    UpstreamProducerAvailabilityRule {
+        upstream_exists: true,
+        upstream_archived: Some(false),
+        upstream_failed_or_stopped: Some(false),
+        upstream_active_or_submitted: Some(false),
+        upstream_succeeded_unclosed: Some(true),
+        has_live_settlement_producer: None,
+        availability: UpstreamProducerAvailability::ExpectedFutureProducer,
+    },
+    UpstreamProducerAvailabilityRule {
+        upstream_exists: true,
+        upstream_archived: Some(false),
+        upstream_failed_or_stopped: Some(false),
+        upstream_active_or_submitted: Some(false),
+        upstream_succeeded_unclosed: Some(false),
+        has_live_settlement_producer: Some(true),
+        availability: UpstreamProducerAvailability::ExpectedFutureProducer,
+    },
+    UpstreamProducerAvailabilityRule {
+        upstream_exists: true,
+        upstream_archived: Some(false),
+        upstream_failed_or_stopped: Some(false),
+        upstream_active_or_submitted: Some(false),
+        upstream_succeeded_unclosed: Some(false),
+        has_live_settlement_producer: Some(false),
+        availability: UpstreamProducerAvailability::NoFutureProducer,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DependencyWaitEdgeRule {
+    pub requirement: Option<ha_types::DependencyRequirement>,
+    pub base_readiness: DependencyReadiness,
+    pub producer_availability: Option<UpstreamProducerAvailability>,
+    pub readiness: DependencyReadiness,
+    pub wait_reason: DependencyWaitReason,
+    pub retain_wait_graph_edge: bool,
+    pub requires_explicit_failure_recovery: bool,
+}
+
+// @table:decisions object=DependencyWaitEdge module=dag_sched_op
+pub const DEPENDENCY_WAIT_EDGE_TABLE: &[DependencyWaitEdgeRule] = &[
+    DependencyWaitEdgeRule {
+        requirement: None,
+        base_readiness: DependencyReadiness::Satisfied,
+        producer_availability: None,
+        readiness: DependencyReadiness::Satisfied,
+        wait_reason: DependencyWaitReason::None,
+        retain_wait_graph_edge: false,
+        requires_explicit_failure_recovery: false,
+    },
+    DependencyWaitEdgeRule {
+        requirement: None,
+        base_readiness: DependencyReadiness::Failed,
+        producer_availability: None,
+        readiness: DependencyReadiness::Failed,
+        wait_reason: DependencyWaitReason::UpstreamFailedOrStopped,
+        retain_wait_graph_edge: false,
+        requires_explicit_failure_recovery: true,
+    },
+    DependencyWaitEdgeRule {
+        requirement: Some(ha_types::DependencyRequirement::Submitted),
+        base_readiness: DependencyReadiness::Waiting,
+        producer_availability: Some(UpstreamProducerAvailability::ActiveOrPendingExecution),
+        readiness: DependencyReadiness::Waiting,
+        wait_reason: DependencyWaitReason::AwaitingUpstreamSubmission,
+        retain_wait_graph_edge: true,
+        requires_explicit_failure_recovery: false,
+    },
+    DependencyWaitEdgeRule {
+        requirement: Some(ha_types::DependencyRequirement::Submitted),
+        base_readiness: DependencyReadiness::Waiting,
+        producer_availability: Some(UpstreamProducerAvailability::ExpectedFutureProducer),
+        readiness: DependencyReadiness::Waiting,
+        wait_reason: DependencyWaitReason::AwaitingUpstreamSubmission,
+        retain_wait_graph_edge: true,
+        requires_explicit_failure_recovery: false,
+    },
+    DependencyWaitEdgeRule {
+        requirement: Some(ha_types::DependencyRequirement::LegacySuccess),
+        base_readiness: DependencyReadiness::Waiting,
+        producer_availability: Some(UpstreamProducerAvailability::ActiveOrPendingExecution),
+        readiness: DependencyReadiness::Waiting,
+        wait_reason: DependencyWaitReason::AwaitingManagerAcceptance,
+        retain_wait_graph_edge: true,
+        requires_explicit_failure_recovery: false,
+    },
+    DependencyWaitEdgeRule {
+        requirement: Some(ha_types::DependencyRequirement::LegacySuccess),
+        base_readiness: DependencyReadiness::Waiting,
+        producer_availability: Some(UpstreamProducerAvailability::ExpectedFutureProducer),
+        readiness: DependencyReadiness::Waiting,
+        wait_reason: DependencyWaitReason::AwaitingManagerAcceptance,
+        retain_wait_graph_edge: true,
+        requires_explicit_failure_recovery: false,
+    },
+    DependencyWaitEdgeRule {
+        requirement: Some(ha_types::DependencyRequirement::Accepted),
+        base_readiness: DependencyReadiness::Waiting,
+        producer_availability: Some(UpstreamProducerAvailability::ActiveOrPendingExecution),
+        readiness: DependencyReadiness::Waiting,
+        wait_reason: DependencyWaitReason::AwaitingManagerAcceptance,
+        retain_wait_graph_edge: true,
+        requires_explicit_failure_recovery: false,
+    },
+    DependencyWaitEdgeRule {
+        requirement: Some(ha_types::DependencyRequirement::Accepted),
+        base_readiness: DependencyReadiness::Waiting,
+        producer_availability: Some(UpstreamProducerAvailability::ExpectedFutureProducer),
+        readiness: DependencyReadiness::Waiting,
+        wait_reason: DependencyWaitReason::AwaitingManagerAcceptance,
+        retain_wait_graph_edge: true,
+        requires_explicit_failure_recovery: false,
+    },
+    DependencyWaitEdgeRule {
+        requirement: Some(ha_types::DependencyRequirement::Verified),
+        base_readiness: DependencyReadiness::Waiting,
+        producer_availability: Some(UpstreamProducerAvailability::ActiveOrPendingExecution),
+        readiness: DependencyReadiness::Waiting,
+        wait_reason: DependencyWaitReason::AwaitingVerifiedClosure,
+        retain_wait_graph_edge: true,
+        requires_explicit_failure_recovery: false,
+    },
+    DependencyWaitEdgeRule {
+        requirement: Some(ha_types::DependencyRequirement::Verified),
+        base_readiness: DependencyReadiness::Waiting,
+        producer_availability: Some(UpstreamProducerAvailability::ExpectedFutureProducer),
+        readiness: DependencyReadiness::Waiting,
+        wait_reason: DependencyWaitReason::AwaitingVerifiedClosure,
+        retain_wait_graph_edge: true,
+        requires_explicit_failure_recovery: false,
+    },
+    DependencyWaitEdgeRule {
+        requirement: None,
+        base_readiness: DependencyReadiness::Waiting,
+        producer_availability: Some(UpstreamProducerAvailability::NoFutureProducer),
+        readiness: DependencyReadiness::Failed,
+        wait_reason: DependencyWaitReason::UpstreamTerminalWithoutProducer,
+        retain_wait_graph_edge: false,
+        requires_explicit_failure_recovery: true,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DependencyRecoveryOwnerRule {
+    pub has_upstream_manager: bool,
+    pub has_downstream_manager: Option<bool>,
+    pub owner_kind: DependencyRecoveryOwnerKind,
+}
+
+// @table:decisions object=DependencyRecoveryOwner module=dag_sched_op
+pub const DEPENDENCY_RECOVERY_OWNER_TABLE: &[DependencyRecoveryOwnerRule] = &[
+    DependencyRecoveryOwnerRule {
+        has_upstream_manager: true,
+        has_downstream_manager: None,
+        owner_kind: DependencyRecoveryOwnerKind::UpstreamManager,
+    },
+    DependencyRecoveryOwnerRule {
+        has_upstream_manager: false,
+        has_downstream_manager: Some(true),
+        owner_kind: DependencyRecoveryOwnerKind::DownstreamManager,
+    },
+    DependencyRecoveryOwnerRule {
+        has_upstream_manager: false,
+        has_downstream_manager: Some(false),
+        owner_kind: DependencyRecoveryOwnerKind::TaskOwner,
+    },
+];
+
+fn opt_eq<T: Copy + Eq>(rule: Option<T>, actual: T) -> bool {
+    rule.map_or(true, |expected| expected == actual)
+}
+
+fn classify_dependency_milestone(prerequisite: &TaskSnapshot) -> Result<DependencyMilestone, String> {
     let succeeded = prerequisite.status == TaskStatus::Succeeded;
     let failed = matches!(prerequisite.status, TaskStatus::Failed | TaskStatus::Stopped);
     let submitted = prerequisite.status == TaskStatus::ReadyForReview;
@@ -154,30 +407,252 @@ pub fn dependency_edge_readiness(
         verified,
         failed,
     };
-    let milestone = routecodex_v3_fsm::ordered(DEPENDENCY_MILESTONE_TABLE, |rule| {
-        milestone_facts.matches(rule.fact)
-    })
-    .map(|rule| rule.op)
-    .expect("dependency milestone table must cover every normalized fact set");
-    routecodex_v3_fsm::select(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
+    let refs: Vec<&DependencyMilestoneRule> = DEPENDENCY_MILESTONE_TABLE.iter().collect();
+    let mut matched = appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |rule| milestone_facts.matches(rule.fact),
+        |rule| Ok(rule.op),
+    )
+    .map_err(|code| format!("DEPENDENCY_MILESTONE_TABLE error: {code}"))?;
+    matched
+        .pop()
+        .ok_or_else(|| "DEPENDENCY_MILESTONE_TABLE has no matching rule".to_string())
+}
+
+/// Evaluates base dependency readiness via `DEPENDENCY_MILESTONE_TABLE` and
+/// `DEPENDENCY_EDGE_READINESS_TABLE` through `appsdk_table_engine`.
+pub fn try_dependency_edge_readiness(
+    prerequisite: &TaskSnapshot,
+    requirement: ha_types::DependencyRequirement,
+) -> Result<(DependencyMilestone, DependencyReadiness), String> {
+    let milestone = classify_dependency_milestone(prerequisite)?;
+    let rule = appsdk_table_engine::find_rule(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
         rule.state == requirement && rule.fact == milestone
     })
-    .map(|rule| rule.op)
-    .expect("dependency readiness table must define every requirement and milestone")
+    .map_err(|code| format!("DEPENDENCY_EDGE_READINESS_TABLE rule conflict: {code}"))?
+    .ok_or_else(|| {
+        format!(
+            "DEPENDENCY_EDGE_READINESS_TABLE missing rule for ({requirement:?}, {milestone:?})"
+        )
+    })?;
+    Ok((milestone, rule.op))
+}
+
+/// Applies one edge's declared completion requirement to the upstream Journal projection.
+pub fn dependency_edge_readiness(
+    prerequisite: &TaskSnapshot,
+    requirement: ha_types::DependencyRequirement,
+) -> DependencyReadiness {
+    try_dependency_edge_readiness(prerequisite, requirement)
+        .expect("dependency readiness table must define every requirement and milestone uniquely")
+        .1
+}
+
+/// Single authoritative evaluation of a dependency edge shared by the Wait-For Graph,
+/// queue scheduler, DAG summary, and manager scope diagnosis.
+pub fn evaluate_dependency_wait_edge_with_tables(
+    prerequisite: Option<&TaskSnapshot>,
+    requirement: ha_types::DependencyRequirement,
+    existing: &HashMap<String, TaskSnapshot>,
+    producer_rules: &[UpstreamProducerAvailabilityRule],
+    edge_rules: &[DependencyWaitEdgeRule],
+) -> Result<DependencyWaitEdgePlan, String> {
+    let (milestone, base_readiness, exists, archived, failed_or_stopped, active_or_submitted, succeeded_unclosed, has_live_settlement_producer) =
+        match prerequisite {
+            None => (
+                DependencyMilestone::Failed,
+                DependencyReadiness::Failed,
+                false,
+                false,
+                true,
+                false,
+                false,
+                false,
+            ),
+            Some(dep) => {
+                let (milestone, base_readiness) = try_dependency_edge_readiness(dep, requirement)?;
+                let failed_or_stopped =
+                    matches!(dep.status, TaskStatus::Failed | TaskStatus::Stopped);
+                let active_or_submitted = !dep.status.is_terminal();
+                let succeeded_unclosed =
+                    dep.status == TaskStatus::Succeeded && dep.stage != Some(TaskStage::Closed);
+                let has_live_settlement_producer = !dep.archived
+                    && existing.values().any(|child| {
+                        !child.archived
+                            && child.stage != Some(TaskStage::Closed)
+                            && !child.status.is_terminal()
+                            && child.parent_task_id.as_deref() == Some(dep.task_id.as_str())
+                            && matches!(
+                                child.subagent_role,
+                                Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+                            )
+                    });
+                (
+                    milestone,
+                    base_readiness,
+                    true,
+                    dep.archived,
+                    failed_or_stopped,
+                    active_or_submitted,
+                    succeeded_unclosed,
+                    has_live_settlement_producer,
+                )
+            }
+        };
+
+    let producer_row = appsdk_table_engine::find_rule(producer_rules, |r| {
+        r.upstream_exists == exists
+            && opt_eq(r.upstream_archived, archived)
+            && opt_eq(r.upstream_failed_or_stopped, failed_or_stopped)
+            && opt_eq(r.upstream_active_or_submitted, active_or_submitted)
+            && opt_eq(r.upstream_succeeded_unclosed, succeeded_unclosed)
+            && opt_eq(r.has_live_settlement_producer, has_live_settlement_producer)
+    })
+    .map_err(|code| format!("UPSTREAM_PRODUCER_AVAILABILITY_TABLE rule conflict: {code}"))?
+    .ok_or_else(|| {
+        "UPSTREAM_PRODUCER_AVAILABILITY_TABLE has no matching rule (TABLE_NO_MATCH)".to_string()
+    })?;
+
+    let edge_row = appsdk_table_engine::find_rule(edge_rules, |r| {
+        opt_eq(r.requirement, requirement)
+            && r.base_readiness == base_readiness
+            && opt_eq(r.producer_availability, producer_row.availability)
+    })
+    .map_err(|code| format!("DEPENDENCY_WAIT_EDGE_TABLE rule conflict: {code}"))?
+    .ok_or_else(|| "DEPENDENCY_WAIT_EDGE_TABLE has no matching rule (TABLE_NO_MATCH)".to_string())?;
+
+    Ok(DependencyWaitEdgePlan {
+        requirement,
+        milestone,
+        readiness: edge_row.readiness,
+        wait_reason: edge_row.wait_reason,
+        producer_availability: producer_row.availability,
+        retain_wait_graph_edge: edge_row.retain_wait_graph_edge,
+        requires_explicit_failure_recovery: edge_row.requires_explicit_failure_recovery,
+    })
+}
+
+pub fn evaluate_dependency_wait_edge_in_scope(
+    prerequisite: Option<&TaskSnapshot>,
+    requirement: ha_types::DependencyRequirement,
+    existing: &HashMap<String, TaskSnapshot>,
+) -> Result<DependencyWaitEdgePlan, String> {
+    evaluate_dependency_wait_edge_with_tables(
+        prerequisite,
+        requirement,
+        existing,
+        UPSTREAM_PRODUCER_AVAILABILITY_TABLE,
+        DEPENDENCY_WAIT_EDGE_TABLE,
+    )
+}
+
+pub fn resolve_dependency_recovery_owner(
+    upstream: Option<&TaskSnapshot>,
+    downstream: &TaskSnapshot,
+) -> Result<(DependencyRecoveryOwnerKind, String), String> {
+    let upstream_mgr = upstream
+        .and_then(|u| u.manager_id.as_deref().or(u.creator_id.as_deref()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let downstream_mgr = downstream
+        .manager_id
+        .as_deref()
+        .or(downstream.creator_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let row = appsdk_table_engine::find_rule(DEPENDENCY_RECOVERY_OWNER_TABLE, |r| {
+        r.has_upstream_manager == upstream_mgr.is_some()
+            && opt_eq(r.has_downstream_manager, downstream_mgr.is_some())
+    })
+    .map_err(|code| format!("DEPENDENCY_RECOVERY_OWNER_TABLE rule conflict: {code}"))?
+    .ok_or_else(|| "DEPENDENCY_RECOVERY_OWNER_TABLE has no matching rule".to_string())?;
+    let owner_key = match row.owner_kind {
+        DependencyRecoveryOwnerKind::UpstreamManager => upstream_mgr.unwrap().to_string(),
+        DependencyRecoveryOwnerKind::DownstreamManager => downstream_mgr.unwrap().to_string(),
+        DependencyRecoveryOwnerKind::TaskOwner => downstream
+            .current_owner
+            .clone()
+            .or_else(|| downstream.agent_key.clone())
+            .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
+    };
+    Ok((row.owner_kind, owner_key))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitGraphEdgeKind {
+    ExplicitDependency(DependencyWaitReason),
+    ParentAwaitsChild,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveWaitGraphEdge<'a> {
+    pub waiter: &'a str,
+    pub target: &'a str,
+    pub kind: WaitGraphEdgeKind,
+}
+
+/// Collects active Wait-For Graph edges using `DEPENDENCY_WAIT_EDGE_TABLE` so wait-graph edge
+/// retention and queue scheduling share the exact same satisfaction/waiting semantics.
+/// In particular, `Succeeded` without `Accepted`/`Verified` is NEVER dropped prematurely by
+/// `status.is_terminal()`.
+pub fn collect_active_wait_graph_edges<'a>(
+    existing: &'a HashMap<String, TaskSnapshot>,
+) -> Result<Vec<ActiveWaitGraphEdge<'a>>, String> {
+    let mut edges = Vec::new();
+    for (id, snap) in existing {
+        if snap.archived || snap.stage == Some(TaskStage::Closed) {
+            continue;
+        }
+        if !snap.status.is_terminal() {
+            for dep in &snap.depends_on {
+                if let Some(dep_snap) = existing.get(dep) {
+                    let req = snap
+                        .dependency_requirements
+                        .get(dep)
+                        .copied()
+                        .unwrap_or_default();
+                    let plan = evaluate_dependency_wait_edge_in_scope(Some(dep_snap), req, existing)?;
+                    if plan.retain_wait_graph_edge {
+                        edges.push(ActiveWaitGraphEdge {
+                            waiter: id.as_str(),
+                            target: dep.as_str(),
+                            kind: WaitGraphEdgeKind::ExplicitDependency(plan.wait_reason),
+                        });
+                    }
+                }
+            }
+        }
+        // An unclosed child that is still executing/submitted OR accepted-but-unverified
+        // holds a reverse acceptance wait edge from its open parent (`Parent -> Child`).
+        let child_holds_parent_wait = !snap.status.is_terminal()
+            || (snap.status == TaskStatus::Succeeded
+                && snap.delivery_outcome != Some(ha_types::DeliveryOutcome::VerifiedDelivered));
+        if child_holds_parent_wait {
+            if let Some(pid) = snap
+                .parent_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(parent_snap) = existing.get(pid) {
+                    if !parent_snap.archived && parent_snap.stage != Some(TaskStage::Closed) {
+                        edges.push(ActiveWaitGraphEdge {
+                            waiter: pid,
+                            target: id.as_str(),
+                            kind: WaitGraphEdgeKind::ParentAwaitsChild,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(edges)
 }
 
 /// Unified pre-creation Wait-For Graph admission check (Contract 4 / Direction A Responsibility 7):
-/// Unifies THREE execution/acceptance wait edges into one directed Wait-For Graph (`A -> B` means `A` waits on `B`):
-/// 1. Explicit execution dependency edges: `T -> dep` for every `dep` in `T.depends_on` (including
-///    `deliveryMode="queue"` order dependencies already lowered into `depends_on`) on non-archived,
-///    non-closed, non-terminal tasks, plus `new_task_id -> depends_on`.
-/// 2. Reverse parent-acceptance wait edges: `Parent -> Child` for every non-archived, non-closed `Parent`
-///    and every non-archived, non-closed, non-terminal `Child` (`Parent` cannot settle/close while `Child`
-///    is in flight), plus `parent_task_id -> new_task_id`.
-/// 3. Self-loop and missing-target guards on `depends_on`.
-///
-/// Rejects any mutual wait cycle (1-hop `Child dependsOn Parent`, N-hop `Child dependsOn Ancestor`,
-/// `queue` `afterTaskId` pointing to `Parent`/`Ancestor`, or general multi-task cycle) BEFORE task creation.
+/// Uses `collect_active_wait_graph_edges` (`DEPENDENCY_WAIT_EDGE_TABLE`) so wait-graph edge
+/// retention matches scheduler dependency readiness identically.
 pub fn validate_task_wait_graph_admission(
     new_task_id: &str,
     parent_task_id: Option<&str>,
@@ -207,30 +682,8 @@ pub fn validate_task_wait_graph_admission(
     }
 
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (id, snap) in existing {
-        if snap.archived || snap.stage == Some(TaskStage::Closed) {
-            continue;
-        }
-        if !snap.status.is_terminal() {
-            for dep in &snap.depends_on {
-                if let Some(dep_snap) = existing.get(dep) {
-                    if !dep_snap.archived
-                        && dep_snap.stage != Some(TaskStage::Closed)
-                        && !dep_snap.status.is_terminal()
-                    {
-                        adj.entry(id.as_str()).or_default().push(dep.as_str());
-                    }
-                }
-            }
-            // Active child holds a reverse acceptance wait edge from its open parent (`Parent -> Child`)
-            if let Some(pid) = snap.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(parent_snap) = existing.get(pid) {
-                    if !parent_snap.archived && parent_snap.stage != Some(TaskStage::Closed) {
-                        adj.entry(pid).or_default().push(id.as_str());
-                    }
-                }
-            }
-        }
+    for edge in collect_active_wait_graph_edges(existing)? {
+        adj.entry(edge.waiter).or_default().push(edge.target);
     }
 
     let candidate_id = if tid.is_empty() { "__candidate_new_task__" } else { tid };
@@ -361,8 +814,12 @@ pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &H
             let failed_deps: Vec<String> = snap
                 .depends_on
                 .iter()
-                .filter(|d| tasks.get(*d).map(|dep| dependency_edge_readiness(dep,
-                    snap.dependency_requirements.get(*d).copied().unwrap_or_default()) == DependencyReadiness::Failed).unwrap_or(true))
+                .filter(|d| {
+                    let req = snap.dependency_requirements.get(*d).copied().unwrap_or_default();
+                    evaluate_dependency_wait_edge_in_scope(tasks.get(*d), req, tasks)
+                        .map(|plan| plan.readiness == DependencyReadiness::Failed)
+                        .unwrap_or(true)
+                })
                 .cloned()
                 .collect();
             if !failed_deps.is_empty() {
@@ -374,10 +831,9 @@ pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &H
                 continue;
             }
             let deps_ok = snap.depends_on.iter().all(|d| {
-                tasks
-                    .get(d)
-                    .map(|dep| dependency_edge_readiness(dep,
-                        snap.dependency_requirements.get(d).copied().unwrap_or_default()) == DependencyReadiness::Satisfied)
+                let req = snap.dependency_requirements.get(d).copied().unwrap_or_default();
+                evaluate_dependency_wait_edge_in_scope(tasks.get(d), req, tasks)
+                    .map(|plan| plan.readiness == DependencyReadiness::Satisfied)
                     .unwrap_or(false)
             });
             if deps_ok {
@@ -558,32 +1014,56 @@ pub fn diagnose_manager_scope(
             });
         }
 
-        // Upstream failure block check for queued/created/stopped tasks
-        let failed_deps: Vec<String> = snap
+        // Upstream failure / dead-producer block check for queued/created/stopped tasks
+        let failed_dep_plans: Vec<(String, DependencyWaitReason, String)> = snap
             .depends_on
             .iter()
-            .filter(|d| {
-                tasks
-                    .get(*d)
-                    .map(|dep| dependency_edge_readiness(
-                        dep,
-                        snap.dependency_requirements.get(*d).copied().unwrap_or_default(),
-                    ) == DependencyReadiness::Failed)
-                    .unwrap_or(true)
+            .filter_map(|d| {
+                let req = snap.dependency_requirements.get(d).copied().unwrap_or_default();
+                let dep_opt = tasks.get(d);
+                let plan = evaluate_dependency_wait_edge_in_scope(dep_opt, req, tasks).ok()?;
+                if plan.readiness == DependencyReadiness::Failed {
+                    let owner = resolve_dependency_recovery_owner(dep_opt, snap)
+                        .map(|(_, k)| k)
+                        .unwrap_or_else(|_| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                    Some((d.clone(), plan.wait_reason, owner))
+                } else {
+                    None
+                }
             })
-            .cloned()
             .collect();
-        if !failed_deps.is_empty()
+        if !failed_dep_plans.is_empty()
             && matches!(snap.status, TaskStatus::Created | TaskStatus::Queued | TaskStatus::Stopped)
         {
+            let failed_deps: Vec<String> = failed_dep_plans.iter().map(|(id, _, _)| id.clone()).collect();
+            let has_dead_producer = failed_dep_plans
+                .iter()
+                .any(|(_, reason, _)| *reason == DependencyWaitReason::UpstreamTerminalWithoutProducer);
+            let recovery_owners: Vec<String> = failed_dep_plans
+                .iter()
+                .map(|(_, _, owner)| owner.clone())
+                .collect();
             anomalies.push(ScopeTaskAnomaly {
                 task_id: snap.task_id.clone(),
                 title: snap.title.clone(),
                 status: snap.status,
-                kind: "blocked_by_failed_upstream".into(),
-                reason: format!("前置依赖任务异常/失败：{}", failed_deps.join(", ")),
+                kind: if has_dead_producer {
+                    "blocked_by_unrecoverable_upstream".into()
+                } else {
+                    "blocked_by_failed_upstream".into()
+                },
+                reason: if has_dead_producer {
+                    format!(
+                        "前置依赖已终结且无后续事实生产者（{}），恢复责任人：{}",
+                        failed_deps.join(", "),
+                        recovery_owners.join(", ")
+                    )
+                } else {
+                    format!("前置依赖任务异常/失败：{}", failed_deps.join(", "))
+                },
                 recommended_action: format!(
-                    "先修复或重试前置任务 {}，或关闭受阻下游 task.close(taskId=\"{}\")",
+                    "由责任人（{}）重开/补齐前置任务 {}，或关闭受阻下游 task.close(taskId=\"{}\")",
+                    recovery_owners.join(", "),
                     failed_deps.join(", "),
                     snap.task_id
                 ),
@@ -598,10 +1078,9 @@ pub fn diagnose_manager_scope(
         ) || (snap.status == TaskStatus::Running && !is_active && !is_queued);
         if is_runnable_status && !is_active {
             let deps_ok = snap.depends_on.iter().all(|d| {
-                tasks
-                    .get(d)
-                    .map(|dep| dependency_edge_readiness(dep,
-                        snap.dependency_requirements.get(d).copied().unwrap_or_default()) == DependencyReadiness::Satisfied)
+                let req = snap.dependency_requirements.get(d).copied().unwrap_or_default();
+                evaluate_dependency_wait_edge_in_scope(tasks.get(d), req, tasks)
+                    .map(|plan| plan.readiness == DependencyReadiness::Satisfied)
                     .unwrap_or(false)
             });
             if deps_ok {
@@ -878,5 +1357,245 @@ mod tests {
         tasks.insert(prerequisite.task_id.clone(), prerequisite);
         tasks.insert(downstream.task_id.clone(), downstream.clone());
         assert!(summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
+    }
+
+    #[test]
+    fn wait_edge_and_producer_tables_cover_every_combination_uniquely() {
+        for exists in [false, true] {
+            for archived in [false, true] {
+                for failed in [false, true] {
+                    for active in [false, true] {
+                        for unclosed in [false, true] {
+                            for live_producer in [false, true] {
+                                let row = appsdk_table_engine::find_rule(
+                                    UPSTREAM_PRODUCER_AVAILABILITY_TABLE,
+                                    |r| {
+                                        r.upstream_exists == exists
+                                            && opt_eq(r.upstream_archived, archived)
+                                            && opt_eq(r.upstream_failed_or_stopped, failed)
+                                            && opt_eq(r.upstream_active_or_submitted, active)
+                                            && opt_eq(r.upstream_succeeded_unclosed, unclosed)
+                                            && opt_eq(r.has_live_settlement_producer, live_producer)
+                                    },
+                                )
+                                .expect("UPSTREAM_PRODUCER_AVAILABILITY_TABLE must be unambiguous");
+                                assert!(
+                                    row.is_some(),
+                                    "missing producer row for ({exists},{archived},{failed},{active},{unclosed},{live_producer})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for req in [
+            ha_types::DependencyRequirement::Submitted,
+            ha_types::DependencyRequirement::Accepted,
+            ha_types::DependencyRequirement::Verified,
+            ha_types::DependencyRequirement::LegacySuccess,
+        ] {
+            for readiness in [
+                DependencyReadiness::Waiting,
+                DependencyReadiness::Satisfied,
+                DependencyReadiness::Failed,
+            ] {
+                for avail in [
+                    UpstreamProducerAvailability::ActiveOrPendingExecution,
+                    UpstreamProducerAvailability::ExpectedFutureProducer,
+                    UpstreamProducerAvailability::NoFutureProducer,
+                ] {
+                    let row = appsdk_table_engine::find_rule(DEPENDENCY_WAIT_EDGE_TABLE, |r| {
+                        opt_eq(r.requirement, req)
+                            && r.base_readiness == readiness
+                            && opt_eq(r.producer_availability, avail)
+                    })
+                    .expect("DEPENDENCY_WAIT_EDGE_TABLE must be unambiguous");
+                    assert!(
+                        row.is_some(),
+                        "missing wait-edge row for ({req:?}, {readiness:?}, {avail:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn succeeded_awaiting_verified_retains_wait_graph_edge_and_catches_cycle() {
+        let mut upstream = make_task(
+            "t-accepted-unverified",
+            TaskStatus::Succeeded,
+            Some(TaskStage::Executing),
+        );
+        upstream.accepted_delivery_event_id = Some("ev-1".into());
+        upstream.accepted_delivery_version = Some(1);
+        upstream.delivery_outcome = Some(ha_types::DeliveryOutcome::ExecutedPendingReview);
+        upstream.manager_id = Some("proj:implicit".into());
+
+        let mut reviewer = make_task(
+            "t-reviewer",
+            TaskStatus::Running,
+            Some(TaskStage::Executing),
+        );
+        reviewer.parent_task_id = Some(upstream.task_id.clone());
+        reviewer.subagent_role = Some(ha_types::SubagentRole::Reviewer);
+
+        let mut downstream = make_task(
+            "t-wait-verified",
+            TaskStatus::Queued,
+            Some(TaskStage::Executing),
+        );
+        downstream.depends_on = vec![upstream.task_id.clone()];
+        downstream.dependency_requirements.insert(
+            upstream.task_id.clone(),
+            ha_types::DependencyRequirement::Verified,
+        );
+
+        let tasks = HashMap::from([
+            (upstream.task_id.clone(), upstream.clone()),
+            (reviewer.task_id.clone(), reviewer.clone()),
+            (downstream.task_id.clone(), downstream.clone()),
+        ]);
+
+        let plan = evaluate_dependency_wait_edge_in_scope(
+            Some(&upstream),
+            ha_types::DependencyRequirement::Verified,
+            &tasks,
+        )
+        .unwrap();
+        assert_eq!(plan.readiness, DependencyReadiness::Waiting);
+        assert_eq!(plan.wait_reason, DependencyWaitReason::AwaitingVerifiedClosure);
+        assert_eq!(
+            plan.producer_availability,
+            UpstreamProducerAvailability::ExpectedFutureProducer
+        );
+        assert!(
+            plan.retain_wait_graph_edge,
+            "Succeeded without Verified MUST retain its Wait-For Graph edge"
+        );
+
+        let active_edges = collect_active_wait_graph_edges(&tasks).unwrap();
+        assert!(
+            active_edges.iter().any(|e| {
+                e.waiter == downstream.task_id
+                    && e.target == upstream.task_id
+                    && e.kind
+                        == WaitGraphEdgeKind::ExplicitDependency(
+                            DependencyWaitReason::AwaitingVerifiedClosure
+                        )
+            }),
+            "wait graph must retain downstream -> Succeeded(unverified) edge: {active_edges:?}"
+        );
+
+        // Creating a child of the active Reviewer that depends on `t-wait-verified` closes the cycle:
+        // t-rev-child -> t-wait-verified -> t-accepted-unverified -> t-reviewer -> t-rev-child
+        let cycle = validate_task_wait_graph_admission(
+            "t-rev-child",
+            Some(&reviewer.task_id),
+            &[downstream.task_id.clone()],
+            &tasks,
+        );
+        assert!(
+            cycle.is_err(),
+            "cycle through Succeeded-awaiting-Verified upstream MUST be rejected"
+        );
+    }
+
+    #[test]
+    fn dead_producer_terminal_upstream_fails_explicitly_with_recovery_owner() {
+        let mut upstream = make_task(
+            "t-closed-unverified",
+            TaskStatus::Succeeded,
+            Some(TaskStage::Closed),
+        );
+        upstream.delivery_outcome = Some(ha_types::DeliveryOutcome::InvestigatedOnly);
+        upstream.manager_id = Some("proj:implicit".into());
+
+        let mut downstream = make_task(
+            "t-blocked-by-dead-producer",
+            TaskStatus::Queued,
+            Some(TaskStage::Executing),
+        );
+        downstream.depends_on = vec![upstream.task_id.clone()];
+        downstream.dependency_requirements.insert(
+            upstream.task_id.clone(),
+            ha_types::DependencyRequirement::Verified,
+        );
+        downstream.manager_id = Some("proj:explicit".into());
+
+        let tasks = HashMap::from([
+            (upstream.task_id.clone(), upstream.clone()),
+            (downstream.task_id.clone(), downstream.clone()),
+        ]);
+
+        let plan = evaluate_dependency_wait_edge_in_scope(
+            Some(&upstream),
+            ha_types::DependencyRequirement::Verified,
+            &tasks,
+        )
+        .unwrap();
+        assert_eq!(plan.readiness, DependencyReadiness::Failed);
+        assert_eq!(
+            plan.wait_reason,
+            DependencyWaitReason::UpstreamTerminalWithoutProducer
+        );
+        assert_eq!(
+            plan.producer_availability,
+            UpstreamProducerAvailability::NoFutureProducer
+        );
+        assert!(!plan.retain_wait_graph_edge);
+        assert!(plan.requires_explicit_failure_recovery);
+
+        let (owner_kind, owner_key) =
+            resolve_dependency_recovery_owner(Some(&upstream), &downstream).unwrap();
+        assert_eq!(owner_kind, DependencyRecoveryOwnerKind::UpstreamManager);
+        assert_eq!(owner_key, "proj:implicit");
+
+        let summary = summarize_dag_state(&tasks, &HashSet::new());
+        assert!(!summary.ready_ids.contains(&downstream.task_id));
+        assert!(summary
+            .blocked_by_failure
+            .iter()
+            .any(|b| b.task_id == downstream.task_id && b.failed_deps == vec![upstream.task_id.clone()]));
+
+        let diag = diagnose_manager_scope(&tasks, &HashSet::new(), &HashSet::new(), 2);
+        assert!(diag.anomalies.iter().any(|a| {
+            a.task_id == downstream.task_id
+                && a.kind == "blocked_by_unrecoverable_upstream"
+                && a.reason.contains("proj:implicit")
+        }));
+    }
+
+    #[test]
+    fn wait_edge_table_rejects_ambiguous_rule_conflict_explicitly() {
+        let upstream = make_task(
+            "t-running",
+            TaskStatus::Running,
+            Some(TaskStage::Executing),
+        );
+        let tasks = HashMap::from([(upstream.task_id.clone(), upstream.clone())]);
+        let mut conflicting_edges = DEPENDENCY_WAIT_EDGE_TABLE.to_vec();
+        conflicting_edges.push(DependencyWaitEdgeRule {
+            requirement: Some(ha_types::DependencyRequirement::Verified),
+            base_readiness: DependencyReadiness::Waiting,
+            producer_availability: Some(UpstreamProducerAvailability::ActiveOrPendingExecution),
+            readiness: DependencyReadiness::Failed,
+            wait_reason: DependencyWaitReason::UpstreamTerminalWithoutProducer,
+            retain_wait_graph_edge: false,
+            requires_explicit_failure_recovery: true,
+        });
+        let err = evaluate_dependency_wait_edge_with_tables(
+            Some(&upstream),
+            ha_types::DependencyRequirement::Verified,
+            &tasks,
+            UPSTREAM_PRODUCER_AVAILABILITY_TABLE,
+            &conflicting_edges,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("TABLE_RULE_AMBIGUOUS"),
+            "conflicting wait-edge table must return explicit ambiguity error: {err}"
+        );
     }
 }

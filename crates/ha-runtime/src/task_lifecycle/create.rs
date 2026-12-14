@@ -758,7 +758,9 @@ impl KernelRuntime {
                     }
                     ha_operators::fsm::TaskCreateNode::RouteSession => {
                         let inp = ctx.input.as_ref().expect("input present");
-                        if auto_dispatch && inp.subagent_role.is_none() {
+                        // Tasks with explicit `depends_on` MUST persist as dedicated waiting tasks
+                        // rather than reusing an already-live session that would drop dependencies.
+                        if auto_dispatch && inp.subagent_role.is_none() && inp.depends_on.is_empty() {
                             let raw_target_key = inp
                                 .agent_key
                                 .as_deref()

@@ -253,7 +253,12 @@ impl KernelRuntime {
                 if st.queue.is_empty() {
                     (None, Vec::new(), Vec::new())
                 } else {
-                    let mut failed_dep_blocks: Vec<(String, Vec<String>, String)> = Vec::new();
+                    let mut failed_dep_blocks: Vec<(
+                        String,
+                        Vec<String>,
+                        bool,
+                        String,
+                    )> = Vec::new();
                     let mut preempt_bg_ids: Vec<String> = Vec::new();
                     let mut scored_candidates: Vec<(usize, usize)> = Vec::new();
                     for (idx, tid) in st.queue.iter().enumerate() {
@@ -279,29 +284,52 @@ impl KernelRuntime {
                         let is_paused = (startup_gate_paused
                             && !(is_control_plane && is_direct_user_input))
                             || Self::is_task_inference_paused_in_state(&st, snap);
-                        let failed_deps: Vec<String> = snap
-                            .depends_on
-                            .iter()
-                            .filter(|dep_id| {
-                                st.tasks
-                                    .get(*dep_id)
-                                    .map(|dep| ha_operators::dag_sched_op::dependency_edge_readiness(
-                                        dep,
-                                        snap.dependency_requirements.get(*dep_id).copied().unwrap_or_default(),
-                                    ) == ha_operators::dag_sched_op::DependencyReadiness::Failed)
-                                    .unwrap_or(true)
-                            })
-                            .cloned()
-                            .collect();
-                        let dependency_waiting = snap.depends_on.iter().any(|dep_id| {
-                            st.tasks
+                        let mut failed_deps: Vec<String> = Vec::new();
+                        let mut has_dead_producer_dep = false;
+                        let mut recovery_owner: Option<String> = None;
+                        let mut dependency_waiting = false;
+                        for dep_id in &snap.depends_on {
+                            let req = snap
+                                .dependency_requirements
                                 .get(dep_id)
-                                .map(|dep| ha_operators::dag_sched_op::dependency_edge_readiness(
-                                    dep,
-                                    snap.dependency_requirements.get(dep_id).copied().unwrap_or_default(),
-                                ) != ha_operators::dag_sched_op::DependencyReadiness::Satisfied)
-                                .unwrap_or(false)
-                        });
+                                .copied()
+                                .unwrap_or_default();
+                            let dep_opt = st.tasks.get(dep_id);
+                            let plan = ha_operators::dag_sched_op::evaluate_dependency_wait_edge_in_scope(
+                                dep_opt,
+                                req,
+                                &st.tasks,
+                            );
+                            match plan {
+                                Ok(edge_plan) => match edge_plan.readiness {
+                                    ha_operators::dag_sched_op::DependencyReadiness::Satisfied => {}
+                                    ha_operators::dag_sched_op::DependencyReadiness::Waiting => {
+                                        dependency_waiting = true;
+                                    }
+                                    ha_operators::dag_sched_op::DependencyReadiness::Failed => {
+                                        failed_deps.push(dep_id.clone());
+                                        if edge_plan.wait_reason
+                                            == ha_operators::dag_sched_op::DependencyWaitReason::UpstreamTerminalWithoutProducer
+                                        {
+                                            has_dead_producer_dep = true;
+                                        }
+                                        if recovery_owner.is_none() {
+                                            if let Ok((_, owner_key)) =
+                                                ha_operators::dag_sched_op::resolve_dependency_recovery_owner(
+                                                    dep_opt,
+                                                    snap,
+                                                )
+                                            {
+                                                recovery_owner = Some(owner_key);
+                                            }
+                                        }
+                                    }
+                                },
+                                Err(_) => {
+                                    failed_deps.push(dep_id.clone());
+                                }
+                            }
+                        }
                         let allows_concurrent = eff_policy.allows_concurrent_runtime;
                         let mut active_bg_for_holder: Vec<String> = Vec::new();
                         let mut has_active_human = false;
@@ -385,12 +413,18 @@ impl KernelRuntime {
                         match admission {
                             ha_operators::fsm::QueueAdmissionDecision::Wait => continue,
                             ha_operators::fsm::QueueAdmissionDecision::FailDependency => {
-                                let owner = snap
-                                    .current_owner
-                                    .clone()
-                                    .or_else(|| snap.agent_key.clone())
-                                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-                                failed_dep_blocks.push((tid.clone(), failed_deps, owner));
+                                let owner = recovery_owner.unwrap_or_else(|| {
+                                    snap.current_owner
+                                        .clone()
+                                        .or_else(|| snap.agent_key.clone())
+                                        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string())
+                                });
+                                failed_dep_blocks.push((
+                                    tid.clone(),
+                                    failed_deps,
+                                    has_dead_producer_dep,
+                                    owner,
+                                ));
                                 continue;
                             }
                             ha_operators::fsm::QueueAdmissionDecision::PreemptBackground => {
@@ -454,21 +488,34 @@ impl KernelRuntime {
                 let _ = tx.send(true);
             }
             let had_failed_dependency_blocks = !failed_dep_blocks.is_empty();
-            for (blocked_tid, failed_deps, _owner) in failed_dep_blocks {
-                // Passive Framework Invariant: an upstream dependency failure is a real failure,
-                // NOT a synthetic human approval. Fail the downstream task explicitly instead of
-                // fabricating a `Feedback` approval card.
-                let reason = format!(
-                    "上游依赖任务已失败或停止（{}），下游任务无法继续执行并显式失败",
-                    failed_deps.join(", ")
-                );
+            for (blocked_tid, failed_deps, has_dead_producer_dep, recovery_owner) in failed_dep_blocks {
+                // Passive Framework Invariant: an upstream dependency failure (or terminal upstream
+                // with no future producer) is a real failure, NOT a synthetic human approval.
+                let (code, reason) = if has_dead_producer_dep {
+                    (
+                        "upstream_dependency_unrecoverable_no_producer",
+                        format!(
+                            "上游依赖任务已终结且无后续事实生产者（{}），下游任务无法继续等待并显式失败；恢复责任人：{recovery_owner}",
+                            failed_deps.join(", ")
+                        ),
+                    )
+                } else {
+                    (
+                        "upstream_dependency_failed",
+                        format!(
+                            "上游依赖任务已失败或停止（{}），下游任务无法继续执行并显式失败；恢复责任人：{recovery_owner}",
+                            failed_deps.join(", ")
+                        ),
+                    )
+                };
                 let mut fm = BTreeMap::new();
-                fm.insert(
-                    "code".into(),
-                    Value::String("upstream_dependency_failed".into()),
-                );
+                fm.insert("code".into(), Value::String(code.into()));
                 fm.insert("message".into(), Value::String(reason.clone()));
                 fm.insert("retryable".into(), Value::Bool(false));
+                fm.insert(
+                    "recoveryOwner".into(),
+                    Value::String(recovery_owner.clone()),
+                );
                 if let Err(error) = self.store.append(
                     &self.store.journal_path(&blocked_tid),
                     "task.failed",
@@ -497,7 +544,12 @@ impl KernelRuntime {
                 }
                 self.broadcast_update(
                     "task.updated",
-                    json!({ "taskId": blocked_tid, "status": "failed", "reason": "upstream_dependency_failed" }),
+                    json!({
+                        "taskId": blocked_tid,
+                        "status": "failed",
+                        "reason": code,
+                        "recoveryOwner": recovery_owner,
+                    }),
                 );
                 self.notify_dag_reevaluation(&blocked_tid, "upstream_dep_failed");
             }

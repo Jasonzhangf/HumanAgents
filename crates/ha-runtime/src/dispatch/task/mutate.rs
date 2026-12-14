@@ -5,7 +5,18 @@ use ha_types::{JournalSink, TaskStage, DEFAULT_CEO_AGENT_KEY};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+use ha_operators::dag_sched_op::{evaluate_dependency_wait_edge_in_scope, DependencyReadiness};
+use ha_operators::fsm::task_fsm_op::{
+    evaluate_manager_handoff_decision, format_manager_handoff_deny_message, ManagerHandoffFacts,
+    ManagerHandoffOp, ManagerHandoffVerdict, PriorManagerDecisionState,
+};
+
 fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<String, String> {
+    let op = if accept {
+        ManagerHandoffOp::Accept
+    } else {
+        ManagerHandoffOp::Reject
+    };
     let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
     let event_id = ctx
         .args
@@ -16,50 +27,82 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
         .args
         .u64("deliveryVersion")
         .ok_or_else(|| "deliveryVersion is required".to_string())?;
+    let reason_opt = ctx.args.trimmed("reason").filter(|r| !r.is_empty());
     let projected = ctx
         .rt
         .get_task_full(tid)
         .ok_or_else(|| format!("unknown task: {tid}"))?;
     let snap = projected.snapshot;
-    if snap.manager_id.as_deref() != Some(ctx.holder) || ctx.holder.is_empty() {
-        return Err(format!(
-            "only the persisted task manager may decide task {tid}"
-        ));
-    }
-    let decision_kind = if accept {
-        "task.accepted"
-    } else {
-        "task.rejected"
-    };
-    let opposite_kind = if accept {
-        "task.rejected"
-    } else {
-        "task.accepted"
-    };
+
     let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
     let matches_tuple = |e: &ha_types::JournalEntry| {
         e.data.get("deliveryEventId").and_then(Value::as_str) == Some(event_id)
             && e.data.get("deliveryVersion").and_then(Value::as_u64) == Some(version)
     };
-    if entries
+    let has_opposite_decision = entries
         .iter()
-        .filter(|e| e.kind == opposite_kind)
-        .any(matches_tuple)
-    {
-        return Err("the submitted delivery already has the opposite Manager decision".into());
-    }
-    if let Some((decision_idx, decision)) = entries
+        .any(|e| e.kind == op.opposite_event_kind() && matches_tuple(e));
+    let same_decision_entry = entries
         .iter()
         .enumerate()
-        .find(|(_, e)| e.kind == decision_kind && matches_tuple(e))
+        .find(|(_, e)| e.kind == op.decision_event_kind() && matches_tuple(e));
+    let prior_decision = if has_opposite_decision {
+        PriorManagerDecisionState::OppositeDecision
+    } else if same_decision_entry.is_some() {
+        PriorManagerDecisionState::SameDecision
+    } else {
+        PriorManagerDecisionState::None
+    };
+
+    let fresh_opt = if same_decision_entry.is_some() {
+        ctx.rt.store.rebuild_task_snapshot(tid)
+    } else {
+        None
+    };
+
+    let accept_replay_has_unreleased_dependents = match (op, same_decision_entry, fresh_opt.as_ref())
     {
-        let fresh = ctx.rt.store.rebuild_task_snapshot(tid);
-        if let Some(fresh) = fresh.as_ref() {
-            ctx.rt.cache_task_snapshot(tid, fresh.clone());
+        (ManagerHandoffOp::Accept, Some((_, decision)), Some(fresh))
+            if fresh.status == ha_types::TaskStatus::Succeeded
+                && fresh.accepted_delivery_event_id.as_deref() == Some(event_id)
+                && fresh.accepted_delivery_version == Some(version) =>
+        {
+            let candidate_dep_ids: Vec<String> = {
+                let st = ctx.rt.read_state();
+                st.tasks
+                    .values()
+                    .filter(|dep_task| {
+                        dep_task.depends_on.iter().any(|d| d == tid)
+                            && dep_task.status == ha_types::TaskStatus::Queued
+                            && !st.active.contains(&dep_task.task_id)
+                            && !st.queue.iter().any(|q| q == &dep_task.task_id)
+                            && evaluate_dependency_wait_edge_in_scope(
+                                Some(fresh),
+                                dep_task
+                                    .dependency_requirements
+                                    .get(tid)
+                                    .copied()
+                                    .unwrap_or_default(),
+                                &st.tasks,
+                            )
+                            .is_ok_and(|plan| plan.readiness == DependencyReadiness::Satisfied)
+                    })
+                    .map(|dep_task| dep_task.task_id.clone())
+                    .collect()
+            };
+            candidate_dep_ids.iter().any(|dep_tid| {
+                let dep_entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(dep_tid));
+                !dep_entries
+                    .iter()
+                    .any(|e| e.kind == "task.started" && e.ts >= decision.ts)
+            })
         }
-        if accept {
-            ctx.rt.wake_dependency_dependents(tid).map_err(|e| e.to_string())?;
-        } else if let Some(fresh) = fresh {
+        _ => false,
+    };
+
+    let reject_replay_needs_crash_gap_requeue = match (op, same_decision_entry, fresh_opt.as_ref())
+    {
+        (ManagerHandoffOp::Reject, Some((decision_idx, decision)), Some(fresh)) => {
             let expected_next_version = decision
                 .data
                 .get("nextDeliveryVersion")
@@ -68,75 +111,131 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
             let no_recovery_attempt_recorded = !entries[decision_idx + 1..]
                 .iter()
                 .any(|e| matches!(e.kind.as_str(), "task.queued" | "task.started"));
-            let same_rejected_delivery_is_still_pending = fresh.status == ha_types::TaskStatus::Queued
+            fresh.status == ha_types::TaskStatus::Queued
                 && fresh.delivery_version == expected_next_version
-                && fresh.checkpoint.as_ref().map(|checkpoint| checkpoint.checkpoint_id.as_str())
+                && fresh
+                    .checkpoint
+                    .as_ref()
+                    .map(|checkpoint| checkpoint.checkpoint_id.as_str())
                     == Some(event_id)
                 && fresh.manager_rejection_reason.as_deref()
                     == decision.data.get("reason").and_then(Value::as_str)
-                && no_recovery_attempt_recorded;
-            if same_rejected_delivery_is_still_pending {
-                // Recover only the crash gap between the durable rejection event and its first
-                // durable queue admission. A later queue/start event means that recovery was
-                // already attempted, even if the task has since stopped or reached a new state.
-                ctx.rt.enqueue(tid).map_err(|e| e.to_string())?;
-            }
+                && no_recovery_attempt_recorded
         }
-        return ok_json(
-            json!({"taskId": tid, "decision": if accept {"accepted"} else {"rejected"}, "replayed": true}),
-        );
+        _ => false,
+    };
+
+    let current_delivery_matches = snap.status == ha_types::TaskStatus::ReadyForReview
+        && snap.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()) == Some(event_id)
+        && snap.delivery_version == version;
+
+    let verdict = evaluate_manager_handoff_decision(ManagerHandoffFacts {
+        op,
+        is_persisted_manager: !ctx.holder.is_empty() && snap.manager_id.as_deref() == Some(ctx.holder),
+        prior_decision,
+        current_delivery_matches,
+        has_non_empty_reason: reason_opt.is_some(),
+        accept_replay_has_unreleased_dependents,
+        reject_replay_needs_crash_gap_requeue,
+    })?;
+
+    match verdict {
+        ManagerHandoffVerdict::Deny(deny_reason) => {
+            Err(format_manager_handoff_deny_message(deny_reason, tid))
+        }
+        ManagerHandoffVerdict::ReplayIdempotentNoop => {
+            if let Some(fresh) = fresh_opt {
+                ctx.rt.cache_task_snapshot(tid, fresh);
+            }
+            ok_json(json!({"taskId": tid, "decision": op.label(), "replayed": true}))
+        }
+        ManagerHandoffVerdict::ReplayWakeDependents => {
+            if let Some(fresh) = fresh_opt {
+                ctx.rt.cache_task_snapshot(tid, fresh);
+            }
+            ctx.rt
+                .wake_dependency_dependents(tid)
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({"taskId": tid, "decision": op.label(), "replayed": true}))
+        }
+        ManagerHandoffVerdict::ReplayRequeueRejected => {
+            if let Some(fresh) = fresh_opt {
+                ctx.rt.cache_task_snapshot(tid, fresh);
+            }
+            ctx.rt.enqueue(tid).map_err(|e| e.to_string())?;
+            ok_json(json!({"taskId": tid, "decision": op.label(), "replayed": true}))
+        }
+        ManagerHandoffVerdict::AcceptAndWakeDependents => {
+            let mut data = BTreeMap::new();
+            data.insert("managerId".into(), Value::String(ctx.holder.to_string()));
+            data.insert(
+                "deliveryEventId".into(),
+                Value::String(event_id.to_string()),
+            );
+            data.insert("deliveryVersion".into(), Value::from(version));
+            let (_, updated) = ctx
+                .rt
+                .store
+                .cas_task_transition_box(
+                    tid,
+                    snap.owner_epoch,
+                    op.decision_event_kind(),
+                    Box::new(move |_, _| data),
+                )
+                .map_err(|e| e.to_string())?;
+            ctx.rt.cache_task_snapshot(tid, updated);
+            ctx.rt
+                .wake_dependency_dependents(tid)
+                .map_err(|e| e.to_string())?;
+            ctx.rt.broadcast_update(
+                "task.updated",
+                json!({"taskId": tid, "managerDecision": op.label()}),
+            );
+            ok_json(json!({
+                "taskId": tid,
+                "decision": op.label(),
+                "deliveryEventId": event_id,
+                "deliveryVersion": version,
+                "replayed": false
+            }))
+        }
+        ManagerHandoffVerdict::RejectAndRequeueWithVersionBump => {
+            let reason = reason_opt.expect("table verified non-empty reason");
+            let next_version = version.saturating_add(1);
+            let mut data = BTreeMap::new();
+            data.insert("managerId".into(), Value::String(ctx.holder.to_string()));
+            data.insert(
+                "deliveryEventId".into(),
+                Value::String(event_id.to_string()),
+            );
+            data.insert("deliveryVersion".into(), Value::from(version));
+            data.insert("nextDeliveryVersion".into(), Value::from(next_version));
+            data.insert("reason".into(), Value::String(reason.to_string()));
+            let (_, updated) = ctx
+                .rt
+                .store
+                .cas_task_transition_box(
+                    tid,
+                    snap.owner_epoch,
+                    op.decision_event_kind(),
+                    Box::new(move |_, _| data),
+                )
+                .map_err(|e| e.to_string())?;
+            ctx.rt.cache_task_snapshot(tid, updated);
+            ctx.rt.enqueue(tid).map_err(|e| e.to_string())?;
+            ctx.rt.broadcast_update(
+                "task.updated",
+                json!({"taskId": tid, "managerDecision": op.label()}),
+            );
+            ok_json(json!({
+                "taskId": tid,
+                "decision": op.label(),
+                "deliveryEventId": event_id,
+                "deliveryVersion": next_version,
+                "replayed": false
+            }))
+        }
     }
-    let current_event_id = snap.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str());
-    if snap.status != ha_types::TaskStatus::ReadyForReview
-        || current_event_id != Some(event_id)
-        || snap.delivery_version != version
-    {
-        return Err(
-            "deliveryEventId or deliveryVersion is stale, or the task has no submitted delivery"
-                .into(),
-        );
-    }
-    let mut data = BTreeMap::new();
-    data.insert("managerId".into(), Value::String(ctx.holder.to_string()));
-    data.insert(
-        "deliveryEventId".into(),
-        Value::String(event_id.to_string()),
-    );
-    data.insert("deliveryVersion".into(), Value::from(version));
-    if !accept {
-        data.insert(
-            "nextDeliveryVersion".into(),
-            Value::from(version.saturating_add(1)),
-        );
-    }
-    if !accept {
-        let reason = ctx.args.trimmed("reason").filter(|r| !r.is_empty())
-            .ok_or_else(|| "reason is required for task.reject".to_string())?;
-        data.insert("reason".into(), Value::String(reason.to_string()));
-    }
-    let (_, updated) = ctx
-        .rt
-        .store
-        .cas_task_transition_box(
-            tid,
-            snap.owner_epoch,
-            decision_kind,
-            Box::new(move |_, _| data),
-        )
-        .map_err(|e| e.to_string())?;
-    ctx.rt.cache_task_snapshot(tid, updated);
-    if accept {
-        ctx.rt.wake_dependency_dependents(tid).map_err(|e| e.to_string())?;
-    } else {
-        ctx.rt.enqueue(tid).map_err(|e| e.to_string())?;
-    }
-    ctx.rt.broadcast_update(
-        "task.updated",
-        json!({"taskId": tid, "managerDecision": if accept {"accepted"} else {"rejected"}}),
-    );
-    ok_json(
-        json!({"taskId": tid, "decision": if accept {"accepted"} else {"rejected"}, "deliveryEventId": event_id, "deliveryVersion": if accept {version} else {version.saturating_add(1)}, "replayed": false}),
-    )
 }
 
 pub(super) fn op_task_accept(ctx: &KernelToolCtx<'_>) -> Result<String, String> {

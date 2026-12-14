@@ -5,11 +5,33 @@ impl KernelRuntime {
     /// remains the single readiness gate; duplicate queue entries are coalesced by
     /// `enqueue_without_drain`.
     pub(crate) fn wake_dependency_dependents(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
-        let dependents: Vec<String> = self.list_tasks(None).into_iter()
-            .filter(|task| task.snapshot.depends_on.iter().any(|dependency| dependency == task_id)
-                && task.snapshot.status == TaskStatus::Queued)
-            .map(|task| task.snapshot.task_id)
-            .collect();
+        let dependents: Vec<String> = {
+            let st = self.read_state();
+            let upstream = st.tasks.get(task_id);
+            st.tasks
+                .values()
+                .filter(|task| {
+                    !task.archived
+                        && task.status == TaskStatus::Queued
+                        && task.depends_on.iter().any(|dependency| dependency == task_id)
+                        && !st.active.contains(&task.task_id)
+                        && !st.queue.iter().any(|q| q == &task.task_id)
+                        && ha_operators::dag_sched_op::evaluate_dependency_wait_edge_in_scope(
+                            upstream,
+                            task.dependency_requirements
+                                .get(task_id)
+                                .copied()
+                                .unwrap_or_default(),
+                            &st.tasks,
+                        )
+                        .map(|plan| {
+                            plan.readiness != ha_operators::dag_sched_op::DependencyReadiness::Waiting
+                        })
+                        .unwrap_or(true)
+                })
+                .map(|task| task.task_id.clone())
+                .collect()
+        };
         for dependent_id in dependents {
             self.enqueue_without_drain(&dependent_id)?;
         }
