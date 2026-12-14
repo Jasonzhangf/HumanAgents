@@ -76,7 +76,7 @@ const els = {
   toggleRuntimeBtn: $('toggle-runtime-btn'), debugBarEl: $('debug-bar'), debugSummaryEl: $('debug-summary'),
   debugPaneEl: $('debug-pane'), taskPillBarEl: $('task-pill-bar'), debugToggleBtn: $('debug-toggle-btn'),
   projectOverviewEl: $('project-overview'), workspaceSplitEl: $('workspace-split'),
-  pcSplitResizerEl: $('pc-split-resizer'), agentTabPanelEl: $('agent-tab-panel'), tabPanelTitleEl: $('tab-panel-title'),
+  agentTabPanelEl: $('agent-tab-panel'), tabPanelTitleEl: $('tab-panel-title'),
   tabPanelContentEl: $('tab-panel-content'), agentSessionEl: $('agent-session'), chatFeedEl: $('chat-feed'),
   activeTasksEl: $('active-tasks'), chatForm: $('chat-form'), chatInput: $('chat-input'),
   turboModeBtn: $('turbo-mode-btn'), sidePanelEl: $('side-panel'), panelTitleEl: $('panel-title'), panelContentEl: $('panel-content'),
@@ -88,8 +88,8 @@ function showOverviewShell(hideAgentControls = true, toggleBtnLabel = null) {
   els.toggleRuntimeBtn.classList.toggle('hidden', hideAgentControls);
   if (toggleBtnLabel) els.toggleRuntimeBtn.textContent = toggleBtnLabel;
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('hidden', hideAgentControls);
-  document.getElementById('mobile-pane-switcher')?.classList.toggle('hidden', hideAgentControls);
-  document.getElementById('open-project-center-btn')?.classList.add('hidden');
+  document.getElementById('pc-more-wrap')?.classList.toggle('hidden', hideAgentControls);
+  document.getElementById('task-pill-bar')?.classList.toggle('hidden', hideAgentControls);
   els.debugBarEl.classList.add('hidden');
   els.debugPaneEl?.classList.add('hidden');
   els.workspaceSplitEl?.classList.add('hidden');
@@ -137,7 +137,7 @@ function renderView() {
   }
 
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.remove('hidden');
-  document.getElementById('mobile-pane-switcher')?.classList.remove('hidden');
+  document.getElementById('task-pill-bar')?.classList.remove('hidden');
   els.toggleRuntimeBtn.classList.add('hidden');
   const shell = syncSplitShellVisibility(els);
   const isUserInputAllowed = Boolean(shell?.showComposer);

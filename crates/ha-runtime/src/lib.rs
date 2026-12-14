@@ -3328,6 +3328,7 @@ mod tests {
                         "outcome": "succeeded",
                         "deliveryOutcome": "verified_delivered",
                         "summary": "已完成编码与独立审查",
+                        "userReply": "### 结论摘要\n已完成编码与独立审查。\n\n### 执行来龙去脉\n经独立审查通过后关闭。",
                     })),
                 },
                 &[],

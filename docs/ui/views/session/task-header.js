@@ -920,10 +920,8 @@ function ensureProjectCenterTabsObserved(tabsRowEl) {
       });
     });
   }
-  const headerEl = document.getElementById('project-center-header');
-  const panelEl = document.getElementById('agent-tab-panel');
+  const headerEl = document.getElementById('toolbar-row-2');
   if (headerEl) _pcTabsResizeObserver.observe(headerEl);
-  if (panelEl) _pcTabsResizeObserver.observe(panelEl);
   _pcTabsResizeObserver.observe(tabsRowEl);
 }
 
@@ -935,7 +933,7 @@ function measureProjectCenterTabsLayout(tabsRowEl) {
   const tabWidths = {};
   for (const tabEl of tabsRowEl.querySelectorAll('button.tool-tab[data-panel]')) {
     const id = tabEl.dataset.panel;
-    if (!id) continue;
+    if (!id || id === 'session') continue;
     const w = Math.ceil(tabEl.getBoundingClientRect().width);
     if (w > 0) tabWidths[id] = w;
   }
@@ -977,6 +975,7 @@ export function syncProjectCenterTabBar(activePanel = state.activePanel) {
   if (tabsRowEl) {
     for (const b of tabsRowEl.querySelectorAll('button.tool-tab[data-panel]')) {
       const panelId = b.dataset.panel;
+      if (panelId === 'session') continue;
       const isVisible = visibleSet.has(panelId);
       b.classList.toggle('pc-tab-overflowed', !isVisible);
       if (isVisible) {
@@ -1008,21 +1007,6 @@ export function syncProjectCenterTabBar(activePanel = state.activePanel) {
       item.classList.toggle('active', pid === effectivePanel);
     }
   }
-  const expandBtn = document.getElementById('pc-expand-btn');
-  if (expandBtn) {
-    const exp = Boolean(state.projectCenterExpanded);
-    expandBtn.textContent = exp ? '⤡ 分栏' : '⤢ 全屏';
-    expandBtn.classList.toggle('active', exp);
-  }
-  const openCenterBtn = document.getElementById('open-project-center-btn');
-  if (openCenterBtn) {
-    openCenterBtn.classList.toggle('hidden', Boolean(activePanel && MAIN_TAB_PANELS.has(activePanel)));
-  }
-  for (const btn of document.querySelectorAll('#mobile-pane-switcher [data-mobile-pane]')) {
-    const isPaneActive = btn.getAttribute('data-mobile-pane') === (state.mobileActivePane || 'center');
-    btn.classList.toggle('active', isPaneActive);
-    btn.setAttribute('aria-selected', isPaneActive ? 'true' : 'false');
-  }
 }
 
 export function syncSplitShellVisibility(els) {
@@ -1034,23 +1018,25 @@ export function syncSplitShellVisibility(els) {
     agentRole: agent?.role || '',
     isMobile: isMobileSplitViewport(),
     mobilePane: state.mobileActivePane || 'center',
-    centerExpanded: Boolean(state.projectCenterExpanded),
+    centerExpanded: true,
   });
   const workspaceSplitEl = document.getElementById('workspace-split');
-  const splitResizerEl = document.getElementById('pc-split-resizer');
   workspaceSplitEl?.classList.toggle('hidden', shell.showOverview);
   els.projectOverviewEl?.classList.toggle('hidden', !shell.showOverview);
   els.agentTabPanelEl?.classList.toggle('hidden', !shell.showTabPanel);
-  els.agentTabPanelEl?.classList.toggle('is-expanded', Boolean(state.projectCenterExpanded) && shell.showTabPanel && !shell.showAgentSession);
+  els.agentTabPanelEl?.classList.toggle('is-expanded', Boolean(shell.showTabPanel));
   els.agentSessionEl?.classList.toggle('hidden', !shell.showAgentSession);
-  splitResizerEl?.classList.toggle('hidden', !shell.showSplitResizer);
   els.chatForm?.classList.toggle('hidden', !shell.showComposer);
   document.getElementById('non-explicit-readonly-bar')?.classList.toggle('hidden', !shell.showReadonlyBar);
-  const hideDebugForSplit = shell.showTabPanel && (typeof window === 'undefined' || window.innerWidth < 1680);
+  const subheadEl = document.getElementById('pc-subhead');
+  if (subheadEl) {
+    subheadEl.classList.toggle('hidden', Boolean(state.activePanel && MAIN_TAB_PANELS.has(state.activePanel)));
+  }
+  const hideDebugForTab = Boolean(shell.showTabPanel);
   const hideDebugForSideOverlay = Boolean(els.sidePanelEl && !els.sidePanelEl.classList.contains('hidden'));
   els.debugPaneEl?.classList.toggle(
     'hidden',
-    shell.showOverview || !state.debug || hideDebugForSplit || hideDebugForSideOverlay || state.activePanel === 'trace' || state.activePanel === 'context' || state.activePanel === 'comm',
+    shell.showOverview || !state.debug || hideDebugForTab || hideDebugForSideOverlay || state.activePanel === 'trace' || state.activePanel === 'context' || state.activePanel === 'comm',
   );
   document.getElementById('debug-resizer')?.classList.toggle(
     'hidden',

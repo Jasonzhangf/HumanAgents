@@ -1262,6 +1262,18 @@ impl KernelRuntime {
         );
     }
 
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TaskConclusionMeta {
+    pub task_title: String,
+    pub task_outcome: String,
+    pub delivery_outcome: Option<String>,
+    pub conclusion_summary: Option<String>,
+    pub delegated_steps: Vec<Value>,
+}
+
+impl KernelRuntime {
     /// Idempotently appends a formal task conclusion summary (`isTaskConclusion: true`) into the
     /// user-facing Explicit/CEO session chat so the session ALWAYS advances forward when a live
     /// turn ends and the Live Zone clears.
@@ -1270,6 +1282,16 @@ impl KernelRuntime {
         content: &str,
         agent_key: &str,
         task_id: &str,
+    ) {
+        self.append_task_conclusion_chat_with_meta(content, agent_key, task_id, None);
+    }
+
+    pub fn append_task_conclusion_chat_with_meta(
+        &self,
+        content: &str,
+        agent_key: &str,
+        task_id: &str,
+        meta: Option<&TaskConclusionMeta>,
     ) {
         let trimmed = content.trim();
         if trimmed.is_empty() || agent_key.trim().is_empty() {
@@ -1305,6 +1327,46 @@ impl KernelRuntime {
         m.insert("content".into(), Value::String(trimmed.to_string()));
         m.insert("taskId".into(), Value::String(task_id.to_string()));
         m.insert("isTaskConclusion".into(), Value::Bool(true));
+        let task_outcome = meta
+            .map(|x| x.task_outcome.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("succeeded");
+        if let Some(meta) = meta {
+            if !meta.task_title.trim().is_empty() {
+                m.insert(
+                    "taskTitle".into(),
+                    Value::String(meta.task_title.trim().to_string()),
+                );
+            }
+            if !meta.task_outcome.trim().is_empty() {
+                m.insert(
+                    "taskOutcome".into(),
+                    Value::String(meta.task_outcome.trim().to_string()),
+                );
+            }
+            if let Some(deliv) = meta
+                .delivery_outcome
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                m.insert("deliveryOutcome".into(), Value::String(deliv.to_string()));
+            }
+            if let Some(sum) = meta
+                .conclusion_summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                m.insert("conclusionSummary".into(), Value::String(sum.to_string()));
+            }
+            if !meta.delegated_steps.is_empty() {
+                m.insert(
+                    "delegatedSteps".into(),
+                    Value::Array(meta.delegated_steps.clone()),
+                );
+            }
+        }
         let _ = self.store.append(&self.chat_path(Some(agent_key)), "chat.message", m);
         self.broadcast_update(
             "chat.message",
@@ -1312,7 +1374,8 @@ impl KernelRuntime {
                 "role": "assistant",
                 "agentKey": agent_key,
                 "taskId": task_id,
-                "isTaskConclusion": true
+                "isTaskConclusion": true,
+                "taskOutcome": task_outcome,
             }),
         );
     }
@@ -1322,12 +1385,22 @@ impl KernelRuntime {
     ) -> Vec<ha_types::JournalEntry> {
         let mut effective = Vec::with_capacity(entries.len());
         for entry in entries {
-            if entry.kind == "chat.rollback" {
-                if let Some(before_seq) = entry.data.get("beforeSeq").and_then(Value::as_u64) {
-                    effective.retain(|e: &ha_types::JournalEntry| e.seq < before_seq);
+            match entry.kind.as_str() {
+                "chat.rollback" => {
+                    if let Some(before_seq) = entry.data.get("beforeSeq").and_then(Value::as_u64) {
+                        effective.retain(|e: &ha_types::JournalEntry| e.seq < before_seq);
+                    }
                 }
-            } else {
-                effective.push(entry);
+                "chat.clear" => {
+                    effective.clear();
+                }
+                "chat.session_new" | "chat.compact" => {
+                    effective.clear();
+                    effective.push(entry);
+                }
+                _ => {
+                    effective.push(entry);
+                }
             }
         }
         effective
@@ -1363,9 +1436,65 @@ impl KernelRuntime {
             .replay(&self.chat_path(agent_key))
             .into_iter()
             .rev()
-            .find(|e| e.kind == "chat.rollback")
+            .find(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "chat.rollback" | "chat.clear" | "chat.session_new" | "chat.compact"
+                )
+            })
             .map(|e| e.seq)
             .unwrap_or(0)
+    }
+
+    pub fn latest_session_boundary_ts(&self, agent_key: Option<&str>) -> Option<String> {
+        self.store
+            .replay(&self.chat_path(agent_key))
+            .into_iter()
+            .rev()
+            .find(|e| matches!(e.kind.as_str(), "chat.clear" | "chat.session_new"))
+            .map(|e| e.ts)
+    }
+
+    pub fn latest_chat_timeline_cutoff_ts(&self, agent_key: Option<&str>) -> Option<String> {
+        self.store
+            .replay(&self.chat_path(agent_key))
+            .into_iter()
+            .rev()
+            .find(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "chat.clear" | "chat.session_new" | "chat.compact"
+                )
+            })
+            .map(|e| e.ts)
+    }
+
+    pub fn retain_tasks_for_chat_timeline(
+        &self,
+        agent_key: Option<&str>,
+        tasks: &mut Vec<ProjectedTask>,
+    ) -> Option<String> {
+        use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
+        let cutoff = self.latest_chat_timeline_cutoff_ts(agent_key)?;
+        let cutoff_dt = chrono::DateTime::parse_from_rfc3339(&cutoff).ok();
+        tasks.retain(|pt| {
+            let is_active = !matches!(
+                classify_board_lane(&pt.snapshot),
+                BoardLane::Completed | BoardLane::Archived
+            );
+            if is_active {
+                return true;
+            }
+            if let (Some(c_dt), Ok(t_dt)) = (
+                cutoff_dt,
+                chrono::DateTime::parse_from_rfc3339(&pt.snapshot.created_at),
+            ) {
+                t_dt > c_dt
+            } else {
+                pt.snapshot.created_at.as_str() > cutoff.as_str()
+            }
+        });
+        Some(cutoff)
     }
 
     pub fn chat_has_rollback_after(&self, agent_key: Option<&str>, since_seq: u64) -> bool {

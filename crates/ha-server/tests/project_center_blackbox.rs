@@ -1180,3 +1180,124 @@ async fn memory_audit_tasks_remain_isolated_from_explicit_state_and_project_cent
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn http_session_slash_commands_compact_clear_new_and_cache_invalidation() {
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-slash-http-{}", uuid::Uuid::new_v4().simple())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace("SlashHttpDemo", &root.0.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+    let encoded_explicit = explicit.replace(':', "%3A");
+
+    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // Seed conversation
+    for q in ["what is status?", "any blockers?"] {
+        let res = client
+            .post(format!("{base}/api/chat"))
+            .json(&json!({ "agentKey": explicit, "input": q }))
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success());
+    }
+    let hist_before: Value = client
+        .get(format!("{base}/api/chat/history?agentKey={encoded_explicit}&limit=50"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let prev_seq = hist_before["latestSeq"].as_u64().unwrap();
+    assert_eq!(hist_before["messages"].as_array().unwrap().len(), 4);
+
+    // /compact via POST /api/chat -> GET /api/chat/history?sinceSeq=prev_seq MUST return full refreshed view (`incremental=false`)
+    let compact_resp: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({ "agentKey": explicit, "input": "/compact 聚焦重点" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(compact_resp["decision"]["command"], "compact");
+    assert_eq!(compact_resp["decision"]["compactedCount"], 4);
+
+    let hist_compact: Value = client
+        .get(format!(
+            "{base}/api/chat/history?agentKey={encoded_explicit}&sinceSeq={prev_seq}&limit=50",
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hist_compact["incremental"], false);
+    assert_eq!(hist_compact["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(hist_compact["messages"][0]["data"]["isCompactionSummary"], true);
+
+    // /new via POST /api/chat
+    let new_resp: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({ "agentKey": explicit, "input": "/new 新阶段" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(new_resp["decision"]["command"], "new");
+    let hist_new: Value = client
+        .get(format!("{base}/api/chat/history?agentKey={encoded_explicit}&limit=50"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hist_new["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(hist_new["messages"][0]["data"]["isSessionBoundary"], true);
+
+    // /clear via POST /api/chat
+    let clear_resp: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({ "agentKey": explicit, "input": "/clear" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clear_resp["decision"]["command"], "clear");
+    let hist_clear: Value = client
+        .get(format!("{base}/api/chat/history?agentKey={encoded_explicit}&limit=50"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hist_clear["messages"].as_array().unwrap().len(), 0);
+
+    handle.abort();
+}

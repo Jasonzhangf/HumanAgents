@@ -306,7 +306,7 @@ impl KernelRuntime {
     /// Shared table-driven endpoint compiler for any `ProviderPoolEntry` (`codex-oauth`, `agy`, `http`).
     /// Single point of construction for `ModelEndpointConfig` + `(provider_id, redacted_key_id)` across
     /// Two-Tier Intake and Task Execution.
-    async fn build_endpoint_from_pool_entry(
+    pub(crate) async fn build_endpoint_from_pool_entry(
         &self,
         entry: &ha_config::ProviderPoolEntry,
         chosen_model: Option<String>,
@@ -1028,7 +1028,7 @@ mod provider_router_table_tests {
             view["defaultFirstResponseTimeoutMs"].as_u64(),
             Some(ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS)
         );
-        assert_eq!(view["defaultFirstResponseTimeoutMs"].as_u64(), Some(30_000));
+        assert_eq!(view["defaultFirstResponseTimeoutMs"].as_u64(), Some(60_000));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

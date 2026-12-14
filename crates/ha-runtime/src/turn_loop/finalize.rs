@@ -242,7 +242,22 @@ impl KernelRuntime {
             ha_operators::fsm::TaskOutcomeStatusBucket::Stopped => "已停止",
             ha_operators::fsm::TaskOutcomeStatusBucket::Live => return,
         };
-        let detail = snap
+        let full_snap = self.store.rebuild_task_snapshot(&snap.task_id);
+        let compressed_result_full: Option<String> = full_snap
+            .as_ref()
+            .into_iter()
+            .chain(std::iter::once(snap))
+            .find_map(|s| {
+                s.checkpoint
+                    .as_ref()
+                    .filter(|c| c.turn_count == s.turn_count)
+                    .and_then(|c| c.compressed.as_ref())
+                    .and_then(|cc| cc.result.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(6_000).collect())
+            });
+        let detail: &str = snap
             .pending_approval
             .as_ref()
             .map(|p| p.reason.trim())
@@ -253,6 +268,7 @@ impl KernelRuntime {
                     .map(|e| e.message.trim())
                     .filter(|s| !s.is_empty())
             })
+            .or_else(|| compressed_result_full.as_deref())
             .or_else(|| {
                 snap.checkpoint
                     .as_ref()
@@ -351,7 +367,7 @@ impl KernelRuntime {
                     }
                 } else {
                     format!(
-                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}\n请立即核对结果：若已完成请总结交付并向用户交代；若失败/受阻/停止请决定重试改派或向用户清晰说明原因与下一步。",
+                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请先调用 `task.close(outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 正式结束用户任务；\n2. `userReply` 必须按【结论摘要】【执行来龙去脉（说明谁承接执行、做了什么、审查/验证情况）】【核心结果与证据】【遗留问题与下一步】写全，严禁只回一句简短摘要。\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
                         snap.title, snap.task_id, holder, status_label, detail
                     )
                 };
@@ -432,9 +448,15 @@ impl KernelRuntime {
                 // Only auto-post a visible status accounting when the Explicit/CEO session
                 // stopped due to Failed / Blocked / Stopped, OR finished without posting a
                 // conclusion message yet. Deduplicate strictly against recent chat messages.
-                let report = match bucket {
+                let outcome_str = match bucket {
+                    ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed => "succeeded",
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Failed => "failed",
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Blocked => "blocked",
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Stopped => "stopped",
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Live => return,
+                };
+                let (report, summary_opt) = match bucket {
                     ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed => {
-                        let full_snap = self.store.rebuild_task_snapshot(&snap.task_id);
                         let compressed_result = full_snap
                             .as_ref()
                             .into_iter()
@@ -472,7 +494,18 @@ impl KernelRuntime {
                                 let out = s.output.trim();
                                 (!out.is_empty()).then(|| out.to_string())
                             });
-                        compressed_result
+                        let ckpt_summary = full_snap
+                            .as_ref()
+                            .into_iter()
+                            .chain(std::iter::once(snap))
+                            .find_map(|s| {
+                                s.checkpoint
+                                    .as_ref()
+                                    .map(|c| c.summary.trim())
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                            });
+                        let body = compressed_result
                             .or_else(latest_model_text)
                             .or(snap_output)
                             .unwrap_or_else(|| {
@@ -481,14 +514,17 @@ impl KernelRuntime {
                                 } else {
                                     detail.to_string()
                                 }
-                            })
+                            });
+                        (body, ckpt_summary)
                     }
-                    ha_operators::fsm::TaskOutcomeStatusBucket::Failed => {
-                        format!("【任务失败交代】任务「{}」因异常停止：{detail}", snap.title)
-                    }
-                    ha_operators::fsm::TaskOutcomeStatusBucket::Blocked => {
-                        format!("【任务受阻交代】任务「{}」当前受阻：{detail}", snap.title)
-                    }
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Failed => (
+                        format!("【任务失败交代】任务「{}」因异常停止：{detail}", snap.title),
+                        Some(detail.chars().take(160).collect()),
+                    ),
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Blocked => (
+                        format!("【任务受阻交代】任务「{}」当前受阻：{detail}", snap.title),
+                        Some(detail.chars().take(160).collect()),
+                    ),
                     ha_operators::fsm::TaskOutcomeStatusBucket::Stopped => {
                         if detail.eq_ignore_ascii_case("steered")
                             || detail.contains("已停止：steered")
@@ -496,26 +532,25 @@ impl KernelRuntime {
                         {
                             return;
                         }
-                        format!("【任务已停止】任务「{}」已停止：{detail}", snap.title)
+                        (
+                            format!("【任务已停止】任务「{}」已停止：{detail}", snap.title),
+                            Some(detail.chars().take(160).collect()),
+                        )
                     }
                     ha_operators::fsm::TaskOutcomeStatusBucket::Live => return,
                 };
-                if bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed {
-                    self.append_task_conclusion_chat(&report, holder, &snap.task_id);
-                    return;
-                }
-                let history = self.read_chat_history(Some(holder));
-                let already_posted = history.iter().rev().take(8).any(|e| {
-                    e.data.get("role").and_then(|v| v.as_str()) == Some("assistant")
-                        && e.data
-                            .get("content")
-                            .and_then(|v| v.as_str())
-                            .map(|c| c.trim() == report.trim())
-                            .unwrap_or(false)
-                });
-                if !already_posted {
-                    self.append_chat("assistant", &report, Some(holder), Some(&snap.task_id), &[]);
-                }
+                let auth_snap = full_snap.as_ref().unwrap_or(snap);
+                let meta = self.build_task_conclusion_meta(
+                    auth_snap,
+                    outcome_str,
+                    summary_opt.as_deref(),
+                );
+                self.append_task_conclusion_chat_with_meta(
+                    &report,
+                    holder,
+                    &snap.task_id,
+                    Some(&meta),
+                );
             }
         }
     }
@@ -890,7 +925,10 @@ mod tests {
         let closed = rt.handle_kernel_tool(&tid, &main_snap, &explicit_key, &ToolCall {
             call_id: "finish-turn".into(),
             name: "task.close".into(),
-            arguments: BTreeMap::from([("summary".into(), json!("第一轮完成"))]),
+            arguments: BTreeMap::from([
+                ("summary".into(), json!("第一轮完成")),
+                ("userReply".into(), json!("### 结论摘要\n第一轮已完成。")),
+            ]),
         }, &[]).await.unwrap();
         assert!(closed.ok, "{}", closed.output);
         assert_eq!(rt.store.rebuild_task_snapshot(&tid).unwrap().checkpoints.len(), 1);

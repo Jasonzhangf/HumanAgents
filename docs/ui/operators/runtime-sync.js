@@ -126,6 +126,14 @@ export function createRuntimeSyncController({
       ]);
       if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
       if (chatRes && !chatRes.aborted && !chatRes.unchanged) {
+        if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
+        const prevMeta = state.chatHistoryMetaByAgent.get(guard.agentKey) || {};
+        state.chatHistoryMetaByAgent.set(guard.agentKey, {
+          ...prevMeta,
+          hasMoreBefore: Boolean(chatRes.hasMoreBefore),
+          oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
+          sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
+        });
         const res = commitUiStateDelta(state, 'chat_delta', {
           messages: chatRes.messages || [],
           tasks: chatRes.tasks || [],
@@ -293,6 +301,7 @@ export function createRuntimeSyncController({
             ...prevMeta,
             hasMoreBefore: Boolean(chatRes.hasMoreBefore),
             oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
+            sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
           });
           if (!chatRes.unchanged) {
             const res = commitUiStateDelta(state, 'chat_delta', {
@@ -501,7 +510,12 @@ export function createRuntimeSyncController({
       },
       refresh_chat: ({ kind, parsed }) => {
         const evAgent = String(parsed?.data?.agentKey || '').trim();
-        if (parsed?.data?.rollbackBeforeSeq) {
+        if (
+          parsed?.data?.rollbackBeforeSeq
+          || parsed?.data?.cleared
+          || parsed?.data?.newSession
+          || parsed?.data?.isCompactionSummary
+        ) {
           apiClient.invalidateChatCache?.(evAgent || state.agentKey || null);
         }
         if (!evAgent || !state.agentKey || evAgent === state.agentKey) {
@@ -701,6 +715,7 @@ export function createRuntimeSyncController({
             ...prevMeta,
             hasMoreBefore: Boolean(chatRes.hasMoreBefore),
             oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
+            sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
           });
         }
         commitUiStateDelta(state, 'chat_delta', { messages: chatRes.messages || [], tasks: chatRes.tasks || [] });

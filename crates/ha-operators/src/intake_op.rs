@@ -656,4 +656,99 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn session_slash_command_table_parses_only_declared_commands() {
+        let compact = parse_session_slash_command("/compact").unwrap();
+        assert_eq!(compact.kind, SessionSlashCommandKind::Compact);
+        assert_eq!(compact.command, "compact");
+        assert!(compact.args.is_empty());
+
+        let compact_focus = parse_session_slash_command("  /compact   聚焦表化审计结论 ").unwrap();
+        assert_eq!(compact_focus.kind, SessionSlashCommandKind::Compact);
+        assert_eq!(compact_focus.args, "聚焦表化审计结论");
+
+        let clear = parse_session_slash_command("/CLEAR").unwrap();
+        assert_eq!(clear.kind, SessionSlashCommandKind::Clear);
+        assert_eq!(clear.command, "clear");
+
+        let new_cmd = parse_session_slash_command("/new   重跑验收 ").unwrap();
+        assert_eq!(new_cmd.kind, SessionSlashCommandKind::New);
+        assert_eq!(new_cmd.command, "new");
+        assert_eq!(new_cmd.args, "重跑验收");
+
+        assert!(parse_session_slash_command("/Volumes/extension/code/humanagent").is_none());
+        assert!(parse_session_slash_command("/Users/fanzhang/.humanagent").is_none());
+        assert!(parse_session_slash_command("请帮我执行 /clear").is_none());
+        assert!(parse_session_slash_command("/unknown arg").is_none());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionSlashCommandKind {
+    Compact,
+    Clear,
+    New,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSessionSlashCommand {
+    pub kind: SessionSlashCommandKind,
+    pub command: &'static str,
+    pub args: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSlashCommandRule {
+    pub literal: &'static str,
+    pub command: &'static str,
+    pub kind: SessionSlashCommandKind,
+    pub description: &'static str,
+}
+
+/// @table:decisions module=intake object=SessionSlashCommand
+pub const SESSION_SLASH_COMMAND_TABLE: &[SessionSlashCommandRule] = &[
+    SessionSlashCommandRule {
+        literal: "/compact",
+        command: "compact",
+        kind: SessionSlashCommandKind::Compact,
+        description: "手动压缩当前会话记忆与上下文窗口",
+    },
+    SessionSlashCommandRule {
+        literal: "/clear",
+        command: "clear",
+        kind: SessionSlashCommandKind::Clear,
+        description: "清空当前会话显示与活跃上下文",
+    },
+    SessionSlashCommandRule {
+        literal: "/new",
+        command: "new",
+        kind: SessionSlashCommandKind::New,
+        description: "开启一个新的会话轮次边界",
+    },
+];
+
+pub fn parse_session_slash_command(input: &str) -> Option<ParsedSessionSlashCommand> {
+    let trimmed = input.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let split_idx = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let token = &trimmed[..split_idx];
+    // Never mistake multi-segment Unix filesystem paths (`/Volumes/...`) for slash commands.
+    if token[1..].contains('/') {
+        return None;
+    }
+    let token_lower = token.to_ascii_lowercase();
+    let rule = crate::table_rows::select(SESSION_SLASH_COMMAND_TABLE, |r| {
+        r.literal == token_lower
+    })?;
+    let args = trimmed[split_idx..].trim().to_string();
+    Some(ParsedSessionSlashCommand {
+        kind: rule.kind,
+        command: rule.command,
+        args,
+    })
 }

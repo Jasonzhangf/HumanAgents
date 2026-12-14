@@ -403,7 +403,8 @@ const kanbanHtml = renderBoardViewHtml(
   },
   { filter: 'all', viewMode: 'kanban' },
 );
-assert.ok(kanbanHtml.includes('class="board-hero-bar sub-card"'), 'Board preserves .board-hero-bar selector');
+assert.ok(kanbanHtml.includes('pc-board-top-bar'), 'Board renders single compact .pc-board-top-bar header');
+assert.ok(kanbanHtml.includes('data-board-mode="swarm"'), 'Board includes 3rd peer Swarm viewMode toggle');
 assert.ok(kanbanHtml.includes('data-board-view="kanban"'), 'Kanban view renders');
 for (const col of BOARD_COLUMN_SPECS) {
   assert.ok(kanbanHtml.includes(`data-board-col="${col.key}"`), `Kanban renders column ${col.key}`);
@@ -496,6 +497,18 @@ assert.ok(mixedBoardHtml.includes('已结束 <strong>3</strong>'), 'Board KPI sh
 assert.ok(mixedBoardHtml.includes('成功 1 / 失败 1 / 已停止 1'), 'Board renders separated succeeded/failed/stopped breakdown');
 assert.ok(mixedBoardHtml.includes('data-terminal-outcome="failed"'), 'Failed card in 已结束 column renders failed terminal badge');
 assert.ok(mixedBoardHtml.includes('data-terminal-outcome="stopped"'), 'Stopped card in 已结束 column renders stopped terminal badge');
+assert.ok(!mixedBoardHtml.includes('data-swarm-board-panel="1"'), 'Kanban Board view must NOT stack Swarm board panel underneath');
+assert.ok(!mixedBoardHtml.includes('id="board-todos"'), 'Kanban Board view must NOT stack Design/Todo clutter');
+
+const swarmBoardTabHtml = renderBoardViewHtml({
+  projId: 'proj-alpha',
+  projDisplayName: 'Alpha 引擎',
+  board: mixedTerminalBoard,
+  leaders: [],
+  swarmBoard: { members: [], messages: [] },
+}, { filter: 'all', viewMode: 'swarm' });
+assert.ok(swarmBoardTabHtml.includes('data-swarm-board-panel="1"'), 'Swarm viewMode renders Swarm board panel as a clean peer sub-view');
+assert.ok(!swarmBoardTabHtml.includes('pc-kanban-grid'), 'Swarm viewMode does NOT render Kanban grid simultaneously');
 
 // 2. Task Detail Drawer: dependencies, full deliverable content, activity log, technical details, Fail-Closed ops
 const resolvedDeadTask = resolveTaskFromCenterOrPool('task-wait-dead', SAMPLE_CENTER);

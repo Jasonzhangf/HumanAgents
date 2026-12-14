@@ -9,7 +9,7 @@
   <title>HumanAgent</title>
   <link rel="icon" type="image/png" href="/favicon.png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-  <link rel="stylesheet" href="/styles.css?v=1.3.1" />
+  <link rel="stylesheet" href="/styles.css?v=1.3.2" />
 </head>
 <body>
   <aside class="sidebar" id="sidebar" aria-label="项目与工作区导航">
@@ -58,12 +58,37 @@
       </div>
       <div class="toolbar-row" id="toolbar-row-2">
         <div class="group toolbar-nav-group">
-          <div class="mobile-pane-switcher" id="mobile-pane-switcher" role="tablist" aria-label="移动端视图切换">
-            <button type="button" class="mobile-pane-btn" data-mobile-pane="session" role="tab" aria-selected="false">对话 Session</button>
-            <button type="button" class="mobile-pane-btn active" data-mobile-pane="center" role="tab" aria-selected="true">项目中心</button>
+          <button type="button" class="tool-tab session-nav-tab" data-panel="session" role="tab" aria-pressed="true" title="对话 Session">Session</button>
+          <div class="pc-tabs-row" id="pc-tabs-row" role="tablist" aria-label="项目视图">
+            <div class="pc-primary-tabs" id="pc-primary-tabs">
+              <button type="button" class="tool-tab" data-panel="overview" data-tab-group="primary" role="tab" aria-selected="false">Overview</button>
+              <button type="button" class="tool-tab" data-panel="board" data-tab-group="primary" role="tab" aria-selected="false">Board</button>
+              <button type="button" class="tool-tab" data-panel="members" data-tab-group="primary" role="tab" aria-selected="false">Members</button>
+              <button type="button" class="tool-tab" data-panel="graph" data-tab-group="primary" role="tab" aria-selected="false">Graph</button>
+            </div>
+            <span class="pc-tabs-divider" aria-hidden="true"></span>
+            <div class="pc-secondary-tabs" id="pc-secondary-tabs">
+              <button type="button" class="tool-tab" data-panel="design" data-tab-group="secondary" role="tab" aria-selected="false">Design</button>
+              <button type="button" class="tool-tab" data-panel="bugs" data-tab-group="secondary" role="tab" aria-selected="false">Bugs</button>
+              <button type="button" class="tool-tab" data-panel="tickets" data-tab-group="secondary" role="tab" aria-selected="false">Tickets</button>
+              <button type="button" class="tool-tab" data-panel="patrol" data-tab-group="secondary" role="tab" aria-selected="false">Patrol</button>
+              <button type="button" class="tool-tab" data-panel="browser" data-tab-group="secondary" role="tab" aria-selected="false">Browser</button>
+            </div>
+            <div class="pc-more-wrap" id="pc-more-wrap">
+              <button type="button" class="tool-tab pc-more-btn" id="pc-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="pc-more-menu">More ▾</button>
+              <div class="pc-more-menu hidden" id="pc-more-menu" role="menu" aria-label="更多视图">
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="overview">Overview</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="board">Board</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="members">Members</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="graph">Graph</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="design">Design</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="bugs">Bugs</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="tickets">Tickets</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="patrol">Patrol</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="browser">Browser</button>
+              </div>
+            </div>
           </div>
-          <button type="button" class="tool-tab session-nav-tab" data-panel="session" title="仅显示对话区（收起右侧项目中心）">Session</button>
-          <button type="button" class="subtle-btn hidden" id="open-project-center-btn" data-open-project-center="overview" title="展开右侧项目中心">项目中心 ▸</button>
         </div>
         <div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div>
         <div class="status-line" id="header-cwd"></div>
@@ -97,9 +122,10 @@
             </div>
             <div id="composer-queue-bar" class="composer-queue-bar hidden" aria-label="待派发排队队列"></div>
             <form class="composer" id="chat-form">
+              <div class="composer-slash-menu hidden" id="composer-slash-menu" role="listbox" aria-label="Slash Commands"></div>
               <input type="file" id="image-file-input" accept="image/*" multiple hidden />
               <div class="composer-attachments hidden" id="composer-attachments" aria-label="待发送图片"></div>
-              <textarea id="chat-input" rows="2" placeholder="输入消息...（Enter 发送，Shift+Enter 换行）"></textarea>
+              <textarea id="chat-input" rows="2" placeholder="输入消息或 /compact /clear /new...（Enter 发送，Shift+Enter 换行）"></textarea>
               <div class="composer-toolbar">
                 <div class="composer-toolbar-left">
                   <div class="composer-plus-wrap" id="composer-plus-wrap">
@@ -141,46 +167,8 @@
             </div>
           </div>
 
-          <div class="pane-resizer pc-split-resizer" id="pc-split-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整对话区与项目中心宽度" title="拖动调整对话区与项目中心宽度（双击恢复默认）"></div>
-
-          <div class="tab-panel-wrap project-center-pane" id="agent-tab-panel" aria-label="项目中心">
-            <div class="pc-header" id="project-center-header">
-              <div class="pc-tabs-row" id="pc-tabs-row" role="tablist" aria-label="项目中心视图">
-                <div class="pc-primary-tabs" id="pc-primary-tabs">
-                  <button type="button" class="tool-tab active" data-panel="overview" data-tab-group="primary" role="tab" aria-selected="true">Overview</button>
-                  <button type="button" class="tool-tab" data-panel="board" data-tab-group="primary" role="tab" aria-selected="false">Board</button>
-                  <button type="button" class="tool-tab" data-panel="members" data-tab-group="primary" role="tab" aria-selected="false">Members</button>
-                  <button type="button" class="tool-tab" data-panel="graph" data-tab-group="primary" role="tab" aria-selected="false">Graph</button>
-                </div>
-                <span class="pc-tabs-divider" aria-hidden="true"></span>
-                <div class="pc-secondary-tabs" id="pc-secondary-tabs">
-                  <button type="button" class="tool-tab" data-panel="design" data-tab-group="secondary" role="tab" aria-selected="false">Design</button>
-                  <button type="button" class="tool-tab" data-panel="bugs" data-tab-group="secondary" role="tab" aria-selected="false">Bugs</button>
-                  <button type="button" class="tool-tab" data-panel="tickets" data-tab-group="secondary" role="tab" aria-selected="false">Tickets</button>
-                  <button type="button" class="tool-tab" data-panel="patrol" data-tab-group="secondary" role="tab" aria-selected="false">Patrol</button>
-                  <button type="button" class="tool-tab" data-panel="browser" data-tab-group="secondary" role="tab" aria-selected="false">Browser</button>
-                </div>
-                <div class="pc-more-wrap" id="pc-more-wrap">
-                  <button type="button" class="tool-tab pc-more-btn" id="pc-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="pc-more-menu">More ▾</button>
-                  <div class="pc-more-menu hidden" id="pc-more-menu" role="menu" aria-label="更多项目中心视图">
-                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="overview">Overview</button>
-                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="board">Board</button>
-                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="members">Members</button>
-                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="graph">Graph</button>
-                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="design">Design</button>
-                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="bugs">Bugs</button>
-                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="tickets">Tickets</button>
-                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="patrol">Patrol</button>
-                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="browser">Browser</button>
-                  </div>
-                </div>
-              </div>
-              <div class="pc-header-actions">
-                <button type="button" class="subtle-btn pc-action-btn" id="pc-expand-btn" title="展开项目中心至全屏或恢复分栏" aria-label="展开项目中心至全屏或恢复分栏">⤢ 全屏</button>
-                <button type="button" class="subtle-btn pc-action-btn" id="back-to-session-tab-btn" title="收起项目中心，仅保留对话区">收起</button>
-              </div>
-            </div>
-            <div class="tab-panel-head pc-subhead">
+          <div class="tab-panel-wrap project-center-pane is-expanded" id="agent-tab-panel" aria-label="项目工作区">
+            <div class="tab-panel-head pc-subhead" id="pc-subhead">
               <h3 id="tab-panel-title" style="margin:0;font-size:14px;">Overview</h3>
               <div class="pc-subhead-actions" id="pc-subhead-actions"></div>
             </div>
@@ -312,6 +300,6 @@
       }, 6000);
     })();
   </script>
-  <script type="module" src="/app.js?v=1.3.1" onerror="window.dispatchEvent(new ErrorEvent('error',{message:'无法加载 /app.js'}))"></script>
+  <script type="module" src="/app.js?v=1.3.2" onerror="window.dispatchEvent(new ErrorEvent('error',{message:'无法加载 /app.js'}))"></script>
 </body>
 </html>

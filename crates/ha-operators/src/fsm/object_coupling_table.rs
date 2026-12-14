@@ -1832,3 +1832,105 @@ pub fn evaluate_control_plane_preemption(
         })
         .expect("complete control-plane preemption policy").action
 }
+
+// ---------------------------------------------------------------------------
+// Table 10: User-Facing Top-Level `task.close` Delivery Gate
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserFacingTaskCloseDeliveryFacts {
+    pub is_user_facing_top_level: bool,
+    pub outcome_is_succeeded: bool,
+    pub has_user_reply: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserFacingTaskCloseDeliveryVerdict {
+    Allow,
+    RejectMissingUserReply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserFacingTaskCloseDeliveryRule {
+    pub is_user_facing_top_level: Option<bool>,
+    pub outcome_is_succeeded: Option<bool>,
+    pub has_user_reply: Option<bool>,
+    pub verdict: UserFacingTaskCloseDeliveryVerdict,
+    pub rationale: &'static str,
+}
+
+/// @table:decisions module=cross_object_lifecycle object=UserFacingTaskCloseDelivery
+pub const USER_FACING_TASK_CLOSE_DELIVERY_TABLE: &[UserFacingTaskCloseDeliveryRule] = &[
+    UserFacingTaskCloseDeliveryRule {
+        is_user_facing_top_level: Some(true),
+        outcome_is_succeeded: Some(true),
+        has_user_reply: Some(false),
+        verdict: UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply,
+        rationale: "显式 Agent / CEO 面向用户正式结案（succeeded）必须提供完整 userReply，严禁仅传简短 summary 静默结束",
+    },
+    UserFacingTaskCloseDeliveryRule {
+        is_user_facing_top_level: Some(true),
+        outcome_is_succeeded: Some(true),
+        has_user_reply: Some(true),
+        verdict: UserFacingTaskCloseDeliveryVerdict::Allow,
+        rationale: "显式 Agent / CEO 已提供面向用户的完整 userReply，允许正式结案",
+    },
+    UserFacingTaskCloseDeliveryRule {
+        is_user_facing_top_level: Some(true),
+        outcome_is_succeeded: Some(false),
+        has_user_reply: None,
+        verdict: UserFacingTaskCloseDeliveryVerdict::Allow,
+        rationale: "失败或止损停止允许仅凭 summary 结束任务并保留失败/停止交代",
+    },
+    UserFacingTaskCloseDeliveryRule {
+        is_user_facing_top_level: Some(false),
+        outcome_is_succeeded: None,
+        has_user_reply: None,
+        verdict: UserFacingTaskCloseDeliveryVerdict::Allow,
+        rationale: "内部子任务、委派收口或跨项目内部 Ticket 回传无需 userReply",
+    },
+];
+
+pub fn evaluate_user_facing_task_close_delivery(
+    facts: UserFacingTaskCloseDeliveryFacts,
+) -> UserFacingTaskCloseDeliveryVerdict {
+    select(USER_FACING_TASK_CLOSE_DELIVERY_TABLE, |r| {
+        matches_opt(r.is_user_facing_top_level, facts.is_user_facing_top_level)
+            && matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
+            && matches_opt(r.has_user_reply, facts.has_user_reply)
+    })
+    .expect("USER_FACING_TASK_CLOSE_DELIVERY_TABLE is complete and disjoint")
+    .verdict
+}
+
+#[cfg(test)]
+mod user_facing_close_delivery_table_tests {
+    use super::*;
+
+    #[test]
+    fn user_facing_task_close_delivery_table_is_complete_and_disjoint() {
+        for top in [false, true] {
+            for succeeded in [false, true] {
+                for has_reply in [false, true] {
+                    let verdict = evaluate_user_facing_task_close_delivery(
+                        UserFacingTaskCloseDeliveryFacts {
+                            is_user_facing_top_level: top,
+                            outcome_is_succeeded: succeeded,
+                            has_user_reply: has_reply,
+                        },
+                    );
+                    if top && succeeded && !has_reply {
+                        assert_eq!(
+                            verdict,
+                            UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply
+                        );
+                    } else {
+                        assert_eq!(verdict, UserFacingTaskCloseDeliveryVerdict::Allow);
+                    }
+                }
+            }
+        }
+    }
+}

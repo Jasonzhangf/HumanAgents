@@ -88,31 +88,30 @@ try {
     }
   }
 
-  // a) Space-aware Project Center tabs:
-  //    - Wide full-width Project Center (expanded at 1400x800 and full-pane at 900x800) shows all 9 tabs (`overview`..`browser`) with no visible `More`
-  //    - Medium/split viewport overflows ONLY genuinely overflowing tabs into `More`
+  // a) Space-aware Project Center tabs & flat 2-pane switching (no 3-pane split):
+  //    - Overview opens full-width (`#agent-session` hidden) at 1400x800 and 900x800 with all 9 tabs (`overview`..`browser`) visible and no `More`
+  //    - Narrower viewport overflows ONLY genuinely overflowing tabs into `More` while `Session` stays pinned
   //    - Dynamic resize updates cleanly
-  await page.locator('#pc-expand-btn').click();
-  await page.waitForTimeout(180);
   const tabsWideExpanded = await page.evaluate(() => {
     const allTabs = [...document.querySelectorAll('#pc-tabs-row button.tool-tab[data-panel]')];
     const visibleTabs = allTabs.filter((b) => !b.classList.contains('pc-tab-overflowed') && b.getBoundingClientRect().width > 0).map((b) => b.dataset.panel);
     const overflowed = allTabs.filter((b) => b.classList.contains('pc-tab-overflowed')).map((b) => b.dataset.panel);
     const moreHidden = document.getElementById('pc-more-wrap')?.classList.contains('hidden');
-    return { visibleTabs, overflowed, moreHidden };
+    const sessionHidden = document.getElementById('agent-session')?.classList.contains('hidden');
+    const panelHidden = document.getElementById('agent-tab-panel')?.classList.contains('hidden');
+    return { visibleTabs, overflowed, moreHidden, sessionHidden, panelHidden };
   });
+  assert.equal(tabsWideExpanded.sessionHidden, true, 'when Project Center tab is open, #agent-session must stay hidden (no 3-pane split)');
+  assert.equal(tabsWideExpanded.panelHidden, false, '#agent-tab-panel must be visible');
   assert.deepEqual(
     tabsWideExpanded.visibleTabs,
     ['overview', 'board', 'members', 'graph', 'design', 'bugs', 'tickets', 'patrol', 'browser'],
-    'wide Project Center (1400px expanded) must show all 9 tabs directly',
+    'wide Project Center (1400px) must show all 9 tabs directly',
   );
   assert.deepEqual(tabsWideExpanded.overflowed, [], 'wide Project Center must not overflow any tab');
   assert.equal(tabsWideExpanded.moreHidden, true, 'More dropdown must stay hidden when all 9 tabs fit');
   await saveShot(page, 'e2e-01-tabs-wide-1400.png');
 
-  // Restore split-pane at 1400x800 (medium Project Center pane width) and verify only genuinely overflowing tabs move to More
-  await page.locator('#pc-expand-btn').click();
-  await page.waitForTimeout(180);
   await page.setViewportSize({ width: 900, height: 800 });
   await page.waitForTimeout(180);
   const tabsAt900 = await page.evaluate(() => {
@@ -333,8 +332,13 @@ try {
   }, workspaceRoot);
 
   // b) Unified bottom `.live-zone`: active intake / task streaming (`tool.started` / `model.text` / live card) in `.live-zone`
-  await page.locator('#mobile-pane-switcher button[data-mobile-pane="session"]').click();
+  await page.locator('.session-nav-tab[data-panel="session"]').click();
   await page.locator('#agent-session:not(.hidden)').waitFor();
+  assert.equal(
+    await page.evaluate(() => document.getElementById('agent-tab-panel')?.classList.contains('hidden')),
+    true,
+    'switching to Session tab must hide #agent-tab-panel (no 3-pane split)',
+  );
 
   const pauseCeo = await page.evaluate(async () => {
     const r = await fetch('/api/op/agent/global%3Aceo', {
@@ -395,6 +399,11 @@ try {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ op: 'pause', paused: false }),
     });
+    await fetch('/api/op/agent/global%3Aimplicit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'pause', paused: false }),
+    });
     await fetch('/api/op/agent/global%3Aceo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -410,6 +419,7 @@ try {
   // c) Safe rerun + reload persistence + invalid seq=99999 HTTP 400 + cross-agent #rerun-banner clear
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.locator('.session-nav-tab[data-panel="session"]').click();
   await page.locator('#agent-session:not(.hidden)').waitFor();
 
   for (const prompt of ['first?', 'second?', 'third?']) {
@@ -484,6 +494,7 @@ try {
   assert.equal(afterRerunTexts.some((t) => t.includes('已直接回答：first?')), false, 'old turn 1 reply must be cleared');
 
   await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.session-nav-tab[data-panel="session"]').click();
   await page.locator('.msg.assistant', { hasText: '已直接回答：first-rerun?' }).waitFor({ timeout: 8000 });
   const afterReloadTexts = await page.locator('#chat-feed .msg').allTextContents();
   assert.ok(afterReloadTexts.some((t) => t.includes('first-rerun?')), 'rerun turn 1 must persist after reload');
@@ -533,6 +544,8 @@ try {
   await saveShot(page, 'e2e-04-full-delivery-collapsible.png');
 
   await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.session-nav-tab[data-panel="session"]').click();
+  await page.locator('#agent-session:not(.hidden)').waitFor();
   await page.locator('.msg.assistant', { hasText: 'LATEST_FULL_DELIVERY_10K' }).waitFor({ timeout: 10000 });
   const deliveryAfterReload = await page.evaluate(() => {
     const msgs = [...document.querySelectorAll('#chat-feed .msg.assistant')];
@@ -546,6 +559,130 @@ try {
   assert.equal(deliveryAfterReload.oldHasFold, true, 'older collapsed delivery must persist after reload');
   assert.equal(deliveryAfterReload.latestHasFullTail, true, 'full >10k latest delivery must persist after reload');
 
+  // e) Session Slash Commands (/compact, /new, /clear) & End-of-task Conclusion Ceremony Card
+  // 1) Typing `/` opens #composer-slash-menu
+  await page.locator('#chat-input').fill('/');
+  await page.locator('#composer-slash-menu:not(.hidden)').waitFor({ timeout: 3000 });
+  const slashItems = await page.locator('#composer-slash-menu .composer-slash-cmd').allTextContents();
+  assert.deepEqual(slashItems, ['/compact', '/clear', '/new'], 'Slash menu must show /compact, /clear, /new');
+
+  // 2) Run /compact
+  await page.locator('#chat-input').fill('/compact 聚焦结案');
+  await page.locator('#send-btn').click();
+  await page.locator('.msg.msg-compaction-card').waitFor({ timeout: 8000 });
+  const compactCount = await page.locator('#chat-feed .msg').count();
+  assert.equal(compactCount, 1, '/compact must replace pre-compact history with 1 compaction summary card');
+
+  // 3) Run /new (archives prior shared main session task cleanly)
+  await page.locator('#chat-input').fill('/new 结案仪式测试');
+  await page.locator('#send-btn').click();
+  await page.locator('.msg-session-divider').waitFor({ timeout: 8000 });
+  const dividerText = await page.locator('.msg-session-divider').textContent();
+  assert.match(dividerText || '', /新会话.*结案仪式测试/, '/new must show new session divider with title');
+
+  // 4) Create fresh Ceremony Delivery Task + child Ceremony Subworker and close cleanly
+  await page.evaluate(async () => {
+    await fetch('/api/op/agent/global%3Aceo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'pause', paused: true }),
+    });
+    await fetch('/api/op/agent/global%3Aimplicit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'pause', paused: true }),
+    });
+    const tRes = await fetch('/api/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Ceremony Delivery Task',
+        directive: 'Verify end-of-task ceremony',
+        agentKey: 'global:ceo',
+      }),
+    });
+    const top = await tRes.json();
+    const childRes = await fetch(`/api/tasks/${encodeURIComponent(top.taskId)}/kernel-tool`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tool: 'task.create',
+        arguments: { title: 'Ceremony Subworker', directive: 'Collect facts', taskKind: 'simple' },
+      }),
+    });
+    const childJson = await childRes.json();
+    if (!childJson.ok) throw new Error(`child task.create failed: ${childJson.output}`);
+    const childId = JSON.parse(childJson.output).taskId;
+    const childCloseRes = await fetch(`/api/tasks/${encodeURIComponent(top.taskId)}/kernel-tool`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tool: 'task.close',
+        arguments: { taskId: childId, outcome: 'succeeded', deliveryOutcome: 'investigated_only', summary: 'Subworker collected evidence' },
+      }),
+    });
+    const childCloseJson = await childCloseRes.json();
+    if (!childCloseJson.ok) throw new Error(`child task.close failed: ${childCloseJson.output}`);
+    const topCloseRes = await fetch(`/api/tasks/${encodeURIComponent(top.taskId)}/kernel-tool`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tool: 'task.close',
+        arguments: {
+          taskId: top.taskId,
+          outcome: 'succeeded',
+          deliveryOutcome: 'investigated_only',
+          summary: 'Ceremony executive summary',
+          userReply: '### 结论摘要\n任务已正式完成。\n\n### 执行来龙去脉\n委派子任务完成证据收集后正式收口。',
+        },
+      }),
+    });
+    const topCloseJson = await topCloseRes.json();
+    if (!topCloseJson.ok) throw new Error(`top task.close failed: ${topCloseJson.output}`);
+    await fetch('/api/op/agent/global%3Aceo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'pause', paused: false }),
+    });
+    await fetch('/api/op/agent/global%3Aimplicit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'pause', paused: false }),
+    });
+  });
+
+  const ceremonyCard = page.locator('.msg.msg-task-conclusion', { hasText: 'Ceremony Delivery Task' });
+  await ceremonyCard.locator('.task-conclusion-footer').waitFor({ timeout: 8000 });
+  const ceremonyCheck = await ceremonyCard.evaluate((card) => {
+    return {
+      hasBanner: Boolean(card?.querySelector('.task-conclusion-banner')),
+      stamp: card?.querySelector('.task-conclusion-stamp')?.textContent || '',
+      footer: card?.querySelector('.task-conclusion-footer')?.textContent || '',
+      lineageSteps: [...(card?.querySelectorAll('.task-conclusion-step-chip') || [])].map((el) => el.textContent || ''),
+      detailBtn: Boolean(card?.querySelector('button[data-open-task-detail]')),
+    };
+  });
+  assert.equal(ceremonyCheck.hasBanner, true, 'Task conclusion ceremony banner must render');
+  assert.match(ceremonyCheck.stamp, /任务已完成/, 'Task conclusion stamp must show completion');
+  assert.match(ceremonyCheck.footer, /本轮任务已正式结案/, 'Task conclusion footer must mark end of turn/task');
+  assert.ok(ceremonyCheck.lineageSteps.some((t) => t.includes('Ceremony Subworker')), 'Conclusion lineage must display delegated child step');
+  assert.equal(ceremonyCheck.detailBtn, true, 'Conclusion card must provide task detail drawer button');
+
+  // 5) Run /clear and verify empty session persists across reload
+  await page.locator('#chat-input').fill('/clear');
+  await page.locator('#send-btn').click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('#chat-feed .msg:not(.system), #chat-feed .msg-session-divider').length === 0,
+    null,
+    { timeout: 8000 },
+  );
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.session-nav-tab[data-panel="session"]').click();
+  await page.locator('#agent-session:not(.hidden)').waitFor();
+  const afterClearReloadCount = await page.locator('#chat-feed .msg:not(.system), #chat-feed .msg-session-divider').count();
+  assert.equal(afterClearReloadCount, 0, '/clear must persist empty session across page reload');
+
   // e) Project Center accuracy: Overview active-only goals, Board `已结束` + separated counts, deduplicated Members, Graph DAG first viewport (Y < 400px) without pill wall
   {
     const expandProjBtn = page.locator(`button[data-toggle-proj-expand="${setupProject.projId}"][data-is-expanded="0"]`);
@@ -554,10 +691,7 @@ try {
     }
     await page.locator(`button.agent-row[data-select-agent="${setupProject.explicitKey}"]`).click();
   }
-  const openPcBtn = page.locator('#open-project-center-btn:not(.hidden)');
-  if (await openPcBtn.count() > 0) {
-    await openPcBtn.click();
-  }
+  await page.locator('#pc-tabs-row button.tool-tab[data-panel="overview"]').click();
   await page.locator('#agent-tab-panel:not(.hidden) .pc-overview').waitFor({ timeout: 8000 });
   await page.waitForTimeout(250);
 
@@ -585,20 +719,32 @@ try {
   const execIds = overviewCheck.membersExecution.map((m) => `${m.agentKey}::${m.role}`);
   assert.equal(new Set(execIds).size, execIds.length, 'Members execution list must be deduplicated by canonical member identity');
 
-  // Board tab: labeled `已结束` with separated `成功 / 失败 / 已停止` counts
+  // Board tab: labeled `已结束` with separated `成功 / 失败 / 已停止` counts, and peer Swarm mode without vertical clutter
   await page.locator('#pc-tabs-row button.tool-tab[data-panel="board"]').click();
   await page.locator('.pc-kanban-grid').waitFor({ timeout: 8000 });
   const boardCheck = await page.evaluate(() => {
     const endedKpi = document.querySelector('[data-board-ended-kpi]')?.textContent || '';
     const colTitles = [...document.querySelectorAll('.pc-kanban-col-head > span:first-child')].map((el) => el.textContent?.trim() || '');
     const colBreakdown = document.querySelector('[data-board-col-breakdown]')?.textContent || '';
-    return { endedKpi, colTitles, colBreakdown };
+    const hasStackedSwarm = Boolean(document.querySelector('.swarm-board-panel'));
+    const sessionHidden = document.getElementById('agent-session')?.classList.contains('hidden');
+    return { endedKpi, colTitles, colBreakdown, hasStackedSwarm, sessionHidden };
   });
+  assert.equal(boardCheck.sessionHidden, true, 'Board tab must stay full-width without showing Session side-by-side');
+  assert.equal(boardCheck.hasStackedSwarm, false, 'Kanban Board view must NOT stack Swarm board panel underneath');
   assert.match(boardCheck.endedKpi, /已结束\s*3/, 'Board KPI must show 已结束 3');
   assert.match(boardCheck.endedKpi, /成功\s*1\s*\/\s*失败\s*1\s*\/\s*已停止\s*1/, 'Board KPI must show separated 成功 1 / 失败 1 / 已停止 1');
   assert.ok(boardCheck.colTitles.some((t) => t.startsWith('已结束')), 'Board terminal column must be labeled 已结束');
   assert.match(boardCheck.colBreakdown, /成功\s*1\s*\/\s*失败\s*1\s*\/\s*已停止\s*1/, 'Board terminal column header must show separated counts');
   await saveShot(page, 'e2e-05-pc-board-ended.png');
+
+  await page.locator('button[data-board-mode="swarm"]').click();
+  await page.locator('.swarm-board-panel').waitFor({ timeout: 5000 });
+  assert.equal(
+    await page.evaluate(() => document.querySelectorAll('.pc-kanban-grid').length),
+    0,
+    'Swarm 协作板 mode must render without Kanban grid',
+  );
 
   // Graph tab: DAG visible inside first viewport (`Y < 400px`) without multi-row pill wall
   await page.locator('#pc-tabs-row button.tool-tab[data-panel="graph"]').click();

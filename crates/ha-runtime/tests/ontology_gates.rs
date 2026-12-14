@@ -1282,6 +1282,7 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
     close_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
     close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
     close_args.insert("summary".into(), serde_json::Value::String("All delivered".into()));
+    close_args.insert("userReply".into(), serde_json::Value::String("### 结论摘要\nAll delivered".into()));
     let closed = rt
         .handle_kernel_tool(
             &top.snapshot.task_id,
@@ -1783,6 +1784,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
     close_args.insert("taskId".into(), serde_json::Value::String(parent.snapshot.task_id.clone()));
     close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
     close_args.insert("summary".into(), serde_json::Value::String("Premature close while review runs".into()));
+    close_args.insert("userReply".into(), serde_json::Value::String("### 结论摘要\nPremature close while review runs".into()));
     let premature = rt
         .handle_kernel_tool(
             &parent.snapshot.task_id,
@@ -1885,6 +1887,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
     ceo_close.insert("taskId".into(), serde_json::Value::String(ceo_t.snapshot.task_id.clone()));
     ceo_close.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
     ceo_close.insert("summary".into(), serde_json::Value::String("Trying to close before ticket resolves".into()));
+    ceo_close.insert("userReply".into(), serde_json::Value::String("### 结论摘要\nTrying to close before ticket resolves".into()));
     let premature_tkt = rt
         .handle_kernel_tool(
             &ceo_t.snapshot.task_id,
@@ -2040,6 +2043,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     close_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
     close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
     close_args.insert("summary".into(), serde_json::Value::String("Feature delivered cleanly".into()));
+    close_args.insert("userReply".into(), serde_json::Value::String("### 结论摘要\nFeature delivered cleanly".into()));
     let close_res = rt
         .handle_kernel_tool(
             &top.snapshot.task_id,
@@ -4755,6 +4759,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                     ("outcome".into(), serde_json::json!("succeeded")),
                     ("deliveryOutcome".into(), serde_json::json!("verified_delivered")),
                     ("summary".into(), serde_json::json!("Verified v2 closed")),
+                    ("userReply".into(), serde_json::json!("### 结论摘要\nVerified v2 closed")),
                 ]
                 .into_iter()
                 .collect(),

@@ -30,7 +30,13 @@ export const UI_EFFECT_TABLE = Object.freeze({
   'chat.send': Object.freeze({
     post: 'refresh_all',
     swallowError: false,
-    run: (p) => apiClient.sendChat(p),
+    run: async (p) => {
+      const res = await apiClient.sendChat(p);
+      if (res?.decision?.kind === 'slash_command') {
+        apiClient.invalidateChatCache?.(p.agentKey);
+      }
+      return res;
+    },
   }),
   'chat.queue_delete': Object.freeze({
     post: 'refresh_all',

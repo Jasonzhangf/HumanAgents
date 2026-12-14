@@ -156,6 +156,77 @@ function buildHistoryDeliveryPreview(content, maxLen = 400) {
   return `${cut.trimEnd()}…`;
 }
 
+const CONCLUSION_OUTCOME_META = Object.freeze({
+  succeeded: Object.freeze({ icon: '✓', label: '任务已完成 · 正式结案', footer: '— ✓ 本轮任务已正式结案 —', cls: 'is-succeeded' }),
+  failed: Object.freeze({ icon: '✕', label: '任务执行失败 · 已结束', footer: '— ✕ 本轮任务因异常结束 —', cls: 'is-failed' }),
+  blocked: Object.freeze({ icon: '⚠', label: '任务受阻 · 等待处理', footer: '— ⚠ 本轮任务当前受阻 —', cls: 'is-blocked' }),
+  stopped: Object.freeze({ icon: '■', label: '任务已停止 · 已结束', footer: '— ■ 本轮任务已停止 —', cls: 'is-stopped' }),
+});
+
+const DELIVERY_OUTCOME_LABELS = Object.freeze({
+  verified_delivered: '已验收交付',
+  investigated_only: '只读调研完成',
+  plan_proposed: '方案已提交',
+  executed_pending_review: '待审查',
+  handed_off: '已移交',
+  rejected: '已驳回',
+});
+
+function renderTaskConclusionCard(m, linkedTask, bodyHtml) {
+  const tid = m.data?.taskId || linkedTask?.taskId || '';
+  const outcomeRaw = String(
+    m.data?.taskOutcome
+    || linkedTask?.status
+    || 'succeeded',
+  ).toLowerCase();
+  const outcomeMeta = CONCLUSION_OUTCOME_META[outcomeRaw] || CONCLUSION_OUTCOME_META.succeeded;
+  const title = m.data?.taskTitle || linkedTask?.title || '任务结案';
+  const deliveryRaw = String(m.data?.deliveryOutcome || linkedTask?.deliveryOutcome || '').trim();
+  const deliveryLabel = deliveryRaw ? (DELIVERY_OUTCOME_LABELS[deliveryRaw] || '') : '';
+  const summaryRaw = String(m.data?.conclusionSummary || '').trim();
+  const contentTrimmed = String(m.data?.content || '').trim();
+  const showSummaryStrip = Boolean(summaryRaw) && summaryRaw !== contentTrimmed;
+  const steps = Array.isArray(m.data?.delegatedSteps) ? m.data.delegatedSteps : [];
+  const lineageHtml = steps.length > 0
+    ? `<div class="task-conclusion-lineage">
+        <span class="task-conclusion-lineage-label">协作执行</span>
+        <div class="task-conclusion-lineage-list">
+          ${steps.map((s) => {
+            const st = String(s?.outcome || s?.status || '').toLowerCase();
+            const icon = st === 'succeeded' || st === 'verified_delivered' ? '✓' : (st === 'failed' || st === 'rejected' ? '✕' : (st === 'stopped' ? '■' : '●'));
+            const stCls = st === 'succeeded' || st === 'verified_delivered' ? 'is-ok' : (st === 'failed' || st === 'rejected' ? 'is-fail' : 'is-other');
+            const roleLabel = s?.role ? `[${esc(s.role)}] ` : '';
+            const stepTitle = s?.title || s?.taskId || '';
+            return `<span class="task-conclusion-step-chip ${stCls}" title="${esc(s?.summary || stepTitle)}"><span>${icon}</span><span>${roleLabel}${esc(stepTitle)}</span></span>`;
+          }).join('')}
+        </div>
+      </div>`
+    : '';
+  const summaryStripHtml = showSummaryStrip
+    ? `<div class="task-conclusion-summary-strip"><span class="task-conclusion-summary-label">结论摘要</span><span class="task-conclusion-summary-text">${esc(summaryRaw)}</span></div>`
+    : '';
+  const detailBtnHtml = tid
+    ? `<button type="button" class="subtle-btn task-conclusion-detail-btn" data-open-task-detail="${esc(tid)}">查看任务详情</button>`
+    : '';
+  return {
+    extraClass: ` msg-task-conclusion ${outcomeMeta.cls}`,
+    innerHtml: `
+      <div class="task-conclusion-banner">
+        <div class="task-conclusion-banner-left">
+          <span class="task-conclusion-stamp">${outcomeMeta.icon} ${esc(outcomeMeta.label)}</span>
+          <span class="task-conclusion-title" title="${esc(title)}">${esc(title)}</span>
+          ${deliveryLabel ? `<span class="task-conclusion-delivery-pill">${esc(deliveryLabel)}</span>` : ''}
+        </div>
+        ${detailBtnHtml}
+      </div>
+      ${lineageHtml}
+      ${summaryStripHtml}
+      ${bodyHtml}
+      <div class="task-conclusion-footer">${esc(outcomeMeta.footer)}</div>
+    `,
+  };
+}
+
 export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
   const role = m.data?.role || 'system';
   const content = m.data?.content || '';
@@ -179,6 +250,26 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
   const focusClass = isBoundMsg ? ' selected-focus' : '';
   if (m.data?.eventCard && typeof m.data.eventCard === 'object') {
     return renderEventCardHtml(m, focusClass, `${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}`);
+  }
+  if (m.data?.isSessionBoundary || m.kind === 'chat.session_new') {
+    const label = m.data?.sessionTitle || m.data?.sessionId || '新会话';
+    const rawTs = m.ts || '';
+    const d = rawTs ? new Date(rawTs) : null;
+    const tsStr = (d && !Number.isNaN(d.getTime()))
+      ? `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+      : '';
+    return `<div class="msg-session-divider${focusClass}"${seqAttr}><span class="msg-session-divider-line"></span><span class="msg-session-divider-pill">✦ 新会话 · ${esc(label)}${tsStr ? ` · ${esc(tsStr)}` : ''}</span><span class="msg-session-divider-line"></span></div>`;
+  }
+  if (m.data?.isCompactionSummary || m.kind === 'chat.compact') {
+    const compactedCount = Number(m.data?.compactedCount || 0);
+    const focus = String(m.data?.focus || '').trim();
+    return `<div class="msg assistant msg-compaction-card msg-side-left${focusClass}"${seqAttr}>
+      <div class="msg-channel-bar is-left">
+        <span class="msg-channel-pill is-self">记忆已压缩 · 已合并 ${compactedCount} 条对话</span>
+        ${focus ? `<span class="msg-channel-sub">聚焦：${esc(focus)}</span>` : ''}
+      </div>
+      <div class="md-body">${renderMarkdown(content)}</div>
+    </div>`;
   }
   const incoming = parseIncomingAgentMessage(content);
   if (incoming && incoming.meta) {
@@ -215,17 +306,18 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
         <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
       </div>`
     : '';
-  const conclusionAttr = m.data?.isTaskConclusion && m.data?.taskId ? ` data-conclusion-task="${esc(m.data.taskId)}"` : '';
-  const linkedTask = m.data?.isTaskConclusion && m.data?.taskId ? state.tasks.find((t) => t.taskId === m.data.taskId) : null;
-  const conclusionBadge = linkedTask
-    ? `<div class="task-meta" style="margin-bottom:4px;">任务结论 · ${esc(linkedTask.title)}</div>`
-    : '';
+  const isTaskConclusion = Boolean(m.data?.isTaskConclusion);
+  const conclusionAttr = isTaskConclusion && m.data?.taskId ? ` data-conclusion-task="${esc(m.data.taskId)}"` : '';
+  const linkedTask = isTaskConclusion && m.data?.taskId
+    ? ((state.tasks || []).find((t) => t.taskId === m.data.taskId) || (state.allTasks || []).find((t) => t.taskId === m.data.taskId) || null)
+    : null;
+  const conclusionBadge = '';
   const msgImages = Array.isArray(m.data?.images) ? m.data.images : [];
   const imagesHtml = msgImages.length > 0
     ? `<div class="msg-images">${msgImages.map((img) => `<button type="button" class="msg-image-btn" title="点击查看大图"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></button>`).join('')}</div>`
     : '';
   const isFormalReport = role === 'system' && (
-    Boolean(m.data?.isTaskConclusion)
+    isTaskConclusion
     || content.startsWith('[跨项目 Ticket 结案回执')
     || content.startsWith('[任务结论')
     || (content.length > 180 && content.includes('\n'))
@@ -258,7 +350,10 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
          <div class="msg-history-full md-body">${renderMarkdown(content)}</div>
        </details>`
     : `<div class="md-body">${renderMarkdown(content)}</div>`;
-  return `<div class="msg ${esc(role)}${formalClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}${bodyHtml}${actionsHtml}</div>`;
+  const conclusionCard = isTaskConclusion ? renderTaskConclusionCard(m, linkedTask, bodyHtml) : null;
+  const contentBlockHtml = conclusionCard ? conclusionCard.innerHtml : bodyHtml;
+  const conclusionClass = conclusionCard ? conclusionCard.extraClass : '';
+  return `<div class="msg ${esc(role)}${formalClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}${contentBlockHtml}${actionsHtml}</div>`;
 }
 
 const fullDirectiveCache = new Map();
@@ -577,9 +672,34 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         return !it.agentKey && !it.projectId;
       })
     : [];
+  const historyBoundaryMs = Number(
+    Date.parse(state.chatHistoryMetaByAgent?.get?.(agent?.key)?.sessionBoundaryTs || '') || 0,
+  );
+  let msgBoundaryMs = 0;
+  for (const m of state.messages || []) {
+    if (
+      m?.kind === 'chat.compact'
+      || m?.kind === 'chat.session_new'
+      || m?.data?.isCompactionSummary
+      || m?.data?.isSessionBoundary
+    ) {
+      const tsMs = Date.parse(m.ts || '') || 0;
+      if (tsMs > msgBoundaryMs) msgBoundaryMs = tsMs;
+    }
+  }
+  const sessionBoundaryMs = Math.max(historyBoundaryMs, msgBoundaryMs);
+  const boundaryScopedImplicitTasks = (!focusedTask && sessionBoundaryMs > 0)
+    ? (implicitTasks || []).filter((t) => {
+        if (!t) return false;
+        if (isLiveSessionStatus(t.status)) return true;
+        const createdMs = Date.parse(t.createdAt || '') || 0;
+        return createdMs > sessionBoundaryMs;
+      })
+    : (implicitTasks || []);
+
   if (
     state.messages.length === 0
-    && implicitTasks.length === 0
+    && boundaryScopedImplicitTasks.length === 0
     && preScoped.relayedApprovals.length === 0
     && preScoped.delegatedLiveTasks.length === 0
     && matchingIntakesAll.length === 0
@@ -603,7 +723,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ? state.messages.find((m) => Number(m.seq || 0) === activePendingRerunSeq) || null
     : null;
   const rerunCutoffMs = targetRerunEntry?.ts ? (Date.parse(targetRerunEntry.ts) || 0) : 0;
-  const nonDesignTasks = (implicitTasks || []).filter(
+  const nonDesignTasks = boundaryScopedImplicitTasks.filter(
     (t) => !isDesignMemberTask(t)
       && (activePendingRerunSeq === null || rerunCutoffMs <= 0 || (Date.parse(t.createdAt || '') || 0) < rerunCutoffMs),
   );

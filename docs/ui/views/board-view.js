@@ -36,10 +36,6 @@ import {
   isBoardLanePending,
   isTaskReadyForReview,
   resolveBoardLane,
-  isDesignRunning,
-  isDesignWaitingHuman,
-  isDesignActive,
-  resolveDesignStatusDisplay,
 } from '../operators/op-table.js';
 
 export const BOARD_COLUMN_SPECS = Object.freeze([
@@ -279,42 +275,9 @@ function renderHumanApprovalBanner(approvals, projId) {
     </section>`;
 }
 
-function renderDesignZoneHtml(designs, designsError) {
-  if (designsError) {
-    return `<section class="board-zone board-zone-design" aria-label="Design 协同设计"><div class="sub-card">读取 Design 失败：${esc(designsError)} <button type="button" class="subtle-btn" data-board-retry-design="1">重试</button></div></section>`;
-  }
-  const list = Array.isArray(designs) ? designs : [];
-  if (list.length === 0) return '';
-  const active = list.filter(isDesignActive);
-  if (active.length === 0) return '';
-  return `
-    <section class="sub-card board-zone-design" aria-label="进行中的 Design 协同设计">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-        <strong style="font-size:12.5px;">Design 协同设计（进行中 ${active.length}）</strong>
-        <span class="muted" style="font-size:11.5px;">运行 ${list.filter(isDesignRunning).length} · 待介入 ${list.filter(isDesignWaitingHuman).length}</span>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:6px;">
-        ${active.slice(0, 4).map((d) => {
-          const base = resolveDesignStatusDisplay(d);
-          const title = String(d?.title || d?.goal || d?.designId || '未命名设计').replace(/\s+/g, ' ').trim();
-          return `<div class="board-design-row ${base.cls}" data-jump-design="${esc(d.designId)}" data-project-id="${esc(d.projectId || '')}">
-            <div class="board-design-main">
-              <div class="board-design-title-line">${base.dot}<strong class="board-design-title">${esc(title)}</strong></div>
-              <div class="board-design-sub"><span class="board-design-status ${base.cls}">${esc(base.label)}</span></div>
-            </div>
-            <button type="button" class="subtle-btn" data-jump-design="${esc(d.designId)}" data-project-id="${esc(d.projectId || '')}">${esc(base.btnText)}</button>
-          </div>`;
-        }).join('')}
-      </div>
-    </section>`;
-}
-
-/**
- * Pure HTML builder for Project Center Board (Kanban + List + Dual Scope + Filter Bar).
- */
 export function renderBoardViewHtml(model, uiState = {}) {
   const board = model.board;
-  const viewMode = uiState.viewMode === 'list' ? 'list' : 'kanban';
+  const viewMode = uiState.viewMode === 'list' ? 'list' : (uiState.viewMode === 'swarm' ? 'swarm' : 'kanban');
   const activeFilter = BOARD_FILTER_SPECS.some((f) => f.id === uiState.filter) ? uiState.filter : 'all';
   const filteredColumns = filterBoardColumns(board, {
     filter: activeFilter,
@@ -325,49 +288,40 @@ export function renderBoardViewHtml(model, uiState = {}) {
   const leaderRootIds = new Set(leaders.map((l) => l.rootTaskId));
   const leaderLabel = board.leader ? formatOwnerLabel(board.leader) : '默认执行负责人';
 
-  const scopeBannerHtml = board.scope === 'task' && board.rootTaskId
-    ? `<div class="pc-scope-banner" data-board-scope="task" data-board-root-task="${esc(board.rootTaskId)}">
-        <div class="pc-scope-title-group">
-          <button type="button" class="subtle-btn" data-board-scope-clear="1">← 返回项目看板</button>
-          <span class="board-count-pill">目标看板</span>
-          <span class="pc-scope-title">${esc(board.goalTitle || board.rootTaskId)}</span>
-          <span class="board-role-pill">Leader：${esc(leaderLabel)}</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="subtle-btn" data-board-open-graph="${esc(board.rootTaskId)}">查看目标依赖图 →</button>
-        </div>
-      </div>`
-    : `<div class="pc-scope-banner" data-board-scope="project">
-        <div class="pc-scope-title-group">
-          <span class="board-count-pill">项目全局看板</span>
-          <span class="pc-scope-title">${esc(model.projDisplayName || '项目看板')}</span>
-          ${board.leader ? `<span class="board-role-pill">执行负责人：${esc(leaderLabel)}</span>` : ''}
-        </div>
-        ${leaders.length > 0
-          ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <label class="muted" style="font-size:11.5px;">切换目标看板：</label>
-              <select class="pc-pill-btn" data-board-leader-select="1" aria-label="切换目标看板">
-                <option value="">全部项目任务</option>
-                ${leaders.map((l) => `<option value="${esc(l.rootTaskId)}"${board.rootTaskId === l.rootTaskId ? ' selected' : ''}>${esc(l.title || l.rootTaskId)} (${esc(formatOwnerLabel(l.leader))})</option>`).join('')}
-              </select>
-            </div>`
-          : ''}
-      </div>`;
-
   const endedTotal = Number(board.counts?.ended ?? board.columns.done.length);
   const endedDone = Number(board.counts?.done ?? 0);
   const endedFailed = Number(board.counts?.failed ?? 0);
   const endedStopped = Number(board.counts?.stopped ?? 0);
-  const heroKpisHtml = `
-    <div class="board-hero-bar sub-card">
+  const swarmMessagesCount = Array.isArray(model.swarmBoard?.messages) ? model.swarmBoard.messages.length : 0;
+
+  const topBarLeftHtml = board.scope === 'task' && board.rootTaskId
+    ? `<div class="pc-scope-title-group">
+        <button type="button" class="subtle-btn" data-board-scope-clear="1">← 返回项目看板</button>
+        <span class="board-count-pill">目标看板</span>
+        <span class="pc-scope-title">${esc(board.goalTitle || board.rootTaskId)}</span>
+        <span class="board-role-pill">Leader：${esc(leaderLabel)}</span>
+        <button type="button" class="subtle-btn" data-board-open-graph="${esc(board.rootTaskId)}">依赖图 →</button>
+      </div>`
+    : `<div class="pc-scope-title-group">
+        <span class="board-count-pill">项目看板</span>
+        <span class="pc-scope-title">${esc(model.projDisplayName || '项目看板')}</span>
+        ${board.leader ? `<span class="board-role-pill">负责人：${esc(leaderLabel)}</span>` : ''}
+        ${leaders.length > 0
+          ? `<select class="pc-pill-btn" data-board-leader-select="1" aria-label="切换目标看板">
+              <option value="">全部项目任务</option>
+              ${leaders.map((l) => `<option value="${esc(l.rootTaskId)}"${board.rootTaskId === l.rootTaskId ? ' selected' : ''}>${esc(l.title || l.rootTaskId)} (${esc(formatOwnerLabel(l.leader))})</option>`).join('')}
+            </select>`
+          : ''}
+      </div>`;
+
+  const topBarHtml = `
+    <div class="pc-scope-banner pc-board-top-bar" data-board-scope="${esc(board.scope || 'project')}"${board.scope === 'task' && board.rootTaskId ? ` data-board-root-task="${esc(board.rootTaskId)}"` : ''}>
+      ${topBarLeftHtml}
       <div class="board-hero-kpis">
         <span class="board-kpi-pill${board.columns.in_progress.length > 0 ? ' is-live' : ''}">${board.columns.in_progress.length > 0 ? '<span class="pulse-dot"></span>' : ''}执行中 <strong>${board.columns.in_progress.length}</strong></span>
         <span class="board-kpi-pill">待执行 <strong>${board.columns.pending.length}</strong></span>
         <span class="board-kpi-pill">待审查 <strong>${board.columns.pending_review.length}</strong></span>
         <span class="board-kpi-pill" data-board-ended-kpi="1">已结束 <strong>${endedTotal}</strong> <span class="board-ended-breakdown">（成功 ${endedDone} / 失败 ${endedFailed} / 已停止 ${endedStopped}）</span></span>
-      </div>
-      <div class="board-hero-actions">
-        ${model.currentAddr ? `<span class="agent-addr-pill" title="当前项目入口寻址">${esc(model.currentAddr)}</span>` : ''}
         ${model.agentName ? `<button type="button" class="send-btn" data-enter-explicit-session="1" style="font-size:11.5px;padding:4px 10px;">进入 ${esc(model.agentName)} 会话 →</button>` : ''}
       </div>
     </div>`;
@@ -377,7 +331,7 @@ export function renderBoardViewHtml(model, uiState = {}) {
       <div class="pc-filter-pills" role="tablist" aria-label="任务筛选">
         ${BOARD_FILTER_SPECS.map((f) => {
           const count = Number(board.counts?.[f.countKey] ?? 0);
-          return `<button type="button" role="tab" class="pc-pill-btn${activeFilter === f.id ? ' active' : ''}" data-board-filter="${esc(f.id)}" aria-selected="${activeFilter === f.id ? 'true' : 'false'}">
+          return `<button type="button" role="tab" class="pc-pill-btn${activeFilter === f.id && viewMode !== 'swarm' ? ' active' : ''}" data-board-filter="${esc(f.id)}" aria-selected="${activeFilter === f.id && viewMode !== 'swarm' ? 'true' : 'false'}">
             <span>${esc(f.label)}</span>
             <span class="pc-pill-count">${count}</span>
           </button>`;
@@ -386,6 +340,7 @@ export function renderBoardViewHtml(model, uiState = {}) {
       <div class="pc-mode-switch" role="group" aria-label="视图模式切换">
         <button type="button" class="pc-mode-btn${viewMode === 'kanban' ? ' active' : ''}" data-board-mode="kanban" aria-pressed="${viewMode === 'kanban' ? 'true' : 'false'}">看板</button>
         <button type="button" class="pc-mode-btn${viewMode === 'list' ? ' active' : ''}" data-board-mode="list" aria-pressed="${viewMode === 'list' ? 'true' : 'false'}">列表</button>
+        <button type="button" class="pc-mode-btn${viewMode === 'swarm' ? ' active' : ''}" data-board-mode="swarm" aria-pressed="${viewMode === 'swarm' ? 'true' : 'false'}">协作板${swarmMessagesCount > 0 ? ` ${swarmMessagesCount}` : ''}</button>
       </div>
     </div>`;
 
@@ -442,34 +397,23 @@ export function renderBoardViewHtml(model, uiState = {}) {
     ? '<div class="muted" style="font-size:12px;padding:4px 2px;">正在同步项目看板投影…</div>'
     : (model.error ? `<div class="task-error" style="font-size:12px;">加载项目看板失败：${esc(model.error)}</div>` : '');
 
-  const todos = Array.isArray(model.todos) ? model.todos : [];
-  const todoSectionHtml = model.showTodoForm
-    ? `<details class="sub-card" data-fold-key="board-todos" style="margin-top:4px;">
-        <summary style="cursor:pointer;font-size:12.5px;font-weight:600;">Board 待办清单（${todos.length}）</summary>
-        <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
-          <form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>
-          ${todos.map((item) => `<div class="sub-card">${esc(item)}</div>`).join('')}
-        </div>
-      </details>`
-    : '';
-
-  const swarmBoardHtml = renderSwarmBoardPanelHtml(model.swarmBoard, {
-    projectId: model.projId || '',
-    foldKey: `board-swarm:${model.projId || 'global'}`,
-    showComposer: !uiState.readOnly,
-  });
+  const mainBodyHtml = viewMode === 'swarm'
+    ? renderSwarmBoardPanelHtml(model.swarmBoard, {
+        projectId: model.projId || '',
+        foldKey: `board-swarm:${model.projId || 'global'}`,
+        showComposer: !uiState.readOnly,
+        open: true,
+        forceRender: true,
+      })
+    : (viewMode === 'list' ? listHtml : kanbanHtml);
 
   return `
     <div class="pc-view-shell" data-pc-board-shell="1">
-      ${heroKpisHtml}
-      ${scopeBannerHtml}
+      ${topBarHtml}
       ${loadingBannerHtml}
       ${renderHumanApprovalBanner(model.approvals, model.projId)}
       ${toolbarHtml}
-      ${viewMode === 'list' ? listHtml : kanbanHtml}
-      ${swarmBoardHtml}
-      ${renderDesignZoneHtml(model.designs, model.designsError)}
-      ${todoSectionHtml}
+      ${mainBodyHtml}
     </div>`;
 }
 
@@ -639,13 +583,17 @@ export function renderBoardView(arg1, arg2, arg3) {
         ev.preventDefault();
         const nextFilter = btn.getAttribute('data-board-filter') || 'all';
         targetContentEl.dataset.boardFilter = nextFilter;
+        if (targetContentEl.dataset.boardViewMode === 'swarm') {
+          targetContentEl.dataset.boardViewMode = 'kanban';
+        }
         delete targetContentEl.dataset.lastBoardHtml;
         const latest = targetContentEl._boardCtx?.renderArgs;
         if (latest) renderBoardView(latest);
       }],
       ['[data-board-mode]', (btn, ev) => {
         ev.preventDefault();
-        const nextMode = btn.getAttribute('data-board-mode') === 'list' ? 'list' : 'kanban';
+        const rawMode = btn.getAttribute('data-board-mode');
+        const nextMode = rawMode === 'list' ? 'list' : (rawMode === 'swarm' ? 'swarm' : 'kanban');
         targetContentEl.dataset.boardViewMode = nextMode;
         delete targetContentEl.dataset.lastBoardHtml;
         const latest = targetContentEl._boardCtx?.renderArgs;

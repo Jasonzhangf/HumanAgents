@@ -574,6 +574,9 @@ pub async fn get_chat_history(
     } else {
         st.runtime.list_tasks_for_agent(q.agent_key.as_deref())
     };
+    let timeline_cutoff_ts = st
+        .runtime
+        .retain_tasks_for_chat_timeline(q.agent_key.as_deref(), &mut raw_tasks);
     if q.active_tasks_only.unwrap_or(false) {
         raw_tasks.retain(|pt| task_matches_status_group(&pt.snapshot, Some("active")));
     }
@@ -591,6 +594,7 @@ pub async fn get_chat_history(
     first_seq.hash(&mut hasher);
     latest_seq.hash(&mut hasher);
     latest_rollback_seq.hash(&mut hasher);
+    timeline_cutoff_ts.hash(&mut hasher);
     for m in &raw_msgs {
         m.seq.hash(&mut hasher);
         m.ts.hash(&mut hasher);
@@ -656,6 +660,7 @@ pub async fn get_chat_history(
             "oldestSeq": oldest_seq,
             "hasMoreBefore": has_more_before,
             "totalMessages": raw_msgs.len(),
+            "sessionBoundaryTs": timeline_cutoff_ts,
             "messages": messages,
             "tasks": tasks,
         }),

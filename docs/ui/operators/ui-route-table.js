@@ -550,9 +550,6 @@ export function resolveUiViewShell({
   viewMode = 'agent',
   activePanel = null,
   agentRole = '',
-  isMobile = false,
-  mobilePane = 'center',
-  centerExpanded = false,
 } = {}) {
   if (OVERVIEW_VIEW_MODE_SET.has(viewMode)) {
     return { ...UI_VIEW_SHELL_TABLE.overview };
@@ -561,19 +558,11 @@ export function resolveUiViewShell({
   const suffix = !roleSurface.hasRole
     ? 'unselected'
     : (roleSurface.interactiveComposer ? 'interactive' : 'readonly');
-  const isTabPanel = Boolean(activePanel && TAB_PANEL_KIND_SET.has(activePanel));
-  if (!isTabPanel) {
-    return { ...UI_VIEW_SHELL_TABLE[`agent_session_${suffix}`] };
-  }
-  if (isMobile) {
-    return mobilePane === 'session'
-      ? { ...UI_VIEW_SHELL_TABLE[`mobile_session_${suffix}`] }
-      : { ...UI_VIEW_SHELL_TABLE.mobile_center };
-  }
-  if (centerExpanded) {
+  const isTabPanel = Boolean(activePanel && activePanel !== 'session' && TAB_PANEL_KIND_SET.has(activePanel));
+  if (isTabPanel) {
     return { ...UI_VIEW_SHELL_TABLE.tab_panel_expanded };
   }
-  return { ...UI_VIEW_SHELL_TABLE[`split_pane_${suffix}`] };
+  return { ...UI_VIEW_SHELL_TABLE[`agent_session_${suffix}`] };
 }
 
 /**

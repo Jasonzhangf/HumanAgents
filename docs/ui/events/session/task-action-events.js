@@ -10,6 +10,7 @@ import { renderMarkdown } from '../../operators/checkpoint-view.js';
 import { renderToolDiffHtml, renderTimingDetailPopoverHtml } from '../../operators/shell-tool.js';
 import { openChangesModal, selectChangesModalFile, closeChangesModal } from '../../components/changes-modal.js';
 import { closeWorkspaceModal } from '../../components/workspace-modal.js';
+import { openTaskDetailDrawer } from '../../components/task-detail-drawer.js';
 import { renderStepItem } from '../../components/task-card.js';
 import { renderDebugPane } from '../../views/debug-pane.js';
 import { pushNavSnapshot } from '../../views/session-view.js';
@@ -257,7 +258,6 @@ function findTaskById(tid) {
 export function registerPanelControls({ openPanel, closePanel }) {
   const PANEL_BTN_TABLE = [
     ['close-panel-btn', () => closePanel()],
-    ['back-to-session-tab-btn', () => closePanel()],
     ['open-context-btn', () => void openPanel('context')],
     ['corner-ckpt-btn', () => void openPanel('checkpoints')],
     ['corner-trace-btn', () => void openPanel('trace')],
@@ -266,7 +266,7 @@ export function registerPanelControls({ openPanel, closePanel }) {
   for (const [id, fn] of PANEL_BTN_TABLE) document.getElementById(id)?.addEventListener('click', fn);
 }
 
-export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll, openPanel, closePanel, syncSplitShell, syncTabBar }) {
+export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll, openPanel, closePanel, syncTabBar }) {
   toggleRuntimeBtn?.addEventListener('click', async () => {
     const { proj, agent } = findCurrentSelection();
     if (state.viewMode === 'project' && proj) {
@@ -302,20 +302,6 @@ export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll,
     b.addEventListener('click', () => switchCenterTabZeroReload(b.dataset.panel));
   }
 
-  document.getElementById('open-project-center-btn')?.addEventListener('click', () => {
-    switchCenterTabZeroReload('overview');
-  });
-
-  document.getElementById('pc-expand-btn')?.addEventListener('click', () => {
-    state.projectCenterExpanded = !state.projectCenterExpanded;
-    if (state.projectCenterExpanded && !state.activePanel) {
-      state.activePanel = 'overview';
-    }
-    const panelEl = document.getElementById('agent-tab-panel');
-    if (panelEl && state.projectCenterExpanded) panelEl.style.width = '';
-    void syncSplitShell?.();
-  });
-
   const moreBtn = document.getElementById('pc-more-btn');
   const moreMenu = document.getElementById('pc-more-menu');
   moreBtn?.addEventListener('click', (ev) => {
@@ -337,19 +323,6 @@ export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll,
     state.mobileMoreMenuOpen = false;
     void syncTabBar?.();
   });
-
-  for (const btn of document.querySelectorAll('#mobile-pane-switcher [data-mobile-pane]')) {
-    btn.addEventListener('click', () => {
-      const targetPane = btn.getAttribute('data-mobile-pane') === 'session' ? 'session' : 'center';
-      state.mobileActivePane = targetPane;
-      state.mobileMoreMenuOpen = false;
-      if (targetPane === 'center' && !state.activePanel) {
-        switchCenterTabZeroReload('overview');
-        return;
-      }
-      void syncSplitShell?.();
-    });
-  }
 }
 
 
@@ -839,6 +812,16 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
         box.innerHTML = `${d.detail ? `<div class="md-body">${renderMarkdown(d.detail)}</div>` : ''}${stepsList}`;
       }
       box.hidden = false;
+    }],
+    ['button[data-open-task-detail]', (btn) => {
+      const tid = btn.getAttribute('data-open-task-detail');
+      if (!tid) return;
+      const taskObj = (state.tasks || []).find((t) => t?.taskId === tid)
+        || (state.allTasks || []).find((t) => t?.taskId === tid)
+        || { taskId: tid };
+      openTaskDetailDrawer(taskObj, {
+        refreshCenter: typeof ctx?.refreshAll === 'function' ? () => ctx.refreshAll() : null,
+      });
     }],
     ['button[data-copy-seq]', async (btn) => {
       const msg = state.messages.find((m) => m.seq === Number(btn.getAttribute('data-copy-seq')));

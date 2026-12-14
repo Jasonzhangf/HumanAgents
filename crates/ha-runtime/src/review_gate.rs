@@ -83,11 +83,131 @@ impl KernelRuntime {
         )
     }
 
+    pub(crate) fn build_task_conclusion_meta(
+        &self,
+        snap: &TaskSnapshot,
+        outcome: &str,
+        summary: Option<&str>,
+    ) -> crate::projection::TaskConclusionMeta {
+        let mut children: Vec<TaskSnapshot> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|c| {
+                    c.parent_task_id.as_deref() == Some(snap.task_id.as_str())
+                        && !c.is_memory_background()
+                        && !c.is_design_member()
+                        && !c.is_system_diagnostic()
+                })
+                .cloned()
+                .collect()
+        };
+        children.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.task_id.cmp(&b.task_id)));
+        let delegated_steps = children
+            .into_iter()
+            .map(|c| {
+                let agent_key = c
+                    .agent_key
+                    .as_deref()
+                    .or(c.current_owner.as_deref())
+                    .unwrap_or("");
+                let role_label = match c.subagent_role {
+                    Some(ha_types::SubagentRole::Planner) => "Planner",
+                    Some(ha_types::SubagentRole::Worker) => "Worker",
+                    Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
+                    Some(ha_types::SubagentRole::Auditor) => "Auditor",
+                    None => match ha_types::ConsoleAgentRole::from_agent_key(agent_key) {
+                        ha_types::ConsoleAgentRole::Implicit => "隐式执行",
+                        ha_types::ConsoleAgentRole::Explicit => "显式协调",
+                        ha_types::ConsoleAgentRole::Ceo => "CEO",
+                        ha_types::ConsoleAgentRole::Patrol => "巡检",
+                        ha_types::ConsoleAgentRole::Auditor => "审计",
+                        ha_types::ConsoleAgentRole::Memory => "记忆",
+                    },
+                };
+                let step_outcome = c
+                    .checkpoint
+                    .as_ref()
+                    .map(|ck| ck.outcome.as_str())
+                    .unwrap_or_else(|| match c.status {
+                        ha_types::TaskStatus::Succeeded => "succeeded",
+                        ha_types::TaskStatus::Failed => "failed",
+                        ha_types::TaskStatus::Blocked => "blocked",
+                        ha_types::TaskStatus::Stopped => "stopped",
+                        _ => "running",
+                    });
+                let step_summary: String = c
+                    .checkpoint
+                    .as_ref()
+                    .map(|ck| ck.summary.trim())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| c.progress_note.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect();
+                json!({
+                    "taskId": c.task_id,
+                    "role": role_label,
+                    "agentKey": agent_key,
+                    "title": c.title,
+                    "status": c.status,
+                    "outcome": step_outcome,
+                    "summary": step_summary,
+                })
+            })
+            .collect();
+        let conclusion_summary = summary
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                snap.checkpoint
+                    .as_ref()
+                    .map(|ck| ck.summary.trim())
+                    .filter(|s| !s.is_empty())
+            })
+            .map(ToString::to_string);
+        let delivery_outcome = snap.delivery_outcome.and_then(|d| {
+            serde_json::to_value(d)
+                .ok()
+                .and_then(|v| v.as_str().map(ToString::to_string))
+        });
+        crate::projection::TaskConclusionMeta {
+            task_title: snap.title.clone(),
+            task_outcome: outcome.trim().to_string(),
+            delivery_outcome,
+            conclusion_summary,
+            delegated_steps,
+        }
+    }
+
     /// Emits a formal conclusion summary into the Explicit/CEO session when a top-level task
     /// (or a task whose parent is already closed/absent) terminates, advancing the session
     /// forward as the Live Zone clears.
     pub(crate) fn emit_explicit_session_summary_if_top_level(&self, task_id: &str, summary: &str) {
-        let trimmed = summary.trim();
+        let outcome = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .get(task_id)
+                .map(|s| match s.status {
+                    ha_types::TaskStatus::Failed => "failed",
+                    ha_types::TaskStatus::Blocked => "blocked",
+                    ha_types::TaskStatus::Stopped => "stopped",
+                    _ => "succeeded",
+                })
+                .unwrap_or("succeeded")
+        };
+        self.emit_explicit_session_conclusion_if_top_level(task_id, outcome, summary, summary);
+    }
+
+    pub(crate) fn emit_explicit_session_conclusion_if_top_level(
+        &self,
+        task_id: &str,
+        outcome: &str,
+        summary: &str,
+        user_delivery: &str,
+    ) {
+        let trimmed = user_delivery.trim();
         if trimmed.is_empty() {
             return;
         }
@@ -134,7 +254,8 @@ impl KernelRuntime {
             return;
         }
         let hub = self.resolve_registered_explicit_hub(&snap);
-        self.append_task_conclusion_chat(trimmed, &hub, task_id);
+        let meta = self.build_task_conclusion_meta(&snap, outcome, Some(summary));
+        self.append_task_conclusion_chat_with_meta(trimmed, &hub, task_id, Some(&meta));
     }
 
     /// Non-returning callback used by the archive path.

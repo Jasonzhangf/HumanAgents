@@ -49,6 +49,39 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     } else {
         Some(ha_types::DeliveryOutcome::Rejected)
     };
+    let is_internal_ticket_task = target_snap.ticket_id.is_some()
+        || target_snap.title.starts_with("Ticket [")
+        || target_snap.title.starts_with("[记忆审计:");
+    let has_parent = target_snap
+        .parent_task_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let holder_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+    let chat_source = ha_operators::fsm::classify_task_conclusion_chat_source(
+        holder_role,
+        target_snap.subagent_role.is_some(),
+        has_parent,
+        is_internal_ticket_task,
+    );
+    let is_user_facing_top_level = tid == ctx.task_id
+        && !target_snap.is_design_member()
+        && !target_snap.is_memory_background()
+        && !target_snap.is_system_diagnostic()
+        && chat_source == ha_operators::fsm::SessionChatSource::ExplicitUserFacingConclusion;
+    if ha_operators::fsm::evaluate_user_facing_task_close_delivery(
+        ha_operators::fsm::UserFacingTaskCloseDeliveryFacts {
+            is_user_facing_top_level,
+            outcome_is_succeeded: outcome == "succeeded",
+            has_user_reply: user_reply.is_some(),
+        },
+    ) == ha_operators::fsm::UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply
+    {
+        return Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
+            "显式 Agent / CEO 正式结案（task.close succeeded）必须提供完整 userReply：按固定结案格式向用户交代【结论摘要】【执行来龙去脉（含委派/协作情况）】【核心结果与证据】【遗留问题与下一步】，严禁仅传简短 summary 静默结束。",
+        ));
+    }
     let verified_review_receipt_id = ctx.rt.admit_task_close(
         target_snap, tid == ctx.task_id, outcome, effective_delivery_outcome,
         tid == ctx.task_id && !ctx.turn_file_changes.is_empty(),
@@ -271,14 +304,18 @@ fn close_task(
     }).flatten();
     match closed {
         Ok((s, _summary)) => {
-            ctx.rt
-                .emit_explicit_session_summary_if_top_level(tid, effective_user_delivery);
+            ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
+            ctx.rt.emit_explicit_session_conclusion_if_top_level(
+                tid,
+                outcome,
+                raw_summary,
+                effective_user_delivery,
+            );
             ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
             ctx.rt.record_dispatch_event(
                 tid, None, None, ctx.holder, None, None, None, "task.close", outcome,
                 verified_review_receipt_id.as_deref(), Some(raw_summary),
             );
-            ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
             let _ = ctx.rt.activate_memory_agent_for_closed_task(&s, outcome);
             ctx.rt.broadcast_update(
@@ -1327,7 +1364,7 @@ mod root_delegated_acceptance_tests {
 
         let close_root = rt.handle_kernel_tool(&root.task_id, &root, &explicit, &ToolCall {
             call_id: "close-root-once".into(), name: "task.close".into(),
-            arguments: args(json!({"outcome":"succeeded", "deliveryOutcome":"verified_delivered", "summary":"Closed from the current reviewed delegation"})),
+            arguments: args(json!({"outcome":"succeeded", "deliveryOutcome":"verified_delivered", "summary":"Closed from the current reviewed delegation", "userReply":"### 结论摘要\n已完成并验收。\n\n### 执行来龙去脉\n经独立审查后关闭。"})),
         }, &[]).await.unwrap();
         assert!(close_root.ok, "root must close from the current delegated receipt: {}", close_root.output);
         assert_eq!(rt.store.rebuild_task_snapshot(&root.task_id).unwrap().status, ha_types::TaskStatus::Succeeded);
@@ -2113,10 +2150,178 @@ mod task_close_inbound_ticket_conservation_tests {
                 && e.data.get("isTaskConclusion").and_then(Value::as_bool) == Some(true)
         });
         assert!(posted.is_some(), "conclusion message must be posted to explicit chat");
+        let posted_entry = posted.unwrap();
         assert_eq!(
-            posted.unwrap().data.get("content").and_then(Value::as_str),
+            posted_entry.data.get("content").and_then(Value::as_str),
             Some(full_report)
         );
+        assert_eq!(
+            posted_entry.data.get("taskOutcome").and_then(Value::as_str),
+            Some("succeeded")
+        );
+        assert_eq!(
+            posted_entry.data.get("conclusionSummary").and_then(Value::as_str),
+            Some("完成只读审计并输出报告")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn top_level_explicit_close_rejects_missing_user_reply_and_preserves_delegation_lineage() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-close-ceremony-gate-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let ws = rt.create_workspace("ceremony-ws", &dir.to_string_lossy());
+        let proj = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj);
+        let implicit = ha_types::default_implicit_agent_for_project(&proj);
+
+        let root = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "委派审计交付测试".into(),
+                    directive: "请委派分析并给我完整交代".into(),
+                    project_id: Some(proj.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        let child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "隐式分析子任务".into(),
+                    directive: "核查仓库现状".into(),
+                    project_id: Some(proj.clone()),
+                    parent_task_id: Some(root.task_id.clone()),
+                    creator_id: Some(explicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        // Implicit child finishes via turn.end, then parent Explicit closes child without userReply!
+        let child_end = rt
+            .handle_kernel_tool(
+                &child.task_id,
+                &child,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "end-child".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "investigated_only",
+                        "summary": "子任务核查完毕",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(child_end.ok, "implicit child turn.end must succeed: {}", child_end.output);
+        let child_close = rt
+            .handle_kernel_tool(
+                &root.task_id,
+                &root,
+                &explicit,
+                &ha_types::ToolCall {
+                    call_id: "close-child".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "taskId": child.task_id,
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "investigated_only",
+                        "summary": "子任务核查完毕",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(child_close.ok, "explicit accepting delegated child without userReply must succeed: {}", child_close.output);
+
+        // Top-level Explicit succeeded close WITHOUT userReply MUST be rejected!
+        let missing_reply = rt
+            .handle_kernel_tool(
+                &root.task_id,
+                &rt.get_task(&root.task_id).unwrap().snapshot,
+                &explicit,
+                &ha_types::ToolCall {
+                    call_id: "close-no-reply".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "taskId": root.task_id,
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "investigated_only",
+                        "summary": "一句简短摘要",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!missing_reply.ok, "top-level explicit succeeded close without userReply must be rejected");
+        assert!(missing_reply.output.contains("userReply"));
+
+        // With complete userReply, closure succeeds and persists delegatedSteps metadata!
+        let full_reply = "### 结论摘要\n已完成核查。\n\n### 执行来龙去脉\n显式 Agent 派发给隐式执行完成了核查并收回结论。\n\n### 核心结果与证据\n子任务核查完毕。\n\n### 遗留问题与下一步\n无";
+        let ok_close = rt
+            .handle_kernel_tool(
+                &root.task_id,
+                &rt.get_task(&root.task_id).unwrap().snapshot,
+                &explicit,
+                &ha_types::ToolCall {
+                    call_id: "close-with-lineage".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "taskId": root.task_id,
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "investigated_only",
+                        "summary": "委派核查已完成",
+                        "userReply": full_reply,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(ok_close.ok, "{}", ok_close.output);
+
+        let chat = rt.read_chat_history(Some(&explicit));
+        let posted = chat.iter().rev().find(|e| {
+            e.kind == "chat.message"
+                && e.data.get("taskId").and_then(Value::as_str) == Some(root.task_id.as_str())
+                && e.data.get("isTaskConclusion").and_then(Value::as_bool) == Some(true)
+        }).expect("conclusion message must be persisted");
+        assert_eq!(posted.data.get("taskOutcome").and_then(Value::as_str), Some("succeeded"));
+        assert_eq!(posted.data.get("deliveryOutcome").and_then(Value::as_str), Some("investigated_only"));
+        let steps = posted.data.get("delegatedSteps").and_then(Value::as_array).expect("delegatedSteps must be populated");
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["taskId"].as_str(), Some(child.task_id.as_str()));
+        assert_eq!(steps[0]["title"].as_str(), Some("隐式分析子任务"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

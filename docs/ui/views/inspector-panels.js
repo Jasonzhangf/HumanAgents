@@ -1437,10 +1437,6 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
   const openAgentSession = (agentKey, taskId = null) => {
     const nextAgentKey = agentKey || agent?.key || state.agentKey;
     const nextTaskId = taskId || null;
-    const prevPanel = state.activePanel;
-    if (isMobileSplitViewport()) {
-      state.mobileActivePane = 'session';
-    }
     if (nextAgentKey && (nextAgentKey !== state.agentKey || nextTaskId !== state.selectedTaskId)) {
       applyUiNavTransition(state, nextTaskId ? 'enter_implicit_session' : 'open_agent_session', {
         agentKey: nextAgentKey,
@@ -1449,10 +1445,9 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
         keepRemoteNode: Boolean(state.activeNodeId),
         mobilePane: 'session',
       });
-      if (!isMobileSplitViewport()) {
-        state.activePanel = prevPanel || 'overview';
-      }
       window.dispatchEvent(new CustomEvent('ha:request-session-refresh', { detail: { agentKey: nextAgentKey, taskId: nextTaskId } }));
+    } else if (state.activePanel) {
+      state.activePanel = null;
     }
     syncSplitShellVisibility(els);
   };

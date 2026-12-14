@@ -22,6 +22,8 @@ export function renderSwarmBoardPanelHtml(swarmBoard, {
   projectId = '',
   foldKey = 'swarm-board',
   showComposer = true,
+  open = false,
+  forceRender = false,
 } = {}) {
   const board = swarmBoard && typeof swarmBoard === 'object' ? swarmBoard : null;
   const rootTaskId = String(board?.rootTaskId || '').trim();
@@ -29,12 +31,12 @@ export function renderSwarmBoardPanelHtml(swarmBoard, {
   const screenshots = Array.isArray(board?.screenshots) ? board.screenshots : [];
   const roster = Array.isArray(board?.roster) ? board.roster : [];
 
-  if (!rootTaskId && messages.length === 0 && roster.length === 0) {
+  if (!forceRender && !rootTaskId && messages.length === 0 && roster.length === 0) {
     return '';
   }
 
   const hasActiveRoster = roster.some((m) => m?.state === 'working' || m?.state === 'waiting');
-  const openAttr = (hasActiveRoster || screenshots.length > 0) ? ' open' : '';
+  const openAttr = (open || hasActiveRoster || screenshots.length > 0) ? ' open' : '';
 
   const rosterHtml = roster.length > 0
     ? `<div class="swarm-roster-strip" data-swarm-roster="1">${roster.map((m) => {

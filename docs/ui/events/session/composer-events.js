@@ -11,9 +11,72 @@ import { openImageLightbox } from './task-action-events.js';
 import { isTaskLive } from '../../operators/op-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 
+const SESSION_SLASH_COMMANDS = Object.freeze([
+  Object.freeze({ cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true }),
+  Object.freeze({ cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false }),
+  Object.freeze({ cmd: '/new', desc: '开启全新会话（归档旧主会话上下文，可附新标题）', acceptsArgs: true }),
+]);
+
 export function createComposerEvents(ctx) {
   const { els, renderChat } = ctx;
   const { chatForm, chatInput } = els;
+  const slashMenuEl = document.getElementById('composer-slash-menu');
+  let slashMatches = [];
+  let slashActiveIndex = 0;
+
+  function hideSlashMenu() {
+    slashMatches = [];
+    slashActiveIndex = 0;
+    if (slashMenuEl) {
+      slashMenuEl.classList.add('hidden');
+      slashMenuEl.innerHTML = '';
+    }
+  }
+
+  function renderSlashMenu() {
+    if (!slashMenuEl || !chatInput) return;
+    const raw = String(chatInput.value || '').trimStart();
+    if (!raw.startsWith('/') || /\s/.test(raw) || raw.slice(1).includes('/')) {
+      hideSlashMenu();
+      return;
+    }
+    const q = raw.toLowerCase();
+    slashMatches = SESSION_SLASH_COMMANDS.filter((item) => item.cmd.startsWith(q));
+    if (slashMatches.length === 0) {
+      hideSlashMenu();
+      return;
+    }
+    if (slashActiveIndex >= slashMatches.length) slashActiveIndex = 0;
+    slashMenuEl.innerHTML = slashMatches.map((item, idx) => `
+      <button type="button" class="composer-slash-item${idx === slashActiveIndex ? ' is-active' : ''}" role="option" aria-selected="${idx === slashActiveIndex ? 'true' : 'false'}" data-slash-cmd="${esc(item.cmd)}">
+        <span class="composer-slash-cmd">${esc(item.cmd)}</span>
+        <span class="composer-slash-desc">${esc(item.desc)}</span>
+      </button>
+    `).join('');
+    slashMenuEl.classList.remove('hidden');
+  }
+
+  function applySlashSelection(item, submitDirect = false) {
+    if (!item || !chatInput) return;
+    chatInput.value = item.acceptsArgs && !submitDirect ? `${item.cmd} ` : item.cmd;
+    autoGrowChatInput();
+    hideSlashMenu();
+    chatInput.focus();
+    if (!item.acceptsArgs || submitDirect) {
+      chatForm?.requestSubmit();
+    }
+  }
+
+  slashMenuEl?.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+  });
+  slashMenuEl?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-slash-cmd]');
+    if (!btn) return;
+    const cmd = btn.getAttribute('data-slash-cmd');
+    const item = SESSION_SLASH_COMMANDS.find((entry) => entry.cmd === cmd);
+    if (item) applySlashSelection(item, false);
+  });
 
   function autoGrowChatInput() {
     if (!chatInput) return;
@@ -22,8 +85,46 @@ export function createComposerEvents(ctx) {
     chatInput.style.height = `${next}px`;
     chatInput.style.overflowY = chatInput.scrollHeight > 160 ? 'auto' : 'hidden';
   }
-  chatInput?.addEventListener('input', autoGrowChatInput);
+  chatInput?.addEventListener('input', () => {
+    autoGrowChatInput();
+    renderSlashMenu();
+  });
+  chatInput?.addEventListener('blur', () => {
+    setTimeout(hideSlashMenu, 120);
+  });
   chatInput?.addEventListener('keydown', (e) => {
+    if (slashMatches.length > 0 && slashMenuEl && !slashMenuEl.classList.contains('hidden')) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        slashActiveIndex = (slashActiveIndex + 1) % slashMatches.length;
+        renderSlashMenu();
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        slashActiveIndex = (slashActiveIndex - 1 + slashMatches.length) % slashMatches.length;
+        renderSlashMenu();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        hideSlashMenu();
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        applySlashSelection(slashMatches[slashActiveIndex] || slashMatches[0], false);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        const picked = slashMatches[slashActiveIndex] || slashMatches[0];
+        if (picked) {
+          e.preventDefault();
+          applySlashSelection(picked, String(chatInput.value || '').trim().toLowerCase() === picked.cmd);
+          return;
+        }
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       chatForm?.requestSubmit();
@@ -351,12 +452,19 @@ export function createComposerEvents(ctx) {
     const effectiveRerunImages = imagesToSend.length > 0 ? imagesToSend : rerunImagesSnapshot;
     if (!input && imagesToSend.length === 0 && effectiveRerunImages.length === 0) return;
     chatInput.value = '';
+    hideSlashMenu();
     pendingImages = [];
     renderPendingImages();
     autoGrowChatInput();
     const selectedProvider = agent?.role === 'auditor' ? '' : (state.selectedProviderId || '');
-    state.pendingIntakeStartedAt = Date.now();
-    state.pendingText = input || `（已附 ${effectiveRerunImages.length || imagesToSend.length} 张图片）`;
+    const isSlashCmd = !isRerun && /^\/(compact|clear|new)(\s|$)/i.test(input);
+    if (!isSlashCmd) {
+      state.pendingIntakeStartedAt = Date.now();
+      state.pendingText = input || `（已附 ${effectiveRerunImages.length || imagesToSend.length} 张图片）`;
+    } else {
+      state.pendingIntakeStartedAt = null;
+      state.pendingText = null;
+    }
     if (isRerun) {
       state.pendingRerunSeq = rerunSeq;
       state.pendingRerunAgentKey = agent.key;
@@ -405,6 +513,19 @@ export function createComposerEvents(ctx) {
         ...(isFocusedLive ? { taskId: focusedLiveTask.taskId } : {}),
         ...(selectedProvider ? { providerId: selectedProvider } : {}),
       }, ctx);
+      if (sendRes?.decision?.kind === 'slash_command') {
+        apiClient.invalidateChatCache?.(agent.key);
+        const cmd = sendRes.decision.command;
+        if (cmd === 'clear' || cmd === 'new') {
+          state.selectedTaskId = null;
+          state.rerunFromSeq = null;
+          state.rerunAgentKey = '';
+          state.rerunImages = [];
+          document.getElementById('rerun-banner')?.classList.add('hidden');
+          state.focusedJournalHtmlByTask?.clear?.();
+        }
+        if (typeof ctx?.refreshAll === 'function') await ctx.refreshAll();
+      }
       if (sendRes?.queuedItem?.id) {
         const list = Array.isArray(state.queuedPrompts) ? state.queuedPrompts.slice() : [];
         if (!list.some((q) => q.id === sendRes.queuedItem.id)) {

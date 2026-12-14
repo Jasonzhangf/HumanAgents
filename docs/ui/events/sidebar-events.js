@@ -117,7 +117,6 @@ export function registerSidebarEvents(ctx) {
 
   for (const spec of [
     { handleEl: document.getElementById('sidebar-resizer'), targetEl: sidebarEl, side: 'left', minW: 176, maxW: 480, maxViewportRatio: 0.34, defaultW: 260, storageKey: 'ha.sidebarWidth' },
-    { handleEl: document.getElementById('pc-split-resizer'), targetEl: document.getElementById('agent-tab-panel'), side: 'right', minW: 340, maxW: 1120, maxViewportRatio: 0.78, defaultW: 620, storageKey: 'ha.pcCenterWidth' },
     { handleEl: document.getElementById('debug-resizer'), targetEl: debugPaneEl, side: 'right', minW: 240, maxW: 680, maxViewportRatio: 0.42, defaultW: 360, storageKey: 'ha.debugWidth' },
   ]) {
     bindHorizontalResizer(spec);

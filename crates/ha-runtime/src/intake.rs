@@ -693,6 +693,12 @@ impl KernelRuntime {
         mode: Option<&str>,
         delivery_event_id: Option<&str>,
     ) -> Result<Value, KernelError> {
+        if let Some(cmd) = intake_op::parse_session_slash_command(text) {
+            let agent = intake_op::chat_agent(agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY))?;
+            return self
+                .execute_session_slash_command(agent.canonical.as_str(), &cmd, provider_id)
+                .await;
+        }
         let prepared = self
             .prepare_chat_intake(
                 text,
@@ -706,6 +712,307 @@ impl KernelRuntime {
             )
             .await?;
         self.execute_chat_intake(prepared).await
+    }
+
+    pub async fn execute_session_slash_command(
+        self: &Arc<Self>,
+        agent_key: &str,
+        cmd: &intake_op::ParsedSessionSlashCommand,
+        provider_id: Option<&str>,
+    ) -> Result<Value, KernelError> {
+        use ha_operators::intake_op::SessionSlashCommandKind;
+        let chat_path = self.chat_path(Some(agent_key));
+        match cmd.kind {
+            SessionSlashCommandKind::Compact => {
+                if self.is_agent_busy_for_user_input(agent_key) {
+                    return Err(KernelError::Invalid(
+                        "当前会话仍有运行中任务，请等待完成或先停止后再执行 /compact。".into(),
+                    ));
+                }
+                let effective: Vec<_> = self
+                    .read_chat_history(Some(agent_key))
+                    .into_iter()
+                    .filter(|e| {
+                        e.kind != "chat.session_new"
+                            && e.data.get("isSessionBoundary").and_then(Value::as_bool) != Some(true)
+                    })
+                    .collect();
+                if effective.is_empty() {
+                    return Ok(json!({
+                        "ok": true,
+                        "decision": {
+                            "kind": "slash_command",
+                            "command": "compact",
+                            "compactedCount": 0,
+                            "message": "当前会话暂无可压缩的上下文。",
+                        }
+                    }));
+                }
+                let compacted_count = effective.len();
+                let focus_note = cmd.args.trim().to_string();
+                let transcript: Vec<String> = effective
+                    .iter()
+                    .map(|e| {
+                        let role = e.data.get("role").and_then(Value::as_str).unwrap_or("system");
+                        let text = e
+                            .data
+                            .get("content")
+                            .or_else(|| e.data.get("text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let clipped: String = text.chars().take(1_200).collect();
+                        format!("[{role}] {clipped}")
+                    })
+                    .filter(|line| !line.trim().ends_with(']'))
+                    .collect();
+                let summary = if self.config.provider_mode == "fake" {
+                    let focus_line = if focus_note.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n压缩聚焦：{focus_note}")
+                    };
+                    let tail_excerpts: Vec<String> = transcript
+                        .iter()
+                        .rev()
+                        .take(6)
+                        .rev()
+                        .map(|s| format!("- {}", s.chars().take(180).collect::<String>()))
+                        .collect();
+                    format!(
+                        "### 会话记忆压缩摘要（共合并 {compacted_count} 条记录）{focus_line}\n\n{}",
+                        tail_excerpts.join("\n")
+                    )
+                } else {
+                    let (endpoint, resolved_pid, _) = if let Some(pid) =
+                        provider_id.map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        let entry_opt = {
+                            let st = self.read_state();
+                            st.provider_pool
+                                .get(pid)
+                                .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
+                                .cloned()
+                        };
+                        if let Some(entry) = entry_opt {
+                            let model = entry
+                                .model
+                                .clone()
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| entry.models.first().cloned());
+                            match self
+                                .build_endpoint_from_pool_entry(&entry, model, None)
+                                .await
+                            {
+                                Ok(res) => res,
+                                Err(_) => self
+                                    .resolve_live_intake_endpoint_with_meta(agent_key)
+                                    .await
+                                    .map_err(KernelError::Invalid)?,
+                            }
+                        } else {
+                            self.resolve_live_intake_endpoint_with_meta(agent_key)
+                                .await
+                                .map_err(KernelError::Invalid)?
+                        }
+                    } else {
+                        self.resolve_live_intake_endpoint_with_meta(agent_key)
+                            .await
+                            .map_err(KernelError::Invalid)?
+                    };
+                    let focus_clause = if focus_note.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\nUser compaction focus: {focus_note}")
+                    };
+                    let req = ModelRequest {
+                        endpoint,
+                        messages: vec![
+                            ha_types::ModelMessage {
+                                role: ha_types::MessageRole::System,
+                                content: "You are a precise session memory compactor for HumanAgent. Summarize the conversation history into a dense, self-contained Markdown handoff preserving: (1) user goals & constraints, (2) verified findings, file paths & decisions, (3) task outcomes & unresolved items. Never invent facts.".into(),
+                                images: vec![],
+                                tool_calls: vec![],
+                                tool_call_id: None,
+                            },
+                            ha_types::ModelMessage {
+                                role: ha_types::MessageRole::User,
+                                content: format!(
+                                    "Compact the following {compacted_count} conversation entries for agent `{agent_key}`.{focus_clause}\n\n{}",
+                                    transcript.join("\n\n")
+                                ),
+                                images: vec![],
+                                tool_calls: vec![],
+                                tool_call_id: None,
+                            },
+                        ],
+                        tools: vec![],
+                        stream: false,
+                        cache_key: None,
+                        session_id: Some(format!("ha-compact-{agent_key}")),
+                    };
+                    let (raw_summary, _) = self
+                        .invoke_model_single_turn(&req, &resolved_pid, "session_compact")
+                        .await
+                        .map_err(|err| KernelError::Invalid(format!("执行 /compact 压缩失败：{}", err.message)))?;
+                    let trimmed = raw_summary.trim().to_string();
+                    if trimmed.is_empty() {
+                        return Err(KernelError::Invalid("执行 /compact 失败：模型返回空摘要。".into()));
+                    }
+                    trimmed
+                };
+
+                let mut data = BTreeMap::new();
+                data.insert("role".into(), Value::String("assistant".into()));
+                data.insert("content".into(), Value::String(summary.clone()));
+                data.insert("isCompactionSummary".into(), Value::Bool(true));
+                data.insert("compactedCount".into(), Value::from(compacted_count as u64));
+                if !focus_note.is_empty() {
+                    data.insert("focus".into(), Value::String(focus_note));
+                }
+                self.store.append(&chat_path, "chat.compact", data)?;
+
+                let main_tids: Vec<(String, Option<String>)> = {
+                    let st = self.read_state();
+                    st.tasks
+                        .values()
+                        .filter(|t| {
+                            !t.archived
+                                && t.agent_key.as_deref() == Some(agent_key)
+                                && Self::is_shared_main_session_task(t)
+                        })
+                        .map(|t| {
+                            (
+                                t.task_id.clone(),
+                                t.checkpoint.as_ref().map(|c| c.checkpoint_id.clone()),
+                            )
+                        })
+                        .collect()
+                };
+                for (tid, ckpt_id) in main_tids {
+                    self.clear_live_turn_context(&tid);
+                    let mut fold_data = BTreeMap::new();
+                    fold_data.insert("manualCompact".into(), Value::Bool(true));
+                    fold_data.insert("summary".into(), Value::String(summary.chars().take(240).collect()));
+                    if let Some(cid) = ckpt_id {
+                        fold_data.insert("historyThroughId".into(), Value::String(cid));
+                    }
+                    let _ = self.store.append(&self.store.journal_path(&tid), "turn.compacted", fold_data);
+                }
+
+                self.bump_tasks_version();
+                self.broadcast_update(
+                    "chat.message",
+                    json!({
+                        "agentKey": agent_key,
+                        "isCompactionSummary": true,
+                        "compactedCount": compacted_count,
+                    }),
+                );
+                self.broadcast_update(
+                    "task.updated",
+                    json!({ "agentKey": agent_key, "compacted": true }),
+                );
+                Ok(json!({
+                    "ok": true,
+                    "decision": {
+                        "kind": "slash_command",
+                        "command": "compact",
+                        "compactedCount": compacted_count,
+                        "summary": summary,
+                        "message": format!("已压缩 {compacted_count} 条会话记录。"),
+                    }
+                }))
+            }
+            SessionSlashCommandKind::Clear | SessionSlashCommandKind::New => {
+                let reason = if cmd.kind == SessionSlashCommandKind::Clear {
+                    "slash-clear"
+                } else {
+                    "slash-new-session"
+                };
+                let _ = self.stop_agent_cascade(agent_key, reason).await;
+                let _ = self.clear_queued_prompts_for_agent(agent_key);
+                let owned_shared: Vec<String> = {
+                    let st = self.read_state();
+                    st.tasks
+                        .values()
+                        .filter(|t| {
+                            !t.archived
+                                && t.agent_key.as_deref() == Some(agent_key)
+                                && Self::is_shared_main_session_task(t)
+                        })
+                        .map(|t| t.task_id.clone())
+                        .collect()
+                };
+                for tid in &owned_shared {
+                    self.clear_live_turn_context(tid);
+                    let _ = self.set_task_archived(tid, true);
+                }
+
+                if cmd.kind == SessionSlashCommandKind::Clear {
+                    let mut data = BTreeMap::new();
+                    data.insert("clearedBy".into(), Value::String("slash_clear".into()));
+                    self.store.append(&chat_path, "chat.clear", data)?;
+                    self.bump_tasks_version();
+                    self.broadcast_update(
+                        "chat.message",
+                        json!({ "agentKey": agent_key, "cleared": true }),
+                    );
+                    self.broadcast_update(
+                        "task.updated",
+                        json!({ "agentKey": agent_key, "cleared": true }),
+                    );
+                    Ok(json!({
+                        "ok": true,
+                        "decision": {
+                            "kind": "slash_command",
+                            "command": "clear",
+                            "message": "已清空当前会话上下文。",
+                        }
+                    }))
+                } else {
+                    let session_id = format!("sess-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                    let title = cmd.args.trim().to_string();
+                    let content = if title.is_empty() {
+                        format!("新会话已开启（{session_id}）")
+                    } else {
+                        format!("新会话已开启：{title}（{session_id}）")
+                    };
+                    let mut data = BTreeMap::new();
+                    data.insert("role".into(), Value::String("system".into()));
+                    data.insert("isSessionBoundary".into(), Value::Bool(true));
+                    data.insert("sessionId".into(), Value::String(session_id.clone()));
+                    if !title.is_empty() {
+                        data.insert("sessionTitle".into(), Value::String(title.clone()));
+                    }
+                    data.insert("content".into(), Value::String(content.clone()));
+                    self.store.append(&chat_path, "chat.session_new", data)?;
+                    self.bump_tasks_version();
+                    self.broadcast_update(
+                        "chat.message",
+                        json!({
+                            "agentKey": agent_key,
+                            "sessionId": session_id,
+                            "newSession": true,
+                        }),
+                    );
+                    self.broadcast_update(
+                        "task.updated",
+                        json!({ "agentKey": agent_key, "newSession": true }),
+                    );
+                    Ok(json!({
+                        "ok": true,
+                        "decision": {
+                            "kind": "slash_command",
+                            "command": "new",
+                            "sessionId": session_id,
+                            "sessionTitle": (!title.is_empty()).then_some(title),
+                            "message": content,
+                        }
+                    }))
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1329,6 +1636,10 @@ impl KernelRuntime {
         };
         let recent_chat_lines: Vec<String> = chat_entries
             .into_iter()
+            .filter(|e| {
+                e.kind != "chat.session_new"
+                    && e.data.get("isSessionBoundary").and_then(Value::as_bool) != Some(true)
+            })
             .rev()
             .take(INTAKE_RECENT)
             .collect::<Vec<_>>()
@@ -1359,6 +1670,10 @@ impl KernelRuntime {
                 Some(format!("> - [{role}{tid}] {clipped}"))
             })
             .collect();
+        let session_boundary_ts = cutoff
+            .is_none()
+            .then(|| self.latest_session_boundary_ts(Some(agent_key)))
+            .flatten();
         let mut all_tasks = self.list_tasks(if vis.can_see_foreign_projects {
             None
         } else {
@@ -1374,6 +1689,18 @@ impl KernelRuntime {
                     t_dt < c_dt
                 } else {
                     t.snapshot.created_at.as_str() < cutoff_ts
+                }
+            });
+        } else if let Some(boundary_ts) = session_boundary_ts.as_deref() {
+            let boundary_dt = chrono::DateTime::parse_from_rfc3339(boundary_ts).ok();
+            all_tasks.retain(|t| {
+                if let (Some(b_dt), Ok(t_dt)) = (
+                    boundary_dt,
+                    chrono::DateTime::parse_from_rfc3339(&t.snapshot.updated_at),
+                ) {
+                    t_dt >= b_dt
+                } else {
+                    t.snapshot.updated_at.as_str() >= boundary_ts
                 }
             });
         }
@@ -1430,7 +1757,7 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
         return base_timeout_ms;
     }
     let step = (base_timeout_ms / 2).max(1);
-    let max_cap = base_timeout_ms.saturating_mul(2).min(60_000).max(base_timeout_ms);
+    let max_cap = base_timeout_ms.saturating_mul(2).min(120_000).max(base_timeout_ms);
     base_timeout_ms
         .saturating_add(step.saturating_mul(timeout_streak as u64))
         .min(max_cap)
@@ -2219,6 +2546,119 @@ mod tests {
         );
 
         drop(rt_restarted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_slash_commands_compact_clear_and_new_fold_non_destructively() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-slash-commands-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("slash-ws", &dir.to_string_lossy());
+        let proj = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj);
+
+        // Seed 2 Q&A turns + 1 active main task
+        rt.receive_chat("first question?", Some(&explicit), None, Vec::new())
+            .await
+            .unwrap();
+        rt.receive_chat("second question?", Some(&explicit), None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(rt.read_chat_history(Some(&explicit)).len(), 4);
+
+        // Busy guard: if agent has an active running turn, /compact rejects cleanly
+        let busy_tid = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "busy turn".into(),
+                    directive: "work".into(),
+                    project_id: Some(proj.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        rt.write_state().active.insert(busy_tid.clone());
+        let busy_compact = rt
+            .receive_chat("/compact", Some(&explicit), None, Vec::new())
+            .await;
+        assert!(busy_compact.is_err(), "/compact must fail while turn is running");
+        rt.write_state().active.remove(&busy_tid);
+
+        // 1) /compact folds chat history non-destructively into 1 compaction summary entry
+        let compact_res = rt
+            .receive_chat("/compact 聚焦问答", Some(&explicit), None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(compact_res["decision"]["kind"], "slash_command");
+        assert_eq!(compact_res["decision"]["command"], "compact");
+        assert_eq!(compact_res["decision"]["compactedCount"], 4);
+
+        let after_compact = rt.read_chat_history(Some(&explicit));
+        assert_eq!(after_compact.len(), 1);
+        assert_eq!(after_compact[0].kind, "chat.compact");
+        assert_eq!(
+            after_compact[0].data.get("isCompactionSummary").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            after_compact[0].data.get("compactedCount").and_then(Value::as_u64),
+            Some(4)
+        );
+
+        // 2) /new starts a fresh session boundary and clears prior effective chat
+        rt.receive_chat("third question?", Some(&explicit), None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(rt.read_chat_history(Some(&explicit)).len(), 3);
+        let new_res = rt
+            .receive_chat("/new 架构审计", Some(&explicit), None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(new_res["decision"]["command"], "new");
+        let after_new = rt.read_chat_history(Some(&explicit));
+        assert_eq!(after_new.len(), 1);
+        assert_eq!(after_new[0].kind, "chat.session_new");
+        assert_eq!(
+            after_new[0].data.get("isSessionBoundary").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            after_new[0].data.get("sessionTitle").and_then(Value::as_str),
+            Some("架构审计")
+        );
+
+        // 3) /clear empties effective chat while keeping append-only raw audit trail intact
+        rt.receive_chat("fourth question?", Some(&explicit), None, Vec::new())
+            .await
+            .unwrap();
+        let clear_res = rt
+            .receive_chat("/clear", Some(&explicit), None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(clear_res["decision"]["command"], "clear");
+        assert!(rt.read_chat_history(Some(&explicit)).is_empty());
+
+        let raw_entries = rt.store.replay(&rt.chat_path(Some(&explicit)));
+        assert!(raw_entries.iter().any(|e| e.kind == "chat.compact"));
+        assert!(raw_entries.iter().any(|e| e.kind == "chat.session_new"));
+        assert!(raw_entries.iter().any(|e| e.kind == "chat.clear"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

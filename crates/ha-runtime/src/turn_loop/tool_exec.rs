@@ -879,6 +879,7 @@ mod tests {
             let args = match name {
                 "task.handoff" => json!({"toOwner":receiver}),
                 "read_file" => json!({"path":"missing"}),
+                "task.close" => json!({"summary":"done","userReply":"### 结论摘要\n已完成。"}),
                 _ => json!({"summary":"done"}),
             };
             let body = json!({"status":"completed","output":[

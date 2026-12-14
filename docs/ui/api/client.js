@@ -59,6 +59,7 @@ function loadPersistedChatCache(cacheKey) {
       latestSeq: Number(parsed.latestSeq || 0),
       oldestSeq: Number(parsed.oldestSeq || 0),
       hasMoreBefore: Boolean(parsed.hasMoreBefore),
+      sessionBoundaryTs: parsed.sessionBoundaryTs || null,
       msgMap,
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
     };
@@ -112,6 +113,7 @@ function savePersistedChatCache(cacheKey, entry) {
         latestSeq: entry.latestSeq || 0,
         oldestSeq: entry.oldestSeq || 0,
         hasMoreBefore: Boolean(entry.hasMoreBefore),
+        sessionBoundaryTs: entry.sessionBoundaryTs || null,
         messages: ordered,
         tasks: entry.tasks || [],
       }),
@@ -547,6 +549,7 @@ export const API_ETAG_QUERY_TABLE = [
         unchanged: true,
         hasMoreBefore: Boolean(cached.hasMoreBefore),
         oldestSeq: Number(cached.oldestSeq || ordered[0]?.seq || 0),
+        sessionBoundaryTs: cached.sessionBoundaryTs || null,
       };
     },
     onFresh: ({ cacheKey, cached, etag, data }) => {
@@ -561,14 +564,18 @@ export const API_ETAG_QUERY_TABLE = [
       const hasMoreBefore = data?.incremental
         ? Boolean(cached?.hasMoreBefore ?? (oldestSeq > 1))
         : Boolean(data?.hasMoreBefore);
+      const sessionBoundaryTs = data?.incremental
+        ? (cached?.sessionBoundaryTs || data?.sessionBoundaryTs || null)
+        : (data?.sessionBoundaryTs || null);
       const nextTasks = Array.isArray(data?.tasks) ? data.tasks : [];
-      savePersistedChatCache(cacheKey, { etag, latestSeq, oldestSeq, hasMoreBefore, msgMap: trimmedMap, tasks: nextTasks });
+      savePersistedChatCache(cacheKey, { etag, latestSeq, oldestSeq, hasMoreBefore, sessionBoundaryTs, msgMap: trimmedMap, tasks: nextTasks });
       return {
         messages: ordered,
         tasks: nextTasks,
         incremental: Boolean(data?.incremental),
         hasMoreBefore,
         oldestSeq,
+        sessionBoundaryTs,
         totalMessages: Number(data?.totalMessages || ordered.length),
       };
     },
