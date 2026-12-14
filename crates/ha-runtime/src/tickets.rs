@@ -753,17 +753,100 @@ impl KernelRuntime {
         }
         let derived_task_kind =
             ha_operators::fsm::lookup_ticket_kind_spec(kind).map(|s| s.default_task_kind);
-        // Single-Active-Ticket-Per-Bug Guard: if a single-bug ticket is requested and an unclosed
-        // persistent Ticket (`Open` | `Triaged` | `InProgress`) ALREADY exists for that exact bug
-        // in `target_proj`, REUSE that persistent Ticket instead of minting a duplicate or failing!
-        if normalized_bug_ids.len() == 1 {
-            if let Some(mut existing_tkt) =
-                self.find_active_ticket_for_bug(target_proj, &normalized_bug_ids[0])
-            {
-                if remote_origin.is_some() && existing_tkt.remote_origin != remote_origin {
-                    return Err(KernelError::Invalid("Bug already has an active Ticket for a different delegation".into()));
+        // Table-driven Ticket reuse & delegation identity adjudication (`TICKET_REUSE_DELEGATION_TABLE`).
+        // Distinguishes: multi-bug archive, terminated commitment, same cross-project delegation,
+        // independent local initiator, and distinct remote delegation.
+        let (existing_commitment, existing_tkt_opt, delegation_identity) =
+            if normalized_bug_ids.len() == 1 {
+                let needle = normalized_bug_ids[0].trim();
+                let bug_tickets: Vec<TicketRecord> = self
+                    .list_structured_tickets(Some(target_proj))
+                    .into_iter()
+                    .filter(|t| t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(needle)))
+                    .collect();
+                let active_tickets: Vec<TicketRecord> = bug_tickets
+                    .iter()
+                    .filter(|t| !t.status.is_terminal())
+                    .cloned()
+                    .collect();
+                if let Some(same) = active_tickets.iter().find(|t| {
+                    ha_operators::fsm::ticket_fsm_op::classify_ticket_delegation_identity(
+                        &t.from_agent_key,
+                        t.remote_origin.as_ref(),
+                        from_agent_key,
+                        remote_origin.as_ref(),
+                    ) == ha_operators::fsm::ticket_fsm_op::TicketDelegationIdentity::SameCrossProjectDelegation
+                }) {
+                    (
+                        ha_operators::fsm::ticket_fsm_op::ExistingTicketCommitmentState::Active,
+                        Some(same.clone()),
+                        ha_operators::fsm::ticket_fsm_op::TicketDelegationIdentity::SameCrossProjectDelegation,
+                    )
+                } else if let Some(remote_conflict) = active_tickets.iter().find(|t| {
+                    ha_operators::fsm::ticket_fsm_op::classify_ticket_delegation_identity(
+                        &t.from_agent_key,
+                        t.remote_origin.as_ref(),
+                        from_agent_key,
+                        remote_origin.as_ref(),
+                    ) == ha_operators::fsm::ticket_fsm_op::TicketDelegationIdentity::DistinctRemoteDelegation
+                }) {
+                    (
+                        ha_operators::fsm::ticket_fsm_op::ExistingTicketCommitmentState::Active,
+                        Some(remote_conflict.clone()),
+                        ha_operators::fsm::ticket_fsm_op::TicketDelegationIdentity::DistinctRemoteDelegation,
+                    )
+                } else if let Some(other_local) = active_tickets.into_iter().next() {
+                    (
+                        ha_operators::fsm::ticket_fsm_op::ExistingTicketCommitmentState::Active,
+                        Some(other_local),
+                        ha_operators::fsm::ticket_fsm_op::TicketDelegationIdentity::IndependentInitiator,
+                    )
+                } else if !bug_tickets.is_empty() {
+                    (
+                        ha_operators::fsm::ticket_fsm_op::ExistingTicketCommitmentState::Terminated,
+                        None,
+                        ha_operators::fsm::ticket_fsm_op::TicketDelegationIdentity::SameCrossProjectDelegation,
+                    )
+                } else {
+                    (
+                        ha_operators::fsm::ticket_fsm_op::ExistingTicketCommitmentState::None,
+                        None,
+                        ha_operators::fsm::ticket_fsm_op::TicketDelegationIdentity::SameCrossProjectDelegation,
+                    )
                 }
-                if ha_operators::fsm::should_upgrade_ticket_kind_on_reuse(&existing_tkt.kind, kind)
+            } else {
+                (
+                    ha_operators::fsm::ticket_fsm_op::ExistingTicketCommitmentState::None,
+                    None,
+                    ha_operators::fsm::ticket_fsm_op::TicketDelegationIdentity::SameCrossProjectDelegation,
+                )
+            };
+        let upgrade_kind_to_engineering = existing_tkt_opt.as_ref().is_some_and(|t| {
+            ha_operators::fsm::should_upgrade_ticket_kind_on_reuse(&t.kind, kind)
+        });
+        let reuse_action = ha_operators::fsm::ticket_fsm_op::evaluate_ticket_reuse_delegation(
+            ha_operators::fsm::ticket_fsm_op::TicketReuseDelegationFacts {
+                is_single_bug_archive: normalized_bug_ids.len() == 1,
+                existing_commitment,
+                delegation_identity,
+                upgrade_kind_to_engineering,
+            },
+        )
+        .map_err(KernelError::Invalid)?;
+        match reuse_action {
+            ha_operators::fsm::ticket_fsm_op::TicketReuseDelegationAction::RejectDistinctDelegation => {
+                return Err(KernelError::Invalid(
+                    "Bug already has an active Ticket for a different delegation".into(),
+                ));
+            }
+            ha_operators::fsm::ticket_fsm_op::TicketReuseDelegationAction::MintNew => {}
+            ha_operators::fsm::ticket_fsm_op::TicketReuseDelegationAction::ReuseKeepKind
+            | ha_operators::fsm::ticket_fsm_op::TicketReuseDelegationAction::ReuseUpgradeKind => {
+                let mut existing_tkt = existing_tkt_opt.ok_or_else(|| {
+                    KernelError::Invalid("TICKET_REUSE_DELEGATION_TABLE reuse fact disappeared".into())
+                })?;
+                if reuse_action
+                    == ha_operators::fsm::ticket_fsm_op::TicketReuseDelegationAction::ReuseUpgradeKind
                 {
                     let mut up = BTreeMap::new();
                     up.insert("ticketId".into(), Value::String(existing_tkt.ticket_id.clone()));
@@ -1388,32 +1471,16 @@ impl KernelRuntime {
                         Some(ticket_id),
                         actor,
                     );
-                } else if !has_other_active {
-                    if let Some(existing_bug) = self.get_bug(bid) {
-                        // Single-owner FSM check: never revert an already Resolved/Closed bug when an obsolete zombie ticket is rejected.
-                        let revert_status = if existing_bug.reopen_count > 0 {
-                            ha_types::BugStatus::Reopened
-                        } else {
-                            ha_types::BugStatus::Open
-                        };
-                        if ha_operators::fsm::evaluate_bug_transition(
-                            &existing_bug,
-                            revert_status.clone(),
-                            true,
-                        )
-                        .is_ok()
-                        {
-                            let _ = self.update_bug(
-                                bid,
-                                Some(revert_status),
-                                Some(&format!("Ticket {ticket_id} 已退回：{trimmed_res}")),
-                                None,
-                                None,
-                                Some(ticket_id),
-                                actor,
-                            );
-                        }
-                    }
+                } else {
+                    let has_active_work = has_other_active || self.has_open_task_for_bug(bid);
+                    self.rollback_idle_bug_if_admitted(
+                        bid,
+                        has_active_work,
+                        ha_operators::fsm::bug_fsm_op::BugRollbackTrigger::TicketRejected,
+                        &format!("Ticket {ticket_id} 已退回：{trimmed_res}"),
+                        Some(ticket_id),
+                        actor,
+                    )?;
                 }
             }
         }
@@ -1588,7 +1655,7 @@ impl KernelRuntime {
     /// 4. `InProgress` Bug with no live work -> Resolved (if resolution or resolved linked tickets) else Open/Reopened.
     /// 5. `Open` Bug with non-empty resolution, no live work, and all linked tickets terminal (with >=1 Resolved) -> Resolved.
     pub fn reconcile_global_ticket_and_bug_states(self: &Arc<Self>) -> Value {
-        use ha_types::{BugStatus, TaskStatus};
+        use ha_types::TaskStatus;
         let all_tasks = self.list_tasks(None);
         // Track `(status, bound_ticket_id, is_shared_main_session)` per task so we NEVER auto-close
         // or auto-reject tickets when a shared Explicit/CEO conversational Main Session ends a turn.
@@ -1847,10 +1914,7 @@ impl KernelRuntime {
             .collect();
         let mut reconciled_bugs: Vec<String> = Vec::new();
 
-        for b in self.list_bugs(None, None, true) {
-            if b.status.is_closed_like() {
-                continue;
-            }
+        for b in self.list_bugs_raw(None, None, true) {
             let linked: Vec<&TicketRecord> = fresh_tickets
                 .iter()
                 .filter(|t| {
@@ -1865,30 +1929,26 @@ impl KernelRuntime {
                 .linked_ticket_ids
                 .iter()
                 .any(|id| live_ticket_ids_from_tasks.contains(id));
-            let has_live_work = has_live_ticket || has_live_task_ref
+            let has_live_work = has_live_ticket
+                || has_live_task_ref
                 || self.has_open_task_for_bug(&b.bug_id);
-            // Reconcile MUST NEVER auto-promote a Bug/Feature to `Resolved` when tasks/tickets end;
-            // stagnant `InProgress` bugs with no live work always roll back to `Open`/`Reopened`
-            // until an agent explicitly calls `bug.update(status="resolved"|"closed", ...)` with real evidence.
-            if b.status == BugStatus::InProgress && !has_live_work {
-                let next_st = if b.reopen_count > 0 {
-                    BugStatus::Reopened
-                } else {
-                    BugStatus::Open
-                };
-                if self
-                    .update_bug(
-                        &b.bug_id,
-                        Some(next_st),
-                        Some("关联任务已结束且无活动工单，系统自动回退待处理（未自动标记为已解决）"),
-                        None,
-                        None,
-                        None,
-                        "system:reconcile",
-                    )
-                    .is_ok()
-                {
-                    reconciled_bugs.push(b.bug_id.clone());
+            // Patrol supplies ONLY facts (`has_live_work`) and executes the unified Bug table verdict
+            // (`BUG_IDLE_ROLLBACK_TABLE`). Never auto-promotes to Resolved and never rolls back Closed/Resolved.
+            match self.rollback_idle_bug_if_admitted(
+                &b.bug_id,
+                has_live_work,
+                ha_operators::fsm::bug_fsm_op::BugRollbackTrigger::PatrolReconcile,
+                "关联任务已结束且无活动工单，系统自动回退待处理（未自动标记为已解决）",
+                None,
+                "system:reconcile",
+            ) {
+                Ok(Some(_)) => reconciled_bugs.push(b.bug_id.clone()),
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!(
+                        "[reconcile] bug {} idle rollback failed: {err}",
+                        b.bug_id
+                    );
                 }
             }
         }
@@ -2080,6 +2140,182 @@ mod stage2a_ticket_fold_tests {
             )
             .expect_err("terminal ticket must not revert to InProgress");
         assert!(err_terminal.to_string().contains("终态"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ticket_reuse_distinguishes_delegation_identity_and_patrol_rolls_back_reopened_bug() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-ticket-reuse-patrol-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("proj-reuse");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.join("data")),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("reuse-proj", &proj_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "delegation-identity-bug",
+                "desc",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+
+        // 1) Initial cross-project delegation from `alpha:explicit` (lightweight -> upgraded on same-delegation reuse).
+        let t1 = rt
+            .create_structured_ticket_with_wakeup_opt(
+                &proj_id,
+                "debug",
+                "Alpha fix request",
+                "desc",
+                None,
+                "alpha:explicit",
+                None,
+                &[bug.bug_id.clone()],
+                None,
+                true,
+            )
+            .unwrap();
+
+        // Same initiator (`alpha:explicit`) + same remote_origin (`None`) -> REUSES `t1`.
+        let t1_reuse = rt
+            .create_structured_ticket_with_wakeup_opt(
+                &proj_id,
+                "bug",
+                "Alpha retry request",
+                "desc retry",
+                None,
+                "alpha:explicit",
+                None,
+                &[bug.bug_id.clone()],
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(t1_reuse.ticket_id, t1.ticket_id);
+
+        // 2) Independent local initiator (`beta:explicit`) MUST NOT reuse `alpha:explicit`'s Ticket!
+        let t_beta = rt
+            .create_structured_ticket_with_wakeup_opt(
+                &proj_id,
+                "bug",
+                "Beta independent request",
+                "beta desc",
+                None,
+                "beta:explicit",
+                None,
+                &[bug.bug_id.clone()],
+                None,
+                true,
+            )
+            .unwrap();
+        assert_ne!(
+            t_beta.ticket_id, t1.ticket_id,
+            "independent initiator must mint its own Ticket commitment"
+        );
+
+        // 3) Distinct remote delegation on the same active bug -> REJECTED!
+        let remote_err = rt
+            .create_structured_ticket_with_wakeup_opt(
+                &proj_id,
+                "bug",
+                "Remote delegation conflict",
+                "remote desc",
+                None,
+                "remote:node-x:ceo",
+                None,
+                &[bug.bug_id.clone()],
+                Some(ha_types::RemoteTicketOrigin {
+                    node_id: "node-x".into(),
+                    from_agent_key: "remote:node-x:ceo".into(),
+                    origin_ticket_id: "tkt-remote-1".into(),
+                }),
+                true,
+            )
+            .unwrap_err();
+        assert!(
+            remote_err.to_string().contains("different delegation"),
+            "distinct remote delegation must be rejected: {remote_err}"
+        );
+
+        // 4) Terminate both active tickets; subsequent request from `alpha:explicit` mints a NEW Ticket!
+        rt.resolve_or_reject_ticket(&t1.ticket_id, "alpha:explicit", true, "cancelled")
+            .unwrap();
+        rt.resolve_or_reject_ticket(&t_beta.ticket_id, "beta:explicit", true, "cancelled")
+            .unwrap();
+        let t_fresh = rt
+            .create_structured_ticket_with_wakeup_opt(
+                &proj_id,
+                "bug",
+                "Alpha fresh commitment",
+                "after terminal",
+                None,
+                "alpha:explicit",
+                None,
+                &[bug.bug_id.clone()],
+                None,
+                true,
+            )
+            .unwrap();
+        assert_ne!(t_fresh.ticket_id, t1.ticket_id);
+        rt.resolve_or_reject_ticket(&t_fresh.ticket_id, "alpha:explicit", true, "done")
+            .unwrap();
+
+        // 5) Patrol `system:reconcile` rolls back an orphaned `InProgress` reopened Bug to persisted `Reopened`
+        //    strictly via `BUG_IDLE_ROLLBACK_TABLE`!
+        rt.discard_bug(&bug.bug_id, Some("temp close"), None, "user")
+            .unwrap();
+        let reopened = rt
+            .reopen_bug(&bug.bug_id, "regression reproduced", None, Some("patrol"), "patrol")
+            .unwrap();
+        assert_eq!(reopened.status, ha_types::BugStatus::Reopened);
+        assert_eq!(reopened.reopen_count, 1);
+        rt.update_bug(
+            &bug.bug_id,
+            Some(ha_types::BugStatus::InProgress),
+            Some("started work"),
+            None,
+            None,
+            None,
+            "user",
+        )
+        .unwrap();
+        assert_eq!(
+            rt.list_bugs_raw(Some(&proj_id), None, true)
+                .into_iter()
+                .find(|b| b.bug_id == bug.bug_id)
+                .unwrap()
+                .status,
+            ha_types::BugStatus::InProgress
+        );
+        let rec1 = rt.reconcile_global_ticket_and_bug_states();
+        assert_eq!(rec1["reconciledBugs"], json!(1));
+        assert_eq!(
+            rt.list_bugs_raw(Some(&proj_id), None, true)
+                .into_iter()
+                .find(|b| b.bug_id == bug.bug_id)
+                .unwrap()
+                .status,
+            ha_types::BugStatus::Reopened,
+            "patrol rollback must persist Reopened in bugs.jsonl via BUG_IDLE_ROLLBACK_TABLE"
+        );
+        // Second pass is strictly idempotent.
+        let rec2 = rt.reconcile_global_ticket_and_bug_states();
+        assert_eq!(rec2["reconciledBugs"], json!(0));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

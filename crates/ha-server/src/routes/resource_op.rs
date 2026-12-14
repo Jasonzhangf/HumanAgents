@@ -308,14 +308,17 @@ fn op_bug_update(st: &AppState, id: &str, body: &Value) -> Result<Value, String>
         Some(raw) => Some(ha_types::BugStatus::parse_loose(raw).ok_or_else(|| format!("unknown bug status: `{raw}`"))?),
         None => None,
     };
-    let updated = if body.get("discard").and_then(Value::as_bool) == Some(true) {
-        if status != Some(ha_types::BugStatus::Closed) {
-            return Err("explicit discard requires status=\"closed\"".into());
-        }
-        st.runtime.discard_bug(id, opt_str(body, "note"), opt_str(body, "evidence"), "user")
-    } else {
-        st.runtime.update_bug(id, status, opt_str(body, "note"), opt_str(body, "evidence"), opt_str(body, "resolution"), opt_str(body, "linkedTicketId"), "user")
-    };
+    let discard = body.get("discard").and_then(Value::as_bool).unwrap_or(false);
+    let updated = st.runtime.update_bug_with_discard(
+        id,
+        status,
+        opt_str(body, "note"),
+        opt_str(body, "evidence"),
+        opt_str(body, "resolution"),
+        opt_str(body, "linkedTicketId"),
+        discard,
+        "user",
+    );
     updated
         .map(wrap_bug)
         .map_err(err_str)

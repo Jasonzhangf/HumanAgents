@@ -84,17 +84,214 @@ pub fn is_bug_op_enabled(status: BugStatus, op: BugOp) -> bool {
     table_is_op_enabled(status, op, BUG_TRANSITIONS)
 }
 
-/// Pure coupled guard for closing/resolving a `Bug / Feature`:
-/// Unless explicitly marked as discarded, a Bug/Feature cannot be closed
-/// while active (`Open | Triaged | InProgress`) Tickets are still open beneath it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BugCloseTargetKind {
+    NonClosing,
+    Resolved,
+    Closed,
+}
+
+impl BugCloseTargetKind {
+    pub fn from_status(status: Option<BugStatus>) -> Self {
+        match status {
+            Some(BugStatus::Resolved) => Self::Resolved,
+            Some(BugStatus::Closed) => Self::Closed,
+            _ => Self::NonClosing,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugCloseAdjudicationFacts {
+    pub target_kind: BugCloseTargetKind,
+    pub discard: bool,
+    pub has_active_tickets: bool,
+    pub has_live_tasks: bool,
+    pub has_verified_delivery_after_reopen: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BugCloseAdjudicationAction {
+    AllowNonClosing,
+    AllowDiscardClose,
+    AllowVerifiedClose,
+    DenyDiscardRequiresClosed,
+    DenyActiveTickets,
+    DenyLiveTasks,
+    DenyMissingVerifiedDelivery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugCloseAdjudicationRule {
+    pub target_kind: Option<BugCloseTargetKind>,
+    pub discard: Option<bool>,
+    pub has_active_tickets: Option<bool>,
+    pub has_live_tasks: Option<bool>,
+    pub has_verified_delivery_after_reopen: Option<bool>,
+    pub action: BugCloseAdjudicationAction,
+}
+
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+// Enforces: discard != resolved (requires Closed), active tickets/tasks block non-discard close,
+// and non-discard close requires verified engineering delivery after the reopen boundary.
+// @table:decisions object=BugCloseAdjudication module=bug_fsm_op
+pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::NonClosing),
+        discard: Some(true),
+        has_active_tickets: None,
+        has_live_tasks: None,
+        has_verified_delivery_after_reopen: None,
+        action: BugCloseAdjudicationAction::DenyDiscardRequiresClosed,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Resolved),
+        discard: Some(true),
+        has_active_tickets: None,
+        has_live_tasks: None,
+        has_verified_delivery_after_reopen: None,
+        action: BugCloseAdjudicationAction::DenyDiscardRequiresClosed,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Closed),
+        discard: Some(true),
+        has_active_tickets: None,
+        has_live_tasks: None,
+        has_verified_delivery_after_reopen: None,
+        action: BugCloseAdjudicationAction::AllowDiscardClose,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::NonClosing),
+        discard: Some(false),
+        has_active_tickets: None,
+        has_live_tasks: None,
+        has_verified_delivery_after_reopen: None,
+        action: BugCloseAdjudicationAction::AllowNonClosing,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Resolved),
+        discard: Some(false),
+        has_active_tickets: Some(true),
+        has_live_tasks: None,
+        has_verified_delivery_after_reopen: None,
+        action: BugCloseAdjudicationAction::DenyActiveTickets,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Closed),
+        discard: Some(false),
+        has_active_tickets: Some(true),
+        has_live_tasks: None,
+        has_verified_delivery_after_reopen: None,
+        action: BugCloseAdjudicationAction::DenyActiveTickets,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Resolved),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(true),
+        has_verified_delivery_after_reopen: None,
+        action: BugCloseAdjudicationAction::DenyLiveTasks,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Closed),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(true),
+        has_verified_delivery_after_reopen: None,
+        action: BugCloseAdjudicationAction::DenyLiveTasks,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Resolved),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(false),
+        has_verified_delivery_after_reopen: Some(false),
+        action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Closed),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(false),
+        has_verified_delivery_after_reopen: Some(false),
+        action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Resolved),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(false),
+        has_verified_delivery_after_reopen: Some(true),
+        action: BugCloseAdjudicationAction::AllowVerifiedClose,
+    },
+    BugCloseAdjudicationRule {
+        target_kind: Some(BugCloseTargetKind::Closed),
+        discard: Some(false),
+        has_active_tickets: Some(false),
+        has_live_tasks: Some(false),
+        has_verified_delivery_after_reopen: Some(true),
+        action: BugCloseAdjudicationAction::AllowVerifiedClose,
+    },
+];
+
+/// Pure reopen-boundary eligibility predicate for Bug delivery evidence tasks.
+pub fn is_task_eligible_for_bug_delivery_evidence(
+    snap: &ha_types::TaskSnapshot,
+    bug_id: &str,
+    reopened_at: Option<&str>,
+) -> bool {
+    !snap.archived
+        && snap.subagent_role.is_none()
+        && snap.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(bug_id))
+        && reopened_at.is_none_or(|reopened| {
+            snap.closed_at
+                .as_deref()
+                .is_some_and(|closed| closed > reopened)
+        })
+}
+
+/// Evaluates `BUG_CLOSE_ADJUDICATION_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
+pub fn adjudicate_bug_close(
+    facts: BugCloseAdjudicationFacts,
+) -> Result<BugCloseAdjudicationAction, String> {
+    let m_target = |opt: Option<BugCloseTargetKind>, actual: BugCloseTargetKind| {
+        opt.map_or(true, |v| v == actual)
+    };
+    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let row = appsdk_table_engine::find_rule(BUG_CLOSE_ADJUDICATION_TABLE, |r| {
+        m_target(r.target_kind, facts.target_kind)
+            && m_bool(r.discard, facts.discard)
+            && m_bool(r.has_active_tickets, facts.has_active_tickets)
+            && m_bool(r.has_live_tasks, facts.has_live_tasks)
+            && m_bool(
+                r.has_verified_delivery_after_reopen,
+                facts.has_verified_delivery_after_reopen,
+            )
+    })
+    .map_err(|code| format!("BUG_CLOSE_ADJUDICATION_TABLE conflict ({code})"))?
+    .ok_or_else(|| "BUG_CLOSE_ADJUDICATION_TABLE no matching row".to_string())?;
+    Ok(row.action)
+}
+
+/// Pure coupled guard for closing/resolving a `Bug / Feature`, delegating directly to
+/// `BUG_CLOSE_ADJUDICATION_TABLE`.
 pub fn validate_bug_close_no_active_tickets(
     rec: &BugRecord,
     target: BugStatus,
     active_ticket_ids: &[String],
     is_discard: bool,
 ) -> Result<(), String> {
-    if target.is_closed_like() && !is_discard && !active_ticket_ids.is_empty() {
-        return Err(super::error_catalog::format_agent_error(
+    let action = adjudicate_bug_close(BugCloseAdjudicationFacts {
+        target_kind: BugCloseTargetKind::from_status(Some(target)),
+        discard: is_discard,
+        has_active_tickets: !active_ticket_ids.is_empty(),
+        has_live_tasks: false,
+        has_verified_delivery_after_reopen: true,
+    })?;
+    match action {
+        BugCloseAdjudicationAction::DenyActiveTickets => Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd,
             &format!(
                 "[ERP Bug 状态机拒绝] Bug/Feature `{}` 下仍有 {} 张未结案活跃 Ticket（{}），请先调用 ticket.resolve / ticket.reject 结案所有活跃 Ticket 后再关闭 Bug/Feature。",
@@ -102,34 +299,187 @@ pub fn validate_bug_close_no_active_tickets(
                 active_ticket_ids.len(),
                 active_ticket_ids.join(", ")
             ),
-        ));
+        )),
+        BugCloseAdjudicationAction::DenyDiscardRequiresClosed => {
+            Err("explicit discard requires status=\"closed\"".to_string())
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
-const BUG_ORPHAN_RECONCILE_TABLE: &[(BugStatus, bool, bool, BugStatus)] = &[
-    (BugStatus::InProgress, true, false, BugStatus::Reopened),
-    (BugStatus::InProgress, false, false, BugStatus::Open),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BugRollbackTrigger {
+    Projection,
+    PatrolReconcile,
+    TicketRejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugIdleRollbackFacts {
+    pub current_status: BugStatus,
+    pub was_reopened: bool,
+    pub has_active_work: bool,
+    pub trigger: BugRollbackTrigger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BugIdleRollbackAction {
+    NoChange,
+    RollbackToOpen,
+    RollbackToReopened,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugIdleRollbackRule {
+    pub is_in_progress: Option<bool>,
+    pub was_reopened: Option<bool>,
+    pub has_active_work: Option<bool>,
+    pub action: BugIdleRollbackAction,
+}
+
+// @table:decisions object=BugIdleRollback module=bug_fsm_op
+// Single authoritative rollback table shared by read projection, patrol `system:reconcile`,
+// and Ticket-rejection rollback. Never reverts Resolved/Closed/Open/Reopened bugs.
+pub const BUG_IDLE_ROLLBACK_TABLE: &[BugIdleRollbackRule] = &[
+    BugIdleRollbackRule {
+        is_in_progress: Some(false),
+        was_reopened: None,
+        has_active_work: None,
+        action: BugIdleRollbackAction::NoChange,
+    },
+    BugIdleRollbackRule {
+        is_in_progress: Some(true),
+        was_reopened: None,
+        has_active_work: Some(true),
+        action: BugIdleRollbackAction::NoChange,
+    },
+    BugIdleRollbackRule {
+        is_in_progress: Some(true),
+        was_reopened: Some(false),
+        has_active_work: Some(false),
+        action: BugIdleRollbackAction::RollbackToOpen,
+    },
+    BugIdleRollbackRule {
+        is_in_progress: Some(true),
+        was_reopened: Some(true),
+        has_active_work: Some(false),
+        action: BugIdleRollbackAction::RollbackToReopened,
+    },
 ];
+
+/// Evaluates `BUG_IDLE_ROLLBACK_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
+pub fn evaluate_bug_idle_rollback(
+    facts: BugIdleRollbackFacts,
+) -> Result<BugIdleRollbackAction, String> {
+    let is_in_progress = facts.current_status == BugStatus::InProgress;
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let _ = facts.trigger;
+    let row = appsdk_table_engine::find_rule(BUG_IDLE_ROLLBACK_TABLE, |r| {
+        m(r.is_in_progress, is_in_progress)
+            && m(r.was_reopened, facts.was_reopened)
+            && m(r.has_active_work, facts.has_active_work)
+    })
+    .map_err(|code| format!("BUG_IDLE_ROLLBACK_TABLE conflict ({code})"))?
+    .ok_or_else(|| "BUG_IDLE_ROLLBACK_TABLE no matching row".to_string())?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugDispatchReuseFacts {
+    pub to_implicit: bool,
+    pub has_active_ticket: bool,
+    pub has_existing_open_task: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BugDispatchReuseAction {
+    WakeExplicitForExistingTicket,
+    ReuseExistingTask,
+    CreateExplicitIntakeTask,
+    CreateImplicitExecutionTask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugDispatchReuseRule {
+    pub to_implicit: Option<bool>,
+    pub has_active_ticket: Option<bool>,
+    pub has_existing_open_task: Option<bool>,
+    pub action: BugDispatchReuseAction,
+}
+
+// @table:decisions object=BugDispatchReuse module=bug_fsm_op
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+pub const BUG_DISPATCH_REUSE_TABLE: &[BugDispatchReuseRule] = &[
+    BugDispatchReuseRule {
+        to_implicit: Some(false),
+        has_active_ticket: Some(true),
+        has_existing_open_task: None,
+        action: BugDispatchReuseAction::WakeExplicitForExistingTicket,
+    },
+    BugDispatchReuseRule {
+        to_implicit: Some(false),
+        has_active_ticket: Some(false),
+        has_existing_open_task: Some(true),
+        action: BugDispatchReuseAction::ReuseExistingTask,
+    },
+    BugDispatchReuseRule {
+        to_implicit: Some(false),
+        has_active_ticket: Some(false),
+        has_existing_open_task: Some(false),
+        action: BugDispatchReuseAction::CreateExplicitIntakeTask,
+    },
+    BugDispatchReuseRule {
+        to_implicit: Some(true),
+        has_active_ticket: None,
+        has_existing_open_task: Some(true),
+        action: BugDispatchReuseAction::ReuseExistingTask,
+    },
+    BugDispatchReuseRule {
+        to_implicit: Some(true),
+        has_active_ticket: None,
+        has_existing_open_task: Some(false),
+        action: BugDispatchReuseAction::CreateImplicitExecutionTask,
+    },
+];
+
+pub fn evaluate_bug_dispatch_reuse(
+    facts: BugDispatchReuseFacts,
+) -> Result<BugDispatchReuseAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let row = appsdk_table_engine::find_rule(BUG_DISPATCH_REUSE_TABLE, |r| {
+        m(r.to_implicit, facts.to_implicit)
+            && m(r.has_active_ticket, facts.has_active_ticket)
+            && m(r.has_existing_open_task, facts.has_existing_open_task)
+    })
+    .map_err(|code| format!("BUG_DISPATCH_REUSE_TABLE conflict ({code})"))?
+    .ok_or_else(|| "BUG_DISPATCH_REUSE_TABLE no matching row".to_string())?;
+    Ok(row.action)
+}
 
 const BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES: &[BugStatus] =
     &[BugStatus::Resolved, BugStatus::Closed];
 
-/// Pure table-driven projection reconciler: when an `InProgress` Bug has neither active Tickets
-/// nor live Tasks, returns its canonical idle status (`Reopened` if `reopen_count > 0`, else `Open`).
+/// Pure table-driven projection reconciler: delegates to `BUG_IDLE_ROLLBACK_TABLE`.
 pub fn reconcile_projected_bug_status(
     status: BugStatus,
     reopen_count: u32,
     has_active_work: bool,
 ) -> BugStatus {
-    let was_reopened = reopen_count > 0;
-    routecodex_v3_fsm::find_rule(
-        &BUG_ORPHAN_RECONCILE_TABLE,
-        |(st, re, active, _)| *st == status && *re == was_reopened && *active == has_active_work,
-    )
-        .expect("Bug orphan reconciliation rules must have unique matches")
-        .map(|(_, _, _, next)| *next)
-        .unwrap_or(status)
+    match evaluate_bug_idle_rollback(BugIdleRollbackFacts {
+        current_status: status,
+        was_reopened: reopen_count > 0,
+        has_active_work,
+        trigger: BugRollbackTrigger::Projection,
+    })
+    .expect("BUG_IDLE_ROLLBACK_TABLE must cover all inputs uniquely")
+    {
+        BugIdleRollbackAction::NoChange => status,
+        BugIdleRollbackAction::RollbackToOpen => BugStatus::Open,
+        BugIdleRollbackAction::RollbackToReopened => BugStatus::Reopened,
+    }
 }
 
 /// Pure evaluator for explicit `BugStatus` updates, driven by the operation table.
@@ -456,5 +806,95 @@ mod tests {
             evaluate_bug_transition(&rec, BugStatus::Open, false).is_err(),
             "orphan reconciliation requires has_active_work and cannot authorize a normal update"
         );
+    }
+
+    #[test]
+    fn bug_close_idle_rollback_and_dispatch_reuse_tables_are_exhaustive_and_unique() {
+        for target_kind in [
+            BugCloseTargetKind::NonClosing,
+            BugCloseTargetKind::Resolved,
+            BugCloseTargetKind::Closed,
+        ] {
+            for discard in [false, true] {
+                for has_active_tickets in [false, true] {
+                    for has_live_tasks in [false, true] {
+                        for has_verified_delivery_after_reopen in [false, true] {
+                            let action = adjudicate_bug_close(BugCloseAdjudicationFacts {
+                                target_kind,
+                                discard,
+                                has_active_tickets,
+                                has_live_tasks,
+                                has_verified_delivery_after_reopen,
+                            })
+                            .expect("unique match required");
+                            if discard {
+                                if target_kind == BugCloseTargetKind::Closed {
+                                    assert_eq!(action, BugCloseAdjudicationAction::AllowDiscardClose);
+                                } else {
+                                    assert_eq!(
+                                        action,
+                                        BugCloseAdjudicationAction::DenyDiscardRequiresClosed
+                                    );
+                                }
+                            } else if target_kind == BugCloseTargetKind::NonClosing {
+                                assert_eq!(action, BugCloseAdjudicationAction::AllowNonClosing);
+                            } else if has_active_tickets {
+                                assert_eq!(action, BugCloseAdjudicationAction::DenyActiveTickets);
+                            } else if has_live_tasks {
+                                assert_eq!(action, BugCloseAdjudicationAction::DenyLiveTasks);
+                            } else if !has_verified_delivery_after_reopen {
+                                assert_eq!(
+                                    action,
+                                    BugCloseAdjudicationAction::DenyMissingVerifiedDelivery
+                                );
+                            } else {
+                                assert_eq!(action, BugCloseAdjudicationAction::AllowVerifiedClose);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for status in [
+            BugStatus::Open,
+            BugStatus::InProgress,
+            BugStatus::Reopened,
+            BugStatus::Resolved,
+            BugStatus::Closed,
+            BugStatus::Unknown,
+        ] {
+            for was_reopened in [false, true] {
+                for has_active_work in [false, true] {
+                    let action = evaluate_bug_idle_rollback(BugIdleRollbackFacts {
+                        current_status: status,
+                        was_reopened,
+                        has_active_work,
+                        trigger: BugRollbackTrigger::PatrolReconcile,
+                    })
+                    .expect("unique rollback row required");
+                    if status != BugStatus::InProgress || has_active_work {
+                        assert_eq!(action, BugIdleRollbackAction::NoChange);
+                    } else if was_reopened {
+                        assert_eq!(action, BugIdleRollbackAction::RollbackToReopened);
+                    } else {
+                        assert_eq!(action, BugIdleRollbackAction::RollbackToOpen);
+                    }
+                }
+            }
+        }
+
+        for to_implicit in [false, true] {
+            for has_active_ticket in [false, true] {
+                for has_existing_open_task in [false, true] {
+                    assert!(evaluate_bug_dispatch_reuse(BugDispatchReuseFacts {
+                        to_implicit,
+                        has_active_ticket,
+                        has_existing_open_task,
+                    })
+                    .is_ok());
+                }
+            }
+        }
     }
 }

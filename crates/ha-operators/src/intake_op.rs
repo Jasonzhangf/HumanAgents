@@ -288,6 +288,193 @@ pub fn chat_route(mode: Option<&str>, busy: bool) -> Result<ChatRoute, IntakeFai
         .map_err(|_| IntakeFailure::InvalidMode)?.map(|row| row.op).ok_or(IntakeFailure::InvalidMode)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserFifoAckPhase {
+    PreDispatchCheck,
+    PostDispatchVerify,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserFifoAckFacts {
+    pub phase: UserFifoAckPhase,
+    /// True when a matching target task journal recorded `deliveryEventId` in `consumed_delivery_ids`.
+    pub has_task_journal_receipt: bool,
+    /// True when that matched target task still has an unresolved `pending_approval`.
+    pub target_task_has_pending_approval: bool,
+    /// True when the agent's chat journal recorded `deliveryEventId`.
+    pub has_chat_receipt: bool,
+    /// True when that chat journal entry carries a non-empty `taskId`.
+    pub chat_receipt_bound_to_task: bool,
+    /// True when the queued FIFO prompt targets a specific `task_id`.
+    pub queued_targets_specific_task: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserFifoAckAction {
+    /// Pre-dispatch: item was already durably delivered (e.g. before crash/restart); ACK without re-sending.
+    AckAlreadyDelivered,
+    /// Pre-dispatch: item is not yet durably settled; dispatch now (including idempotent replay of unfinished approval).
+    DispatchNow,
+    /// Post-dispatch: durable target receipt confirmed and approval lifecycle settled; ACK atomically.
+    AckCommitted,
+    /// Post-dispatch: target receipt missing, approval still pending, or chat-only projection for a task; retain un-acked.
+    RetainUnacked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserFifoAckRule {
+    pub phase: Option<UserFifoAckPhase>,
+    pub has_task_journal_receipt: Option<bool>,
+    pub target_task_has_pending_approval: Option<bool>,
+    pub has_chat_receipt: Option<bool>,
+    pub chat_receipt_bound_to_task: Option<bool>,
+    pub queued_targets_specific_task: Option<bool>,
+    pub action: UserFifoAckAction,
+}
+
+// @table:decisions object=UserFifoAck module=intake_op
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+// Shared across `PreDispatchCheck` (restart replay / dedup) and `PostDispatchVerify` (atomic ACK gate).
+pub const USER_FIFO_ACK_TABLE: &[UserFifoAckRule] = &[
+    // --- PreDispatchCheck ---
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(true),
+        target_task_has_pending_approval: Some(false),
+        has_chat_receipt: None,
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::AckAlreadyDelivered,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(true),
+        target_task_has_pending_approval: Some(true),
+        has_chat_receipt: None,
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::DispatchNow,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: Some(false),
+        queued_targets_specific_task: Some(false),
+        action: UserFifoAckAction::AckAlreadyDelivered,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: Some(true),
+        action: UserFifoAckAction::DispatchNow,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: Some(true),
+        queued_targets_specific_task: Some(false),
+        action: UserFifoAckAction::DispatchNow,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(false),
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::DispatchNow,
+    },
+    // --- PostDispatchVerify ---
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(true),
+        target_task_has_pending_approval: Some(false),
+        has_chat_receipt: None,
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::AckCommitted,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(true),
+        target_task_has_pending_approval: Some(true),
+        has_chat_receipt: None,
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::RetainUnacked,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: Some(false),
+        queued_targets_specific_task: Some(false),
+        action: UserFifoAckAction::AckCommitted,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: Some(true),
+        action: UserFifoAckAction::RetainUnacked,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: Some(true),
+        queued_targets_specific_task: Some(false),
+        action: UserFifoAckAction::RetainUnacked,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(false),
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::RetainUnacked,
+    },
+];
+
+/// Evaluates `USER_FIFO_ACK_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
+pub fn evaluate_user_fifo_ack(facts: UserFifoAckFacts) -> Result<UserFifoAckAction, String> {
+    let m_phase = |opt: Option<UserFifoAckPhase>, actual: UserFifoAckPhase| {
+        opt.map_or(true, |v| v == actual)
+    };
+    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let row = appsdk_table_engine::find_rule(USER_FIFO_ACK_TABLE, |r| {
+        m_phase(r.phase, facts.phase)
+            && m_bool(r.has_task_journal_receipt, facts.has_task_journal_receipt)
+            && m_bool(
+                r.target_task_has_pending_approval,
+                facts.target_task_has_pending_approval,
+            )
+            && m_bool(r.has_chat_receipt, facts.has_chat_receipt)
+            && m_bool(r.chat_receipt_bound_to_task, facts.chat_receipt_bound_to_task)
+            && m_bool(
+                r.queued_targets_specific_task,
+                facts.queued_targets_specific_task,
+            )
+    })
+    .map_err(|code| format!("USER_FIFO_ACK_TABLE conflict ({code})"))?
+    .ok_or_else(|| "USER_FIFO_ACK_TABLE no matching row".to_string())?;
+    Ok(row.action)
+}
+
 pub fn can_steer(agent: &CanonicalAgentKey, task: &TaskSnapshot) -> bool {
     task.agent_key.as_deref() == Some(agent.canonical.as_str())
         && fsm::evaluate_task_transition(task, TaskOp::Steer, &TaskOpContext::default()).is_ok()
@@ -420,5 +607,53 @@ mod tests {
             authorize_intake(&agent, &request, None, false, false),
             Err(IntakeFailure::Forbidden)
         );
+    }
+
+    #[test]
+    fn user_fifo_ack_table_covers_all_combinations_uniquely() {
+        for phase in [
+            UserFifoAckPhase::PreDispatchCheck,
+            UserFifoAckPhase::PostDispatchVerify,
+        ] {
+            for has_task_journal_receipt in [false, true] {
+                for target_task_has_pending_approval in [false, true] {
+                    for has_chat_receipt in [false, true] {
+                        for chat_receipt_bound_to_task in [false, true] {
+                            for queued_targets_specific_task in [false, true] {
+                                let action = evaluate_user_fifo_ack(UserFifoAckFacts {
+                                    phase,
+                                    has_task_journal_receipt,
+                                    target_task_has_pending_approval,
+                                    has_chat_receipt,
+                                    chat_receipt_bound_to_task,
+                                    queued_targets_specific_task,
+                                })
+                                .expect("USER_FIFO_ACK_TABLE must match every combination uniquely");
+                                let settled = (has_task_journal_receipt
+                                    && !target_task_has_pending_approval)
+                                    || (!has_task_journal_receipt
+                                        && has_chat_receipt
+                                        && !queued_targets_specific_task
+                                        && !chat_receipt_bound_to_task);
+                                match (phase, settled) {
+                                    (UserFifoAckPhase::PreDispatchCheck, true) => {
+                                        assert_eq!(action, UserFifoAckAction::AckAlreadyDelivered);
+                                    }
+                                    (UserFifoAckPhase::PreDispatchCheck, false) => {
+                                        assert_eq!(action, UserFifoAckAction::DispatchNow);
+                                    }
+                                    (UserFifoAckPhase::PostDispatchVerify, true) => {
+                                        assert_eq!(action, UserFifoAckAction::AckCommitted);
+                                    }
+                                    (UserFifoAckPhase::PostDispatchVerify, false) => {
+                                        assert_eq!(action, UserFifoAckAction::RetainUnacked);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
