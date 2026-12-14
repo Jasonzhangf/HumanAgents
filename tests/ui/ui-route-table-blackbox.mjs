@@ -646,4 +646,10 @@ assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 13, 'all 13 navigation act
   assert.match(idleHistoricalEl.innerHTML, /历史工作目标 <span class="pc-section-count">1<\/span>/);
   assert.match(idleHistoricalEl.innerHTML, /已完成历史目标 1/);
 }
+
+// Verify narrow-screen Live Zone opens automatically when an active intake/rerun is present
+{
+  assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, intakeCount: 0, isNarrow: true }), false);
+  assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, intakeCount: 1, isNarrow: true }), true);
+}
 console.log('PASS: slow-network isolation, ABA epoch fencing, evicted task tracking, SSE hydration & Overview projection assertions');

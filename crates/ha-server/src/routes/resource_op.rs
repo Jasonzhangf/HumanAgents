@@ -595,15 +595,18 @@ fn op_agent_session_rerun(st: AppState, id: String, body: Value) -> RouteFuture 
             },
             _ => Vec::new(),
         };
-        super::json_ok_or_bad_request(
-            st.runtime
+        let rt = std::sync::Arc::clone(&st.runtime);
+        let outcome = super::tasks::run_detached_kernel_call(async move {
+            let res = rt
                 .rerun_session_from_seq(&id, seq, &input, provider_id.as_deref(), images)
-                .await
-                .map(|val| {
-                    let _ = st.runtime.record_successful_request();
-                    val
-                }),
-        )
+                .await;
+            if res.is_ok() {
+                let _ = rt.record_successful_request();
+            }
+            res
+        })
+        .await;
+        super::json_ok_or_bad_request(outcome)
     })
 }
 

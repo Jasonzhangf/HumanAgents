@@ -520,6 +520,17 @@ button[data-set-button-style][aria-pressed="true"] {
 .msg.assistant { align-self: flex-start; color: #f8fafc; width: auto; max-width: 66.67%; }
 .msg.assistant .md-body { color: #f8fafc; }
 .msg.system { align-self: flex-start; background: transparent; color: var(--muted); font-size: 12px; padding: 2px; }
+.msg.system.rerun-pending-banner {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px dashed rgba(96, 165, 250, 0.45);
+  background: rgba(59, 130, 246, 0.08);
+  color: var(--text);
+}
 .msg.system.formal-report {
   align-self: flex-start;
   background: var(--surface);

@@ -592,8 +592,19 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     return;
   }
   const navBarHtml = renderNavBreadcrumbBar();
+  const activePendingRerunSeq = (
+    !focusedTask
+    && state.pendingRerunSeq !== null
+    && state.pendingRerunSeq !== undefined
+    && (!state.pendingRerunAgentKey || state.pendingRerunAgentKey === agent?.key)
+  ) ? Number(state.pendingRerunSeq) : null;
+  const targetRerunEntry = activePendingRerunSeq !== null
+    ? state.messages.find((m) => Number(m.seq || 0) === activePendingRerunSeq) || null
+    : null;
+  const rerunCutoffMs = targetRerunEntry?.ts ? (Date.parse(targetRerunEntry.ts) || 0) : 0;
   const nonDesignTasks = (implicitTasks || []).filter(
-    (t) => !isDesignMemberTask(t),
+    (t) => !isDesignMemberTask(t)
+      && (activePendingRerunSeq === null || rerunCutoffMs <= 0 || (Date.parse(t.createdAt || '') || 0) < rerunCutoffMs),
   );
   const isLiveStatus = isLiveSessionStatus;
   const visibleTasks = focusedTask
@@ -602,10 +613,16 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         ...nonDesignTasks.filter((t) => isLiveStatus(t.status)),
         ...nonDesignTasks.filter((t) => !isLiveStatus(t.status)).slice(0, 40),
       ];
-  const visibleMessages = filterTimelineMessages(state.messages, focusedTask, {
+  const allVisibleMessages = filterTimelineMessages(state.messages, focusedTask, {
     isInternal: isInternalAgentSystemMessage,
     isBlank: isBlankVisualMessage,
   });
+  const rolledBackPreviewCount = activePendingRerunSeq !== null
+    ? allVisibleMessages.filter((m) => Number(m.seq || 0) >= activePendingRerunSeq).length
+    : 0;
+  const visibleMessages = activePendingRerunSeq !== null
+    ? allVisibleMessages.filter((m) => Number(m.seq || 0) < activePendingRerunSeq)
+    : allVisibleMessages;
   const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit');
   const implicitRtBarHtml = isImplicitView
     ? `<div class="implicit-rt-bar">
@@ -785,8 +802,11 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       || matchingIntakesAll.some((it) => String(it.text || '').trim() === state.pendingText.trim())
     ),
   );
+  const rerunPreviewHtml = activePendingRerunSeq !== null
+    ? `<div class="msg system rerun-pending-banner"><span class="pulse-dot"></span><span>已按 #${activePendingRerunSeq} 截断后续 ${rolledBackPreviewCount} 条历史，正在回退上下文并重新提交…</span></div>`
+    : '';
   const pendingHtml = state.pendingIntakeStartedAt
-    ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}${!useUnifiedLiveZone ? `<div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>` : ''}`
+    ? `${rerunPreviewHtml}${state.pendingText && !alreadyPersisted ? `<div class="msg user msg-side-right"><div>${esc(state.pendingText)}</div></div>` : ''}${!useUnifiedLiveZone ? `<div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>` : ''}`
     : '';
   const isOwnAgentTask = (t) => Boolean(
     t && (!agent?.key || t.agentKey === agent.key || t.currentOwner === agent.key),
@@ -878,7 +898,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       : '执行中');
   const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth <= 759;
   const liveZoneFoldKey = `livezone:${agent?.key || 'session'}`;
-  const liveZoneOpen = resolveLiveZoneDefaultOpen({ waitingCount, isNarrow: isNarrowViewport });
+  const liveZoneOpen = resolveLiveZoneDefaultOpen({ waitingCount, intakeCount, isNarrow: isNarrowViewport });
   const archiveBarHtml = !focusedTask
     ? `<div class="history-tier-head" style="margin-bottom:6px;">
         <span></span>

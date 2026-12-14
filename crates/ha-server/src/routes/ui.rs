@@ -343,7 +343,7 @@ pub fn serve_static_with_cache(
                     StatusCode::NOT_MODIFIED,
                     [
                         (header::ETAG, tag.clone()),
-                        (header::CACHE_CONTROL, "public, max-age=0, must-revalidate".to_string()),
+                        (header::CACHE_CONTROL, "no-cache, must-revalidate".to_string()),
                     ],
                 )
                     .into_response();
@@ -357,7 +357,7 @@ pub fn serve_static_with_cache(
                     [
                         (header::CONTENT_TYPE, content_type.to_string()),
                         (header::ETAG, tag),
-                        (header::CACHE_CONTROL, "public, max-age=0, must-revalidate".to_string()),
+                        (header::CACHE_CONTROL, "no-cache, must-revalidate".to_string()),
                     ],
                     bytes,
                 )
@@ -366,7 +366,7 @@ pub fn serve_static_with_cache(
                 (
                     [
                         (header::CONTENT_TYPE, content_type),
-                        (header::CACHE_CONTROL, "no-store"),
+                        (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
                     ],
                     bytes,
                 )
@@ -396,7 +396,7 @@ pub async fn serve_index(State(st): State<AppState>, headers: HeaderMap) -> Resp
         )
             .into_response();
     }
-    serve_static_with_cache(ui_root, "index.html", "text/html; charset=utf-8", Some(&headers), true)
+    serve_static_with_cache(ui_root, "index.html", "text/html; charset=utf-8", Some(&headers), false)
 }
 
 pub async fn serve_app_js(State(st): State<AppState>, headers: HeaderMap) -> Response {
@@ -536,6 +536,45 @@ mod tests {
         assert!(check
             .missing_files
             .contains(&"components/vault-modal.js".to_string()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn serve_static_with_cache_sets_no_store_on_index_and_no_cache_on_js() {
+        let dir = std::env::temp_dir().join(format!("ha-ui-cache-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("index.html"), "<html></html>").unwrap();
+        fs::write(dir.join("app.js"), "console.log(1);").unwrap();
+
+        let index_resp = serve_static_with_cache(
+            &dir,
+            "index.html",
+            "text/html; charset=utf-8",
+            None,
+            false,
+        );
+        assert_eq!(
+            index_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache, no-store, must-revalidate")
+        );
+
+        let js_resp = serve_static_with_cache(
+            &dir,
+            "app.js",
+            "application/javascript; charset=utf-8",
+            None,
+            true,
+        );
+        assert_eq!(
+            js_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache, must-revalidate")
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -702,6 +702,16 @@ pub struct ChatBody {
     images: Vec<ImageAttachment>,
 }
 
+pub(crate) async fn run_detached_kernel_call<F>(fut: F) -> Result<Value, String>
+where
+    F: std::future::Future<Output = Result<Value, ha_types::KernelError>> + Send + 'static,
+{
+    match tokio::spawn(fut).await {
+        Ok(res) => res.map_err(|err| err.to_string()),
+        Err(join_err) => Err(format!("request task failed: {join_err}")),
+    }
+}
+
 pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -> Response {
     let raw_text = body.input.or(body.text).unwrap_or_default().trim().to_string();
     let text = if raw_text.is_empty() && !body.images.is_empty() {
@@ -714,26 +724,34 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     }
     let delivery_id = body
         .request_id
-        .as_deref()
-        .or(body.delivery_event_id.as_deref());
-    match st
-        .runtime
-        .receive_chat_with_provider_and_delivery_id(
-            &text,
-            body.agent_key.as_deref(),
-            body.task_id.as_deref(),
-            body.images,
-            body.provider_id.as_deref(),
-            body.mode.as_deref(),
-            delivery_id,
-        )
-        .await
-    {
-        Ok(val) => {
-            let _ = st.runtime.record_successful_request();
-            Json(val).into_response()
+        .or(body.delivery_event_id);
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let agent_key = body.agent_key;
+    let task_id = body.task_id;
+    let images = body.images;
+    let provider_id = body.provider_id;
+    let mode = body.mode;
+    match run_detached_kernel_call(async move {
+        let res = rt
+            .receive_chat_with_provider_and_delivery_id(
+                &text,
+                agent_key.as_deref(),
+                task_id.as_deref(),
+                images,
+                provider_id.as_deref(),
+                mode.as_deref(),
+                delivery_id.as_deref(),
+            )
+            .await;
+        if res.is_ok() {
+            let _ = rt.record_successful_request();
         }
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+        res
+    })
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
     }
 }
 
@@ -847,6 +865,43 @@ mod tests {
         assert_eq!(body_after["messages"].as_array().unwrap().len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_detached_kernel_call_completes_even_when_caller_future_is_dropped() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let started_c = Arc::clone(&started);
+        let gate_c = Arc::clone(&gate);
+        let finished_c = Arc::clone(&finished);
+
+        let outer = tokio::spawn(async move {
+            run_detached_kernel_call(async move {
+                started_c.notify_one();
+                gate_c.notified().await;
+                finished_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(json!({ "ok": true }))
+            })
+            .await
+        });
+
+        started.notified().await;
+        // Simulate HTTP client disconnecting before completion.
+        outer.abort();
+        let _ = outer.await;
+        assert!(
+            !finished.load(std::sync::atomic::Ordering::SeqCst),
+            "background work should still be gated before release"
+        );
+
+        gate.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        assert!(
+            finished.load(std::sync::atomic::Ordering::SeqCst),
+            "detached spawned kernel call must finish even if HTTP future was aborted"
+        );
     }
 }
 

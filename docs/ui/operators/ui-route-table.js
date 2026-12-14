@@ -318,6 +318,8 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     if ('rerunSeq' in stateObj) stateObj.rerunSeq = null;
     stateObj.rerunAgentKey = '';
     stateObj.rerunImages = [];
+    if ('pendingRerunSeq' in stateObj) stateObj.pendingRerunSeq = null;
+    if ('pendingRerunAgentKey' in stateObj) stateObj.pendingRerunAgentKey = '';
   }
 
   // Isolate node-scoped & project/agent-scoped transient state immediately so slow-network latency
@@ -720,12 +722,14 @@ export function shouldShowExplicitRootCrumb({ explicitKey = '', currentAgentKey 
  */
 export const LIVE_ZONE_FOLD_TABLE = Object.freeze({
   has_waiting_approval: Object.freeze({ defaultOpen: true }),
+  has_active_intake: Object.freeze({ defaultOpen: true }),
   narrow_running_only: Object.freeze({ defaultOpen: false }),
   wide_running_only: Object.freeze({ defaultOpen: true }),
 });
 
-export function resolveLiveZoneDefaultOpen({ waitingCount = 0, isNarrow = false } = {}) {
+export function resolveLiveZoneDefaultOpen({ waitingCount = 0, intakeCount = 0, isNarrow = false } = {}) {
   if (Number(waitingCount || 0) > 0) return LIVE_ZONE_FOLD_TABLE.has_waiting_approval.defaultOpen;
+  if (Number(intakeCount || 0) > 0) return LIVE_ZONE_FOLD_TABLE.has_active_intake.defaultOpen;
   return isNarrow
     ? LIVE_ZONE_FOLD_TABLE.narrow_running_only.defaultOpen
     : LIVE_ZONE_FOLD_TABLE.wide_running_only.defaultOpen;

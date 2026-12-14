@@ -62,7 +62,18 @@ try {
   const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
 
   // Complete first-run daemon permissions onboarding if it pops up on macOS so no modal intercepts clicks.
-  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  const docResp = await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  const docCacheCtrl = docResp?.headers()?.['cache-control'] || '';
+  assert.ok(docCacheCtrl.includes('no-store'), `index.html must include no-store Cache-Control, got ${docCacheCtrl}`);
+  const appJsResp = await page.evaluate(async () => {
+    const r = await fetch('/app.js?v=1.2.0');
+    return { status: r.status, cacheControl: r.headers.get('cache-control') || '' };
+  });
+  assert.equal(appJsResp.status, 200);
+  assert.ok(
+    appJsResp.cacheControl.includes('no-cache') && appJsResp.cacheControl.includes('must-revalidate'),
+    `app.js must revalidate cleanly, got ${appJsResp.cacheControl}`,
+  );
   await page.locator('#agent-tab-panel:not(.hidden) .pc-overview').waitFor();
   await page.waitForTimeout(300);
   const permCompleteBtn = page.locator('#ws-modal:not(.hidden) #perm-complete-btn');
@@ -337,7 +348,7 @@ try {
 
   await page.locator('#chat-input').fill('build live zone feature');
   await page.locator('#send-btn').click();
-  await page.locator('details.live-zone').waitFor({ timeout: 8000 });
+  await page.locator('details.live-zone .task-card', { hasText: 'build live zone feature' }).waitFor({ timeout: 8000 });
 
   // Also emit tool.call (`tool.started`) + `model.text` on the live CEO task via real kernel-tool / task journal check
   const liveTaskId = await page.evaluate(async () => {
@@ -450,8 +461,20 @@ try {
 
   await page.locator('.msg.user', { hasText: 'first?' }).locator('button[data-rerun-seq]').click();
   await page.locator('#rerun-banner:not(.hidden)').waitFor();
+  await page.route('**/api/op/agent/**', async (route) => {
+    const bodyText = route.request().postData() || '';
+    if (bodyText.includes('session_rerun')) {
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    await route.continue();
+  });
   await page.locator('#chat-input').fill('first-rerun?');
   await page.locator('#send-btn').click();
+  await page.locator('.msg.system.rerun-pending-banner').waitFor({ timeout: 2000 });
+  const inFlightTexts = await page.locator('#chat-feed .msg').allTextContents();
+  assert.equal(inFlightTexts.some((t) => t.includes('second?')), false, 'in-flight rerun preview must hide post-cutoff messages immediately');
+  assert.ok(inFlightTexts.some((t) => t.includes('first-rerun?')), 'in-flight rerun preview must show new input at the rollback cut point');
+  await page.unroute('**/api/op/agent/**');
   await page.locator('.msg.assistant', { hasText: '已直接回答：first-rerun?' }).waitFor({ timeout: 8000 });
 
   const afterRerunTexts = await page.locator('#chat-feed .msg').allTextContents();

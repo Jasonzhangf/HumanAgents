@@ -357,6 +357,17 @@ export function createComposerEvents(ctx) {
     const selectedProvider = agent?.role === 'auditor' ? '' : (state.selectedProviderId || '');
     state.pendingIntakeStartedAt = Date.now();
     state.pendingText = input || `（已附 ${effectiveRerunImages.length || imagesToSend.length} 张图片）`;
+    if (isRerun) {
+      state.pendingRerunSeq = rerunSeq;
+      state.pendingRerunAgentKey = agent.key;
+      const bannerText = document.getElementById('rerun-banner-text');
+      if (bannerText) {
+        bannerText.textContent = `正在从 #${rerunSeq} 回退上下文并重跑…`;
+      }
+    } else {
+      state.pendingRerunSeq = null;
+      state.pendingRerunAgentKey = '';
+    }
     renderChat(agent);
     try {
       if (isRerun) {
@@ -372,6 +383,8 @@ export function createComposerEvents(ctx) {
             state.rerunFromSeq = null;
             state.rerunAgentKey = '';
             state.rerunImages = [];
+            state.pendingRerunSeq = null;
+            state.pendingRerunAgentKey = '';
             document.getElementById('rerun-banner')?.classList.add('hidden');
             state.focusedJournalHtmlByTask?.clear?.();
             apiClient.invalidateChatCache?.(agent.key);
@@ -406,11 +419,19 @@ export function createComposerEvents(ctx) {
         autoGrowChatInput();
       }
       if (imagesToSend.length > 0) { pendingImages = imagesToSend; renderPendingImages(); }
+      if (isRerun) {
+        const bannerText = document.getElementById('rerun-banner-text');
+        if (bannerText) {
+          bannerText.textContent = `重跑自 #${rerunSeq}（失败已恢复原历史，可重新发送）`;
+        }
+      }
       state.messages.push({ data: { role: 'system', content: `请求失败：${err?.message || '未知错误'}` } });
-      renderChat(agent);
     } finally {
       state.pendingIntakeStartedAt = null;
       state.pendingText = null;
+      state.pendingRerunSeq = null;
+      state.pendingRerunAgentKey = '';
+      renderChat(agent);
     }
   });
 
