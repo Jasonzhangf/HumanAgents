@@ -196,6 +196,55 @@ mod tests {
         for forbidden in ["write_file", "edit_file", "bug.create", "ask.user", "permission.request"] {
             assert!(!rev.contains(&forbidden), "Reviewer must NOT expose `{forbidden}`");
         }
+        // plan.update must be authorized and model-exposed across all console, subagent, and design roles.
+        for role in [
+            ConsoleAgentRole::Ceo,
+            ConsoleAgentRole::Explicit,
+            ConsoleAgentRole::Patrol,
+            ConsoleAgentRole::Implicit,
+            ConsoleAgentRole::Memory,
+            ConsoleAgentRole::Auditor,
+        ] {
+            assert!(
+                default_allowed_tools(role).contains(&"plan.update"),
+                "console role {role:?} must expose `plan.update`"
+            );
+        }
+        for sub in [
+            SubagentRole::Planner,
+            SubagentRole::Reviewer,
+            SubagentRole::Auditor,
+            SubagentRole::Worker,
+        ] {
+            let tools = read_only_subagent_tools(sub).expect("subagent allowlist");
+            assert!(
+                tools.contains(&"plan.update"),
+                "subagent role {sub:?} must expose `plan.update`"
+            );
+        }
+        for mask in [
+            crate::op_contract_table::RoleSurfaceMask::DESIGN_AUTHOR,
+            crate::op_contract_table::RoleSurfaceMask::DESIGN_READONLY,
+            crate::op_contract_table::RoleSurfaceMask::CEO,
+            crate::op_contract_table::RoleSurfaceMask::EXPLICIT,
+            crate::op_contract_table::RoleSurfaceMask::PATROL,
+            crate::op_contract_table::RoleSurfaceMask::IMPLICIT,
+            crate::op_contract_table::RoleSurfaceMask::MEMORY,
+            crate::op_contract_table::RoleSurfaceMask::AUDITOR,
+            crate::op_contract_table::RoleSurfaceMask::SUB_PLANNER,
+            crate::op_contract_table::RoleSurfaceMask::SUB_REVIEWER,
+            crate::op_contract_table::RoleSurfaceMask::SUB_AUDITOR,
+            crate::op_contract_table::RoleSurfaceMask::SUB_WORKER,
+        ] {
+            assert!(
+                crate::tools::authorized_tools_for_mask(mask).contains(&"plan.update"),
+                "surface {mask:?} must authorize `plan.update`"
+            );
+            assert!(
+                crate::tools::model_exposed_tools_for_mask(mask).contains(&"plan.update"),
+                "surface {mask:?} must expose `plan.update` to model"
+            );
+        }
     }
 
     #[test]

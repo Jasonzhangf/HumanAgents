@@ -743,7 +743,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Delete a persistent periodic patrol job by jobId.", &[req("jobId", Str, "")]),
     kr_mut("patrol.trigger", R::MGR, perm("explicit", "patrol_fsm_gate", "crates/ha-operators/src/fsm/patrol_fsm_op.rs:31"),
         "Immediately execute a configured patrol job once on demand.", &[req("jobId", Str, "")]),
-    kr_mut("plan.update", R::ORCH, perm("all_agents", "live_task_only", SRC),
+    kr_mut("plan.update", R::ALL, perm("all_agents", "live_task_only", SRC),
         "Update the live checklist of sub-steps for the current task (supports pending, in_progress, done, edited, and removed steps) and optionally update the live one-line focus phrase.",
         &[opt("taskId", Str, ""), opt("focus", Str, "Optional short plain-language live status phrase shown in the UI. No IDs or internal jargon."), req("steps", ObjArray(PLAN_STEP_PARAMS), "")]),
     kr_ro("checkpoint.search", R::MGR, perm("explicit", "readonly_query", SRC),
