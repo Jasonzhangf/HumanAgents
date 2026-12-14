@@ -482,6 +482,13 @@ export const API_REST_METHOD_TABLE = [
   ['getProjectCenter', 'GET', (projectId) => `/api/projects/${encodeURIComponent(projectId)}/center`, (_projectId, opts = {}) => ({
     ...(opts?.rootTaskId ? { rootTaskId: opts.rootTaskId } : {}),
     ...(opts?.viewerAgentKey ? { viewerAgentKey: opts.viewerAgentKey } : {}),
+    ...(opts?.section ? { section: opts.section } : {}),
+    ...(opts?.sinceVersion ? { sinceVersion: opts.sinceVersion } : {}),
+    ...(Number.isFinite(Number(opts?.historyLimit)) ? { historyLimit: Number(opts.historyLimit) } : {}),
+    ...(Number.isFinite(Number(opts?.historyOffset)) && Number(opts.historyOffset) > 0 ? { historyOffset: Number(opts.historyOffset) } : {}),
+    ...(Number.isFinite(Number(opts?.doneLimit)) ? { doneLimit: Number(opts.doneLimit) } : {}),
+    ...(Number.isFinite(Number(opts?.doneOffset)) && Number(opts.doneOffset) > 0 ? { doneOffset: Number(opts.doneOffset) } : {}),
+    ...(Number.isFinite(Number(opts?.deliverablesLimit)) ? { deliverablesLimit: Number(opts.deliverablesLimit) } : {}),
   })],
   ['getProjectSwarmBoard', 'GET', (projectId) => `/api/projects/${encodeURIComponent(projectId)}/swarm-board`, (_projectId, opts = {}) => ({
     ...(opts?.rootTaskId ? { rootTaskId: opts.rootTaskId } : {}),
@@ -495,9 +502,13 @@ export const API_REST_METHOD_TABLE = [
   }), null],
   ['getTaskCompact', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}?view=compact`],
   ['getApprovalInbox', 'GET', '/api/approvals/inbox', null, () => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })],
-  ['getAgentState', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/state`, (_k, opts = {}) => (
-    Number.isFinite(Number(opts.completedLimit)) ? { completedLimit: Number(opts.completedLimit) } : {}
-  )],
+  ['getAgentState', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/state`, (_k, opts = {}) => ({
+    ...(Number.isFinite(Number(opts?.completedLimit)) ? { completedLimit: Number(opts.completedLimit) } : {}),
+    ...(opts?.sinceVersion ? { sinceVersion: opts.sinceVersion } : {}),
+    ...(Number.isFinite(Number(opts?.ticketsLimit)) ? { ticketsLimit: Number(opts.ticketsLimit) } : {}),
+    ...(Number.isFinite(Number(opts?.ticketsOffset)) && Number(opts.ticketsOffset) > 0 ? { ticketsOffset: Number(opts.ticketsOffset) } : {}),
+    ...(opts?.includeClosedTickets !== undefined ? { includeClosedTickets: opts.includeClosedTickets ? 'true' : 'false' } : {}),
+  })],
   ['getAgentDebugContext', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/debug-context`, (_k, taskId, reqIndex = null) => ({
     ...(taskId ? { taskId } : {}),
     ...(reqIndex !== null && reqIndex !== undefined && Number.isInteger(Number(reqIndex)) ? { reqIndex: Number(reqIndex) } : {}),
@@ -505,7 +516,15 @@ export const API_REST_METHOD_TABLE = [
   ['getTask', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}`],
   ['getTaskJournal', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}/journal`],
   ['getAgentPaths', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/paths`, null, () => ({ ok: false, primaryPath: null, allowedPaths: [] })],
-  ['getMemoryPending', 'GET', '/api/memory/pending', (projectId) => (projectId ? { projectId } : {}), () => ({ items: [], grouped: [] })],
+  ['getMemoryPending', 'GET', '/api/memory/pending', (projOrOpts) => {
+    if (projOrOpts && typeof projOrOpts === 'object') {
+      return {
+        ...(projOrOpts.projectId ? { projectId: projOrOpts.projectId } : {}),
+        ...(projOrOpts.summaryOnly ? { summaryOnly: 'true' } : {}),
+      };
+    }
+    return projOrOpts ? { projectId: projOrOpts } : {};
+  }, () => ({ items: [], grouped: [] })],
   ['listBugs', 'GET', '/api/bugs', ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => ({
     ...(projectId ? { projectId } : {}),
     ...(q ? { q } : {}),
@@ -528,7 +547,7 @@ export const API_ETAG_QUERY_TABLE = [
     prepare: (agentKey, opts = {}) => {
       const activeTasksOnly = opts.activeTasksOnly !== false;
       const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
-      const tailLimit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : 12;
+      const tailLimit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : 30;
       const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
       const cacheKey = `${baseKey}::${agentKey || '_default'}`;
       const cached = loadPersistedChatCache(cacheKey);

@@ -853,12 +853,7 @@ pub async fn get_daemon_update_status(State(st): State<AppState>) -> Json<Value>
         .get("currentReleaseId")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
-    let active_running_tasks = st
-        .runtime
-        .list_tasks(None)
-        .into_iter()
-        .filter(|t| ha_operators::status_projection_op::is_live_task_status(t.snapshot.status))
-        .count();
+    let active_running_tasks = st.runtime.live_task_count();
     Json(json!({
         "ok": true,
         "os": std::env::consts::OS,

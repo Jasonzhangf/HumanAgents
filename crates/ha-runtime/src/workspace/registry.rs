@@ -1,12 +1,28 @@
 use super::*;
 impl KernelRuntime {
     pub fn list_workspaces(&self) -> WorkspaceRegistry {
-        let mut reg = self.read_state().workspaces.clone();
-        let projected_tasks: Vec<ha_types::TaskSnapshot> = self
-            .list_tasks(None)
-            .into_iter()
-            .map(|t| t.snapshot)
-            .collect();
+        let (mut reg, live_tasks, active_ids) = {
+            let st = self.read_state();
+            let reg = st.workspaces.clone();
+            let active_ids = st.active.clone();
+            let live_tasks: Vec<ha_types::TaskSnapshot> = st
+                .tasks
+                .values()
+                .filter_map(|t| {
+                    if t.archived {
+                        return None;
+                    }
+                    let eff = Self::effective_task_status_in_state(&st, t);
+                    if eff.is_terminal() {
+                        return None;
+                    }
+                    let mut cloned = t.clone();
+                    cloned.status = eff;
+                    Some(cloned)
+                })
+                .collect();
+            (reg, live_tasks, active_ids)
+        };
         let mut known_projects = std::collections::HashSet::new();
         let mut known_agents = std::collections::HashSet::new();
         for p in &reg.global_projects {
@@ -23,9 +39,8 @@ impl KernelRuntime {
                 }
             }
         }
-        let active_ids = self.read_state().active.clone();
         let summary = ha_operators::status_projection_op::project_registry_status_with_active(
-            &projected_tasks,
+            &live_tasks,
             &known_projects,
             &known_agents,
             &active_ids,

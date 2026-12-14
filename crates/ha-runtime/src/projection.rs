@@ -4,6 +4,7 @@ use ha_types::DEFAULT_CEO_AGENT_KEY;
 
 #[path = "project_center.rs"]
 mod project_center;
+pub use project_center::ProjectCenterOptions;
 
 pub const DEFAULT_STALL_SUSPECT_SECS: u64 = 300;
 
@@ -223,143 +224,216 @@ impl KernelRuntime {
         .err()
     }
 
-    pub(crate) fn project_task_owned(&self, mut effective: TaskSnapshot) -> ProjectedTask {
-        let (eff_status, waiting_on_timer, audit_advice) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let eff = Self::effective_task_status_in_state(&st, &effective);
-            let is_active = eff == TaskStatus::Running;
-            let wot = !is_active
-                && st
-                    .pending_timers
-                    .values()
-                    .any(|tmr| tmr.task_id.as_deref() == Some(effective.task_id.as_str()));
-            let audit = st.approval_audits.get(&effective.task_id).cloned();
-            (eff, wot, audit)
-        };
-        effective.status = eff_status;
-        let is_active = eff_status == TaskStatus::Running;
-        let is_queued = eff_status == TaskStatus::Queued;
-        if effective.status != TaskStatus::Waiting
-            && effective
-                .current_owner
-                .as_deref()
-                .map(|o| o.trim().is_empty() || o == "user")
-                .unwrap_or(true)
-        {
-            effective.current_owner = effective
-                .active_lease
-                .as_ref()
-                .map(|l| l.holder.clone())
-                .or_else(|| effective.agent_key.clone())
-                .or_else(|| effective.creator_id.clone())
-                .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
+    pub(crate) fn project_task_owned(&self, effective: TaskSnapshot) -> ProjectedTask {
+        self.project_tasks_batch(vec![effective])
+            .into_iter()
+            .next()
+            .expect("single task batch must yield one projected task")
+    }
+
+    /// Single-read-lock batch projection for any slice of `TaskSnapshot`s (`O(N)` instead of `O(N^2)`).
+    pub(crate) fn project_tasks_batch(&self, snaps: Vec<TaskSnapshot>) -> Vec<ProjectedTask> {
+        if snaps.is_empty() {
+            return Vec::new();
         }
-        // Passive Projection Invariant: read-only projection NEVER fabricates a synthetic
-        // `PendingApproval` when the journal did not record one. Human approvals exist ONLY when
-        // an Explicit Agent or CEO explicitly submitted one via `ask.user` / `approval.escalate`.
-        let runtime_status = if is_active {
-            AgentRuntimeStatus::Busy
-        } else if waiting_on_timer
-            || is_queued
-            || matches!(
-                effective.status,
-                TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
-            )
-        {
-            AgentRuntimeStatus::Idle
-        } else {
-            AgentRuntimeStatus::Offline
-        };
-        let live_stats = self.resolve_task_live_stats(&effective);
-        let (last_activity_at, stall_diagnosis) = self.compute_callchain_activity_and_stall_at(
-            &effective,
-            waiting_on_timer,
-            DEFAULT_STALL_SUSPECT_SECS,
-            chrono::Utc::now(),
-        );
-        let (has_live_subtasks, has_live_reviewer, is_paused) = {
+        let now = chrono::Utc::now();
+        struct PreparedTaskMeta {
+            snap: TaskSnapshot,
+            runtime_status: AgentRuntimeStatus,
+            waiting_on_timer: bool,
+            live_stats: TaskLiveStats,
+            last_activity_at: String,
+            stall_diagnosis: Option<CallChainStallDiagnosis>,
+            has_live_subtasks: bool,
+            has_live_reviewer: bool,
+            is_paused: bool,
+            audit_advice: Option<crate::ApprovalAuditAdvice>,
+        }
+        let prepared: Vec<PreparedTaskMeta> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let mut live_kids = false;
-            let mut live_reviewer = false;
-            for child in st.tasks.values().filter(|child| {
-                !child.archived
-                    && child.parent_task_id.as_deref() == Some(effective.task_id.as_str())
-                    && matches!(
-                        Self::effective_task_status_in_state(&st, child),
-                        TaskStatus::Created
-                            | TaskStatus::Queued
-                            | TaskStatus::Running
-                            | TaskStatus::Waiting
-                            | TaskStatus::Blocked
-                    )
-            }) {
-                live_kids = true;
-                live_reviewer |= child.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+            let stats_map = self
+                .task_live_stats
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut timer_task_ids: HashSet<&str> = HashSet::new();
+            for tmr in st.pending_timers.values() {
+                if let Some(tid) = tmr.task_id.as_deref() {
+                    timer_task_ids.insert(tid);
+                }
             }
-            let paused = Self::is_task_inference_paused_in_state(&st, &effective);
-            (live_kids, live_reviewer, paused)
+            let mut live_children_flags: std::collections::HashMap<&str, (bool, bool)> =
+                std::collections::HashMap::new();
+            let mut children_by_parent: std::collections::HashMap<&str, Vec<&TaskSnapshot>> =
+                std::collections::HashMap::new();
+            let needs_callchain_walk = snaps.iter().any(|s| {
+                let eff = Self::effective_task_status_in_state(&st, s);
+                let wot = eff != TaskStatus::Running && timer_task_ids.contains(s.task_id.as_str());
+                !wot && matches!(eff, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created)
+            });
+            for child in st.tasks.values() {
+                if child.archived {
+                    continue;
+                }
+                let Some(pid) = child.parent_task_id.as_deref() else {
+                    continue;
+                };
+                if needs_callchain_walk {
+                    children_by_parent.entry(pid).or_default().push(child);
+                }
+                if matches!(
+                    Self::effective_task_status_in_state(&st, child),
+                    TaskStatus::Created
+                        | TaskStatus::Queued
+                        | TaskStatus::Running
+                        | TaskStatus::Waiting
+                        | TaskStatus::Blocked
+                ) {
+                    let entry = live_children_flags.entry(pid).or_insert((false, false));
+                    entry.0 = true;
+                    entry.1 |= child.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+                }
+            }
+
+            snaps
+                .into_iter()
+                .map(|mut effective| {
+                    let eff = Self::effective_task_status_in_state(&st, &effective);
+                    effective.status = eff;
+                    let is_active = eff == TaskStatus::Running;
+                    let is_queued = eff == TaskStatus::Queued;
+                    let waiting_on_timer =
+                        !is_active && timer_task_ids.contains(effective.task_id.as_str());
+                    let audit_advice = st.approval_audits.get(&effective.task_id).cloned();
+                    if effective.status != TaskStatus::Waiting
+                        && effective
+                            .current_owner
+                            .as_deref()
+                            .map(|o| o.trim().is_empty() || o == "user")
+                            .unwrap_or(true)
+                    {
+                        effective.current_owner = effective
+                            .active_lease
+                            .as_ref()
+                            .map(|l| l.holder.clone())
+                            .or_else(|| effective.agent_key.clone())
+                            .or_else(|| effective.creator_id.clone())
+                            .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
+                    }
+                    let runtime_status = if is_active {
+                        AgentRuntimeStatus::Busy
+                    } else if waiting_on_timer
+                        || is_queued
+                        || matches!(
+                            effective.status,
+                            TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
+                        )
+                    {
+                        AgentRuntimeStatus::Idle
+                    } else {
+                        AgentRuntimeStatus::Offline
+                    };
+                    let live_stats =
+                        self.resolve_task_live_stats_in_state(&st, &stats_map, &effective);
+                    let (last_activity_at, stall_diagnosis) =
+                        Self::compute_callchain_activity_with_ctx(
+                            &st,
+                            &stats_map,
+                            &children_by_parent,
+                            &timer_task_ids,
+                            &effective,
+                            waiting_on_timer,
+                            DEFAULT_STALL_SUSPECT_SECS,
+                            now,
+                        );
+                    let (has_live_subtasks, has_live_reviewer) = live_children_flags
+                        .get(effective.task_id.as_str())
+                        .copied()
+                        .unwrap_or((false, false));
+                    let is_paused = Self::is_task_inference_paused_in_state(&st, &effective);
+                    PreparedTaskMeta {
+                        snap: effective,
+                        runtime_status,
+                        waiting_on_timer,
+                        live_stats,
+                        last_activity_at,
+                        stall_diagnosis,
+                        has_live_subtasks,
+                        has_live_reviewer,
+                        is_paused,
+                        audit_advice,
+                    }
+                })
+                .collect()
         };
-        let waiting_semantic_facts =
-            ha_operators::status_projection_op::WaitingSemanticFacts {
-                status: Some(effective.status),
-                has_live_reviewer,
-                has_live_child: has_live_subtasks,
-                has_user_question: effective.pending_ask.is_some(),
-                has_human_permission_request: effective
-                    .pending_approval
-                    .as_ref()
-                    .is_some_and(|approval| {
-                        approval.kind == ha_types::ApprovalKind::Permission
-                            && approval.requires_human
-                            && approval.current_approver == "human"
-                    }),
-                awaits_manager_acceptance: effective.requires_manager_acceptance,
-                awaits_review: effective.delivery_outcome
-                    == Some(ha_types::DeliveryOutcome::ExecutedPendingReview)
-                    || effective.stage == Some(TaskStage::ReadyForReview),
-            };
-        let semantic_stage = if waiting_on_timer {
-            "等待定时唤醒".to_string()
-        } else if let Some(stage) =
-            ha_operators::status_projection_op::resolve_waiting_semantic_stage(
-                waiting_semantic_facts,
-            )
-        {
-            stage.to_string()
-        } else {
-            to_semantic_stage(effective.status, effective.stage).to_string()
-        };
-        let is_agent_issued = effective
-            .creator_id
-            .as_deref()
-            .map(|c| !c.trim().is_empty() && c != "user")
-            .unwrap_or(false);
-        let board_lane = ha_operators::fsm::classify_board_lane(&effective);
-        let engineering_delivery_blocked_reason = self.delivery_blocked_reason(&effective);
-        let available_operations = ha_operators::fsm::enabled_task_operations(
-            &effective,
-            &ha_operators::fsm::TaskOpContext {
-                is_agent_issued,
-                has_live_subtasks,
-                waiting_on_timer,
-                is_paused,
-                caller_role: None,
-                approval_channel: None,
-                engineering_delivery_blocked_reason,
-            },
-        );
-        ProjectedTask {
-            snapshot: effective,
-            runtime_status,
-            semantic_stage,
-            waiting_on_timer,
-            live_stats,
-            last_activity_at,
-            stall_diagnosis,
-            board_lane,
-            available_operations,
-            audit_advice,
-        }
+
+        prepared
+            .into_iter()
+            .map(|p| {
+                let effective = p.snap;
+                let waiting_semantic_facts =
+                    ha_operators::status_projection_op::WaitingSemanticFacts {
+                        status: Some(effective.status),
+                        has_live_reviewer: p.has_live_reviewer,
+                        has_live_child: p.has_live_subtasks,
+                        has_user_question: effective.pending_ask.is_some(),
+                        has_human_permission_request: effective
+                            .pending_approval
+                            .as_ref()
+                            .is_some_and(|approval| {
+                                approval.kind == ha_types::ApprovalKind::Permission
+                                    && approval.requires_human
+                                    && approval.current_approver == "human"
+                            }),
+                        awaits_manager_acceptance: effective.requires_manager_acceptance,
+                        awaits_review: effective.delivery_outcome
+                            == Some(ha_types::DeliveryOutcome::ExecutedPendingReview)
+                            || effective.stage == Some(TaskStage::ReadyForReview),
+                    };
+                let semantic_stage = if p.waiting_on_timer {
+                    "等待定时唤醒".to_string()
+                } else if let Some(stage) =
+                    ha_operators::status_projection_op::resolve_waiting_semantic_stage(
+                        waiting_semantic_facts,
+                    )
+                {
+                    stage.to_string()
+                } else {
+                    to_semantic_stage(effective.status, effective.stage).to_string()
+                };
+                let is_agent_issued = effective
+                    .creator_id
+                    .as_deref()
+                    .map(|c| !c.trim().is_empty() && c != "user")
+                    .unwrap_or(false);
+                let board_lane = ha_operators::fsm::classify_board_lane(&effective);
+                let engineering_delivery_blocked_reason =
+                    self.delivery_blocked_reason(&effective);
+                let available_operations = ha_operators::fsm::enabled_task_operations(
+                    &effective,
+                    &ha_operators::fsm::TaskOpContext {
+                        is_agent_issued,
+                        has_live_subtasks: p.has_live_subtasks,
+                        waiting_on_timer: p.waiting_on_timer,
+                        is_paused: p.is_paused,
+                        caller_role: None,
+                        approval_channel: None,
+                        engineering_delivery_blocked_reason,
+                    },
+                );
+                ProjectedTask {
+                    snapshot: effective,
+                    runtime_status: p.runtime_status,
+                    semantic_stage,
+                    waiting_on_timer: p.waiting_on_timer,
+                    live_stats: p.live_stats,
+                    last_activity_at: p.last_activity_at,
+                    stall_diagnosis: p.stall_diagnosis,
+                    board_lane,
+                    available_operations,
+                    audit_advice: p.audit_advice,
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn note_task_live_activity(&self, task_id: &str, step_label: Option<&str>) {
@@ -411,6 +485,62 @@ impl KernelRuntime {
             .task_live_stats
             .read()
             .unwrap_or_else(|e| e.into_inner());
+        let empty_timers = HashSet::new();
+        let empty_children = std::collections::HashMap::new();
+        let is_live_task = matches!(
+            snap.status,
+            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+        );
+        if !is_live_task || waiting_on_timer {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            return Self::compute_callchain_activity_with_ctx(
+                &st,
+                &stats_map,
+                &empty_children,
+                &empty_timers,
+                snap,
+                waiting_on_timer,
+                threshold_secs,
+                now,
+            );
+        }
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut timer_task_ids: HashSet<&str> = HashSet::new();
+        for tmr in st.pending_timers.values() {
+            if let Some(tid) = tmr.task_id.as_deref() {
+                timer_task_ids.insert(tid);
+            }
+        }
+        let mut children_by_parent: std::collections::HashMap<&str, Vec<&TaskSnapshot>> =
+            std::collections::HashMap::new();
+        for child in st.tasks.values().filter(|c| !c.archived) {
+            if let Some(pid) = child.parent_task_id.as_deref() {
+                children_by_parent.entry(pid).or_default().push(child);
+            }
+        }
+        Self::compute_callchain_activity_with_ctx(
+            &st,
+            &stats_map,
+            &children_by_parent,
+            &timer_task_ids,
+            snap,
+            waiting_on_timer,
+            threshold_secs,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compute_callchain_activity_with_ctx(
+        st: &crate::RuntimeState,
+        stats_map: &std::collections::HashMap<String, TaskLiveStats>,
+        children_by_parent: &std::collections::HashMap<&str, Vec<&TaskSnapshot>>,
+        timer_task_ids: &HashSet<&str>,
+        snap: &TaskSnapshot,
+        waiting_on_timer: bool,
+        threshold_secs: u64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> (String, Option<CallChainStallDiagnosis>) {
         let parse_ts = |raw: &str| -> Option<chrono::DateTime<chrono::Utc>> {
             chrono::DateTime::parse_from_rfc3339(raw.trim())
                 .ok()
@@ -482,8 +612,7 @@ impl KernelRuntime {
             return (own_ts, None);
         }
 
-        // Walk live call-chain subtree under `snap.task_id` to find true latest activity & any stalled leaf.
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        // Walk live call-chain subtree under `snap.task_id` using prebuilt `children_by_parent` (`O(subtree)`).
         let has_active_upstream_dep = |t: &TaskSnapshot| -> bool {
             matches!(t.status, TaskStatus::Queued | TaskStatus::Created)
                 && t.depends_on.iter().any(|dep_id| {
@@ -521,14 +650,13 @@ impl KernelRuntime {
         let mut stalled_leaf: Option<(TaskSnapshot, TaskStatus, chrono::DateTime<chrono::Utc>, String, u64, Vec<String>, bool)> = None;
 
         while let Some((cur_id, path)) = queue.pop_front() {
-            let children: Vec<&TaskSnapshot> = st
-                .tasks
-                .values()
-                .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(cur_id.as_str()))
-                .collect();
+            let children = children_by_parent
+                .get(cur_id.as_str())
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
             let mut has_live_child = false;
-            for child in children {
-                let child_eff = Self::effective_task_status_in_state(&st, child);
+            for &child in children {
+                let child_eff = Self::effective_task_status_in_state(st, child);
                 let child_live = matches!(
                     child_eff,
                     TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
@@ -537,10 +665,7 @@ impl KernelRuntime {
                     continue;
                 }
                 let child_timer_wait = !st.active.contains(&child.task_id)
-                    && st
-                        .pending_timers
-                        .values()
-                        .any(|tmr| tmr.task_id.as_deref() == Some(child.task_id.as_str()));
+                    && timer_task_ids.contains(child.task_id.as_str());
                 if child_timer_wait {
                     continue;
                 }
@@ -662,16 +787,17 @@ impl KernelRuntime {
         (chain_best_ts, Some(diag))
     }
 
-    fn resolve_task_live_stats(&self, snap: &TaskSnapshot) -> TaskLiveStats {
-        let mut stats = self
-            .task_live_stats
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+    fn resolve_task_live_stats_in_state(
+        &self,
+        st: &crate::RuntimeState,
+        stats_map: &std::collections::HashMap<String, TaskLiveStats>,
+        snap: &TaskSnapshot,
+    ) -> TaskLiveStats {
+        let mut stats = stats_map
             .get(&snap.task_id)
             .cloned()
             .unwrap_or_default();
         if stats.provider_id.is_none() || stats.model.is_none() {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let role_key = ha_operators::provider_routing_op::role_routing_key_for_task(snap);
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
@@ -739,15 +865,8 @@ impl KernelRuntime {
         stats
     }
 
-    pub fn runtime_status(&self) -> Value {
-        let tasks: Vec<ProjectedTask> = self
-            .list_tasks(None)
-            .into_iter()
-            .map(|mut pt| {
-                ha_operators::projection_op::compact_snapshot_for_list(&mut pt.snapshot);
-                pt
-            })
-            .collect();
+    /// Builds runtime metadata without iterating or projecting any task list (`O(1)`).
+    pub fn runtime_status_without_tasks(&self) -> Value {
         let (active_count, queued_count) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             (st.active.len(), st.queue.len())
@@ -820,8 +939,23 @@ impl KernelRuntime {
             "startupGate": self.get_startup_inference_gate(),
             "pauseState": self.get_inference_pause_state(),
             "topology": self.get_runtime_topology(),
-            "tasks": tasks,
         })
+    }
+
+    pub fn runtime_status(&self) -> Value {
+        let tasks: Vec<ProjectedTask> = self
+            .list_tasks(None)
+            .into_iter()
+            .map(|mut pt| {
+                ha_operators::projection_op::compact_snapshot_for_list(&mut pt.snapshot);
+                pt
+            })
+            .collect();
+        let mut status = self.runtime_status_without_tasks();
+        if let Some(obj) = status.as_object_mut() {
+            obj.insert("tasks".into(), json!(tasks));
+        }
+        status
     }
     pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
         let vis = ha_operators::fsm::lookup_scope_visibility(ConsoleAgentRole::from_agent_key(
@@ -1943,11 +2077,17 @@ impl KernelRuntime {
         let snaps: Vec<TaskSnapshot> = st
             .tasks
             .values()
-            .filter(|t| !t.archived)
-            .map(|t| {
+            .filter_map(|t| {
+                if t.archived {
+                    return None;
+                }
+                let eff = Self::effective_task_status_in_state(&st, t);
+                if eff.is_terminal() {
+                    return None;
+                }
                 let mut cloned = t.clone();
-                cloned.status = Self::effective_task_status_in_state(&st, t);
-                cloned
+                cloned.status = eff;
+                Some(cloned)
             })
             .collect();
         let mut proj = ha_operators::status_projection_op::project_authoritative_status_snapshot_with_active(

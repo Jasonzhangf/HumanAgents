@@ -147,19 +147,10 @@ pub async fn list_tasks(
     let status_group = q.status_group;
     let limit = q.limit;
     let (tasks, total, has_more): (Vec<Value>, usize, bool) = tokio::task::spawn_blocking(move || {
-        let filtered: Vec<ha_runtime::ProjectedTask> = rt
-            .list_tasks(pid.as_deref())
-            .into_iter()
-            .filter(|pt| task_matches_status_group(&pt.snapshot, status_group.as_deref()))
-            .collect();
-        let total = filtered.len();
-        let iter = filtered.into_iter().skip(offset);
-        let sliced: Vec<Value> = match limit {
-            Some(lim) => iter.take(lim).map(compact_projected_task).collect(),
-            None => iter.map(compact_projected_task).collect(),
-        };
-        let has_more = offset.saturating_add(sliced.len()) < total;
-        (sliced, total, has_more)
+        let (sliced, total, has_more) =
+            rt.list_tasks_sliced(pid.as_deref(), status_group.as_deref(), offset, limit);
+        let compact = sliced.into_iter().map(compact_projected_task).collect();
+        (compact, total, has_more)
     })
     .await
     .unwrap_or_default();
@@ -274,6 +265,21 @@ pub async fn get_task(
 pub struct AgentStateQuery {
     #[serde(rename = "completedLimit")]
     completed_limit: Option<usize>,
+    #[serde(rename = "sinceVersion")]
+    since_version: Option<u64>,
+    #[serde(rename = "ticketsLimit")]
+    tickets_limit: Option<usize>,
+    #[serde(rename = "ticketsOffset")]
+    tickets_offset: Option<usize>,
+    #[serde(rename = "includeClosedTickets")]
+    include_closed_tickets: Option<bool>,
+}
+
+fn is_closed_ticket_json(v: &Value) -> bool {
+    matches!(
+        v.get("status").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("resolved" | "rejected" | "closed")
+    )
 }
 
 pub async fn get_agent_state(
@@ -281,61 +287,106 @@ pub async fn get_agent_state(
     AxumPath(key): AxumPath<String>,
     Query(q): Query<AgentStateQuery>,
 ) -> Json<Value> {
-    let proj_id = ha_types::project_id_from_agent_key(&key);
-    let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
-    let unified = st.runtime.unified_state_snapshot(&key, pid_opt);
-    let all_agent_tasks = st.runtime.list_tasks_for_agent(Some(&key));
-    let mut active_tasks = Vec::new();
-    let mut completed_tasks = Vec::new();
-    for pt in all_agent_tasks {
-        if task_matches_status_group(&pt.snapshot, Some("completed")) {
-            completed_tasks.push(pt);
-        } else {
-            active_tasks.push(pt);
-        }
+    let tasks_version = st.runtime.tasks_version();
+    let tickets_offset = q.tickets_offset.unwrap_or(0);
+    if q.since_version == Some(tasks_version) && tickets_offset == 0 {
+        return Json(json!({
+            "ok": true,
+            "unchanged": true,
+            "agentKey": key,
+            "tasksVersion": tasks_version,
+        }));
     }
-    let completed_total = completed_tasks.len();
-    let sliced_completed: Vec<_> = match q.completed_limit {
-        Some(lim) => completed_tasks.into_iter().take(lim).collect(),
-        None => completed_tasks,
-    };
-    let has_more_completed = sliced_completed.len() < completed_total;
-    let tasks: Vec<Value> = active_tasks
-        .into_iter()
-        .chain(sliced_completed)
-        .map(compact_projected_task)
-        .collect();
-    let approvals: Vec<Value> = st
-        .runtime
-        .list_pending_approvals_for_agent(Some(&key))
-        .into_iter()
-        .map(compact_projected_task)
-        .collect();
-    let perm_view = st.runtime.resolve_effective_permission_view(
-        Some(&key),
-        None,
-        None,
-        None,
-        false,
-        &[],
-        &[],
-    );
-    Json(json!({
-        "agentKey": key,
-        "board": unified.get("board").cloned().unwrap_or_else(|| json!({})),
-        "tickets": unified.get("tickets").cloned().unwrap_or_else(|| json!([])),
-        "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
-        "inbox": st.runtime.list_agent_inbox(&key),
-        "allowedPaths": perm_view.registered_allowed_paths,
-        "linkedGitWorktrees": perm_view.linked_git_worktrees,
-        "effectiveAllowedPaths": perm_view.effective_allowed_paths,
-        "sandboxMode": perm_view.sandbox_mode,
-        "tasks": tasks,
-        "completedTotal": completed_total,
-        "hasMoreCompleted": has_more_completed,
-        "tasksVersion": st.runtime.tasks_version(),
-        "approvals": approvals,
-    }))
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let completed_limit = q.completed_limit;
+    let tickets_limit = q.tickets_limit;
+    let include_closed_tickets = q.include_closed_tickets;
+    let payload = tokio::task::spawn_blocking(move || {
+        let proj_id = ha_types::project_id_from_agent_key(&key);
+        let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
+        let unified = rt.unified_state_snapshot(&key, pid_opt);
+        let (sliced_tasks, completed_total, has_more_completed) =
+            rt.list_tasks_for_agent_sliced(Some(&key), false, completed_limit, None);
+        let tasks: Vec<Value> = sliced_tasks.into_iter().map(compact_projected_task).collect();
+        let approvals: Vec<Value> = rt
+            .list_pending_approvals_for_agent(Some(&key))
+            .into_iter()
+            .map(compact_projected_task)
+            .collect();
+        let perm_view = rt.resolve_effective_permission_view(
+            Some(&key),
+            None,
+            None,
+            None,
+            false,
+            &[],
+            &[],
+        );
+
+        let all_tickets = unified
+            .get("tickets")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut active_tickets = Vec::new();
+        let mut closed_tickets = Vec::new();
+        for tkt in all_tickets {
+            if is_closed_ticket_json(&tkt) {
+                closed_tickets.push(tkt);
+            } else {
+                active_tickets.push(tkt);
+            }
+        }
+        closed_tickets.sort_by(|a, b| {
+            let b_ts = b.get("updatedAt").or_else(|| b.get("createdAt")).and_then(Value::as_str).unwrap_or("");
+            let a_ts = a.get("updatedAt").or_else(|| a.get("createdAt")).and_then(Value::as_str).unwrap_or("");
+            b_ts.cmp(a_ts)
+        });
+        let closed_total = closed_tickets.len();
+        let total_tickets = active_tickets.len() + closed_total;
+        let (tickets_out, tickets_has_more): (Vec<Value>, bool) = if include_closed_tickets == Some(false) {
+            (active_tickets, closed_total > 0)
+        } else if let Some(tlim) = tickets_limit {
+            let iter = closed_tickets.into_iter().skip(tickets_offset);
+            let page: Vec<Value> = iter.take(tlim).collect();
+            let more = tickets_offset.saturating_add(page.len()) < closed_total;
+            if tickets_offset > 0 {
+                (page, more)
+            } else {
+                active_tickets.extend(page);
+                (active_tickets, more)
+            }
+        } else {
+            active_tickets.extend(closed_tickets);
+            (active_tickets, false)
+        };
+
+        json!({
+            "ok": true,
+            "unchanged": false,
+            "agentKey": key,
+            "board": unified.get("board").cloned().unwrap_or_else(|| json!({})),
+            "tickets": tickets_out,
+            "ticketsTotal": total_tickets,
+            "closedTicketsTotal": closed_total,
+            "ticketsOffset": tickets_offset,
+            "ticketsHasMore": tickets_has_more,
+            "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
+            "inbox": rt.list_agent_inbox(&key),
+            "allowedPaths": perm_view.registered_allowed_paths,
+            "linkedGitWorktrees": perm_view.linked_git_worktrees,
+            "effectiveAllowedPaths": perm_view.effective_allowed_paths,
+            "sandboxMode": perm_view.sandbox_mode,
+            "tasks": tasks,
+            "completedTotal": completed_total,
+            "hasMoreCompleted": has_more_completed,
+            "tasksVersion": rt.tasks_version(),
+            "approvals": approvals,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "agent state snapshot failed" }));
+    Json(payload)
 }
 
 #[derive(Deserialize, Default)]
@@ -569,15 +620,22 @@ pub async fn get_chat_history(
 ) -> Response {
     let raw_msgs = st.runtime.read_chat_history(q.agent_key.as_deref());
     let limit = q.limit.unwrap_or(60).clamp(1, 200);
+    let active_only = q.active_tasks_only.unwrap_or(false);
     let mut raw_tasks = if q.before_seq.is_some() {
         Vec::new()
+    } else if active_only {
+        st.runtime
+            .list_tasks_for_agent_sliced(q.agent_key.as_deref(), true, Some(0), None)
+            .0
     } else {
-        st.runtime.list_tasks_for_agent(q.agent_key.as_deref())
+        st.runtime
+            .list_tasks_for_agent_sliced(q.agent_key.as_deref(), false, q.task_limit, None)
+            .0
     };
     let timeline_cutoff_ts = st
         .runtime
         .retain_tasks_for_chat_timeline(q.agent_key.as_deref(), &mut raw_tasks);
-    if q.active_tasks_only.unwrap_or(false) {
+    if active_only {
         raw_tasks.retain(|pt| task_matches_status_group(&pt.snapshot, Some("active")));
     }
     if let Some(lim) = q.task_limit {

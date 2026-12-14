@@ -542,12 +542,40 @@ async function renderCheckpointsPanel({ agent, targetTaskId, isPanelCurrent, els
 async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
   targetTitleEl.textContent = `Ticket 调用链与协作账本 · ${agent.name}`;
   const projId = state.projId;
-  const agentState = await apiClient.getAgentState(agent.key);
+  const reqObj = taskId && typeof taskId === 'object' ? taskId : {};
+  const isLoadMore = Boolean(reqObj.appendTickets);
+  const ticketScopeKey = `${state.activeNodeId || 'local'}::${agent.key}`;
+  const prevSlice = targetContentEl._ticketsSlice;
+  const slice = (isLoadMore && prevSlice && prevSlice.scopeKey === ticketScopeKey)
+    ? prevSlice
+    : { scopeKey: ticketScopeKey, tickets: [], closedTicketsTotal: 0, closedLoaded: 0, ticketsHasMore: false };
+  const pageLimit = 25;
+  const reqOffset = isLoadMore ? slice.closedLoaded : 0;
+  const agentState = await apiClient.getAgentState(agent.key, { ticketsLimit: pageLimit, ticketsOffset: reqOffset });
   if (agentState?.aborted || (isPanelCurrent && !isPanelCurrent()) || state.activePanel !== 'tickets') return;
+  const isClosedTkt = (tk) => isTicketDone(tk) || isTicketFailed(tk);
+  const incomingTickets = Array.isArray(agentState?.tickets) ? agentState.tickets : [];
+  if (!isLoadMore) {
+    slice.tickets = incomingTickets;
+    slice.closedLoaded = incomingTickets.filter(isClosedTkt).length;
+  } else {
+    const byTktId = new Map(slice.tickets.map((t) => [t.ticketId, t]));
+    for (const tk of incomingTickets) {
+      if (tk?.ticketId) byTktId.set(tk.ticketId, tk);
+    }
+    slice.tickets = Array.from(byTktId.values());
+    slice.closedLoaded = slice.tickets.filter(isClosedTkt).length;
+  }
+  slice.closedTicketsTotal = Number.isFinite(Number(agentState?.closedTicketsTotal))
+    ? Number(agentState.closedTicketsTotal)
+    : slice.closedLoaded;
+  slice.ticketsHasMore = Boolean(agentState?.ticketsHasMore) && slice.closedLoaded < slice.closedTicketsTotal;
+  targetContentEl._ticketsSlice = slice;
+
   const ticketTasks = sortNewestFirst(
     (state.allTasks || []).filter((t) => String(t.title || '').startsWith('Ticket [') && (!projId || state.scopeType === 'global' || t.projectId === projId || t.agentKey === agent.key || t.creatorId === agent.key)),
   );
-  const structuredTickets = sortNewestFirst(Array.isArray(agentState?.tickets) ? agentState.tickets : [], (tk) => tk.updatedAt || tk.createdAt);
+  const structuredTickets = sortNewestFirst(slice.tickets, (tk) => tk.updatedAt || tk.createdAt);
   const liveTaskByTicketId = new Map();
   for (const tk of ticketTasks) if (tk.ticketId) liveTaskByTicketId.set(tk.ticketId, tk);
 
@@ -564,7 +592,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     return true;
   });
 
-  const structuredHtml = filteredStructuredTickets.slice(0, 80).map((tk) => {
+  const structuredHtml = filteredStructuredTickets.map((tk) => {
     const [stText, stCls] = resolveTicketStatusBadge(tk);
     const fromLabel = formatOwnerLabel(tk.fromAgentKey || tk.createdBy || 'user');
     const toLabel = formatOwnerLabel(tk.assigneeAgentKey || agent.key || '');
@@ -641,8 +669,13 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     </div>`;
   }).join('');
 
-  const totalTicketCount = structuredTickets.length + unlinkedTicketTasks.length;
+  const totalTicketCount = Number.isFinite(Number(agentState?.ticketsTotal))
+    ? (Number(agentState.ticketsTotal) + unlinkedTicketTasks.length)
+    : (structuredTickets.length + unlinkedTicketTasks.length);
   const combinedHtml = `${extraTaskHtml}${structuredHtml}`;
+  const loadMoreTicketsHtml = slice.ticketsHasMore
+    ? `<div style="margin-top:8px;display:flex;justify-content:center;"><button type="button" class="subtle-btn" data-ticket-load-more="1">加载更多历史 Ticket（已加载 ${slice.closedLoaded} / 共 ${slice.closedTicketsTotal} 条已关闭）</button></div>`
+    : '';
   const filterButtonsHtml = [
     ['all', `全部 (${structuredTickets.length})`],
     ['active', `进行中 (${activeTicketCnt})`],
@@ -650,7 +683,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     ['failed', `失败/受阻 (${failedTicketCnt})`],
   ].map(([k, lbl]) => `<button type="button" class="dash-seg-btn${ticketStatusFilter === k ? ' is-active' : ''}" data-ticket-status-filter="${k}">${lbl}</button>`).join('');
   const ticketFilterBarHtml = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:6px 0;">
-    <span class="debug-section-title" style="margin:0;">结构化 Ticket 协作单（共 ${totalTicketCount} 条${filteredStructuredTickets.length > 80 ? ' · 显示最新 80 条' : ''}）</span>
+    <span class="debug-section-title" style="margin:0;">结构化 Ticket 协作单（共 ${totalTicketCount} 条${structuredTickets.length < Number(agentState?.ticketsTotal || 0) ? ` · 已加载 ${structuredTickets.length}` : ''}）</span>
     <span class="dash-seg-toggle" role="tablist" aria-label="Ticket 状态筛选">${filterButtonsHtml}</span>
   </div>`;
   const kindOptionsHtml = Object.values(TICKET_KIND_FORM_META).map((row) => `<option value="${esc(row.kind)}">${esc(row.label)}</option>`).join('');
@@ -669,7 +702,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
       <div id="panel-ticket-form-error" class="muted" style="font-size:11.5px;color:#fca5a5;display:none;"></div>
     </form>`,
     totalTicketCount > 0
-      ? `${ticketFilterBarHtml}${combinedHtml ? `<div class="timeline-list">${combinedHtml}</div>` : '<div class="muted" style="font-size:12px;">当前筛选下暂无 Ticket</div>'}`
+      ? `${ticketFilterBarHtml}${combinedHtml ? `<div class="timeline-list">${combinedHtml}</div>${loadMoreTicketsHtml}` : '<div class="muted" style="font-size:12px;">当前筛选下暂无 Ticket</div>'}`
       : '<div class="muted" style="font-size:12px;">当前作用域暂无结构化 Ticket 协作单</div>',
   ].join('');
 
@@ -689,6 +722,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
 
   bindClickActions(targetContentEl, [
     ['[data-ticket-status-filter]', (btn) => { targetContentEl.dataset.ticketStatusFilter = btn.getAttribute('data-ticket-status-filter') || 'all'; void refreshTickets(); }],
+    ['[data-ticket-load-more]', (btn) => { btn.disabled = true; btn.textContent = '加载中…'; delete targetContentEl.dataset.lastTicketsHtml; void openPanel('tickets', { appendTickets: true }, els); }],
     ['[data-open-review-doc]', (btn) => { const p = btn.getAttribute('data-open-review-doc'); if (p) void openPanel('doc', { path: p, cwd: proj?.cwd || '' }, els); }],
     ['button[data-ticket-triage]', (btn) => runTicketBtnOp(btn, 'data-ticket-triage', '分诊失败', (tid) => apiClient.triageTicket(tid, '人工从 Ticket 账本确认分诊'))],
     ['button[data-ticket-resolve]', (btn) => {
@@ -1343,33 +1377,65 @@ async function renderCommPanel({ agent, agentState, sessionHeader, taskId, els }
   });
 }
 
-function projectCenterCacheKey(projectId, rootTaskId = null, viewerAgentKey = '') {
-  return `${state.activeNodeId || 'local'}::${projectId || 'global'}::${rootTaskId || ''}::${viewerAgentKey || ''}`;
+function projectCenterCacheKey(projectId, section = 'all', rootTaskId = null, viewerAgentKey = '') {
+  return `${state.activeNodeId || 'local'}::${projectId || 'global'}::${section || 'all'}::${rootTaskId || ''}::${viewerAgentKey || ''}`;
 }
 
-async function fetchProjectCenterData({ projectId, rootTaskId = null, viewerAgentKey = '', forceRefresh = false }) {
+async function fetchProjectCenterData({
+  projectId,
+  section = 'all',
+  rootTaskId = null,
+  viewerAgentKey = '',
+  forceRefresh = false,
+  historyLimit,
+  historyOffset = 0,
+  doneLimit,
+  doneOffset = 0,
+  deliverablesLimit,
+}) {
   const pid = projectId || 'global';
-  const cacheKey = projectCenterCacheKey(pid, rootTaskId, viewerAgentKey);
+  const sec = section || 'all';
+  const cacheKey = projectCenterCacheKey(pid, sec, rootTaskId, viewerAgentKey);
   const cached = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(cacheKey) : null;
-  if (!forceRefresh && cached?.data && (Date.now() - Number(cached.fetchedAt || 0) < 2500)) {
-    return { center: cached.data, error: '', fromCache: true };
+  const isDirty = Boolean(state.dirtyProjectCenterIds instanceof Set && state.dirtyProjectCenterIds.has(pid));
+  if (!forceRefresh && !isDirty && historyOffset === 0 && doneOffset === 0 && cached?.data) {
+    return { center: cached.data, error: '', fromCache: true, unchanged: true };
   }
   try {
     const res = await apiClient.getProjectCenter(pid, {
+      ...(sec ? { section: sec } : {}),
       ...(rootTaskId ? { rootTaskId } : {}),
       ...(viewerAgentKey ? { viewerAgentKey } : {}),
+      ...(historyOffset === 0 && doneOffset === 0 && cached?.data?.projectVersion ? { sinceVersion: cached.data.projectVersion } : {}),
+      ...(Number.isFinite(Number(historyLimit)) ? { historyLimit: Number(historyLimit) } : {}),
+      ...(Number(historyOffset) > 0 ? { historyOffset: Number(historyOffset) } : {}),
+      ...(Number.isFinite(Number(doneLimit)) ? { doneLimit: Number(doneLimit) } : {}),
+      ...(Number(doneOffset) > 0 ? { doneOffset: Number(doneOffset) } : {}),
+      ...(Number.isFinite(Number(deliverablesLimit)) ? { deliverablesLimit: Number(deliverablesLimit) } : {}),
     });
     if (res?.aborted) return { center: cached?.data || null, error: '', aborted: true };
-    commitUiStateDelta(state, 'project_center_sync', {
-      cacheKey,
-      entry: { data: res, fetchedAt: Date.now() },
-    });
-    return { center: res, error: '', fromCache: false };
+    if (res?.unchanged && cached?.data) {
+      state.dirtyProjectCenterIds?.delete?.(pid);
+      commitUiStateDelta(state, 'project_center_sync', {
+        cacheKey,
+        entry: { data: cached.data, fetchedAt: Date.now() },
+      });
+      return { center: cached.data, error: '', fromCache: true, unchanged: true };
+    }
+    if (historyOffset === 0 && doneOffset === 0) {
+      state.dirtyProjectCenterIds?.delete?.(pid);
+      commitUiStateDelta(state, 'project_center_sync', {
+        cacheKey,
+        entry: { data: res, fetchedAt: Date.now() },
+      });
+    }
+    return { center: res, error: '', fromCache: false, unchanged: false };
   } catch (err) {
     return {
       center: cached?.data || null,
       error: err?.message || String(err),
       fromCache: Boolean(cached?.data),
+      unchanged: false,
     };
   }
 }
@@ -1380,6 +1446,10 @@ function invalidateProjectCenterCache(projectId = null) {
     state.projectCenterCache.clear();
     return;
   }
+  if (!(state.dirtyProjectCenterIds instanceof Set)) {
+    state.dirtyProjectCenterIds = new Set();
+  }
+  state.dirtyProjectCenterIds.add(projectId);
   for (const k of Array.from(state.projectCenterCache.keys())) {
     if (k.includes(`::${projectId}::`)) state.projectCenterCache.delete(k);
   }
@@ -1540,29 +1610,98 @@ async function renderOverviewPanel({ proj, agent, taskId, isPanelCurrent, target
   const projLabel = String(proj?.name || projectId).replace(/\s*项目$/, '');
   const forceRefresh = Boolean(taskId && typeof taskId === 'object' && taskId.forceRefresh);
   targetTitleEl.textContent = `Overview · ${projLabel}`;
-  const cacheKey = projectCenterCacheKey(projectId, null, agent?.key || '');
+  const cacheKey = projectCenterCacheKey(projectId, 'overview', null, agent?.key || '');
   const cached = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(cacheKey) : null;
-  const initialCallbacks = buildProjectCenterCallbacks({ proj, agent, center: cached?.data || null, els });
-  renderProjectCenterOverview(targetContentEl, {
-    center: cached?.data || null,
-    proj,
-    loading: true,
-    error: '',
-  }, initialCallbacks);
+  const loadMoreHistoricalGoals = async () => {
+    const curEntry = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(cacheKey) : null;
+    const curCenter = curEntry?.data || cached?.data;
+    const curHist = Array.isArray(curCenter?.overview?.historicalGoals) ? curCenter.overview.historicalGoals : [];
+    const nextRes = await fetchProjectCenterData({
+      projectId,
+      section: 'overview',
+      rootTaskId: null,
+      viewerAgentKey: agent?.key || '',
+      historyLimit: 12,
+      historyOffset: curHist.length,
+      deliverablesLimit: 6,
+      forceRefresh: true,
+    });
+    if (nextRes?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+    const nextHist = Array.isArray(nextRes?.center?.overview?.historicalGoals)
+      ? nextRes.center.overview.historicalGoals
+      : [];
+    const seen = new Set(curHist.map((g) => g?.rootTaskId).filter(Boolean));
+    const mergedHist = [...curHist];
+    for (const item of nextHist) {
+      if (item?.rootTaskId && !seen.has(item.rootTaskId)) {
+        seen.add(item.rootTaskId);
+        mergedHist.push(item);
+      }
+    }
+    const mergedCenter = {
+      ...(curCenter || nextRes.center || {}),
+      overview: {
+        ...(curCenter?.overview || nextRes?.center?.overview || {}),
+        historicalGoals: mergedHist,
+        historicalGoalsTotal: Number(
+          nextRes?.center?.overview?.historicalGoalsTotal
+          ?? curCenter?.overview?.historicalGoalsTotal
+          ?? mergedHist.length,
+        ),
+        historicalGoalsHasMore: Boolean(nextRes?.center?.overview?.historicalGoalsHasMore),
+      },
+    };
+    commitUiStateDelta(state, 'project_center_sync', {
+      cacheKey,
+      entry: { data: mergedCenter, fetchedAt: Date.now() },
+    });
+    delete targetContentEl.dataset.lastOverviewHtml;
+    const cbs = buildProjectCenterCallbacks({ proj, agent, center: mergedCenter, els });
+    renderProjectCenterOverview(targetContentEl, {
+      center: mergedCenter,
+      proj,
+      loading: false,
+      error: nextRes.error || '',
+    }, { ...cbs, loadMoreHistoricalGoals });
+  };
+
+  if (cached?.data && targetContentEl.dataset.overviewProjId !== projectId) {
+    const initialCallbacks = buildProjectCenterCallbacks({ proj, agent, center: cached.data, els });
+    renderProjectCenterOverview(targetContentEl, {
+      center: cached.data,
+      proj,
+      loading: false,
+      error: '',
+    }, { ...initialCallbacks, loadMoreHistoricalGoals });
+  } else if (!cached?.data) {
+    const initialCallbacks = buildProjectCenterCallbacks({ proj, agent, center: null, els });
+    renderProjectCenterOverview(targetContentEl, {
+      center: null,
+      proj,
+      loading: true,
+      error: '',
+    }, { ...initialCallbacks, loadMoreHistoricalGoals });
+  }
   const res = await fetchProjectCenterData({
     projectId,
+    section: 'overview',
     rootTaskId: null,
     viewerAgentKey: agent?.key || '',
     forceRefresh,
+    historyLimit: 6,
+    deliverablesLimit: 6,
   });
   if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+  if (res?.unchanged && targetContentEl.dataset.overviewProjId === projectId && targetContentEl.dataset.lastOverviewHtml) {
+    return;
+  }
   const callbacks = buildProjectCenterCallbacks({ proj, agent, center: res.center, els });
   renderProjectCenterOverview(targetContentEl, {
     center: res.center,
     proj,
     loading: false,
     error: res.error || '',
-  }, callbacks);
+  }, { ...callbacks, loadMoreHistoricalGoals });
 }
 
 async function renderMembersPanel({ proj, agent, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
@@ -1574,12 +1713,16 @@ async function renderMembersPanel({ proj, agent, taskId, isPanelCurrent, targetT
     loadOptionalViewModule('./members-view.js'),
     fetchProjectCenterData({
       projectId,
+      section: 'members',
       rootTaskId: state.projectCenterRootTaskId || null,
       viewerAgentKey: agent?.key || '',
       forceRefresh,
     }),
   ]);
   if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+  if (res?.unchanged && targetContentEl.dataset.lastMembersHtml && targetContentEl.dataset.renderedPanelKind === 'members') {
+    return;
+  }
   const callbacks = buildProjectCenterCallbacks({ proj, agent, center: res.center, els });
   if (typeof mod?.renderMembersView === 'function') {
     mod.renderMembersView(targetContentEl, {
@@ -1611,12 +1754,16 @@ async function renderGraphPanel({ proj, agent, taskId, isPanelCurrent, targetTit
     loadOptionalViewModule('./graph-view.js'),
     fetchProjectCenterData({
       projectId,
+      section: 'graph',
       rootTaskId,
       viewerAgentKey: agent?.key || '',
       forceRefresh,
     }),
   ]);
   if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+  if (res?.unchanged && targetContentEl.dataset.lastGraphHtml && targetContentEl.dataset.renderedPanelKind === 'graph') {
+    return;
+  }
   const callbacks = buildProjectCenterCallbacks({ proj, agent, center: res.center, els });
   if (typeof mod?.renderGraphView === 'function') {
     mod.renderGraphView(targetContentEl, {
@@ -1693,7 +1840,7 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
     requiresAgent: true,
     prefetchAgentState: true,
     isBoard: true,
-    render: async ({ agent, proj, agentState, designsRes, ceoCompletedSlice, centerRes, sessionHeader, currentAddr, targetTitleEl, targetContentEl, els }) => {
+    render: async ({ agent, proj, agentState, designsRes, ceoCompletedSlice, centerRes, sessionHeader, currentAddr, targetTitleEl, targetContentEl, els, isPanelCurrent }) => {
       const designQueryProjId = resolveDesignQueryScope(agent, proj?.id || state.projId || '');
       const designs = Array.isArray(designsRes?.designs) ? designsRes.designs : [];
       if (!state.designsByProject) state.designsByProject = new Map();
@@ -1702,16 +1849,77 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         ? { total: Number(ceoCompletedSlice?.total || 0), hasMore: Boolean(ceoCompletedSlice?.hasMore), projectId: '' }
         : { total: Number(agentState?.completedTotal || 0), hasMore: Boolean(agentState?.hasMoreCompleted), projectId: designQueryProjId };
       const center = centerRes?.center || null;
+      const boardProjId = proj?.id || center?.projectId || state.projId || 'global';
+      const boardRootTaskId = state.projectCenterRootTaskId || null;
+      const boardCacheKey = projectCenterCacheKey(boardProjId, 'board', boardRootTaskId, agent?.key || '');
+      const loadMoreDoneBoardTasks = async () => {
+        const curEntry = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(boardCacheKey) : null;
+        const curCenter = curEntry?.data || center;
+        const curDone = Array.isArray(curCenter?.board?.columns?.done) ? curCenter.board.columns.done : [];
+        const nextRes = await fetchProjectCenterData({
+          projectId: boardProjId,
+          section: 'board',
+          rootTaskId: boardRootTaskId,
+          viewerAgentKey: agent?.key || '',
+          doneLimit: 20,
+          doneOffset: curDone.length,
+          forceRefresh: true,
+        });
+        if (nextRes?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+        const nextDone = Array.isArray(nextRes?.center?.board?.columns?.done)
+          ? nextRes.center.board.columns.done
+          : [];
+        const seen = new Set(curDone.map((t) => t?.taskId).filter(Boolean));
+        const mergedDone = [...curDone];
+        for (const item of nextDone) {
+          if (item?.taskId && !seen.has(item.taskId)) {
+            seen.add(item.taskId);
+            mergedDone.push(item);
+          }
+        }
+        const mergedCenter = {
+          ...(curCenter || nextRes.center || {}),
+          board: {
+            ...(curCenter?.board || nextRes?.center?.board || {}),
+            doneTotal: Number(nextRes?.center?.board?.doneTotal ?? curCenter?.board?.doneTotal ?? mergedDone.length),
+            doneHasMore: Boolean(nextRes?.center?.board?.doneHasMore),
+            columns: {
+              ...(curCenter?.board?.columns || nextRes?.center?.board?.columns || {}),
+              done: mergedDone,
+            },
+          },
+        };
+        commitUiStateDelta(state, 'project_center_sync', {
+          cacheKey: boardCacheKey,
+          entry: { data: mergedCenter, fetchedAt: Date.now() },
+        });
+        delete targetContentEl.dataset.lastBoardHtml;
+        const nextCallbacks = buildProjectCenterCallbacks({ proj, agent, center: mergedCenter, els });
+        renderBoardView({
+          targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
+          designsError: designsRes?.error || '', proj, completedSliceMeta,
+          center: mergedCenter,
+          boardData: mergedCenter?.board || null,
+          rootTaskId: boardRootTaskId,
+          viewerAgentKey: agent?.key || '',
+          ...getMemberStatusSchemas(),
+          ...nextCallbacks,
+          loadMoreDoneBoardTasks,
+          openPanel: (k, t) => openPanel(k, t, els),
+          closePanel: () => closePanel(els),
+        });
+      };
       const callbacks = buildProjectCenterCallbacks({ proj, agent, center, els });
       renderBoardView({
         targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
         designsError: designsRes?.error || '', proj, completedSliceMeta,
         center,
         boardData: center?.board || null,
-        rootTaskId: state.projectCenterRootTaskId || null,
+        rootTaskId: boardRootTaskId,
         viewerAgentKey: agent?.key || '',
         ...getMemberStatusSchemas(),
         ...callbacks,
+        loadMoreDoneBoardTasks,
         openPanel: (k, t) => openPanel(k, t, els),
         closePanel: () => closePanel(els),
       });
@@ -1804,14 +2012,16 @@ export async function openPanel(kind, taskId, els) {
     const isCrossProjectBoard = spec.isBoard && isCrossProjectScopeAgent(agent);
     const boardProjectId = proj?.id || state.projId || 'global';
     [agentState, designsRes, ceoCompletedSlice, centerRes] = await Promise.all([
-      apiClient.getAgentState(agent.key, spec.isBoard ? { completedLimit: 30 } : {}),
+      apiClient.getAgentState(agent.key, spec.isBoard ? { completedLimit: 30, ticketsLimit: 25, ticketsOffset: 0 } : { ticketsLimit: 25, ticketsOffset: 0 }),
       spec.isBoard ? apiClient.listDesigns(designQueryProjId).catch((error) => ({ designs: [], error: error?.message || String(error) })) : Promise.resolve(null),
       isCrossProjectBoard ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null) : Promise.resolve(null),
       spec.isBoard
         ? fetchProjectCenterData({
             projectId: boardProjectId,
+            section: 'board',
             rootTaskId: state.projectCenterRootTaskId || null,
             viewerAgentKey: agent.key,
+            doneLimit: 20,
             forceRefresh: Boolean(taskId && typeof taskId === 'object' && taskId.forceRefresh),
           })
         : Promise.resolve(null),

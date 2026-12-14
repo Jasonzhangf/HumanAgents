@@ -11,10 +11,11 @@ use super::api::compact_projected_task;
 pub async fn health(State(st): State<AppState>) -> Json<Value> {
     let cluster = st.runtime.cluster_status();
     let node = crate::daemon::read_node_identity(st.runtime.data_root());
+    let task_count = st.runtime.non_archived_task_count();
     Json(json!({
         "ok": true,
         "engine": "rust",
-        "tasks": st.runtime.list_tasks(None).len(),
+        "tasks": task_count,
         "nodeId": node.as_ref().map(|n| n.node_id.clone()).unwrap_or(cluster.local_node_id),
         "role": cluster.role,
         "leaseEpoch": cluster.lease_epoch,
@@ -134,14 +135,19 @@ pub async fn get_usage_stats(
 }
 
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
-    let mut v = st.runtime.runtime_status();
-    let projection = st.runtime.authoritative_status_projection();
-    if let Some(obj) = v.as_object_mut() {
-        obj.remove("tasks");
-        obj.insert("tasksVersion".into(), json!(projection.tasks_version));
-        obj.insert("projection".into(), json!(projection));
-    }
-    Json(v)
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let body = tokio::task::spawn_blocking(move || {
+        let mut v = rt.runtime_status_without_tasks();
+        let projection = rt.authoritative_status_projection();
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("tasksVersion".into(), json!(projection.tasks_version));
+            obj.insert("projection".into(), json!(projection));
+        }
+        v
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "liveness projection failed" }));
+    Json(body)
 }
 
 #[derive(Deserialize, Default)]
@@ -171,20 +177,9 @@ pub async fn get_state_snapshot(
     let rt = std::sync::Arc::clone(&st.runtime);
     let active_limit = q.active_limit.unwrap_or(150).clamp(1, 500);
     let body = tokio::task::spawn_blocking(move || {
-        use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
         let projection = rt.authoritative_status_projection();
-        let active_tasks: Vec<Value> = rt
-            .list_tasks(None)
-            .into_iter()
-            .filter(|pt| {
-                !matches!(
-                    classify_board_lane(&pt.snapshot),
-                    BoardLane::Completed | BoardLane::Archived
-                )
-            })
-            .take(active_limit)
-            .map(compact_projected_task)
-            .collect();
+        let (sliced, _, _) = rt.list_tasks_sliced(None, Some("active"), 0, Some(active_limit));
+        let active_tasks: Vec<Value> = sliced.into_iter().map(compact_projected_task).collect();
         let active_intakes = rt.active_intakes_list();
         json!({
             "ok": true,
@@ -214,45 +209,32 @@ pub async fn runtime_status(
     State(st): State<AppState>,
     Query(q): Query<RuntimeStatusQuery>,
 ) -> Json<Value> {
-    use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
-    let mut v = st.runtime.runtime_status();
     let include_tasks = q.include_tasks.unwrap_or(true);
-    let tasks_version = st.runtime.tasks_version();
-    if let Some(obj) = v.as_object_mut() {
-        obj.insert("tasksVersion".into(), json!(tasks_version));
-        if include_tasks {
-            let group = q.status_group.as_deref().map(|s| s.trim().to_ascii_lowercase());
-            let offset = q.offset.unwrap_or(0);
-            let filtered: Vec<_> = st
-                .runtime
-                .list_tasks(None)
-                .into_iter()
-                .filter(|pt| match group.as_deref() {
-                    Some("active") => !matches!(
-                        classify_board_lane(&pt.snapshot),
-                        BoardLane::Completed | BoardLane::Archived
-                    ),
-                    Some("completed") => {
-                        matches!(classify_board_lane(&pt.snapshot), BoardLane::Completed)
-                    }
-                    _ => true,
-                })
-                .collect();
-            let total = filtered.len();
-            let iter = filtered.into_iter().skip(offset);
-            let compact: Vec<Value> = match q.limit {
-                Some(lim) => iter.take(lim).map(compact_projected_task).collect(),
-                None => iter.map(compact_projected_task).collect(),
-            };
-            let has_more = offset.saturating_add(compact.len()) < total;
-            obj.insert("tasks".into(), Value::Array(compact));
-            obj.insert("tasksTotal".into(), json!(total));
-            obj.insert("tasksHasMore".into(), json!(has_more));
-        } else {
-            obj.remove("tasks");
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let status_group = q.status_group;
+    let offset = q.offset.unwrap_or(0);
+    let limit = q.limit;
+    let body = tokio::task::spawn_blocking(move || {
+        let mut v = rt.runtime_status_without_tasks();
+        let tasks_version = rt.tasks_version();
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("tasksVersion".into(), json!(tasks_version));
+            if include_tasks {
+                let (sliced, total, has_more) =
+                    rt.list_tasks_sliced(None, status_group.as_deref(), offset, limit);
+                let compact: Vec<Value> = sliced.into_iter().map(compact_projected_task).collect();
+                obj.insert("tasks".into(), Value::Array(compact));
+                obj.insert("tasksTotal".into(), json!(total));
+                obj.insert("tasksHasMore".into(), json!(has_more));
+            } else {
+                obj.remove("tasks");
+            }
         }
-    }
-    Json(v)
+        v
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "runtime status failed" }));
+    Json(body)
 }
 
 fn export_role_visibility_schema_json() -> Value {

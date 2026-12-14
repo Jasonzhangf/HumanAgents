@@ -673,6 +673,31 @@ impl TaskSnapshot {
         self.task_category == TaskCategory::SystemDiagnostic
     }
 
+    pub fn is_system_wakeup_or_diagnostic(&self) -> bool {
+        if self.is_system_diagnostic() || self.task_category == TaskCategory::WakeupRelay {
+            return true;
+        }
+        if self
+            .dispatch_purpose
+            .as_ref()
+            .is_some_and(|dp| dp.kind == DispatchPurposeKind::WakeupRelay)
+        {
+            return true;
+        }
+        if self.creator_id.as_deref().is_some_and(|c| {
+            c.eq_ignore_ascii_case("framework-monitor")
+                || c.eq_ignore_ascii_case("system:boot")
+                || c.eq_ignore_ascii_case("system:reconcile")
+        }) {
+            return true;
+        }
+        let title = self.title.trim();
+        title.starts_with("[生命周期守护唤醒]")
+            || title.starts_with("[启动自检")
+            || title.starts_with("持票唤醒推进：")
+            || title.starts_with("重启自检")
+    }
+
     pub fn is_memory_background(&self) -> bool {
         self.task_category == TaskCategory::MemoryAudit
             || self.agent_key.as_deref().is_some_and(|k| {
@@ -713,4 +738,42 @@ pub trait JournalSink: Send + Sync {
         kind: &str,
         build_data: Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + '_>,
     ) -> Result<(JournalEntry, TaskSnapshot), KernelError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_wakeup_or_diagnostic_identifies_boot_and_watchdog_reminders_only() {
+        let mk = |title: &str, cat: TaskCategory, creator: Option<&str>| {
+            let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+                "taskId": "t-1",
+                "title": title,
+                "directive": "d",
+                "ownerEpoch": 1,
+                "status": "running",
+                "createdAt": "2026-12-14T00:00:00Z",
+                "updatedAt": "2026-12-14T00:00:00Z"
+            }))
+            .expect("valid test snapshot");
+            snap.task_category = cat;
+            snap.creator_id = creator.map(ToString::to_string);
+            snap
+        };
+
+        assert!(mk("normal", TaskCategory::SystemDiagnostic, None).is_system_wakeup_or_diagnostic());
+        assert!(mk("持票唤醒", TaskCategory::WakeupRelay, None).is_system_wakeup_or_diagnostic());
+        assert!(mk("[生命周期守护唤醒]", TaskCategory::Standard, Some("framework-monitor"))
+            .is_system_wakeup_or_diagnostic());
+        assert!(mk("[启动自检·唤醒当前责任人] 任务 A", TaskCategory::Standard, None)
+            .is_system_wakeup_or_diagnostic());
+        assert!(mk("持票唤醒推进：proj:explicit", TaskCategory::Standard, None)
+            .is_system_wakeup_or_diagnostic());
+
+        assert!(!mk("只读审计：交付状态与用户体验", TaskCategory::Standard, Some("user"))
+            .is_system_wakeup_or_diagnostic());
+        assert!(!mk("Ticket [tkt-1] 修复登录框", TaskCategory::Standard, Some("proj:explicit"))
+            .is_system_wakeup_or_diagnostic());
+    }
 }

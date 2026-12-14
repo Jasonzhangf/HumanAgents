@@ -1345,3 +1345,255 @@ async fn http_session_slash_commands_compact_clear_new_and_cache_invalidation() 
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory_summary() {
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-pc-incr-{}", uuid::Uuid::new_v4().simple())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace("IncrWs", &root.0.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+
+    // 1. Seed wakeup/diagnostic reminder tasks that MUST be excluded from Overview & Board.
+    let wakeup_relay = rt
+        .create_task(
+            TaskCreateInput {
+                title: "持票唤醒推进：检查启动遗留".into(),
+                directive: "检查遗留".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                task_category: Some(ha_types::TaskCategory::WakeupRelay),
+                dispatch_purpose: Some(ha_types::DispatchPurpose {
+                    kind: ha_types::DispatchPurposeKind::WakeupRelay,
+                    source_task_id: None,
+                    target_id: None,
+                }),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let boot_monitor = rt
+        .create_task(
+            TaskCreateInput {
+                title: "[生命周期守护唤醒] 重启恢复核查".into(),
+                directive: "重启核查".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("framework-monitor".into()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // 2. Seed 3 closed historical root tasks (distinct timestamps via updated_at order).
+    let mut closed_titles = Vec::new();
+    for idx in 1..=3 {
+        let t = rt
+            .create_task(
+                TaskCreateInput {
+                    title: format!("历史里程碑目标 #{idx}"),
+                    directive: format!("完成目标 {idx}"),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    task_kind: Some(TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&t.task_id),
+                "task.closed",
+                BTreeMap::from([
+                    ("outcome".into(), json!("succeeded")),
+                    ("closedBy".into(), json!(explicit)),
+                    ("deliveryOutcome".into(), json!("verified_delivered")),
+                ]),
+            )
+            .unwrap();
+        closed_titles.push(t.title);
+    }
+
+    // 3. Seed one active root task and pending memory approvals (1 global, 1 project).
+    let active_root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "当前活跃主目标".into(),
+                directive: "持续执行中".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // Reload runtime so task.closed entries are folded into snapshots cleanly.
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+    rt.propose_memory_for_approval(
+        ha_types::MemoryTargetScope::GlobalMemory,
+        None,
+        None,
+        "全局记忆建议",
+        "全局记忆内容",
+    );
+    rt.propose_memory_for_approval(
+        ha_types::MemoryTargetScope::ProjectMemory,
+        Some(&proj_id),
+        None,
+        "项目记忆建议",
+        "项目记忆内容",
+    );
+
+    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // A. Overview section only + history pagination + wakeup exclusion.
+    let ov_page1: Value = client
+        .get(format!(
+            "{base}/api/projects/{proj_id}/center?section=overview&historyLimit=2&historyOffset=0"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ov_page1["ok"], true);
+    assert_eq!(ov_page1["unchanged"], false);
+    assert_eq!(ov_page1["section"], "overview");
+    assert!(ov_page1.get("board").is_none(), "section=overview must omit board");
+    assert!(ov_page1.get("members").is_none(), "section=overview must omit members");
+    assert_eq!(ov_page1["overview"]["historicalGoalsTotal"], 3);
+    assert_eq!(ov_page1["overview"]["historicalGoalsHasMore"], true);
+    assert_eq!(ov_page1["overview"]["historicalGoals"].as_array().unwrap().len(), 2);
+    let work_ids: Vec<&str> = ov_page1["overview"]["workGoals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|g| g["rootTaskId"].as_str())
+        .collect();
+    assert_eq!(work_ids, vec![active_root.task_id.as_str()]);
+    assert!(!work_ids.contains(&wakeup_relay.task_id.as_str()));
+    assert!(!work_ids.contains(&boot_monitor.task_id.as_str()));
+
+    let ov_page2: Value = client
+        .get(format!(
+            "{base}/api/projects/{proj_id}/center?section=overview&historyLimit=2&historyOffset=2"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ov_page2["overview"]["historicalGoals"].as_array().unwrap().len(), 1);
+    assert_eq!(ov_page2["overview"]["historicalGoalsHasMore"], false);
+
+    // B. Incremental sinceVersion short-circuit returns unchanged: true.
+    let proj_ver = ov_page1["projectVersion"].as_str().unwrap();
+    let encoded_ver = proj_ver.replace(':', "%3A");
+    let ov_same: Value = client
+        .get(format!(
+            "{base}/api/projects/{proj_id}/center?section=overview&historyLimit=2&historyOffset=0&sinceVersion={encoded_ver}"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ov_same["ok"], true);
+    assert_eq!(ov_same["unchanged"], true);
+    assert_eq!(ov_same["projectVersion"], proj_ver);
+    assert!(ov_same.get("overview").is_none());
+
+    // C. Board section only + done pagination (counts stay complete).
+    let board_p1: Value = client
+        .get(format!(
+            "{base}/api/projects/{proj_id}/center?section=board&doneLimit=2&doneOffset=0"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(board_p1["section"], "board");
+    assert!(board_p1.get("overview").is_none());
+    assert!(board_p1.get("members").is_none());
+    assert_eq!(board_p1["board"]["counts"]["ended"], 3);
+    assert_eq!(board_p1["board"]["counts"]["done"], 3);
+    assert_eq!(board_p1["board"]["doneTotal"], 3);
+    assert_eq!(board_p1["board"]["doneHasMore"], true);
+    assert_eq!(board_p1["board"]["columns"]["done"].as_array().unwrap().len(), 2);
+
+    let board_p2: Value = client
+        .get(format!(
+            "{base}/api/projects/{proj_id}/center?section=board&doneLimit=2&doneOffset=2"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(board_p2["board"]["doneHasMore"], false);
+    assert_eq!(board_p2["board"]["columns"]["done"].as_array().unwrap().len(), 1);
+
+    // D. Lightweight pending memory summary endpoint.
+    let mem_sum: Value = client
+        .get(format!("{base}/api/memory/pending?summaryOnly=true"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mem_sum["ok"], true);
+    assert_eq!(mem_sum["summaryOnly"], true);
+    assert_eq!(mem_sum["total"], 2);
+    assert_eq!(mem_sum["globalTotal"], 1);
+    assert_eq!(mem_sum["byProject"][&proj_id], 1);
+
+    handle.abort();
+}

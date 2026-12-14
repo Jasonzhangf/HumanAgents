@@ -29,6 +29,7 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'activeIntakes', group: 'domain', createDefault: () => [] },
   { key: 'designsByProject', group: 'domain', createDefault: () => new Map() },
   { key: 'projectCenterCache', group: 'domain', createDefault: () => new Map() },
+  { key: 'dirtyProjectCenterIds', group: 'domain', createDefault: () => new Set() },
   { key: 'projectCenterTabs', group: 'domain', createDefault: () => null },
   { key: 'memberBusinessStatuses', group: 'domain', createDefault: () => null },
   { key: 'memberRuntimeStatuses', group: 'domain', createDefault: () => null },

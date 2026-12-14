@@ -160,6 +160,8 @@ export function normalizeBoardProjection(boardData, fallbackTasks = [], opts = {
       rootTaskId,
       goalTitle: boardData.goalTitle || null,
       leader: boardData.leader || opts.defaultLeader || '',
+      doneTotal: Number.isFinite(Number(boardData.doneTotal)) ? Number(boardData.doneTotal) : counts.ended,
+      doneHasMore: Boolean(boardData.doneHasMore),
       counts,
       columns,
     };
@@ -184,6 +186,8 @@ export function normalizeBoardProjection(boardData, fallbackTasks = [], opts = {
       stopped: doneBreakdown.stopped,
       ended: doneBreakdown.ended,
     },
+    doneTotal: doneBreakdown.ended,
+    doneHasMore: false,
     columns,
   };
 }
@@ -357,7 +361,7 @@ export function renderBoardViewHtml(model, uiState = {}) {
         return `<section class="pc-kanban-col" data-board-col="${esc(col.key)}" aria-label="${esc(col.label)}">
           <header class="pc-kanban-col-head">
             <span>${esc(col.label)}${colBreakdownHtml}</span>
-            <span class="board-count-pill">${items.length}</span>
+            <span class="board-count-pill">${col.key === 'done' && activeFilter !== 'mine' ? endedTotal : items.length}</span>
           </header>
           <div class="pc-kanban-col-body">
             ${items.length > 0
@@ -366,6 +370,11 @@ export function renderBoardViewHtml(model, uiState = {}) {
                   canFocusScope: board.scope === 'project' && (leaderRootIds.has(t.taskId) || !t.parentTaskId),
                 })).join('')
               : `<div class="muted" style="font-size:12px;padding:8px 2px;">${esc(col.emptyText)}</div>`}
+            ${col.key === 'done' && board.doneHasMore && activeFilter !== 'mine'
+              ? `<div style="margin-top:8px;display:flex;justify-content:center;">
+                  <button type="button" class="subtle-btn" data-board-load-more-done="1">加载更多已结束任务（已加载 ${items.length} / 共 ${Number(board.doneTotal || endedTotal)}）</button>
+                </div>`
+              : ''}
           </div>
         </section>`;
       }).join('')}
@@ -635,6 +644,12 @@ export function renderBoardView(arg1, arg2, arg3) {
       ['[data-board-retry-design]', (_el, ev) => {
         ev.preventDefault();
         void targetContentEl._boardCtx?.openPanel?.('board', null);
+      }],
+      ['[data-board-load-more-done]', (btn, ev) => {
+        ev.preventDefault();
+        btn.disabled = true;
+        btn.textContent = '加载更多已结束任务中…';
+        void targetContentEl._boardCtx?.renderArgs?.loadMoreDoneBoardTasks?.();
       }],
     ]);
 

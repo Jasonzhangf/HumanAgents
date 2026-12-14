@@ -211,6 +211,8 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   const executingNow = Array.isArray(overview.executingNow) ? overview.executingNow : [];
   const workGoals = Array.isArray(overview.workGoals) ? overview.workGoals : [];
   const historicalGoals = Array.isArray(overview.historicalGoals) ? overview.historicalGoals : [];
+  const historicalGoalsTotal = Number(overview.historicalGoalsTotal ?? historicalGoals.length);
+  const historicalGoalsHasMore = Boolean(overview.historicalGoalsHasMore);
   const needsAttention = Array.isArray(overview.needsAttention) ? overview.needsAttention : [];
   const recentDeliverables = Array.isArray(overview.recentDeliverables) ? overview.recentDeliverables : [];
 
@@ -343,11 +345,16 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     ? `<section class="pc-section" data-pc-section="historical-goals">
         <details class="pc-deliverable-history pc-historical-goals-fold" data-fold-key="overview-historical-goals:${esc(projectId)}">
           <summary class="pc-historical-goals-summary">
-            <span class="pc-section-title">历史工作目标 <span class="pc-section-count">${historicalGoals.length}</span></span>
+            <span class="pc-section-title">历史工作目标 <span class="pc-section-count">${historicalGoalsTotal}</span></span>
             <span class="muted" style="font-size:11.5px;">展开查看已结束目标 ▾</span>
           </summary>
           <div class="pc-list" style="margin-top:8px;">
             ${historicalGoals.map((wg) => renderWorkGoalCardHtml(wg, { isHistorical: true })).join('')}
+            ${historicalGoalsHasMore
+              ? `<div style="margin-top:8px;display:flex;justify-content:center;">
+                  <button type="button" class="subtle-btn" data-pc-load-more-history="1">加载更多历史目标（已加载 ${historicalGoals.length} / 共 ${historicalGoalsTotal}）</button>
+                </div>`
+              : ''}
           </div>
         </details>
       </section>`
@@ -494,6 +501,16 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       if (tid) openTaskDetail?.(tid, { focusTab: 'deliverable' });
     });
   });
+
+  containerEl.querySelector('[data-pc-load-more-history]')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const btn = ev.currentTarget;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '加载更多历史目标中…';
+    }
+    void callbacks?.loadMoreHistoricalGoals?.();
+  });
 }
 
 let projOverviewSeq = 0;
@@ -507,7 +524,12 @@ export async function renderProjectOverview(containerEl, proj, refreshAll) {
   const seq = ++projOverviewSeq;
   renderProjectCenterOverview(containerEl, { proj, loading: true });
   try {
-    const center = await apiClient.getProjectCenter(proj.id, { viewerAgentKey: state.agentKey || '' });
+    const center = await apiClient.getProjectCenter(proj.id, {
+      section: 'overview',
+      historyLimit: 6,
+      deliverablesLimit: 6,
+      viewerAgentKey: state.agentKey || '',
+    });
     if (seq !== projOverviewSeq || state.projId !== proj.id) return;
     renderProjectCenterOverview(containerEl, { center, proj }, {
       refreshCenter: () => { void renderProjectOverview(containerEl, proj, refreshAll); },

@@ -489,6 +489,38 @@ impl KernelRuntime {
         json!({ "items": items_json, "grouped": grouped })
     }
 
+    /// Lightweight count-only pending memory summary (`summaryOnly=true`) for sidebar badges (`<300 B`).
+    pub fn list_pending_memories_summary(&self, project_id: Option<&str>) -> Value {
+        let mut by_project: BTreeMap<String, usize> = BTreeMap::new();
+        let mut global_count = 0usize;
+        let mut total = 0usize;
+        for m in self.list_active_memories(project_id) {
+            if m.approved
+                || !ha_operators::fsm::is_memory_approval_op_enabled(
+                    m.status,
+                    ha_operators::fsm::MemoryApprovalOp::HumanApprove,
+                )
+            {
+                continue;
+            }
+            total += 1;
+            if m.scope == ha_types::MemoryTargetScope::ProjectMemory {
+                if let Some(pid) = m.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    *by_project.entry(pid.to_string()).or_insert(0) += 1;
+                    continue;
+                }
+            }
+            global_count += 1;
+        }
+        json!({
+            "ok": true,
+            "summaryOnly": true,
+            "total": total,
+            "globalTotal": global_count,
+            "byProject": by_project,
+        })
+    }
+
     pub fn revise_pending_memory(
         self: &std::sync::Arc<Self>,
         id: &str,
