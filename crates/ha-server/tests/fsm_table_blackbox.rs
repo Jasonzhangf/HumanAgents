@@ -974,6 +974,42 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert!(ui_schema["designStatuses"]["running"]["running"] == true);
     assert!(ui_schema["bugStatuses"]["open"].is_object());
     assert!(ui_schema["bugStatuses"]["open"].get("dispatchable").is_none());
+    assert_eq!(
+        ui_schema["providerDefaults"]["firstResponseTimeoutMs"],
+        ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS
+    );
+    assert_eq!(ui_schema["roleVisibility"]["ceo"]["canQueryForeignProjectScope"], true);
+    assert_eq!(ui_schema["roleVisibility"]["explicit"]["canQueryForeignProjectScope"], false);
+
+    let ws_body: Value = client
+        .get(format!("{}/api/workspaces", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ceo_agent = ws_body["globalProjects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p["agents"].as_array().into_iter().flatten())
+        .find(|a| a["role"] == "ceo")
+        .expect("global CEO agent must be projected in /api/workspaces");
+    assert_eq!(ceo_agent["designQueryProjectId"], "");
+    assert_eq!(ceo_agent["canQueryForeignProjectScope"], true);
+    for proj in ws_body["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|w| w["projects"].as_array().into_iter().flatten())
+    {
+        let pid = proj["id"].as_str().unwrap_or("");
+        for agent in proj["agents"].as_array().into_iter().flatten() {
+            assert_eq!(agent["designQueryProjectId"], pid);
+            assert_eq!(agent["canQueryForeignProjectScope"], false);
+        }
+    }
 
     let bugs_slice: Value = client
         .get(format!("{}/api/bugs?limit=1&offset=0", srv.base))

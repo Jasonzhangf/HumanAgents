@@ -11,10 +11,14 @@ import {
   resolveSseDeltaAction,
   resolveSseWindowEvent,
   resolveUiViewShell,
+  resolveSessionSurface,
+  resolveLiveZoneDefaultOpen,
+  resolveActiveModuleLoadSpec,
   resolveImplicitSessionFocus,
   resolveSessionScrollIntent,
   resolveOverviewViewRoute,
 } from '../../docs/ui/operators/ui-route-table.js';
+import { hydrateUiSchemaFromBackend } from '../../docs/ui/operators/op-table.js';
 import {
   commitUiStateDelta,
   deriveScopedTasks,
@@ -22,6 +26,7 @@ import {
 import {
   PROVIDER_KIND_TABLE,
   PROVIDER_ROLE_SLOT_TABLE,
+  hydrateProviderDefaultsFromBackend,
   makeEmptyProviderDraft,
   hydrateProviderEditDraft,
   normalizeProviderSavePayload,
@@ -88,10 +93,12 @@ for (const row of NAV_MATRIX) {
 }
 assert.ok(Object.keys(UI_NAV_ACTION_TABLE).length >= 5);
 
-// Table 2: resolveUiViewShell Matrix
+// Table 2: resolveUiViewShell + resolveSessionSurface + resolveLiveZoneDefaultOpen + resolveActiveModuleLoadSpec Matrices
 const SHELL_MATRIX = [
   { input: { viewMode: 'agent', activePanel: null, agentRole: 'explicit' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: true, showReadonlyBar: false } },
+  { input: { viewMode: 'agent', activePanel: null, agentRole: 'auditor' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: true, showReadonlyBar: false } },
   { input: { viewMode: 'agent', activePanel: null, agentRole: 'implicit' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: false, showReadonlyBar: true } },
+  { input: { viewMode: 'agent', activePanel: null, agentRole: '' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: false, showReadonlyBar: false } },
   { input: { viewMode: 'agent', activePanel: 'board', agentRole: 'implicit' }, expect: { shell: 'tab_panel', showAgentSession: false, showTabPanel: true, showComposer: false } },
   { input: { viewMode: 'task', activePanel: null, agentRole: 'implicit' }, expect: { shell: 'overview', showOverview: true, showAgentSession: false, showTabPanel: false } },
 ];
@@ -102,6 +109,20 @@ for (const row of SHELL_MATRIX) {
     assert.equal(out[k], v, `shell(${JSON.stringify(row.input)}).${k}`);
   }
 }
+
+assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showTopDockBar, true);
+assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showTopDockBar, true);
+assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: false }).showBoardJumpBar, true);
+assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: true }).showTaskCardsInTimeline, true);
+
+assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 1, isNarrow: true }), true);
+assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, isNarrow: true }), false);
+assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, isNarrow: false }), true);
+
+assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'global-dashboard', activePanel: 'board' }).includeCompletedSlice, false);
+assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'agent', activePanel: 'board' }).includeCompletedSlice, true);
+assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'agent', activePanel: 'design' }).fetchChatHistory, false);
+assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'agent', activePanel: null }).fetchChatHistory, true);
 
 // Table 3: resolveImplicitSessionFocus Matrix
 const impAgent = { key: 'proj-a:implicit', role: 'implicit' };
@@ -162,11 +183,32 @@ assert.equal(SSE_WINDOW_EVENT_TABLE['daemon.update_ready'], 'ha:daemon-update-re
 
 assert.equal(Object.keys(PROVIDER_KIND_TABLE).length, 3);
 assert.equal(PROVIDER_ROLE_SLOT_TABLE.length, 9);
+assert.equal(
+  makeEmptyProviderDraft('codex-oauth').firstResponseTimeoutMs,
+  undefined,
+  'before backend schema hydration, frontend must not hardcode a duplicate 30s timeout default',
+);
+assert.equal(
+  makeEmptyProviderDraft('http', { defaultFirstResponseTimeoutMs: 45000 }).firstResponseTimeoutMs,
+  45000,
+  'provider draft accepts explicit backend config schema timeout directly',
+);
+assert.equal(
+  hydrateUiSchemaFromBackend({ providerDefaults: { firstResponseTimeoutMs: 60000 } }),
+  true,
+  'ui-schema hydration updates provider timeout default',
+);
+assert.equal(makeEmptyProviderDraft('agy').firstResponseTimeoutMs, 60000);
+assert.equal(
+  hydrateProviderDefaultsFromBackend({ defaultFirstResponseTimeoutMs: 30000 }),
+  true,
+  'GET /api/providers defaultFirstResponseTimeoutMs hydrates provider timeout default',
+);
 const agyDraft = makeEmptyProviderDraft('agy');
-assert.equal(makeEmptyProviderDraft('codex-oauth').firstResponseTimeoutMs, 30000, 'all provider kinds start with the requested 30 second default');
+assert.equal(makeEmptyProviderDraft('codex-oauth').firstResponseTimeoutMs, 30000, 'all provider kinds consume the hydrated backend 30 second default');
 assert.equal(agyDraft.effort, 'medium');
 assert.equal(agyDraft.promptMode, 'humanagent');
-assert.equal(agyDraft.firstResponseTimeoutMs, 30000, 'new provider draft starts with the requested 30 second default');
+assert.equal(agyDraft.firstResponseTimeoutMs, 30000, 'new provider draft consumes the hydrated backend 30 second default');
 const legacyProviderDraft = hydrateProviderEditDraft({ id: 'legacy', kind: 'http', firstResponseTimeoutMs: 45000 }, []);
 assert.equal(legacyProviderDraft.firstResponseTimeoutMs, 45000, 'provider edit keeps the backend timeout projection in milliseconds');
 assert.equal(hydrateProviderEditDraft({ id: 'legacy', kind: 'http', timeoutMs: 90000 }, []).timeoutMs, 90000, 'provider edit keeps its existing request timeout');

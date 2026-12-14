@@ -437,6 +437,7 @@ dependencies = [
 name = "ha-server"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "axum",
  "futures-util",
  "ha-config",

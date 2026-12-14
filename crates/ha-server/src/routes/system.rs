@@ -253,6 +253,77 @@ pub async fn runtime_status(
     Json(v)
 }
 
+fn export_role_visibility_schema_json() -> Value {
+    use ha_types::ConsoleAgentRole;
+    let roles = [
+        ("ceo", ConsoleAgentRole::Ceo),
+        ("explicit", ConsoleAgentRole::Explicit),
+        ("implicit", ConsoleAgentRole::Implicit),
+        ("memory", ConsoleAgentRole::Memory),
+        ("patrol", ConsoleAgentRole::Patrol),
+        ("auditor", ConsoleAgentRole::Auditor),
+    ];
+    let mut map = serde_json::Map::new();
+    for (name, role) in roles {
+        let vis = ha_operators::fsm::lookup_scope_visibility(role);
+        map.insert(
+            name.to_string(),
+            json!({
+                "canSeeForeignProjects": vis.can_see_foreign_projects,
+                "canRouteCrossProject": vis.can_route_cross_project,
+                "canQueryForeignProjectScope": vis.can_query_foreign_project_scope,
+                "crossProjectCoordPolicy": vis.cross_project_coord_policy,
+            }),
+        );
+    }
+    Value::Object(map)
+}
+
+fn enrich_workspace_agent_scopes(reg: &mut Value) {
+    fn enrich_projects(projects: Option<&mut Vec<Value>>) {
+        let Some(projects) = projects else { return };
+        for proj in projects {
+            let proj_id = proj
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let Some(agents) = proj.get_mut("agents").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for agent in agents {
+                let key_str = agent.get("key").and_then(Value::as_str).unwrap_or("");
+                let role = agent
+                    .get("role")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<ha_types::ConsoleAgentRole>(v).ok())
+                    .unwrap_or_else(|| ha_types::ConsoleAgentRole::from_agent_key(key_str));
+                let vis = ha_operators::fsm::lookup_scope_visibility(role);
+                let design_query_project_id = if vis.can_query_foreign_project_scope {
+                    String::new()
+                } else {
+                    proj_id.clone()
+                };
+                if let Some(obj) = agent.as_object_mut() {
+                    obj.insert("canSeeForeignProjects".into(), json!(vis.can_see_foreign_projects));
+                    obj.insert(
+                        "canQueryForeignProjectScope".into(),
+                        json!(vis.can_query_foreign_project_scope),
+                    );
+                    obj.insert("designQueryProjectId".into(), json!(design_query_project_id));
+                }
+            }
+        }
+    }
+
+    enrich_projects(reg.get_mut("globalProjects").and_then(Value::as_array_mut));
+    if let Some(workspaces) = reg.get_mut("workspaces").and_then(Value::as_array_mut) {
+        for ws in workspaces {
+            enrich_projects(ws.get_mut("projects").and_then(Value::as_array_mut));
+        }
+    }
+}
+
 pub fn build_system_ui_schema_value() -> Value {
     let mut base = json!({
         "ok": true,
@@ -262,6 +333,10 @@ pub fn build_system_ui_schema_value() -> Value {
         "resourceQueries": super::query_table::export_resource_query_routes_json(),
         "runtimeEvents": ha_config::export_runtime_events_json(),
         "shellGrammar": ha_operators::tool_ops::export_shell_grammar_schema_json(),
+        "roleVisibility": export_role_visibility_schema_json(),
+        "providerDefaults": {
+            "firstResponseTimeoutMs": ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+        },
     });
     let status_schema = ha_operators::status_projection_op::export_ui_status_schema_json();
     if let (Some(dst), Some(src)) = (base.as_object_mut(), status_schema.as_object()) {
@@ -280,7 +355,9 @@ pub async fn get_system_ui_schema() -> Json<Value> {
 }
 
 pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
-    Json(json!(st.runtime.list_workspaces()))
+    let mut payload = json!(st.runtime.list_workspaces());
+    enrich_workspace_agent_scopes(&mut payload);
+    Json(payload)
 }
 
 #[derive(Deserialize)]

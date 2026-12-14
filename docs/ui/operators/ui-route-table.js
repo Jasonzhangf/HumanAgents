@@ -310,6 +310,46 @@ export function isNavGuardCurrent(stateObj, guard, {
 }
 
 /**
+ * Single clean unique-match lookup over declarative `{ id, when, ... }` rows.
+ * Rejects ambiguous multi-row overlap or unmatched facts instead of silently falling through.
+ */
+function selectUniqueDecisionRow(rows, facts) {
+  let matched = null;
+  for (const row of rows) {
+    const ok = Object.entries(row.when).every(([k, v]) => facts[k] === v);
+    if (!ok) continue;
+    if (matched) {
+      throw new Error(`Ambiguous UI decision table match: ${matched.id} vs ${row.id}`);
+    }
+    matched = row;
+  }
+  if (!matched) {
+    throw new Error(`Unmatched UI decision table facts: ${JSON.stringify(facts)}`);
+  }
+  return matched;
+}
+
+export const UI_AGENT_ROLE_SURFACE_TABLE = Object.freeze({
+  ceo: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
+  explicit: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
+  auditor: Object.freeze({ interactiveComposer: true, userFacingSession: false }),
+  implicit: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
+  memory: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
+  patrol: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
+});
+
+function lookupAgentRoleSurface(agentRole) {
+  const key = String(agentRole || '').toLowerCase();
+  if (!key) return { hasRole: false, interactiveComposer: false, userFacingSession: false };
+  const row = UI_AGENT_ROLE_SURFACE_TABLE[key] || UI_AGENT_ROLE_SURFACE_TABLE.implicit;
+  return {
+    hasRole: true,
+    interactiveComposer: Boolean(row.interactiveComposer),
+    userFacingSession: Boolean(row.userFacingSession),
+  };
+}
+
+/**
  * @table:ui object=UiViewShell kind=ui_view_shell module=ui_route_table
  * Pure table resolving which top-level shell regions are visible for `(viewMode, activePanel, agentRole)`.
  */
@@ -356,21 +396,43 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
   }),
 });
 
+export const UI_VIEW_SHELL_RULES = Object.freeze([
+  Object.freeze({
+    id: 'overview',
+    when: Object.freeze({ isOverview: true }),
+    planKey: 'overview',
+  }),
+  Object.freeze({
+    id: 'tab_panel',
+    when: Object.freeze({ isOverview: false, isTabPanel: true }),
+    planKey: 'tab_panel',
+  }),
+  Object.freeze({
+    id: 'agent_session_interactive',
+    when: Object.freeze({ isOverview: false, isTabPanel: false, hasRole: true, interactiveComposer: true }),
+    planKey: 'agent_session_interactive',
+  }),
+  Object.freeze({
+    id: 'agent_session_readonly',
+    when: Object.freeze({ isOverview: false, isTabPanel: false, hasRole: true, interactiveComposer: false }),
+    planKey: 'agent_session_readonly',
+  }),
+  Object.freeze({
+    id: 'agent_session_unselected',
+    when: Object.freeze({ isOverview: false, isTabPanel: false, hasRole: false }),
+    planKey: 'agent_session_unselected',
+  }),
+]);
+
 export function resolveUiViewShell({ viewMode = 'agent', activePanel = null, agentRole = '' } = {}) {
-  if (OVERVIEW_VIEW_MODES.includes(viewMode)) {
-    return { ...UI_VIEW_SHELL_TABLE.overview };
-  }
-  if (activePanel && TAB_PANEL_KINDS.includes(activePanel)) {
-    return { ...UI_VIEW_SHELL_TABLE.tab_panel };
-  }
-  const canInput = agentRole === 'ceo' || agentRole === 'explicit' || agentRole === 'auditor';
-  if (canInput) {
-    return { ...UI_VIEW_SHELL_TABLE.agent_session_interactive };
-  }
-  if (agentRole) {
-    return { ...UI_VIEW_SHELL_TABLE.agent_session_readonly };
-  }
-  return { ...UI_VIEW_SHELL_TABLE.agent_session_unselected };
+  const roleSurface = lookupAgentRoleSurface(agentRole);
+  const row = selectUniqueDecisionRow(UI_VIEW_SHELL_RULES, {
+    isOverview: OVERVIEW_VIEW_MODES.includes(viewMode),
+    isTabPanel: Boolean(activePanel && TAB_PANEL_KINDS.includes(activePanel)),
+    hasRole: roleSurface.hasRole,
+    interactiveComposer: roleSurface.interactiveComposer,
+  });
+  return { ...UI_VIEW_SHELL_TABLE[row.planKey] };
 }
 
 /**
@@ -479,15 +541,34 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
   }),
 });
 
+export const UI_SESSION_SURFACE_RULES = Object.freeze([
+  Object.freeze({
+    id: 'focused_task_session',
+    when: Object.freeze({ hasFocusedTask: true }),
+    planKey: 'focused_task_session',
+  }),
+  Object.freeze({
+    id: 'user_facing_session',
+    when: Object.freeze({ hasFocusedTask: false, userFacingSession: true }),
+    planKey: 'user_facing_session',
+  }),
+  Object.freeze({
+    id: 'implicit_overview_session',
+    when: Object.freeze({ hasFocusedTask: false, userFacingSession: false }),
+    planKey: 'implicit_overview_session',
+  }),
+]);
+
 /**
  * Resolve the exact rendering policy for a Session view from `UI_SESSION_SURFACE_TABLE`.
  */
 export function resolveSessionSurface({ agentRole = '', hasFocusedTask = false } = {}) {
-  if (hasFocusedTask) return UI_SESSION_SURFACE_TABLE.focused_task_session;
-  if (agentRole === 'ceo' || agentRole === 'explicit') {
-    return UI_SESSION_SURFACE_TABLE.user_facing_session;
-  }
-  return UI_SESSION_SURFACE_TABLE.implicit_overview_session;
+  const roleSurface = lookupAgentRoleSurface(agentRole);
+  const row = selectUniqueDecisionRow(UI_SESSION_SURFACE_RULES, {
+    hasFocusedTask: Boolean(hasFocusedTask),
+    userFacingSession: roleSurface.userFacingSession,
+  });
+  return UI_SESSION_SURFACE_TABLE[row.planKey];
 }
 
 /**
@@ -523,10 +604,30 @@ export const LIVE_ZONE_FOLD_TABLE = Object.freeze({
   wide_running_only: Object.freeze({ defaultOpen: true }),
 });
 
+export const LIVE_ZONE_FOLD_RULES = Object.freeze([
+  Object.freeze({
+    id: 'has_waiting_approval',
+    when: Object.freeze({ hasWaiting: true }),
+    planKey: 'has_waiting_approval',
+  }),
+  Object.freeze({
+    id: 'narrow_running_only',
+    when: Object.freeze({ hasWaiting: false, isNarrow: true }),
+    planKey: 'narrow_running_only',
+  }),
+  Object.freeze({
+    id: 'wide_running_only',
+    when: Object.freeze({ hasWaiting: false, isNarrow: false }),
+    planKey: 'wide_running_only',
+  }),
+]);
+
 export function resolveLiveZoneDefaultOpen({ waitingCount = 0, isNarrow = false } = {}) {
-  if (waitingCount > 0) return LIVE_ZONE_FOLD_TABLE.has_waiting_approval.defaultOpen;
-  if (isNarrow) return LIVE_ZONE_FOLD_TABLE.narrow_running_only.defaultOpen;
-  return LIVE_ZONE_FOLD_TABLE.wide_running_only.defaultOpen;
+  const row = selectUniqueDecisionRow(LIVE_ZONE_FOLD_RULES, {
+    hasWaiting: Number(waitingCount || 0) > 0,
+    isNarrow: Boolean(isNarrow),
+  });
+  return LIVE_ZONE_FOLD_TABLE[row.planKey].defaultOpen;
 }
 
 /**
@@ -590,11 +691,36 @@ export const UI_MODULE_LOAD_TABLE = Object.freeze({
   }),
 });
 
+export const UI_MODULE_LOAD_RULES = Object.freeze([
+  Object.freeze({
+    id: 'overview',
+    when: Object.freeze({ isOverview: true }),
+    planKey: 'overview',
+  }),
+  Object.freeze({
+    id: 'board',
+    when: Object.freeze({ isOverview: false, isBoardPanel: true }),
+    planKey: 'board',
+  }),
+  Object.freeze({
+    id: 'tab_panel',
+    when: Object.freeze({ isOverview: false, isBoardPanel: false, isTabPanel: true }),
+    planKey: 'tab_panel',
+  }),
+  Object.freeze({
+    id: 'session',
+    when: Object.freeze({ isOverview: false, isBoardPanel: false, isTabPanel: false }),
+    planKey: 'session',
+  }),
+]);
+
 export function resolveActiveModuleLoadSpec({ viewMode = 'agent', activePanel = null } = {}) {
-  if (OVERVIEW_VIEW_MODES.includes(viewMode)) return UI_MODULE_LOAD_TABLE.overview;
-  if (activePanel === 'board') return UI_MODULE_LOAD_TABLE.board;
-  if (activePanel && TAB_PANEL_KINDS.includes(activePanel)) return UI_MODULE_LOAD_TABLE.tab_panel;
-  return UI_MODULE_LOAD_TABLE.session;
+  const row = selectUniqueDecisionRow(UI_MODULE_LOAD_RULES, {
+    isOverview: OVERVIEW_VIEW_MODES.includes(viewMode),
+    isBoardPanel: activePanel === 'board',
+    isTabPanel: Boolean(activePanel && TAB_PANEL_KINDS.includes(activePanel)),
+  });
+  return UI_MODULE_LOAD_TABLE[row.planKey];
 }
 
 /**
@@ -723,7 +849,14 @@ export const SESSION_SCROLL_POLICY_TABLE = Object.freeze([
   }),
   Object.freeze({
     id: 'default',
-    when: Object.freeze({}),
+    when: Object.freeze({ enteredNewSession: false, liveEnded: true, sticky: false }),
+    setAnchor: false,
+    clearAnchor: false,
+    followBottom: false,
+  }),
+  Object.freeze({
+    id: 'default',
+    when: Object.freeze({ enteredNewSession: false, liveEnded: false }),
     setAnchor: false,
     clearAnchor: false,
     followBottom: false,
@@ -740,10 +873,11 @@ export const SESSION_SUMMARY_ANCHOR_SELECTORS = Object.freeze([
 export const SESSION_SUMMARY_ANCHOR_WAIT_MS = 8000;
 
 export function resolveSessionScrollIntent({ enteredNewSession = false, endedLiveCount = 0, sticky = true } = {}) {
-  const facts = { enteredNewSession: Boolean(enteredNewSession), liveEnded: endedLiveCount > 0, sticky: Boolean(sticky) };
-  return SESSION_SCROLL_POLICY_TABLE.find((row) =>
-    Object.entries(row.when).every(([k, v]) => facts[k] === v),
-  );
+  return selectUniqueDecisionRow(SESSION_SCROLL_POLICY_TABLE, {
+    enteredNewSession: Boolean(enteredNewSession),
+    liveEnded: endedLiveCount > 0,
+    sticky: Boolean(sticky),
+  });
 }
 
 const resolveWorkspaceLabel = (ws, proj) => ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');

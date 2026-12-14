@@ -25,6 +25,7 @@ import {
   isBugDispatchable,
   isBugInProgress,
   isBugPending,
+  isCrossProjectScopeAgent,
   isTaskActiveRun,
   isTaskLive,
   isTaskSucceeded,
@@ -33,6 +34,7 @@ import {
   renderOpButtons,
   resolveAutoDispatchPhaseMeta,
   resolveBugStatusLabel,
+  resolveDesignQueryScope,
   resolveTaskCardStatusClass,
   resolveTicketCardClass,
   resolveTicketKindFormMeta,
@@ -1328,7 +1330,7 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
     render: async ({ proj, agent, taskId, isSameMainTab, targetTitleEl, targetContentEl, els }) => {
       const target = taskId && typeof taskId === 'object' ? taskId : {};
       const pid = proj?.id || state.projId || 'global';
-      const listProjectId = agent?.role === 'ceo' ? '' : pid;
+      const listProjectId = resolveDesignQueryScope(agent, pid);
       targetTitleEl.textContent = 'Design · 多模型协同设计群聊';
       const existingShell = targetContentEl.querySelector('.design-shell');
       const projectKey = listProjectId || 'global';
@@ -1372,11 +1374,11 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
     prefetchAgentState: true,
     isBoard: true,
     render: async ({ agent, proj, agentState, designsRes, ceoCompletedSlice, sessionHeader, currentAddr, targetTitleEl, targetContentEl, els }) => {
-      const designQueryProjId = agent.role === 'ceo' ? '' : (proj?.id || state.projId || '');
+      const designQueryProjId = resolveDesignQueryScope(agent, proj?.id || state.projId || '');
       const designs = Array.isArray(designsRes?.designs) ? designsRes.designs : [];
       if (!state.designsByProject) state.designsByProject = new Map();
       state.designsByProject.set(designQueryProjId || 'global', designs);
-      const completedSliceMeta = agent.role === 'ceo'
+      const completedSliceMeta = isCrossProjectScopeAgent(agent)
         ? { total: Number(ceoCompletedSlice?.total || 0), hasMore: Boolean(ceoCompletedSlice?.hasMore), projectId: '' }
         : { total: Number(agentState?.completedTotal || 0), hasMore: Boolean(agentState?.hasMoreCompleted), projectId: designQueryProjId };
       renderBoardView({
@@ -1465,11 +1467,12 @@ export async function openPanel(kind, taskId, els) {
   let currentAddr = '';
   let sessionHeader = '';
   if (spec.prefetchAgentState && agent) {
-    const designQueryProjId = agent.role === 'ceo' ? '' : (proj?.id || state.projId || '');
+    const designQueryProjId = resolveDesignQueryScope(agent, proj?.id || state.projId || '');
+    const isCrossProjectBoard = spec.isBoard && isCrossProjectScopeAgent(agent);
     [agentState, designsRes, ceoCompletedSlice] = await Promise.all([
       apiClient.getAgentState(agent.key, spec.isBoard ? { completedLimit: 30 } : {}),
       spec.isBoard ? apiClient.listDesigns(designQueryProjId).catch((error) => ({ designs: [], error: error?.message || String(error) })) : Promise.resolve(null),
-      spec.isBoard && agent.role === 'ceo' ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null) : Promise.resolve(null),
+      isCrossProjectBoard ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null) : Promise.resolve(null),
     ]);
     if (agentState?.aborted || designsRes?.aborted || ceoCompletedSlice?.aborted || !isPanelCurrent()) {
       return;

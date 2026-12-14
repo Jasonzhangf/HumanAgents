@@ -7,6 +7,7 @@ import {
   PROVIDER_KIND_TABLE,
   PROVIDER_ROLE_SLOT_TABLE,
   getProviderKindSpec,
+  hydrateProviderDefaultsFromBackend,
   renderEffortOptionsHtml,
 } from '../../../operators/provider-kind-table.js';
 
@@ -18,6 +19,7 @@ export function createPoolListRenderer(state) {
 
   return async (cachedData = null) => {
     const data = cachedData || await apiClient.getProviders().catch(() => null);
+    if (data) hydrateProviderDefaultsFromBackend(data);
     const pool = Array.isArray(data?.pool) ? data.pool : [];
     const defaultProvider = data?.defaultProvider || '';
     const defaultModel = data?.defaultModel || '';
