@@ -57,7 +57,38 @@ pub(crate) struct AgyRequest {
     pub resume: Option<AgySessionRecord>,
 }
 
+fn take_flushed_agy_text(
+    buf: &mut String,
+    pending_model_timing: &mut Option<Value>,
+) -> Option<BTreeMap<String, Value>> {
+    if buf.trim().is_empty() {
+        buf.clear();
+        return None;
+    }
+    let text = std::mem::take(buf);
+    let mut m = BTreeMap::new();
+    m.insert("text".into(), Value::String(text));
+    if let Some(mt) = pending_model_timing.take() {
+        m.insert("modelTiming".into(), mt);
+    }
+    Some(m)
+}
+
 impl KernelRuntime {
+    fn flush_agy_step_text(
+        &self,
+        task_id: &str,
+        buf: &mut String,
+        pending_model_timing: &mut Option<Value>,
+    ) {
+        if let Some(entry) = take_flushed_agy_text(buf, pending_model_timing) {
+            let _ = self
+                .store
+                .append(&self.store.journal_path(task_id), "model.text", entry);
+            self.broadcast_update("model.text", json!({ "taskId": task_id }));
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run_agy_turn(
         self: &Arc<Self>,
@@ -202,6 +233,7 @@ impl KernelRuntime {
         let mut effective_model = model.to_string();
         let mut final_response = None;
         let mut streamed_text = String::new();
+        let mut step_text_buf = String::new();
         let mut usage_acc = AgyUsageAccumulator::default();
         let mut result_error: Option<String> = None;
         let mut seen_tool_calls: HashSet<String> = HashSet::new();
@@ -213,6 +245,7 @@ impl KernelRuntime {
             tokio::select! {
                 _ = abort_rx.changed() => {
                     if *abort_rx.borrow() {
+                        self.flush_agy_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
                         let _ = child.kill().await;
                         return Err(KernelError::Invalid("AGY 任务已被中止".into()));
                     }
@@ -242,6 +275,7 @@ impl KernelRuntime {
                                     if let Some(su) = v.get("step_update") {
                                         if let Some(tool_ev) = extract_agy_tool_step_event(su) {
                                             if seen_tool_calls.insert(tool_ev.call_id.clone()) {
+                                                self.flush_agy_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
                                                 let mut cm = BTreeMap::new();
                                                 cm.insert("callId".into(), Value::String(tool_ev.call_id.clone()));
                                                 cm.insert("name".into(), Value::String(tool_ev.tool_name.clone()));
@@ -308,25 +342,19 @@ impl KernelRuntime {
                                         if let Some(delta) = su.get("text_delta").and_then(|x| x.as_str()) {
                                             if !delta.is_empty() {
                                                 streamed_text.push_str(delta);
-                                                let mut m = BTreeMap::new();
-                                                m.insert("text".into(), Value::String(delta.to_string()));
-                                                if let Some(mt) = pending_model_timing.take() {
-                                                    m.insert("modelTiming".into(), mt);
-                                                }
-                                                let _ = self.store.append(&self.store.journal_path(task_id), "model.text", m);
-                                                self.broadcast_update("model.text", json!({ "taskId": task_id }));
+                                                step_text_buf.push_str(delta);
                                             }
                                         }
+                                        let step_state_str = su
+                                            .get("state")
+                                            .and_then(|x| x.as_str())
+                                            .unwrap_or("");
                                         if let Some(u) = su.get("usage") {
                                             let step_idx = su.get("step_index").and_then(|x| x.as_u64());
                                             if let Some(step_key) = usage_acc.record_step_usage(step_idx, u) {
-                                                let state_str = su
-                                                    .get("state")
-                                                    .and_then(|x| x.as_str())
-                                                    .unwrap_or("");
-                                                if state_str.is_empty()
-                                                    || state_str.eq_ignore_ascii_case("DONE")
-                                                    || state_str.eq_ignore_ascii_case("ERROR")
+                                                if step_state_str.is_empty()
+                                                    || step_state_str.eq_ignore_ascii_case("DONE")
+                                                    || step_state_str.eq_ignore_ascii_case("ERROR")
                                                 {
                                                     if let Some(step_usage) =
                                                         usage_acc.take_step_usage_for_ledger(step_key)
@@ -376,9 +404,15 @@ impl KernelRuntime {
                                                 }
                                             }
                                         }
+                                        if step_state_str.eq_ignore_ascii_case("DONE")
+                                            || step_state_str.eq_ignore_ascii_case("ERROR")
+                                        {
+                                            self.flush_agy_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
+                                        }
                                     }
                                 }
                                 Some(AgyJsonlEventKind::Result) => {
+                                    self.flush_agy_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
                                     if let Some(res) = v.get("result") {
                                         if let Some(u) = res.get("usage") {
                                             usage_acc.record_result_usage(u);
@@ -409,6 +443,7 @@ impl KernelRuntime {
                 }
             }
         }
+        self.flush_agy_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
 
         let status = child.wait().await.map_err(|e| KernelError::Invalid(format!("等待 AGY 退出失败 {e}")))?;
         let stderr_text = stderr_handle.await.unwrap_or_default();
@@ -993,5 +1028,28 @@ mod tests {
         assert_eq!(c["planType"], "AGY · Claude/GPT");
         assert_eq!(c["primaryWindow"]["usedPercent"], 20.0);
         assert_eq!(c["secondaryWindow"]["usedPercent"], 0.0);
+    }
+
+    #[test]
+    fn coalesces_agy_step_text_deltas_before_tool_calls_and_on_step_completion() {
+        let mut buf = String::new();
+        let mut timing = None;
+        for part in ["part1 ", "part2 ", "done."] {
+            buf.push_str(part);
+        }
+        let first_flush = take_flushed_agy_text(&mut buf, &mut timing).expect("merged model.text");
+        assert_eq!(first_flush.get("text").and_then(Value::as_str), Some("part1 part2 done."));
+        assert!(buf.is_empty());
+
+        buf.push_str("next ");
+        buf.push_str("block");
+        timing = Some(json!({ "durationMs": 1200, "model": "gemini-4-neon-medium" }));
+        let second_flush = take_flushed_agy_text(&mut buf, &mut timing).expect("second merged model.text");
+        assert_eq!(second_flush.get("text").and_then(Value::as_str), Some("next block"));
+        assert!(second_flush.contains_key("modelTiming"));
+        assert!(timing.is_none());
+
+        buf.push_str("   \n\t ");
+        assert!(take_flushed_agy_text(&mut buf, &mut timing).is_none());
     }
 }

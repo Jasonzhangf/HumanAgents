@@ -494,15 +494,42 @@ async function loadOlderChatMessages(agentKey, { auto = false } = {}) {
   }
 }
 
+export function coalesceLiveJournalEntries(entries = []) {
+  const out = [];
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e) continue;
+    const isMergeable = e.kind === 'model.text' || e.kind === 'model.reasoning';
+    const prev = out[out.length - 1];
+    if (isMergeable && prev && prev.kind === e.kind) {
+      const prevText = String(prev.data?.text ?? '');
+      const nextText = String(e.data?.text ?? '');
+      const mergedTiming = e.data?.modelTiming || prev.data?.modelTiming || null;
+      out[out.length - 1] = {
+        ...prev,
+        ts: e.ts || prev.ts,
+        data: {
+          ...prev.data,
+          text: `${prevText}${nextText}`,
+          ...(mergedTiming ? { modelTiming: mergedTiming } : {}),
+        },
+      };
+      continue;
+    }
+    out.push(e);
+  }
+  return out;
+}
+
 export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {}) {
   const readOnly = Boolean(opts.readOnly);
+  const normalizedEntries = coalesceLiveJournalEntries(entries);
   const resultByCallId = new Map();
-  for (const e of entries) {
+  for (const e of normalizedEntries) {
     if (e.kind === 'tool.result' && e.data?.callId) {
       resultByCallId.set(e.data.callId, e);
     }
   }
-  const lastTs = entries.length > 0 ? entries[entries.length - 1].ts : null;
+  const lastTs = normalizedEntries.length > 0 ? normalizedEntries[normalizedEntries.length - 1].ts : null;
   const lastAgoSec = lastTs ? Math.max(0, Math.round((Date.now() - Date.parse(lastTs)) / 1000)) : null;
   const agoLabel = lastAgoSec === null ? '无活动' : (lastAgoSec < 60 ? `${lastAgoSec}s 前` : `${Math.round(lastAgoSec / 60)}m 前`);
   const compactToolBadge = (resolved, rawName) => {
@@ -517,7 +544,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
   if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   const openFolds = state.liveStreamOpenFolds;
   const rows = [];
-  for (const e of entries) {
+  for (const e of normalizedEntries) {
     if (e.kind === 'model.reasoning' && stripZeroWidth(e.data?.text).trim()) {
       const reasonText = stripZeroWidth(e.data.text).trim();
       const preview = reasonText.replace(/\s+/g, ' ').slice(0, 76);

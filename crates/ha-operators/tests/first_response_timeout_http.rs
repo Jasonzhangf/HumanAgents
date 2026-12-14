@@ -308,3 +308,172 @@ async fn first_tool_call_stream_increment_releases_deadline_before_arguments_fin
         assert!(!events.iter().any(|event| matches!(event, ModelEvent::Error { code, .. } if code == "provider.first_response_timeout")));
     }
 }
+
+#[tokio::test]
+async fn keepalive_comments_extend_pre_first_response_wait_past_single_timeout() {
+    for protocol in [ProviderProtocol::Responses, ProviderProtocol::Anthropic] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 2048];
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            if protocol == ProviderProtocol::Anthropic {
+                socket.write_all(anthropic_message_start().as_bytes()).await.unwrap();
+            }
+            // Send `: keepalive` every 30ms for 180ms (> 80ms first_response_timeout_ms)
+            for _ in 0..6 {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                socket.write_all(b": keepalive\n\n").await.unwrap();
+            }
+            let body = if protocol == ProviderProtocol::Anthropic {
+                format!(
+                    "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n{}event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n{}",
+                    sse(protocol, "after-keepalive"),
+                    terminal_sse(protocol, false),
+                )
+            } else {
+                format!("{}{}", sse(protocol, "after-keepalive"), terminal_sse(protocol, false))
+            };
+            socket.write_all(body.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        let request = ModelRequest {
+            endpoint: ModelEndpointConfig {
+                protocol,
+                base_url: format!("http://{addr}"),
+                api_key: None,
+                model: "test-model".into(),
+                timeout_ms: Some(120),
+                first_response_timeout_ms: 80,
+                extra_headers: BTreeMap::new(),
+                reasoning_effort: None,
+            },
+            messages: vec![ModelMessage {
+                role: MessageRole::User,
+                content: "test".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            }],
+            tools: vec![],
+            stream: true,
+            cache_key: None,
+            session_id: None,
+        };
+        let client = reqwest::Client::new();
+        let mut events = Vec::new();
+        invoke_model_codec(&client, &request, |event| events.push(event)).await;
+        server.await.unwrap();
+        assert!(has_first_response(&events), "expected payload after keepalives, got {events:?}");
+        assert!(
+            !events.iter().any(|e| matches!(e, ModelEvent::Error { .. })),
+            "keepalive stream must not error, got {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slow_mid_stream_chunks_after_first_response_never_timeout() {
+    for protocol in [ProviderProtocol::Responses, ProviderProtocol::Anthropic] {
+        let prelude = match protocol {
+            ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
+                "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"head-\"}\n\n"
+            }
+            ProviderProtocol::Anthropic => {
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"head-\"}}\n\n"
+            }
+        };
+        let continuation = match protocol {
+            ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
+                "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"tail\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"head-tail\"}]}],\"output_text\":\"head-tail\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}\n\n"
+            }
+            ProviderProtocol::Anthropic => {
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"tail\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            }
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 2048];
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            if protocol == ProviderProtocol::Anthropic {
+                socket.write_all(anthropic_message_start().as_bytes()).await.unwrap();
+            }
+            socket.write_all(prelude.as_bytes()).await.unwrap();
+            // Sleep 220ms (> both 80ms first_response_timeout_ms and 100ms timeout_ms) mid-stream
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            socket.write_all(continuation.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        let request = ModelRequest {
+            endpoint: ModelEndpointConfig {
+                protocol,
+                base_url: format!("http://{addr}"),
+                api_key: None,
+                model: "test-model".into(),
+                timeout_ms: Some(100),
+                first_response_timeout_ms: 80,
+                extra_headers: BTreeMap::new(),
+                reasoning_effort: None,
+            },
+            messages: vec![ModelMessage {
+                role: MessageRole::User,
+                content: "test".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            }],
+            tools: vec![],
+            stream: true,
+            cache_key: None,
+            session_id: None,
+        };
+        let client = reqwest::Client::new();
+        let mut events = Vec::new();
+        invoke_model_codec(&client, &request, |event| events.push(event)).await;
+        server.await.unwrap();
+        assert!(
+            !events.iter().any(|e| matches!(e, ModelEvent::Error { .. })),
+            "slow mid-stream chunks after first response must never error, got {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, ModelEvent::Completed { text, .. } if text == "head-tail")),
+            "expected completed head-tail, got {events:?}"
+        );
+    }
+}

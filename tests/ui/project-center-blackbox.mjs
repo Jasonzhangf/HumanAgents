@@ -30,6 +30,10 @@ import {
   resolveGraphNodeFocusTab,
   renderGraphViewHtml,
 } from '../../docs/ui/views/graph-view.js';
+import {
+  coalesceLiveJournalEntries,
+  buildTaskJournalStreamView,
+} from '../../docs/ui/views/session/message-list.js';
 
 // Fixture strictly adhering to #30 `/api/projects/{id}/center` JSON contract
 const SAMPLE_CENTER = {
@@ -663,5 +667,30 @@ const runningTaskDrawerHtml = renderTaskDetailDrawerHtml({
   providers: [{ id: 'rcc-anthropic', name: 'Anthropic RCC', model: 'claude-sonnet-4-6' }],
 });
 assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false, 'Running task drawer omits hot model switch form');
+
+// 6. AGY & Live Journal Stream Coalescing (prevents 800-bubble delta fragmentation)
+{
+  const fragmented = [
+    { seq: 1, ts: '2026-12-14T12:00:01Z', kind: 'model.text', data: { text: 'Scre' } },
+    { seq: 2, ts: '2026-12-14T12:00:02Z', kind: 'model.text', data: { text: 'eningDesk.swift ' } },
+    { seq: 3, ts: '2026-12-14T12:00:03Z', kind: 'model.text', data: { text: 'L220-235 ' } },
+    { seq: 4, ts: '2026-12-14T12:00:04Z', kind: 'model.text', data: { text: 'check ' } },
+    { seq: 5, ts: '2026-12-14T12:00:05Z', kind: 'model.text', data: { text: 'done.', modelTiming: { durationMs: 800, model: 'gemini-4-neon-medium' } } },
+    { seq: 6, ts: '2026-12-14T12:00:06Z', kind: 'tool.call', data: { callId: 'c1', name: 'read_file', arguments: { path: 'ScreeningDesk.swift' } } },
+    { seq: 7, ts: '2026-12-14T12:00:07Z', kind: 'model.text', data: { text: 'Next block ' } },
+    { seq: 8, ts: '2026-12-14T12:00:08Z', kind: 'model.text', data: { text: 'after tool.' } },
+  ];
+  const coalesced = coalesceLiveJournalEntries(fragmented);
+  assert.equal(coalesced.length, 3, '5 consecutive model.text + tool.call + 2 model.text must coalesce into 3 entries');
+  assert.equal(coalesced[0].kind, 'model.text');
+  assert.equal(coalesced[0].data.text, 'ScreeningDesk.swift L220-235 check done.');
+  assert.equal(coalesced[0].data.modelTiming.durationMs, 800);
+  assert.equal(coalesced[1].kind, 'tool.call');
+  assert.equal(coalesced[2].data.text, 'Next block after tool.');
+
+  const view = buildTaskJournalStreamView({ taskId: 't-agy-1', status: 'running' }, fragmented);
+  assert.equal(view.stepCount, 3, 'Rendered journal stream must count coalesced steps rather than delta chunks');
+  assert.equal((view.rowsHtml.match(/class="live-stream-text"/g) || []).length, 2, 'Fragmented deltas render as 2 unified Markdown text blocks around the tool call');
+}
 
 console.log('PASS: project-center-blackbox (Board Kanban/List/Dual-Scope/Ops, TaskDetailDrawer, Members Dual-Status, Graph SVG+HTML DAG & Dead-Producer)');

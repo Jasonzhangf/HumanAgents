@@ -264,6 +264,9 @@ pub(crate) async fn anthropic_codec_op(
         .post(&url)
         .header("content-type", "application/json")
         .header("anthropic-version", "2023-06-01");
+    if req.stream {
+        builder = builder.header("accept", "text/event-stream");
+    }
     // Do not set reqwest total-request `.timeout(...)` on SSE streams; guard headers + per-chunk idle separately.
     if !req.stream {
         builder = builder.timeout(header_timeout);
@@ -337,10 +340,13 @@ pub(crate) async fn anthropic_codec_op(
     let result = crate::read_sse(
         resp,
         req,
+        &first_response,
         |raw| {
-            let evt = serde_json::from_str(raw)
+            let evt: Value = serde_json::from_str(raw)
                 .map_err(|e| crate::stream_fold_op::invalid(e.to_string()))?;
-            if raw_anthropic_event_is_first_response(&evt) {
+            if evt.get("type").and_then(Value::as_str) == Some("ping") {
+                first_response.heartbeat();
+            } else if raw_anthropic_event_is_first_response(&evt) {
                 first_response.notify();
             }
             let events = acc.fold_sse_event(&evt, &wire_to_internal)?;
