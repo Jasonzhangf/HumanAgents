@@ -520,6 +520,16 @@ impl KernelRuntime {
                 })
             });
 
+            let downstream_awaits_upstream = s.stage != Some(TaskStage::Closed)
+                && (!s.status.is_terminal()
+                    || (s.status == TaskStatus::Failed
+                        && s.error.as_ref().is_some_and(|e| {
+                            matches!(
+                                e.code.as_str(),
+                                "upstream_dependency_unrecoverable_no_producer"
+                                    | "upstream_dependency_failed"
+                            )
+                        })));
             let mut has_unsatisfied_dep = has_live_non_reviewer_child;
             let mut waiting_reason: Option<String> = None;
             let mut dead_producer = false;
@@ -538,30 +548,34 @@ impl KernelRuntime {
                         let sat = p.readiness == DependencyReadiness::Satisfied;
                         let reason_str = wait_reason_label_zh(p.wait_reason).map(ToString::to_string);
                         dep_edges_meta.insert((dep_id.as_str(), tid), (sat, reason_str.clone()));
-                        if !sat {
-                            has_unsatisfied_dep = true;
-                            if waiting_reason.is_none() {
-                                waiting_reason = reason_str;
+                        if downstream_awaits_upstream {
+                            if !sat {
+                                has_unsatisfied_dep = true;
+                                if waiting_reason.is_none() {
+                                    waiting_reason = reason_str;
+                                }
                             }
-                        }
-                        if p.requires_explicit_failure_recovery {
-                            dead_producer = true;
-                            if recovery_owner.is_none() {
-                                if let Ok((_, owner)) =
-                                    resolve_dependency_recovery_owner(dep_snap, s)
-                                {
-                                    recovery_owner = Some(owner);
+                            if p.requires_explicit_failure_recovery {
+                                dead_producer = true;
+                                if recovery_owner.is_none() {
+                                    if let Ok((_, owner)) =
+                                        resolve_dependency_recovery_owner(dep_snap, s)
+                                    {
+                                        recovery_owner = Some(owner);
+                                    }
                                 }
                             }
                         }
                     }
                     Err(err) => {
-                        has_unsatisfied_dep = true;
-                        dead_producer = true;
                         let msg = format!("依赖状态异常：{err}");
                         dep_edges_meta.insert((dep_id.as_str(), tid), (false, Some(msg.clone())));
-                        if waiting_reason.is_none() {
-                            waiting_reason = Some(msg);
+                        if downstream_awaits_upstream {
+                            has_unsatisfied_dep = true;
+                            dead_producer = true;
+                            if waiting_reason.is_none() {
+                                waiting_reason = Some(msg);
+                            }
                         }
                     }
                 }

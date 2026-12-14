@@ -145,15 +145,27 @@ export function createPoolListRenderer(state) {
       </div>`;
     };
 
+    const renderInlineFeedback = (fb) => {
+      if (!fb || !fb.text) return '';
+      const palette = fb.kind === 'err'
+        ? 'background:rgba(239,68,68,0.12);border:1px solid rgba(248,113,113,0.45);color:#fca5a5;'
+        : (fb.kind === 'warn'
+          ? 'background:rgba(245,158,11,0.12);border:1px solid rgba(251,191,36,0.45);color:#fde68a;'
+          : (fb.kind === 'info'
+            ? 'background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.38);color:#93c5fd;'
+            : 'background:rgba(34,197,94,0.12);border:1px solid rgba(74,222,128,0.45);color:#86efac;'));
+      return `<div data-prov-inline-feedback="1" style="margin:2px 0;padding:7px 10px;border-radius:6px;font-size:12px;word-break:break-word;${palette}">${esc(fb.text)}</div>`;
+    };
+
     const renderProbeSaveFooter = (isEdit, backBtnHtml = '') => {
       const models = state.draft?.models || [];
-      return `<div class="ws-modal-footer" style="margin-top:2px;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+      return `${renderInlineFeedback(state.saveFeedback)}<div class="ws-modal-footer" style="margin-top:2px;justify-content:space-between;flex-wrap:wrap;gap:6px;">
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           ${backBtnHtml}
           ${models.length > 0 ? `<select id="prov-probe-model" class="ws-modal-input" style="width:auto;min-width:140px;padding:4px 8px;font-size:11.5px;">${models.map((m) => `<option value="${esc(m)}" ${(state.probeSelectedModel || models[0]) === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` : ''}
-          <button type="button" class="subtle-btn" id="prov-probe-btn" ${state.probeState?.running ? 'disabled' : ''}>${state.probeState?.running ? '探针检测中…' : '最小探针验证 (Probe)'}</button>
+          <button type="button" class="subtle-btn" id="prov-probe-btn" ${state.probeState?.running || state.saveBusy ? 'disabled' : ''}>${state.probeState?.running ? '探针检测中…' : '最小探针验证 (Probe)'}</button>
         </div>
-        <button type="button" class="send-btn" id="prov-save-btn">${isEdit ? '确认保存修改' : '确认添加到配置池'}</button>
+        <button type="button" class="send-btn" id="prov-save-btn" ${state.saveBusy ? 'disabled' : ''}>${state.saveBusy ? '保存中…' : (isEdit ? '确认保存修改' : '确认添加到配置池')}</button>
       </div>`;
     };
 
@@ -324,7 +336,8 @@ export function createPoolListRenderer(state) {
         <div class="prov-route-col-header muted"><span>作用域 / 角色</span><span>Provider ID</span><span>选用模型</span><span>思考档位</span></div>
         ${renderRouteRow('global', '全局默认', state.routingDraft.defaultProvider, state.routingDraft.defaultModel, false)}
         ${roleRowsHtml}
-        <div class="ws-modal-footer" style="margin-top:2px;"><button type="submit" class="send-btn">确认保存默认路由到 config.toml</button></div>
+        ${renderInlineFeedback(state.routingFeedback)}
+        <div class="ws-modal-footer" style="margin-top:2px;"><button type="submit" id="prov-defaults-save-btn" class="send-btn" ${state.routingSaveBusy ? 'disabled' : ''}>${state.routingSaveBusy ? '保存中…' : '确认保存默认路由到 config.toml'}</button></div>
       </form>
     `;
     return { bodyHtml, data, pool };

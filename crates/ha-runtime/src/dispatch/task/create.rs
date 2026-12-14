@@ -398,6 +398,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
 
         let dispatch_plan = evaluate_task_create_dispatch_plan(TaskCreateDispatchFacts {
             scope,
+            caller_is_shared_main_session: crate::KernelRuntime::is_shared_main_session_task(ctx.snap),
             task_kind_source: resolved_kind.source,
             delivery_mode,
             has_explicit_bug_ids: explicit_caller_has_bugs,
@@ -715,6 +716,45 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                     ));
                 }
                 None
+            }
+            ParentBindingPolicy::DetachedPeerFromSharedSession => {
+                if let Some(explicit_pid) = ctx
+                    .args
+                    .alias_trimmed(&["parentTaskId", "parent_task_id"])
+                    .filter(|pid| *pid != ctx.task_id)
+                {
+                    let (parent_proj, parent_is_shared) = {
+                        let st = ctx.rt.read_state();
+                        match st.tasks.get(explicit_pid) {
+                            Some(p) => (
+                                p.project_id.clone(),
+                                crate::KernelRuntime::is_shared_main_session_task(p),
+                            ),
+                            None => (None, false),
+                        }
+                    };
+                    if parent_is_shared {
+                        None
+                    } else {
+                        if let Some(parent_proj) = parent_proj {
+                            if !ha_types::is_global_project(&dispatch_proj)
+                                && !ha_types::is_global_project(&parent_proj)
+                                && ha_types::canonical_project_id(&parent_proj)
+                                    != ha_types::canonical_project_id(&dispatch_proj)
+                            {
+                                return Err(format_agent_error(
+                                    AgentErrorCode::CrossProjectAccessDenied,
+                                    &format!(
+                                        "跨项目封装红线：禁止将项目 `{dispatch_proj}` 的任务挂载到其他项目父任务 `{explicit_pid}`（{parent_proj}）之下。"
+                                    ),
+                                ));
+                            }
+                        }
+                        Some(explicit_pid.to_string())
+                    }
+                } else {
+                    None
+                }
             }
             ParentBindingPolicy::BindSameProjectParent => {
                 let pid = ctx

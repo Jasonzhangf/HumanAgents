@@ -1450,8 +1450,44 @@ impl KernelRuntime {
         ids
     }
 
+    pub(crate) fn live_delegated_peer_ids(&self, session_task_id: &str) -> Vec<String> {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let Some(session) = st.tasks.get(session_task_id) else {
+            return Vec::new();
+        };
+        if !Self::is_shared_main_session_task(session) {
+            return Vec::new();
+        }
+        let session_owner = ha_operators::fsm::effective_runtime_slot(session);
+        let session_proj = session
+            .project_id
+            .as_deref()
+            .map(ha_types::canonical_project_id);
+        let mut ids: Vec<String> = st
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.task_id != session_task_id
+                    && t.parent_task_id.is_none()
+                    && t.task_category.is_standard()
+                    && t.creator_id.as_deref() == Some(session_owner)
+                    && t.project_id.as_deref().map(ha_types::canonical_project_id) == session_proj
+                    && !matches!(t.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
+                    && (st.active.contains(&t.task_id)
+                        || st.queue.iter().any(|q| q == &t.task_id)
+                        || ha_operators::status_projection_op::classify_task_status(t.status)
+                            .is_non_terminal_live_child)
+            })
+            .map(|t| t.task_id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
         self.has_live_children(task_id)
+            || !self.live_delegated_peer_ids(task_id).is_empty()
             || !self.live_outgoing_ticket_ids(task_id).is_empty()
             || self.has_pending_timer(task_id)
     }

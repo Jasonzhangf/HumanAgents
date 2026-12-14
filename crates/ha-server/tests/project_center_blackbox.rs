@@ -421,6 +421,38 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         .unwrap()
         .snapshot;
 
+    let closed_stopped_hist = rt
+        .create_task(
+            TaskCreateInput {
+                title: "已取消的历史旧规划".into(),
+                directive: "已停止历史子任务，不再阻塞等待上游".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(leader_task.task_id.clone()),
+                creator_id: Some(implicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                subagent_role: Some(SubagentRole::Planner),
+                task_kind: Some(TaskKind::Search),
+                depends_on: vec![failed_upstream.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.store
+        .append(
+            &rt.store.journal_path(&closed_stopped_hist.task_id),
+            "task.closed",
+            BTreeMap::from([
+                ("outcome".into(), json!("stopped")),
+                ("closedBy".into(), json!(explicit.clone())),
+                ("summary".into(), json!("负责人确认取消该旧规划")),
+            ]),
+        )
+        .unwrap();
+
     // 7. Routine waiting task WITHOUT explicit human approval -> must NOT enter needsAttention!
     let routine_wait = rt
         .create_task(
@@ -600,7 +632,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     assert_eq!(root_goal["leader"], implicit);
     assert_eq!(root_goal["isActive"], true);
     assert_eq!(root_goal["doneNodes"], 2);
-    assert_eq!(root_goal["totalNodes"], 11);
+    assert_eq!(root_goal["totalNodes"], 12);
 
     // Unified Leader across Overview, Board, and Graph (primary active root agrees across all 3)
     let graph_leaders = center["graph"]["leaders"].as_array().unwrap();
@@ -650,8 +682,8 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     assert!(done_col.iter().any(|t| t["taskId"] == worker_stopped.task_id && t["terminalOutcome"] == "stopped"));
     assert_eq!(center["board"]["counts"]["done"], 3); // worker_done + worker_rich_deliverable + historical_root
     assert_eq!(center["board"]["counts"]["failed"], 1);
-    assert_eq!(center["board"]["counts"]["stopped"], 1);
-    assert_eq!(center["board"]["counts"]["ended"], 5);
+    assert_eq!(center["board"]["counts"]["stopped"], 2);
+    assert_eq!(center["board"]["counts"]["ended"], 6);
     let board_dead_item = center["board"]["columns"]["pending"]
         .as_array()
         .unwrap()
@@ -717,6 +749,18 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     assert_eq!(dead_node["deadProducer"], true);
     assert!(dead_node["recoveryOwner"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(dead_node["waitingReason"].as_str().is_some_and(|s| !s.is_empty()));
+    let closed_hist_node = nodes
+        .iter()
+        .find(|n| n["taskId"] == closed_stopped_hist.task_id)
+        .expect("closed_stopped_hist node in graph");
+    assert_eq!(
+        closed_hist_node["deadProducer"], false,
+        "closed+stopped historical task must NOT trigger false deadProducer alerts"
+    );
+    assert!(
+        closed_hist_node["waitingReason"].is_null(),
+        "closed+stopped historical task must NOT show waitingReason"
+    );
 
     // Verify ?rootTaskId= scoping & /api/query/project/center parity
     let scoped: Value = client
@@ -733,7 +777,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     assert_eq!(scoped["board"]["scope"], "task");
     assert_eq!(scoped["board"]["rootTaskId"], root_task.task_id);
     assert_eq!(scoped["board"]["leader"], implicit);
-    assert_eq!(scoped["board"]["counts"]["all"], 11);
+    assert_eq!(scoped["board"]["counts"]["all"], 12);
 
     let via_query: Value = client
         .get(format!(
@@ -746,7 +790,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         .json()
         .await
         .unwrap();
-    assert_eq!(via_query["board"]["counts"]["all"], 11);
+    assert_eq!(via_query["board"]["counts"]["all"], 12);
     assert_eq!(via_query["projectId"], proj_id);
 
     // Verify GET /api/system/ui-schema exposes projectCenterTabs & dual member statuses

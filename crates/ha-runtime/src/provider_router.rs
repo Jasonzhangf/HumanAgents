@@ -238,6 +238,7 @@ impl KernelRuntime {
             for (role, cfg) in subagent_defaults {
                 if cfg.provider.as_deref().map(str::trim).unwrap_or("").is_empty()
                     && cfg.model.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    && cfg.effort.as_deref().map(str::trim).unwrap_or("").is_empty()
                     && cfg.fallback_provider.as_deref().map(str::trim).unwrap_or("").is_empty()
                     && cfg.fallback_model.as_deref().map(str::trim).unwrap_or("").is_empty()
                 {

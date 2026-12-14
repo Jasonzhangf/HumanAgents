@@ -789,29 +789,51 @@ pub fn evaluate_dispatch_kind_admission_with_source_using_table(
         }
         TaskKindSourceVerdict::Reject(TaskKindRejectReason::ExplicitConflictsWithParentOrRole) => {
             let chosen = explicit_row.expect("conflict implies explicit row");
-            let expected_kind = match scope {
-                DispatchKindScope::ReadonlySubagent => role_default_kind,
-                DispatchKindScope::WorkerSubagent => inherited_parent_kind,
-                DispatchKindScope::TopLevel => None,
-            };
-            if chosen.task_kind.requires_plan_and_review()
-                && expected_kind.is_some_and(|pk| !pk.requires_plan_and_review())
-            {
-                return Err(format_agent_error(
-                    AgentErrorCode::SubticketRequiresEngineeringTicket,
-                    &format!(
-                        "[三层类别耦合拒绝] 派发类型冲突：显式 taskKind `{}`（{:?}）与父任务/角色类型 `{:?}` 冲突，禁止在轻量父任务或只读子角色下静默覆盖为工程类型。",
-                        chosen.wire_name, chosen.task_kind, expected_kind
-                    ),
-                ));
+            match scope {
+                DispatchKindScope::ReadonlySubagent => {
+                    if chosen.task_kind.requires_plan_and_review()
+                        && role_default_kind.is_some_and(|pk| !pk.requires_plan_and_review())
+                    {
+                        return Err(format_agent_error(
+                            AgentErrorCode::SubticketRequiresEngineeringTicket,
+                            &format!(
+                                "[三层类别耦合拒绝] 派发类型冲突：只读子角色（planner/reviewer/auditor）固定为只读 Search 类别，严禁传入工程类 taskKind `{}`（{:?}）；请省略 taskKind（自动按只读角色默认 Search）或显式传 `search`（此拒绝来自只读子角色本身，而非继承自父任务）。",
+                                chosen.wire_name, chosen.task_kind
+                            ),
+                        ));
+                    }
+                    Err(format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!(
+                            "只读子角色类型冲突：显式 taskKind `{}`（{:?}）与只读子角色默认类型 `{:?}` 冲突，请省略 taskKind 或显式传 `search`。",
+                            chosen.wire_name, chosen.task_kind, role_default_kind
+                        ),
+                    ))
+                }
+                DispatchKindScope::WorkerSubagent => {
+                    if chosen.task_kind.requires_plan_and_review()
+                        && inherited_parent_kind.is_some_and(|pk| !pk.requires_plan_and_review())
+                    {
+                        return Err(format_agent_error(
+                            AgentErrorCode::SubticketRequiresEngineeringTicket,
+                            &format!(
+                                "[三层类别耦合拒绝] 派发类型冲突：显式 taskKind `{}`（{:?}）与父任务类型 `{:?}` 冲突，禁止在轻量父任务下静默覆盖为工程类型。",
+                                chosen.wire_name, chosen.task_kind, inherited_parent_kind
+                            ),
+                        ));
+                    }
+                    Err(format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!(
+                            "派发类型冲突：显式 taskKind `{}`（{:?}）与父任务继承类型 `{:?}` 冲突，请省略 taskKind 继承或保持一致。",
+                            chosen.wire_name, chosen.task_kind, inherited_parent_kind
+                        ),
+                    ))
+                }
+                DispatchKindScope::TopLevel => {
+                    unreachable!("top-level scope has no parent/role kind conflict");
+                }
             }
-            Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "派发类型冲突：显式 taskKind `{}`（{:?}）与父任务/子角色继承类型 `{:?}` 冲突，请省略 taskKind 继承或保持一致。",
-                    chosen.wire_name, chosen.task_kind, expected_kind
-                ),
-            ))
         }
         TaskKindSourceVerdict::Reject(TaskKindRejectReason::WorkerMissingParentAndKind) => {
             Err(format_agent_error(
@@ -1241,12 +1263,14 @@ pub enum DispatchTicketBindingPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParentBindingPolicy {
     ForbiddenOnCrossProject,
+    DetachedPeerFromSharedSession,
     BindSameProjectParent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionOwnerRule {
     pub scope: DispatchScopeKind,
+    pub caller_is_shared_main_session: Option<bool>,
     pub has_explicit_ticket: Option<bool>,
     pub has_explicit_bug_ids: Option<bool>,
     pub has_inheritable_parent_ticket: Option<bool>,
@@ -1259,6 +1283,7 @@ pub struct ExecutionOwnerRule {
 pub const EXECUTION_OWNER_TABLE: &[ExecutionOwnerRule] = &[
     ExecutionOwnerRule {
         scope: DispatchScopeKind::CrossProjectToExplicit,
+        caller_is_shared_main_session: None,
         has_explicit_ticket: Some(true),
         has_explicit_bug_ids: None,
         has_inheritable_parent_ticket: None,
@@ -1268,6 +1293,7 @@ pub const EXECUTION_OWNER_TABLE: &[ExecutionOwnerRule] = &[
     },
     ExecutionOwnerRule {
         scope: DispatchScopeKind::CrossProjectToExplicit,
+        caller_is_shared_main_session: None,
         has_explicit_ticket: Some(false),
         has_explicit_bug_ids: None,
         has_inheritable_parent_ticket: None,
@@ -1277,6 +1303,17 @@ pub const EXECUTION_OWNER_TABLE: &[ExecutionOwnerRule] = &[
     },
     ExecutionOwnerRule {
         scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(true),
+        has_explicit_ticket: Some(true),
+        has_explicit_bug_ids: None,
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::BindExistingInboundTicket,
+        parent_binding: ParentBindingPolicy::DetachedPeerFromSharedSession,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(false),
         has_explicit_ticket: Some(true),
         has_explicit_bug_ids: None,
         has_inheritable_parent_ticket: None,
@@ -1286,6 +1323,17 @@ pub const EXECUTION_OWNER_TABLE: &[ExecutionOwnerRule] = &[
     },
     ExecutionOwnerRule {
         scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(true),
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: Some(false),
+        has_inheritable_parent_ticket: Some(true),
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::InheritActiveParentTicket,
+        parent_binding: ParentBindingPolicy::DetachedPeerFromSharedSession,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(false),
         has_explicit_ticket: Some(false),
         has_explicit_bug_ids: Some(false),
         has_inheritable_parent_ticket: Some(true),
@@ -1295,6 +1343,17 @@ pub const EXECUTION_OWNER_TABLE: &[ExecutionOwnerRule] = &[
     },
     ExecutionOwnerRule {
         scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(true),
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: Some(false),
+        has_inheritable_parent_ticket: Some(false),
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::NoTicket,
+        parent_binding: ParentBindingPolicy::DetachedPeerFromSharedSession,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(false),
         has_explicit_ticket: Some(false),
         has_explicit_bug_ids: Some(false),
         has_inheritable_parent_ticket: Some(false),
@@ -1304,6 +1363,17 @@ pub const EXECUTION_OWNER_TABLE: &[ExecutionOwnerRule] = &[
     },
     ExecutionOwnerRule {
         scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(true),
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: Some(true),
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::NoTicket,
+        parent_binding: ParentBindingPolicy::DetachedPeerFromSharedSession,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(false),
         has_explicit_ticket: Some(false),
         has_explicit_bug_ids: Some(true),
         has_inheritable_parent_ticket: None,
@@ -1313,6 +1383,7 @@ pub const EXECUTION_OWNER_TABLE: &[ExecutionOwnerRule] = &[
     },
     ExecutionOwnerRule {
         scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        caller_is_shared_main_session: None,
         has_explicit_ticket: None,
         has_explicit_bug_ids: None,
         has_inheritable_parent_ticket: None,
@@ -1322,6 +1393,7 @@ pub const EXECUTION_OWNER_TABLE: &[ExecutionOwnerRule] = &[
     },
     ExecutionOwnerRule {
         scope: DispatchScopeKind::SameProjectWorkerSubagent,
+        caller_is_shared_main_session: None,
         has_explicit_ticket: None,
         has_explicit_bug_ids: None,
         has_inheritable_parent_ticket: None,
@@ -1529,6 +1601,7 @@ pub const START_CONDITION_TABLE: &[StartConditionRule] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskCreateDispatchFacts {
     pub scope: DispatchScopeKind,
+    pub caller_is_shared_main_session: bool,
     pub task_kind_source: TaskKindSource,
     pub delivery_mode: DispatchDeliveryMode,
     pub has_explicit_bug_ids: bool,
@@ -1658,6 +1731,10 @@ pub fn evaluate_task_create_dispatch_plan_with_tables(
 
     let owner_row = appsdk_table_engine::find_rule(tables.execution_owner_rules, |r| {
         r.scope == facts.scope
+            && opt_eq(
+                r.caller_is_shared_main_session,
+                facts.caller_is_shared_main_session,
+            )
             && opt_eq(r.has_explicit_ticket, facts.has_explicit_ticket)
             && opt_eq(r.has_explicit_bug_ids, facts.has_explicit_bug_ids)
             && opt_eq(
@@ -2529,41 +2606,52 @@ mod tests {
                                                     for deferred in [false, true] {
                                                         for has_reusable_implicit_for_ticket in [false, true] {
                                                             for has_dependencies in [false, true] {
-                                                                let facts = TaskCreateDispatchFacts {
-                                                                    scope,
-                                                                    task_kind_source: TaskKindSource::ExplicitTaskKind,
-                                                                    delivery_mode: mode,
-                                                                    has_explicit_bug_ids,
-                                                                    has_explicit_ticket,
-                                                                    has_inheritable_parent_ticket,
-                                                                    has_explicit_worktree_cwd,
-                                                                    has_parent_worktree_cwd,
-                                                                    has_requested_write_scope,
-                                                                    role_has_configured_provider,
-                                                                    has_explicit_provider_id,
-                                                                    has_live_steer_target,
-                                                                    deferred,
-                                                                    has_reusable_implicit_for_ticket,
-                                                                    has_dependencies,
-                                                                };
-                                                                let plan = evaluate_task_create_dispatch_plan(facts)
-                                                                    .unwrap_or_else(|e| panic!("facts {facts:?} failed: {e}"));
-                                                                if scope == DispatchScopeKind::CrossProjectToExplicit {
-                                                                    assert!(
-                                                                        matches!(
-                                                                            plan.dependency_policy,
-                                                                            DependencyPolicy::PreserveExplicit
-                                                                                | DependencyPolicy::PreserveAndAppendQueueOrder
-                                                                        ),
-                                                                        "cross-project delegation must preserve dependencies"
-                                                                    );
-                                                                }
-                                                                if scope == DispatchScopeKind::SameProjectWorkerSubagent
-                                                                    && !has_explicit_worktree_cwd
-                                                                    && has_parent_worktree_cwd
-                                                                {
-                                                                    assert_eq!(plan.workspace_source, WorkspaceSource::InheritParentWorktree);
-                                                                    assert_eq!(plan.write_scope_policy, WriteScopePolicy::KeepSoftHint);
+                                                                for caller_is_shared_main_session in [false, true] {
+                                                                    let facts = TaskCreateDispatchFacts {
+                                                                        scope,
+                                                                        caller_is_shared_main_session,
+                                                                        task_kind_source: TaskKindSource::ExplicitTaskKind,
+                                                                        delivery_mode: mode,
+                                                                        has_explicit_bug_ids,
+                                                                        has_explicit_ticket,
+                                                                        has_inheritable_parent_ticket,
+                                                                        has_explicit_worktree_cwd,
+                                                                        has_parent_worktree_cwd,
+                                                                        has_requested_write_scope,
+                                                                        role_has_configured_provider,
+                                                                        has_explicit_provider_id,
+                                                                        has_live_steer_target,
+                                                                        deferred,
+                                                                        has_reusable_implicit_for_ticket,
+                                                                        has_dependencies,
+                                                                    };
+                                                                    let plan = evaluate_task_create_dispatch_plan(facts)
+                                                                        .unwrap_or_else(|e| panic!("facts {facts:?} failed: {e}"));
+                                                                    if scope == DispatchScopeKind::SameProjectToImplicitLeader {
+                                                                        let expected_parent = if caller_is_shared_main_session {
+                                                                            ParentBindingPolicy::DetachedPeerFromSharedSession
+                                                                        } else {
+                                                                            ParentBindingPolicy::BindSameProjectParent
+                                                                        };
+                                                                        assert_eq!(plan.parent_binding, expected_parent);
+                                                                    }
+                                                                    if scope == DispatchScopeKind::CrossProjectToExplicit {
+                                                                        assert!(
+                                                                            matches!(
+                                                                                plan.dependency_policy,
+                                                                                DependencyPolicy::PreserveExplicit
+                                                                                    | DependencyPolicy::PreserveAndAppendQueueOrder
+                                                                            ),
+                                                                            "cross-project delegation must preserve dependencies"
+                                                                        );
+                                                                    }
+                                                                    if scope == DispatchScopeKind::SameProjectWorkerSubagent
+                                                                        && !has_explicit_worktree_cwd
+                                                                        && has_parent_worktree_cwd
+                                                                    {
+                                                                        assert_eq!(plan.workspace_source, WorkspaceSource::InheritParentWorktree);
+                                                                        assert_eq!(plan.write_scope_policy, WriteScopePolicy::KeepSoftHint);
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -2614,6 +2702,19 @@ mod tests {
             None,
         );
         assert!(reviewer_conflict.is_err());
+
+        // Read-only Planner under Coding parent with explicit "feature" -> rejected cleanly as readonly role conflict
+        let planner_feature_err = evaluate_dispatch_kind_admission_with_source(
+            Some("feature"),
+            None,
+            Some(SubagentRole::Planner),
+            Some(TaskKind::Coding),
+            None,
+        )
+        .unwrap_err();
+        assert!(planner_feature_err.contains("HA-ERR-GATE-002"));
+        assert!(planner_feature_err.contains("只读子角色"));
+        assert!(planner_feature_err.contains("而非继承自父任务"));
 
         // Matching explicit kind on Worker ("bug" -> TaskKind::Debug matches parent Debug) -> allowed
         let matching = evaluate_dispatch_kind_admission_with_source(
@@ -2669,6 +2770,7 @@ mod tests {
         };
         let facts = TaskCreateDispatchFacts {
             scope: DispatchScopeKind::CrossProjectToExplicit,
+            caller_is_shared_main_session: false,
             task_kind_source: TaskKindSource::ExplicitTaskKind,
             delivery_mode: DispatchDeliveryMode::Parallel,
             has_explicit_bug_ids: false,

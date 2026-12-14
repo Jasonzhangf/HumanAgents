@@ -360,10 +360,28 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .map(|t| t.task_id.clone())
             .collect();
 
+        let caller_is_shared_main = crate::KernelRuntime::is_shared_main_session_task(ctx.snap);
+        let caller_proj = ctx
+            .snap
+            .project_id
+            .as_deref()
+            .map(ha_types::canonical_project_id);
         let mut matched: Vec<ha_types::TaskSnapshot> = st
             .tasks
             .values()
-            .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(ctx.task_id))
+            .filter(|c| {
+                !c.archived
+                    && (c.parent_task_id.as_deref() == Some(ctx.task_id)
+                        || (caller_is_shared_main
+                            && c.task_id != ctx.task_id
+                            && c.parent_task_id.is_none()
+                            && c.task_category.is_standard()
+                            && c.creator_id.as_deref() == Some(ctx.holder)
+                            && c.project_id
+                                .as_deref()
+                                .map(ha_types::canonical_project_id)
+                                == caller_proj))
+            })
             .cloned()
             .collect();
         drop(st);

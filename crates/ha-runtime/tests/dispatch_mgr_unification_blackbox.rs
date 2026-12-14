@@ -784,6 +784,20 @@ async fn succeeded_awaiting_verified_waits_without_runtime_and_dead_producer_fai
             .any(|e| e.kind == "task.started"),
         "dead-producer failed task must never have started a Runtime"
     );
+    let manager_inputs = rt.store.replay(&rt.store.journal_path(&mgr_task.task_id));
+    assert!(
+        manager_inputs.iter().any(|e| {
+            e.kind == "task.input"
+                && e.data
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| {
+                        t.contains(&waiting_verified.task_id)
+                            && t.contains("上游依赖任务已终结且无后续事实生产者")
+                    })
+        }),
+        "dead-upstream failure MUST immediately wake the responsible manager via task.input instead of only emitting UI alerts"
+    );
 }
 
 #[test]
@@ -798,6 +812,7 @@ fn all_phase1_tables_explicitly_reject_rule_conflicts_via_appsdk_table_engine() 
     let dep_err = evaluate_task_create_dispatch_plan_with_tables(
         TaskCreateDispatchFacts {
             scope: DispatchScopeKind::CrossProjectToExplicit,
+            caller_is_shared_main_session: false,
             task_kind_source: TaskKindSource::ExplicitTaskKind,
             delivery_mode: DispatchDeliveryMode::Parallel,
             has_explicit_bug_ids: false,

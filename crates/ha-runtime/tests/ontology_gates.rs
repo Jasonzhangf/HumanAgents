@@ -6292,7 +6292,12 @@ async fn gate_local_bug_dispatch_preserves_ticketless_lineage_and_restart_respon
     let receipt: Value = serde_json::from_str(&created.output).unwrap();
     let child_id = receipt["taskId"].as_str().unwrap();
     let child = rt.get_task(child_id).unwrap().snapshot;
-    assert_eq!(child.parent_task_id.as_deref(), Some(parent_id));
+    assert!(
+        child.parent_task_id.is_none(),
+        "local dispatch from shared Explicit main session MUST produce a detached parallel root task instead of parenting under the persistent Explicit session: {:?}",
+        child.parent_task_id
+    );
+    assert_eq!(child.creator_id.as_deref(), Some(explicit.as_str()));
     assert_eq!(child.bug_ids, vec![bug.bug_id.clone()]);
     assert!(child.ticket_id.is_none());
     assert_eq!(child.agent_key.as_deref(), Some(ha_types::default_implicit_agent_for_project(project).as_str()));
@@ -6302,7 +6307,11 @@ async fn gate_local_bug_dispatch_preserves_ticketless_lineage_and_restart_respon
     let recovered = ha_runtime::KernelRuntime::new(config(), false);
     assert!(recovered.is_project_paused(project));
     assert_eq!(recovered.get_task(child_id).unwrap().snapshot.bug_ids, vec![bug.bug_id.clone()]);
-    assert_eq!(recovered.get_task(child_id).unwrap().snapshot.parent_task_id.as_deref(), Some(parent_id));
+    assert!(recovered.get_task(child_id).unwrap().snapshot.parent_task_id.is_none());
+    assert_eq!(
+        recovered.get_task(child_id).unwrap().snapshot.creator_id.as_deref(),
+        Some(explicit.as_str())
+    );
     let repeat = recovered.dispatch_bugs_to_explicit(&[bug.bug_id.clone()], "user").unwrap();
     let reused_id = repeat["dispatched"][0]["taskId"].as_str().unwrap();
     assert!([parent_id, child_id].contains(&reused_id));

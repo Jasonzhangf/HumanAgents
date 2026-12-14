@@ -365,9 +365,20 @@ impl KernelRuntime {
                             snap.title, snap.task_id, holder, status_label, detail
                         ),
                     }
-                } else {
+                } else if snap
+                    .parent_task_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_some()
+                {
                     format!(
                         "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请先调用 `task.close(outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 正式结束用户任务；\n2. `userReply` 必须按【结论摘要】【执行来龙去脉（说明谁承接执行、做了什么、审查/验证情况）】【核心结果与证据】【遗留问题与下一步】写全，严禁只回一句简短摘要。\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+                        snap.title, snap.task_id, holder, status_label, detail
+                    )
+                } else {
+                    format!(
+                        "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请先调用 `task.close(outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 完成本轮交付；\n2. `userReply` 必须按【结论摘要】【执行来龙去脉（说明谁承接执行、做了什么、审查/验证情况）】【核心结果与证据】【遗留问题与下一步】写全，严禁只回一句简短摘要。\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
                         snap.title, snap.task_id, holder, status_label, detail
                     )
                 };
@@ -1174,6 +1185,172 @@ mod tests {
             .expect("conclusion message must be written for task B");
         assert_eq!(conclusion_b.len(), 12_000, "compressed.result 12k deliverable must survive slim_cold_task_snapshot");
         assert_eq!(conclusion_b, long_b);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn detached_peer_outcome_wakes_closed_or_active_explicit_shared_session_idempotently() {
+        let dir = std::env::temp_dir()
+            .join(format!("ha-finalize-detached-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let proj_id = "proj-detached-wake".to_string();
+        let explicit_key = format!("{proj_id}:explicit");
+        let implicit_key = format!("{proj_id}:implicit");
+
+        // Closed/idle persistent Explicit main session
+        let exp_main = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "第一批需求".into(),
+                    directive: "处理需求".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let exp_tid = exp_main.task_id.clone();
+        task_close_op(&rt.store, &exp_tid, &explicit_key, &[], "succeeded", Some("idle"))
+            .unwrap();
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&exp_tid) {
+            rt.write_state().tasks.insert(exp_tid.clone(), rebuilt);
+        }
+
+        // Detached parallel Implicit peer #1 (failed while Explicit is closed)
+        let peer_fail = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "并行失败任务".into(),
+                    directive: "exec".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: None,
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&peer_fail.task_id),
+                "task.failed",
+                BTreeMap::from([
+                    ("code".into(), json!("sim_err")),
+                    ("message".into(), json!("模拟执行失败以验证结果回传唤醒")),
+                ]),
+            )
+            .unwrap();
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&peer_fail.task_id) {
+            rt.write_state().tasks.insert(peer_fail.task_id.clone(), rebuilt);
+        }
+        rt.finalize_turn(&peer_fail.task_id, None);
+        let exp_after_fail = rt.get_task(&exp_tid).unwrap().snapshot;
+        assert_ne!(
+            exp_after_fail.stage,
+            Some(ha_types::TaskStage::Closed),
+            "detached peer failure MUST reopen and wake closed shared Explicit main session"
+        );
+        let fail_notice_count = rt
+            .store
+            .replay(&rt.store.journal_path(&exp_tid))
+            .into_iter()
+            .filter(|e| {
+                e.kind == "task.input"
+                    && e.data
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| {
+                            t.contains(&peer_fail.task_id) && t.contains("你派发的并行任务")
+                        })
+            })
+            .count();
+        assert_eq!(fail_notice_count, 1);
+
+        // Detached parallel Implicit peer #2 (succeeds while Explicit is ACTIVE in state.active)
+        let peer_ok = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "并行成功任务".into(),
+                    directive: "exec".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: None,
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        commit_checkpoint(
+            &rt.store,
+            &peer_ok.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "并行交付已完成".into(),
+                turn_count: 1,
+                compressed: Some(CompressedCheckpoint {
+                    summary: "并行交付已完成".into(),
+                    purpose: Some("完成任务".into()),
+                    process: Some("done".into()),
+                    result: Some("全部验证通过".into()),
+                    key_facts: Vec::new(),
+                    artifacts: Vec::new(),
+                    file_changes: Vec::new(),
+                }),
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+        task_close_op(
+            &rt.store,
+            &peer_ok.task_id,
+            "admin",
+            &[],
+            "succeeded",
+            Some("并行交付已完成"),
+        )
+        .unwrap();
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&peer_ok.task_id) {
+            rt.write_state().tasks.insert(peer_ok.task_id.clone(), rebuilt);
+        }
+        rt.write_state().active.insert(exp_tid.clone());
+        rt.finalize_turn(&peer_ok.task_id, None);
+        let ok_notice_count = rt
+            .store
+            .replay(&rt.store.journal_path(&exp_tid))
+            .into_iter()
+            .filter(|e| {
+                e.kind == "task.input"
+                    && e.data
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| {
+                            t.contains(&peer_ok.task_id) && t.contains("你派发的并行任务")
+                        })
+            })
+            .count();
+        assert_eq!(
+            ok_notice_count, 1,
+            "detached peer outcome while Explicit is active MUST be recorded via task.input instead of dropped"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

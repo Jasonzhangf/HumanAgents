@@ -677,59 +677,65 @@ impl KernelRuntime {
                 std::borrow::Cow::Borrowed(holder)
             };
         let holder = routed_holder.as_ref();
-        let existing_busy_or_main: (bool, Option<(String, TaskStatus, bool)>) = {
+        let clean_event_id = delivery_event_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let (already_busy, main_task) = {
             let st = self.read_state();
             let already_busy = st.active.iter().chain(st.queue.iter()).any(|tid| {
                 st.tasks.get(tid).is_some_and(|t| {
                     ha_operators::fsm::effective_runtime_slot(t) == holder
                 })
             });
-            if already_busy {
-                (true, None)
-            } else {
-                let main_task = st
-                    .tasks
-                    .values()
-                    .filter(|t| {
-                        !t.archived
-                            && t.agent_key.as_deref() == Some(holder)
-                            && Self::is_shared_main_session_task(t)
-                    })
-                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                    .map(|t| {
-                        (
-                            t.task_id.clone(),
-                            t.status,
-                            t.stage == Some(TaskStage::Closed),
-                        )
-                    });
-                (false, main_task)
-            }
+            let main_task = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.agent_key.as_deref() == Some(holder)
+                        && Self::is_shared_main_session_task(t)
+                })
+                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                .map(|t| {
+                    (
+                        t.task_id.clone(),
+                        t.status,
+                        t.stage == Some(TaskStage::Closed),
+                    )
+                });
+            (already_busy, main_task)
         };
-        if existing_busy_or_main.0 {
-            return false;
-        }
-        if let Some((mtid, mstatus, mclosed)) = existing_busy_or_main.1 {
-            // Never append `task.input` onto a main session actively waiting/blocked on approval.
-            if !mclosed && matches!(mstatus, TaskStatus::Waiting | TaskStatus::Blocked) {
-                return false;
-            }
-            if let Some(event_id) = delivery_event_id.map(str::trim).filter(|id| !id.is_empty()) {
-                return match self.wake_task_with_correlated_input(
+        if let Some(event_id) = clean_event_id {
+            if let Some((mtid, mstatus, mclosed)) = main_task {
+                return match self.reuse_or_reopen_session_with_delivery_id(
                     &mtid,
+                    mstatus,
+                    mclosed,
+                    "派发任务结果通知",
                     wakeup_msg,
-                    reason,
                     None,
+                    &[],
+                    "派发结果回传",
                     "ticket_wakeup",
                     Some(event_id),
                 ) {
-                    Ok(true) => true,
-                    Ok(false) => self.enqueue_without_drain(&mtid).unwrap_or(false),
+                    Ok(_) => true,
                     Err(error) => {
-                        eprintln!("ERROR: failed to persist ticket holder delivery {event_id} for {mtid}: {error}");
+                        eprintln!(
+                            "ERROR: failed to persist ticket holder delivery {event_id} for {mtid}: {error}"
+                        );
                         false
                     }
                 };
+            }
+        }
+        if already_busy {
+            return false;
+        }
+        if let Some((mtid, mstatus, mclosed)) = main_task {
+            // Never append `task.input` onto a main session actively waiting/blocked on approval.
+            if !mclosed && matches!(mstatus, TaskStatus::Waiting | TaskStatus::Blocked) {
+                return false;
             }
             if mclosed
                 || matches!(
@@ -758,7 +764,7 @@ impl KernelRuntime {
             }
             return self.enqueue_without_drain(&mtid).unwrap_or(false);
         }
-        if let Some(event_id) = delivery_event_id.map(str::trim).filter(|id| !id.is_empty()) {
+        if let Some(event_id) = clean_event_id {
             let relay_id = format!(
                 "task-wakeup-{}",
                 event_id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>()
@@ -4032,6 +4038,34 @@ mod tests {
             .validate_provider_routing_with_probe(Some("codex-oauth"), &BTreeMap::new())
             .await;
         assert!(reject.is_err(), "unauthenticated codex-oauth must be rejected");
+
+        // Unhealthy enabled provider must NOT block saving routing edits (returns non-blocking warning instead),
+        // and effort-only role overrides must remain in memory alongside config.toml.
+        rt.record_provider_outcome("rcc-responses", false, 120, Some("deepseek-v4.1-flash"), Some("no credits"));
+        let mut sub_defaults = BTreeMap::new();
+        sub_defaults.insert(
+            "explicit".to_string(),
+            ha_config::SubagentDefaultConfig {
+                effort: Some("low".into()),
+                ..Default::default()
+            },
+        );
+        let warnings = rt
+            .validate_provider_routing_with_probe(Some("rcc-responses"), &sub_defaults)
+            .await
+            .expect("unhealthy enabled provider must warn rather than lock out routing save");
+        assert!(
+            warnings.iter().any(|w| w.contains("rcc-responses") && w.contains("no credits")),
+            "expected non-blocking warning for unhealthy provider, got {warnings:?}"
+        );
+        let updated_view = rt
+            .update_provider_defaults(Some("rcc-responses".into()), None, sub_defaults)
+            .expect("update_provider_defaults succeeds");
+        assert_eq!(
+            updated_view["subagentDefaults"]["explicit"]["effort"],
+            "low",
+            "effort-only role override must remain in memory"
+        );
 
         // Unauthenticated codex-oauth task must return explicit auth error instead of silently hijacking onto default
         let mut snap = rt

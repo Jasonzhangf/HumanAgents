@@ -182,7 +182,7 @@ export function hydrateProviderEditDraft(target, models) {
     promptMode: target.promptMode || (spec.kind === 'agy' ? 'humanagent' : ''),
     customSystemPrompt: target.customSystemPrompt || '',
     timeoutMs: target.timeoutMs,
-    firstResponseTimeoutMs: target.firstResponseTimeoutMs,
+    firstResponseTimeoutMs: target.firstResponseTimeoutMs ?? getProviderDefaultFirstResponseTimeoutMs(),
   };
 }
 

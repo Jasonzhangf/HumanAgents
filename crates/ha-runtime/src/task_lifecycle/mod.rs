@@ -516,29 +516,35 @@ impl KernelRuntime {
                     "recoveryOwner".into(),
                     Value::String(recovery_owner.clone()),
                 );
-                if let Err(error) = self.store.append(
+                let fail_entry = match self.store.append(
                     &self.store.journal_path(&blocked_tid),
                     "task.failed",
                     fm,
                 ) {
-                    eprintln!(
-                        "ERROR: could not persist upstream dependency failure for task {blocked_tid}; task remains queued for recovery: {error}"
-                    );
-                    dependency_write_failures.insert(blocked_tid.clone());
-                    self.broadcast_update(
-                        "task.updated",
-                        json!({
-                            "taskId": blocked_tid,
-                            "dependencyFailurePersistenceError": error.to_string(),
-                        }),
-                    );
-                    continue;
-                }
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        eprintln!(
+                            "ERROR: could not persist upstream dependency failure for task {blocked_tid}; task remains queued for recovery: {error}"
+                        );
+                        dependency_write_failures.insert(blocked_tid.clone());
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({
+                                "taskId": blocked_tid,
+                                "dependencyFailurePersistenceError": error.to_string(),
+                            }),
+                        );
+                        continue;
+                    }
+                };
+                let failure_event_id = Some(format!("{blocked_tid}:task.failed:{}", fail_entry.seq));
+                let mut rebuilt_failed: Option<TaskSnapshot> = None;
                 {
                     let mut st = self.write_state();
                     st.queue.retain(|id| id != &blocked_tid);
                     st.pending_requeue.remove(&blocked_tid);
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(&blocked_tid) {
+                        rebuilt_failed = Some(rebuilt.clone());
                         st.tasks.insert(blocked_tid.clone(), rebuilt);
                     }
                 }
@@ -552,6 +558,109 @@ impl KernelRuntime {
                     }),
                 );
                 self.notify_dag_reevaluation(&blocked_tid, "upstream_dep_failed");
+                if let Some(failed_snap) = rebuilt_failed {
+                    self.dispatch_table_driven_outcome_notification(&failed_snap);
+                    if failed_snap
+                        .parent_task_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                    {
+                        let notice = format!(
+                            "[死上游依赖失败 · 需恢复处理] 下游任务「{}」（{}）因前置依赖（{}）已终结且无法继续推进，已显式标为失败。\n详情：{reason}",
+                            failed_snap.title,
+                            blocked_tid,
+                            failed_deps.join(", ")
+                        );
+                        if matches!(
+                            ha_types::ConsoleAgentRole::from_agent_key(&recovery_owner),
+                            ha_types::ConsoleAgentRole::Explicit
+                                | ha_types::ConsoleAgentRole::Ceo
+                        ) {
+                            if failed_snap.creator_id.as_deref().map(str::trim)
+                                != Some(recovery_owner.as_str())
+                            {
+                                let _ = self.wake_idle_ticket_holder_for_delivery(
+                                    &recovery_owner,
+                                    failed_snap.project_id.as_deref(),
+                                    code,
+                                    &notice,
+                                    failure_event_id.as_deref(),
+                                );
+                            }
+                        } else {
+                            let target_proj = failed_snap
+                                .project_id
+                                .as_deref()
+                                .map(ha_types::canonical_project_id);
+                            let mgr_tid = {
+                                let st = self.read_state();
+                                let from_dep_parent = failed_deps.iter().find_map(|dep_id| {
+                                    st.tasks
+                                        .get(dep_id)
+                                        .and_then(|dep| dep.parent_task_id.as_deref())
+                                        .and_then(|pid| st.tasks.get(pid))
+                                        .filter(|p| {
+                                            !p.archived
+                                                && p.stage != Some(TaskStage::Closed)
+                                                && (p.agent_key.as_deref()
+                                                    == Some(recovery_owner.as_str())
+                                                    || p.current_owner.as_deref()
+                                                        == Some(recovery_owner.as_str()))
+                                        })
+                                        .map(|p| p.task_id.clone())
+                                });
+                                from_dep_parent.or_else(|| {
+                                    st.tasks
+                                        .values()
+                                        .filter(|t| {
+                                            !t.archived
+                                                && t.task_id != blocked_tid
+                                                && t.stage != Some(TaskStage::Closed)
+                                                && t.parent_task_id.is_none()
+                                                && t.subagent_role.is_none()
+                                                && t.project_id
+                                                    .as_deref()
+                                                    .map(ha_types::canonical_project_id)
+                                                    == target_proj
+                                                && (t.agent_key.as_deref()
+                                                    == Some(recovery_owner.as_str())
+                                                    || t.current_owner.as_deref()
+                                                        == Some(recovery_owner.as_str()))
+                                        })
+                                        .max_by(|a, b| {
+                                            a.updated_at
+                                                .cmp(&b.updated_at)
+                                                .then_with(|| a.task_id.cmp(&b.task_id))
+                                        })
+                                        .map(|t| t.task_id.clone())
+                                })
+                            };
+                            if let Some(ref tid) = mgr_tid {
+                                let progress = format!(
+                                    "下游任务 {blocked_tid} 因死上游失败，等待恢复处理"
+                                );
+                                let _ = self.wake_task_with_correlated_input(
+                                    tid,
+                                    &notice,
+                                    code,
+                                    Some(&progress),
+                                    "framework_watchdog",
+                                    failure_event_id.as_deref(),
+                                );
+                            } else {
+                                let _ = self.wake_idle_ticket_holder_for_delivery(
+                                    &recovery_owner,
+                                    failed_snap.project_id.as_deref(),
+                                    code,
+                                    &notice,
+                                    failure_event_id.as_deref(),
+                                );
+                            }
+                        }
+                    }
+                }
             }
             if had_failed_dependency_blocks {
                 // Retry the queue scan after persisting or deferring dependency failures.

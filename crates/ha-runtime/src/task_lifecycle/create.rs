@@ -310,6 +310,7 @@ impl KernelRuntime {
                 .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
         }
 
+        let mut was_reopened = false;
         let coalesced_note = format!("[{banner_tag} · {title}]\n{directive}");
         if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
             // Race-free single consumption serialized by `JsonlStore::cas_task_transition`
@@ -373,6 +374,7 @@ impl KernelRuntime {
                             .tasks
                             .insert(existing_tid.to_string(), snap_after_input);
                         if need_reopen {
+                            was_reopened = true;
                             let mut reopen_data = BTreeMap::new();
                             reopen_data
                                 .insert("reason".into(), Value::String(banner_tag.to_string()));
@@ -411,6 +413,7 @@ impl KernelRuntime {
                     TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
                 )
             {
+                was_reopened = true;
                 let mut reopen_data = BTreeMap::new();
                 reopen_data.insert("reason".into(), Value::String(banner_tag.to_string()));
                 self.store.append(
@@ -446,6 +449,23 @@ impl KernelRuntime {
             });
             if !already_has_active_tkt {
                 meta_upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
+            }
+        }
+        if was_reopened
+            && spec.is_human_origin
+            && self
+                .read_state()
+                .tasks
+                .get(existing_tid)
+                .is_some_and(Self::is_shared_main_session_task)
+        {
+            let clean_title = title.trim();
+            if !clean_title.is_empty() && clean_title != "新任务" {
+                meta_upd.insert("title".into(), Value::String(clean_title.to_string()));
+            }
+            let clean_dir = directive.trim();
+            if !clean_dir.is_empty() {
+                meta_upd.insert("directive".into(), Value::String(clean_dir.to_string()));
             }
         }
         if !meta_upd.is_empty() {

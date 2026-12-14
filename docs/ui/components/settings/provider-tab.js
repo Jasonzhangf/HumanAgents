@@ -35,6 +35,10 @@ function createProviderState(shared, { modal, renderModal, onChanged, stopOAuthP
     discoverNote: '',
     showHeaders: false,
     routingDraft: null,
+    saveBusy: false,
+    saveFeedback: null,
+    routingSaveBusy: false,
+    routingFeedback: null,
     makeEmptyDraft: makeEmptyProviderDraft,
     headersArrayToMap: (arr) => {
       const out = {};

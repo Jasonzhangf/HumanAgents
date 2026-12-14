@@ -101,6 +101,8 @@ export function createRoleDefaultsBinder(state) {
         state.probeState = null;
         state.discoverNote = '';
         state.showHeaders = state.draft.headers.length > 0;
+        state.saveBusy = false;
+        state.saveFeedback = null;
         shared.feedbackText = '';
         await renderModal(result.data);
         if (spec.supportsOAuth && target.oauthStatus?.authorized) {
@@ -164,6 +166,7 @@ export function createRoleDefaultsBinder(state) {
 
     modal.querySelectorAll('[data-route-prov]').forEach((sel) => {
       sel.addEventListener('change', () => {
+        state.routingFeedback = null;
         const slot = sel.getAttribute('data-route-prov');
         const val = sel.value;
         if (!state.routingDraft) return;
@@ -188,6 +191,7 @@ export function createRoleDefaultsBinder(state) {
 
     modal.querySelectorAll('[data-route-model]').forEach((sel) => {
       sel.addEventListener('change', () => {
+        state.routingFeedback = null;
         const slot = sel.getAttribute('data-route-model');
         if (!state.routingDraft) return;
         if (slot === 'global') state.routingDraft.defaultModel = sel.value;
@@ -197,6 +201,7 @@ export function createRoleDefaultsBinder(state) {
 
     modal.querySelectorAll('[data-route-effort]').forEach((sel) => {
       sel.addEventListener('change', () => {
+        state.routingFeedback = null;
         const slot = sel.getAttribute('data-route-effort');
         if (state.routingDraft?.[slot]) state.routingDraft[slot].effort = sel.value;
       });
@@ -204,6 +209,7 @@ export function createRoleDefaultsBinder(state) {
 
     modal.querySelectorAll('[data-route-fb-prov]').forEach((sel) => {
       sel.addEventListener('change', () => {
+        state.routingFeedback = null;
         const slot = sel.getAttribute('data-route-fb-prov');
         if (!state.routingDraft?.[slot]) return;
         state.routingDraft[slot].fallbackProvider = sel.value;
@@ -219,6 +225,7 @@ export function createRoleDefaultsBinder(state) {
 
     modal.querySelectorAll('[data-route-fb-model]').forEach((sel) => {
       sel.addEventListener('change', () => {
+        state.routingFeedback = null;
         const slot = sel.getAttribute('data-route-fb-model');
         if (state.routingDraft?.[slot]) state.routingDraft[slot].fallbackModel = sel.value;
       });
@@ -226,7 +233,7 @@ export function createRoleDefaultsBinder(state) {
 
     document.getElementById('prov-defaults-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      if (!state.routingDraft) return;
+      if (!state.routingDraft || state.routingSaveBusy) return;
       const cleanSlot = (slot) => {
         const out = {};
         if (slot?.provider) out.provider = slot.provider;
@@ -243,6 +250,9 @@ export function createRoleDefaultsBinder(state) {
       for (const { key } of PROVIDER_ROLE_SLOT_TABLE) {
         subagentDefaults[key] = cleanSlot(state.routingDraft[key]);
       }
+      state.routingSaveBusy = true;
+      state.routingFeedback = { kind: 'info', text: '正在保存默认路由到 config.toml…' };
+      await renderModal(result.data);
       try {
         const next = await apiClient.updateProviderDefaults({
           defaultProvider: state.routingDraft.defaultProvider || '',
@@ -250,12 +260,25 @@ export function createRoleDefaultsBinder(state) {
           subagentDefaults,
         });
         state.routingDraft = null;
-        shared.feedbackText = '✓ 已保存全局默认与子 Agent 角色路由（Provider + 模型）到 config.toml。';
+        state.routingSaveBusy = false;
+        const warnings = Array.isArray(next?.warnings) ? next.warnings.filter(Boolean) : [];
+        if (warnings.length > 0) {
+          const msg = `✓ 已保存默认与角色路由到 config.toml（提示：${warnings.join('；')}）`;
+          state.routingFeedback = { kind: 'warn', text: msg };
+          shared.feedbackText = msg;
+        } else {
+          const msg = '✓ 已保存全局默认与子 Agent 角色路由（Provider + 模型）到 config.toml。';
+          state.routingFeedback = { kind: 'ok', text: msg };
+          shared.feedbackText = msg;
+        }
         await renderModal(next);
         await onChanged?.();
       } catch (err) {
-        shared.feedbackText = `保存路由失败：${err?.message || err}`;
-        await renderModal(null);
+        state.routingSaveBusy = false;
+        const msg = `保存路由失败：${err?.message || err}`;
+        state.routingFeedback = { kind: 'err', text: msg };
+        shared.feedbackText = msg;
+        await renderModal(result.data);
       }
     });
   };

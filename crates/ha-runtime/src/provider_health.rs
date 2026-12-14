@@ -218,7 +218,7 @@ impl KernelRuntime {
         self: &Arc<Self>,
         default_provider: Option<&str>,
         subagent_defaults: &BTreeMap<String, ha_config::SubagentDefaultConfig>,
-    ) -> Result<(), crate::KernelError> {
+    ) -> Result<Vec<String>, crate::KernelError> {
         let mut target_pids: Vec<String> = Vec::new();
         let mut push_pid = |raw: Option<&str>| {
             if let Some(p) = raw.map(str::trim).filter(|s| !s.is_empty()) {
@@ -237,43 +237,50 @@ impl KernelRuntime {
             }
         }
 
+        let mut warnings: Vec<String> = Vec::new();
+        let now = now_epoch_ms();
         for pid in target_pids {
-            let entry = {
+            let (entry, health_opt) = {
                 let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                st.provider_pool.get(&pid).cloned()
-            }
-            .ok_or_else(|| {
+                (
+                    st.provider_pool.get(&pid).cloned(),
+                    st.provider_health.get(&pid).cloned(),
+                )
+            };
+            let entry = entry.ok_or_else(|| {
                 crate::KernelError::Invalid(format!(
                     "路由 Provider `{pid}` 不在当前节点的 Provider Pool 中，无法生效。"
                 ))
             })?;
             if !entry.enabled {
                 return Err(crate::KernelError::Invalid(format!(
-                    "路由 Provider `{pid}` 已停用，请先启用并通过 Probe 后再设为路由目标。"
+                    "路由 Provider `{pid}` 已停用，请先启用后再设为路由目标。"
                 )));
             }
             if entry.kind == "codex-oauth" && self.load_codex_oauth_token(&entry.id).is_none() {
                 return Err(crate::KernelError::Invalid(format!(
-                    "路由 Provider `{pid}` (Codex OAuth / ChatGPT) 尚未完成认证，禁止生效；请先完成 OAuth 授权或改用 RCC。"
+                    "路由 Provider `{pid}` (Codex OAuth / ChatGPT) 尚未完成认证，禁止生效；请先完成 OAuth 授权或改用其他可用 Provider。"
                 )));
             }
-            if self.config.provider_mode != "fake" {
-                let health = self
-                    .probe_provider_health_now(&pid)
-                    .await
-                    .map_err(crate::KernelError::Invalid)?;
-                if health.last_success_at_ms.is_none() || health.consecutive_failures > 0 {
-                    let err_detail = health
+            if let Some(health) = health_opt {
+                let circuit_open = matches!(
+                    effective_circuit_state(&health, now),
+                    Ok(ha_operators::provider_health_op::CircuitState::Open)
+                );
+                if health.consecutive_failures > 0 || circuit_open {
+                    let detail = health
                         .last_error
                         .as_deref()
-                        .unwrap_or("probe failed");
-                    return Err(crate::KernelError::Invalid(format!(
-                        "路由 Provider `{pid}` 未通过 Probe 检测（{err_detail}），路由配置已拦截且未生效。"
-                    )));
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("最近探针或调用失败");
+                    warnings.push(format!(
+                        "Provider `{pid}` 当前健康检查存在异常（{detail}），已保存但建议检查或配置可用备用节点。"
+                    ));
                 }
             }
         }
-        Ok(())
+        Ok(warnings)
     }
 
     /// Executes a real minimal 1-message prompt probe (`"Reply with OK only."`) against
