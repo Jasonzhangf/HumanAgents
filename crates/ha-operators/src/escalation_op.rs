@@ -2,6 +2,7 @@ use ha_types::{
     default_explicit_agent_for_project, is_ceo_agent, is_global_project, project_id_from_agent_key,
     sibling_agent_key, ApprovalKind, ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY,
 };
+use routecodex_v3_fsm::{ordered, select};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
@@ -130,9 +131,9 @@ pub fn format_approval_notice(
     reason: &str,
     opts_suffix: &str,
 ) -> String {
-    let row = APPROVAL_NOTICE_TEMPLATE_TABLE
-        .iter()
-        .find(|r| r.requires_human == requires_human && &r.kind == kind)
+    let row = select(&APPROVAL_NOTICE_TEMPLATE_TABLE, |r| {
+        r.requires_human == requires_human && &r.kind == kind
+    })
         .expect("APPROVAL_NOTICE_TEMPLATE_TABLE must cover all (requires_human, ApprovalKind) pairs");
     format!(
         "{} {requester_label} → {approver_label}：任务「{task_title}」({task_id}) {}：{reason}{opts_suffix}",
@@ -243,29 +244,27 @@ pub fn normalize_manager_approver(candidate: &str, project_id: Option<&str>) -> 
         has_non_global_fallback_project: fallback_pid.is_some(),
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let action = MANAGER_APPROVER_NORMALIZATION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_human_literal, facts.is_human_literal)
-                && m(
-                    r.is_scoped_non_framework_agent,
-                    facts.is_scoped_non_framework_agent,
-                )
-                && m(
-                    r.candidate_is_explicit_or_ceo,
-                    facts.candidate_is_explicit_or_ceo,
-                )
-                && m(
-                    r.candidate_has_non_global_project,
-                    facts.candidate_has_non_global_project,
-                )
-                && m(
-                    r.has_non_global_fallback_project,
-                    facts.has_non_global_fallback_project,
-                )
-        })
+    let action = ordered(&MANAGER_APPROVER_NORMALIZATION_TABLE, |r| {
+        m(r.is_human_literal, facts.is_human_literal)
+            && m(
+                r.is_scoped_non_framework_agent,
+                facts.is_scoped_non_framework_agent,
+            )
+            && m(
+                r.candidate_is_explicit_or_ceo,
+                facts.candidate_is_explicit_or_ceo,
+            )
+            && m(
+                r.candidate_has_non_global_project,
+                facts.candidate_has_non_global_project,
+            )
+            && m(
+                r.has_non_global_fallback_project,
+                facts.has_non_global_fallback_project,
+            )
+    })
         .map(|r| r.action)
-        .unwrap_or(ManagerApproverAction::GlobalCeo);
+        .expect("MANAGER_APPROVER_NORMALIZATION_TABLE must cover every candidate");
 
     match action {
         ManagerApproverAction::KeepHuman => "human".to_string(),
@@ -379,35 +378,40 @@ pub fn resolve_lineage_return_target(
         .filter(|p| !p.is_empty())
         .map(default_explicit_agent_for_project);
 
-    for row in LINEAGE_RETURN_TARGET_TABLE {
-        let raw_opt: Option<&str> = match row.tier {
-            LineageReturnTierKind::LiveParentAgent => candidates.parent_agent_key,
-            LineageReturnTierKind::TicketIssuerAgent => candidates.ticket_issuer_key,
-            LineageReturnTierKind::TaskCreatorAgent => candidates.creator_id,
-            LineageReturnTierKind::OriginInitiatorAgent => candidates.origin_initiator_key,
-            LineageReturnTierKind::SameProjectExplicitAgent => proj_explicit.as_deref(),
-            LineageReturnTierKind::GlobalCeoFallback => return DEFAULT_CEO_AGENT_KEY.to_string(),
+    let candidate_for_tier = |tier: LineageReturnTierKind| match tier {
+        LineageReturnTierKind::LiveParentAgent => candidates.parent_agent_key,
+        LineageReturnTierKind::TicketIssuerAgent => candidates.ticket_issuer_key,
+        LineageReturnTierKind::TaskCreatorAgent => candidates.creator_id,
+        LineageReturnTierKind::OriginInitiatorAgent => candidates.origin_initiator_key,
+        LineageReturnTierKind::SameProjectExplicitAgent => proj_explicit.as_deref(),
+        LineageReturnTierKind::GlobalCeoFallback => None,
+    };
+    let row = ordered(&LINEAGE_RETURN_TARGET_TABLE, |row| {
+        if row.tier == LineageReturnTierKind::GlobalCeoFallback {
+            return true;
+        }
+        let Some(candidate) = candidate_for_tier(row.tier) else {
+            return false;
         };
-        let Some(raw) = raw_opt else {
-            continue;
-        };
-        let c = raw.trim();
-        if c.is_empty() || c == "user" || c == holder {
-            continue;
+        let candidate = candidate.trim();
+        !candidate.is_empty()
+            && candidate != "user"
+            && candidate != holder
+            && (registered_agents.contains(candidate)
+                || (row.allow_unregistered_explicit_or_ceo
+                    && matches!(
+                        ConsoleAgentRole::from_agent_key(candidate),
+                        ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+                    )))
+    })
+    .expect("LINEAGE_RETURN_TARGET_TABLE must include its terminal CEO row");
+    match candidate_for_tier(row.tier) {
+        Some(candidate) => candidate.trim().to_string(),
+        None if row.tier == LineageReturnTierKind::GlobalCeoFallback => {
+            DEFAULT_CEO_AGENT_KEY.to_string()
         }
-        if registered_agents.contains(c) {
-            return c.to_string();
-        }
-        if row.allow_unregistered_explicit_or_ceo
-            && matches!(
-                ConsoleAgentRole::from_agent_key(c),
-                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-            )
-        {
-            return c.to_string();
-        }
+        None => unreachable!("non-terminal lineage tier must have a candidate"),
     }
-    DEFAULT_CEO_AGENT_KEY.to_string()
 }
 
 /// Resolves the registered user-facing Explicit/CEO hub for a task (`origin` -> `<project>:explicit` -> `global:ceo`).
@@ -563,21 +567,19 @@ pub fn resolve_escalation_approver_decision(
         requester_is_explicit: requester_role == ConsoleAgentRole::Explicit,
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let rule = ESCALATION_APPROVER_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.agent_only, facts.agent_only)
-                && m(
-                    r.has_human_only_capability,
-                    facts.has_human_only_capability,
-                )
-                && m(r.requester_is_user_facing, facts.requester_is_user_facing)
-                && m(
-                    r.raw_approver_is_self_or_human,
-                    facts.raw_approver_is_self_or_human,
-                )
-                && m(r.requester_is_explicit, facts.requester_is_explicit)
-        })
+    let rule = select(&ESCALATION_APPROVER_DECISION_TABLE, |r| {
+        m(r.agent_only, facts.agent_only)
+            && m(
+                r.has_human_only_capability,
+                facts.has_human_only_capability,
+            )
+            && m(r.requester_is_user_facing, facts.requester_is_user_facing)
+            && m(
+                r.raw_approver_is_self_or_human,
+                facts.raw_approver_is_self_or_human,
+            )
+            && m(r.requester_is_explicit, facts.requester_is_explicit)
+    })
         .expect("ESCALATION_APPROVER_DECISION_TABLE must cover all boolean combinations");
 
     let resolved = match rule.source {
@@ -639,16 +641,14 @@ pub fn lookup_sandbox_triage_mode_hint(
     non_critical_paths_writable: bool,
 ) -> &'static str {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    SANDBOX_TRIAGE_HINT_TABLE
-        .iter()
-        .find(|r| {
-            m(
-                r.explicit_auto_approves_necessary_ops,
-                explicit_auto_approves_necessary_ops,
-            ) && m(r.non_critical_paths_writable, non_critical_paths_writable)
-        })
+    ordered(&SANDBOX_TRIAGE_HINT_TABLE, |r| {
+        m(
+            r.explicit_auto_approves_necessary_ops,
+            explicit_auto_approves_necessary_ops,
+        ) && m(r.non_critical_paths_writable, non_critical_paths_writable)
+    })
         .map(|r| r.hint)
-        .unwrap_or(SANDBOX_TRIAGE_HINT_TABLE[2].hint)
+        .expect("SANDBOX_TRIAGE_HINT_TABLE must cover every sandbox mode combination")
 }
 
 /// Extracts the root `tkt-...` identifier from arbitrary text (stripping any `.1`/`.2` sub-ticket suffix).
@@ -795,6 +795,18 @@ mod tests {
         assert!(!req_human);
         assert!(chain.contains(&exp));
         assert_eq!(chain.last().map(String::as_str), Some("human"));
+        assert_eq!(
+            resolve_escalation_approver_decision(
+                &imp,
+                ConsoleAgentRole::Implicit,
+                Some("proj-a"),
+                &approver,
+                true,
+                false,
+            ),
+            (exp, false),
+            "ask.agent must remain an internal Explicit handoff"
+        );
     }
 
     #[test]
@@ -811,6 +823,20 @@ mod tests {
             assert_eq!(approver, "human", "req_by={req_by} origin={origin} kind={kind:?}");
             assert!(req_human, "req_by={req_by} origin={origin} kind={kind:?}");
         }
+
+        let imp = default_implicit_agent_for_project("proj-a");
+        assert_eq!(
+            resolve_escalation_approver_decision(
+                &imp,
+                ConsoleAgentRole::Implicit,
+                Some("proj-a"),
+                &exp,
+                false,
+                true,
+            ),
+            ("human".to_string(), true),
+            "a human-only capability must override an internal approver candidate"
+        );
     }
 
     #[test]
@@ -853,6 +879,58 @@ mod tests {
         assert_eq!(
             resolve_lineage_return_target(&orphan_cands, &orphan_imp, &reg),
             DEFAULT_CEO_AGENT_KEY
+        );
+
+        let exp_b = default_explicit_agent_for_project("proj-b");
+        let unregistered_explicit = default_explicit_agent_for_project("proj-unregistered");
+        let all_registered: HashSet<String> = [
+            exp.clone(),
+            exp_b.clone(),
+            DEFAULT_CEO_AGENT_KEY.to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let competing_candidates = LineageReturnCandidates {
+            parent_agent_key: Some(&exp),
+            ticket_issuer_key: Some(&exp_b),
+            creator_id: Some(DEFAULT_CEO_AGENT_KEY),
+            origin_initiator_key: Some(&exp_b),
+            project_id: Some("proj-b"),
+        };
+        assert_eq!(
+            resolve_lineage_return_target(&competing_candidates, &imp, &all_registered),
+            exp,
+            "a registered live parent must keep priority over ticket issuer and creator"
+        );
+
+        let skipped_parent_candidates = LineageReturnCandidates {
+            parent_agent_key: Some(&unregistered_explicit),
+            ticket_issuer_key: Some(&exp_b),
+            creator_id: Some(&exp),
+            origin_initiator_key: None,
+            project_id: Some("proj-b"),
+        };
+        assert_eq!(
+            resolve_lineage_return_target(&skipped_parent_candidates, &imp, &all_registered),
+            exp_b,
+            "an ineligible parent must not displace the registered ticket issuer"
+        );
+
+        let unregistered_creator_candidates = LineageReturnCandidates {
+            parent_agent_key: None,
+            ticket_issuer_key: None,
+            creator_id: Some(&unregistered_explicit),
+            origin_initiator_key: None,
+            project_id: None,
+        };
+        assert_eq!(
+            resolve_lineage_return_target(
+                &unregistered_creator_candidates,
+                &imp,
+                &all_registered
+            ),
+            unregistered_explicit,
+            "the creator tier retains its explicit unregistered-agent exception"
         );
     }
 

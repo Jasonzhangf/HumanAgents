@@ -149,6 +149,10 @@ pub fn upsert_provider_in_config_toml(
     if let Some(t) = entry.timeout_ms.filter(|&x| x > 0) {
         sec.insert("timeoutMs".into(), Value::Number(t.into()));
     }
+    sec.insert(
+        "firstResponseTimeoutMs".into(),
+        Value::Number(entry.first_response_timeout_ms.into()),
+    );
 
     root.insert(sec_key, Value::Object(sec));
     write_config_toml_atomic(data_root, &root)?;

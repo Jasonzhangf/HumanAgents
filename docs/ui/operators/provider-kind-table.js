@@ -125,6 +125,8 @@ export function makeEmptyProviderDraft(kind = 'codex-oauth') {
     models: [],
     headers: [],
     customSystemPrompt: '',
+    timeoutMs: undefined,
+    firstResponseTimeoutMs: 30_000,
   };
 }
 
@@ -144,6 +146,8 @@ export function hydrateProviderEditDraft(target, models) {
     effort: target.effort || '',
     promptMode: target.promptMode || (spec.kind === 'agy' ? 'humanagent' : ''),
     customSystemPrompt: target.customSystemPrompt || '',
+    timeoutMs: target.timeoutMs,
+    firstResponseTimeoutMs: target.firstResponseTimeoutMs,
   };
 }
 
@@ -163,5 +167,15 @@ export function normalizeProviderSavePayload(draft, headersMap) {
     effort: draft.effort || undefined,
     promptMode: spec.kind === 'agy' ? (draft.promptMode || 'humanagent') : undefined,
     customSystemPrompt: spec.kind === 'agy' ? (String(draft.customSystemPrompt || '').trim() || undefined) : undefined,
+    timeoutMs: Number.isFinite(Number(draft.timeoutMs)) && Number(draft.timeoutMs) > 0
+      ? Number(draft.timeoutMs)
+      : undefined,
+    firstResponseTimeoutMs: draft.firstResponseTimeoutMs !== undefined
+      && draft.firstResponseTimeoutMs !== null
+      && draft.firstResponseTimeoutMs !== ''
+      && Number.isFinite(Number(draft.firstResponseTimeoutMs))
+      && Number(draft.firstResponseTimeoutMs) >= 0
+      ? Number(draft.firstResponseTimeoutMs)
+      : undefined,
   };
 }

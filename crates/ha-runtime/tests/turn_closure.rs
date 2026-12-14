@@ -85,6 +85,30 @@ async fn turn_return_never_settles_a_ticket_and_ticket_disposition_never_closes_
         let id = &task.task_id;
         rt.update_structured_ticket(&ticket.ticket_id, holder, None, Some(id), None)
             .unwrap();
+        if !rejected {
+            let missing_evidence = rt.resolve_or_reject_ticket(
+                &ticket.ticket_id,
+                holder,
+                false,
+                "ticket result without delivery evidence",
+            );
+            assert!(
+                missing_evidence.is_err(),
+                "Ticket resolution must require structured delivery evidence"
+            );
+            let unchanged = rt
+                .list_structured_tickets(Some("test"))
+                .into_iter()
+                .find(|t| t.ticket_id == ticket.ticket_id)
+                .unwrap();
+            assert_eq!(unchanged.status, ticket.status);
+            assert_eq!(unchanged.linked_task_id.as_deref(), Some(id.as_str()));
+        }
+        let delivery_outcome = if rejected {
+            "rejected"
+        } else {
+            "verified_delivered"
+        };
         let result = rt
             .handle_kernel_tool(
                 id,
@@ -96,6 +120,7 @@ async fn turn_return_never_settles_a_ticket_and_ticket_disposition_never_closes_
                     arguments: [
                         ("summary".into(), json!("turn summary")),
                         ("outcome".into(), json!(outcome)),
+                        ("deliveryOutcome".into(), json!(delivery_outcome)),
                     ]
                     .into(),
                 },

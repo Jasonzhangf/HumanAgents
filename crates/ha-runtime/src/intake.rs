@@ -133,11 +133,14 @@ impl KernelRuntime {
     /// it cannot acknowledge the FIFO item before the task accepts the answer.
     pub fn is_user_fifo_item_already_delivered(&self, agent_key: &str, prompt_id: &str) -> bool {
         let ev_id = Self::user_fifo_delivery_event_id(prompt_id);
+        let queued = self.peek_queued_prompt_by_id(prompt_id);
+        let target_id = queued.as_ref().and_then(|item| item.task_id.as_deref());
         let state = self.read_state();
         let task_receipt = state
             .tasks
             .values()
-            .find(|t| t.consumed_delivery_ids.iter().any(|x| x == &ev_id));
+            .find(|t| target_id.is_none_or(|id| id == t.task_id)
+                && t.consumed_delivery_ids.iter().any(|x| x == &ev_id));
         let chat_history = self.store.replay(&self.chat_path(Some(agent_key)));
         let chat_has_receipt = chat_history
             .iter()
@@ -156,12 +159,7 @@ impl KernelRuntime {
         }
         if let Some(chat_entry) = chat_has_receipt {
             let task_id = chat_entry.data.get("taskId").and_then(Value::as_str);
-            if task_id.is_some_and(|id| {
-                state
-                    .tasks
-                    .get(id)
-                    .is_some_and(|task| task.pending_approval.is_some())
-            }) {
+            if target_id.is_some() || task_id.is_some() {
                 return false;
             }
             return true;
@@ -196,6 +194,9 @@ impl KernelRuntime {
             )
             .await?
         };
+        if !self.is_user_fifo_item_already_delivered(&item.agent_key, &item.id) {
+            return Err(KernelError::Invalid(format!("queued prompt {} has no durable target receipt", item.id)));
+        }
         self.try_ack_queued_prompt_by_id(id)?;
         Ok(res)
     }
@@ -266,6 +267,10 @@ impl KernelRuntime {
                 .await;
             match delivered {
                 Ok(_) => {
+                    if !self.is_user_fifo_item_already_delivered(agent_key, &front.id) {
+                        eprintln!("[intake] FIFO queued prompt {} has no durable target receipt; keeping item un-acked", front.id);
+                        break;
+                    }
                     if let Err(ack_err) = self.try_ack_queued_prompt_by_id(&front.id) {
                         eprintln!(
                             "[intake] FIFO queued prompt {} delivered for {agent_key}, but queue write-off failed (protected against replay by {ev_id}): {ack_err}",
@@ -363,36 +368,19 @@ impl KernelRuntime {
                 ha_operators::fsm::TaskOp::AcceptHumanReply,
             )
         };
-        // Only auto-route an untargeted (`task_id == None`) chat message into approval resolution
-        // when there is UNAMBIGUOUSLY a single direct waiting task owned by `eff_agent` itself.
-        // When multiple approvals are pending or belong to background implicit/worker tasks,
-        // NEVER hijack the user's free-text chat: the Explicit/CEO agent must stay able to
-        // receive new instructions while pending approvals remain answerable via their card (`taskId`).
-        let waiting_tid = match task_id {
-            Some(tid) => Some(tid.to_string()),
-            None => {
-                let mut direct_waiting: Vec<String> = self
-                    .list_tasks_for_agent(Some(eff_agent))
-                    .into_iter()
-                    .filter(|t| {
-                        is_waiting_on_human(&t.snapshot)
-                            && t.snapshot.agent_key.as_deref() == Some(eff_agent)
-                    })
-                    .map(|t| t.snapshot.task_id)
-                    .collect();
-                if direct_waiting.len() == 1 {
-                    direct_waiting.pop()
-                } else {
-                    None
-                }
-            }
-        };
+        // Chat can answer an explicitly targeted question. Capability grants require
+        // an explicit approval operation, and untargeted chat never selects a waiting task.
+        let waiting_tid = task_id.map(str::to_string);
         if let Some(wtid) = waiting_tid {
             if self
                 .get_task(&wtid)
                 .map(|t| is_waiting_on_human(&t.snapshot))
                 .unwrap_or(false)
             {
+                if self.get_task(&wtid).is_some_and(|t| t.snapshot.pending_approval
+                    .as_ref().is_some_and(|approval| approval.kind == ha_types::ApprovalKind::Permission)) {
+                    return Err(KernelError::Invalid("权限申请须通过明确的授权操作处理".into()));
+                }
                 let already_projected = delivery_event_id
                     .map(str::trim)
                     .filter(|id| !id.is_empty())
@@ -414,33 +402,6 @@ impl KernelRuntime {
                         &images,
                         delivery_event_id,
                     )?;
-                }
-                let trimmed = text.trim();
-                let is_close_choice = matches!(
-                    trimmed,
-                    "暂停或关闭该任务"
-                        | "终止并关闭该任务"
-                        | "拒绝并关闭"
-                        | "取消并关闭"
-                        | "关闭该任务"
-                        | "暂停该任务"
-                );
-                if is_close_choice {
-                    let t = self
-                        .resolve_task_approval_with_images_and_delivery_id(
-                            &wtid,
-                            "reject",
-                            "human",
-                            Some(trimmed),
-                            Vec::new(),
-                            ha_types::ApprovalChannel::Human,
-                            delivery_event_id,
-                        )
-                        .await?
-                        .task;
-                    return Ok(
-                        json!({ "decision": { "kind": "closed", "taskId": wtid }, "task": t }),
-                    );
                 }
                 let t = self
                     .resolve_task_approval_with_images_and_delivery_id(

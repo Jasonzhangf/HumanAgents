@@ -5,7 +5,7 @@
 use crate::workspace::write_file_atomic;
 use crate::{KernelRuntime, OrchestrationGateway};
 use ha_operators::cluster_op::{
-    apply_cluster_envelope, apply_ticket_report, drain_outbox_for_peer, enqueue_outbox_item,
+    apply_cluster_envelope, apply_ticket_report, enqueue_outbox_item,
     evaluate_lease_timeout, promote_to_active_ceo, record_incoming_ticket_dispatch,
     refresh_peer_liveness, ClusterEnvelope, ClusterEnvelopeKind, ClusterNodeRole, ClusterState,
     ClusterTicketDispatch, ClusterTicketReport, CrossMachineTicketRecord, CrossMachineTicketStatus,

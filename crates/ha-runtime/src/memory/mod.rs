@@ -481,7 +481,7 @@ mod tests {
         let _ = rt
             .create_structured_ticket(
                 &proj_id,
-                "task",
+                "discussion",
                 "U2-A 封口收敛",
                 "仅单层封口",
                 None,

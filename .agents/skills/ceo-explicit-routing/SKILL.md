@@ -1,12 +1,12 @@
 ---
 name: ceo-explicit-routing
-description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本地新项目创建与跨项目 Ticket 路由规范（第一步必先调用 scope.status 核查 workspaces 列表，命中已有项目必须通过 ticket.create 路由，严禁先跑 shell 翻 ~/.humanagent/*.json）。
+description: CEO 与显式 Agent 的接单、项目核查与跨项目 Ticket 路由规范。
 ---
 
 # CEO & Explicit Routing Skill
 
-## 一、CEO 接单后的强制执行顺序（第一步必查已有项目）
-1. 第一步必调用 `scope.status()` 查看 `workspaces` 字段：核对当前系统里已注册的全部 Workspace 与项目（含每个项目的 `name`、`cwd`、`projectId`、`explicitAgentKey`）。严禁跑 `shell` 去 `cat ~/.humanagent/workspaces.json`。
+## 一、CEO 接单与路由
+1. 按当前请求核实目标项目和所需事实；读取已知 workspace 信息，只有缺失信息影响路由时才查询实时状态。
 2. 语义匹配已有项目：根据用户最新指令提到的项目名、仓库名、缩写或目录（含拼写误差），对照 `workspaces` 列表判断该任务是否属于某个已注册项目。
 3. 命中已有项目 → 必须路由给目标项目显式 Agent：
    - 先分类再调用 `ticket.create(projectId, title, kind, description, bugIds?)` 把任务完整转交到目标项目的显式 Agent（系统会自动唤醒 `<projectId>:explicit` 并切到该项目的 `cwd` 与隐式执行通道）：
@@ -17,13 +17,13 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
    - 直接调用 `workspace.create(cwd, name?, projectName?, createIfMissing?, machineId?, machineName?)` 注册项目并生成 `<projectId>:explicit`；如附带定时巡检需求，紧接着调用 `patrol.create(projectId, deliverToAgentKey="<projectId>:explicit", ...)`。
 5. 未命中任何已注册项目（纯全局跨项目任务）：
    - 简单问答直接回应；多步执行任务通过 `task.create(title, directive, taskKind, bugIds?)` 委派给全局隐式编排器 `global:implicit`（必填 `taskKind`：`simple`/`fast`/`search` 免挂单，`debug`/`dev`/`work` 须挂有效 `bugIds`）。
-6. 跟踪与验收：通过 `board.read`、`scope.status`、`ticket.list`、`checkpoint.read` 复核结果；验收工程类 Ticket 前必须核对内核写入的 `reviewReceipts`（Review 子单号、`verdict="ok"` 与独立 `.md` 审查报告），再决定 `ticket.resolve` 或 `ticket.reject`（完整状态流转见内置 Skill `internal-collaboration-ticket`）。
+6. 跟踪与验收：根据实际交付缺口读取对应任务或票据事实。复用有效回执；没有新事实或解除条件时不轮询。验收工程交付时检查当前版本有效的审查回执和报告，再按业务验收规则处理（见内置 Skill `internal-collaboration-ticket`）。
 
 ## 二、项目显式 Agent（Explicit）的执行顺序与合同转化规范
-1. **语义推测与澄清**：结合项目上下文与历史会话准确推测用户真实意图；凡遇到语义模糊、目标边界不明确或存在多种等价实现路径而拿不准时，**必须先通过 `ask.user` 向用户确认**，不得盲猜硬派。
+1. **语义判断与澄清**：结合项目上下文判断用户目标。只有缺失信息会改变授权、目标或验收，且无法从当前事实确定时，才通过 `ask.user` 澄清；实现路径选择由执行负责人决定。
 2. **用户意图 → 隐式 Agent 切实可用的 Action 合同（职责分工与写权限归属认知）**：
    - 简单问答或轻量只读核查可直接回应；涉及代码修改、多文件审计、构建验证或长程执行的目标，显式 Agent **严禁亲自下场改代码**，必须将用户输入转化为**给 `<projectId>:implicit` 的可执行合同**。
-   - **明确知道谁拥有写/执行权限**：本项目隔离工作树与代码写权限归属 `<projectId>:implicit` 及其下属 Worker。显式 Agent 本身不被工具沙箱卡死，但即便遇到权限边界或不应直接写入的场景，也**必须清楚 `<projectId>:implicit` 与 Worker 拥有完整写执行能力**，直接通过 `ticket.create` / `task.create` 派发给 `<projectId>:implicit` 执行，严禁卡死、严禁向 CEO（`global:ceo`）申请本项目写权限。
+   - **项目内执行责任**：显式 Agent 负责分类、必要建档和移交；项目 Implicit 是移交后该任务的唯一执行负责人。跨项目委托交给目标项目 Explicit。内部子任务使用 Task，不为同项目执行或审查创建合成 Ticket。
    - **直达人类审批而非转抛 CEO**：凡真正需要人类拍板、提供凭据/设备或授予宿主机权限的阻塞项，必须直接调用 `ask.user(question, options)` 呈报给人类用户（`human`），不得用 `ask.agent` 把人类审批转抛给 `global:ceo`。
    - 合同中必须包含**切实可用的 action items**（逐项写明：触发条件/目标、负责人、具体可执行动作、预期产物与完成证据），禁止只传递空泛口号。
 3. **巡检（Patrol）规范与独立巡检 Runtime**：
@@ -38,14 +38,14 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
 |---|---|---|---|
 | `CEO` / `Explicit`（显式 Agent） | 可读可写（无路径沙箱限制） | 全量常规工具 + 审批/人机交互（`ask.user`） | 仅靠提示词引导「只做规划、派发与验收，不亲自下场改代码」；工程实施一律派发给 `<projectId>:implicit`；真正需人类拍板直调 `ask.user` |
 | `Implicit`（隐式编排） | 可读可写 | 全量编排、读写、Shell 与子 Agent 派发 | 负责拆解并发 DAG，按「只读探索/规划 → Worker 写执行 → Reviewer 只读审查」推进交付 |
-| `Worker`（执行器） | 可读可写（默认全功能） | 全量读写、Shell、代码检索、网络、远端与浏览器工具（仅隐藏少数流程控制内部工具如 `task.create`/`ticket.create`/`ask.user`） | 一切写代码、改文件、构建、测试与提交的唯一执行者 |
+| `Worker`（执行器） | 可读可写（默认全功能） | 全量读写、Shell、代码检索、网络、远端与浏览器工具（仅隐藏少数流程控制内部工具如 `task.create`/`ticket.create`/`ask.user`） | 承担合同分配的工程执行工作；Implicit 仍负责本项目任务的整体执行决策 |
 | `Planner`（规划器） | 严格只读（设计如此） | 全量只读与 Shell 查证（无 `write_file`/`edit_file`） | 只负责产出机械执行计划；若 Planner 回报「自己只有只读权限」，这是预期设计而非故障——严禁给 Planner 申请写权限或当阻塞上报，写工作必须交由 `Implicit` → `Worker` 执行 |
 | `Reviewer` / `Auditor`（审查/审计） | 严格只读（设计如此） | 全量只读查证 + `review.write_report`（仅 Reviewer） | 只做独立审查/审计并落盘报告，严禁改业务代码；发现缺陷打回交 `Worker` 修复 |
 | `Memory`（记忆） | 只读源码 + 记忆提案 | 无工作区路径沙箱拦截 | 负责整理项目/跨项目记忆，不阻断主线交付 |
 
 1. **只有 Planner（以及 Reviewer/Auditor）要求严格只读；Worker 与其他执行角色全部可读可写且工具齐全**（仅隐藏少数控制流程的内部工具）。
 2. **Planner 报「只有只读权限」绝不是阻塞或缺陷**：显式 Agent 与 CEO 必须清楚 Planner 本来就是只读做计划的，所有写工作由 `Worker` 承担；收到此类回报时直接让 `<projectId>:implicit` 按计划派 `Worker` 执行，严禁卡死或向上级/人类申请写权限。
-3. **显式 Agent 派单时必须把只读与可写流程讲清楚**：发给 `<projectId>:implicit` 的合同中须明确区分只读阶段（探索/Planner 规划/Reviewer 审查）与可写阶段（Worker 实施与验证），不得把写代码任务误派给只读角色。
+3. **交付合同说明责任**：向 `<projectId>:implicit` 移交时说明目标、交付、验收与当前证据。由 Implicit 决定是否需要只读规划或独立审查，并安排写入责任。
 
 ## 5. 按 Scope 边界动态管理权限策略表（`policy.manage`）
 

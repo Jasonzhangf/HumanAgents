@@ -1,6 +1,6 @@
 use super::{ok_json, KernelToolCtx};
 use ha_operators::{
-    checkpoint_op::{commit_checkpoint, CommitCheckpointInput},
+    checkpoint_op::{commit_checkpoint_with_task_status, CommitCheckpointInput},
     fsm::object_coupling_table::TurnEndEffect,
     task_ops::task_close_with_delivery_op,
 };
@@ -139,7 +139,11 @@ impl crate::KernelRuntime {
         if !live_kids.is_empty() || !live_tickets.is_empty() {
             let mut parts = Vec::new();
             if !live_kids.is_empty() {
-                parts.push(format!("{} 个在途子任务（{}）", live_kids.len(), live_kids.join(", ")));
+                parts.push(format!(
+                    "{} 个在途子任务（{}）",
+                    live_kids.len(),
+                    live_kids.join(", ")
+                ));
             }
             if !live_tickets.is_empty() {
                 parts.push(format!(
@@ -290,6 +294,29 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
             ),
         ));
     }
+    let parent_task_id = ctx
+        .snap
+        .parent_task_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty());
+    let reviewed_delivery_version = ctx
+        .rt
+        .store
+        .replay(&ctx.rt.store.journal_path(ctx.task_id))
+        .into_iter()
+        .find(|event| event.kind == "task.created")
+        .and_then(|event| {
+            event
+                .data
+                .get("reviewedDeliveryVersion")
+                .and_then(Value::as_u64)
+        })
+        .ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::OperationFailed,
+                "review.write_report 无法读取 Reviewer 创建时持久化的被审交付版本。",
+            )
+        })?;
     let report_title = ctx.args.trimmed_or("title", ctx.snap.title.as_str());
     let reviews_dir = ctx.rt.config.data_root.join("reviews");
     std::fs::create_dir_all(&reviews_dir).map_err(|e| {
@@ -306,7 +333,13 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
         .unwrap_or(ctx.task_id);
     let safe_slug: String = slug_src
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let report_path = reviews_dir.join(format!("{safe_slug}-{}.md", ctx.task_id));
     let full_md = format!(
@@ -331,26 +364,26 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
         )
     })?;
     let abs_path = report_path.display().to_string();
-    let parent_task_id = ctx.snap.parent_task_id.as_deref().filter(|id| !id.trim().is_empty());
-    let reviewed_delivery_version = parent_task_id
-        .and_then(|parent_id| ctx.rt.store.rebuild_task_snapshot(parent_id))
-        .map(|parent| parent.delivery_version)
-        .ok_or_else(|| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::OperationFailed,
-                "review.write_report 无法读取被审任务的权威交付版本。",
-            )
-        })?;
     let mut ev_data = BTreeMap::new();
     ev_data.insert("reportPath".into(), Value::String(abs_path.clone()));
-    ev_data.insert("reviewedTaskId".into(), Value::String(parent_task_id.unwrap().to_string()));
-    ev_data.insert("reviewedDeliveryVersion".into(), Value::from(reviewed_delivery_version));
+    ev_data.insert(
+        "reviewedTaskId".into(),
+        Value::String(parent_task_id.unwrap().to_string()),
+    );
+    ev_data.insert(
+        "reviewedDeliveryVersion".into(),
+        Value::from(reviewed_delivery_version),
+    );
     if let Some(ref rtkt) = ctx.snap.ticket_id {
         ev_data.insert("reviewTicketId".into(), Value::String(rtkt.clone()));
     }
     ctx.rt
         .store
-        .append(&ctx.rt.store.journal_path(ctx.task_id), "review.report_written", ev_data)
+        .append(
+            &ctx.rt.store.journal_path(ctx.task_id),
+            "review.report_written",
+            ev_data,
+        )
         .map_err(|e| {
             ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::OperationFailed,
@@ -382,10 +415,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let mut verified_review_report_path: Option<String> = None;
     let mut reviewed_delivery_version: Option<u64> = None;
     if is_reviewer_turn && requires_review_report && outcome == "succeeded" {
-        let has_explicit_verdict = matches!(
-            explicit_verdict.as_deref(),
-            Some("ok" | "pass" | "passed" | "approved" | "approve" | "rejected" | "reject" | "failed" | "fail")
-        );
+        let has_explicit_verdict =
+            ha_operators::review_op::resolve_review_verdict(explicit_verdict.as_deref(), &outcome)?
+                .is_some();
         if !has_explicit_verdict {
             return Err(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::InvalidInput,
@@ -405,29 +437,46 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     "独立 Review 契约拒绝：严禁内联文本或引用无关文档代替审查报告！请先调用 review.write_report(content=\"...\") 生成独立 .md 审查报告文件，再在 turn.end 中传入 reportPath。",
                 )
             })?;
-        let rp = report_event.data.get("reportPath").and_then(Value::as_str).map(String::from).ok_or_else(|| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                "review.report_written 缺少报告路径。",
-            )
-        })?;
-        let reported_task_id = report_event.data.get("reviewedTaskId").and_then(Value::as_str);
-        reviewed_delivery_version = report_event.data.get("reviewedDeliveryVersion").and_then(Value::as_u64);
-        if reported_task_id != ctx.snap.parent_task_id.as_deref() || reviewed_delivery_version.is_none() {
+        let rp = report_event
+            .data
+            .get("reportPath")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                    "review.report_written 缺少报告路径。",
+                )
+            })?;
+        let reported_task_id = report_event
+            .data
+            .get("reviewedTaskId")
+            .and_then(Value::as_str);
+        reviewed_delivery_version = report_event
+            .data
+            .get("reviewedDeliveryVersion")
+            .and_then(Value::as_u64);
+        if reported_task_id != ctx.snap.parent_task_id.as_deref()
+            || reviewed_delivery_version.is_none()
+        {
             return Err(ha_operators::fsm::format_agent_error(
                 ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
                 "review.report_written 缺少与 Reviewer 父任务匹配的交付版本绑定。",
             ));
         }
-        if let Some(ref passed) = raw_report_path {
-            if passed.trim() != rp.trim() {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                    &format!(
-                        "独立 Review 契约拒绝：turn.end 传入的 reportPath（`{passed}`）与 review.write_report 实际生成的独立报告路径（`{rp}`）不一致。"
-                    ),
-                ));
-            }
+        let passed = raw_report_path.as_deref().ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须传入 review.write_report 返回的 reportPath。",
+            )
+        })?;
+        if passed.trim() != rp.trim() {
+            return Err(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                &format!(
+                    "独立 Review 契约拒绝：turn.end 传入的 reportPath（`{passed}`）与 review.write_report 实际生成的独立报告路径（`{rp}`）不一致。"
+                ),
+            ));
         }
         verified_review_report_path = Some(
             ha_operators::review_op::validate_review_report_file(&rp).map_err(|e| {
@@ -477,7 +526,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .is_some_and(|r| r.verdict != "ok");
         if rejected_rounds >= ha_types::MAX_REVIEW_REJECT_ROUNDS
             && latest_not_ok
-            && ctx.rt.task_requires_plan_and_review(ctx.task_id)
+            && ctx.rt.task_requires_plan_and_review(ctx.task_id)?
         {
             // Break Catch-22 deadlock: once the 2-round review rejection breaker has tripped,
             // task.create(worker/planner/reviewer) is forbidden, so turn.end MUST cleanly
@@ -511,6 +560,11 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
         || ctx.snap.subagent_role.is_some();
+    let turn_end_task_status = ha_operators::fsm::task_fsm_op::evaluate_turn_end_standby(
+        &outcome,
+        has_inflight,
+        ctx.snap.requires_manager_acceptance,
+    );
     ha_operators::fsm::evaluate_turn_end_conservation_table(
         ha_operators::fsm::TurnEndConservationFacts {
             should_rollback,
@@ -575,7 +629,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     )
                 })?;
         }
-        commit_checkpoint(
+        commit_checkpoint_with_task_status(
             journal,
             ctx.task_id,
             CommitCheckpointInput {
@@ -593,6 +647,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 }),
                 recovery_state: None,
             },
+            turn_end_task_status,
         )
         .map_err(|e| {
             ha_operators::fsm::format_agent_error(
@@ -656,6 +711,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 })?;
             actual_returned_to = Some(returned_to);
             ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &outcome);
+            ctx.rt
+                .wake_dependency_dependents(ctx.task_id)
+                .map_err(operation_error)?;
             // Execution authority has been returned. Ticket disposition belongs
             // to the ticket lifecycle and is independent of this turn's outcome.
         }
@@ -668,10 +726,21 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.rt.auto_rename_project_if_unlocked(pid, &auto_name);
     }
     if !user_summary.trim().is_empty() && holder_turn_policy.can_emit_user_chat {
-        ctx.rt
-            .append_chat("assistant", &user_summary, Some(ctx.holder), Some(ctx.task_id), &[]);
+        ctx.rt.append_chat(
+            "assistant",
+            &user_summary,
+            Some(ctx.holder),
+            Some(ctx.task_id),
+            &[],
+        );
     }
     let returned_to = actual_returned_to.as_deref();
+    let submitted_delivery = ctx.rt.get_task(ctx.task_id).map(|t| t.snapshot);
+    let delivery_event_id = submitted_delivery
+        .as_ref()
+        .and_then(|s| s.checkpoint.as_ref())
+        .map(|c| c.checkpoint_id.as_str());
+    let delivery_version = submitted_delivery.as_ref().map(|s| s.delivery_version);
     ok_json(json!({
         "committed": true,
         "outcome": outcome,
@@ -679,7 +748,111 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "reviewCircuitBreakerEscalated": review_breaker_escalated,
         "standbyWaitingChildren": effect == TurnEndEffect::Wait,
         "returnedToCreator": returned_to,
+        "deliveryEventId": delivery_event_id,
+        "deliveryVersion": delivery_version,
     }))
+}
+
+#[cfg(test)]
+mod root_delegated_acceptance_tests {
+    use crate::CreateTrustLevel;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::{TaskKind, ToolCall};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn args(value: serde_json::Value) -> BTreeMap<String, serde_json::Value> {
+        value.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    #[tokio::test]
+    async fn root_accepts_current_delegated_review_without_duplicate_review() {
+        struct TestRoot(std::path::PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) { std::fs::remove_dir_all(&self.0).expect("remove delegated review runtime"); }
+        }
+        let dir = TestRoot(std::env::temp_dir().join(format!("ha-delegated-close-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let rt = crate::KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.0.clone()), provider: Some("fake".into()), ..Default::default()
+        })), false);
+        let ws = rt.create_workspace("delegated close", &dir.0.to_string_lossy());
+        let project = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&project);
+        let implicit = ha_types::default_implicit_agent_for_project(&project);
+        let root = rt.create_task(TaskCreateInput {
+            title: "Explicit root delivery".into(), directive: "Accept the verified delegation".into(),
+            project_id: Some(project.clone()), creator_id: Some("user".into()),
+            agent_key: Some(explicit.clone()), initial_owner: Some(explicit.clone()),
+            task_kind: Some(TaskKind::Work), ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let delegated = rt.create_task(TaskCreateInput {
+            title: "Implicit engineering delivery".into(), directive: "Deliver this change".into(),
+            project_id: Some(project.clone()), creator_id: Some(explicit.clone()),
+            parent_task_id: Some(root.task_id.clone()), agent_key: Some(implicit.clone()),
+            initial_owner: Some(implicit.clone()), task_kind: Some(TaskKind::Work), ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let mut delivery = BTreeMap::new();
+        delivery.insert("deliveryVersion".into(), serde_json::Value::from(4));
+        delivery.insert("deliveryOutcome".into(), serde_json::Value::String("executed_pending_review".into()));
+        rt.store.append(&rt.store.journal_path(&delegated.task_id), "task.updated", delivery).unwrap();
+        let delegated = rt.store.rebuild_task_snapshot(&delegated.task_id).unwrap();
+        let reviewer_dispatch = rt.handle_kernel_tool(&delegated.task_id, &delegated, &implicit, &ToolCall {
+            call_id: "create-current-reviewer".into(), name: "task.create".into(),
+            arguments: args(json!({"title":"Independent review", "directive":"Review current delivery", "subagentRole":"reviewer"})),
+        }, &[]).await.unwrap();
+        assert!(reviewer_dispatch.ok, "reviewer dispatch failed: {}", reviewer_dispatch.output);
+        let reviewer_id = serde_json::from_str::<serde_json::Value>(&reviewer_dispatch.output).unwrap()["taskId"].as_str().unwrap().to_string();
+        let reviewer = rt.store.rebuild_task_snapshot(&reviewer_id).unwrap();
+        let report = rt.handle_kernel_tool(&reviewer_id, &reviewer, &implicit, &ToolCall {
+            call_id: "write-current-review".into(), name: "review.write_report".into(),
+            arguments: args(json!({"content":"# Independent review\n\nThe current delegated delivery was inspected. Public behavior was exercised and matches the requested result. No blocking defect was found. The evidence is complete."})),
+        }, &[]).await.unwrap();
+        assert!(report.ok, "review report failed: {}", report.output);
+        let report_path = serde_json::from_str::<serde_json::Value>(&report.output).unwrap()["reportPath"].as_str().unwrap().to_string();
+        let reviewer_end = rt.handle_kernel_tool(&reviewer_id, &reviewer, &implicit, &ToolCall {
+            call_id: "finish-current-review".into(), name: "turn.end".into(),
+            arguments: args(json!({"outcome":"succeeded", "verdict":"ok", "deliveryOutcome":"verified_delivered", "reportPath":report_path, "summary":"Current delegated review passed"})),
+        }, &[]).await.unwrap();
+        assert!(reviewer_end.ok, "reviewer turn.end failed: {}", reviewer_end.output);
+        let reviewed = rt.store.rebuild_task_snapshot(&delegated.task_id).unwrap();
+        assert_eq!(reviewed.delivery_version, 4);
+        assert_eq!(reviewed.review_receipts.last().unwrap().reviewed_delivery_version, Some(4));
+
+        let root_gate_before_child_acceptance = rt.evaluate_task_delivery_acceptance(&root.task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered));
+        assert!(root_gate_before_child_acceptance.into_result().is_err(),
+            "root verified outcome must not replace the delegated Task's executed_pending_review outcome");
+
+        let close_delegation = rt.handle_kernel_tool(&root.task_id, &root, &explicit, &ToolCall {
+            call_id: "accept-reviewed-delegation".into(), name: "task.close".into(),
+            arguments: args(json!({"taskId":delegated.task_id, "outcome":"succeeded", "deliveryOutcome":"verified_delivered", "summary":"Accepted current reviewed delegation"})),
+        }, &[]).await.unwrap();
+        assert!(close_delegation.ok, "verified delegation close failed: {}", close_delegation.output);
+
+        let close_root = rt.handle_kernel_tool(&root.task_id, &root, &explicit, &ToolCall {
+            call_id: "close-root-once".into(), name: "task.close".into(),
+            arguments: args(json!({"outcome":"succeeded", "deliveryOutcome":"verified_delivered", "summary":"Closed from the current reviewed delegation"})),
+        }, &[]).await.unwrap();
+        assert!(close_root.ok, "root must close from the current delegated receipt: {}", close_root.output);
+        assert_eq!(rt.store.rebuild_task_snapshot(&root.task_id).unwrap().status, ha_types::TaskStatus::Succeeded);
+        assert_eq!(rt.store.replay(&rt.store.journal_path(&root.task_id)).iter().filter(|event| event.kind == "task.closed").count(), 1,
+            "the verified root delivery must have one formal close event");
+        let end_after_close = rt.handle_kernel_tool(&root.task_id, &root, &explicit, &ToolCall {
+            call_id: "end-after-close".into(), name: "turn.end".into(),
+            arguments: args(json!({"outcome":"succeeded", "deliveryOutcome":"verified_delivered", "summary":"The task is already closed"})),
+        }, &[]).await.unwrap();
+        assert!(!end_after_close.ok, "turn.end after formal close must be rejected without another review");
+        assert_eq!(rt.store.rebuild_task_snapshot(&root.task_id).unwrap().status, ha_types::TaskStatus::Succeeded,
+            "a rejected turn.end must not reopen or downgrade the formally closed root");
+        let reviewer_count = rt.list_tasks(Some(&project)).iter()
+            .filter(|task| task.snapshot.parent_task_id.as_deref() == Some(delegated.task_id.as_str())
+                && task.snapshot.subagent_role == Some(ha_types::SubagentRole::Reviewer))
+            .count();
+        assert_eq!(reviewer_count, 1, "the current delegated review is sufficient; do not require a duplicate Reviewer");
+    }
 }
 
 #[cfg(test)]
@@ -803,7 +976,11 @@ mod task_close_inbound_ticket_conservation_tests {
             )
             .await
             .unwrap();
-        assert!(ok_close1.ok, "close after ticket.resolve must succeed: {}", ok_close1.output);
+        assert!(
+            ok_close1.ok,
+            "close after ticket.resolve must succeed: {}",
+            ok_close1.output
+        );
 
         // 2) Second cross-project inbound Ticket #2 reuses the SAME B:explicit main session:
         //    `ticketId` MUST advance from terminal tkt1 to tkt2 and enforce conservation again!
@@ -867,7 +1044,11 @@ mod task_close_inbound_ticket_conservation_tests {
             )
             .await
             .unwrap();
-        assert!(stopped_close.ok, "outcome=stopped must never be blocked: {}", stopped_close.output);
+        assert!(
+            stopped_close.ok,
+            "outcome=stopped must never be blocked: {}",
+            stopped_close.output
+        );
         assert_eq!(
             rt.get_structured_ticket(&tkt2.ticket_id).unwrap().status,
             TicketStatus::Open

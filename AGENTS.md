@@ -26,7 +26,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - 开发仓库只承载源码、文档和测试；`~/.humanagent` 是项目 runtime 的唯一 root（显式 agent）。禁止在 project workspace 中持久化 session、journal、checkpoint、index、artifact、memory、user profile 或 runtime lock。
 - Organ Journal 决定任务状态和恢复责任；DSH Session Log 只证明模型请求、工具调用和具体执行过程。两者不得互相冒充。
 - 控制面与业务 payload 分离。retry、degrade、steer、continuation、health、debug、checkpoint 等控制真相不得写入请求/响应业务字段、metadata 或日志后再重建。
-- 根因治理、表驱动 FSM 与零补丁红线（实施、独立审查与显式审批通用强制条款）：所有有状态对象默认以零 IO 静态声明式迁移表（`crates/ha-operators/src/fsm/table_engine.rs` 的 `const TRANSITIONS`）作为唯一真源，自动生成 `availableOperations` 并由统一操作入口 `POST /api/op/{resource}/{id}` 与前端 `docs/ui/operators/op-table.js` 纯查表消费，严禁在 runtime/routes/UI 中散落野生状态判断或重复包装。任何缺陷修复必须直击唯一 owner 与架构根因，严禁使用绕过（bypass）、打补丁（band-aid）、魔法字符串/中文前缀控制流、脱离状态生命周期的静态全局缓存、静默吞错（`let _ =` / `.catch(() => {})`）或临时兜底掩盖问题。独立 Reviewer 审查发现补丁式绕过或双写状态机时必须直接判定 `verdict="rejected"` 打回重修；显式 Agent 与 CEO 在验收及审批环节同样必须执行本红线，严禁批准或放行任何补丁式修复。
+- 根因治理、表驱动 FSM 与零补丁红线（实施、独立审查与显式审批通用强制条款）：决策声明由各业务唯一 owner 维护；统一求值依赖为 AppSDK Table Engine v1（Rust crate `appsdk-table-engine`，导入 `appsdk_table_engine`），HumanAgent 仅做类型适配。禁止本地或表私有的匹配、授权、迁移裁决、预选与二次改判。正式来源、固定版本、CLI 和验收约定见 [全局表收敛计划](docs/architecture/global-table-convergence-plan.md#表规则的唯一求值边界)。统一操作入口 `POST /api/op/{resource}/{id}` 与前端 `docs/ui/operators/op-table.js` 只消费服务端投影，不另行裁决。任何缺陷修复必须直击唯一 owner 与架构根因，严禁使用绕过（bypass）、打补丁（band-aid）、魔法字符串/中文前缀控制流、脱离状态生命周期的静态全局缓存、静默吞错（`let _ =` / `.catch(() => {})`）或临时兜底掩盖问题。独立 Reviewer 审查发现补丁式绕过或双写状态机时必须直接判定 `verdict="rejected"` 打回重修；显式 Agent 与 CEO 在验收及审批环节同样必须执行本红线，严禁批准或放行任何补丁式修复。
 - 严禁兜底与被动框架红线（内部自决、严禁自动转换）：HumanAgent 全局默认依靠显式设计而非兜底，无明确设计时错就错，严禁在投影层（`projection.rs`）、轮次收尾（`http_sse.rs`）、依赖调度（`task_lifecycle`）、工具执行（`tool_exec.rs`）、选项归一化（`escalation_op.rs`）或前端选择器（`status-selector.js`）编写兜底逻辑、伪造 `PendingApproval`、自动补全默认文案/可点击选项或把未收口/报错自动转换为审批。框架严格被动：只透传明确决策并校验明确合同，不明确的决策与契约违约直接显式报错（`task.failed` / 工具报错）；内部事项由显式 Agent 自主决定，未经显式 Agent / CEO 显式调用 `ask.user`（或明确 `approval.escalate` 至 `human`）并手动填写内容的事项，绝不得标记 `requiresHuman = true` 或进入人类审批界面。
 - `steer` 只能启动标准停止 operation；取消模型请求不等于停止完成。停止必须有收拢 checkpoint 和实际副作用结果。
 - 后台错误默认分层处置、局部降级并保留恢复责任；前台错误立即反馈。降级不能降低权限、正确性或验收标准。
@@ -84,6 +84,13 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 
 ## 长程任务与 peer DAG
 
+### 任务内协作
+
+- 同一根工程交付默认共用该任务工作树。`writeScope` 描述责任分工与潜在冲突，不构成工作树内的逐文件权限表。并发仅用于确实独立的工作；发现重叠时由执行负责人协调顺序，交接后的写入者先重读当前文件。共享 Git 索引由任务合同指定的集成人操作。
+- Implicit 是项目内任务的唯一执行负责人。由它根据尚未解决的问题选择是否使用 Planner、增加 Worker 或请求独立 Reviewer。目标和验收已明确时可直接执行；Planner 不作为固定前置阶段，Reviewer 只承担适用的独立验收。
+- 内部协作不要求例行 ACK 或接收确认。只在交付、失败、冲突、真实阻塞或责任移交时报告可行动事实。没有新事实、到期事件或解除条件时不轮询、不重复读取同一状态，也不重新启动推理。
+- 交接必须指向真实接收方，并记录其待处理结果或恢复条件。尚未交接的执行者继续持有责任；交回只说明实际结果和证据。内部子任务与同项目审查使用 Task，不创建合成 Ticket。
+
 - **master 是项目唯一负责人，推动项目往前是最高优先级**：master 对目标进度、验收、交付、缺陷清除与资源收口负最终责任，不因 peer 缺位、失联、角色缺失或外部等待而转移；无法完成当前动作时继续推进其他可执行工作，不得把等待、角色缺失或权限缺口当作停下等待的借口。遇到真实阻塞先按现有编排规则解阻或改派；只有已记录的恢复条件成立前才停受影响动作。
 - 任何角色缺失都要灵活处理：reviewer、planner、裁判或其他固定角色缺失时，按现有编排规则改派可用 peer、独立 worker 或已有 review/plan 流程承接，不得因角色缺失暂停或卡住整条主线。
 - **独立 reviewer 派发顺序**：独立 Codex 编排的独立 reviewer（`codex-auto-review` / Codex OAuth 独立会话）→ 空闲的 reviewer peer → 普通空闲 peer → 独立 `codex exec --profile gcm` subworker。master（Jenny）不是默认 review 对象，不承担常规评审。只有没有 idle worker、subagent review 入口真实失效且已确认无其他可承接 peer 的极端情况下，master 才能临时自代 review，并按 review 合同记录实际审查者、已尝试路径、极端原因和独立性缺口，不得把该结果标为正常独立 review，也不放行未验证交付。
@@ -93,10 +100,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - 具体 feature/debug/重构/迁移/清理任务必须拆分给 peer 执行；master 只做目标拆解、
   依赖判定、派发、证据验收、集成裁决和最终验收，不亲自实现 peer-owned concrete task。
 - 全局规则提供原则，本项目规则提供 HumanAgent 的执行细节；不得把项目细节反向当作全局规则。
-- peer 写入必须在独占 Git worktree 完成；存量任务仍在原 worktree
-  完成并在合并后自然关闭。docs-only 快速路径除外，但仍保留已有 dirty 状态。
-- 每个 peer 任务必须写明入口、唯一 owner、allowed/forbidden paths、交付物、测试命令、
-  E2E/manual 验证、review 条件和资源清理条件。
+- 根工程交付在其指定工作树内协作；独立根工程任务使用独占 Git worktree。每个子任务说明 owner、目标、主要责任范围、必要禁区、交付物和适用验收。`writeScope` 不限制同一工作树内完成目标所需的必要修改。
 - peer 回传必须包含自然 Git 提交标识（若有提交）、changed files、受影响测试结果、
   真实入口/E2E 或手动验证证据、清理列表和剩余风险。READ IS NOT DONE；测试和 review 是 gate，不是建议。
   对外 release 前不主动计算 SHA/checksum、目录摘要、冻结快照或候选身份绑定；子任务不单独触发独立

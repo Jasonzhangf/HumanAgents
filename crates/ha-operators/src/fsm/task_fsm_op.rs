@@ -16,6 +16,91 @@ use ha_types::{
 use crate::table_rows::{ordered, select};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnEndStandbyRule {
+    outcome: &'static str,
+    has_inflight: bool,
+    requires_manager_acceptance: bool,
+    status: Option<TaskStatus>,
+}
+
+// A successful turn may delegate execution without completing the Task.
+// @table:decisions object=Task module=task-turn-settlement
+const TURN_END_STANDBY_STATUS: &[TurnEndStandbyRule] = &[
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: true, requires_manager_acceptance: false, status: Some(TaskStatus::Waiting) },
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: true, requires_manager_acceptance: true, status: Some(TaskStatus::Waiting) },
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: false, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: false, requires_manager_acceptance: true, status: Some(TaskStatus::ReadyForReview) },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: false, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: false, requires_manager_acceptance: true, status: None },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: true, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: true, requires_manager_acceptance: true, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: false, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: false, requires_manager_acceptance: true, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: true, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: true, requires_manager_acceptance: true, status: None },
+];
+
+fn select_turn_end_standby_status(
+    rules: &[TurnEndStandbyRule],
+    outcome: &str,
+    has_inflight: bool,
+    requires_manager_acceptance: bool,
+) -> Result<Option<TaskStatus>, String> {
+    appsdk_table_engine::find_rule(rules, |row| {
+        row.outcome == outcome
+            && row.has_inflight == has_inflight
+            && row.requires_manager_acceptance == requires_manager_acceptance
+    })
+    .map(|rule| rule.and_then(|row| row.status))
+    .map_err(|error| error.to_string())
+}
+
+pub fn evaluate_turn_end_standby(
+    outcome: &str,
+    has_inflight: bool,
+    requires_manager_acceptance: bool,
+) -> Option<TaskStatus> {
+    select_turn_end_standby_status(
+        TURN_END_STANDBY_STATUS,
+        outcome,
+        has_inflight,
+        requires_manager_acceptance,
+    )
+    .expect("turn-end standby decision table must have unique keys")
+}
+
+pub fn task_waits_for_approval(snap: &TaskSnapshot) -> bool {
+    snap.status == TaskStatus::Blocked
+        || (snap.status == TaskStatus::Waiting && snap.pending_approval.is_some())
+}
+
+#[cfg(test)]
+#[test]
+fn turn_settlement_only_successful_delegation_enters_standby() {
+    for outcome in ["succeeded", "failed", "stopped", "rollback"] {
+        for inflight in [false, true] {
+            assert_eq!(evaluate_turn_end_standby(outcome, inflight, false),
+                (outcome == "succeeded" && inflight).then_some(TaskStatus::Waiting));
+            assert_eq!(evaluate_turn_end_standby(outcome, inflight, true),
+                if outcome == "succeeded" && inflight {
+                    Some(TaskStatus::Waiting)
+                } else if outcome == "succeeded" {
+                    Some(TaskStatus::ReadyForReview)
+                } else {
+                    None
+                });
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn turn_end_standby_selector_rejects_ambiguous_rules() {
+    let duplicated = [TURN_END_STANDBY_STATUS[0], TURN_END_STANDBY_STATUS[0]];
+    assert!(select_turn_end_standby_status(&duplicated, "succeeded", true, false).is_err());
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskLifecycleState {
@@ -72,6 +157,117 @@ pub struct TaskOpContext {
     pub engineering_delivery_blocked_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskOperationCondition {
+    EngineeringDeliveryBlocked,
+    CallerIsManager,
+    AgentIssuedToNonManager,
+    HasLiveSubtasks,
+    WaitingOnTimer,
+    AuditorSubtask,
+    Paused,
+    WaitingForHumanApproval,
+    AskUserForbidden,
+    AskUserSystemDiagnostic,
+    ApprovalResolutionForbidden,
+    MissingPendingApproval,
+    NotWaitingForHumanReply,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TaskOperationOutcome {
+    Allow,
+    Deny(&'static str),
+    DenySystemDiagnostic,
+    DenyEngineeringDelivery,
+    DenyApprovalResolution,
+}
+
+struct TaskOperationGuardRow {
+    op: TaskOp,
+    condition: TaskOperationCondition,
+    outcome: TaskOperationOutcome,
+}
+
+// @table:decisions object=TaskOperationContext module=task-lifecycle
+const TASK_OPERATION_GUARDS: &[TaskOperationGuardRow] = &[
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::EngineeringDeliveryBlocked,
+        outcome: TaskOperationOutcome::DenyEngineeringDelivery,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::CallerIsManager,
+        outcome: TaskOperationOutcome::Allow,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::AgentIssuedToNonManager,
+        outcome: TaskOperationOutcome::Deny("由上级 Agent 派发的任务应交回派发者验收关闭"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::HasLiveSubtasks,
+        outcome: TaskOperationOutcome::Deny("仍有运行中的子任务尚未收口"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::InspectStall,
+        condition: TaskOperationCondition::WaitingOnTimer,
+        outcome: TaskOperationOutcome::Deny("任务正在等待定时唤醒，非卡滞"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Audit,
+        condition: TaskOperationCondition::AuditorSubtask,
+        outcome: TaskOperationOutcome::Deny("审计子任务自身不重复发起独立 Review"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Enqueue,
+        condition: TaskOperationCondition::Paused,
+        outcome: TaskOperationOutcome::Deny("所属项目或 Agent 已暂停推理，禁止入队"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Enqueue,
+        condition: TaskOperationCondition::WaitingForHumanApproval,
+        outcome: TaskOperationOutcome::Deny("任务正在等待人类确认，禁止自动入队"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::StartExecution,
+        condition: TaskOperationCondition::Paused,
+        outcome: TaskOperationOutcome::Deny("所属项目或 Agent 已暂停推理，禁止启动执行"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::AskUser,
+        condition: TaskOperationCondition::AskUserForbidden,
+        outcome: TaskOperationOutcome::Deny("角色边界红线：非显式 Agent（隐式/记忆/审计 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::AskUser,
+        condition: TaskOperationCondition::AskUserSystemDiagnostic,
+        outcome: TaskOperationOutcome::DenySystemDiagnostic,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::ApproveApproval,
+        condition: TaskOperationCondition::ApprovalResolutionForbidden,
+        outcome: TaskOperationOutcome::DenyApprovalResolution,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::RejectApproval,
+        condition: TaskOperationCondition::ApprovalResolutionForbidden,
+        outcome: TaskOperationOutcome::DenyApprovalResolution,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::EscalateApproval,
+        condition: TaskOperationCondition::MissingPendingApproval,
+        outcome: TaskOperationOutcome::Deny("当前任务不存在待处理的审批请求，框架拒绝凭空补造审批"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::AcceptHumanReply,
+        condition: TaskOperationCondition::NotWaitingForHumanReply,
+        outcome: TaskOperationOutcome::Deny("当前任务未在等待人类回复"),
+    },
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskTransitionPlan {
     pub op: TaskOp,
@@ -114,7 +310,7 @@ const AUTOMATIC_WAKE: &[WakeRule] = &[
     // This edge is private to a pending wake with evidence, never to manual Reopen.
     WakeRule {
         from: TaskLifecycleState::ClosedSucceeded,
-        accepts: |w| matches!(w, AutomaticWake::Pending { shared, unread } if shared || unread),
+        accepts: |w| matches!(w, AutomaticWake::Pending { unread: true, .. }),
         op: TaskOp::Reopen,
         transitions: &[TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Reopen, TaskLifecycleState::Queued)],
     },
@@ -836,6 +1032,57 @@ mod tests {
             &enabled_task_operations(&rfr, &unreviewed_ctx),
             TaskOp::Close
         ));
+        assert_eq!(
+            enabled_task_operations(&rfr, &unreviewed_ctx)
+                .into_iter()
+                .find(|op| op.op == TaskOp::Close)
+                .and_then(|op| op.reason),
+            Some("缺失独立 .md ReviewReceipt".into())
+        );
+
+        let delegated = TaskOpContext {
+            is_agent_issued: true,
+            has_live_subtasks: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            enabled_task_operations(&rfr, &delegated)
+                .into_iter()
+                .find(|op| op.op == TaskOp::Close)
+                .and_then(|op| op.reason),
+            Some("由上级 Agent 派发的任务应交回派发者验收关闭".into())
+        );
+        let manager = TaskOpContext {
+            caller_role: Some(ConsoleAgentRole::Explicit),
+            has_live_subtasks: true,
+            ..Default::default()
+        };
+        assert!(is_task_op_enabled(
+            &enabled_task_operations(&rfr, &manager),
+            TaskOp::Close
+        ));
+    }
+
+    #[test]
+    fn pending_wake_reopens_closed_success_only_for_unread_input_and_keeps_idle_yielded() {
+        let closed = mk_snap(TaskStatus::Succeeded, Some(TaskStage::Closed));
+        assert_eq!(classify_task_lifecycle_state(&closed), TaskLifecycleState::ClosedSucceeded);
+        assert!(pending_wake_plan(&closed, true, false, false).unwrap().is_none());
+
+        let with_unread_input = pending_wake_plan(&closed, true, true, false)
+            .unwrap()
+            .expect("unread input must reopen a closed shared main session");
+        assert_eq!(with_unread_input.op, TaskOp::Reopen);
+        assert_eq!(with_unread_input.next_status, TaskStatus::Queued);
+        assert!(pending_wake_plan(&closed, false, true, false).unwrap().is_some());
+
+        let yielded = mk_snap(TaskStatus::Succeeded, Some(TaskStage::Executing));
+        assert_eq!(classify_task_lifecycle_state(&yielded), TaskLifecycleState::IdleYielded);
+        let yielded_wake = pending_wake_plan(&yielded, false, false, false)
+            .unwrap()
+            .expect("IdleYielded keeps its existing pending-wake reopen behavior");
+        assert_eq!(yielded_wake.op, TaskOp::Reopen);
+        assert_eq!(yielded_wake.next_status, TaskStatus::Queued);
     }
 
     #[test]

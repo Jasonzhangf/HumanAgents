@@ -266,7 +266,9 @@ impl KernelRuntime {
         // approval/ask — `task.input` clears `pending_approval` without unblocking the task.
         // For a shared control-plane Main Session (`Explicit` / `CEO`), durably park the incoming
         // directive/ticket in Priority Inbox (`AgentInbox`) and propagate any persistence failure.
-        if !existing_closed && matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
+        let waits_for_approval = self.read_state().tasks.get(existing_tid)
+            .is_some_and(ha_operators::fsm::task_fsm_op::task_waits_for_approval);
+        if !existing_closed && waits_for_approval {
             let parked_target = {
                 let st = self.read_state();
                 st.tasks.get(existing_tid).and_then(|snap| {
@@ -466,7 +468,7 @@ impl KernelRuntime {
                 .tasks
                 .insert(existing_tid.to_string(), rebuilt);
         }
-        if !matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
+        if !waits_for_approval {
             let (is_active, preempt_tx) = {
                 let mut st = self.write_state();
                 if st.active.contains(existing_tid) {
@@ -532,6 +534,31 @@ impl KernelRuntime {
                     }
                     ha_operators::fsm::TaskCreateNode::ValidateTicketCoupling => {
                         let inp = ctx.input.as_mut().expect("input present");
+                        if inp.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+                            if let Some(parent_id) = inp.parent_task_id.as_deref() {
+                                let parent = self.store.rebuild_task_snapshot(parent_id)
+                                    .ok_or_else(|| format!("Reviewer parent task `{parent_id}` is unavailable"))?;
+                                if matches!(
+                                    parent.task_kind,
+                                    Some(
+                                        ha_types::TaskKind::Coding
+                                            | ha_types::TaskKind::Debug
+                                            | ha_types::TaskKind::Work
+                                    )
+                                ) {
+                                    inp.reviewed_delivery_version = Some(parent.delivery_version);
+                                }
+                            } else if matches!(
+                                inp.task_kind,
+                                Some(
+                                    ha_types::TaskKind::Coding
+                                        | ha_types::TaskKind::Debug
+                                        | ha_types::TaskKind::Work
+                                )
+                            ) {
+                                return Err("independent engineering Reviewer task requires a parent task".into());
+                            }
+                        }
                         // Pre-allocate deterministic candidate task_id and normalize bare `:role`
                         // keys BEFORE any session reuse or disk write so all wait-graph, lineage,
                         // and authority checks fail closed with zero side effects.
@@ -857,11 +884,7 @@ impl KernelRuntime {
                                         !t.archived
                                             && t.subagent_role.is_none()
                                             && t.agent_key.as_deref() == Some(target_key)
-                                            && t.stage != Some(TaskStage::Closed)
-                                            && !matches!(
-                                                t.status,
-                                                TaskStatus::Waiting | TaskStatus::Blocked
-                                            )
+                                            && !ha_operators::fsm::task_fsm_op::task_waits_for_approval(t)
                                             && target_proj
                                                 .map(|p| t.project_id.as_deref() == Some(p))
                                                 .unwrap_or(true)
@@ -876,6 +899,20 @@ impl KernelRuntime {
                                                         ha_operators::fsm::TaskTicketReuseFacts {
                                                             candidate_is_closed: t.stage
                                                                 == Some(TaskStage::Closed),
+                                                            authorized_restart: t.status == TaskStatus::Stopped
+                                                                && t.creator_id == inp.creator_id
+                                                                && inp.creator_id.as_deref() == Some(
+                                                                    ha_types::default_explicit_agent_for_project(
+                                                                        target_proj.unwrap_or("")
+                                                                    ).as_str())
+                                                                && inp.delivery_event_id.is_none()
+                                                                && inp.dispatch_purpose.is_none()
+                                                                && self.get_structured_ticket(tkt).is_some_and(|ticket|
+                                                                    ticket.project_id == target_proj.unwrap_or("")
+                                                                        && matches!(ticket.status,
+                                                                            ha_types::TicketStatus::Open
+                                                                            | ha_types::TicketStatus::Triaged
+                                                                            | ha_types::TicketStatus::InProgress)),
                                                             kind_mismatch: inp.task_kind.is_some()
                                                                 && t.task_kind.is_some()
                                                                 && t.task_kind != inp.task_kind,
@@ -897,6 +934,7 @@ impl KernelRuntime {
                                             .values()
                                             .filter(|t| {
                                                 same_implicit(t)
+                                                    && t.stage != Some(TaskStage::Closed)
                                                     && t.parent_task_id == inp.parent_task_id
                                                     && t.title.trim().to_lowercase() == norm_title
                                             })

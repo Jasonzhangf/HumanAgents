@@ -25,7 +25,7 @@ pub enum ToolPolicyProfile {
     StandardRole,
 }
 
-fn classify_surface_mask(
+fn resolve_tool_surface(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
     is_design_agent: bool,
@@ -160,7 +160,7 @@ pub fn resolve_role_tool_definitions(
 /// Computed ONCE at turn entry (preserves KV Cache), projecting model-exposed tools (`MODEL_TOOLS_*`)
 /// while retaining legacy compatibility aliases in `allowed_names` (`TOOLS_*`).
 pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPolicy {
-    let (profile, mask) = classify_surface_mask(
+    let (profile, mask) = resolve_tool_surface(
         input.role,
         input.subagent_role,
         input.is_design_agent,

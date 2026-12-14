@@ -1,3 +1,4 @@
+use super::fs_sandbox::{canonicalize_or_normalize, path_starts_with_root};
 use regex::Regex;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -43,20 +44,68 @@ fn expand_home_prefix(raw: &str) -> String {
     trimmed.to_string()
 }
 
+/// A system temp directory may live below a broad locked ancestor (macOS `$TMPDIR` is commonly
+/// `/var/folders/.../T`, while `/var` stays locked). Permit only writes whose canonical target
+/// remains inside both the explicitly assigned workspace and that OS temp root. This does not
+/// permit symlink escapes or writes outside the task workspace.
+fn is_assigned_temp_workspace_write(
+    path: &Path,
+    workspace: &Path,
+    temp_root: &Path,
+    locked_root: &Path,
+) -> bool {
+    locked_root != Path::new("/")
+        && workspace != temp_root
+        && path_starts_with_root(temp_root, locked_root)
+        && path_starts_with_root(workspace, temp_root)
+        && path_starts_with_root(workspace, locked_root)
+        && path_starts_with_root(path, workspace)
+}
+
 /// Checks if a direct `write_file` / `edit_file` target hits a configured `write_locked_dirs` entry.
-pub fn detect_dangerous_file_write(path: &Path, cfg: &ha_types::SafetyGuardConfig) -> Option<String> {
+/// The sole exception is an assigned workspace beneath a locked ancestor of the OS temp root;
+/// all checks use canonical paths so symlink escapes remain blocked.
+pub fn detect_dangerous_file_write(
+    path: &Path,
+    cfg: &ha_types::SafetyGuardConfig,
+) -> Option<String> {
+    detect_dangerous_file_write_inner(path, None, cfg)
+}
+
+/// Workspace-aware variant used by the file-write tool after its workspace boundary check.
+pub fn detect_dangerous_file_write_with_workspace(
+    path: &Path,
+    workspace_root: &Path,
+    cfg: &ha_types::SafetyGuardConfig,
+) -> Option<String> {
+    detect_dangerous_file_write_inner(path, Some(workspace_root), cfg)
+}
+
+fn detect_dangerous_file_write_inner(
+    path: &Path,
+    workspace_root: Option<&Path>,
+    cfg: &ha_types::SafetyGuardConfig,
+) -> Option<String> {
     if !cfg.enabled {
         return None;
     }
-    let path_str = path.to_string_lossy();
-    let clean_target = path_str.trim_end_matches('/');
+    let target = canonicalize_or_normalize(path);
+    let workspace = workspace_root.map(canonicalize_or_normalize);
+    let temp_root = workspace_root.map(|_| canonicalize_or_normalize(&std::env::temp_dir()));
     for raw_dir in &cfg.write_locked_dirs {
         let expanded = expand_home_prefix(raw_dir);
-        let clean_dir = expanded.trim_end_matches('/');
-        if clean_dir.is_empty() {
+        if expanded.trim().is_empty() {
             continue;
         }
-        if clean_target == clean_dir || clean_target.starts_with(&format!("{clean_dir}/")) {
+        let locked_root = canonicalize_or_normalize(Path::new(&expanded));
+        let workspace_temp_exception = workspace.as_deref().zip(temp_root.as_deref()).is_some_and(
+            |(workspace, temp_root)| {
+                is_assigned_temp_workspace_write(&target, workspace, temp_root, &locked_root)
+            },
+        );
+        if path_starts_with_root(&target, &locked_root)
+            && !workspace_temp_exception
+        {
             return Some(format!("禁止直接修改受保护的禁写目录：{raw_dir}"));
         }
     }

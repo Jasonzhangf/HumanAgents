@@ -412,7 +412,8 @@ pub struct CliBugOpRouteRow {
     pub aliases: &'static [&'static str],
     pub target_endpoint: &'static str,
     pub default_status: Option<&'static str>,
-    pub handler: for<'a> fn(CliExecCtx<'a>, Option<&'static str>) -> CliFuture<'a>,
+    pub explicit_discard: bool,
+    pub handler: for<'a> fn(CliExecCtx<'a>, Option<&'static str>, bool) -> CliFuture<'a>,
 }
 
 pub struct CliCommandRouteRow {
@@ -422,7 +423,7 @@ pub struct CliCommandRouteRow {
     pub handler: for<'a> fn(CliExecCtx<'a>) -> CliFuture<'a>,
 }
 
-fn bug_list_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>) -> CliFuture<'a> {
+fn bug_list_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>, _: bool) -> CliFuture<'a> {
     Box::pin(async move {
         let mut qs: Vec<(String, String)> = Vec::new();
         if let Some(pid) = resolve_optional_project_id(ctx.client, ctx.base_url, read_flag(ctx.args, "--project")).await {
@@ -457,7 +458,7 @@ fn bug_list_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>) -> CliFutu
     })
 }
 
-fn bug_create_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>) -> CliFuture<'a> {
+fn bug_create_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>, _: bool) -> CliFuture<'a> {
     Box::pin(async move {
         let project_id = resolve_optional_project_id(ctx.client, ctx.base_url, read_flag(ctx.args, "--project")).await;
         let title = read_flag(ctx.args, "--title").ok_or_else(|| "必须通过 --title 指定 Bug 标题。".to_string())?;
@@ -485,7 +486,7 @@ fn bug_create_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>) -> CliFu
     })
 }
 
-fn bug_update_handler<'a>(ctx: CliExecCtx<'a>, default_status: Option<&'static str>) -> CliFuture<'a> {
+fn bug_update_handler<'a>(ctx: CliExecCtx<'a>, default_status: Option<&'static str>, explicit_discard: bool) -> CliFuture<'a> {
     Box::pin(async move {
         let sub_label = ctx.args.get(1).map(String::as_str).unwrap_or("update");
         let bug_id = ctx
@@ -506,6 +507,9 @@ fn bug_update_handler<'a>(ctx: CliExecCtx<'a>, default_status: Option<&'static s
                 fields.insert(k.into(), Value::String(v));
             }
         }
+        if explicit_discard {
+            fields.insert("discard".into(), Value::Bool(true));
+        }
         let (url, body) = build_cli_resource_op_request(ctx.base_url, "bug", &bug_id, "update", fields);
         let val = cli_post_json(ctx.client, &url, &body, None, "更新 Bug").await?;
         if ctx.as_json {
@@ -517,7 +521,7 @@ fn bug_update_handler<'a>(ctx: CliExecCtx<'a>, default_status: Option<&'static s
     })
 }
 
-fn bug_reopen_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>) -> CliFuture<'a> {
+fn bug_reopen_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>, _: bool) -> CliFuture<'a> {
     Box::pin(async move {
         let bug_id = ctx
             .args
@@ -552,6 +556,7 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
         aliases: &["ls", "search"],
         target_endpoint: "GET /api/bugs",
         default_status: None,
+        explicit_discard: false,
         handler: bug_list_handler,
     },
     CliBugOpRouteRow {
@@ -559,6 +564,7 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
         aliases: &["report", "new"],
         target_endpoint: "POST /api/bugs",
         default_status: None,
+        explicit_discard: false,
         handler: bug_create_handler,
     },
     CliBugOpRouteRow {
@@ -566,6 +572,7 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
         aliases: &[],
         target_endpoint: "POST /api/op/bug/{id}",
         default_status: None,
+        explicit_discard: false,
         handler: bug_update_handler,
     },
     CliBugOpRouteRow {
@@ -573,6 +580,15 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
         aliases: &[],
         target_endpoint: "POST /api/op/bug/{id}",
         default_status: Some("closed"),
+        explicit_discard: false,
+        handler: bug_update_handler,
+    },
+    CliBugOpRouteRow {
+        subcommand: "discard",
+        aliases: &[],
+        target_endpoint: "POST /api/op/bug/{id}",
+        default_status: Some("closed"),
+        explicit_discard: true,
         handler: bug_update_handler,
     },
     CliBugOpRouteRow {
@@ -580,6 +596,7 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
         aliases: &[],
         target_endpoint: "POST /api/op/bug/{id}",
         default_status: Some("resolved"),
+        explicit_discard: false,
         handler: bug_update_handler,
     },
     CliBugOpRouteRow {
@@ -587,6 +604,7 @@ pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
         aliases: &[],
         target_endpoint: "POST /api/op/bug/{id}",
         default_status: None,
+        explicit_discard: false,
         handler: bug_reopen_handler,
     },
 ];
@@ -768,10 +786,10 @@ fn cli_bug_dispatch_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
         };
         let Some(route) = lookup_cli_bug_route(sub) else {
             return Err(format!(
-                "未知 bug 子命令：{sub}（支持：list | create | update | close | resolve | reopen）"
+                "未知 bug 子命令：{sub}（支持：list | create | update | close | discard | resolve | reopen）"
             ));
         };
-        (route.handler)(ctx, route.default_status).await
+        (route.handler)(ctx, route.default_status, route.explicit_discard).await
     })
 }
 
@@ -859,6 +877,9 @@ mod tests {
             }
         }
         assert_eq!(lookup_cli_bug_route("close").unwrap().default_status, Some("closed"));
+        assert!(!lookup_cli_bug_route("close").unwrap().explicit_discard);
+        assert_eq!(lookup_cli_bug_route("discard").unwrap().default_status, Some("closed"));
+        assert!(lookup_cli_bug_route("discard").unwrap().explicit_discard);
         assert_eq!(lookup_cli_bug_route("resolve").unwrap().default_status, Some("resolved"));
     }
 

@@ -308,8 +308,15 @@ fn op_bug_update(st: &AppState, id: &str, body: &Value) -> Result<Value, String>
         Some(raw) => Some(ha_types::BugStatus::parse_loose(raw).ok_or_else(|| format!("unknown bug status: `{raw}`"))?),
         None => None,
     };
-    st.runtime
-        .update_bug(id, status, opt_str(body, "note"), opt_str(body, "evidence"), opt_str(body, "resolution"), opt_str(body, "linkedTicketId"), "user")
+    let updated = if body.get("discard").and_then(Value::as_bool) == Some(true) {
+        if status != Some(ha_types::BugStatus::Closed) {
+            return Err("explicit discard requires status=\"closed\"".into());
+        }
+        st.runtime.discard_bug(id, opt_str(body, "note"), opt_str(body, "evidence"), "user")
+    } else {
+        st.runtime.update_bug(id, status, opt_str(body, "note"), opt_str(body, "evidence"), opt_str(body, "resolution"), opt_str(body, "linkedTicketId"), "user")
+    };
+    updated
         .map(wrap_bug)
         .map_err(err_str)
 }
@@ -590,12 +597,11 @@ fn op_agent_add_ticket(st: &AppState, id: &str, body: &Value) -> Result<Value, S
     let target_proj = if proj_id.is_empty() { ha_types::DEFAULT_GLOBAL_PROJECT_ID } else { proj_id };
     let title = opt_trimmed(body, "title").or_else(|| opt_trimmed(body, "ticket")).ok_or("工单标题（title）不能为空")?;
     let description = opt_trimmed(body, "description").unwrap_or(title);
-    let raw_kind = opt_trimmed(body, "kind").unwrap_or("simple");
+    let raw_kind = opt_trimmed(body, "kind").ok_or("必须明确指定工单类型 kind")?;
     let _policy = ha_operators::fsm::classify_ticket_dispatch_kind(raw_kind)?;
-    let effective_kind = if raw_kind.is_empty() { "simple" } else { raw_kind };
     let bug_ids = str_vec(body, "bugIds");
     st.runtime
-        .create_structured_ticket_with_bugs(target_proj, effective_kind, title, description, opt_trimmed(body, "assigneeAgentKey"), "user", None, &bug_ids)
+        .create_structured_ticket_with_bugs(target_proj, raw_kind, title, description, opt_trimmed(body, "assigneeAgentKey"), "user", None, &bug_ids)
         .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) }))
         .map_err(err_str)
 }
@@ -1260,14 +1266,15 @@ mod tests {
                 Json(json!({
                     "op": "add_ticket",
                     "kind": "feature",
-                    "title": "Unanchored feature allowed preflight",
+                    "title": "Unanchored feature rejected before persistence",
                     "assigneeAgentKey": explicit_key
                 })),
             )
             .await,
         )
         .await;
-        assert_eq!(st_feat, StatusCode::OK, "{}", body_feat);
+        assert_eq!(st_feat, StatusCode::BAD_REQUEST, "{}", body_feat);
+        assert!(rt.list_structured_tickets(Some(&proj_id)).is_empty());
 
         let (st_ok, body_ok) = decode_resp(
             post_resource_op(
@@ -1327,7 +1334,7 @@ mod tests {
                 "user",
             )
             .unwrap();
-        let (st_bup, _) = decode_resp(
+        let (st_bup, body_bup) = decode_resp(
             post_resource_op(
                 State(st.clone()),
                 AxumPath(("bug".into(), bug.bug_id.clone())),
@@ -1336,7 +1343,32 @@ mod tests {
             .await,
         )
         .await;
-        assert_eq!(st_bup, StatusCode::OK);
+        assert_eq!(
+            st_bup,
+            StatusCode::BAD_REQUEST,
+            "a resolution string does not authorize discard: {body_bup}"
+        );
+        let unchanged = rt.get_bug(&bug.bug_id).expect("rejected close preserves bug");
+        assert_eq!(unchanged.status, ha_types::BugStatus::Open);
+        assert!(!unchanged.discarded);
+
+        let (st_discard, body_discard) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("bug".into(), bug.bug_id.clone())),
+                Json(json!({
+                    "op": "update",
+                    "status": "closed",
+                    "discard": true,
+                    "note": "confirmed duplicate"
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_discard, StatusCode::OK, "{body_discard}");
+        assert_eq!(body_discard["bug"]["status"], "closed");
+        assert_eq!(body_discard["bug"]["discarded"], true);
 
         let (st_bre, body_bre) = decode_resp(
             post_resource_op(
@@ -1548,21 +1580,39 @@ mod tests {
             "Scenario 10 & bug_0024: HTTP bug/update must reject obsolete issue claiming status=resolved: {body_false_res}"
         );
 
-        let (st_honest_close, body_honest_close) = decode_resp(
+        let (st_text_close, body_text_close) = decode_resp(
             post_resource_op(
                 State(st.clone()),
-                AxumPath(("bug".into(), obs_bid)),
+                AxumPath(("bug".into(), obs_bid.clone())),
                 Json(json!({
                     "op": "update",
                     "status": "closed",
-                    "resolution": "obsolete: issue no longer exists"
+                    "note": "obsolete: issue no longer exists"
                 })),
             )
             .await,
         )
         .await;
-        assert_eq!(st_honest_close, StatusCode::OK);
-        assert_eq!(body_honest_close["bug"]["status"], "closed");
+        assert_eq!(
+            st_text_close,
+            StatusCode::BAD_REQUEST,
+            "ordinary text is not an explicit discard credential: {body_text_close}"
+        );
+        let still_open = rt.get_bug(&obs_bid).expect("rejected close preserves bug");
+        assert_eq!(still_open.status, ha_types::BugStatus::Open);
+        assert!(!still_open.discarded, "rejected close must not discard the bug");
+        let (st_discard, body_discard) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("bug".into(), obs_bid)),
+                Json(json!({ "op": "update", "status": "closed", "discard": true, "note": "confirmed duplicate" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_discard, StatusCode::OK);
+        assert_eq!(body_discard["bug"]["status"], "closed");
+        assert_eq!(body_discard["bug"]["discarded"], true);
 
         // 2. Scenario 1: Simple Q&A via receive_chat answers directly with ZERO new Tasks or Tickets
         let qa = rt

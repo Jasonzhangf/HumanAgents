@@ -15,7 +15,11 @@ pub use fs_sandbox::{
 };
 pub use readonly_plan::{is_readonly_safe_shell_command, plan_readonly_exec, ReadonlyExecPlan};
 pub use registry::{core_tool_definitions, core_tool_definitions_for_role, is_permission_block_error, is_pure_readonly_tool};
-pub use safety_guard::{detect_dangerous_file_write, detect_dangerous_shell_command, detect_dangerous_shell_command_with_config, validate_safety_guard_config};
+pub use safety_guard::{
+    detect_dangerous_file_write, detect_dangerous_file_write_with_workspace,
+    detect_dangerous_shell_command, detect_dangerous_shell_command_with_config,
+    validate_safety_guard_config,
+};
 pub use shell_semantic::{
     classify_shell_tool_category, export_shell_grammar_schema_json, is_shell_wrapper_tool,
     parse_shell_command, parse_shell_tool_call, SHELL_SETUP_BUILTINS, SHELL_SUBCOMMAND_CLI_TABLE,
@@ -124,7 +128,11 @@ pub async fn run_tool_operator_with_cancel(
             let content = call.arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
             match check_workspace_boundary(ctx.workspace_root, path_arg, ctx.sandbox, true) {
                 Ok(p) => {
-                    if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
+                    if let Some(reason) = detect_dangerous_file_write_with_workspace(
+                        &p,
+                        ctx.workspace_root,
+                        &ctx.sandbox.safety_guard,
+                    ) {
                         return denied_result(call, &format!("safety guard blocked file write: {reason}"));
                     }
                     let before = fs::read_to_string(&p).unwrap_or_default();
@@ -165,7 +173,11 @@ pub async fn run_tool_operator_with_cancel(
                 .unwrap_or("");
             match check_workspace_boundary(ctx.workspace_root, path_arg, ctx.sandbox, true) {
                 Ok(p) => {
-                    if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
+                    if let Some(reason) = detect_dangerous_file_write_with_workspace(
+                        &p,
+                        ctx.workspace_root,
+                        &ctx.sandbox.safety_guard,
+                    ) {
                         return denied_result(call, &format!("safety guard blocked file edit: {reason}"));
                     }
                     match fs::read_to_string(&p) {
@@ -494,6 +506,103 @@ mod tests {
         assert!(res.output.contains("alpha_fn"));
         assert!(logs.join("code-intel.jsonl").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn absolute_workspace_write_under_var_is_allowed_but_sibling_and_symlink_escape_are_denied() {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let temp_root = std::env::temp_dir();
+        let workspace = temp_root.join(format!("ha-workspace-{id}"));
+        let sibling = temp_root.join(format!("ha-sibling-{id}"));
+        assert!(
+            workspace.starts_with("/var") || workspace.starts_with("/private/var"),
+            "macOS temp workspace must exercise the /var guard: {}",
+            workspace.display()
+        );
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+
+        let sandbox = SandboxConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            ..SandboxConfig::default()
+        };
+        let ctx = ToolContext {
+            task_id: "t-authorized-workspace-write",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &workspace,
+            logs_root: None,
+            sandbox: &sandbox,
+        };
+        let write = |path: &Path| {
+            let mut arguments = BTreeMap::new();
+            arguments.insert("path".into(), Value::String(path.display().to_string()));
+            arguments.insert(
+                "content".into(),
+                Value::String("authorized workspace output\n".into()),
+            );
+            ToolCall {
+                call_id: "c-workspace-write".into(),
+                name: "write_file".into(),
+                arguments,
+            }
+        };
+
+        let workspace_file = workspace.join("deliverables/release/summary.md");
+        let workspace_result = run_tool_operator(&ctx, &write(&workspace_file)).await;
+        let workspace_write_ok = workspace_result.ok;
+        let workspace_write_output = workspace_result.output;
+        let workspace_contents = fs::read_to_string(&workspace_file).ok();
+
+        let sibling_file = sibling.join("summary.md");
+        let sibling_result = run_tool_operator(&ctx, &write(&sibling_file)).await;
+        let sibling_write_denied = !sibling_result.ok;
+        let sibling_denial_output = sibling_result.output;
+        let sibling_write_has_no_side_effect = !sibling_file.exists();
+
+        #[cfg(unix)]
+        let (symlink_write_denied, symlink_write_has_no_side_effect) = {
+            let symlink = workspace.join("protected-link");
+            std::os::unix::fs::symlink("/etc", &symlink).unwrap();
+            let escaped_file = symlink.join("ha-must-not-write.txt");
+            let escaped_result = run_tool_operator(&ctx, &write(&escaped_file)).await;
+            (!escaped_result.ok, !escaped_file.exists())
+        };
+
+        let _ = fs::remove_dir_all(&workspace);
+        let _ = fs::remove_dir_all(&sibling);
+
+        assert!(
+            workspace_write_ok,
+            "absolute write under the assigned workspace must succeed: {workspace_write_output}"
+        );
+        assert_eq!(
+            workspace_contents.as_deref(),
+            Some("authorized workspace output\n")
+        );
+        assert!(
+            sibling_write_denied,
+            "a sibling outside workspaceCwd must be denied"
+        );
+        assert!(
+            sibling_denial_output.contains("safety guard blocked file write"),
+            "the sibling must reach the locked-ancestor guard: {sibling_denial_output}"
+        );
+        assert!(
+            sibling_write_has_no_side_effect,
+            "the denied sibling write must have no side effect"
+        );
+        #[cfg(unix)]
+        {
+            assert!(
+                symlink_write_denied,
+                "a workspace symlink into /etc must be denied"
+            );
+            assert!(
+                symlink_write_has_no_side_effect,
+                "the symlink escape must have no side effect"
+            );
+        }
     }
 
     /// End-to-end at the real tool entry: an unauthorized bulk delete is refused and the refusal

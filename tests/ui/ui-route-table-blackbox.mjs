@@ -23,6 +23,7 @@ import {
   PROVIDER_KIND_TABLE,
   PROVIDER_ROLE_SLOT_TABLE,
   makeEmptyProviderDraft,
+  hydrateProviderEditDraft,
   normalizeProviderSavePayload,
 } from '../../docs/ui/operators/provider-kind-table.js';
 import { buildPhaseDispatcher } from '../../docs/ui/operators/dom-action-table.js';
@@ -162,10 +163,29 @@ assert.equal(SSE_WINDOW_EVENT_TABLE['daemon.update_ready'], 'ha:daemon-update-re
 assert.equal(Object.keys(PROVIDER_KIND_TABLE).length, 3);
 assert.equal(PROVIDER_ROLE_SLOT_TABLE.length, 9);
 const agyDraft = makeEmptyProviderDraft('agy');
+assert.equal(makeEmptyProviderDraft('codex-oauth').firstResponseTimeoutMs, 30000, 'all provider kinds start with the requested 30 second default');
 assert.equal(agyDraft.effort, 'medium');
 assert.equal(agyDraft.promptMode, 'humanagent');
-const codexPayload = normalizeProviderSavePayload({ id: 'c1', kind: 'codex-oauth', protocol: 'anthropic', models: ['gpt-5'] }, {});
+assert.equal(agyDraft.firstResponseTimeoutMs, 30000, 'new provider draft starts with the requested 30 second default');
+const legacyProviderDraft = hydrateProviderEditDraft({ id: 'legacy', kind: 'http', firstResponseTimeoutMs: 45000 }, []);
+assert.equal(legacyProviderDraft.firstResponseTimeoutMs, 45000, 'provider edit keeps the backend timeout projection in milliseconds');
+assert.equal(hydrateProviderEditDraft({ id: 'legacy', kind: 'http', timeoutMs: 90000 }, []).timeoutMs, 90000, 'provider edit keeps its existing request timeout');
+const codexPayload = normalizeProviderSavePayload({
+  id: 'c1', kind: 'codex-oauth', protocol: 'anthropic', models: ['gpt-5'],
+  firstResponseTimeoutMs: 120000, timeoutMs: 90000,
+}, {});
 assert.equal(codexPayload.protocol, 'codex-responses');
+assert.equal(codexPayload.firstResponseTimeoutMs, 120000, 'provider save carries first response timeout in milliseconds');
+assert.equal(codexPayload.timeoutMs, 90000, 'provider save preserves the existing request timeout');
+const disabledTimeoutPayload = normalizeProviderSavePayload({
+  id: 'local-model', kind: 'http', models: [], firstResponseTimeoutMs: 0,
+}, {});
+assert.equal(disabledTimeoutPayload.firstResponseTimeoutMs, 0, 'explicit zero disables first response timeout');
+assert.equal(
+  hydrateProviderEditDraft(disabledTimeoutPayload, []).firstResponseTimeoutMs,
+  0,
+  'save and reload preserves explicit zero instead of restoring the default',
+);
 console.log('PASS: overview-route + sse-window-events + provider-kind-table blackbox assertions');
 
 // Table 5: dom-action-table (`buildPhaseDispatcher`) & declarative `apiClient` table compilation

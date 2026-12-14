@@ -8,6 +8,8 @@
 //! 4. Turn-loop termination semantics (`TurnExitMode`) & active-CEO-node gating
 //! 5. Role x Channel permission matrix metadata (`PermissionMeta`) for `.tables/permissions.md`
 
+use routecodex_v3_fsm::select;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoleSurfaceMask(pub u16);
 
@@ -33,17 +35,32 @@ impl RoleSurfaceMask {
     pub const EDGE_EXEC: Self =
         Self(Self::EXPLICIT.0 | Self::PATROL.0 | Self::IMPLICIT.0 | Self::SUB_WORKER.0);
     pub const CONSOLE_ALL: Self = Self(
-        Self::CEO.0 | Self::EXPLICIT.0 | Self::PATROL.0 | Self::IMPLICIT.0 | Self::MEMORY.0 | Self::AUDITOR.0,
+        Self::CEO.0
+            | Self::EXPLICIT.0
+            | Self::PATROL.0
+            | Self::IMPLICIT.0
+            | Self::MEMORY.0
+            | Self::AUDITOR.0,
     );
     pub const ALL_NON_DESIGN: Self = Self(
-        Self::CONSOLE_ALL.0 | Self::SUB_PLANNER.0 | Self::SUB_REVIEWER.0 | Self::SUB_AUDITOR.0 | Self::SUB_WORKER.0,
+        Self::CONSOLE_ALL.0
+            | Self::SUB_PLANNER.0
+            | Self::SUB_REVIEWER.0
+            | Self::SUB_AUDITOR.0
+            | Self::SUB_WORKER.0,
     );
     pub const DESIGN_BOTH: Self = Self(Self::DESIGN_AUTHOR.0 | Self::DESIGN_READONLY.0);
     pub const ALL: Self = Self(Self::ALL_NON_DESIGN.0 | Self::DESIGN_BOTH.0);
 
-    pub const fn or(self, other: Self) -> Self { Self(self.0 | other.0) }
-    pub const fn without(self, other: Self) -> Self { Self(self.0 & !other.0) }
-    pub const fn contains(self, bit: Self) -> bool { (self.0 & bit.0) == bit.0 }
+    pub const fn or(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+    pub const fn contains(self, bit: Self) -> bool {
+        (self.0 & bit.0) == bit.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +93,7 @@ pub enum ParamType {
     StrArray,
     IntArray,
     BoolMap,
+    StrMap,
     AnyArray,
     Obj(&'static [ParamSpec]),
     ObjArray(&'static [ParamSpec]),
@@ -90,21 +108,51 @@ pub struct ParamSpec {
 }
 
 const fn req(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec {
-    ParamSpec { name, ty, required: true, desc }
+    ParamSpec {
+        name,
+        ty,
+        required: true,
+        desc,
+    }
 }
 const fn opt(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec {
-    ParamSpec { name, ty, required: false, desc }
+    ParamSpec {
+        name,
+        ty,
+        required: false,
+        desc,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PermissionMeta {
     pub actor: &'static str,
+    pub additional_actors: &'static [&'static str],
     pub guard: &'static str,
     pub source: &'static str,
 }
 
 const fn perm(actor: &'static str, guard: &'static str, source: &'static str) -> PermissionMeta {
-    PermissionMeta { actor, guard, source }
+    PermissionMeta {
+        actor,
+        additional_actors: &[],
+        guard,
+        source,
+    }
+}
+
+const fn perm_with_additional_actors(
+    actor: &'static str,
+    additional_actors: &'static [&'static str],
+    guard: &'static str,
+    source: &'static str,
+) -> PermissionMeta {
+    PermissionMeta {
+        actor,
+        additional_actors,
+        guard,
+        source,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,53 +199,283 @@ const fn row_full(
     }
 }
 
-const fn ws_ro(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, &[], true, false, OpBackend::WorkspaceToolOp, OpExecClass::PureReadonly, TurnExitMode::Continue, roles, p, desc, params)
+const fn ws_ro(
+    name: &'static str,
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        &[],
+        true,
+        false,
+        OpBackend::WorkspaceToolOp,
+        OpExecClass::PureReadonly,
+        TurnExitMode::Continue,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn ws_mut(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, &[], true, false, OpBackend::WorkspaceToolOp, OpExecClass::Mutating, TurnExitMode::Continue, roles, p, desc, params)
+const fn ws_mut(
+    name: &'static str,
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        &[],
+        true,
+        false,
+        OpBackend::WorkspaceToolOp,
+        OpExecClass::Mutating,
+        TurnExitMode::Continue,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn kr_ro(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, &[], true, false, OpBackend::KernelRuntime, OpExecClass::ReadQuery, TurnExitMode::Continue, roles, p, desc, params)
+const fn kr_ro(
+    name: &'static str,
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        &[],
+        true,
+        false,
+        OpBackend::KernelRuntime,
+        OpExecClass::ReadQuery,
+        TurnExitMode::Continue,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn kr_ro_alias(name: &'static str, aliases: &'static [&'static str], roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, aliases, true, false, OpBackend::KernelRuntime, OpExecClass::ReadQuery, TurnExitMode::Continue, roles, p, desc, params)
+const fn kr_ro_alias(
+    name: &'static str,
+    aliases: &'static [&'static str],
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        aliases,
+        true,
+        false,
+        OpBackend::KernelRuntime,
+        OpExecClass::ReadQuery,
+        TurnExitMode::Continue,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn kr_ro_compat(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, &[], false, false, OpBackend::KernelRuntime, OpExecClass::ReadQuery, TurnExitMode::Continue, roles, p, desc, params)
+const fn kr_ro_compat(
+    name: &'static str,
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        &[],
+        false,
+        false,
+        OpBackend::KernelRuntime,
+        OpExecClass::ReadQuery,
+        TurnExitMode::Continue,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn kr_mut(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, &[], true, false, OpBackend::KernelRuntime, OpExecClass::Mutating, TurnExitMode::Continue, roles, p, desc, params)
+const fn kr_mut(
+    name: &'static str,
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        &[],
+        true,
+        false,
+        OpBackend::KernelRuntime,
+        OpExecClass::Mutating,
+        TurnExitMode::Continue,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn kr_mut_alias(name: &'static str, aliases: &'static [&'static str], roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, aliases, true, false, OpBackend::KernelRuntime, OpExecClass::Mutating, TurnExitMode::Continue, roles, p, desc, params)
+const fn kr_mut_alias(
+    name: &'static str,
+    aliases: &'static [&'static str],
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        aliases,
+        true,
+        false,
+        OpBackend::KernelRuntime,
+        OpExecClass::Mutating,
+        TurnExitMode::Continue,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn kr_mut_compat(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, &[], false, false, OpBackend::KernelRuntime, OpExecClass::Mutating, TurnExitMode::Continue, roles, p, desc, params)
+const fn kr_mut_compat(
+    name: &'static str,
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        &[],
+        false,
+        false,
+        OpBackend::KernelRuntime,
+        OpExecClass::Mutating,
+        TurnExitMode::Continue,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn kr_exit(name: &'static str, exit: TurnExitMode, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, &[], true, false, OpBackend::KernelRuntime, OpExecClass::Mutating, exit, roles, p, desc, params)
+const fn kr_exit(
+    name: &'static str,
+    exit: TurnExitMode,
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        &[],
+        true,
+        false,
+        OpBackend::KernelRuntime,
+        OpExecClass::Mutating,
+        exit,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn kr_exit_ceo(name: &'static str, exit: TurnExitMode, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, &[], true, true, OpBackend::KernelRuntime, OpExecClass::Mutating, exit, roles, p, desc, params)
+const fn kr_exit_ceo(
+    name: &'static str,
+    exit: TurnExitMode,
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        &[],
+        true,
+        true,
+        OpBackend::KernelRuntime,
+        OpExecClass::Mutating,
+        exit,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
-const fn kr_exit_compat(name: &'static str, exit: TurnExitMode, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
-    row_full(name, &[], false, false, OpBackend::KernelRuntime, OpExecClass::Mutating, exit, roles, p, desc, params)
+const fn kr_exit_compat(
+    name: &'static str,
+    exit: TurnExitMode,
+    roles: RoleSurfaceMask,
+    p: PermissionMeta,
+    desc: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    row_full(
+        name,
+        &[],
+        false,
+        false,
+        OpBackend::KernelRuntime,
+        OpExecClass::Mutating,
+        exit,
+        roles,
+        p,
+        desc,
+        params,
+    )
 }
 
-use ParamType::{AnyArray, Bool, BoolMap, Int, IntArray, Num, Obj, ObjArray, Str, StrArray, StrEnum};
+use ParamType::{
+    AnyArray, Bool, BoolMap, Int, IntArray, Num, Obj, ObjArray, Str, StrArray, StrEnum, StrMap,
+};
 use RoleSurfaceMask as R;
 use TurnExitMode::{EndTurnAlways, EndTurnWhenSelfTask};
 
 const SRC: &str = "crates/ha-config/src/op_contract_table.rs:1";
 const PURPOSE_DESC: &str = "Optional concise human-readable purpose for this call";
-const TASK_KINDS: &[&str] = &["simple", "fast", "search", "discussion", "bug", "debug", "feature", "dev", "work", "coding"];
-const TICKET_KINDS: &[&str] = &["simple", "fast", "search", "discussion", "bug", "debug", "feature", "dev", "work"];
+const TASK_KINDS: &[&str] = &[
+    "simple",
+    "fast",
+    "search",
+    "discussion",
+    "bug",
+    "debug",
+    "feature",
+    "dev",
+    "work",
+    "coding",
+];
+const TICKET_KINDS: &[&str] = &[
+    "simple",
+    "fast",
+    "search",
+    "discussion",
+    "bug",
+    "debug",
+    "feature",
+    "dev",
+    "work",
+];
 const DELIVERY_MODES: &[&str] = &["parallel", "queue", "steer"];
 const BUG_KINDS: &[&str] = &["bug", "feature"];
 const BUG_SOURCES: &[&str] = &["user", "patrol", "reviewer", "test", "runtime"];
 const PATROL_CHECK_STATE_PARAMS: &[ParamSpec] = &[
-    req("status", StrEnum(&["ok", "degraded", "blocked", "unknown"]), ""),
+    req(
+        "status",
+        StrEnum(&["ok", "degraded", "blocked", "unknown"]),
+        "",
+    ),
     req("stateSummary", Str, ""),
     opt("lastDelta", Str, ""),
     opt("nextCheckFocus", Str, ""),
@@ -209,13 +487,29 @@ const PATROL_ACTION_ITEM_PARAMS: &[ParamSpec] = &[
     req("remediationPlan", Str, ""),
     opt("owner", Str, ""),
     opt("trackingId", Str, ""),
-    req("status", StrEnum(&["open", "in_progress", "blocked", "verified_closed"]), ""),
+    req(
+        "status",
+        StrEnum(&["open", "in_progress", "blocked", "verified_closed"]),
+        "",
+    ),
     opt("nextCheckItem", Str, ""),
 ];
 const PLAN_STEP_PARAMS: &[ParamSpec] = &[
     opt("id", Str, ""),
     req("title", Str, ""),
-    req("status", StrEnum(&["pending", "in_progress", "done", "edited", "removed", "failed", "skipped"]), ""),
+    req(
+        "status",
+        StrEnum(&[
+            "pending",
+            "in_progress",
+            "done",
+            "edited",
+            "removed",
+            "failed",
+            "skipped",
+        ]),
+        "",
+    ),
 ];
 const DELIVERY_OUTCOMES: &[&str] = &[
     "investigated_only",
@@ -225,14 +519,7 @@ const DELIVERY_OUTCOMES: &[&str] = &[
     "rejected",
     "handed_off",
 ];
-const SWARM_ROLES: &[&str] = &[
-    "",
-    "lead",
-    "worker",
-    "planner",
-    "reviewer",
-    "auditor",
-];
+const SWARM_ROLES: &[&str] = &["", "lead", "worker", "planner", "reviewer", "auditor"];
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, "Short human-readable task or subagent title."),
     req("directive", Str, "Self-contained objective, constraints, and acceptance criteria."),
@@ -244,8 +531,10 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt("afterTaskId", Str, "Optional predecessor taskId when deliveryMode='queue'."),
     opt("toAgentKey", Str, "Optional target agent key (e.g. '<projectId>:explicit' for cross-project delegation)."),
     opt("parentTaskId", Str, "Optional explicit parent taskId override."),
-    opt("dependsOn", StrArray, "Optional upstream taskIds that must succeed before this task starts."),
-    opt("writeScope", StrArray, "Optional disjoint file, directory, or git worktree paths authorized for writing."),
+    opt("dependsOn", StrArray, "Optional upstream taskIds that gate this task."),
+    opt("dependencyRequirements", StrMap, "Optional taskId to submitted|accepted|verified requirement map for individual dependsOn edges; omitted edges retain legacy success behavior."),
+    opt("requiresManagerAcceptance", Bool, "When true, request a Manager decision after the execution turn; the Manager can use task.accept or task.reject on the submitted result."),
+    opt("writeScope", StrArray, "Optional suggested file, directory, or git worktree paths for responsibility and conflict coordination."),
     opt("workspaceCwd", Str, "Optional isolated git worktree directory path for parallel execution."),
     opt("ticketId", Str, "Optional existing Ticket ID to bind/reuse instead of minting a new trace ticket."),
     opt("bugIds", StrArray, "Optional BUG-... / FEAT-... IDs for post-hoc ledger tracking (auto-inherited from parent if omitted)."),
@@ -285,7 +574,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 2. Unified Swarm Orchestration Primitives (4 canonical model primitives + aliases)
     kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
-        "Create a managed task or parallel subagent (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader spawning leaf `worker` / `planner` / `reviewer` tasks with optional `dependsOn` and disjoint `writeScope`.",
+        "Create a managed task or parallel subagent (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader spawning leaf `worker` / `planner` / `reviewer` tasks with optional `dependsOn` and suggested `writeScope` paths for responsibility and conflict coordination.",
         SWARM_SPAWN_PARAMS),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer or message a running/paused subagent task (`taskId`, `deliveryMode`: 'steer'|'queue') OR deliver a message to another agent (`toAgentKey`, coalescing into single Explicit/CEO runtime when `wake=true`). Alias: comm.send.",
@@ -325,6 +614,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut_compat("task.update", R::ORCH, perm("explicit", "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
         "Legacy compatibility route superseded by swarm.send / plan.update.",
         &[req("taskId", Str, ""), opt("title", Str, ""), opt("progressNote", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("stage", Str, "")]),
+    kr_mut("task.accept", R::MGR.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "manager_current_delivery_only", "crates/ha-runtime/src/dispatch/task/mutate.rs"),
+        "Accept the currently submitted task result as an internal Manager decision. This does not resolve a Bug or Ticket and does not create human approval or formal engineering verification.",
+        &[req("taskId", Str, ""), req("deliveryEventId", Str, "Current submitted checkpoint ID returned by turn.end."), req("deliveryVersion", Num, "Current submitted delivery version.")]),
+    kr_mut("task.reject", R::MGR.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "manager_current_delivery_only", "crates/ha-runtime/src/dispatch/task/mutate.rs"),
+        "Reject the current submitted task result and resume the same task in its existing workspace. A first decision requires a reason. Replaying the same deliveryEventId and deliveryVersion is idempotent; reason may be omitted on that replay. Replaying an old rejection does not resume a newer, already admitted, running, or terminal task.",
+        &[req("taskId", Str, "Task whose submitted result is being decided."), req("deliveryEventId", Str, "Submitted checkpoint ID. Replays must use the same ID as the original decision."), req("deliveryVersion", Num, "Submitted delivery version. Replays must use the same version as the original decision."), opt("reason", Str, "Required for a first rejection. Omit only when idempotently replaying the same recorded rejection tuple.")]),
 
     // 4. Workspace, External Gateway, Policy & Formal Task Closure (4)
     kr_mut("qqbot.send", R::MGR_PATROL, perm("explicit", "configured_channel_only", SRC),
@@ -379,7 +674,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("bugId", Str, ""), req("reason", Str, ""), opt("evidence", Str, ""), opt("source", StrEnum(BUG_SOURCES), "")]),
     kr_mut("bug.update", R::ORCH, perm("explicit", "no_active_tickets_on_close", "crates/ha-operators/src/fsm/bug_fsm_op.rs:87"),
         "Update an existing Bug or Feature status (open/in_progress/resolved/closed), append evidence/notes, record resolution, or link a Ticket.",
-        &[req("bugId", Str, ""), opt("status", StrEnum(&["open", "in_progress", "reopened", "resolved", "closed"]), ""), opt("note", Str, ""), opt("evidence", Str, ""), opt("resolution", Str, ""), opt("linkedTicketId", Str, "")]),
+        &[req("bugId", Str, ""), opt("status", StrEnum(&["open", "in_progress", "reopened", "resolved", "closed"]), ""), opt("discard", Bool, "Explicitly close this Bug/Feature as discarded; natural-language note or resolution text never changes delivery acceptance."), opt("note", Str, ""), opt("evidence", Str, ""), opt("resolution", Str, ""), opt("linkedTicketId", Str, "")]),
     kr_mut("ticket.create", R::MGR_PATROL, perm("explicit", "project_scoped", SRC),
         "Create an independent collaboration Ticket (strictly requires explicit `kind`; engineering kinds bug/debug/feature/dev/work require valid open `bugIds`).",
         &[opt("projectId", Str, ""), req("title", Str, ""), req("kind", StrEnum(TICKET_KINDS), "Required classification: simple/fast/search/discussion (no archive required) or bug/debug/feature/dev/work (requires valid open bugIds)."), req("description", Str, ""), opt("bugIds", StrArray, "Required for engineering kinds: valid open BUG-... / FEAT-... IDs."), opt("assigneeAgentKey", Str, "")]),
@@ -464,7 +759,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
         "Independent Reviewer ONLY: writes your standalone Markdown review report to `~/.humanagent/reviews/<ticket-or-task>.md` and returns the verified `reportPath` required when finishing a review turn.",
-        &[opt("title", Str, "Optional report heading."), req("content", Str, "Mandatory full Markdown review report (verified files, Gate 1 correctness evidence, Gate 2 plan conformance, and itemized defects if rejected).")]),
+        &[opt("title", Str, "Optional report heading."), req("content", Str, "Mandatory full Markdown review report (verified files, Gate 1 correctness evidence, Gate 2 plan conformance, and itemized blocking defects with a concrete fix if rejected). Separate optional suggestions from blocking defects; label them advisory and state that they do not affect an otherwise `ok` verdict or require rework.")]),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "Commit a 3-layer checkpoint and end the current reasoning turn once execution responsibility has a valid destination (closed, handed off, returned to creator, or in a recoverable wait). Reviewer subagents pass `reportPath` + `verdict='ok'|'rejected'` to mint a ReviewReceipt; full deliverable Review is checked at task.close(succeeded) / ticket.resolve rather than general turn.end.",
         &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)."), opt("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report."), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary committed to checkpoint / returned to issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt("userSummary", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Optional structured delivery state recorded on this turn checkpoint.")]),
@@ -490,7 +785,15 @@ const fn law(
     guard: &'static str,
     source: &'static str,
 ) -> PermissionLawRow {
-    PermissionLawRow { id, actor, channel, target, effect, guard, source }
+    PermissionLawRow {
+        id,
+        actor,
+        channel,
+        target,
+        effect,
+        guard,
+        source,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -501,7 +804,11 @@ pub struct HttpUiOpContractRow {
     pub params: &'static [ParamSpec],
 }
 
-const fn http_op(route: &'static str, guard: &'static str, params: &'static [ParamSpec]) -> HttpUiOpContractRow {
+const fn http_op(
+    route: &'static str,
+    guard: &'static str,
+    params: &'static [ParamSpec],
+) -> HttpUiOpContractRow {
     HttpUiOpContractRow {
         route,
         guard,
@@ -536,25 +843,121 @@ const fn acp_op(
 
 // @table:permissions object=PermissionLaw module=op_contract_table
 pub const ARCHITECTURAL_PERMISSION_LAW_TABLE: &[PermissionLawRow] = &[
-    law("law_implicit_no_self_close", "implicit", "agent", "task.close", "deny", "subagent_cannot_self_close", SRC),
-    law("law_implicit_no_ask_user", "implicit", "agent", "ask.user", "deny", "implicit_must_use_ask_agent", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
-    law("law_auditor_no_ask_agent", "auditor", "agent", "ask.agent", "deny", "readonly_auditor_isolation", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:1"),
-    law("law_memory_no_fs_write", "memory", "agent", "filesystem.write", "deny", "memory_root_only", SRC),
-    law("law_acp_explicit_target_only", "external_acp", "acp", "task.create", "allow", "explicit_only_target_gate", "crates/ha-runtime/src/task_lifecycle/create.rs:1"),
+    law(
+        "law_implicit_no_self_close",
+        "implicit",
+        "agent",
+        "task.close",
+        "deny",
+        "subagent_cannot_self_close",
+        SRC,
+    ),
+    law(
+        "law_implicit_no_ask_user",
+        "implicit",
+        "agent",
+        "ask.user",
+        "deny",
+        "implicit_must_use_ask_agent",
+        "crates/ha-operators/src/fsm/task_fsm_op.rs:341",
+    ),
+    law(
+        "law_auditor_no_ask_agent",
+        "auditor",
+        "agent",
+        "ask.agent",
+        "deny",
+        "readonly_auditor_isolation",
+        "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:1",
+    ),
+    law(
+        "law_memory_no_fs_write",
+        "memory",
+        "agent",
+        "filesystem.write",
+        "deny",
+        "memory_root_only",
+        SRC,
+    ),
+    law(
+        "law_acp_explicit_target_only",
+        "external_acp",
+        "acp",
+        "task.create",
+        "allow",
+        "explicit_only_target_gate",
+        "crates/ha-runtime/src/task_lifecycle/create.rs:1",
+    ),
 ];
 
 // @table:config object=AcpOpContract module=op_contract_table
 pub const ACP_OP_CONTRACT_TABLE: &[AcpOpContractRow] = &[
     acp_op("initialize", true, "acp_readonly_handshake", &[]),
-    acp_op("session/new", true, "acp_session_scope", &[opt("sessionId", Str, ""), opt("agentKey", Str, "")]),
-    acp_op("session/load", true, "acp_session_scope", &[opt("sessionId", Str, ""), opt("agentKey", Str, "")]),
-    acp_op("session/prompt", false, "explicit_only_target_gate", &[opt("sessionId", Str, ""), opt("agentKey", Str, ""), opt("taskId", Str, ""), opt("providerId", Str, "")]),
-    acp_op("session/cancel", false, "acp_session_scope", &[opt("sessionId", Str, ""), opt("agentKey", Str, ""), opt("reason", Str, "")]),
-    acp_op("session/permission_response", false, "external_channel_approval_gate", &[req("taskId", Str, ""), opt("decision", Str, ""), opt("optionId", Str, ""), opt("actor", Str, ""), opt("note", Str, "")]),
-    acp_op("ha/approval.resolve", false, "external_channel_approval_gate", &[req("taskId", Str, ""), opt("decision", Str, ""), opt("optionId", Str, ""), opt("actor", Str, ""), opt("note", Str, "")]),
+    acp_op(
+        "session/new",
+        true,
+        "acp_session_scope",
+        &[opt("sessionId", Str, ""), opt("agentKey", Str, "")],
+    ),
+    acp_op(
+        "session/load",
+        true,
+        "acp_session_scope",
+        &[opt("sessionId", Str, ""), opt("agentKey", Str, "")],
+    ),
+    acp_op(
+        "session/prompt",
+        false,
+        "explicit_only_target_gate",
+        &[
+            opt("sessionId", Str, ""),
+            opt("agentKey", Str, ""),
+            opt("taskId", Str, ""),
+            opt("providerId", Str, ""),
+        ],
+    ),
+    acp_op(
+        "session/cancel",
+        false,
+        "acp_session_scope",
+        &[
+            opt("sessionId", Str, ""),
+            opt("agentKey", Str, ""),
+            opt("reason", Str, ""),
+        ],
+    ),
+    acp_op(
+        "session/permission_response",
+        false,
+        "external_channel_approval_gate",
+        &[
+            req("taskId", Str, ""),
+            opt("decision", Str, ""),
+            opt("optionId", Str, ""),
+            opt("actor", Str, ""),
+            opt("note", Str, ""),
+        ],
+    ),
+    acp_op(
+        "ha/approval.resolve",
+        false,
+        "external_channel_approval_gate",
+        &[
+            req("taskId", Str, ""),
+            opt("decision", Str, ""),
+            opt("optionId", Str, ""),
+            opt("actor", Str, ""),
+            opt("note", Str, ""),
+        ],
+    ),
     acp_op("ha/meta", true, "acp_readonly_meta", &[]),
     acp_op("ha/cluster.status", true, "acp_readonly_cluster", &[]),
-    acp_op("ha/tasks.list", true, "acp_readonly_query", &[opt("projectId", Str, "")]),
+    acp_op(
+        "ha/tasks.list",
+        true,
+        "acp_readonly_query",
+        &[opt("projectId", Str, "")],
+    ),
 ];
 
 // @table:protocols object=HttpUiOpContract module=op_contract_table protocol=http_ui dir=route
@@ -562,71 +965,281 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("task.stop", "live_task_only", &[opt("reason", Str, "")]),
     http_op("task.resume", "paused_or_resumable_only", &[]),
     http_op("task.reopen", "terminal_task_only", &[]),
-    http_op("task.close", "actor_required", &[opt("actor", Str, ""), opt("note", Str, ""), opt("deliveryOutcome", Str, "")]),
+    http_op(
+        "task.close",
+        "actor_required",
+        &[
+            opt("actor", Str, ""),
+            opt("note", Str, ""),
+            opt("deliveryOutcome", Str, ""),
+        ],
+    ),
     http_op("task.archive", "closed_or_terminal_only", &[]),
     http_op("task.unarchive", "archived_task_only", &[]),
     http_op("task.remove", "human_ui_only", &[]),
-    http_op("task.inspect_stall", "target_required", &[opt("target", Str, "")]),
+    http_op(
+        "task.inspect_stall",
+        "target_required",
+        &[opt("target", Str, "")],
+    ),
     http_op("task.audit", "human_ui_only", &[opt("focus", Str, "")]),
-    http_op("task.batch_review", "human_ui_only", &[opt("taskIds", StrArray, ""), opt("focus", Str, "")]),
-    http_op("task.audit_rework", "human_ui_only", &[opt("note", Str, "")]),
-    http_op("task.approve", "human_channel_only", &[opt("decision", Str, ""), opt("actor", Str, ""), opt("note", Str, "")]),
+    http_op(
+        "task.batch_review",
+        "human_ui_only",
+        &[opt("taskIds", StrArray, ""), opt("focus", Str, "")],
+    ),
+    http_op(
+        "task.audit_rework",
+        "human_ui_only",
+        &[opt("note", Str, "")],
+    ),
+    http_op(
+        "task.approve",
+        "human_channel_only",
+        &[
+            opt("decision", Str, ""),
+            opt("actor", Str, ""),
+            opt("note", Str, ""),
+        ],
+    ),
     http_op("task.approval_audit", "human_ui_only", &[]),
-    http_op("task.checkpoint_edit", "ckpt_id_required", &[req("ckptId", Str, ""), opt("title", Str, ""), opt("summary", Str, ""), opt("detail", Str, "")]),
-    http_op("task.checkpoint_remove", "ckpt_id_required", &[req("ckptId", Str, "")]),
+    http_op(
+        "task.checkpoint_edit",
+        "ckpt_id_required",
+        &[
+            req("ckptId", Str, ""),
+            opt("title", Str, ""),
+            opt("summary", Str, ""),
+            opt("detail", Str, ""),
+        ],
+    ),
+    http_op(
+        "task.checkpoint_remove",
+        "ckpt_id_required",
+        &[req("ckptId", Str, "")],
+    ),
     http_op("ticket.triage", "ticket_fsm_gate", &[opt("note", Str, "")]),
-    http_op("ticket.start_progress", "ticket_fsm_gate", &[opt("linkedTaskId", Str, ""), opt("note", Str, "")]),
-    http_op("ticket.update", "ticket_fsm_gate", &[opt("status", Str, ""), opt("linkedTaskId", Str, ""), opt("note", Str, "")]),
-    http_op("ticket.resolve", "ticket_fsm_gate", &[opt("resolution", Str, ""), opt("summary", Str, ""), opt("deliveryOutcome", Str, "")]),
-    http_op("ticket.reject", "ticket_fsm_gate", &[opt("reason", Str, ""), opt("resolution", Str, ""), opt("summary", Str, "")]),
+    http_op(
+        "ticket.start_progress",
+        "ticket_fsm_gate",
+        &[opt("linkedTaskId", Str, ""), opt("note", Str, "")],
+    ),
+    http_op(
+        "ticket.update",
+        "ticket_fsm_gate",
+        &[
+            opt("status", Str, ""),
+            opt("linkedTaskId", Str, ""),
+            opt("note", Str, ""),
+        ],
+    ),
+    http_op(
+        "ticket.resolve",
+        "ticket_fsm_gate",
+        &[
+            opt("resolution", Str, ""),
+            opt("summary", Str, ""),
+            opt("deliveryOutcome", Str, ""),
+        ],
+    ),
+    http_op(
+        "ticket.reject",
+        "ticket_fsm_gate",
+        &[
+            opt("reason", Str, ""),
+            opt("resolution", Str, ""),
+            opt("summary", Str, ""),
+        ],
+    ),
     http_op("ticket.audit", "human_ui_only", &[opt("focus", Str, "")]),
-    http_op("bug.reopen", "reason_required", &[opt("reason", Str, ""), opt("evidence", Str, ""), opt("source", Str, "")]),
+    http_op(
+        "bug.reopen",
+        "reason_required",
+        &[
+            opt("reason", Str, ""),
+            opt("evidence", Str, ""),
+            opt("source", Str, ""),
+        ],
+    ),
     http_op("bug.review", "human_ui_only", &[opt("focus", Str, "")]),
     http_op("bug.audit", "human_ui_only", &[opt("focus", Str, "")]),
-    http_op("bug.dispatch_ticket", "human_ui_only", &[opt("actor", Str, "")]),
-    http_op("bug.dispatch_batch", "human_ui_only", &[opt("bugIds", StrArray, ""), opt("bugId", Str, ""), opt("actor", Str, "")]),
-    http_op("bug.update", "status_valid_only", &[opt("status", Str, ""), opt("note", Str, ""), opt("evidence", Str, ""), opt("resolution", Str, ""), opt("linkedTicketId", Str, "")]),
+    http_op(
+        "bug.dispatch_ticket",
+        "human_ui_only",
+        &[opt("actor", Str, "")],
+    ),
+    http_op(
+        "bug.dispatch_batch",
+        "human_ui_only",
+        &[
+            opt("bugIds", StrArray, ""),
+            opt("bugId", Str, ""),
+            opt("actor", Str, ""),
+        ],
+    ),
+    http_op(
+        "bug.update",
+        "status_valid_only",
+        &[
+            opt("status", Str, ""),
+            opt("note", Str, ""),
+            opt("evidence", Str, ""),
+            opt("resolution", Str, ""),
+            opt("linkedTicketId", Str, ""),
+        ],
+    ),
     http_op("design.create", "human_ui_only", &[]),
     http_op("design.stop", "design_fsm_gate", &[]),
     http_op("design.finalize", "design_fsm_gate", &[]),
-    http_op("design.continue", "design_fsm_gate", &[opt("extraRounds", Int, ""), opt("guidance", Str, "")]),
-    http_op("design.interject", "design_fsm_gate", &[opt("content", Str, "")]),
+    http_op(
+        "design.continue",
+        "design_fsm_gate",
+        &[opt("extraRounds", Int, ""), opt("guidance", Str, "")],
+    ),
+    http_op(
+        "design.interject",
+        "design_fsm_gate",
+        &[opt("content", Str, "")],
+    ),
     http_op("design.delete", "design_fsm_gate", &[]),
     http_op("design.deliver_ticket", "design_fsm_gate", &[]),
-    http_op("design.deliver_bug", "kind_required", &[opt("kind", Str, ""), opt("severity", Str, "")]),
-    http_op("design.update_participants", "non_running_design_only", &[req("participants", AnyArray, "")]),
+    http_op(
+        "design.deliver_bug",
+        "kind_required",
+        &[opt("kind", Str, ""), opt("severity", Str, "")],
+    ),
+    http_op(
+        "design.update_participants",
+        "non_running_design_only",
+        &[req("participants", AnyArray, "")],
+    ),
     http_op("memory.approve", "human_only_law", &[]),
     http_op("memory.remove", "human_only_law", &[]),
-    http_op("memory.revise", "human_only_law", &[opt("comment", Str, "")]),
-    http_op("memory.review", "human_only_law", &[opt("autoReject", Bool, "")]),
-    http_op("memory.reconcile_run", "human_only_law", &[opt("projectId", Str, "")]),
-    http_op("memory_conflict.resolve", "human_only_law", &[opt("action", Str, ""), opt("note", Str, "")]),
-    http_op("approval_inbox.resolve", "human_channel_only", &[opt("actor", Str, ""), opt("items", AnyArray, "")]),
+    http_op(
+        "memory.revise",
+        "human_only_law",
+        &[opt("comment", Str, "")],
+    ),
+    http_op(
+        "memory.review",
+        "human_only_law",
+        &[opt("autoReject", Bool, "")],
+    ),
+    http_op(
+        "memory.reconcile_run",
+        "human_only_law",
+        &[opt("projectId", Str, "")],
+    ),
+    http_op(
+        "memory_conflict.resolve",
+        "human_only_law",
+        &[opt("action", Str, ""), opt("note", Str, "")],
+    ),
+    http_op(
+        "approval_inbox.resolve",
+        "human_channel_only",
+        &[opt("actor", Str, ""), opt("items", AnyArray, "")],
+    ),
     http_op("patrol.create", "human_ui_only", &[]),
     http_op("patrol.update", "human_ui_only", &[]),
     http_op("patrol.trigger", "patrol_fsm_gate", &[]),
     http_op("patrol.delete", "human_ui_only", &[]),
     http_op("project.review", "human_ui_only", &[opt("focus", Str, "")]),
     http_op("project.pause", "human_ui_only", &[opt("paused", Bool, "")]),
-    http_op("project.concurrency", "human_ui_only", &[opt("highConcurrency", Bool, ""), opt("maxConcurrency", Int, "")]),
+    http_op(
+        "project.concurrency",
+        "human_ui_only",
+        &[
+            opt("highConcurrency", Bool, ""),
+            opt("maxConcurrency", Int, ""),
+        ],
+    ),
     http_op("agent.pause", "human_ui_only", &[opt("paused", Bool, "")]),
-    http_op("agent.runtime", "human_ui_only", &[opt("live", Bool, ""), opt("action", Str, "")]),
+    http_op(
+        "agent.runtime",
+        "human_ui_only",
+        &[opt("live", Bool, ""), opt("action", Str, "")],
+    ),
     http_op("agent.add_path", "path_required", &[req("path", Str, "")]),
-    http_op("agent.remove_path", "path_required", &[req("path", Str, "")]),
-    http_op("agent.session_remove", "human_ui_only", &[opt("seq", Int, "")]),
-    http_op("agent.session_fork", "human_ui_only", &[opt("seq", Int, "")]),
-    http_op("agent.session_rerun", "human_ui_only", &[opt("seq", Int, ""), opt("input", Str, "")]),
+    http_op(
+        "agent.remove_path",
+        "path_required",
+        &[req("path", Str, "")],
+    ),
+    http_op(
+        "agent.session_remove",
+        "human_ui_only",
+        &[opt("seq", Int, "")],
+    ),
+    http_op(
+        "agent.session_fork",
+        "human_ui_only",
+        &[opt("seq", Int, "")],
+    ),
+    http_op(
+        "agent.session_rerun",
+        "human_ui_only",
+        &[opt("seq", Int, ""), opt("input", Str, "")],
+    ),
     http_op("agent.add_board", "human_ui_only", &[opt("item", Str, "")]),
-    http_op("agent.add_ticket", "human_ui_only", &[opt("title", Str, ""), opt("ticket", Str, ""), opt("description", Str, ""), opt("kind", Str, ""), opt("bugIds", StrArray, ""), opt("assigneeAgentKey", Str, "")]),
-    http_op("agent.comm", "to_agent_required", &[req("toAgentKey", Str, ""), opt("subject", Str, ""), opt("body", Str, "")]),
+    http_op(
+        "agent.add_ticket",
+        "human_ui_only",
+        &[
+            opt("title", Str, ""),
+            opt("ticket", Str, ""),
+            opt("description", Str, ""),
+            opt("kind", Str, ""),
+            opt("bugIds", StrArray, ""),
+            opt("assigneeAgentKey", Str, ""),
+        ],
+    ),
+    http_op(
+        "agent.comm",
+        "to_agent_required",
+        &[
+            req("toAgentKey", Str, ""),
+            opt("subject", Str, ""),
+            opt("body", Str, ""),
+        ],
+    ),
     http_op("chat_queue.steer", "queued_prompt_only", &[]),
-    http_op("chat_queue.edit", "queued_prompt_only", &[opt("text", Str, "")]),
+    http_op(
+        "chat_queue.edit",
+        "queued_prompt_only",
+        &[opt("text", Str, "")],
+    ),
     http_op("chat_queue.delete", "queued_prompt_only", &[]),
-    http_op("chat_queue.merge", "queued_prompt_only", &[opt("agentKey", Str, ""), opt("ids", StrArray, ""), opt("text", Str, "")]),
-    http_op("node.update_nickname", "human_ui_only", &[opt("nickname", Str, "")]),
-    http_op("vault.save", "human_only_law", &[opt("label", Str, ""), opt("username", Str, ""), opt("sudoPassword", Str, ""), opt("sshPassword", Str, "")]),
+    http_op(
+        "chat_queue.merge",
+        "queued_prompt_only",
+        &[
+            opt("agentKey", Str, ""),
+            opt("ids", StrArray, ""),
+            opt("text", Str, ""),
+        ],
+    ),
+    http_op(
+        "node.update_nickname",
+        "human_ui_only",
+        &[opt("nickname", Str, "")],
+    ),
+    http_op(
+        "vault.save",
+        "human_only_law",
+        &[
+            opt("label", Str, ""),
+            opt("username", Str, ""),
+            opt("sudoPassword", Str, ""),
+            opt("sshPassword", Str, ""),
+        ],
+    ),
     http_op("vault.delete", "human_only_law", &[]),
-    http_op("daemon.permission_activate", "human_ui_only", &[opt("id", Str, "")]),
+    http_op(
+        "daemon.permission_activate",
+        "human_ui_only",
+        &[opt("id", Str, "")],
+    ),
     http_op("daemon.permissions_complete", "human_ui_only", &[]),
     http_op("daemon.restart", "human_ui_only", &[]),
     http_op("cluster.promote", "human_ui_only", &[]),
@@ -635,55 +1248,174 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("qqbot.pair_code", "human_ui_only", &[]),
     http_op("qqbot.gateway_start", "human_ui_only", &[]),
     http_op("qqbot.gateway_stop", "human_ui_only", &[]),
-    http_op("qqbot.select_bot", "human_ui_only", &[opt("appId", Str, "")]),
-    http_op("qqbot.remove_bot", "human_ui_only", &[opt("appId", Str, "")]),
+    http_op(
+        "qqbot.select_bot",
+        "human_ui_only",
+        &[opt("appId", Str, "")],
+    ),
+    http_op(
+        "qqbot.remove_bot",
+        "human_ui_only",
+        &[opt("appId", Str, "")],
+    ),
     http_op("provider.delete", "human_ui_only", &[]),
     http_op("provider.discover_models", "human_ui_only", &[]),
     http_op("provider.probe", "human_ui_only", &[]),
-    http_op("provider.health_probe", "human_ui_only", &[opt("providerId", Str, "")]),
+    http_op(
+        "provider.health_probe",
+        "human_ui_only",
+        &[opt("providerId", Str, "")],
+    ),
     http_op("provider.oauth_start", "human_ui_only", &[]),
     http_op("provider.oauth_import_local", "human_ui_only", &[]),
     http_op("provider.oauth_disconnect", "human_ui_only", &[]),
-    http_op("stats.add_cache_pattern", "human_ui_only", &[opt("scope", Str, ""), opt("targetKey", Str, ""), opt("reason", Str, "")]),
+    http_op(
+        "stats.add_cache_pattern",
+        "human_ui_only",
+        &[
+            opt("scope", Str, ""),
+            opt("targetKey", Str, ""),
+            opt("reason", Str, ""),
+        ],
+    ),
     http_op("stats.remove_cache_pattern", "human_ui_only", &[]),
     http_op("runtime.set_mode", "human_ui_only", &[]),
     http_op("runtime.set_busy_input_mode", "human_ui_only", &[]),
-    http_op("runtime.resolve_startup_gate", "human_ui_only", &[opt("allowInference", Bool, "")]),
-    http_op("runtime.stop_all", "human_ui_only", &[opt("reason", Str, "")]),
+    http_op(
+        "runtime.resolve_startup_gate",
+        "human_ui_only",
+        &[opt("allowInference", Bool, "")],
+    ),
+    http_op(
+        "runtime.stop_all",
+        "human_ui_only",
+        &[opt("reason", Str, "")],
+    ),
     http_op("runtime.resume_all", "human_ui_only", &[]),
-    http_op("runtime.stop_agent", "human_ui_only", &[opt("agentKey", Str, ""), opt("reason", Str, "")]),
-    http_op("config.set_playground", "human_ui_only", &[opt("playgroundDir", Str, "")]),
-    http_op("fs.open", "human_ui_only", &[opt("path", Str, ""), opt("cwd", Str, "")]),
-    http_op("zterm.login", "human_ui_only", &[opt("relayBaseUrl", Str, ""), opt("username", Str, ""), opt("password", Str, "")]),
+    http_op(
+        "runtime.stop_agent",
+        "human_ui_only",
+        &[opt("agentKey", Str, ""), opt("reason", Str, "")],
+    ),
+    http_op(
+        "config.set_playground",
+        "human_ui_only",
+        &[opt("playgroundDir", Str, "")],
+    ),
+    http_op(
+        "fs.open",
+        "human_ui_only",
+        &[opt("path", Str, ""), opt("cwd", Str, "")],
+    ),
+    http_op(
+        "zterm.login",
+        "human_ui_only",
+        &[
+            opt("relayBaseUrl", Str, ""),
+            opt("username", Str, ""),
+            opt("password", Str, ""),
+        ],
+    ),
     http_op("zterm.logout", "human_ui_only", &[]),
     http_op("daemon.apply_update_restart", "human_ui_only", &[]),
     http_op("provider.upsert", "human_ui_only", &[]),
     http_op("provider.set_defaults", "human_ui_only", &[]),
-    http_op("workspace.create", "cwd_required", &[opt("name", Str, ""), req("cwd", Str, ""), opt("machineId", Str, ""), opt("machineName", Str, ""), opt("workspaceId", Str, ""), opt("projectId", Str, ""), opt("projectName", Str, ""), opt("createIfMissing", Bool, "")]),
-    http_op("workspace.update", "human_ui_only", &[opt("name", Str, ""), opt("cwd", Str, "")]),
+    http_op(
+        "workspace.create",
+        "cwd_required",
+        &[
+            opt("name", Str, ""),
+            req("cwd", Str, ""),
+            opt("machineId", Str, ""),
+            opt("machineName", Str, ""),
+            opt("workspaceId", Str, ""),
+            opt("projectId", Str, ""),
+            opt("projectName", Str, ""),
+            opt("createIfMissing", Bool, ""),
+        ],
+    ),
+    http_op(
+        "workspace.update",
+        "human_ui_only",
+        &[opt("name", Str, ""), opt("cwd", Str, "")],
+    ),
     http_op("workspace.delete", "human_ui_only", &[]),
-    http_op("workspace.create_project", "human_ui_only", &[opt("name", Str, "")]),
-    http_op("project.update", "human_ui_only", &[opt("name", Str, ""), opt("cwd", Str, ""), opt("autoAuditEnabled", Bool, ""), opt("autoAuditBugThreshold", Int, ""), opt("autoDispatchBugsEnabled", Bool, ""), opt("autoDispatchIdleThreshold", Int, ""), opt("autoDispatchCooldownSecs", Int, "")]),
+    http_op(
+        "workspace.create_project",
+        "human_ui_only",
+        &[opt("name", Str, "")],
+    ),
+    http_op(
+        "project.update",
+        "human_ui_only",
+        &[
+            opt("name", Str, ""),
+            opt("cwd", Str, ""),
+            opt("autoAuditEnabled", Bool, ""),
+            opt("autoAuditBugThreshold", Int, ""),
+            opt("autoDispatchBugsEnabled", Bool, ""),
+            opt("autoDispatchIdleThreshold", Int, ""),
+            opt("autoDispatchCooldownSecs", Int, ""),
+        ],
+    ),
     http_op("project.delete", "human_ui_only", &[]),
-    http_op("bug.create", "human_ui_only", &[opt("projectId", Str, ""), opt("kind", Str, ""), opt("title", Str, ""), opt("description", Str, ""), opt("severity", Str, ""), opt("source", Str, ""), opt("tags", StrArray, ""), opt("evidence", StrArray, "")]),
+    http_op(
+        "bug.create",
+        "human_ui_only",
+        &[
+            opt("projectId", Str, ""),
+            opt("kind", Str, ""),
+            opt("title", Str, ""),
+            opt("description", Str, ""),
+            opt("severity", Str, ""),
+            opt("source", Str, ""),
+            opt("tags", StrArray, ""),
+            opt("evidence", StrArray, ""),
+        ],
+    ),
     http_op("memory.flush_rejection_reflection", "human_only_law", &[]),
-    http_op("qqbot.send", "human_ui_only", &[opt("text", Str, ""), opt("imagePath", Str, ""), opt("filePath", Str, ""), opt("fileName", Str, "")]),
+    http_op(
+        "qqbot.send",
+        "human_ui_only",
+        &[
+            opt("text", Str, ""),
+            opt("imagePath", Str, ""),
+            opt("filePath", Str, ""),
+            opt("fileName", Str, ""),
+        ],
+    ),
     http_op("system.set_power_mode", "human_ui_only", &[]),
 ];
 
 /// Resolves an operation contract row by canonical `name` OR any registered legacy `aliases`.
 pub fn lookup_op_contract(name: &str) -> Option<&'static OpContractRow> {
-    OPERATION_CONTRACT_TABLE
-        .iter()
-        .find(|r| r.name == name || r.aliases.contains(&name))
+    select_op_contract(OPERATION_CONTRACT_TABLE, name)
+}
+
+fn select_op_contract<'a>(rows: &'a [OpContractRow], name: &str) -> Option<&'a OpContractRow> {
+    select(rows, |r| r.name == name || r.aliases.contains(&name))
 }
 
 pub fn lookup_http_ui_op_contract(route: &str) -> Option<&'static HttpUiOpContractRow> {
-    HTTP_UI_OP_CONTRACT_TABLE.iter().find(|r| r.route == route)
+    select_http_ui_op_contract(HTTP_UI_OP_CONTRACT_TABLE, route)
+}
+
+fn select_http_ui_op_contract<'a>(
+    rows: &'a [HttpUiOpContractRow],
+    route: &str,
+) -> Option<&'a HttpUiOpContractRow> {
+    select(rows, |r| r.route == route)
 }
 
 pub fn lookup_acp_op_contract(method: &str) -> Option<&'static AcpOpContractRow> {
-    ACP_OP_CONTRACT_TABLE.iter().find(|r| r.method == method)
+    select_acp_op_contract(ACP_OP_CONTRACT_TABLE, method)
+}
+
+fn select_acp_op_contract<'a>(
+    rows: &'a [AcpOpContractRow],
+    method: &str,
+) -> Option<&'a AcpOpContractRow> {
+    select(rows, |r| r.method == method)
 }
 
 pub fn should_tool_end_turn(name: &str, target_is_self: bool) -> bool {
@@ -691,5 +1423,18 @@ pub fn should_tool_end_turn(name: &str, target_is_self: bool) -> bool {
         Some(TurnExitMode::EndTurnAlways) => true,
         Some(TurnExitMode::EndTurnWhenSelfTask) => target_is_self,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod routecodex_selection_tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_operation_contract_match_is_rejected() {
+        let row = OPERATION_CONTRACT_TABLE[0];
+        let duplicate_rows = [row, row];
+
+        assert!(select_op_contract(&duplicate_rows, row.name).is_none());
     }
 }

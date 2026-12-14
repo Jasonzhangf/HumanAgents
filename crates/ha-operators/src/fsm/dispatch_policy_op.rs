@@ -187,85 +187,85 @@ pub enum DispatchReviewPolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwarmDispatchAdmissionRow {
-    canonical_for_task: bool,
     pub canonical_kind: CanonicalDispatchKind,
     pub wire_name: &'static str,
     pub task_kind: TaskKind,
+    pub default_for_task_kind: bool,
     pub archive_requirement: ArchiveRequirement,
     pub review_policy: DispatchReviewPolicy,
 }
 
-// @table:decisions object=SwarmDispatchAdmission module=task_dispatch
+// Nonstandard field mapping: scripts/generate-dispatch-mapping.py -> .tables/modules/swarm-dispatch-admission.md
 pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Simple,
-        canonical_for_task: true,
         wire_name: "simple",
         task_kind: TaskKind::Simple,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::Exempt,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Fast,
-        canonical_for_task: true,
         wire_name: "fast",
         task_kind: TaskKind::Fast,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::Exempt,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Search,
-        canonical_for_task: true,
         wire_name: "search",
         task_kind: TaskKind::Search,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::Exempt,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Discussion,
-        canonical_for_task: false,
         wire_name: "discussion",
         task_kind: TaskKind::Simple,
+        default_for_task_kind: false,
         archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::Exempt,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Bug,
-        canonical_for_task: false,
         wire_name: "bug",
         task_kind: TaskKind::Debug,
+        default_for_task_kind: false,
         archive_requirement: ArchiveRequirement::ActiveBug,
         review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Debug,
-        canonical_for_task: true,
         wire_name: "debug",
         task_kind: TaskKind::Debug,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::ActiveBug,
         review_policy: DispatchReviewPolicy::RequiredAlways,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Feature,
-        canonical_for_task: false,
         wire_name: "feature",
         task_kind: TaskKind::Coding,
+        default_for_task_kind: false,
         archive_requirement: ArchiveRequirement::ActiveFeature,
         review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Dev,
-        canonical_for_task: true,
         wire_name: "dev",
         task_kind: TaskKind::Coding,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::ActiveBugOrFeature,
         review_policy: DispatchReviewPolicy::RequiredAlways,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Work,
-        canonical_for_task: true,
         wire_name: "work",
         task_kind: TaskKind::Work,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::ActiveBugOrFeature,
         review_policy: DispatchReviewPolicy::RequiredAlways,
     },
@@ -276,14 +276,15 @@ pub fn lookup_admission_by_wire_kind(raw: &str) -> Option<&'static SwarmDispatch
     // Note: `TaskKind::Coding` serializes as `"coding"` in `ha-types`, so `"coding"` is the
     // exact serde representation of `Dev` (`TaskKind::Coding`), while fuzzy `"task"` and
     // legacy gate-tier synonyms (`"small"`, `"minor"`, `"light"`) are strictly rejected.
-    select(SWARM_DISPATCH_ADMISSION_TABLE, |row| row.wire_name == norm
-        || (norm == "coding" && row.canonical_kind == CanonicalDispatchKind::Dev))
+    let key = if norm == "coding" { "dev" } else { norm.as_str() };
+    select(SWARM_DISPATCH_ADMISSION_TABLE, |row| row.wire_name == key)
 }
 
 pub fn lookup_admission_by_task_kind(task_kind: TaskKind) -> &'static SwarmDispatchAdmissionRow {
-    // The persisted TaskKind has no archive subtype. Only canonical rows own the inverse lookup.
-    select(SWARM_DISPATCH_ADMISSION_TABLE, |row| row.task_kind == task_kind && row.canonical_for_task)
-        .expect("SWARM_DISPATCH_ADMISSION_TABLE must cover all TaskKind variants")
+    select(&SWARM_DISPATCH_ADMISSION_TABLE, |row| {
+        row.task_kind == task_kind && row.default_for_task_kind
+    })
+    .expect("SWARM_DISPATCH_ADMISSION_TABLE must cover all TaskKind variants")
 }
 
 /// Canonical fast/simple gate-tier lookup (legacy `"small" | "minor" | "light"` synonym fallbacks ablated).
@@ -1008,6 +1009,25 @@ mod tests {
 
     #[test]
     fn admission_table_enforces_contract_3_and_ablates_fuzzy_or_synonym_fallbacks() {
+        for task_kind in [
+            TaskKind::Simple,
+            TaskKind::Fast,
+            TaskKind::Search,
+            TaskKind::Debug,
+            TaskKind::Coding,
+            TaskKind::Work,
+        ] {
+            let defaults = crate::table_rows::matching(SWARM_DISPATCH_ADMISSION_TABLE, |row| {
+                row.task_kind == task_kind && row.default_for_task_kind
+            });
+            assert_eq!(
+                defaults.count(),
+                1,
+                "{task_kind:?} must have one default admission row"
+            );
+            assert_eq!(lookup_admission_by_task_kind(task_kind).task_kind, task_kind);
+        }
+
         // Lightweight kinds require zero archive
         for k in ["simple", "fast", "search", "discussion"] {
             let row = evaluate_dispatch_kind_admission(Some(k), None, None, None, None)

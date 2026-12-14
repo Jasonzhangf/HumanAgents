@@ -158,8 +158,9 @@ impl KernelRuntime {
     }
 
     /// Single-owner table-driven outcome notification driven by `TASK_OUTCOME_NOTIFICATION_TABLE`:
-    /// - Delegated task (`Succeeded`/`Failed`/`Blocked`/`Stopped`) immediately wakes its delegating
-    ///   Explicit/CEO parent via `TASK_WAKEUP_DAG` so it synthesizes and accounts to the user.
+    /// - Manager acceptance, Reviewer receipt, failure, and standalone delegated results wake the
+    ///   current owner via `TASK_WAKEUP_DAG`; successful intermediate results with an automatic
+    ///   successor are consumed by the DAG without starting another Manager reasoning turn.
     /// - User-facing Explicit/CEO task stopping on `Succeeded`/`Failed`/`Blocked`/`Stopped`
     ///   guarantees a visible user-facing accounting summary in chat (deduplicated).
     pub(crate) fn dispatch_table_driven_outcome_notification(
@@ -202,12 +203,35 @@ impl KernelRuntime {
             snap.status,
             snap.stage == Some(ha_types::TaskStage::Closed),
         );
+        let has_automatic_successor = bucket
+            == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
+            && self.read_state().tasks.values().any(|candidate| {
+                !candidate.archived
+                    && candidate.depends_on.iter().any(|dependency| dependency == &snap.task_id)
+                    && ha_operators::dag_sched_op::dependency_edge_readiness(
+                        snap,
+                        candidate.dependency_requirements
+                            .get(&snap.task_id)
+                            .copied()
+                            .unwrap_or_default(),
+                    ) == ha_operators::dag_sched_op::DependencyReadiness::Satisfied
+                    && matches!(
+                        candidate.status,
+                        ha_types::TaskStatus::Created
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Waiting
+                    )
+            });
         let action = ha_operators::fsm::evaluate_task_outcome_notification_table(
             ha_operators::fsm::TaskOutcomeNotifyFacts {
                 is_user_facing_role,
                 is_delegated_child,
                 is_background_internal,
                 status_bucket: bucket,
+                requires_manager_acceptance: snap.requires_manager_acceptance,
+                is_reviewer: snap.subagent_role == Some(ha_types::SubagentRole::Reviewer),
+                has_automatic_successor,
             },
         );
 
@@ -247,39 +271,116 @@ impl KernelRuntime {
         match action {
             ha_operators::fsm::TaskOutcomeNotifyAction::None => {}
             ha_operators::fsm::TaskOutcomeNotifyAction::WakeParentToReport => {
-                let dedupe_key = format!("outcome_notify:{}", snap.task_id);
-                let sig = format!("{:?}:{}:{}", bucket, snap.status as u8, snap.updated_at);
-                {
-                    let mut st = self.write_state();
-                    if st.patrol_woken_parents.get(&dedupe_key).map(String::as_str)
-                        == Some(sig.as_str())
+                // Successful delivery uses its checkpoint identity. A failure that was durably
+                // recorded before checkpoint creation uses the failed Journal sequence instead.
+                let failure_event_id = (bucket
+                    == ha_operators::fsm::TaskOutcomeStatusBucket::Failed)
+                    .then(|| {
+                        self.store
+                            .replay(&self.store.journal_path(&snap.task_id))
+                            .into_iter()
+                            .rev()
+                            .find(|event| event.kind == "task.failed")
+                            .map(|event| format!("{}:task.failed:{}", snap.task_id, event.seq))
+                    })
+                    .flatten();
+                let delivery_event_id = failure_event_id.or_else(|| {
+                    snap.checkpoint
+                        .as_ref()
+                        .map(|checkpoint| checkpoint.checkpoint_id.clone())
+                        .filter(|id| !id.trim().is_empty())
+                });
+                let Some(delivery_event_id) = delivery_event_id else {
+                    eprintln!("ERROR: completed delegated task {} has no checkpoint delivery identity", snap.task_id);
+                    return;
+                };
+                let notice = if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+                    let current_receipt = if bucket
+                        == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
                     {
-                        return;
+                        snap.parent_task_id
+                            .as_deref()
+                            .and_then(|parent_id| {
+                                self.store
+                                    .rebuild_task_snapshot(parent_id)
+                                    .map(|parent| (parent_id, parent))
+                            })
+                            .and_then(|(parent_id, parent)| {
+                                parent.review_receipts.last().cloned().and_then(|receipt| {
+                                    (receipt.reviewer_task_id == snap.task_id
+                                        && receipt.reviewed_task_id.as_deref()
+                                            == Some(parent_id)
+                                        && receipt.reviewed_delivery_version
+                                            == Some(parent.delivery_version))
+                                    .then_some((parent.delivery_version, receipt))
+                                })
+                            })
+                    } else {
+                        None
+                    };
+                    match current_receipt {
+                        Some((current_version, receipt)) => json!({
+                            "kind": "review_handoff",
+                            "reviewerTaskId": snap.task_id,
+                            "currentDeliveryVersion": current_version,
+                            "reviewedDeliveryVersion": receipt.reviewed_delivery_version,
+                            "receipt": receipt,
+                        })
+                        .to_string(),
+                        None => format!(
+                            "[派发任务结果通知]\nReviewer 子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}",
+                            snap.title, snap.task_id, holder, status_label, detail
+                        ),
                     }
-                    st.patrol_woken_parents.insert(dedupe_key, sig);
-                }
-                let notice = format!(
-                    "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}\n请立即核对结果：若已完成请总结交付并向用户交代；若失败/受阻/停止请决定重试改派或向用户清晰说明原因与下一步。",
-                    snap.title, snap.task_id, holder, status_label, detail
-                );
+                } else {
+                    format!(
+                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}\n请立即核对结果：若已完成请总结交付并向用户交代；若失败/受阻/停止请决定重试改派或向用户清晰说明原因与下一步。",
+                        snap.title, snap.task_id, holder, status_label, detail
+                    )
+                };
                 let mut woken = false;
-                if let Some(pid) = snap
+                let parent_id = snap
                     .parent_task_id
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                    .filter(|s| !s.is_empty());
+                let mut parent_has_delivery = false;
+                if let Some(pid) = parent_id {
                     let progress = format!("子任务 {} {}", snap.task_id, status_label);
-                    if let Ok(true) = self.wake_task_with_input(
+                    parent_has_delivery = self
+                        .store
+                        .replay(&self.store.journal_path(pid))
+                        .iter()
+                        .any(|event| {
+                            event.kind == "task.input"
+                                && event.data.get("deliveryEventId").and_then(Value::as_str)
+                                    == Some(delivery_event_id.as_str())
+                        });
+                    match self.wake_task_with_correlated_input(
                         pid,
                         &notice,
                         "delegated_task_outcome",
                         Some(&progress),
+                        "task_outcome",
+                        Some(&delivery_event_id),
                     ) {
-                        woken = true;
+                        Ok(delivered) => woken = delivered,
+                        Err(error) => eprintln!(
+                            "ERROR: failed to return task outcome {} to parent {} (delivery {}): {error}",
+                            snap.task_id, pid, delivery_event_id
+                        ),
                     }
+                    parent_has_delivery |= self
+                        .store
+                        .replay(&self.store.journal_path(pid))
+                        .iter()
+                        .any(|event| {
+                            event.kind == "task.input"
+                                && event.data.get("deliveryEventId").and_then(Value::as_str)
+                                    == Some(delivery_event_id.as_str())
+                        });
                 }
-                if !woken {
+                if !woken && !parent_has_delivery {
                     if let Some(creator) = snap
                         .creator_id
                         .as_deref()
@@ -294,12 +395,19 @@ impl KernelRuntime {
                                 )
                         })
                     {
-                        let _ = self.wake_idle_ticket_holder(
+                        let delivered = self.wake_idle_ticket_holder_for_delivery(
                             creator,
                             snap.project_id.as_deref(),
                             "delegated_task_outcome",
                             &notice,
+                            Some(&delivery_event_id),
                         );
+                        if !delivered {
+                            eprintln!(
+                                "ERROR: no active delivery route for task outcome {} to creator {} (delivery {}); child journal retains the result",
+                                snap.task_id, creator, delivery_event_id
+                            );
+                        }
                     }
                 }
             }
@@ -359,7 +467,190 @@ mod tests {
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
     #[tokio::test]
-    async fn delegated_failure_wakes_succeeded_explicit_parent_and_explicit_failure_reports_to_user()
+    async fn reviewer_turn_end_returns_receipt_facts_in_parent_task_input() {
+        struct TestRoot(std::path::PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).expect("remove review context runtime");
+            }
+        }
+        let dir = TestRoot(
+            std::env::temp_dir().join(format!("ha-review-context-{}", uuid::Uuid::new_v4())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.0.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let ws = rt.create_workspace("review context", &dir.0.to_string_lossy());
+        let project = &ws.projects[0].id;
+        let explicit = ha_types::default_explicit_agent_for_project(project);
+        let implicit = ha_types::default_implicit_agent_for_project(project);
+        let parent = rt.create_task(crate::TaskCreateInput {
+            title: "Reviewed delivery".into(), directive: "Deliver and review this change".into(),
+            project_id: Some(project.clone()), creator_id: Some(explicit),
+            agent_key: Some(implicit.clone()), initial_owner: Some(implicit.clone()),
+            task_kind: Some(ha_types::TaskKind::Work), ..Default::default()
+        }, false, crate::CreateTrustLevel::Internal).unwrap().snapshot;
+        rt.store.append(&rt.store.journal_path(&parent.task_id), "task.updated",
+            BTreeMap::from([("deliveryVersion".into(), Value::from(1))])).unwrap();
+
+        let reviewer_created = rt.handle_kernel_tool(&parent.task_id, &parent, &implicit, &ha_types::ToolCall {
+            call_id: "spawn-reviewer".into(), name: "task.create".into(),
+            arguments: BTreeMap::from([
+                ("title".into(), json!("Independent review")),
+                ("directive".into(), json!("Review version one")),
+                ("subagentRole".into(), json!("reviewer")),
+            ]),
+        }, &[]).await.unwrap();
+        assert!(reviewer_created.ok, "{}", reviewer_created.output);
+        let reviewer_id = serde_json::from_str::<Value>(&reviewer_created.output).unwrap()["taskId"]
+            .as_str().unwrap().to_string();
+        let reviewer = rt.store.rebuild_task_snapshot(&reviewer_id).unwrap();
+
+        let standby = rt.handle_kernel_tool(&parent.task_id, &parent, &implicit, &ha_types::ToolCall {
+            call_id: "parent-standby".into(), name: "turn.end".into(),
+            arguments: BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("summary".into(), json!("等待独立审查")),
+            ]),
+        }, &[]).await.unwrap();
+        assert!(standby.ok, "{}", standby.output);
+
+        let report = rt.handle_kernel_tool(&reviewer_id, &reviewer, &implicit, &ha_types::ToolCall {
+            call_id: "review-report".into(), name: "review.write_report".into(),
+            arguments: BTreeMap::from([("content".into(), json!("# Review\\n\\nRequired behavior passed. Verdict: ok."))]),
+        }, &[]).await.unwrap();
+        assert!(report.ok, "{}", report.output);
+        let report_path = serde_json::from_str::<Value>(&report.output).unwrap()["reportPath"]
+            .as_str().unwrap().to_string();
+        let ended = rt.handle_kernel_tool(&reviewer_id, &reviewer, &implicit, &ha_types::ToolCall {
+            call_id: "review-end".into(), name: "turn.end".into(),
+            arguments: BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("deliveryOutcome".into(), json!("verified_delivered")),
+                ("verdict".into(), json!("ok")),
+                ("reportPath".into(), json!(report_path)),
+                ("summary".into(), json!("Required behavior passed.")),
+            ]),
+        }, &[]).await.unwrap();
+        assert!(ended.ok, "{}", ended.output);
+        rt.ensure_terminal_checkpoint_and_summary(&reviewer_id, "succeeded", Some("Required behavior passed."), "test", &[]);
+        rt.finalize_turn(&reviewer_id, None);
+
+        assert!(
+            rt.store
+                .replay(&rt.store.journal_path(&parent.task_id))
+                .iter()
+                .any(|event| event.kind == "task.input"),
+            "review completion must persist a parent input"
+        );
+        let input_text = rt.store.replay(&rt.store.journal_path(&parent.task_id)).into_iter()
+            .find(|event| event.kind == "task.input")
+            .and_then(|event| event.data.get("text").and_then(Value::as_str).map(str::to_owned))
+            .unwrap();
+        let projection: Value = serde_json::from_str(&input_text).unwrap();
+        let resumed_parent = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
+        let (messages, _) = rt.assemble_turn_context(
+            &parent.task_id,
+            &resumed_parent,
+            &implicit,
+            ConsoleAgentRole::Implicit,
+        ).unwrap();
+        assert!(messages.iter().any(|message| message.content.contains(&input_text)),
+            "structured review handoff must reach resumed context");
+        let receipt = resumed_parent.review_receipts.last().unwrap();
+        assert_eq!(projection["receipt"], serde_json::to_value(receipt).unwrap());
+        assert_eq!(projection["reviewerTaskId"], reviewer_id);
+        assert_eq!(projection["currentDeliveryVersion"], 1);
+        assert_eq!(projection["reviewedDeliveryVersion"], 1);
+        assert_eq!(receipt.report_path.as_deref(), Some(report_path.as_str()));
+    }
+
+    #[tokio::test]
+    async fn standby_parent_finalizes_without_notifying_ancestor_and_child_return_wakes_it() {
+        let dir = std::env::temp_dir().join(format!("ha-standby-finalize-{}", uuid::Uuid::new_v4()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        // Keep the admitted wakeup observable before the fake provider runs.
+        rt.write_state().startup_inference_gate.paused = true;
+        let ws = rt.create_workspace("standby", &dir.to_string_lossy());
+        let project = &ws.projects[0].id;
+        let explicit = ha_types::default_explicit_agent_for_project(project);
+        let implicit = ha_types::default_implicit_agent_for_project(project);
+        let make_task = |name: &str, owner: &str, parent: Option<String>, role| {
+            rt.create_task(crate::TaskCreateInput {
+                title: name.into(), directive: name.into(), project_id: Some(project.clone()),
+                creator_id: Some(explicit.clone()), initial_owner: Some(owner.into()),
+                agent_key: Some(owner.into()), parent_task_id: parent, subagent_role: role,
+                task_kind: Some(ha_types::TaskKind::Fast), ..Default::default()
+            }, false, crate::CreateTrustLevel::Internal).unwrap().snapshot
+        };
+        let root = make_task("原会话", &explicit, None, None);
+        let parent = make_task("编排", &implicit, Some(root.task_id.clone()), None);
+        let child = make_task("Worker", &implicit, Some(parent.task_id.clone()), Some(ha_types::SubagentRole::Worker));
+        let turn_end = |id: &str| ToolCall {
+            call_id: id.into(), name: "turn.end".into(),
+            arguments: BTreeMap::from([("outcome".into(), json!("succeeded")), ("summary".into(), json!(id))]),
+        };
+        let end = rt.handle_kernel_tool(&parent.task_id, &parent, &implicit, &turn_end("父待命"), &[]).await.unwrap();
+        assert!(end.ok, "{}", end.output);
+        rt.write_state().active.insert(parent.task_id.clone());
+        rt.finalize_turn(&parent.task_id, None);
+        let waiting = rt.get_task(&parent.task_id).unwrap().snapshot;
+        assert_eq!(waiting.status, ha_types::TaskStatus::Waiting);
+        assert!(!rt.read_state().active.contains(&parent.task_id));
+        assert!(!rt.store.replay(&rt.store.journal_path(&root.task_id)).iter().any(|e| e.kind == "task.input"),
+            "standby must not notify the original session that the parent completed");
+        let end = rt.handle_kernel_tool(&child.task_id, &child, &implicit, &turn_end("Worker 完成"), &[]).await.unwrap();
+        assert!(end.ok, "{}", end.output);
+        // The direct tool consumer above does not run the live-turn checkpoint finalizer.
+        rt.ensure_terminal_checkpoint_and_summary(&child.task_id, "succeeded", Some("Worker 完成"), "test", &[]);
+        rt.finalize_turn(&child.task_id, None);
+        let delivered_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+        let parent_journal = rt.store.replay(&rt.store.journal_path(&parent.task_id));
+        let returned_inputs: Vec<_> = parent_journal
+            .iter()
+            .filter(|event| event.kind == "task.input")
+            .collect();
+        assert_eq!(returned_inputs.len(), 1, "one completed delivery must wake its parent once");
+        assert_eq!(
+            returned_inputs[0].data.get("deliveryEventId").and_then(Value::as_str),
+            Some(delivered_child.checkpoint.as_ref().unwrap().checkpoint_id.as_str()),
+            "parent wake must persist the structured delivery identity"
+        );
+        assert_eq!(rt.get_task(&parent.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Queued);
+        drop(rt);
+
+        // Recovery has no process-local signature. Replaying finalization must still consume the
+        // already persisted deliveryEventId and must not add another parent input.
+        let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        })), false);
+        let recovered_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+        rt.finalize_turn(&child.task_id, None);
+        let replayed_inputs = rt.store.replay(&rt.store.journal_path(&parent.task_id)).into_iter()
+            .filter(|event| event.kind == "task.input")
+            .collect::<Vec<_>>();
+        assert_eq!(replayed_inputs.len(), 1, "restart replay must not duplicate a completed delivery");
+        assert_eq!(
+            replayed_inputs[0].data.get("deliveryEventId").and_then(Value::as_str),
+            Some(recovered_child.checkpoint.as_ref().unwrap().checkpoint_id.as_str())
+        );
+        rt.notify_dag_reevaluation(&child.task_id, "task_completed");
+        assert!(rt.list_inbox_items(Some(&explicit), None, true).is_empty(),
+            "DAG observation must not create a second progress notification in the agent inbox");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn delegated_failure_wakes_waiting_explicit_parent_and_explicit_failure_reports_to_user()
     {
         let dir = std::env::temp_dir()
             .join(format!("ha-finalize-notify-{}", uuid::Uuid::new_v4().simple()));
@@ -369,7 +660,8 @@ mod tests {
         }));
         let rt = KernelRuntime::new(cfg, true);
 
-        // 1) Parent Explicit task is Succeeded (waiting after dispatching child); child fails.
+        // 1) Parent waits through the real turn.end path; the child's failure is durable in its
+        // Journal before a terminal checkpoint exists, as after a crash between those writes.
         let parent = rt
             .create_task(
                 crate::TaskCreateInput {
@@ -387,7 +679,7 @@ mod tests {
             .unwrap()
             .snapshot;
         let parent_id = parent.task_id.clone();
-        let mut child = rt
+        let child = rt
             .create_task(
                 crate::TaskCreateInput {
                     title: "子执行任务".into(),
@@ -404,19 +696,34 @@ mod tests {
             )
             .unwrap()
             .snapshot;
-        // Parent yields to Succeeded after dispatching child; then child fails.
-        {
-            let mut st = rt.write_state();
-            st.tasks.get_mut(&parent_id).unwrap().status = ha_types::TaskStatus::Succeeded;
-        }
-        child.status = ha_types::TaskStatus::Failed;
-        child.error = Some(ha_types::TaskErrorInfo {
-            code: "build.failed".into(),
-            message: "编译失败：缺少依赖".into(),
-            retryable: false,
-        });
+        let turn_end = ToolCall {
+            call_id: "parent-standby".into(),
+            name: "turn.end".into(),
+            arguments: BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("summary".into(), json!("已派发，等候结果")),
+            ]),
+        };
+        let ended = rt.handle_kernel_tool(&parent_id, &parent, "proj-demo:explicit", &turn_end, &[]).await.unwrap();
+        assert!(ended.ok, "{}", ended.output);
+        rt.commit_task_state_and_broadcast(&parent_id, "task.updated", json!({})).unwrap();
+        assert_eq!(rt.store.rebuild_task_snapshot(&parent_id).unwrap().status, ha_types::TaskStatus::Waiting);
 
-        rt.dispatch_table_driven_outcome_notification(&child);
+        let failure = rt.store.append(
+            &rt.store.journal_path(&child.task_id),
+            "task.failed",
+            BTreeMap::from([
+                ("code".into(), json!("build.failed")),
+                ("message".into(), json!("编译失败：缺少依赖")),
+                ("retryable".into(), json!(false)),
+            ]),
+        ).unwrap();
+        let failed_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+        assert_eq!(failed_child.status, ha_types::TaskStatus::Failed);
+        assert!(failed_child.checkpoint.is_none(), "fixture must represent failure persisted before checkpoint");
+        rt.write_state().tasks.insert(child.task_id.clone(), failed_child.clone());
+
+        rt.dispatch_table_driven_outcome_notification(&failed_child);
 
         let woken_parent = rt.read_state().tasks.get(&parent_id).cloned().unwrap();
         assert!(
@@ -428,14 +735,47 @@ mod tests {
             woken_parent.status
         );
 
-        // 2) Explicit agent itself stops on Failed -> must post visible user accounting in chat.
-        let mut failed_explicit = woken_parent;
-        failed_explicit.status = ha_types::TaskStatus::Failed;
-        failed_explicit.error = Some(ha_types::TaskErrorInfo {
-            code: "provider.timeout".into(),
-            message: "上游模型超时".into(),
-            retryable: false,
-        });
+        let parent_inputs = rt.store.replay(&rt.store.journal_path(&parent_id)).into_iter()
+            .filter(|event| event.kind == "task.input")
+            .collect::<Vec<_>>();
+        let failure_delivery_id = format!("{}:task.failed:{}", child.task_id, failure.seq);
+        assert_eq!(parent_inputs.len(), 1, "a failed child must wake its waiting parent once");
+        assert_eq!(parent_inputs[0].data.get("deliveryEventId").and_then(Value::as_str), Some(failure_delivery_id.as_str()));
+        assert!(parent_inputs[0].data.get("text").and_then(Value::as_str).is_some_and(|text| text.contains("编译失败：缺少依赖")));
+
+        // Restart finalization may add the missing failed checkpoint. It must keep the Journal
+        // failure identity, preserve Failed, and avoid reopening a second parent delivery.
+        drop(rt);
+        let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        })), true);
+        let recovered_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+        rt.write_state().tasks.insert(child.task_id.clone(), recovered_child.clone());
+        rt.finalize_turn(&child.task_id, None);
+        let recovered_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+        assert_eq!(recovered_child.status, ha_types::TaskStatus::Failed);
+        assert_ne!(recovered_child.checkpoint.as_ref().map(|checkpoint| checkpoint.outcome.as_str()), Some("succeeded"));
+        let parent_inputs = rt.store.replay(&rt.store.journal_path(&parent_id)).into_iter()
+            .filter(|event| event.kind == "task.input")
+            .collect::<Vec<_>>();
+        assert_eq!(parent_inputs.len(), 1, "recovery must not duplicate the failed delivery or revive a terminal parent");
+
+        // 2) Persist a real explicit-task failure. The terminal task reports to the user and
+        // remains terminal when the same outcome is observed again.
+        rt.store.append(
+            &rt.store.journal_path(&parent_id),
+            "task.failed",
+            BTreeMap::from([
+                ("code".into(), json!("provider.timeout")),
+                ("message".into(), json!("上游模型超时")),
+                ("retryable".into(), json!(false)),
+            ]),
+        ).unwrap();
+        let failed_explicit = rt.store.rebuild_task_snapshot(&parent_id).unwrap();
+        assert_eq!(failed_explicit.status, ha_types::TaskStatus::Failed);
+        rt.write_state().tasks.insert(parent_id.clone(), failed_explicit.clone());
+        rt.dispatch_table_driven_outcome_notification(&failed_explicit);
         rt.dispatch_table_driven_outcome_notification(&failed_explicit);
 
         let chat = rt.read_chat_history(Some("proj-demo:explicit"));
@@ -449,7 +789,10 @@ mod tests {
             }),
             "failed Explicit session must post a user-facing accounting summary in chat"
         );
+        assert_eq!(rt.store.rebuild_task_snapshot(&parent_id).unwrap().status, ha_types::TaskStatus::Failed,
+            "reporting a failed Explicit task must not reopen its terminal state");
 
+        drop(rt);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

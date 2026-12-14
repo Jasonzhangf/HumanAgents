@@ -345,6 +345,9 @@ impl KernelRuntime {
             last_storage_alert_epoch: std::sync::atomic::AtomicI64::new(0),
         });
         runtime.load_and_recover(skip_recovery);
+        if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {
+            eprintln!("[ha-runtime][cluster] terminal Ticket report recovery failed: {error}");
+        }
         if !skip_recovery {
             runtime.cleanup_expired_playground_tmp();
             runtime.ensure_today_daily_backup();
@@ -603,6 +606,17 @@ impl KernelRuntime {
         reason: &str,
         wakeup_msg: &str,
     ) -> bool {
+        self.wake_idle_ticket_holder_for_delivery(holder, project_id, reason, wakeup_msg, None)
+    }
+
+    pub(crate) fn wake_idle_ticket_holder_for_delivery(
+        self: &Arc<Self>,
+        holder: &str,
+        project_id: Option<&str>,
+        reason: &str,
+        wakeup_msg: &str,
+        delivery_event_id: Option<&str>,
+    ) -> bool {
         // Never spawn ticketless long-lived WakeupRelay tasks on `:implicit` — orphan ticket wakeups
         // route strictly to the project's `:explicit` main session (or global CEO) so execution stays
         // single-ticket, single-clean-context.
@@ -663,6 +677,23 @@ impl KernelRuntime {
             if !mclosed && matches!(mstatus, TaskStatus::Waiting | TaskStatus::Blocked) {
                 return false;
             }
+            if let Some(event_id) = delivery_event_id.map(str::trim).filter(|id| !id.is_empty()) {
+                return match self.wake_task_with_correlated_input(
+                    &mtid,
+                    wakeup_msg,
+                    reason,
+                    None,
+                    "ticket_wakeup",
+                    Some(event_id),
+                ) {
+                    Ok(true) => true,
+                    Ok(false) => self.enqueue_without_drain(&mtid).unwrap_or(false),
+                    Err(error) => {
+                        eprintln!("ERROR: failed to persist ticket holder delivery {event_id} for {mtid}: {error}");
+                        false
+                    }
+                };
+            }
             if mclosed
                 || matches!(
                     mstatus,
@@ -689,6 +720,51 @@ impl KernelRuntime {
                 self.write_state().tasks.insert(mtid.clone(), rebuilt);
             }
             return self.enqueue_without_drain(&mtid).unwrap_or(false);
+        }
+        if let Some(event_id) = delivery_event_id.map(str::trim).filter(|id| !id.is_empty()) {
+            let relay_id = format!(
+                "task-wakeup-{}",
+                event_id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            );
+            if let Some(existing) = self.get_task(&relay_id).map(|task| task.snapshot) {
+                if existing.consumed_delivery_ids.iter().any(|id| id == event_id) {
+                    return self.enqueue_without_drain(&relay_id).unwrap_or(false);
+                }
+                eprintln!("ERROR: wakeup relay identity {relay_id} exists with a different delivery event");
+                return false;
+            }
+            let recovered_cwd = project_id.and_then(|pid| self.find_project_cwd(pid));
+            return match self.create_task(
+                TaskCreateInput {
+                    task_id: Some(relay_id.clone()),
+                    delivery_event_id: Some(event_id.to_string()),
+                    title: format!("持票唤醒推进：{holder}"),
+                    directive: wakeup_msg.to_string(),
+                    project_id: project_id.map(str::to_string),
+                    agent_key: Some(holder.to_string()),
+                    workspace_cwd: recovered_cwd,
+                    dispatch_purpose: Some(ha_types::DispatchPurpose {
+                        kind: ha_types::DispatchPurposeKind::WakeupRelay,
+                        source_task_id: None,
+                        target_id: Some(reason.to_string()),
+                    }),
+                    task_category: Some(ha_types::TaskCategory::WakeupRelay),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            ) {
+                Ok(_) => self.enqueue_without_drain(&relay_id).unwrap_or(false),
+                Err(error) => {
+                    if self.get_task(&relay_id).is_some_and(|task| {
+                        task.snapshot.consumed_delivery_ids.iter().any(|id| id == event_id)
+                    }) {
+                        return self.enqueue_without_drain(&relay_id).unwrap_or(false);
+                    }
+                    eprintln!("[ha-runtime] {reason} failed to persist wakeup relay {relay_id}: {error}");
+                    false
+                }
+            };
         }
         let recovered_cwd = project_id.and_then(|pid| self.find_project_cwd(pid));
         let created = self.create_task(
@@ -3227,7 +3303,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_project_ticket_create_wakes_implicit_assignee() {
+    async fn same_project_ticket_rejected_and_task_create_wakes_implicit_without_ticket() {
         let dir = std::env::temp_dir().join(format!(
             "ha-same-proj-tkt-{}",
             uuid::Uuid::new_v4().simple()
@@ -3239,24 +3315,37 @@ mod tests {
         }));
         let rt = KernelRuntime::new(cfg, true);
 
-        let rec = rt
+        let tickets_before = rt.list_structured_tickets(None);
+        let err = rt
             .create_structured_ticket(
                 ha_types::DEFAULT_GLOBAL_PROJECT_ID,
-                "task",
+                "fast",
                 "补第 5 测试并独立 review",
                 "按用户指令执行补测、独立审查与 push/PR",
                 Some("global:implicit"),
                 ha_types::DEFAULT_CEO_AGENT_KEY,
                 None,
             )
-            .expect("same-project ticket.create should succeed");
-        let linked_tid = rec
-            .linked_task_id
-            .clone()
-            .expect("same-project ticket assigned to implicit MUST create and bind a task");
-        let task = rt.get_task(&linked_tid).expect("linked task must exist");
+            .expect_err("same-project ticket.create must be rejected");
+        assert!(err.to_string().contains("同项目"));
+        assert_eq!(rt.list_structured_tickets(None), tickets_before);
+        let host = rt.create_task(TaskCreateInput {
+            title: "CEO 会话".into(), directive: "派发本项目任务".into(),
+            project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+            agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()), ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap();
+        let dispatched = rt.handle_kernel_tool(&host.snapshot.task_id, &host.snapshot,
+            ha_types::DEFAULT_CEO_AGENT_KEY, &ha_types::ToolCall {
+                call_id: "local-task".into(), name: "task.create".into(),
+                arguments: serde_json::from_value(json!({"title":"轻量核查", "directive":"核查文档",
+                    "taskKind":"fast", "toAgentKey":"global:implicit"})).unwrap()
+            }, &[]).await.unwrap();
+        assert!(dispatched.ok, "{}", dispatched.output);
+        let value: Value = serde_json::from_str(&dispatched.output).unwrap();
+        let task = rt.get_task(value["taskId"].as_str().unwrap()).unwrap();
         assert_eq!(task.snapshot.current_owner.as_deref(), Some("global:implicit"));
-        assert_eq!(task.snapshot.ticket_id.as_deref(), Some(rec.ticket_id.as_str()));
+        assert!(task.snapshot.ticket_id.is_none());
+        assert_eq!(rt.list_structured_tickets(None), tickets_before);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3487,18 +3576,6 @@ mod tests {
                 &explicit_key,
             )
             .unwrap();
-        let d1_tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "bug",
-                "排查 400 与 502 错误",
-                "逐项复现并修复 400/502",
-                Some(&implicit_key),
-                &explicit_key,
-                None,
-                &[d1_bug.bug_id.clone()],
-            )
-            .unwrap();
         let d1 = rt
             .handle_kernel_tool(
                 &t1,
@@ -3511,7 +3588,6 @@ mod tests {
                         "title": "排查 400 与 502 错误",
                         "directive": "逐项复现并修复 400/502",
                         "taskKind": "debug",
-                        "ticketId": d1_tkt.ticket_id,
                         "bugIds": [d1_bug.bug_id],
                     })),
                 },
@@ -3604,6 +3680,16 @@ mod tests {
             woke_handler,
             "terminal provider failure on Implicit task MUST wake Explicit Agent or CEO (no dead-wait)"
         );
+        assert!(
+            rt.list_tasks(None).iter().any(|task| {
+                task.snapshot.dispatch_purpose.as_ref().is_some_and(|purpose| {
+                    purpose.kind == ha_types::DispatchPurposeKind::ProviderMonitor
+                        && purpose.source_task_id.as_deref()
+                            == Some(imp_task.snapshot.task_id.as_str())
+                })
+            }),
+            "when no live parent owns recovery, the terminal provider error must remain visible to CEO"
+        );
 
         // 2) Subagent fails while parent Implicit task is currently active ->
         //    MUST mark `pending_requeue` on parent Implicit task.
@@ -3645,6 +3731,27 @@ mod tests {
                 .pending_requeue
                 .contains(&imp_task.snapshot.task_id),
             "subagent provider failure while parent Implicit is active MUST mark pending_requeue"
+        );
+        let parent_events = rt.store.replay(&rt.store.journal_path(&imp_task.snapshot.task_id));
+        assert_eq!(
+            parent_events.iter().filter(|event| event.kind == "provider.escalation").count(),
+            1,
+            "the terminal failure must retain one durable escalation record for its live parent"
+        );
+        assert_eq!(
+            parent_events.iter().filter(|event| event.kind == "task.input").count(),
+            0,
+            "provider escalation must not invent a second task.input path"
+        );
+        assert!(
+            rt.list_tasks(None).iter().all(|task| {
+                task.snapshot.dispatch_purpose.as_ref().map_or(true, |purpose| {
+                    purpose.kind != ha_types::DispatchPurposeKind::ProviderMonitor
+                        || purpose.source_task_id.as_deref()
+                            != Some(sub_task.snapshot.task_id.as_str())
+                })
+            }),
+            "the live parent owns subagent recovery; do not create a parallel CEO monitor task"
         );
         rt.write_state()
             .active
@@ -3846,6 +3953,7 @@ mod tests {
                     models: vec!["gpt-5.4".into()],
                     headers: BTreeMap::new(),
                     timeout_ms: None,
+                    first_response_timeout_ms: 30_000,
                     effort: None,
                     prompt_mode: None,
                     custom_system_prompt: None,
@@ -3866,6 +3974,7 @@ mod tests {
                     models: vec!["deepseek-v4.1-flash".into()],
                     headers: BTreeMap::new(),
                     timeout_ms: Some(120000),
+                    first_response_timeout_ms: 30_000,
                     effort: None,
                     prompt_mode: None,
                     custom_system_prompt: None,
@@ -3993,7 +4102,7 @@ mod tests {
             CreateTrustLevel::Internal,
             )
             .unwrap();
-        assert!(!rt.task_requires_plan_and_review(&fast_parent.snapshot.task_id));
+        assert!(!rt.task_requires_plan_and_review(&fast_parent.snapshot.task_id).unwrap());
         let fast_worker_res = rt
             .handle_kernel_tool(
                 &fast_parent.snapshot.task_id,
@@ -4029,25 +4138,13 @@ mod tests {
                 &format!("{proj_id}:explicit"),
             )
             .unwrap();
-        let complex_tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "feature",
-                "复杂架构改造",
-                "跨模块改造",
-                Some(&implicit_key),
-                &format!("{proj_id}:explicit"),
-                None,
-                &[complex_feat.bug_id.clone()],
-            )
-            .unwrap();
         let complex_parent = rt
             .create_task(
                 TaskCreateInput {
                     title: "复杂架构改造".into(),
                     directive: "跨模块改造".into(),
                     project_id: Some(proj_id.clone()),
-                    ticket_id: Some(complex_tkt.ticket_id),
+                    bug_ids: vec![complex_feat.bug_id],
                     creator_id: Some(format!("{proj_id}:explicit")),
                     initial_owner: Some(implicit_key.clone()),
                     agent_key: Some(implicit_key.clone()),
@@ -4058,7 +4155,7 @@ mod tests {
                 CreateTrustLevel::Internal,
             )
             .unwrap();
-        assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id));
+        assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id).unwrap());
         let blocked_worker = rt
             .handle_kernel_tool(
                 &complex_parent.snapshot.task_id,
@@ -4303,6 +4400,8 @@ mod tests {
         let proj_id = ws.projects[0].id.clone();
         let explicit_key = format!("{proj_id}:explicit");
         let memory_key = format!("{proj_id}:memory");
+        let feature = rt1.create_bug(Some(&proj_id), ha_types::BugKind::Feature,
+            "重启后继续推进", "恢复夹具", Some("P2"), None, vec![], vec![], "user").unwrap();
         let tkt = rt1
             .create_structured_ticket_with_wakeup_opt(
                 &proj_id,
@@ -4312,7 +4411,7 @@ mod tests {
                 Some(&explicit_key),
                 "user",
                 None,
-                &[],
+                &[feature.bug_id],
                 None,
                 false,
             )

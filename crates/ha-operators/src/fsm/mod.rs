@@ -29,6 +29,7 @@ pub mod memory_approval_fsm_op;
 pub mod memory_reconcile_fsm_op;
 pub mod object_coupling_table;
 pub mod patrol_fsm_op;
+pub mod queue_admission_op;
 pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
 pub mod runtime_policy_dag;
@@ -150,6 +151,10 @@ pub use patrol_fsm_op::{
     enabled_patrol_operations, evaluate_patrol_trigger, PatrolOp, PatrolStateView,
     PatrolTriggerDecision,
 };
+pub use queue_admission_op::{
+    evaluate_queue_admission, QueueAdmissionDecision, QueueAdmissionFacts,
+    QUEUE_ADMISSION_TABLE,
+};
 pub use pause_fsm_op::{
     enabled_pause_operations, evaluate_pause_transition, PauseOp, PauseStatus,
 };
@@ -162,17 +167,18 @@ pub use stall_watchdog_op::{
     enabled_zombie_coord_ops, evaluate_abnormal_child_alert, evaluate_child_wave_settlement,
     evaluate_orphan_live_pool_anomaly, evaluate_review_wakeup_candidate,
     evaluate_stall_candidate_eligibility, evaluate_stall_watchdog_step, evaluate_zombie_coord_step,
+    is_stall_progress_event,
     evaluate_zombie_non_blocked_recovery, is_child_status_settled_for_wave,
     is_parent_eligible_for_child_wave_wakeup, AbnormalChildAlertAction, AbnormalChildAlertFacts,
     AbnormalChildAlertRule, ChildWaveSettlementAction, ChildWaveSettlementFacts,
     ChildWaveSettlementRule, OrphanLivePoolAction, OrphanLivePoolFacts, OrphanLivePoolRule,
     ReviewWakeupCandidateAction, ReviewWakeupCandidateFacts, ReviewWakeupCandidateRule,
-    StallCandidateDisposition, StallCandidateFacts, StallCandidateRule, StallWatchdogOp,
-    StallWatchdogState, ZombieCoordFacts, ZombieCoordOp, ZombieCoordState,
+    StallCandidateDisposition, StallCandidateFacts, StallCandidateRule, StallProgressEventRule,
+    StallWatchdogOp, StallWatchdogState, ZombieCoordFacts, ZombieCoordOp, ZombieCoordState,
     ZombieNonBlockedAction, ZombieNonBlockedFacts, ZombieNonBlockedRule,
     ABNORMAL_CHILD_ALERT_TABLE, ANOMALY_WAVE_FRESHNESS_SECS, CHILD_WAVE_SETTLEMENT_TABLE,
     ORPHAN_LIVE_POOL_ANOMALY_TABLE, REVIEW_WAKEUP_CANDIDATE_TABLE,
-    STALL_CANDIDATE_ELIGIBILITY_TABLE, STALL_MAX_SELF_WAKES, ZOMBIE_COORD_MAX_WAKES,
+    STALL_CANDIDATE_ELIGIBILITY_TABLE, STALL_PROGRESS_EVENT_TABLE, ZOMBIE_COORD_MAX_WAKES,
     ZOMBIE_NON_BLOCKED_RECOVERY_TABLE,
 };
 pub use dag_engine::{
@@ -228,7 +234,7 @@ pub use ticket_holder_watchdog_op::{
     HOLDER_WATCHDOG_WAKE_COOLDOWN_SECS,
 };
 pub use turn_fsm_op::{
-    check_anti_spin_breaker, classify_turn_error_kind, compute_transient_retry_limit,
+    check_anti_spin_breaker, classify_turn_error_kind,
     detect_runaway_tool_spin, enabled_turn_operations, evaluate_empty_response_retry,
     evaluate_turn_error_transition, evaluate_turn_model_output, TurnErrorDecision, TurnErrorKind,
     TurnLoopState, TurnModelOutputContext, TurnOp, TurnStepCounters, TurnStepDecision,

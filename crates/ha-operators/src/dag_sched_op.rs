@@ -26,71 +26,144 @@ pub struct DagSummary {
     pub active_ids: Vec<String>,
     pub bottlenecks: Vec<DagBottleneck>,
     pub blocked_by_failure: Vec<DagFailureBlock>,
-    pub write_conflict_deferred_ids: Vec<String>,
 }
 
-fn normalize_scope_path(cwd: Option<&str>, raw: &str) -> String {
-    use std::path::{Component, Path, PathBuf};
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
+/// Static dependency readiness rule shared by the scheduler and manager diagnosis.
+/// A submitted result (`ReadyForReview`) does not satisfy an execution dependency; the
+/// prerequisite must be formally accepted and closed as `Succeeded` first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyReadiness {
+    Waiting,
+    Satisfied,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyMilestone {
+    Pending,
+    Submitted,
+    Succeeded,
+    Accepted,
+    Verified,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyMilestoneFact {
+    Pending,
+    Submitted,
+    Succeeded,
+    Accepted,
+    Verified,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DependencyMilestoneFacts {
+    pending: bool,
+    submitted: bool,
+    succeeded: bool,
+    accepted: bool,
+    verified: bool,
+    failed: bool,
+}
+
+impl DependencyMilestoneFacts {
+    fn matches(self, fact: DependencyMilestoneFact) -> bool {
+        match fact {
+            DependencyMilestoneFact::Pending => self.pending,
+            DependencyMilestoneFact::Submitted => self.submitted,
+            DependencyMilestoneFact::Succeeded => self.succeeded,
+            DependencyMilestoneFact::Accepted => self.accepted,
+            DependencyMilestoneFact::Verified => self.verified,
+            DependencyMilestoneFact::Failed => self.failed,
+        }
     }
-    let p = Path::new(trimmed);
-    let combined = if p.is_absolute() {
-        p.to_path_buf()
-    } else if let Some(base) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        Path::new(base).join(p)
-    } else {
-        p.to_path_buf()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DependencyMilestoneRule {
+    pub fact: DependencyMilestoneFact,
+    pub op: DependencyMilestone,
+}
+
+// @table:decisions object=DependencyMilestone module=dag_sched_op
+pub const DEPENDENCY_MILESTONE_TABLE: &[DependencyMilestoneRule] = &[
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Failed, op: DependencyMilestone::Failed },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Submitted, op: DependencyMilestone::Submitted },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Verified, op: DependencyMilestone::Verified },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Accepted, op: DependencyMilestone::Accepted },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Succeeded, op: DependencyMilestone::Succeeded },
+    DependencyMilestoneRule { fact: DependencyMilestoneFact::Pending, op: DependencyMilestone::Pending },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DependencyEdgeRule {
+    pub state: ha_types::DependencyRequirement,
+    pub fact: DependencyMilestone,
+    pub op: DependencyReadiness,
+}
+
+// @table:decisions object=TaskDependencyEdge module=dag_sched_op
+pub const DEPENDENCY_EDGE_READINESS_TABLE: &[DependencyEdgeRule] = &[
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Pending, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Pending, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Submitted, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Succeeded, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Pending, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Submitted, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Succeeded, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Accepted, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Pending, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Submitted, op: DependencyReadiness::Waiting },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Submitted, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Succeeded, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Accepted, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Verified, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Accepted, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Verified, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Verified, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Succeeded, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Accepted, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Verified, op: DependencyReadiness::Satisfied },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Submitted, fact: DependencyMilestone::Failed, op: DependencyReadiness::Failed },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Accepted, fact: DependencyMilestone::Failed, op: DependencyReadiness::Failed },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::Verified, fact: DependencyMilestone::Failed, op: DependencyReadiness::Failed },
+    DependencyEdgeRule { state: ha_types::DependencyRequirement::LegacySuccess, fact: DependencyMilestone::Failed, op: DependencyReadiness::Failed },
+];
+
+/// Applies one edge's declared completion requirement to the upstream Journal projection.
+pub fn dependency_edge_readiness(
+    prerequisite: &TaskSnapshot,
+    requirement: ha_types::DependencyRequirement,
+) -> DependencyReadiness {
+    let succeeded = prerequisite.status == TaskStatus::Succeeded;
+    let failed = matches!(prerequisite.status, TaskStatus::Failed | TaskStatus::Stopped);
+    let submitted = prerequisite.status == TaskStatus::ReadyForReview;
+    let verified = succeeded
+        && prerequisite.stage == Some(TaskStage::Closed)
+        && prerequisite.delivery_outcome == Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+    let accepted = succeeded
+        && prerequisite.accepted_delivery_event_id.is_some()
+        && prerequisite.accepted_delivery_version.is_some();
+    let milestone_facts = DependencyMilestoneFacts {
+        pending: !failed && !submitted && !succeeded,
+        submitted,
+        succeeded,
+        accepted,
+        verified,
+        failed,
     };
-    let mut out = PathBuf::new();
-    for comp in combined.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out.to_string_lossy().trim_end_matches('/').to_string()
-}
-
-/// Workspace-aware writeScope conflict detection (normalizes relative/absolute paths & `..`).
-pub fn write_scopes_conflict_in_workspaces(
-    cwd_a: Option<&str>,
-    a: &[String],
-    cwd_b: Option<&str>,
-    b: &[String],
-) -> bool {
-    if a.is_empty() || b.is_empty() {
-        return false;
-    }
-    for pa in a {
-        let na = normalize_scope_path(cwd_a, pa);
-        if na.is_empty() {
-            continue;
-        }
-        for pb in b {
-            let nb = normalize_scope_path(cwd_b, pb);
-            if nb.is_empty() {
-                continue;
-            }
-            if na == nb
-                || na.starts_with(&format!("{nb}/"))
-                || nb.starts_with(&format!("{na}/"))
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Returns true if two `writeScope` lists overlap (exact match or parent/child directory prefix).
-/// Empty `writeScope` means read-only and never conflicts.
-pub fn write_scopes_conflict(a: &[String], b: &[String]) -> bool {
-    write_scopes_conflict_in_workspaces(None, a, None, b)
+    let milestone = routecodex_v3_fsm::ordered(DEPENDENCY_MILESTONE_TABLE, |rule| {
+        milestone_facts.matches(rule.fact)
+    })
+    .map(|rule| rule.op)
+    .expect("dependency milestone table must cover every normalized fact set");
+    routecodex_v3_fsm::select(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
+        rule.state == requirement && rule.fact == milestone
+    })
+    .map(|rule| rule.op)
+    .expect("dependency readiness table must define every requirement and milestone")
 }
 
 /// Unified pre-creation Wait-For Graph admission check (Contract 4 / Direction A Responsibility 7):
@@ -265,21 +338,11 @@ pub fn bottleneck_score(task_id: &str, tasks: &HashMap<String, TaskSnapshot>) ->
 }
 
 /// Computes a lightweight DAG summary: ready tasks, active tasks, bottleneck rankings,
-/// upstream failure blocks, and writeScope-deferred tasks.
+/// and upstream dependency failures.
 pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &HashSet<String>) -> DagSummary {
-    let active_scopes: Vec<(Option<&str>, &[String])> = active_ids
-        .iter()
-        .filter_map(|id| {
-            tasks
-                .get(id)
-                .map(|t| (t.workspace_cwd.as_deref(), t.write_scope.as_slice()))
-        })
-        .collect();
-
     let mut ready_ids = Vec::new();
     let mut bottlenecks = Vec::new();
     let mut blocked_by_failure = Vec::new();
-    let mut write_conflict_deferred_ids = Vec::new();
 
     for (tid, snap) in tasks {
         if matches!(snap.status, TaskStatus::Succeeded) {
@@ -298,12 +361,8 @@ pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &H
             let failed_deps: Vec<String> = snap
                 .depends_on
                 .iter()
-                .filter(|d| {
-                    tasks
-                        .get(*d)
-                        .map(|t| matches!(t.status, TaskStatus::Failed | TaskStatus::Blocked | TaskStatus::Stopped))
-                        .unwrap_or(false)
-                })
+                .filter(|d| tasks.get(*d).map(|dep| dependency_edge_readiness(dep,
+                    snap.dependency_requirements.get(*d).copied().unwrap_or_default()) == DependencyReadiness::Failed).unwrap_or(true))
                 .cloned()
                 .collect();
             if !failed_deps.is_empty() {
@@ -317,23 +376,12 @@ pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &H
             let deps_ok = snap.depends_on.iter().all(|d| {
                 tasks
                     .get(d)
-                    .map(|t| t.status == TaskStatus::Succeeded)
+                    .map(|dep| dependency_edge_readiness(dep,
+                        snap.dependency_requirements.get(d).copied().unwrap_or_default()) == DependencyReadiness::Satisfied)
                     .unwrap_or(false)
             });
             if deps_ok {
-                let conflict = active_scopes.iter().any(|(acwd, s)| {
-                    write_scopes_conflict_in_workspaces(
-                        snap.workspace_cwd.as_deref(),
-                        &snap.write_scope,
-                        *acwd,
-                        s,
-                    )
-                });
-                if conflict {
-                    write_conflict_deferred_ids.push(tid.clone());
-                } else {
-                    ready_ids.push(tid.clone());
-                }
+                ready_ids.push(tid.clone());
             }
         }
     }
@@ -353,7 +401,6 @@ pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &H
         active_ids: active_ids.iter().cloned().collect(),
         bottlenecks,
         blocked_by_failure,
-        write_conflict_deferred_ids,
     }
 }
 
@@ -403,7 +450,7 @@ pub struct ManagerScopeDiagnosis {
     pub anomalies: Vec<ScopeTaskAnomaly>,
     /// Step 3: Priority-ordered runnable/resumable tasks (bottleneck-first, FIFO tie-break).
     pub prioritized_runnable: Vec<PrioritizedRunnableTask>,
-    /// Step 4: Maximum conflict-free concurrent batch that fits in `available_slots`.
+    /// Step 4: Priority-ordered runnable batch capped by `available_slots`.
     pub concurrent_batch_ids: Vec<String>,
 }
 
@@ -411,7 +458,7 @@ pub struct ManagerScopeDiagnosis {
 /// 1. Locate current state across all tasks in scope.
 /// 2. Detect actionable state anomalies with explicit repair actions.
 /// 3. Rank runnable/resumable tasks by DAG bottleneck score and FIFO order.
-/// 4. Select the largest conflict-free concurrent execution batch within `available_slots`.
+/// 4. Select runnable tasks up to `available_slots`; path suggestions do not imply dependencies.
 pub fn diagnose_manager_scope(
     tasks: &HashMap<String, TaskSnapshot>,
     active_ids: &HashSet<String>,
@@ -518,8 +565,11 @@ pub fn diagnose_manager_scope(
             .filter(|d| {
                 tasks
                     .get(*d)
-                    .map(|t| matches!(t.status, TaskStatus::Failed | TaskStatus::Blocked))
-                    .unwrap_or(false)
+                    .map(|dep| dependency_edge_readiness(
+                        dep,
+                        snap.dependency_requirements.get(*d).copied().unwrap_or_default(),
+                    ) == DependencyReadiness::Failed)
+                    .unwrap_or(true)
             })
             .cloned()
             .collect();
@@ -550,7 +600,8 @@ pub fn diagnose_manager_scope(
             let deps_ok = snap.depends_on.iter().all(|d| {
                 tasks
                     .get(d)
-                    .map(|t| matches!(t.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview))
+                    .map(|dep| dependency_edge_readiness(dep,
+                        snap.dependency_requirements.get(d).copied().unwrap_or_default()) == DependencyReadiness::Satisfied)
                     .unwrap_or(false)
             });
             if deps_ok {
@@ -579,33 +630,15 @@ pub fn diagnose_manager_scope(
         })
         .collect();
 
-    // Step 4: Greedily pick conflict-free concurrent batch up to available_slots
-    let mut occupied_scopes: Vec<(Option<String>, Vec<String>)> = active_ids
-        .iter()
-        .filter_map(|id| {
-            tasks
-                .get(id)
-                .map(|t| (t.workspace_cwd.clone(), t.write_scope.clone()))
-        })
-        .collect();
+    // Step 4: Priority-ordered runnable tasks up to available capacity. Actual handoff order
+    // comes from `depends_on`; writeScope remains a responsibility suggestion.
     let mut concurrent_batch_ids = Vec::new();
     let max_batch = available_slots;
     for (_, _, snap) in &runnable_candidates {
         if concurrent_batch_ids.len() >= max_batch {
             break;
         }
-        let conflicts = occupied_scopes.iter().any(|(cwd, scope)| {
-            write_scopes_conflict_in_workspaces(
-                snap.workspace_cwd.as_deref(),
-                &snap.write_scope,
-                cwd.as_deref(),
-                scope,
-            )
-        });
-        if !conflicts {
-            concurrent_batch_ids.push(snap.task_id.clone());
-            occupied_scopes.push((snap.workspace_cwd.clone(), snap.write_scope.clone()));
-        }
+        concurrent_batch_ids.push(snap.task_id.clone());
     }
 
     ManagerScopeDiagnosis {
@@ -618,210 +651,9 @@ pub fn diagnose_manager_scope(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaitSignalKind {
-    Started,
-    Completed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaitJoinMode {
-    All,
-    Any,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WaitSubscription {
-    pub subscriber_task_id: String,
-    pub target_task_ids: Vec<String>,
-    pub signal: WaitSignalKind,
-    pub join_mode: WaitJoinMode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum WaitEvaluation {
-    /// Target signal(s) already satisfied — do NOT sleep (eliminates lost-wakeup races).
-    AlreadySatisfied { triggered_by: Vec<String> },
-    /// Safe to enter zero-slot Standby; release concurrency slot and wake on target signal.
-    Standby { pending_targets: Vec<String> },
-    /// One or more required targets failed/stopped/missing — wake immediately instead of hanging.
-    UpstreamFailed { failed_targets: Vec<String> },
-    /// Adding this subscription would create a Wait-For cycle — rejected immediately.
-    CycleRejected { cycle_path: Vec<String> },
-}
-
-fn target_satisfies_signal(status: TaskStatus, signal: WaitSignalKind) -> bool {
-    match signal {
-        WaitSignalKind::Started => matches!(
-            status,
-            TaskStatus::Running
-                | TaskStatus::Succeeded
-                | TaskStatus::ReadyForReview
-                | TaskStatus::Failed
-                | TaskStatus::Stopped
-        ),
-        WaitSignalKind::Completed => {
-            matches!(status, TaskStatus::Succeeded | TaskStatus::ReadyForReview)
-        }
-    }
-}
-
-fn target_is_dead_for_signal(status: TaskStatus, signal: WaitSignalKind) -> bool {
-    match signal {
-        WaitSignalKind::Started => false,
-        WaitSignalKind::Completed => matches!(status, TaskStatus::Failed | TaskStatus::Stopped),
-    }
-}
-
-/// Deadlock-free Wait-Subscription & Zero-Slot Standby operator.
-///
-/// Guarantees:
-/// 1. Unified Wait-For Graph (static `depends_on` ∪ parent-waits-on-child ∪ active `subscriptions`) stays strictly acyclic.
-/// 2. Atomic check-before-sleep eliminates lost wakeups when targets already started/completed.
-/// 3. Terminal failure/stop propagation wakes subscribers immediately instead of eternal sleep.
-/// 4. Standby tasks release their concurrency slot immediately (zero-slot standby), preventing
-///    concurrency-pool starvation deadlocks.
-pub fn validate_and_evaluate_wait_subscription(
-    sub: &WaitSubscription,
-    tasks: &HashMap<String, TaskSnapshot>,
-    active_subscriptions: &[WaitSubscription],
-) -> WaitEvaluation {
-    if sub.target_task_ids.is_empty() {
-        return WaitEvaluation::AlreadySatisfied {
-            triggered_by: Vec::new(),
-        };
-    }
-
-    // 1. Unified Wait-For Graph cycle check (static depends_on + reverse parent->child + existing subscriptions + proposed edges)
-    let mut adj: HashMap<String, Vec<String>> = HashMap::new();
-    for (tid, snap) in tasks {
-        if snap.archived || snap.stage == Some(TaskStage::Closed) {
-            continue;
-        }
-        if !snap.status.is_terminal() {
-            if !snap.depends_on.is_empty() {
-                adj.entry(tid.clone())
-                    .or_default()
-                    .extend(snap.depends_on.iter().cloned());
-            }
-            if let Some(ref pid) = snap.parent_task_id {
-                if tasks
-                    .get(pid)
-                    .map(|p| !p.archived && p.stage != Some(TaskStage::Closed))
-                    .unwrap_or(false)
-                {
-                    adj.entry(pid.clone()).or_default().push(tid.clone());
-                }
-            }
-        }
-    }
-    for existing in active_subscriptions {
-        adj.entry(existing.subscriber_task_id.clone())
-            .or_default()
-            .extend(existing.target_task_ids.iter().cloned());
-    }
-    for target in &sub.target_task_ids {
-        if target == &sub.subscriber_task_id {
-            return WaitEvaluation::CycleRejected {
-                cycle_path: vec![sub.subscriber_task_id.clone(), target.clone()],
-            };
-        }
-        // DFS from `target` to see if `subscriber_task_id` is reachable -> cycle!
-        let mut stack = vec![(target.clone(), vec![sub.subscriber_task_id.clone(), target.clone()])];
-        let mut visited = HashSet::new();
-        while let Some((cur, path)) = stack.pop() {
-            if !visited.insert(cur.clone()) {
-                continue;
-            }
-            if let Some(nexts) = adj.get(&cur) {
-                for nxt in nexts {
-                    if nxt == &sub.subscriber_task_id {
-                        let mut cyc = path.clone();
-                        cyc.push(nxt.clone());
-                        return WaitEvaluation::CycleRejected { cycle_path: cyc };
-                    }
-                    if !visited.contains(nxt) {
-                        let mut next_path = path.clone();
-                        next_path.push(nxt.clone());
-                        stack.push((nxt.clone(), next_path));
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Atomic check-before-sleep: evaluate satisfied, failed/missing, and still-pending targets
-    let mut satisfied = Vec::new();
-    let mut failed = Vec::new();
-    let mut pending = Vec::new();
-    for tid in &sub.target_task_ids {
-        match tasks.get(tid) {
-            None => failed.push(tid.clone()),
-            Some(t) if t.archived => failed.push(tid.clone()),
-            Some(t) if target_satisfies_signal(t.status, sub.signal) => satisfied.push(tid.clone()),
-            Some(t) if target_is_dead_for_signal(t.status, sub.signal) => failed.push(tid.clone()),
-            Some(_) => pending.push(tid.clone()),
-        }
-    }
-
-    match sub.join_mode {
-        WaitJoinMode::Any => {
-            if !satisfied.is_empty() {
-                WaitEvaluation::AlreadySatisfied {
-                    triggered_by: satisfied,
-                }
-            } else if pending.is_empty() {
-                WaitEvaluation::UpstreamFailed {
-                    failed_targets: failed,
-                }
-            } else {
-                WaitEvaluation::Standby {
-                    pending_targets: pending,
-                }
-            }
-        }
-        WaitJoinMode::All => {
-            if !failed.is_empty() {
-                WaitEvaluation::UpstreamFailed {
-                    failed_targets: failed,
-                }
-            } else if pending.is_empty() {
-                WaitEvaluation::AlreadySatisfied {
-                    triggered_by: satisfied,
-                }
-            } else {
-                WaitEvaluation::Standby {
-                    pending_targets: pending,
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn write_scope_overlap_checks_exact_and_prefix_and_allows_readonly() {
-        assert!(!write_scopes_conflict(&[], &["crates/ha-runtime/src/lib.rs".into()]));
-        assert!(write_scopes_conflict(
-            &["crates/ha-runtime/src/lib.rs".into()],
-            &["crates/ha-runtime/src/lib.rs".into()]
-        ));
-        assert!(write_scopes_conflict(
-            &["crates/ha-runtime".into()],
-            &["crates/ha-runtime/src/lib.rs".into()]
-        ));
-        assert!(!write_scopes_conflict(
-            &["crates/ha-runtime".into()],
-            &["crates/ha-server".into()]
-        ));
-    }
 
     fn make_task(id: &str, status: TaskStatus, stage: Option<TaskStage>) -> TaskSnapshot {
         let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
@@ -839,6 +671,37 @@ mod tests {
         snap.status = status;
         snap.stage = stage;
         snap
+    }
+
+    #[test]
+    fn dependency_readiness_table_covers_each_requirement_and_milestone_once() {
+        let requirements = [
+            ha_types::DependencyRequirement::Submitted,
+            ha_types::DependencyRequirement::Accepted,
+            ha_types::DependencyRequirement::Verified,
+            ha_types::DependencyRequirement::LegacySuccess,
+        ];
+        let milestones = [
+            DependencyMilestone::Pending,
+            DependencyMilestone::Submitted,
+            DependencyMilestone::Succeeded,
+            DependencyMilestone::Accepted,
+            DependencyMilestone::Verified,
+            DependencyMilestone::Failed,
+        ];
+
+        assert_eq!(DEPENDENCY_EDGE_READINESS_TABLE.len(), requirements.len() * milestones.len());
+        for requirement in requirements {
+            for milestone in milestones {
+                assert!(
+                    routecodex_v3_fsm::select(DEPENDENCY_EDGE_READINESS_TABLE, |rule| {
+                        rule.state == requirement && rule.fact == milestone
+                    })
+                    .is_some(),
+                    "missing dependency readiness row for {requirement:?} at {milestone:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -918,9 +781,102 @@ mod tests {
         // Step 3: t-stale-run is ranked #1 because it has downstream bottleneck_score = 1
         assert_eq!(diag.prioritized_runnable[0].task_id, "t-stale-run");
         assert_eq!(diag.prioritized_runnable[0].bottleneck_score, 1);
-        // Step 4: concurrent batch picks t-stale-run + t-stop-disjoint and skips conflicting t-stop-conflict
+        // Step 4: path suggestions do not filter otherwise runnable tasks from the batch.
         assert!(diag.concurrent_batch_ids.contains(&"t-stale-run".to_string()));
         assert!(diag.concurrent_batch_ids.contains(&"t-stop-disjoint".to_string()));
-        assert!(!diag.concurrent_batch_ids.contains(&"t-stop-conflict".to_string()));
+        assert!(diag.concurrent_batch_ids.contains(&"t-stop-conflict".to_string()));
+    }
+
+    #[test]
+    fn submitted_dependency_waits_for_formal_acceptance() {
+        let mut upstream = make_task(
+            "t-submitted",
+            TaskStatus::ReadyForReview,
+            Some(TaskStage::ReadyForReview),
+        );
+        let mut downstream = make_task(
+            "t-dependent",
+            TaskStatus::Queued,
+            Some(TaskStage::Executing),
+        );
+        downstream.depends_on = vec![upstream.task_id.clone()];
+        let mut tasks = HashMap::new();
+        tasks.insert(upstream.task_id.clone(), upstream.clone());
+        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        let submitted = summarize_dag_state(&tasks, &HashSet::new());
+        assert!(!submitted.ready_ids.contains(&downstream.task_id));
+        assert!(!submitted.blocked_by_failure.iter().any(|b| b.task_id == downstream.task_id));
+
+        let diagnosis_while_submitted =
+            diagnose_manager_scope(&tasks, &HashSet::new(), &HashSet::new(), 2);
+        assert!(!diagnosis_while_submitted
+            .prioritized_runnable
+            .iter()
+            .any(|task| task.task_id == downstream.task_id));
+        assert!(!diagnosis_while_submitted
+            .concurrent_batch_ids
+            .contains(&downstream.task_id));
+
+        upstream.status = TaskStatus::Succeeded;
+        upstream.stage = Some(TaskStage::Closed);
+        tasks.insert(upstream.task_id.clone(), upstream);
+        let accepted = summarize_dag_state(&tasks, &HashSet::new());
+        assert!(accepted.ready_ids.contains(&downstream.task_id));
+        let diagnosis_after_acceptance =
+            diagnose_manager_scope(&tasks, &HashSet::new(), &HashSet::new(), 2);
+        assert!(diagnosis_after_acceptance
+            .prioritized_runnable
+            .iter()
+            .any(|task| task.task_id == downstream.task_id));
+    }
+
+    #[test]
+    fn per_edge_submitted_accepted_and_verified_rules_are_distinct() {
+        let mut prerequisite = make_task(
+            "t-prerequisite",
+            TaskStatus::ReadyForReview,
+            Some(TaskStage::ReadyForReview),
+        );
+        assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Submitted), DependencyReadiness::Satisfied);
+        assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Accepted), DependencyReadiness::Waiting);
+        assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Verified), DependencyReadiness::Waiting);
+        let mut downstream = make_task("t-downstream-edge", TaskStatus::Queued, Some(TaskStage::Executing));
+        downstream.depends_on = vec![prerequisite.task_id.clone()];
+        downstream.dependency_requirements.insert(prerequisite.task_id.clone(), ha_types::DependencyRequirement::Accepted);
+        let mut tasks = HashMap::from([
+            (prerequisite.task_id.clone(), prerequisite.clone()),
+            (downstream.task_id.clone(), downstream.clone()),
+        ]);
+        assert!(!summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
+        downstream.dependency_requirements.insert(prerequisite.task_id.clone(), ha_types::DependencyRequirement::Submitted);
+        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        assert!(summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
+
+        prerequisite.status = TaskStatus::Succeeded;
+        prerequisite.stage = Some(TaskStage::Closed);
+        prerequisite.accepted_delivery_event_id = Some("checkpoint-1".into());
+        prerequisite.accepted_delivery_version = Some(3);
+        prerequisite.delivery_outcome = Some(ha_types::DeliveryOutcome::ExecutedPendingReview);
+        assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Accepted), DependencyReadiness::Satisfied);
+        assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Verified), DependencyReadiness::Waiting);
+        downstream.dependency_requirements.insert(prerequisite.task_id.clone(), ha_types::DependencyRequirement::Accepted);
+        tasks.insert(prerequisite.task_id.clone(), prerequisite.clone());
+        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        assert!(summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
+        downstream.dependency_requirements.insert(prerequisite.task_id.clone(), ha_types::DependencyRequirement::Verified);
+        prerequisite.delivery_outcome = Some(ha_types::DeliveryOutcome::ExecutedPendingReview);
+        tasks.insert(prerequisite.task_id.clone(), prerequisite.clone());
+        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        assert!(!summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
+
+        prerequisite.stage = Some(TaskStage::Executing);
+        prerequisite.delivery_outcome = Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+        assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Verified), DependencyReadiness::Waiting,
+            "a submitted verified-delivery label is not formal closure evidence");
+        prerequisite.stage = Some(TaskStage::Closed);
+        assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Verified), DependencyReadiness::Satisfied);
+        tasks.insert(prerequisite.task_id.clone(), prerequisite);
+        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        assert!(summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
     }
 }

@@ -44,24 +44,11 @@ const RESPONSE_HTTP_RETRY: &[(fn(u16) -> bool, bool)] =
     &[(|code| code == 429 || code >= 500, true), (|_| true, false)];
 
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
-pub async fn responses_codec_op(
-    client: &Client,
-    req: &ModelRequest,
-    on_event: impl FnMut(ModelEvent),
-) {
-    invoke(
-        &mut crate::ModelCodecSession::default(),
-        client,
-        req,
-        on_event,
-    )
-    .await
-}
-
 pub(crate) async fn invoke(
     session: &mut crate::ModelCodecSession,
     client: &Client,
     req: &ModelRequest,
+    first_response: crate::first_response_timeout_op::FirstResponseSignal,
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
@@ -372,7 +359,19 @@ pub(crate) async fn invoke(
         crate::read_sse(
             resp,
             req,
-            |raw| acc.fold_sse_raw_line(raw, &wire_to_internal),
+            |raw| {
+                if raw_responses_event_is_first_response(raw) {
+                    first_response.notify();
+                }
+                let events = acc.fold_sse_raw_line(raw, &wire_to_internal)?;
+                if events
+                    .iter()
+                    .any(crate::first_response_timeout_op::is_valid_first_response)
+                {
+                    first_response.notify();
+                }
+                Ok(events)
+            },
             &mut on_event,
         )
         .await
@@ -427,6 +426,35 @@ pub(crate) async fn invoke(
             events.into_iter().for_each(on_event);
         }
         Err(err) => crate::emit_error(err, on_event),
+    }
+}
+
+fn raw_responses_event_is_first_response(raw: &str) -> bool {
+    let Ok(event) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    match event.get("type").and_then(Value::as_str) {
+        Some("response.output_text.delta") => event
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.trim().is_empty()),
+        Some("response.reasoning_text.delta" | "response.reasoning_summary_text.delta") => event
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.trim().is_empty()),
+        Some("response.function_call_arguments.delta") => event
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.trim().is_empty()),
+        Some("response.output_item.added") => event
+            .get("item")
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some("function_call"))
+            .is_some_and(|item| {
+                item.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                    && item.get("call_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                    && item.get("name").and_then(Value::as_str).is_some_and(|name| !name.is_empty())
+            }),
+        _ => false,
     }
 }
 

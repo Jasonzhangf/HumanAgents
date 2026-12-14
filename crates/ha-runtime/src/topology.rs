@@ -270,7 +270,7 @@ mod tests {
             let tkt_done = rt
                 .create_structured_ticket_with_wakeup_opt(
                     &proj_id,
-                    "task",
+                    "simple",
                     "Finished ticket",
                     "done",
                     Some(&explicit_key),

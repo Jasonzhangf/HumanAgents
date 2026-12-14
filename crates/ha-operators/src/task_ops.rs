@@ -61,6 +61,8 @@ pub struct TaskCreateInput {
     pub bug_ids: Vec<String>,
     pub canonical_dispatch_kind: Option<String>,
     pub delivery_event_id: Option<String>,
+    /// Delivery version captured when an independent Reviewer task is created.
+    pub reviewed_delivery_version: Option<u64>,
     pub creator_id: Option<String>,
     pub manager_id: Option<String>,
     pub initial_owner: Option<String>,
@@ -73,6 +75,8 @@ pub struct TaskCreateInput {
     pub provider_id: Option<String>,
     pub model_override: Option<String>,
     pub depends_on: Vec<String>,
+    pub dependency_requirements: BTreeMap<String, ha_types::DependencyRequirement>,
+    pub requires_manager_acceptance: bool,
     pub write_scope: Vec<String>,
     pub images: Vec<ImageAttachment>,
 }
@@ -103,6 +107,9 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         }
         if let Some(v) = &input.parent_task_id {
             m.insert("parentTaskId".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = input.reviewed_delivery_version {
+            m.insert("reviewedDeliveryVersion".into(), Value::from(v));
         }
         if let Some(v) = &input.ticket_id {
             m.insert("ticketId".into(), Value::String(v.clone()));
@@ -185,6 +192,21 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         if !input.depends_on.is_empty() {
             m.insert("dependsOn".into(), Value::Array(input.depends_on.iter().cloned().map(Value::String).collect()));
         }
+        if !input.dependency_requirements.is_empty() {
+            let requirements = input.dependency_requirements.iter().map(|(task_id, requirement)| {
+                let value = match requirement {
+                    ha_types::DependencyRequirement::Submitted => "submitted",
+                    ha_types::DependencyRequirement::Accepted => "accepted",
+                    ha_types::DependencyRequirement::Verified => "verified",
+                    ha_types::DependencyRequirement::LegacySuccess => "legacy_success",
+                };
+                (task_id.clone(), Value::String(value.into()))
+            }).collect();
+            m.insert("dependencyRequirements".into(), Value::Object(requirements));
+        }
+        if input.requires_manager_acceptance {
+            m.insert("requiresManagerAcceptance".into(), Value::Bool(true));
+        }
         if !input.write_scope.is_empty() {
             m.insert("writeScope".into(), Value::Array(input.write_scope.iter().cloned().map(Value::String).collect()));
         }
@@ -255,6 +277,24 @@ pub fn task_start_op(
         return Err((StartFailure::Started, KernelError::Invalid(format!("unconfirmed start for {id}"))));
     }
     Ok(started)
+}
+
+/// Acquires the task execution lease and durably records the start before Runtime work begins.
+/// A lease conflict or either journal write failure is returned to the caller.
+pub fn task_start_execution_op(
+    store: &dyn JournalSink,
+    task_id: &str,
+    holder: &str,
+    expected_epoch: u64,
+    recovered: bool,
+) -> Result<TaskSnapshot, KernelError> {
+    task_acquire_lease_op(store, task_id, holder, expected_epoch, recovered)?;
+    let mut started = BTreeMap::new();
+    started.insert("holder".into(), Value::String(holder.to_string()));
+    store.append(&store.journal_path(task_id), "task.started", started)?;
+    store
+        .rebuild_task_snapshot(task_id)
+        .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
 }
 
 pub fn task_handoff_op(

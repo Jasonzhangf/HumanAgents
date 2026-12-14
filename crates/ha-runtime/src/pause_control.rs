@@ -322,7 +322,7 @@ impl KernelRuntime {
         }
         if !live_ids.is_empty() {
             let _ = self
-                .stop_task_set_internal(&live_ids, "user_paused_project", false)
+                .stop_task_set_internal(&live_ids, "user_paused_project", false, false)
                 .await;
         }
         let updated = self.get_inference_pause_state();
@@ -475,7 +475,7 @@ impl KernelRuntime {
         };
         if !live_ids.is_empty() {
             let _ = self
-                .stop_task_set_internal(&live_ids, "user_paused_agent", false)
+                .stop_task_set_internal(&live_ids, "user_paused_agent", false, false)
                 .await;
         }
         let updated = self.get_inference_pause_state();
@@ -595,6 +595,8 @@ mod tests {
             .dispatch_bugs_to_implicit(&[bug.bug_id.clone()], "auto-dispatch")
             .unwrap();
         let tid = disp["dispatched"][0]["taskId"].as_str().unwrap().to_string();
+        assert!(rt.list_structured_tickets(Some(&proj_id)).is_empty());
+        assert_eq!(rt.get_task(&tid).unwrap().snapshot.bug_ids, vec![bug.bug_id.clone()]);
         // Because project is paused, `drain_queue` must NOT move `tid` into `st.active`!
         assert!(
             !rt.read_state().active.contains(&tid),
@@ -628,7 +630,7 @@ mod tests {
                 "Active ticket",
                 "desc 2",
                 Some(&format!("{proj_id}:explicit")),
-                "user",
+                ha_types::DEFAULT_CEO_AGENT_KEY,
                 None,
                 &[bug2.bug_id.clone()],
                 None,

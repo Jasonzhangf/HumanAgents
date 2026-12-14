@@ -1,11 +1,11 @@
 ---
 name: fsm-operator-architecture
-description: "每项目标配唯一 table_engine 的表驱动 FSM 与行为算子架构规范：所有状态机先画图再填静态声明式迁移表（const TRANSITIONS），由统一操作 API 与前端纯查表渲染消费，Debug 优先查状态表，以最少代码消除规则漂移。"
+description: "用 AppSDK Table Engine 设计、接入和排查表驱动 FSM、行为算子及前端操作投影。"
 ---
 
-# Table-Driven FSM Operator Architecture (每项目标配 Table Engine · 先画图再填表)
+# Table-Driven FSM Operator Architecture
 
-每个含状态的项目必须内置一个统一的零 IO `table_engine`（通用查表状态机引擎），尽量避免手写状态机 `if/match` 嵌套：
+按[全局唯一化](../table-driven-architecture/SKILL.md#全局唯一化)接入 AppSDK Table Engine。项目只声明状态、事实、操作和计划，不内置引擎副本。见[接入示例](references/templates.md)。
 - 开发/重构：定 Object → 先画状态图再填静态声明式迁移表（`const TRANSITIONS`）→ 后端投影 `availableOperations` + 统一操作入口 `POST /api/op/{resource}/{id}` + 前端纯查表渲染（`op-table`）→ 单一职责行为算子 → 薄骨架单出口 `finalize`。
 - Debug 优先查表：只要代码符合该标准，排障一律优先检查迁移表与使能表，再按 Object 折叠 → 行为算子 → 薄骨架 `finalize` 二分定位。
 
@@ -19,8 +19,8 @@ description: "每项目标配唯一 table_engine 的表驱动 FSM 与行为算�
 每个核心对象在纯算子层（`operators/fsm/<object>_fsm_op`）只保留一个唯一文件：
 
 1. 静态迁移表 + 通用 `table_engine`（零 IO）：
-   - 先画图，再填表：`const TRANSITIONS: &[TransitionRule<State, Op>] = &[...];`
-   - 由共享 `table_engine` 统一驱动：`table_enabled_operations`（输出 `availableOperations`）、`table_evaluate_transition`（返回 `Result<TransitionPlan, Refusal>`）与零分配断言 `is_<object>_op_enabled`。
+   - 先画图，再填 `TransitionRule<State, Op, Facts>` 迁移表，调用 `transition`。
+   - 操作投影和执行用同一个 `TableFsmSpec` 的 `enabled_operations` 与 `evaluate`。两者共享守卫。状态和关系可有环，单次执行依赖必须无环。
    - 未知状态（`Unknown`）与未声明边必须 Fail-Closed 在任何写盘/入队/外呼之前拒绝（零副作用，错就错，严禁空 `_ => {}` 与静默兜底）。
 2. 统一操作入口与前端纯查表渲染：
    - 后端动作收敛到统一分发入口（如 `POST /api/op/{resource}/{id}`），消除按操作逐个复制 handler/client 的样板。
@@ -39,7 +39,7 @@ description: "每项目标配唯一 table_engine 的表驱动 FSM 与行为算�
 
 ## 4. 开发与 Debug 落地 SOP
 
-1. 开发/重构：定 Object → 画状态图并填 `const TRANSITIONS`（写零 IO 查表单测锁合法边与非法边零副作用）→ 写行为算子并接入薄骨架/统一 API/前端 `op-table` → 物理删除旧野生状态分支与重复包装 → 真实公开入口黑盒验收。
+1. 开发时先定义对象和迁移表，验证合法边和拒绝零副作用。接入共享引擎后从公开入口改表验证，确认接管再删除旧实现并复验。
 2. Debug（优先查表）：先查 `const TRANSITIONS` 与 `enabled_operations` 确认状态边和守卫是否正确，排查是否存在绕表野生判断 → 再依次二分定位 Object 折叠 → 行为算子 → 薄骨架 `finalize` / 配置，严禁在下游打补丁。
 
 ## 5. Review 与审计阻断清单（必须附「建议实现」）
@@ -49,3 +49,8 @@ description: "每项目标配唯一 table_engine 的表驱动 FSM 与行为算�
 3. 硬编码：业务规则、路径/端口/状态魔法字符串是否未外置到静态表/类型枚举/配置？
 4. 单出口与真实黑盒验收：是否漏走唯一 `finalize`，或缺少真实公开入口黑盒回归？
 5. 建议实现硬要求：每条缺陷必须附 `file:line` 锚点、目标唯一表/算子替换方案与需物理删除的旧代码。
+
+<!-- ha:approved-erp-updates -->
+## 用户指定的 AppSDK Table Engine 标准
+
+本节取代旧版“每项目内置引擎”和本地实现示例。所有项目、生产、测试与 CI 使用[全局唯一化](../table-driven-architecture/SKILL.md#全局唯一化)指定的 AppSDK Table Engine。Rust 使用 `appsdk_table_engine`，其他语言调用 `appsdk-table-engine`。完整规则与事实交给引擎，禁止预选、二次裁决及本地副本。投影与执行使用同一 `TableFsmSpec` 的 `enabled_operations` 与 `evaluate`。状态和关系可以有环，只有单次执行依赖必须无环。先从公开入口改表验证，再移除旧实现并复验。

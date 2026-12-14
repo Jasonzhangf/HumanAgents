@@ -585,56 +585,9 @@ impl KernelRuntime {
         Ok(())
     }
 
-    pub(crate) fn waive_failed_depends_on(&self, task_id: &str, reason: &str) -> Vec<String> {
-        let (failed_deps, remaining_deps) = {
-            let st = self.read_state();
-            let Some(snap) = st.tasks.get(task_id) else {
-                return Vec::new();
-            };
-            if snap.depends_on.is_empty() {
-                return Vec::new();
-            }
-            let mut failed = Vec::new();
-            let mut remaining = Vec::new();
-            for dep_id in &snap.depends_on {
-                let is_failed = st
-                    .tasks
-                    .get(dep_id)
-                    .map(|d| {
-                        ha_operators::status_projection_op::classify_task_status(d.status)
-                            .is_abnormal_child_alert
-                    })
-                    .unwrap_or(false);
-                if is_failed {
-                    failed.push(dep_id.clone());
-                } else {
-                    remaining.push(dep_id.clone());
-                }
-            }
-            (failed, remaining)
-        };
-        if failed_deps.is_empty() {
-            return Vec::new();
-        }
-        let mut upd = BTreeMap::new();
-        upd.insert(
-            "dependsOn".into(),
-            Value::Array(remaining_deps.into_iter().map(Value::String).collect()),
-        );
-        upd.insert(
-            "progressNote".into(),
-            Value::String(format!(
-                "已豁免失败/停止的上游依赖（{}）：{}",
-                failed_deps.join(", "),
-                reason.chars().take(100).collect::<String>()
-            )),
-        );
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "task.updated", upd);
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-        }
-        failed_deps
+    pub(crate) fn waive_failed_depends_on(&self, _task_id: &str, _reason: &str) -> Vec<String> {
+        // A correction or approval does not change the upstream task's persisted outcome.
+        // Failed dependencies remain attached and are handled by queue admission as failures.
+        Vec::new()
     }
 }

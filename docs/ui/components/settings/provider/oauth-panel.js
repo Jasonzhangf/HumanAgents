@@ -12,6 +12,7 @@ const DRAFT_DOM_FIELD_TABLE = Object.freeze([
   ['prov-baseurl', 'baseUrl', true, false],
   ['prov-apikey', 'apiKey', true, false],
   ['prov-effort', 'effort', false, false],
+  ['prov-first-response-timeout-seconds', 'firstResponseTimeoutMs', false, false, 1000],
   ['prov-prompt-mode', 'promptMode', false, false],
   ['prov-custom-system-prompt', 'customSystemPrompt', false, false],
 ]);
@@ -25,10 +26,13 @@ export function createOAuthPanel(state) {
   return (result) => {
     const syncDraftFromDom = () => {
       if (!state.draft) return;
-      for (const [elId, prop, trimVal, skipReadonly] of DRAFT_DOM_FIELD_TABLE) {
+      for (const [elId, prop, trimVal, skipReadonly, multiplier = 1] of DRAFT_DOM_FIELD_TABLE) {
         const el = document.getElementById(elId);
         if (el && (!skipReadonly || !el.readOnly)) {
-          state.draft[prop] = trimVal ? el.value.trim() : el.value;
+          const value = trimVal ? el.value.trim() : el.value;
+          state.draft[prop] = multiplier === 1
+            ? value
+            : (String(value).trim() === '' ? undefined : Number(value) * multiplier);
         }
       }
       modal.querySelectorAll('[data-hdr-k]').forEach((el) => {
@@ -255,6 +259,13 @@ export function createOAuthPanel(state) {
       syncDraftFromDom();
       if (!state.draft.id) {
         shared.feedbackText = '请填写唯一的 Provider ID。';
+        await renderModal(result.data);
+        return;
+      }
+      if (!Number.isSafeInteger(state.draft.firstResponseTimeoutMs)
+          || state.draft.firstResponseTimeoutMs < 0
+          || state.draft.firstResponseTimeoutMs % 1000 !== 0) {
+        shared.feedbackText = '首响应超时请输入 0 或正整数秒数；0 表示关闭计时。';
         await renderModal(result.data);
         return;
       }

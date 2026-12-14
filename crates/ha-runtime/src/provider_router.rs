@@ -110,6 +110,7 @@ impl KernelRuntime {
                     "effort": e.effort,
                     "promptMode": e.prompt_mode,
                     "timeoutMs": e.timeout_ms,
+                    "firstResponseTimeoutMs": e.first_response_timeout_ms,
                     "oauthStatus": oauth_status,
                 })
             })
@@ -304,6 +305,7 @@ impl KernelRuntime {
                         api_key: Some(token.access_token),
                         model,
                         timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                        first_response_timeout_ms: entry.first_response_timeout_ms,
                         extra_headers,
                         reasoning_effort: effective_effort,
                     },
@@ -339,6 +341,7 @@ impl KernelRuntime {
                         api_key: None,
                         model,
                         timeout_ms: entry.timeout_ms,
+                        first_response_timeout_ms: entry.first_response_timeout_ms,
                         extra_headers: BTreeMap::new(),
                         reasoning_effort: agy_eff.map(ToString::to_string),
                     },
@@ -376,6 +379,7 @@ impl KernelRuntime {
                         api_key: entry.api_key.clone(),
                         model,
                         timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                        first_response_timeout_ms: entry.first_response_timeout_ms,
                         extra_headers: entry.headers.clone(),
                         reasoning_effort: effective_effort,
                     },
@@ -686,9 +690,7 @@ impl KernelRuntime {
             &ha_operators::fsm::TerminalEscalationInput {
                 task_id,
                 holder,
-                creator_id: snap.creator_id.as_deref(),
                 dispatch_purpose: snap.dispatch_purpose.as_ref().map(|dp| dp.kind),
-                subagent_role: snap.subagent_role,
                 parent_task_id: snap.parent_task_id.as_deref(),
                 parent_is_live,
                 err_summary,
@@ -772,9 +774,9 @@ impl KernelRuntime {
             return;
         }
 
-        // Report ALL terminal provider errors to the cluster's Active CEO (`global:ceo`)
-        // so CEO can diagnose and remediate (never bounce onto the same broken local/remote node
-        // or synthesize a fake human permission approval).
+        // If no live parent owns recovery, report terminal provider errors to the cluster's
+        // Active CEO (`global:ceo`). A live parent receives the durable error and chooses whether
+        // to escalate further; do not start a parallel CEO recovery task for the same failure.
         if esc_plan.report_to_active_ceo {
             let report = crate::cluster::ProviderErrorReport {
                 source_node_id: self.local_node_id(),
@@ -794,14 +796,12 @@ impl KernelRuntime {
         }
 
         if esc_plan.wake_live_parent {
-            if let (Some(ref parent_tid), Some(role_hint), Some(escalate_msg)) = (
+            if let (Some(ref parent_tid), Some(escalate_msg)) = (
                 &snap.parent_task_id,
-                esc_plan.parent_role_hint,
                 esc_plan.parent_escalation_message,
             ) {
                 let mut pinp = BTreeMap::new();
                 pinp.insert("childTaskId".into(), Value::String(task_id.to_string()));
-                pinp.insert("role".into(), Value::String(role_hint.to_string()));
                 pinp.insert("text".into(), Value::String(escalate_msg));
                 if let Some(ref sp) = sample_path {
                     pinp.insert("errorSamplePath".into(), Value::String(sp.clone()));

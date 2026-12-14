@@ -23,7 +23,11 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
         (!p.is_empty()).then_some(p)
     });
     let action = ctx.args.trimmed_or("action", "inspect");
-    let default_scope = if actor_policy.can_manage_global_workspace { "global" } else { "project" };
+    let default_scope = if actor_policy.can_manage_global_workspace {
+        "global"
+    } else {
+        "project"
+    };
     let requested_scope = ctx.args.trimmed_or("scope", default_scope);
     let target_pid = ctx.args.trimmed("projectId").or(actor_pid);
 
@@ -150,10 +154,15 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
 }
 
 pub(super) fn op_inbox_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let category = ctx.args.str("category").map(ha_types::InboxCategory::from_str_loose);
-    let items = ctx
-        .rt
-        .list_inbox_items(Some(ctx.holder), category, ctx.args.bool_or("includeDone", false));
+    let category = ctx
+        .args
+        .str("category")
+        .map(ha_types::InboxCategory::from_str_loose);
+    let items = ctx.rt.list_inbox_items(
+        Some(ctx.holder),
+        category,
+        ctx.args.bool_or("includeDone", false),
+    );
     ok_json(json!({ "ok": true, "agentKey": ctx.holder, "count": items.len(), "items": items }))
 }
 
@@ -182,7 +191,10 @@ pub(super) fn op_board_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
 pub(super) fn op_session_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let pid = ctx.args.str("projectId").or(ctx.snap.project_id.as_deref());
-    Ok(ctx.rt.list_agent_sessions_summary(ctx.holder, pid).to_string())
+    Ok(ctx
+        .rt
+        .list_agent_sessions_summary(ctx.holder, pid)
+        .to_string())
 }
 
 pub(super) fn op_checkpoint_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -225,10 +237,7 @@ pub(super) fn op_checkpoint_prune(ctx: &KernelToolCtx<'_>) -> Result<String, Str
     Ok(res.to_string())
 }
 
-fn load_full_task_snapshot(
-    rt: &crate::KernelRuntime,
-    tid: &str,
-) -> Option<ha_types::TaskSnapshot> {
+fn load_full_task_snapshot(rt: &crate::KernelRuntime, tid: &str) -> Option<ha_types::TaskSnapshot> {
     let cached = rt.read_state().tasks.get(tid).cloned()?;
     let needs_disk_reload = cached.checkpoints.is_empty()
         || cached.archived
@@ -317,7 +326,9 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
     );
     let pid = if vis.can_query_foreign_project_scope {
-        ctx.args.trimmed("projectId").or(ctx.snap.project_id.as_deref())
+        ctx.args
+            .trimmed("projectId")
+            .or(ctx.snap.project_id.as_deref())
     } else {
         ctx.snap.project_id.as_deref()
     };
@@ -397,7 +408,10 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .into_iter()
         .map(|(tid, mut v)| {
             if let Some(obj) = v.as_object_mut() {
-                obj.insert("bugIds".into(), json!(resolve_projected_task_bug_ids(ctx.rt, &tid)));
+                obj.insert(
+                    "bugIds".into(),
+                    json!(resolve_projected_task_bug_ids(ctx.rt, &tid)),
+                );
             }
             v
         })
@@ -414,7 +428,10 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     });
     if let Some(obj) = out.as_object_mut() {
         if !only_subagents {
-            obj.insert("board".into(), ctx.rt.unified_state_snapshot(ctx.holder, pid));
+            obj.insert(
+                "board".into(),
+                ctx.rt.unified_state_snapshot(ctx.holder, pid),
+            );
         }
         if include_tickets {
             let mut raw_tickets = ctx.rt.list_structured_tickets(pid);
@@ -451,7 +468,10 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             obj.insert("openBugs".into(), json!(bugs));
         }
         if include_history {
-            obj.insert("sessions".into(), ctx.rt.list_agent_sessions_summary(ctx.holder, pid));
+            obj.insert(
+                "sessions".into(),
+                ctx.rt.list_agent_sessions_summary(ctx.holder, pid),
+            );
         }
     }
     ok_json(out)
@@ -485,8 +505,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
     let tid = explicit_task_id.unwrap_or(ctx.task_id);
     let inspect_raw = super::task_mutate::op_task_inspect(ctx)?;
-    let mut inspect_val: Value =
-        serde_json::from_str(&inspect_raw).unwrap_or_else(|_| json!({}));
+    let mut inspect_val: Value = serde_json::from_str(&inspect_raw).unwrap_or_else(|_| json!({}));
     let full_snap_opt = load_full_task_snapshot(ctx.rt, tid);
     let layers = ctx.rt.store.get_checkpoint_index_layers(tid);
     let mut ckpts = full_snap_opt
@@ -564,7 +583,10 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         if let Some(ops) = avail_ops_opt {
             obj.insert("availableOperations".into(), json!(ops));
         }
-        obj.insert("bugIds".into(), json!(resolve_projected_task_bug_ids(ctx.rt, tid)));
+        obj.insert(
+            "bugIds".into(),
+            json!(resolve_projected_task_bug_ids(ctx.rt, tid)),
+        );
         obj.insert("children".into(), json!(sorted_children));
         obj.insert("indexLayers".into(), json!(layers));
         obj.insert("checkpoints".into(), json!(ckpts));
@@ -655,9 +677,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                     ha_types::DEFAULT_CEO_AGENT_KEY
                                 ),
                             ));
-                            return Ok(Some(
-                                ha_operators::fsm::WorkspaceCreateBranch::Rejected,
-                            ));
+                            return Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Rejected));
                         }
                         Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Next))
                     }
@@ -667,9 +687,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 ha_operators::fsm::AgentErrorCode::InvalidInput,
                                 "workspace.create 必须提供非空 cwd 目录路径。",
                             ));
-                            return Ok(Some(
-                                ha_operators::fsm::WorkspaceCreateBranch::Rejected,
-                            ));
+                            return Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Rejected));
                         };
                         wctx.raw_cwd = raw_cwd;
                         if wctx.machine_id.is_none() {
@@ -689,10 +707,11 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             if !path.exists() {
                                 if wctx.create_if_missing {
                                     if let Err(e) = std::fs::create_dir_all(path) {
-                                        wctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                            ha_operators::fsm::AgentErrorCode::OperationFailed,
-                                            &format!("创建本地目录失败（{raw_cwd}）：{e}"),
-                                        ));
+                                        wctx.rejection =
+                                            Some(ha_operators::fsm::format_agent_error(
+                                                ha_operators::fsm::AgentErrorCode::OperationFailed,
+                                                &format!("创建本地目录失败（{raw_cwd}）：{e}"),
+                                            ));
                                         return Ok(Some(
                                             ha_operators::fsm::WorkspaceCreateBranch::Rejected,
                                         ));
@@ -791,7 +810,9 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         if let Some(err) = wctx.rejection {
             return Err(err);
         }
-        let ws = wctx.workspace.expect("workspace present on non-rejected exit");
+        let ws = wctx
+            .workspace
+            .expect("workspace present on non-rejected exit");
         let remote_sync = match ws.machine_id.as_deref() {
             Some(rid) => Some(
                 ctx.rt
@@ -841,7 +862,10 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
         _ => ha_types::MemoryTargetScope::ProjectMemory,
     };
     let target_skill = if scope == ha_types::MemoryTargetScope::ErpSkill {
-        let raw_skill = ctx.args.alias_str(&["targetSkill", "target_skill"]).unwrap_or("");
+        let raw_skill = ctx
+            .args
+            .alias_str(&["targetSkill", "target_skill"])
+            .unwrap_or("");
         Some(crate::KernelRuntime::sanitize_erp_skill_slug(raw_skill)?)
     } else {
         None

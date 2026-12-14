@@ -267,11 +267,6 @@ impl KernelRuntime {
         } else {
             AgentRuntimeStatus::Offline
         };
-        let semantic_stage = if waiting_on_timer {
-            "等待定时唤醒".to_string()
-        } else {
-            to_semantic_stage(effective.status, effective.stage).to_string()
-        };
         let live_stats = self.resolve_task_live_stats(&effective);
         let (last_activity_at, stall_diagnosis) = self.compute_callchain_activity_and_stall_at(
             &effective,
@@ -279,22 +274,57 @@ impl KernelRuntime {
             DEFAULT_STALL_SUSPECT_SECS,
             chrono::Utc::now(),
         );
-        let (has_live_subtasks, is_paused) = {
+        let (has_live_subtasks, has_live_reviewer, is_paused) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let live_kids = st.tasks.values().any(|c| {
-                !c.archived
-                    && c.parent_task_id.as_deref() == Some(effective.task_id.as_str())
+            let mut live_kids = false;
+            let mut live_reviewer = false;
+            for child in st.tasks.values().filter(|child| {
+                !child.archived
+                    && child.parent_task_id.as_deref() == Some(effective.task_id.as_str())
                     && matches!(
-                        Self::effective_task_status_in_state(&st, c),
+                        Self::effective_task_status_in_state(&st, child),
                         TaskStatus::Created
                             | TaskStatus::Queued
                             | TaskStatus::Running
                             | TaskStatus::Waiting
                             | TaskStatus::Blocked
                     )
-            });
+            }) {
+                live_kids = true;
+                live_reviewer |= child.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+            }
             let paused = Self::is_task_inference_paused_in_state(&st, &effective);
-            (live_kids, paused)
+            (live_kids, live_reviewer, paused)
+        };
+        let waiting_semantic_facts =
+            ha_operators::status_projection_op::WaitingSemanticFacts {
+                status: Some(effective.status),
+                has_live_reviewer,
+                has_live_child: has_live_subtasks,
+                has_user_question: effective.pending_ask.is_some(),
+                has_human_permission_request: effective
+                    .pending_approval
+                    .as_ref()
+                    .is_some_and(|approval| {
+                        approval.kind == ha_types::ApprovalKind::Permission
+                            && approval.requires_human
+                            && approval.current_approver == "human"
+                    }),
+                awaits_manager_acceptance: effective.requires_manager_acceptance,
+                awaits_review: effective.delivery_outcome
+                    == Some(ha_types::DeliveryOutcome::ExecutedPendingReview)
+                    || effective.stage == Some(TaskStage::ReadyForReview),
+            };
+        let semantic_stage = if waiting_on_timer {
+            "等待定时唤醒".to_string()
+        } else if let Some(stage) =
+            ha_operators::status_projection_op::resolve_waiting_semantic_stage(
+                waiting_semantic_facts,
+            )
+        {
+            stage.to_string()
+        } else {
+            to_semantic_stage(effective.status, effective.stage).to_string()
         };
         let is_agent_issued = effective
             .creator_id
@@ -457,6 +487,10 @@ impl KernelRuntime {
                     st.tasks.get(dep_id).is_some_and(|dep| {
                         !dep.archived
                             && dep.stage != Some(TaskStage::Closed)
+                            && ha_operators::dag_sched_op::dependency_edge_readiness(
+                                dep,
+                                t.dependency_requirements.get(dep_id).copied().unwrap_or_default(),
+                            ) == ha_operators::dag_sched_op::DependencyReadiness::Waiting
                             && matches!(
                                 Self::effective_task_status_in_state(&st, dep),
                                 TaskStatus::Created
@@ -881,6 +915,9 @@ impl KernelRuntime {
                     "currentOwner": s.current_owner,
                     "parentTaskId": s.parent_task_id,
                     "dependsOn": s.depends_on,
+                    "dependencyRequirements": s.dependency_requirements,
+                    "deliveryEventId": s.checkpoint.as_ref().map(|checkpoint| checkpoint.checkpoint_id.as_str()),
+                    "deliveryVersion": s.delivery_version,
                     "writeScope": s.write_scope,
                     "createdAt": s.created_at,
                     "updatedAt": s.updated_at,
@@ -949,6 +986,9 @@ impl KernelRuntime {
                     "subagentRole": s.subagent_role,
                     "writeScope": s.write_scope,
                     "dependsOn": s.depends_on,
+                    "dependencyRequirements": s.dependency_requirements,
+                    "deliveryEventId": s.checkpoint.as_ref().map(|checkpoint| checkpoint.checkpoint_id.as_str()),
+                    "deliveryVersion": s.delivery_version,
                     "editableInQueue": matches!(s.status, TaskStatus::Queued | TaskStatus::Created),
                 })
             })
@@ -1339,6 +1379,51 @@ impl KernelRuntime {
 mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    fn task_snapshot(value: serde_json::Value) -> TaskSnapshot {
+        serde_json::from_value(value).expect("valid task snapshot fixture")
+    }
+
+    #[tokio::test]
+    async fn waiting_parent_projects_live_reviewer_as_review_wait() {
+        let dir = std::env::temp_dir().join(format!("ha-proj-wait-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let parent = task_snapshot(serde_json::json!({
+            "taskId": "parent",
+            "title": "delivery",
+            "directive": "review delivery",
+            "ownerEpoch": 1,
+            "status": "waiting",
+            "createdAt": "2026-12-12T00:00:00Z",
+            "updatedAt": "2026-12-12T00:00:00Z"
+        }));
+        let reviewer = task_snapshot(serde_json::json!({
+            "taskId": "reviewer",
+            "title": "review",
+            "directive": "review delivery",
+            "parentTaskId": "parent",
+            "ownerEpoch": 1,
+            "subagentRole": "reviewer",
+            "status": "running",
+            "createdAt": "2026-12-12T00:00:00Z",
+            "updatedAt": "2026-12-12T00:00:00Z"
+        }));
+        {
+            let mut state = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            state.tasks.insert(parent.task_id.clone(), parent.clone());
+            state.tasks.insert(reviewer.task_id.clone(), reviewer);
+            state.active.insert("reviewer".to_string());
+        }
+
+        let projected = rt.project_task_owned(parent);
+        assert_eq!(projected.semantic_stage, "等待审查");
+        assert!(projected.snapshot.pending_approval.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn append_chat_skips_zero_width_only_assistant_replies() {

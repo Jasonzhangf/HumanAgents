@@ -42,6 +42,10 @@ source_paths:
 | explicit | agent | task.handoff | allow | owner_epoch_cas | crates/ha-config/src/op_contract_table.rs:1 |
 | explicit | agent | task.resume | allow | live_or_paused_only | crates/ha-operators/src/fsm/task_fsm_op.rs:93 |
 | explicit | agent | task.update | allow | non_closed_only | crates/ha-operators/src/fsm/task_fsm_op.rs:413 |
+| explicit | agent | task.accept | allow | manager_current_delivery_only | crates/ha-runtime/src/dispatch/task/mutate.rs |
+| implicit | agent | task.accept | allow | manager_current_delivery_only | crates/ha-runtime/src/dispatch/task/mutate.rs |
+| explicit | agent | task.reject | allow | manager_current_delivery_only | crates/ha-runtime/src/dispatch/task/mutate.rs |
+| implicit | agent | task.reject | allow | manager_current_delivery_only | crates/ha-runtime/src/dispatch/task/mutate.rs |
 | explicit | agent | qqbot.send | allow | configured_channel_only | crates/ha-config/src/op_contract_table.rs:1 |
 | ceo | agent | workspace.create | allow | explicit_project_registration | crates/ha-config/src/op_contract_table.rs:1 |
 | explicit | agent | policy.manage | allow | explicit_or_ceo_policy | crates/ha-config/src/op_contract_table.rs:1 |

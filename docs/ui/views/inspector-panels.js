@@ -1029,8 +1029,8 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
     if (batchBtn) { batchBtn.disabled = true; batchBtn.textContent = `派发中（${ids.length} 项）...`; }
     try {
       const r = await apiClient.dispatchBugs(ids);
-      if (r && r.errorCount > 0 && r.dispatchedCount === 0) window.alert(`派发失败：${(r.errors || []).map((e) => `${e.bugId}: ${e.error}`).join('\n')}`);
-      else for (const id of ids) state.selectedBugIds.delete(id);
+      for (const item of r.dispatched) state.selectedBugIds.delete(item.bugId);
+      if (r.errorCount > 0) window.alert(`以下项目派发失败，已保留选择以便重试：${r.errors.map((e) => `${e.bugId}: ${e.error}`).join('\n')}`);
     } catch (err) {
       window.alert(`批量派发失败：${err?.message || err}`);
     }

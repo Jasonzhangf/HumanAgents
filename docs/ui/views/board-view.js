@@ -349,10 +349,12 @@ export function renderBoardView(renderArgs) {
 
   const renderHumanApprovalCard = (apTask) => {
     const ap = apTask.pendingApproval;
-    const askOpts = Array.isArray(apTask.pendingAsk?.options) ? apTask.pendingAsk.options : [];
+    const isPermission = ap?.kind === 'permission'
+      && ap.requiresHuman === true
+      && ap.currentApprover === 'human';
+    const askOpts = !isPermission && Array.isArray(apTask.pendingAsk?.options) ? apTask.pendingAsk.options : [];
     const hasAskOpts = askOpts.length > 0;
-    const isPermission = ap?.kind === 'permission' && !hasAskOpts;
-    const reason = apTask.pendingAsk?.question || ap?.reason || apTask.waitingQuestion || '';
+    const reason = isPermission ? ap.reason : (apTask.pendingAsk?.question || ap?.reason || apTask.waitingQuestion || '');
     const sourceAgentLabel = formatOwnerLabel(ap?.requestedBy || apTask.proxyAgent || apTask.agentKey || '');
     const kindBanner = hasAskOpts
       ? `<div class="muted" style="font-size:11.5px;color:#fcd34d;margin:2px 0;">需要你裁决以下 ${askOpts.length} 个方案（点击任意选项直接提交）：</div>`

@@ -56,9 +56,9 @@ export function isHumanApprovalRequired(t) {
   if (!t || !isAttentionTaskStatus(t.status)) return false;
   if (isDesignMemberTask(t)) return false;
   if (t.archived || t.subagentRole === 'reviewer' || t.subagentRole === 'auditor') return false;
-  // Passive UI Invariant: display human approval ONLY when backend explicitly recorded
-  // `pendingApproval.requiresHuman === true`. Never infer or fabricate from status/question.
-  return t.pendingApproval?.requiresHuman === true;
+  // Passive UI Invariant: display human approval ONLY when backend explicitly routes the
+  // recorded request to a human. Never infer or fabricate from status/question.
+  return t.pendingApproval?.requiresHuman === true && t.pendingApproval?.currentApprover === 'human';
 }
 
 function projectIdFromAgentKey(agentKey) {

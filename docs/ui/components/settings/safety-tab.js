@@ -10,6 +10,7 @@ import {
   isSystemPermissionGranted,
   resolveSystemPermissionMeta,
 } from '../../operators/op-table.js';
+import { readButtonStyle, saveButtonStyle } from '../../operators/button-style.js';
 
 function permsSignature(data) {
   if (!data || !Array.isArray(data.items)) return '';
@@ -93,6 +94,7 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
     const currentMode = state.runtimeMode || 'turbo';
     const currentBusyInputMode = state.busyInputMode || rtStatus?.busyInputMode || 'steer';
     const currentPlayground = rtStatus?.playgroundDir || '';
+    const currentButtonStyle = readButtonStyle();
     const bodyHtml = `
       <div class="muted" style="font-size:12px;">配置文件路径：${esc(provCfg?.configPath || '~/.humanagent/config.toml')}</div>
       ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
@@ -113,6 +115,13 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
           <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="subtle-btn ${currentBusyInputMode === 'steer' ? 'active-approve' : ''}" data-set-busy-input-mode="steer">直转 Steer（默认）</button>
             <button type="button" class="subtle-btn ${currentBusyInputMode === 'queue' ? 'active-approve' : ''}" data-set-busy-input-mode="queue">排队等待 Queue</button>
+          </span>
+        </div>
+        <div class="acct-machine-row">
+          <span>按钮外观</span>
+          <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="subtle-btn ${currentButtonStyle === 'flat' ? 'active-approve' : ''}" data-set-button-style="flat" aria-pressed="${currentButtonStyle === 'flat'}">平面</button>
+            <button type="button" class="subtle-btn ${currentButtonStyle === 'raised' ? 'active-approve' : ''}" data-set-button-style="raised" aria-pressed="${currentButtonStyle === 'raised'}">立体</button>
           </span>
         </div>
         <div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:6px;">
@@ -183,6 +192,18 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
       }, 2000);
   };
   const bindRuntime = (result) => {
+      modal.querySelectorAll('[data-set-button-style]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const style = btn.getAttribute('data-set-button-style');
+          try {
+            saveButtonStyle(style);
+            shared.feedbackText = `已切换为${style === 'raised' ? '立体' : '平面'}按钮。`;
+          } catch (err) {
+            shared.feedbackText = `保存按钮外观失败：${err?.message || err}`;
+          }
+          await renderModal(null);
+        });
+      });
       modal.querySelectorAll('[data-set-rt-mode]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const mode = btn.getAttribute('data-set-rt-mode');

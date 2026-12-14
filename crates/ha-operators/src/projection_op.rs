@@ -41,7 +41,6 @@ pub fn compact_snapshot_for_list(snap: &mut TaskSnapshot) {
     }
     snap.images.clear();
     snap.failed_attempts.clear();
-    snap.review_receipts.clear();
     if snap.plan_steps.len() > 8 {
         snap.plan_steps.truncate(8);
     }

@@ -910,6 +910,9 @@ mod tests {
             let implicit_key = format!("{proj_id}:implicit");
 
             // 0) Negative gate: an unreviewed engineering `feature` ticket MUST fail closed on resolve!
+            let feature = rt.create_bug(Some(&proj_id), ha_types::BugKind::Feature,
+                "Unreviewed feature", "Review gate fixture", Some("P2"), None,
+                vec![], vec![], "user").unwrap();
             let unreviewed_feat = rt
                 .create_structured_ticket_with_wakeup_opt(
                     &proj_id,
@@ -919,7 +922,7 @@ mod tests {
                     Some(&format!("{proj_id}:explicit")),
                     "user",
                     None,
-                    &[],
+                    &[feature.bug_id],
                     None,
                     true,
                 )

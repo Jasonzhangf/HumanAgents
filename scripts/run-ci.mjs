@@ -1,27 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-
-const CRATE_REVERSE_DEPS = {
-  'ha-types': [
-    'ha-types',
-    'ha-config',
-    'ha-store',
-    'ha-code-intel',
-    'ha-operators',
-    'ha-runtime',
-    'ha-server',
-    'ha-client-core',
-  ],
-  'ha-config': ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-store': ['ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-code-intel': ['ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-operators': ['ha-operators', 'ha-runtime', 'ha-server'],
-  'ha-runtime': ['ha-runtime', 'ha-server'],
-  'ha-server': ['ha-server'],
-  'ha-client-core': ['ha-client-core'],
-};
+import { fileURLToPath } from 'node:url';
+import { decide } from './table-engine.mjs';
 
 function parseArgs(argv) {
   const opts = {
@@ -146,17 +128,18 @@ function buildMacosStep(projectRoot, release) {
   };
 }
 
-// All decisions run in the same AppSDK engine as the Rust operators.
-function decide(mode, facts, rules) {
-  const cli = join(homedir(), '.cargo', 'bin', 'appsdk-table-engine');
-  return JSON.parse(execFileSync(cli, [], {
-    input: JSON.stringify({ mode, facts, rules }),
-    encoding: 'utf8',
-    stdio: ['pipe', 'pipe', 'inherit'],
-  }));
-}
+const CRATE_REVERSE_DEPS = {
+  'ha-types': ['ha-types', 'ha-config', 'ha-store', 'ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server', 'ha-client-core'],
+  'ha-config': ['ha-config', 'ha-operators', 'ha-runtime', 'ha-server'],
+  'ha-store': ['ha-store', 'ha-operators', 'ha-runtime', 'ha-server'],
+  'ha-code-intel': ['ha-code-intel', 'ha-operators', 'ha-runtime', 'ha-server'],
+  'ha-operators': ['ha-operators', 'ha-runtime', 'ha-server'],
+  'ha-runtime': ['ha-runtime', 'ha-server'],
+  'ha-server': ['ha-server'],
+  'ha-client-core': ['ha-client-core'],
+};
 
-const FILE_RULES = [
+export const FILE_RULES = [
   { when: { file: 'Cargo.toml' }, plan: ['rust', 'gates'] },
   { when: { file: 'Cargo.lock' }, plan: ['rust', 'gates'] },
   ...Object.entries(CRATE_REVERSE_DEPS).map(([name, crates]) => ({
@@ -199,7 +182,7 @@ function planCi(changedFiles, opts) {
   for (const file of changedFiles) {
     const [root, module = ''] = file.split('/');
     const facts = { file, root, module, directory: [root, module].join('/'), scriptPrefix: file.slice(0, file.indexOf('-') + 1) };
-    for (const flag of decide('ordered', facts, FILE_RULES)) flags.add(flag);
+    for (const flag of decide({ mode: 'ordered', facts, rules: FILE_RULES })) flags.add(flag);
   }
   const crates = [...flags].filter(flag => flag.startsWith('ha-')).sort();
   const facts = { full, platform: opts.platform, withRcc: opts.withRcc, rust: flags.has('rust'), packages: crates.length > 0,
@@ -217,57 +200,67 @@ function planCi(changedFiles, opts) {
     mia: () => pnpm('e2e:mia:rust'),
     rcc: () => ({ name: 'e2e:real-rcc', cmd: 'node', args: ['tests/e2e/mia-mvp-real-rcc.mjs'] }),
   };
-  return decide('all', facts, STEPS).flat().map(name => operators[name]());
+  return decide({ mode: 'all', facts, rules: STEPS }).flat().map(name => operators[name]());
 }
 
-
-
-const opts = parseArgs(process.argv.slice(2));
-if (opts.help) {
-  console.log([
-    'Usage: node scripts/run-ci.mjs [--full|--release] [--base REF] [--files PATH,...]',
-    '       [--platform linux|macos|all] [--with-rcc] [--dry-run]',
-    'Affected plans use changed files; full plans run shared Rust, release, UI, DAGpipe and Mia gates.',
-    'The AppSDK Table Engine selects each CI plan. --dry-run prints the plan without running steps.',
-  ].join('\n'));
-  process.exit(0);
+export function planAffectedCi(changedFiles, options = {}) {
+  return planCi(changedFiles, {
+    mode: 'affected',
+    platform: 'all',
+    withRcc: false,
+    projectRoot: process.cwd(),
+    ...options,
+  });
 }
-let changedFiles = [];
-if (opts.mode !== 'full') {
-  if (opts.files !== null) {
-    changedFiles = opts.files;
-  } else {
-    try {
-      changedFiles = detectChangedFiles(opts.projectRoot, opts.base);
-    } catch (err) {
-      console.error(`[ci] error: ${err.message}; refusing to treat empty plan as pass.`);
-      process.exit(1);
+
+function runCi() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    console.log([
+      'Usage: node scripts/run-ci.mjs [--full|--release] [--base REF] [--files PATH,...]',
+      '       [--platform linux|macos|all] [--with-rcc] [--dry-run]',
+      'Affected plans use changed files; full plans run shared Rust, release, UI, DAGpipe and Mia gates.',
+      'The AppSDK Table Engine selects each CI plan. --dry-run prints the plan without running steps.',
+    ].join('\n'));
+    process.exit(0);
+  }
+  let changedFiles = [];
+  if (opts.mode !== 'full') {
+    if (opts.files !== null) {
+      changedFiles = opts.files;
+    } else {
+      try {
+        changedFiles = detectChangedFiles(opts.projectRoot, opts.base);
+      } catch (err) {
+        console.error(`[ci] error: ${err.message}; refusing to treat empty plan as pass.`);
+        process.exit(1);
+      }
+    }
+  }
+  const steps = planCi(changedFiles, opts);
+
+  console.log(`[ci] mode=${opts.mode}${opts.dryRun ? ' (dry-run)' : ''}`);
+  if (opts.mode !== 'full') {
+    console.log(`[ci] changed files (${changedFiles.length}): ${changedFiles.slice(0, 10).join(', ')}${changedFiles.length > 10 ? ', ...' : ''}`);
+  }
+  if (steps.length === 0) {
+    console.log('[ci] no affected CI modules detected; skipping.');
+    return;
+  }
+  for (const step of steps) {
+    if (step.skipReason) {
+      console.log(`[ci] skip ${step.name}: ${step.skipReason}`);
+      continue;
+    }
+    console.log(`[ci] > ${step.name}: ${step.cmd} ${step.args.join(' ')}`);
+    if (!opts.dryRun) {
+      execFileSync(step.cmd, step.args, {
+        cwd: step.cwd || opts.projectRoot,
+        env: step.env || process.env,
+        stdio: 'inherit',
+      });
     }
   }
 }
-const steps = planCi(changedFiles, opts);
 
-console.log(`[ci] mode=${opts.mode}${opts.dryRun ? ' (dry-run)' : ''}`);
-if (opts.mode !== 'full') {
-  console.log(`[ci] changed files (${changedFiles.length}): ${changedFiles.slice(0, 10).join(', ')}${changedFiles.length > 10 ? ', ...' : ''}`);
-}
-
-if (steps.length === 0) {
-  console.log('[ci] no affected CI modules detected; skipping.');
-  process.exit(0);
-}
-
-for (const step of steps) {
-  if (step.skipReason) {
-    console.log(`[ci] skip ${step.name}: ${step.skipReason}`);
-    continue;
-  }
-  console.log(`[ci] > ${step.name}: ${step.cmd} ${step.args.join(' ')}`);
-  if (!opts.dryRun) {
-    execFileSync(step.cmd, step.args, {
-      cwd: step.cwd || opts.projectRoot,
-      env: step.env || process.env,
-      stdio: 'inherit',
-    });
-  }
-}
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) runCi();

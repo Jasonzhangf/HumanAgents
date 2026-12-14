@@ -84,35 +84,20 @@ pub fn fold_bug_journal(
             "bug.reopened" => {
                 if let Some(bid) = str_f("bugId") {
                     if let Some(rec) = by_id.get_mut(&bid) {
-                        // State-machine law: consult the canonical BugFSM transition table
-                        // (Resolved, Closed, or Unknown can transition into Reopened and
-                        // increment `reopen_count`). Duplicate `bug.reopened` events on an
-                        // already-active bug append evidence without inflating count.
-                        let can_reopen =
-                            crate::fsm::is_bug_op_enabled(rec.status, crate::fsm::BugOp::Reopen);
-                        if can_reopen {
-                            if let Ok(plan) =
-                                crate::fsm::evaluate_bug_transition(rec, BugStatus::Reopened, false)
-                            {
-                                *rec = ha_types::BugRecord {
-                                    status: plan.next_status,
-                                    ..rec.clone()
-                                };
-                                if plan.increment_reopen_count {
-                                    rec.reopen_count = rec.reopen_count.saturating_add(1);
-                                }
-                                if plan.clear_resolution {
-                                    rec.resolution = None;
-                                }
-                            }
+                        // A persisted event is historical fact. Do not re-run
+                        // today's operation admission while rebuilding the ledger.
+                        let newly_reopened = rec.status != BugStatus::Reopened;
+                        rec.status = BugStatus::Reopened;
+                        rec.discarded = false;
+                        rec.resolution = None;
+                        if newly_reopened {
+                            rec.reopen_count = rec.reopen_count.saturating_add(1);
+                            rec.reopened_at = Some(e.ts.clone());
                         }
                         if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
-                            let tag = if can_reopen {
-                                format!("[Reopen #{}] {}", rec.reopen_count, reason.trim())
-                            } else {
-                                reason.trim().to_string()
-                            };
-                            rec.evidence.push(tag);
+                            // Replay preserves the exact persisted reason. The event already
+                            // records its reopen sequence through status and reopen_count.
+                            rec.evidence.push(reason.trim().to_string());
                         }
                         if let Some(ev) = str_f("evidence").filter(|s| !s.trim().is_empty()) {
                             rec.evidence.push(ev.trim().to_string());
@@ -128,13 +113,22 @@ pub fn fold_bug_journal(
                             .get("status")
                             .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok());
                         if let Some(st) = new_status {
-                            *rec = ha_types::BugRecord {
-                                status: st,
-                                ..rec.clone()
-                            };
-                            if matches!(rec.status, BugStatus::Open | BugStatus::Reopened) {
+                            // Journal replay folds accepted historical facts. Do not re-run
+                            // today's admission rules or reinterpret a persisted `open` as
+                            // an explicit reopen operation.
+                            let was_reopened = rec.status.is_closed_like() && st == BugStatus::Reopened;
+                            rec.status = st;
+                            if matches!(st, BugStatus::Open | BugStatus::Reopened) {
                                 rec.resolution = None;
                             }
+                            if was_reopened {
+                                rec.reopen_count = rec.reopen_count.saturating_add(1);
+                                rec.reopened_at = Some(e.ts.clone());
+                                rec.discarded = false;
+                            }
+                        }
+                        if let Some(discarded) = d.get("discarded").and_then(Value::as_bool) {
+                            rec.discarded = discarded;
                         }
                         if let Some(title) = str_f("title").filter(|s| !s.trim().is_empty()) {
                             rec.title = title.trim().to_string();

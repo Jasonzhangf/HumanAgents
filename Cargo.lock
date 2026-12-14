@@ -385,6 +385,7 @@ dependencies = [
 name = "ha-config"
 version = "0.1.0"
 dependencies = [
+ "ha-table-binding",
  "ha-types",
  "serde",
  "serde_json",
@@ -400,6 +401,7 @@ dependencies = [
  "ha-code-intel",
  "ha-config",
  "ha-store",
+ "ha-table-binding",
  "ha-types",
  "regex",
  "reqwest",
@@ -418,6 +420,7 @@ dependencies = [
  "ha-config",
  "ha-operators",
  "ha-store",
+ "ha-table-binding",
  "ha-types",
  "reqwest",
  "rustls",
@@ -458,6 +461,13 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "ha-table-binding"
+version = "0.1.0"
+dependencies = [
+ "appsdk-table-engine",
 ]
 
 [[package]]

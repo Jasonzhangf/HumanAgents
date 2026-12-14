@@ -35,9 +35,7 @@ pub const BOARD_LANE_TABLE: &[(TaskLifecycleState, BoardLane)] = &[
 
 /// Single authoritative table-driven Board lane classifier (zero silent fallback masking).
 pub fn classify_board_lane_for_state(state: TaskLifecycleState) -> BoardLane {
-    BOARD_LANE_TABLE
-        .iter()
-        .find(|(st, _)| *st == state)
+    routecodex_v3_fsm::select(BOARD_LANE_TABLE, |(st, _)| *st == state)
         .map(|(_, lane)| *lane)
         .expect("BOARD_LANE_TABLE exhaustively covers every TaskLifecycleState")
 }

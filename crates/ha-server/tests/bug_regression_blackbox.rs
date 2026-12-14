@@ -50,6 +50,79 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, std::path::PathBuf,
 const TERMINAL_STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const TERMINAL_STATE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
+#[tokio::test]
+async fn blackbox_bug_center_user_dispatch_is_ticketless_and_idempotent() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let workspace = rt.create_workspace("Bug Center", &dir.display().to_string());
+    let project = &workspace.projects[0].id;
+    rt.pause_project(project).await;
+    let client = reqwest::Client::new();
+    let mut ids = Vec::new();
+    for kind in ["bug", "feature"] {
+        let created: Value = client.post(format!("{base}/api/bugs"))
+            .json(&json!({"projectId": project, "kind": kind, "title": format!("Local {kind}"), "description": "Fix through local ownership"}))
+            .send().await.unwrap().json().await.unwrap();
+        ids.push(created["bug"]["bugId"].as_str().unwrap().to_string());
+    }
+    assert!(rt.list_tasks(Some(project)).is_empty(), "archive creation must not dispatch");
+    assert!(rt.list_structured_tickets(Some(project)).is_empty());
+    let single: Value = client.post(format!("{base}/api/op/bug/{}", ids[0]))
+        .json(&json!({"op": "dispatch_ticket"})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(single["dispatchedCount"], 1, "{single}");
+    assert!(rt.list_structured_tickets(Some(project)).is_empty(), "user dispatch must not create local Tickets");
+    let batch: Value = client.post(format!("{base}/api/op/bug/batch"))
+        .json(&json!({"op": "dispatch_batch", "bugIds": ids})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(batch["dispatchedCount"], 2, "{batch}");
+    assert_eq!(batch["dispatched"][0]["taskId"], single["dispatched"][0]["taskId"]);
+    assert_eq!(batch["dispatched"][0]["reused"], true);
+    assert!(rt.list_structured_tickets(Some(project)).is_empty());
+    let reconcile = rt.reconcile_global_ticket_and_bug_states();
+    assert_eq!(reconcile["reconciledBugs"], 0, "accepted local tasks retain archive responsibility");
+    for id in &ids {
+        assert_eq!(rt.get_bug(id).unwrap().status, ha_types::BugStatus::InProgress);
+    }
+    let tasks = rt.list_tasks(Some(project));
+    assert_eq!(tasks.len(), 2);
+    for task in tasks {
+        assert_eq!(task.snapshot.agent_key.as_deref(), Some(format!("{project}:explicit").as_str()));
+        assert_eq!(task.snapshot.bug_ids.len(), 1);
+        assert!(task.snapshot.ticket_id.is_none());
+        assert!(task.snapshot.canonical_dispatch_kind.is_some());
+    }
+    let partial: Value = client.post(format!("{base}/api/op/bug/batch"))
+        .json(&json!({"op": "dispatch_batch", "bugIds": [ids[0], "BUG-does-not-exist"]}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(partial["ok"], false);
+    assert_eq!(partial["dispatchedCount"], 1);
+    assert_eq!(partial["errorCount"], 1);
+    assert_eq!(partial["errors"][0]["bugId"], "BUG-does-not-exist");
+    assert_eq!(rt.list_tasks(Some(project)).len(), 2, "partial retry must not duplicate accepted work");
+    let retry_bug: Value = client.post(format!("{base}/api/bugs"))
+        .json(&json!({"projectId": project, "kind": "bug", "title": "Retry after storage fault"}))
+        .send().await.unwrap().json().await.unwrap();
+    let retry_id = retry_bug["bug"]["bugId"].as_str().unwrap();
+    let tasks_dir = dir.join("tasks");
+    let saved_tasks = dir.join("tasks-held-for-fault");
+    fs::rename(&tasks_dir, &saved_tasks).unwrap();
+    fs::write(&tasks_dir, "injected write failure").unwrap();
+    let failed: Value = client.post(format!("{base}/api/op/bug/{retry_id}"))
+        .json(&json!({"op": "dispatch_ticket"})).send().await.unwrap().json().await.unwrap();
+    fs::remove_file(&tasks_dir).unwrap();
+    fs::rename(&saved_tasks, &tasks_dir).unwrap();
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed["errorCount"], 1);
+    assert_eq!(rt.list_tasks(Some(project)).len(), 2, "rejected persistence must not add a phantom task");
+    let retried: Value = client.post(format!("{base}/api/op/bug/{retry_id}"))
+        .json(&json!({"op": "dispatch_ticket"})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(retried["dispatchedCount"], 1, "{retried}");
+    assert_eq!(rt.list_tasks(Some(project)).len(), 3);
+    assert!(rt.list_structured_tickets(Some(project)).is_empty());
+    handle.abort();
+    handle.await.expect_err("server aborted");
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Blocks until `GET /api/tasks/{id}` projects a terminal task (`stage == "closed"` and
 /// `status ∈ {succeeded, stopped, failed}`), returning the last observed projection.
 ///
@@ -280,31 +353,118 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
         .iter()
         .any(|b| b["bugId"] == bug_id));
 
-    // 3. Close bug via POST /api/op/bug/{id}
+    // 3. The CLI exposes discard as an explicit action and sends it through the same HTTP owner.
+    let discard_args = vec![
+        "bug".to_string(),
+        "discard".to_string(),
+        bug_id.clone(),
+        "--url".to_string(),
+        base.clone(),
+        "--note".to_string(),
+        "not applicable".to_string(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("bug", &discard_args)
+        .await
+        .expect("CLI discard must use the live HTTP resource operation");
     let closed: Value = client
-        .post(format!("{base}/api/op/bug/{bug_id}"))
-        .json(&json!({ "op": "update", "status": "closed", "note": "fixed and verified" }))
+        .get(format!("{base}/api/bugs?includeClosed=true"))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(closed["ok"], true);
-    assert_eq!(closed["bug"]["status"], "closed");
+    let closed = closed["bugs"].as_array().unwrap().iter().find(|b| b["bugId"] == bug_id).unwrap();
+    assert_eq!(closed["status"], "closed");
+    assert_eq!(closed["discarded"], true);
 
     // 4. Reopen bug via POST /api/op/bug/{id}
+    let reopen_args = vec![
+        "bug".to_string(),
+        "reopen".to_string(),
+        bug_id.clone(),
+        "--url".to_string(),
+        base.clone(),
+        "--reason".to_string(),
+        "regression check".to_string(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("bug", &reopen_args)
+        .await
+        .expect("CLI reopen must use the live HTTP resource operation");
     let reopened: Value = client
-        .post(format!("{base}/api/op/bug/{bug_id}"))
-        .json(&json!({ "op": "reopen", "reason": "regression check" }))
+        .get(format!("{base}/api/bugs?includeClosed=true"))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(reopened["ok"], true);
-    assert_eq!(reopened["bug"]["status"], "reopened");
+    let reopened = reopened["bugs"].as_array().unwrap().iter().find(|b| b["bugId"] == bug_id).unwrap();
+    assert_eq!(reopened["status"], "reopened");
+    assert_eq!(reopened["discarded"], false);
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn blackbox_bug_update_cannot_orphan_active_work() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let created: Value = client
+        .post(format!("{base}/api/bugs"))
+        .json(&json!({
+            "title": "active work stays in progress",
+            "description": "regression"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bug_id = created["bug"]["bugId"].as_str().unwrap().to_string();
+    let project_id = created["bug"]["projectId"].as_str().unwrap();
+    let _ = rt.pause_project(project_id).await;
+    let dispatched: Value = client
+        .post(format!("{base}/api/op/bug/{bug_id}"))
+        .json(&json!({"op": "dispatch_ticket"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(dispatched["dispatchedCount"], 1, "{dispatched}");
+    let active_task = rt
+        .list_tasks(None)
+        .into_iter()
+        .find(|task| task.snapshot.bug_ids.contains(&bug_id))
+        .expect("dispatch must create a task linked to the Bug");
+    assert!(
+        !active_task.snapshot.archived
+            && active_task.snapshot.stage != Some(ha_types::TaskStage::Closed)
+            && active_task.snapshot.status.is_live(),
+        "the regression requires active linked work: {:?}",
+        active_task.snapshot.status
+    );
+    let journal_before_rejected_update = fs::read(dir.join("bugs.jsonl")).unwrap();
+
+    let update = client
+        .post(format!("{base}/api/op/bug/{bug_id}"))
+        .json(&json!({"op": "update", "status": "open"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(rt.get_bug(&bug_id).unwrap().status, ha_types::BugStatus::InProgress);
+    assert_eq!(
+        fs::read(dir.join("bugs.jsonl")).unwrap(),
+        journal_before_rejected_update,
+        "a rejected update must not append a Bug journal event"
+    );
 
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
@@ -349,20 +509,60 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
                 .is_empty(),
             "systemPrompt must be populated from ha-runtime"
         );
-        let sys_prompt = resp["view"]["staticSections"]["systemPrompt"]
-            .as_str()
-            .unwrap_or("");
-        assert!(
-            sys_prompt.contains("Sandbox Permissions (DSH Policy"),
-            "systemPrompt for {agent_key} must document DSH sandbox permissions explicitly"
-        );
-        if role == ha_types::ConsoleAgentRole::Explicit {
-            assert!(
-                sys_prompt.contains("obsolete") && sys_prompt.contains("closed"),
-                "explicit systemPrompt must preserve obsolete -> status=closed guidance without fixed English heading coupling"
-            );
-        }
     }
+
+    // Exercise the workspace boundary through the same filesystem operator used during a turn.
+    let workspace = dir.join("permission-worktree");
+    fs::create_dir_all(&workspace).unwrap();
+    let protected_dir = workspace.join("protected");
+    fs::create_dir_all(&protected_dir).unwrap();
+    let sandbox = ha_types::SandboxConfig {
+        mode: ha_types::SandboxMode::WorkspaceWrite,
+        readonly_protected_dirs: vec!["protected".into()],
+        ..Default::default()
+    };
+    let tool_context = ha_operators::tool_ops::ToolContext {
+        task_id: "permission-boundary-probe",
+        agent_key: Some("proj-demo:implicit"),
+        workspace_root: &workspace,
+        logs_root: None,
+        sandbox: &sandbox,
+    };
+    let writable_path = workspace.join("neighbor.swift");
+    let writable = ha_operators::tool_ops::run_tool_operator(
+        &tool_context,
+        &ha_types::ToolCall {
+            call_id: "workspace-write-allowed".into(),
+            name: "write_file".into(),
+            arguments: json!({"path": writable_path, "content": "// accepted"})
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .collect(),
+        },
+    )
+    .await;
+    assert!(writable.ok, "a file in the assigned worktree must be writable: {}", writable.output);
+    assert!(writable_path.is_file(), "the allowed write must have its expected effect");
+
+    let protected_path = protected_dir.join("blocked.swift");
+    let blocked = ha_operators::tool_ops::run_tool_operator(
+        &tool_context,
+        &ha_types::ToolCall {
+            call_id: "workspace-write-blocked".into(),
+            name: "write_file".into(),
+            arguments: json!({"path": protected_path, "content": "// must stay absent"})
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .collect(),
+        },
+    )
+    .await;
+    assert!(!blocked.ok, "a protected path in the assigned worktree must stay read-only");
+    assert!(!protected_path.exists(), "a denied write must have no filesystem effect");
 
     // Live HTTP business guarantee: obsolete / non-existent issues MUST NEVER be falsely marked `resolved`!
     let created_bug: Value = client
@@ -399,7 +599,7 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         "HTTP API MUST reject marking obsolete issue as status=resolved: {false_resolved_status} {false_resolved_body}"
     );
 
-    let honest_closed: Value = client
+    let text_closed_resp = client
         .post(format!("{base}/api/op/bug/{obs_bug_id}"))
         .json(&json!({
             "op": "update",
@@ -408,12 +608,26 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         }))
         .send()
         .await
+        .unwrap();
+    assert!(!text_closed_resp.status().is_success(), "obsolete text must not authorize closing a Bug");
+
+    let discarded: Value = client
+        .post(format!("{base}/api/op/bug/{obs_bug_id}"))
+        .json(&json!({
+            "op": "update",
+            "status": "closed",
+            "discard": true,
+            "note": "issue no longer exists"
+        }))
+        .send()
+        .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(honest_closed["ok"], true);
-    assert_eq!(honest_closed["bug"]["status"], "closed");
+    assert_eq!(discarded["ok"], true);
+    assert_eq!(discarded["bug"]["status"], "closed");
+    assert_eq!(discarded["bug"]["discarded"], true);
 
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
@@ -1345,8 +1559,10 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
     // from the pending approval's `origin_initiator` so fallback cannot accidentally match.
     let ledger_issuer = ha_types::default_explicit_agent_for_project("proj-issuer");
     let approval_origin_initiator = ha_types::DEFAULT_CEO_AGENT_KEY;
+    let archive = rt.create_bug(Some(&proj_id), ha_types::BugKind::Feature,
+        "Inbox fixture", "Verify issuer projection", None, None, vec![], vec![], "user").unwrap();
     let ticket = rt
-        .create_structured_ticket(
+        .create_structured_ticket_with_bugs(
             &proj_id,
             "feature",
             "Stage 2A Inbox Slice Verification",
@@ -1354,6 +1570,7 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
             None,
             &ledger_issuer,
             None,
+            &[archive.bug_id],
         )
         .unwrap();
 
@@ -1462,4 +1679,31 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
     h_ok.abort();
     h_deny.abort();
     let _ = fs::remove_dir_all(&dir);
+}
+
+// Public entry: invalid engineering admission must leave tickets and tasks unchanged.
+#[tokio::test]
+async fn blackbox_business_archive_admission_before_ticket_effects() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let ws = rt.create_workspace("Business admission", dir.to_str().unwrap());
+    let project = &ws.projects[0].id;
+    let key = ha_types::default_explicit_agent_for_project(project);
+    let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "wrong kind", "desc", None, None, vec![], vec![], "user").unwrap();
+    let closed = rt.create_bug(Some(project), ha_types::BugKind::Feature, "closed", "desc", None, None, vec![], vec![], "user").unwrap();
+    rt.discard_bug(&closed.bug_id, Some("no work"), None, "user").unwrap();
+    let foreign = rt.create_bug(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), ha_types::BugKind::Feature, "foreign", "desc", None, None, vec![], vec![], "user").unwrap();
+    let client = reqwest::Client::new();
+    let before_tasks = rt.list_tasks(None).len();
+    for ids in [vec![], vec!["missing-archive".to_string()], vec![bug.bug_id], vec![closed.bug_id], vec![foreign.bug_id]] {
+        let response = client.post(format!("{base}/api/op/agent/{key}")).json(&json!({
+            "op": "add_ticket", "kind": "feature", "title": "Invalid feature", "bugIds": ids
+        })).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST, "{}", response.text().await.unwrap());
+        assert!(rt.list_structured_tickets(Some(project)).is_empty());
+        assert_eq!(rt.list_tasks(None).len(), before_tasks);
+    }
+    handle.abort();
+    let _ = handle.await;
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
 }
