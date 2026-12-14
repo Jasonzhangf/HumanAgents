@@ -25,113 +25,17 @@ fn is_active_ticket_status(status: TicketStatus) -> bool {
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SubtaskBreakerVerdictFact {
-    None,
-    Ok,
-    Rejected,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SubtaskBreakerAction {
-    Allow,
-    BlockAndEscalate,
-    BlockNoRecipient,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SubtaskBreakerRule {
-    requires_engineering_review: Option<bool>,
-    subject_to_breaker: Option<bool>,
-    latest_valid_verdict: Option<SubtaskBreakerVerdictFact>,
-    rejection_limit_reached: Option<bool>,
-    has_valid_escalation_recipient: Option<bool>,
-    action: SubtaskBreakerAction,
-}
-
-// Integration hook: aligned 1-to-1 with `ha_operators::review_op::evaluate_review_circuit_breaker`
-// (`ReviewCircuitBreakerSurface::TaskCreateSubtask`). Once `feat/table-unify-review-delivery`
-// is merged, delegate directly to `ha_operators::review_op::evaluate_review_circuit_breaker`.
-const SUBTASK_REVIEW_BREAKER_TABLE: &[SubtaskBreakerRule] = &[
-    SubtaskBreakerRule {
-        requires_engineering_review: Some(false),
-        subject_to_breaker: None,
-        latest_valid_verdict: None,
-        rejection_limit_reached: None,
-        has_valid_escalation_recipient: None,
-        action: SubtaskBreakerAction::Allow,
-    },
-    SubtaskBreakerRule {
-        requires_engineering_review: Some(true),
-        subject_to_breaker: Some(false),
-        latest_valid_verdict: None,
-        rejection_limit_reached: None,
-        has_valid_escalation_recipient: None,
-        action: SubtaskBreakerAction::Allow,
-    },
-    SubtaskBreakerRule {
-        requires_engineering_review: Some(true),
-        subject_to_breaker: Some(true),
-        latest_valid_verdict: Some(SubtaskBreakerVerdictFact::None),
-        rejection_limit_reached: None,
-        has_valid_escalation_recipient: None,
-        action: SubtaskBreakerAction::Allow,
-    },
-    SubtaskBreakerRule {
-        requires_engineering_review: Some(true),
-        subject_to_breaker: Some(true),
-        latest_valid_verdict: Some(SubtaskBreakerVerdictFact::Ok),
-        rejection_limit_reached: None,
-        has_valid_escalation_recipient: None,
-        action: SubtaskBreakerAction::Allow,
-    },
-    SubtaskBreakerRule {
-        requires_engineering_review: Some(true),
-        subject_to_breaker: Some(true),
-        latest_valid_verdict: Some(SubtaskBreakerVerdictFact::Rejected),
-        rejection_limit_reached: Some(false),
-        has_valid_escalation_recipient: None,
-        action: SubtaskBreakerAction::Allow,
-    },
-    SubtaskBreakerRule {
-        requires_engineering_review: Some(true),
-        subject_to_breaker: Some(true),
-        latest_valid_verdict: Some(SubtaskBreakerVerdictFact::Rejected),
-        rejection_limit_reached: Some(true),
-        has_valid_escalation_recipient: Some(true),
-        action: SubtaskBreakerAction::BlockAndEscalate,
-    },
-    SubtaskBreakerRule {
-        requires_engineering_review: Some(true),
-        subject_to_breaker: Some(true),
-        latest_valid_verdict: Some(SubtaskBreakerVerdictFact::Rejected),
-        rejection_limit_reached: Some(true),
-        has_valid_escalation_recipient: Some(false),
-        action: SubtaskBreakerAction::BlockNoRecipient,
-    },
-];
-
 fn check_subtask_review_circuit_breaker(
     ctx: &KernelToolCtx<'_>,
     sub_role: SubagentRole,
 ) -> Result<(), String> {
-    let mut latest_valid_verdict = SubtaskBreakerVerdictFact::None;
-    let mut valid_rejection_count = 0usize;
-    for receipt in &ctx.snap.review_receipts {
-        if receipt.reviewer_task_id == ctx.task_id {
-            continue;
-        }
-        if receipt.reviewed_task_id.as_deref().is_some_and(|tid| tid != ctx.task_id) {
-            continue;
-        }
-        if receipt.verdict == "ok" {
-            latest_valid_verdict = SubtaskBreakerVerdictFact::Ok;
-            valid_rejection_count = 0;
-        } else {
-            latest_valid_verdict = SubtaskBreakerVerdictFact::Rejected;
-            valid_rejection_count = valid_rejection_count.saturating_add(1);
-        }
-    }
+    use ha_operators::review_op::{
+        evaluate_review_circuit_breaker, format_review_circuit_breaker_error,
+        has_valid_review_escalation_recipient, summarize_valid_review_round,
+        ReviewCircuitBreakerAction, ReviewCircuitBreakerFacts, ReviewCircuitBreakerSurface,
+    };
+
+    let summary = summarize_valid_review_round(&ctx.snap.review_receipts, Some(ctx.task_id));
     let requires_engineering_review = ctx
         .rt
         .task_requires_plan_and_review(ctx.task_id)
@@ -152,54 +56,29 @@ fn check_subtask_review_circuit_breaker(
         .as_deref()
         .and_then(|pid| ctx.rt.get_task(pid))
         .and_then(|p| p.snapshot.agent_key.or(p.snapshot.current_owner));
-    let has_valid_escalation_recipient = ticket_issuer
-        .as_deref()
-        .or(parent_agent.as_deref())
-        .or(ctx.snap.creator_id.as_deref())
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty() && s != ctx.holder && s != "user");
-    let rejection_limit_reached = valid_rejection_count >= ha_types::MAX_REVIEW_REJECT_ROUNDS;
+    let has_valid_escalation_recipient = has_valid_review_escalation_recipient(
+        ctx.snap,
+        ctx.holder,
+        ticket_issuer.as_deref(),
+        parent_agent.as_deref(),
+    );
 
-    let opt_eq = |rule: Option<bool>, actual: bool| rule.map_or(true, |v| v == actual);
-    let row = appsdk_table_engine::find_rule(SUBTASK_REVIEW_BREAKER_TABLE, |r| {
-        opt_eq(r.requires_engineering_review, requires_engineering_review)
-            && opt_eq(r.subject_to_breaker, subject_to_breaker)
-            && r.latest_valid_verdict
-                .map_or(true, |v| v == latest_valid_verdict)
-            && opt_eq(r.rejection_limit_reached, rejection_limit_reached)
-            && opt_eq(
-                r.has_valid_escalation_recipient,
-                has_valid_escalation_recipient,
-            )
-    })
-    .map_err(|code| {
-        format_agent_error(
-            AgentErrorCode::OperationFailed,
-            &format!("SUBTASK_REVIEW_BREAKER_TABLE 规则冲突：{code}"),
-        )
-    })?
-    .ok_or_else(|| {
-        format_agent_error(
-            AgentErrorCode::OperationFailed,
-            "SUBTASK_REVIEW_BREAKER_TABLE 无匹配规则（TABLE_NO_MATCH）。",
-        )
+    let action = evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+        surface: ReviewCircuitBreakerSurface::TaskCreateSubtask,
+        current_delivery_version: ctx.snap.delivery_version,
+        latest_reviewed_delivery_version: summary.latest_reviewed_delivery_version,
+        latest_valid_verdict: summary.latest_valid_verdict,
+        valid_rejection_count: summary.valid_rejection_count,
+        requires_engineering_review,
+        subject_to_breaker,
+        has_valid_escalation_recipient,
     })?;
 
-    match row.action {
-        SubtaskBreakerAction::Allow => Ok(()),
-        SubtaskBreakerAction::BlockAndEscalate => Err(format_agent_error(
-            AgentErrorCode::OperationFailed,
-            &format!(
-                "审查打回次数熔断（已达 {} 轮上限）：禁止继续自动重派子任务自旋。请立即调用 turn.end(outcome=\"failed\", summary=\"...\") 或 ask.agent(question=\"...\") 交回上级裁决。",
-                valid_rejection_count.max(ha_types::MAX_REVIEW_REJECT_ROUNDS)
-            ),
-        )),
-        SubtaskBreakerAction::BlockNoRecipient => Err(format_agent_error(
-            AgentErrorCode::OperationFailed,
-            &format!(
-                "审查打回次数熔断（已达 {} 轮上限，且无可用上级接收方）：禁止继续自动重派子任务自旋，请显式收口失败并记录恢复责任。",
-                valid_rejection_count.max(ha_types::MAX_REVIEW_REJECT_ROUNDS)
-            ),
+    match action {
+        ReviewCircuitBreakerAction::Allow => Ok(()),
+        other => Err(format_review_circuit_breaker_error(
+            other,
+            summary.valid_rejection_count,
         )),
     }
 }
