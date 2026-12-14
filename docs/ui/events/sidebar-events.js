@@ -504,6 +504,8 @@ export function registerSidebarEvents(ctx) {
       if (switchedProject && els.tabPanelContentEl) {
         delete els.tabPanelContentEl.dataset.lastBoardHtml;
         delete els.tabPanelContentEl.dataset.lastOverviewHtml;
+        delete els.tabPanelContentEl.dataset.lastMembersHtml;
+        delete els.tabPanelContentEl.dataset.lastGraphHtml;
         delete els.tabPanelContentEl.dataset.renderedPanelKind;
         delete els.tabPanelContentEl.dataset.renderedScopeKey;
       }
@@ -634,7 +636,11 @@ export function registerSidebarEvents(ctx) {
       if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
       if (els.tabPanelContentEl) {
         delete els.tabPanelContentEl.dataset.lastBoardHtml;
+        delete els.tabPanelContentEl.dataset.lastOverviewHtml;
+        delete els.tabPanelContentEl.dataset.lastMembersHtml;
+        delete els.tabPanelContentEl.dataset.lastGraphHtml;
         delete els.tabPanelContentEl.dataset.renderedPanelKind;
+        delete els.tabPanelContentEl.dataset.renderedScopeKey;
       }
       setSidebarOpen(false);
       els.sidePanelEl?.classList.add('hidden');

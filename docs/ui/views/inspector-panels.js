@@ -1392,10 +1392,14 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
   const openTaskDetail = (taskIdOrObj, opts = {}) => {
     const isObj = Boolean(taskIdOrObj && typeof taskIdOrObj === 'object');
     const tid = isObj ? (taskIdOrObj.taskId || taskIdOrObj.id || '') : String(taskIdOrObj || '');
-    const taskObj = isObj ? taskIdOrObj : null;
+    const taskObj = isObj
+      ? taskIdOrObj
+      : (opts && typeof opts === 'object' && (opts.taskId || opts.title || opts.status)
+        ? opts
+        : (opts?.task || null));
     if (!tid && !taskObj) return;
     void openPanel('task_detail', {
-      taskId: tid,
+      taskId: tid || taskObj?.taskId || '',
       task: taskObj,
       center,
       focusTab: opts?.focusTab || opts?.initialTab || 'summary',
@@ -1519,6 +1523,7 @@ async function renderTaskDetailPanel({ taskId, els }) {
       projectId: proj?.id || state.projId || 'global',
       cwd: proj?.cwd || '',
       focusTab: req.focusTab || 'summary',
+      ...getMemberStatusSchemas(),
     }, callbacks);
     return;
   }
@@ -1527,6 +1532,7 @@ async function renderTaskDetailPanel({ taskId, els }) {
       center: req.center || null,
       allTasks: state.allTasks || [],
       initialTab: req.focusTab || 'summary',
+      ...getMemberStatusSchemas(),
       ...callbacks,
     });
     return;
@@ -1624,6 +1630,7 @@ async function renderGraphPanel({ proj, agent, taskId, isPanelCurrent, targetTit
       projectId,
       projectName: res.center?.projectName || projLabel,
       rootTaskId,
+      ...getMemberStatusSchemas(),
       loading: false,
       error: res.error || '',
     }, callbacks);
@@ -1708,6 +1715,7 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         boardData: center?.board || null,
         rootTaskId: state.projectCenterRootTaskId || null,
         viewerAgentKey: agent?.key || '',
+        ...getMemberStatusSchemas(),
         ...callbacks,
         openPanel: (k, t) => openPanel(k, t, els),
         closePanel: () => closePanel(els),
@@ -1763,6 +1771,8 @@ export async function openPanel(kind, taskId, els) {
   if (targetContentEl.dataset.renderedScopeKey !== scopeKey || targetContentEl.dataset.renderedPanelKind !== kind) {
     delete targetContentEl.dataset.lastBoardHtml;
     delete targetContentEl.dataset.lastOverviewHtml;
+    delete targetContentEl.dataset.lastMembersHtml;
+    delete targetContentEl.dataset.lastGraphHtml;
     delete targetContentEl.dataset.lastTicketsHtml;
     delete targetContentEl.dataset.lastBugsSig;
     delete targetContentEl.dataset.lastInboxHtml;
