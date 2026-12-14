@@ -105,43 +105,43 @@ pub const MEMBER_BUSINESS_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     MemberStatusUiMetaRow {
         key: "executing",
         label: "执行中",
-        badge_cls: "is-running",
+        badge_cls: "pc-biz-executing",
         healthy: true,
     },
     MemberStatusUiMetaRow {
         key: "waiting_dependency",
         label: "等待依赖",
-        badge_cls: "is-waiting",
+        badge_cls: "pc-biz-waiting",
         healthy: true,
     },
     MemberStatusUiMetaRow {
         key: "submitted",
         label: "已提交",
-        badge_cls: "is-submitted",
+        badge_cls: "pc-biz-submitted",
         healthy: true,
     },
     MemberStatusUiMetaRow {
         key: "pending_review",
         label: "待审查",
-        badge_cls: "is-review",
+        badge_cls: "pc-biz-review",
         healthy: true,
     },
     MemberStatusUiMetaRow {
         key: "completed",
         label: "已完成",
-        badge_cls: "is-done",
+        badge_cls: "pc-biz-completed",
         healthy: true,
     },
     MemberStatusUiMetaRow {
         key: "idle",
         label: "空闲",
-        badge_cls: "is-idle",
+        badge_cls: "pc-biz-idle",
         healthy: true,
     },
     MemberStatusUiMetaRow {
         key: "failed",
         label: "异常",
-        badge_cls: "is-failed",
+        badge_cls: "pc-biz-failed",
         healthy: false,
     },
 ];
@@ -151,25 +151,25 @@ pub const MEMBER_RUNTIME_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     MemberStatusUiMetaRow {
         key: "running",
         label: "运行中",
-        badge_cls: "is-running",
+        badge_cls: "pc-rt-running",
         healthy: true,
     },
     MemberStatusUiMetaRow {
         key: "not_started",
         label: "未启动",
-        badge_cls: "is-muted",
+        badge_cls: "pc-rt-not-started",
         healthy: true,
     },
     MemberStatusUiMetaRow {
         key: "released",
         label: "已释放",
-        badge_cls: "is-released",
+        badge_cls: "pc-rt-released",
         healthy: true,
     },
     MemberStatusUiMetaRow {
         key: "offline",
         label: "失联",
-        badge_cls: "is-failed",
+        badge_cls: "pc-rt-offline",
         healthy: false,
     },
 ];
@@ -1458,7 +1458,13 @@ mod tests {
         assert_eq!(tabs[4]["id"], "design");
         assert_eq!(tabs[4]["mobilePrimary"], false);
         assert_eq!(schema["memberBusinessStatuses"]["waiting_dependency"]["healthy"], true);
+        assert_eq!(schema["memberBusinessStatuses"]["waiting_dependency"]["badgeCls"], "pc-biz-waiting");
+        assert_eq!(schema["memberBusinessStatuses"]["executing"]["badgeCls"], "pc-biz-executing");
+        assert_eq!(schema["memberBusinessStatuses"]["pending_review"]["badgeCls"], "pc-biz-review");
         assert_eq!(schema["memberRuntimeStatuses"]["released"]["healthy"], true);
+        assert_eq!(schema["memberRuntimeStatuses"]["released"]["badgeCls"], "pc-rt-released");
+        assert_eq!(schema["memberRuntimeStatuses"]["not_started"]["badgeCls"], "pc-rt-not-started");
         assert_eq!(schema["memberRuntimeStatuses"]["offline"]["healthy"], false);
+        assert_eq!(schema["memberRuntimeStatuses"]["offline"]["badgeCls"], "pc-rt-offline");
     }
 }

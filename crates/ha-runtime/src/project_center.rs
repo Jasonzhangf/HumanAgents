@@ -206,6 +206,58 @@ fn probe_project_requirements_goal(project_cwd: Option<&str>) -> Option<(String,
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(ToString::to_string)
+                    })
+                    .or_else(|| {
+                        // AppSDK v1 `.appsdk/requirements.json` schema (`changes[].result` with `status == "active"`)
+                        let changes = val.get("changes").and_then(Value::as_array)?;
+                        changes
+                            .iter()
+                            .rev()
+                            .filter_map(|chg| chg.get("result"))
+                            .find(|res| {
+                                res.get("status")
+                                    .and_then(Value::as_str)
+                                    .map(|s| s.eq_ignore_ascii_case("active"))
+                                    .unwrap_or(false)
+                            })
+                            .and_then(|res| {
+                                res.get("text")
+                                    .and_then(Value::as_str)
+                                    .and_then(|txt| {
+                                        txt.lines()
+                                            .map(str::trim)
+                                            .find(|l| !l.is_empty())
+                                            .map(|l| l.chars().take(120).collect::<String>())
+                                    })
+                                    .or_else(|| {
+                                        res.get("requirement_id")
+                                            .and_then(Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                            .map(ToString::to_string)
+                                    })
+                            })
+                            .or_else(|| {
+                                changes
+                                    .iter()
+                                    .rev()
+                                    .filter_map(|chg| {
+                                        chg.get("request")
+                                            .and_then(|req| req.get("project_id"))
+                                            .and_then(Value::as_str)
+                                    })
+                                    .map(str::trim)
+                                    .find(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                            })
+                    })
+                    .or_else(|| {
+                        val.get("project_id")
+                            .or_else(|| val.get("projectId"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
                     });
                 if let Some(t) = title {
                     return Some((t, appsdk_req.display().to_string()));
@@ -931,6 +983,9 @@ impl KernelRuntime {
                 "boardLane": cf.board_col.as_str(),
                 "businessStatus": cf.business_status,
                 "runtimeStatus": cf.runtime_status,
+                "waitingReason": cf.waiting_reason,
+                "deadProducer": cf.dead_producer,
+                "recoveryOwner": cf.recovery_owner,
                 "currentProgress": current_progress_for_task(pt),
                 "writeScope": s.write_scope,
                 "dependsOn": s.depends_on,

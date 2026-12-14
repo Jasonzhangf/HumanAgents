@@ -33,9 +33,20 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     std::fs::write(
         ws_dir.join(".appsdk/requirements.json"),
         json!({
-            "title": "HumanAgent Project Center V1",
-            "requirements": [
-                { "id": "pc-1", "title": "Project Center 4 Core Views" }
+            "changes": [
+                {
+                    "request": {
+                        "project_id": "humanagent",
+                        "requirement_id": "pc-v1-goal",
+                        "text": "HumanAgent Project Center V1\n4 core views"
+                    },
+                    "result": {
+                        "requirement_id": "pc-v1-goal",
+                        "status": "active",
+                        "text": "HumanAgent Project Center V1\n4 core views",
+                        "version": 1
+                    }
+                }
             ]
         })
         .to_string(),
@@ -461,6 +472,19 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         .unwrap()
         .iter()
         .any(|t| t["taskId"] == worker_done.task_id));
+    let board_dead_item = center["board"]["columns"]["pending"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["taskId"] == blocked_by_dead.task_id)
+        .expect("blocked_by_dead item in board.columns.pending");
+    assert_eq!(board_dead_item["deadProducer"], true);
+    assert!(board_dead_item["waitingReason"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    assert!(board_dead_item["recoveryOwner"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
 
     // Members: management (Explicit + Implicit) and execution (Worker dual statuses)
     let mgmt = center["members"]["management"].as_array().unwrap();
@@ -551,8 +575,14 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
             "browser"
         ]
     );
-    assert!(schema["memberBusinessStatuses"]["waiting_dependency"].is_object());
-    assert!(schema["memberRuntimeStatuses"]["released"].is_object());
+    assert_eq!(
+        schema["memberBusinessStatuses"]["waiting_dependency"]["badgeCls"],
+        "pc-biz-waiting"
+    );
+    assert_eq!(
+        schema["memberRuntimeStatuses"]["released"]["badgeCls"],
+        "pc-rt-released"
+    );
 
     handle.abort();
 }
