@@ -571,7 +571,7 @@ impl KernelRuntime {
                 };
                 (tr, t0.elapsed().as_millis())
             };
-            if tr.ok && tr.semantic.as_ref().is_some_and(|s| s.file_change.is_some()) {
+            if tr.ok && tr.semantic.as_ref().is_some_and(|s| !s.file_changes.is_empty()) {
                 let source = format!("self:write:{}", tr.call_id);
                 let update = BTreeMap::from([(
                     "accountedDeliverySources".into(),
