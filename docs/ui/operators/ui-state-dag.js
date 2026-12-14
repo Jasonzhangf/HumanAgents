@@ -238,7 +238,7 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
   const activeProjId = stateObj.projId || 'global';
   if (
     tasksMutated
-    && (actionKey === 'state_snapshot' || actionKey === 'task_patch')
+    && dirtyRegions.has('panel')
     && mutatedProjectIds.size > 0
     && !mutatedProjectIds.has(activeProjId)
     && ['overview', 'board', 'members', 'graph'].includes(String(stateObj.activePanel || ''))
