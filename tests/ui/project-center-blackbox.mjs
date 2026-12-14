@@ -1,0 +1,553 @@
+import assert from 'node:assert/strict';
+import {
+  BOARD_COLUMN_SPECS,
+  BOARD_FILTER_SPECS,
+  BOARD_LIST_COLUMNS,
+  normalizeBoardProjection,
+  filterBoardColumns,
+  renderBoardViewHtml,
+} from '../../docs/ui/views/board-view.js';
+import {
+  renderBoardKanbanCardHtml,
+  renderBoardListRowHtml,
+} from '../../docs/ui/components/task-card.js';
+import {
+  resolveTaskFromCenterOrPool,
+  renderTaskDetailDrawerHtml,
+} from '../../docs/ui/components/task-detail-drawer.js';
+import {
+  MEMBER_BUSINESS_STATUS_META,
+  MEMBER_RUNTIME_STATUS_META,
+  isHealthyOnDemandRuntime,
+  renderMembersViewHtml,
+} from '../../docs/ui/views/members-view.js';
+import {
+  computeDagLayout,
+  filterGraphByLeader,
+  resolveGraphNodeFocusTab,
+  renderGraphViewHtml,
+} from '../../docs/ui/views/graph-view.js';
+
+// Fixture strictly adhering to #30 `/api/projects/{id}/center` JSON contract
+const SAMPLE_CENTER = {
+  ok: true,
+  projectId: 'proj-alpha',
+  projectName: 'Alpha 引擎',
+  rootTaskId: null,
+  tasksVersion: 19,
+  board: {
+    scope: 'project',
+    rootTaskId: null,
+    goalTitle: null,
+    leader: 'proj-alpha:implicit',
+    counts: { all: 4, mine: 2, pendingReview: 1, done: 1 },
+    columns: {
+      pending: [
+        {
+          taskId: 'task-wait-dead',
+          title: '集成测试与验收',
+          owner: 'proj-alpha:worker-qa',
+          issuer: 'proj-alpha:implicit',
+          role: 'worker',
+          status: 'queued',
+          boardLane: 'waiting',
+          businessStatus: 'waiting_dependency',
+          runtimeStatus: 'not_started',
+          currentProgress: '等待后端接口产出后开始回归',
+          writeScope: ['tests/e2e/alpha.mjs'],
+          dependsOn: ['task-dead-api'],
+          dependents: [],
+          waitingReason: '等待上游「构建后端投影接口」提交结果，但上游已失败终止',
+          deadProducer: true,
+          recoveryOwner: 'proj-alpha:implicit',
+          deliveryOutcome: null,
+          reportPath: null,
+          directive: '执行完整黑盒端到端回归并提交验收证据',
+          deliverableSummary: '',
+          activityFeed: [
+            { ts: '2026-12-13T10:00:00Z', kind: 'task.created', label: '创建任务', summary: '由执行负责人委派' },
+            { ts: '2026-12-13T10:05:00Z', kind: 'task.waiting', label: '等待上游依赖', summary: '依赖 task-dead-api' },
+          ],
+          technicalDetails: {
+            taskId: 'task-wait-dead',
+            parentTaskId: 'task-root-1',
+            ticketId: null,
+            bugIds: ['BUG-101'],
+            ownerEpoch: 2,
+            turnCount: 0,
+            deliveryVersion: 0,
+            deliveryEventId: null,
+            providerId: 'rcc',
+            model: 'gpt-5',
+            totalTokens: 0,
+            workspaceCwd: '/tmp/alpha',
+            reviewReceiptsCount: 0,
+          },
+          availableOperations: [
+            { op: 'stop', enabled: true },
+            { op: 'close', enabled: false, reason: '尚无交付结果' },
+          ],
+          updatedAt: '2026-12-13T10:05:00Z',
+        },
+      ],
+      in_progress: [
+        {
+          taskId: 'task-root-1',
+          title: '实现 Project Center 视图与投影',
+          owner: 'proj-alpha:implicit',
+          issuer: 'proj-alpha:explicit',
+          role: 'implicit',
+          status: 'running',
+          boardLane: 'running',
+          businessStatus: 'executing',
+          runtimeStatus: 'running',
+          currentProgress: '正在并行推进后端投影与前端视图',
+          writeScope: ['docs/ui/views/'],
+          dependsOn: [],
+          dependents: ['task-review-1', 'task-wait-dead'],
+          deliveryOutcome: null,
+          reportPath: null,
+          directive: '交付 Overview / Board / Members / Graph 四大核心视图',
+          deliverableSummary: '',
+          activityFeed: [
+            { ts: '2026-12-13T09:50:00Z', kind: 'task.started', label: '开始编排执行', summary: '拆分 3 个独立子任务' },
+          ],
+          technicalDetails: {
+            taskId: 'task-root-1',
+            parentTaskId: null,
+            ticketId: 'TK-9',
+            bugIds: ['FEAT-22'],
+            ownerEpoch: 4,
+            turnCount: 3,
+            deliveryVersion: 1,
+            deliveryEventId: 'ev-9001',
+            providerId: 'rcc',
+            model: 'claude-4',
+            totalTokens: 18420,
+            workspaceCwd: '/tmp/alpha',
+            reviewReceiptsCount: 0,
+          },
+          availableOperations: [],
+          updatedAt: '2026-12-13T10:06:00Z',
+        },
+      ],
+      pending_review: [
+        {
+          taskId: 'task-review-1',
+          title: '审查前端看板组件',
+          owner: 'proj-alpha:reviewer-1',
+          issuer: 'proj-alpha:implicit',
+          role: 'reviewer',
+          status: 'ready_for_review',
+          boardLane: 'ready_for_review',
+          businessStatus: 'pending_review',
+          runtimeStatus: 'released',
+          currentProgress: 'Worker 已提交实现，等待独立 Reviewer 验收',
+          writeScope: ['docs/ui/views/board-view.js'],
+          dependsOn: ['task-root-1'],
+          dependents: [],
+          deliveryOutcome: 'executed_pending_review',
+          reportPath: 'docs/reviews/board-review.md',
+          directive: '核查表驱动唯一性与真实黑盒行为',
+          deliverableSummary: '已完成看板 Kanban 与 List 视图并附带完整测试。',
+          activityFeed: [
+            { ts: '2026-12-13T10:04:00Z', kind: 'peer.handoff', label: '成员直接交接', summary: 'Worker 直接唤醒 Reviewer' },
+          ],
+          technicalDetails: {
+            taskId: 'task-review-1',
+            parentTaskId: 'task-root-1',
+            ticketId: null,
+            bugIds: ['FEAT-22'],
+            ownerEpoch: 1,
+            turnCount: 2,
+            deliveryVersion: 2,
+            deliveryEventId: 'ev-9002',
+            providerId: 'rcc',
+            model: 'gpt-6',
+            totalTokens: 9200,
+            workspaceCwd: '/tmp/alpha',
+            reviewReceiptsCount: 1,
+          },
+          availableOperations: [
+            { op: 'close', enabled: true },
+            { op: 'audit', enabled: true },
+          ],
+          updatedAt: '2026-12-13T10:04:00Z',
+        },
+      ],
+      done: [
+        {
+          taskId: 'task-done-schema',
+          title: '定义 Project Center JSON Schema',
+          owner: 'proj-alpha:implicit',
+          issuer: 'proj-alpha:explicit',
+          role: 'worker',
+          status: 'succeeded',
+          boardLane: 'completed',
+          businessStatus: 'completed',
+          runtimeStatus: 'released',
+          currentProgress: '已交付并验收',
+          writeScope: ['crates/ha-operators/src/project_center_op.rs'],
+          dependsOn: [],
+          dependents: ['task-root-1'],
+          deliveryOutcome: 'verified_delivered',
+          reportPath: 'docs/reviews/schema-report.md',
+          directive: '输出完整 JSON 协议契约',
+          deliverableSummary: '全部字段已锁定并在前后端对齐。',
+          activityFeed: [],
+          technicalDetails: {
+            taskId: 'task-done-schema',
+            parentTaskId: 'task-root-1',
+            ticketId: null,
+            bugIds: [],
+            ownerEpoch: 1,
+            turnCount: 1,
+            deliveryVersion: 1,
+            deliveryEventId: 'ev-9000',
+            providerId: 'rcc',
+            model: 'gpt-5',
+            totalTokens: 4100,
+            workspaceCwd: '/tmp/alpha',
+            reviewReceiptsCount: 1,
+          },
+          availableOperations: [{ op: 'reopen', enabled: true }],
+          updatedAt: '2026-12-13T09:40:00Z',
+        },
+      ],
+    },
+  },
+  members: {
+    management: [
+      {
+        agentKey: 'proj-alpha:explicit',
+        role: 'explicit',
+        displayTitle: 'Alpha 项目经理',
+        activeOwnedCount: 1,
+        delegatedCount: 3,
+        pendingAcceptanceCount: 1,
+        businessStatus: 'idle',
+        runtimeStatus: 'released',
+        lastActivityAt: '2026-12-13T10:02:00Z',
+      },
+      {
+        agentKey: 'proj-alpha:implicit',
+        role: 'implicit',
+        displayTitle: 'Alpha 执行负责人',
+        activeOwnedCount: 2,
+        delegatedCount: 4,
+        pendingAcceptanceCount: 1,
+        businessStatus: 'executing',
+        runtimeStatus: 'running',
+        lastActivityAt: '2026-12-13T10:06:00Z',
+      },
+    ],
+    execution: [
+      {
+        agentKey: 'proj-alpha:worker-qa',
+        role: 'worker',
+        taskId: 'task-wait-dead',
+        taskTitle: '集成测试与验收',
+        writeScope: ['tests/e2e/alpha.mjs'],
+        latestProgress: '等待上游接口产出',
+        businessStatus: 'waiting_dependency',
+        runtimeStatus: 'not_started',
+        lastActivityAt: '2026-12-13T10:05:00Z',
+      },
+      {
+        agentKey: 'proj-alpha:reviewer-1',
+        role: 'reviewer',
+        taskId: 'task-review-1',
+        taskTitle: '审查前端看板组件',
+        writeScope: ['docs/ui/views/board-view.js'],
+        latestProgress: '已提交审查结论，等待收口',
+        businessStatus: 'submitted',
+        runtimeStatus: 'released',
+        lastActivityAt: '2026-12-13T10:04:00Z',
+      },
+      {
+        agentKey: 'proj-alpha:patrol-1',
+        role: 'patrol',
+        taskId: 'task-patrol-offline',
+        taskTitle: '后台巡检探针',
+        writeScope: [],
+        latestProgress: '心跳超时',
+        businessStatus: 'failed',
+        runtimeStatus: 'offline',
+        lastActivityAt: '2026-12-13T09:10:00Z',
+      },
+    ],
+  },
+  graph: {
+    nodes: [
+      {
+        taskId: 'task-root-1',
+        title: '实现 Project Center 视图与投影',
+        owner: 'proj-alpha:implicit',
+        role: 'implicit',
+        status: 'running',
+        businessStatus: 'executing',
+        runtimeStatus: 'running',
+        waitingReason: null,
+        deadProducer: false,
+        recoveryOwner: null,
+        deliveryOutcome: null,
+        reportPath: null,
+      },
+      {
+        taskId: 'task-dead-api',
+        title: '构建后端投影接口',
+        owner: 'proj-alpha:worker-be',
+        role: 'worker',
+        status: 'failed',
+        businessStatus: 'failed',
+        runtimeStatus: 'released',
+        waitingReason: null,
+        deadProducer: false,
+        recoveryOwner: null,
+        deliveryOutcome: null,
+        reportPath: null,
+      },
+      {
+        taskId: 'task-wait-dead',
+        title: '集成测试与验收',
+        owner: 'proj-alpha:worker-qa',
+        role: 'worker',
+        status: 'queued',
+        businessStatus: 'waiting_dependency',
+        runtimeStatus: 'not_started',
+        waitingReason: '等待上游「构建后端投影接口」提交结果，但上游已失败终止',
+        deadProducer: true,
+        recoveryOwner: 'proj-alpha:implicit',
+        deliveryOutcome: null,
+        reportPath: null,
+      },
+      {
+        taskId: 'task-review-1',
+        title: '审查前端看板组件',
+        owner: 'proj-alpha:reviewer-1',
+        role: 'reviewer',
+        status: 'ready_for_review',
+        businessStatus: 'pending_review',
+        runtimeStatus: 'released',
+        waitingReason: null,
+        deadProducer: false,
+        recoveryOwner: null,
+        deliveryOutcome: 'executed_pending_review',
+        reportPath: 'docs/reviews/board-review.md',
+      },
+      {
+        taskId: 'task-other-root',
+        title: '独立支线：文档整理',
+        owner: 'proj-alpha:implicit',
+        role: 'implicit',
+        status: 'succeeded',
+        businessStatus: 'completed',
+        runtimeStatus: 'released',
+        waitingReason: null,
+        deadProducer: false,
+        recoveryOwner: null,
+        deliveryOutcome: 'verified_delivered',
+        reportPath: 'docs/summary.md',
+      },
+    ],
+    edges: [
+      { from: 'task-root-1', to: 'task-dead-api', kind: 'decomposition', satisfied: false, waitingReason: null },
+      { from: 'task-root-1', to: 'task-wait-dead', kind: 'decomposition', satisfied: false, waitingReason: null },
+      { from: 'task-root-1', to: 'task-review-1', kind: 'decomposition', satisfied: true, waitingReason: null },
+      { from: 'task-dead-api', to: 'task-wait-dead', kind: 'dependency', satisfied: false, waitingReason: '上游失败未产出' },
+      { from: 'task-root-1', to: 'task-review-1', kind: 'dependency', satisfied: true, waitingReason: null },
+    ],
+    leaders: [
+      { rootTaskId: 'task-root-1', title: '实现 Project Center 视图与投影', leader: 'proj-alpha:implicit' },
+      { rootTaskId: 'task-other-root', title: '独立支线：文档整理', leader: 'proj-alpha:implicit' },
+    ],
+  },
+};
+
+// 1. Board Dual Scope, Filter Bar, Kanban + List, and Fail-Closed `availableOperations`
+const normProjectBoard = normalizeBoardProjection(SAMPLE_CENTER.board, [], {
+  viewerAgentKey: 'proj-alpha:implicit',
+});
+assert.equal(normProjectBoard.scope, 'project');
+assert.deepEqual(normProjectBoard.counts, { all: 4, mine: 2, pendingReview: 1, done: 1 });
+assert.equal(BOARD_COLUMN_SPECS.length, 4);
+assert.equal(BOARD_FILTER_SPECS.length, 4);
+assert.deepEqual(BOARD_LIST_COLUMNS, ['工作内容', '负责人', '状态', '当前进展', '依赖', '交付']);
+
+const mineFiltered = filterBoardColumns(normProjectBoard, {
+  filter: 'mine',
+  viewerAgentKey: 'proj-alpha:implicit',
+});
+assert.equal(mineFiltered.in_progress.length, 1);
+assert.equal(mineFiltered.done.length, 1);
+assert.equal(mineFiltered.pending.length, 1, 'mine filter includes tasks issued by viewer');
+
+const reviewOnly = filterBoardColumns(normProjectBoard, { filter: 'pendingReview' });
+assert.equal(reviewOnly.pending_review.length, 1);
+assert.equal(reviewOnly.in_progress.length, 0);
+assert.equal(reviewOnly.pending.length, 0);
+assert.equal(reviewOnly.done.length, 0);
+
+const kanbanHtml = renderBoardViewHtml(
+  {
+    projId: 'proj-alpha',
+    projDisplayName: 'Alpha 引擎',
+    viewerAgentKey: 'proj-alpha:implicit',
+    board: normProjectBoard,
+    leaders: SAMPLE_CENTER.graph.leaders,
+  },
+  { filter: 'all', viewMode: 'kanban' },
+);
+assert.ok(kanbanHtml.includes('class="board-hero-bar sub-card"'), 'Board preserves .board-hero-bar selector');
+assert.ok(kanbanHtml.includes('data-board-view="kanban"'), 'Kanban view renders');
+for (const col of BOARD_COLUMN_SPECS) {
+  assert.ok(kanbanHtml.includes(`data-board-col="${col.key}"`), `Kanban renders column ${col.key}`);
+  assert.ok(kanbanHtml.includes(col.label), `Kanban renders label ${col.label}`);
+}
+for (const f of BOARD_FILTER_SPECS) {
+  assert.ok(kanbanHtml.includes(`data-board-filter="${f.id}"`), `Filter pill ${f.id} renders`);
+}
+// Strict backend `availableOperations`: task-root-1 has empty availableOperations -> zero op buttons
+const emptyOpsCard = renderBoardKanbanCardHtml(SAMPLE_CENTER.board.columns.in_progress[0]);
+for (const attr of ['data-close-task', 'data-stop-task', 'data-resume-task', 'data-reopen-task', 'data-archive-task', 'data-audit-task']) {
+  assert.ok(!emptyOpsCard.includes(attr), `Empty availableOperations Kanban card must not render ${attr}`);
+}
+const reviewCard = renderBoardKanbanCardHtml(SAMPLE_CENTER.board.columns.pending_review[0]);
+assert.ok(reviewCard.includes('data-close-task="task-review-1"'), 'Enabled close op renders');
+assert.ok(reviewCard.includes('data-audit-task="task-review-1"'), 'Enabled audit op renders');
+assert.ok(!reviewCard.includes('data-stop-task='), 'Unlisted stop op stays Fail-Closed');
+
+const readonlyCard = renderBoardKanbanCardHtml(SAMPLE_CENTER.board.columns.pending_review[0], { readOnly: true });
+assert.ok(!/<button\b/i.test(readonlyCard), 'readOnly Kanban card emits 0 <button> tags');
+const readonlyRow = renderBoardListRowHtml(SAMPLE_CENTER.board.columns.pending_review[0], { readOnly: true });
+assert.ok(!/<button\b/i.test(readonlyRow), 'readOnly List row emits 0 <button> tags');
+
+// List mode renders exact 6 table columns and same tasks
+const listHtml = renderBoardViewHtml(
+  {
+    projId: 'proj-alpha',
+    projDisplayName: 'Alpha 引擎',
+    viewerAgentKey: 'proj-alpha:implicit',
+    board: normProjectBoard,
+    leaders: SAMPLE_CENTER.graph.leaders,
+  },
+  { filter: 'all', viewMode: 'list' },
+);
+assert.ok(listHtml.includes('data-board-view="list"'), 'List view renders');
+for (const colTitle of BOARD_LIST_COLUMNS) {
+  assert.ok(listHtml.includes(`<th>${colTitle}</th>`), `List table includes column ${colTitle}`);
+}
+assert.ok(listHtml.includes('data-board-open-task="task-review-1"'), 'List view includes underlying tasks');
+
+// Task/Leader scoped Board header & breadcrumb
+const scopedBoard = normalizeBoardProjection(
+  {
+    ...SAMPLE_CENTER.board,
+    scope: 'task',
+    rootTaskId: 'task-root-1',
+    goalTitle: '实现 Project Center 视图与投影',
+    leader: 'proj-alpha:implicit',
+  },
+  [],
+  { rootTaskId: 'task-root-1' },
+);
+const scopedBoardHtml = renderBoardViewHtml(
+  {
+    projId: 'proj-alpha',
+    projDisplayName: 'Alpha 引擎',
+    board: scopedBoard,
+    leaders: SAMPLE_CENTER.graph.leaders,
+  },
+  { filter: 'all', viewMode: 'kanban' },
+);
+assert.ok(scopedBoardHtml.includes('data-board-scope="task"'), 'Scoped board sets task scope attribute');
+assert.ok(scopedBoardHtml.includes('data-board-scope-clear="1"'), 'Scoped board provides breadcrumb back to Project Board');
+assert.ok(scopedBoardHtml.includes('返回项目看板'), 'Scoped board breadcrumb uses readable Chinese label');
+assert.ok(scopedBoardHtml.includes('实现 Project Center 视图与投影'), 'Scoped board displays goal title');
+assert.ok(scopedBoardHtml.includes('隐式编排 Agent'), 'Scoped board displays human-readable Leader label');
+
+// 2. Task Detail Drawer: dependencies, full deliverable content, activity log, technical details, Fail-Closed ops
+const resolvedDeadTask = resolveTaskFromCenterOrPool('task-wait-dead', SAMPLE_CENTER);
+assert.ok(resolvedDeadTask, 'resolveTaskFromCenterOrPool resolves task from center');
+assert.equal(resolvedDeadTask.deadProducer, true);
+assert.equal(resolvedDeadTask.recoveryOwner, 'proj-alpha:implicit');
+assert.deepEqual(resolvedDeadTask.dependsOn, ['task-dead-api']);
+
+const longDeliverable = '## 完整交付报告\n\n' + '验收条目详情说明。'.repeat(80) + '\n\n结尾标记-FINAL-UNTRUNCATED';
+const drawerHtml = renderTaskDetailDrawerHtml(
+  resolveTaskFromCenterOrPool('task-review-1', SAMPLE_CENTER),
+  { center: SAMPLE_CENTER, deliverableContent: longDeliverable, focusTab: 'summary' },
+);
+assert.ok(drawerHtml.includes('独立 Reviewer') || drawerHtml.includes('proj-alpha:reviewer-1'), 'Drawer displays owner');
+assert.ok(drawerHtml.includes('data-drawer-select-task="task-root-1"'), 'Drawer renders clickable upstream dependency');
+assert.ok(drawerHtml.includes('结尾标记-FINAL-UNTRUNCATED'), 'Drawer renders complete untruncated deliverable content');
+assert.ok(drawerHtml.includes('docs/reviews/board-review.md'), 'Drawer displays deliverable report path');
+assert.ok(drawerHtml.includes('成员直接交接'), 'Drawer displays human-readable activity log');
+assert.ok(drawerHtml.includes('<details class="pc-drawer-section" data-drawer-technical="1"'), 'Drawer renders collapsible technical details');
+assert.ok(drawerHtml.includes('ev-9002'), 'Technical details contain deliveryEventId');
+assert.ok(drawerHtml.includes('data-drawer-op="close"'), 'Drawer renders enabled backend op');
+assert.ok(!drawerHtml.includes('data-drawer-op="stop"'), 'Drawer omits disabled/unlisted backend ops');
+
+const deadDrawerHtml = renderTaskDetailDrawerHtml(resolvedDeadTask, { center: SAMPLE_CENTER, focusTab: 'dependencies' });
+assert.ok(deadDrawerHtml.includes('data-drawer-blocker-banner="1"'), 'Drawer highlights dead producer blocker banner');
+assert.ok(deadDrawerHtml.includes('上游生产者已终止'), 'Drawer flags dead producer clearly');
+assert.ok(deadDrawerHtml.includes('隐式编排 Agent'), 'Drawer shows recovery owner');
+
+// 3. Members View: Management + Execution groups & Dual Business + Runtime Status
+assert.ok(Object.keys(MEMBER_BUSINESS_STATUS_META).length >= 7);
+assert.ok(Object.keys(MEMBER_RUNTIME_STATUS_META).length >= 4);
+assert.equal(isHealthyOnDemandRuntime('waiting_dependency', 'not_started'), true, 'waiting_dependency + not_started is healthy');
+assert.equal(isHealthyOnDemandRuntime('submitted', 'released'), true, 'submitted + released is healthy');
+assert.equal(isHealthyOnDemandRuntime('completed', 'released'), true, 'completed + released is healthy');
+assert.equal(isHealthyOnDemandRuntime('failed', 'offline'), false, 'failed + offline is NOT healthy');
+assert.equal(isHealthyOnDemandRuntime('executing', 'released'), false, 'executing + released is NOT healthy');
+
+const membersHtml = renderMembersViewHtml(SAMPLE_CENTER.members, {
+  center: SAMPLE_CENTER,
+  projectName: 'Alpha 引擎',
+});
+assert.ok(membersHtml.includes('data-members-section="management"'), 'Members renders Management group');
+assert.ok(membersHtml.includes('data-members-section="execution"'), 'Members renders Execution group');
+assert.ok(membersHtml.includes('持有中 <strong>2</strong>'), 'Leader card renders held count');
+assert.ok(membersHtml.includes('已委派 <strong>4</strong>'), 'Leader card renders delegated count');
+assert.ok(membersHtml.includes('待验收 <strong>1</strong>'), 'Leader card renders pending acceptance count');
+assert.ok(membersHtml.includes('data-business-status="waiting_dependency"'), 'Execution card shows Business Status badge');
+assert.ok(membersHtml.includes('data-runtime-status="not_started"'), 'Execution card shows Runtime Status badge');
+assert.ok(membersHtml.includes('data-business-status="submitted"'), 'Submitted member shows Business Status badge');
+assert.ok(membersHtml.includes('data-runtime-status="released"'), 'Released member shows Runtime Status badge');
+assert.ok(membersHtml.includes('data-runtime-health="healthy_on_demand"'), 'Waiting/submitted member with released/not_started runtime is explicitly marked healthy');
+assert.ok(membersHtml.includes('is-offline'), 'Offline member card is flagged distinctly');
+assert.ok(membersHtml.includes('data-member-open-task="task-wait-dead"'), 'Clicking member task triggers detail drawer');
+assert.ok(membersHtml.includes('data-member-open-board="task-root-1"'), 'Leader card offers jump to scoped Board');
+assert.ok(membersHtml.includes('data-member-open-graph="task-root-1"'), 'Leader card offers jump to scoped Graph');
+
+// 4. Graph DAG View: decomposition vs dependency edges, deadProducer highlight, Leader subgraph filter
+const fullLayout = computeDagLayout(SAMPLE_CENTER.graph.nodes, SAMPLE_CENTER.graph.edges);
+assert.equal(fullLayout.nodes.length, 5);
+assert.equal(fullLayout.edges.length, 5);
+const rootBox = fullLayout.nodes.find((b) => b.node.taskId === 'task-root-1');
+const waitBox = fullLayout.nodes.find((b) => b.node.taskId === 'task-wait-dead');
+assert.ok(waitBox.layer > rootBox.layer, 'Dependent node is placed in a later topological layer');
+assert.ok(waitBox.x > rootBox.x, 'Downstream node X coordinate is strictly to the right of upstream');
+
+const subgraph = filterGraphByLeader(SAMPLE_CENTER.graph, 'task-root-1');
+assert.equal(subgraph.nodes.length, 4, 'Leader subgraph includes root + decomposition children + dependency producers');
+assert.ok(!subgraph.nodes.some((n) => n.taskId === 'task-other-root'), 'Leader subgraph excludes unrelated root');
+
+const graphHtml = renderGraphViewHtml(SAMPLE_CENTER.graph, { rootTaskId: 'task-root-1' });
+assert.ok(graphHtml.includes('<svg class="pc-graph-svg"'), 'Graph renders layered SVG');
+assert.ok(graphHtml.includes('data-edge-kind="decomposition"') && graphHtml.includes('stroke-dasharray="5 4"'), 'Decomposition edges render dashed');
+assert.ok(graphHtml.includes('data-edge-kind="dependency"') && graphHtml.includes('data-edge-satisfied="true"'), 'Satisfied dependency edge renders');
+assert.ok(graphHtml.includes('data-edge-kind="dependency"') && graphHtml.includes('data-edge-satisfied="false"'), 'Waiting dependency edge renders');
+assert.ok(graphHtml.includes('data-dead-producer="true"'), 'Graph flags deadProducer node');
+assert.ok(graphHtml.includes('data-graph-dead-producer-alert="1"'), 'Graph displays top deadProducer alert banner');
+assert.ok(graphHtml.includes('恢复人：隐式编排 Agent') || graphHtml.includes('恢复负责人：<strong>隐式编排 Agent</strong>'), 'Graph displays recoveryOwner');
+assert.ok(graphHtml.includes('等待上游「构建后端投影接口」提交结果'), 'Graph displays exact waitingReason');
+assert.ok(graphHtml.includes('data-graph-leader-pill="task-root-1"'), 'Graph renders Leader subgraph filter pills');
+assert.ok(graphHtml.includes('data-graph-leader-select="1"'), 'Graph renders Leader subgraph dropdown');
+
+assert.equal(resolveGraphNodeFocusTab(SAMPLE_CENTER.graph.nodes[2]), 'dependencies', 'deadProducer/waiting node opens dependencies tab');
+assert.equal(resolveGraphNodeFocusTab(SAMPLE_CENTER.graph.nodes[3]), 'deliverable', 'deliverable node opens deliverable tab');
+assert.equal(resolveGraphNodeFocusTab(SAMPLE_CENTER.graph.nodes[0]), 'summary', 'normal running node opens summary tab');
+
+console.log('PASS: project-center-blackbox (Board Kanban/List/Dual-Scope/Ops, TaskDetailDrawer, Members Dual-Status, Graph SVG+HTML DAG & Dead-Producer)');
