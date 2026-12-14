@@ -512,36 +512,76 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         should_rollback, has_inflight, holder_turn_policy.self_closes_on_turn_end,
         crate::KernelRuntime::is_shared_main_session_task(ctx.snap),
     );
-    if !should_rollback && outcome == "succeeded" && !has_inflight {
-        let rejected_rounds = ctx
-            .snap
-            .review_receipts
-            .iter()
-            .filter(|r| r.verdict != "ok")
-            .count();
-        let latest_not_ok = ctx
-            .snap
-            .review_receipts
-            .last()
-            .is_some_and(|r| r.verdict != "ok");
-        if rejected_rounds >= ha_types::MAX_REVIEW_REJECT_ROUNDS
-            && latest_not_ok
-            && ctx.rt.task_requires_plan_and_review(ctx.task_id)?
-        {
+    let review_round = ha_operators::review_op::summarize_valid_review_round(
+        &ctx.snap.review_receipts,
+        Some(ctx.task_id),
+    );
+    let subject_to_breaker = !should_rollback && outcome == "succeeded" && !has_inflight;
+    let requires_engineering_review = if subject_to_breaker {
+        ctx.rt.task_requires_plan_and_review(ctx.task_id)?
+    } else {
+        false
+    };
+    let ticket_issuer = ctx
+        .snap
+        .ticket_id
+        .as_deref()
+        .and_then(|id| ctx.rt.get_structured_ticket(id))
+        .map(|t| t.from_agent_key);
+    let parent_agent = ctx.snap.parent_task_id.as_deref().and_then(|pid| {
+        let st = ctx.rt.read_state();
+        st.tasks
+            .get(pid)
+            .and_then(|p| p.agent_key.clone().or_else(|| p.current_owner.clone()))
+    });
+    let has_valid_escalation_recipient =
+        ha_operators::review_op::has_valid_review_escalation_recipient(
+            ctx.snap,
+            ctx.holder,
+            ticket_issuer.as_deref(),
+            parent_agent.as_deref(),
+        );
+    match ha_operators::review_op::evaluate_review_circuit_breaker(
+        ha_operators::review_op::ReviewCircuitBreakerFacts {
+            surface: ha_operators::review_op::ReviewCircuitBreakerSurface::TurnEnd,
+            current_delivery_version: ctx.snap.delivery_version,
+            latest_reviewed_delivery_version: review_round.latest_reviewed_delivery_version,
+            latest_valid_verdict: review_round.latest_valid_verdict,
+            valid_rejection_count: review_round.valid_rejection_count,
+            requires_engineering_review,
+            subject_to_breaker,
+            has_valid_escalation_recipient,
+        },
+    )? {
+        ha_operators::review_op::ReviewCircuitBreakerAction::Allow => {}
+        ha_operators::review_op::ReviewCircuitBreakerAction::EscalateTurnEndAsFailed => {
             // Break Catch-22 deadlock: once the 2-round review rejection breaker has tripped,
-            // task.create(worker/planner/reviewer) is forbidden, so turn.end MUST cleanly
-            // escalate back to Explicit/CEO as `failed` (never falsely resolving the Ticket).
+            // task.create(worker/planner/reviewer) is forbidden, so turn.end cleanly escalates
+            // back to the valid upstream recipient as `failed` (never falsely resolving the Ticket).
             review_breaker_escalated = true;
             outcome = "failed".to_string();
-            let tag = format!("[审查满 {rejected_rounds} 轮熔断上交裁决] ");
+            let tag = format!(
+                "[审查满 {} 轮熔断上交裁决] ",
+                review_round.valid_rejection_count
+            );
             if !summary.contains("熔断") {
                 summary = format!("{tag}{summary}");
             }
             if !user_summary.contains("熔断") {
                 user_summary = format!("{tag}{user_summary}");
             }
-        } else if holder_turn_policy.requires_review_receipt_on_turn_end {
-            ctx.rt.check_review_receipt_gate(ctx.task_id)?;
+        }
+        action @ ha_operators::review_op::ReviewCircuitBreakerAction::DenyTurnEndNoRecipient => {
+            return Err(ha_operators::review_op::format_review_circuit_breaker_error(
+                action,
+                review_round.valid_rejection_count,
+            ));
+        }
+        unexpected => {
+            return Err(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::OperationFailed,
+                &format!("unexpected review circuit-breaker action on turn.end: {unexpected:?}"),
+            ));
         }
     }
 

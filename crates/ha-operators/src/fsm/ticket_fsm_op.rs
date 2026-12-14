@@ -148,6 +148,144 @@ pub fn should_upgrade_ticket_kind_on_reuse(existing_kind: &str, requested_kind: 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ExistingTicketCommitmentState {
+    None,
+    Terminated,
+    Active,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketDelegationIdentity {
+    SameCrossProjectDelegation,
+    DistinctRemoteDelegation,
+    IndependentInitiator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketReuseDelegationFacts {
+    pub is_single_bug_archive: bool,
+    pub existing_commitment: ExistingTicketCommitmentState,
+    pub delegation_identity: TicketDelegationIdentity,
+    pub upgrade_kind_to_engineering: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketReuseDelegationAction {
+    MintNew,
+    ReuseKeepKind,
+    ReuseUpgradeKind,
+    RejectDistinctDelegation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketReuseDelegationRule {
+    pub is_single_bug_archive: Option<bool>,
+    pub existing_commitment: Option<ExistingTicketCommitmentState>,
+    pub delegation_identity: Option<TicketDelegationIdentity>,
+    pub upgrade_kind_to_engineering: Option<bool>,
+    pub action: TicketReuseDelegationAction,
+}
+
+// @table:decisions object=TicketReuseDelegation module=ticket_fsm_op
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+// Distinguishes: multi-bug/no-bug vs single archive, terminated vs active commitment,
+// same cross-project delegation vs independent local initiator vs distinct remote delegation.
+pub const TICKET_REUSE_DELEGATION_TABLE: &[TicketReuseDelegationRule] = &[
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(false),
+        existing_commitment: None,
+        delegation_identity: None,
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::MintNew,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::None),
+        delegation_identity: None,
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::MintNew,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Terminated),
+        delegation_identity: None,
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::MintNew,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Active),
+        delegation_identity: Some(TicketDelegationIdentity::DistinctRemoteDelegation),
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::RejectDistinctDelegation,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Active),
+        delegation_identity: Some(TicketDelegationIdentity::IndependentInitiator),
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::MintNew,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Active),
+        delegation_identity: Some(TicketDelegationIdentity::SameCrossProjectDelegation),
+        upgrade_kind_to_engineering: Some(false),
+        action: TicketReuseDelegationAction::ReuseKeepKind,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Active),
+        delegation_identity: Some(TicketDelegationIdentity::SameCrossProjectDelegation),
+        upgrade_kind_to_engineering: Some(true),
+        action: TicketReuseDelegationAction::ReuseUpgradeKind,
+    },
+];
+
+/// Pure classifier for an existing Ticket commitment relative to an incoming delegation.
+pub fn classify_ticket_delegation_identity(
+    existing_from_agent: &str,
+    existing_remote_origin: Option<&ha_types::RemoteTicketOrigin>,
+    incoming_from_agent: &str,
+    incoming_remote_origin: Option<&ha_types::RemoteTicketOrigin>,
+) -> TicketDelegationIdentity {
+    if existing_remote_origin != incoming_remote_origin {
+        TicketDelegationIdentity::DistinctRemoteDelegation
+    } else if existing_from_agent.trim() == incoming_from_agent.trim() {
+        TicketDelegationIdentity::SameCrossProjectDelegation
+    } else {
+        TicketDelegationIdentity::IndependentInitiator
+    }
+}
+
+/// Evaluates `TICKET_REUSE_DELEGATION_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
+pub fn evaluate_ticket_reuse_delegation(
+    facts: TicketReuseDelegationFacts,
+) -> Result<TicketReuseDelegationAction, String> {
+    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m_state = |opt: Option<ExistingTicketCommitmentState>,
+                   actual: ExistingTicketCommitmentState| opt.map_or(true, |v| v == actual);
+    let m_id = |opt: Option<TicketDelegationIdentity>, actual: TicketDelegationIdentity| {
+        opt.map_or(true, |v| v == actual)
+    };
+    let row = appsdk_table_engine::find_rule(TICKET_REUSE_DELEGATION_TABLE, |r| {
+        m_bool(r.is_single_bug_archive, facts.is_single_bug_archive)
+            && m_state(r.existing_commitment, facts.existing_commitment)
+            && m_id(r.delegation_identity, facts.delegation_identity)
+            && m_bool(
+                r.upgrade_kind_to_engineering,
+                facts.upgrade_kind_to_engineering,
+            )
+    })
+    .map_err(|code| format!("TICKET_REUSE_DELEGATION_TABLE conflict ({code})"))?
+    .ok_or_else(|| "TICKET_REUSE_DELEGATION_TABLE no matching row".to_string())?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TicketBindingSource {
     ExplicitEngineering,
     ExplicitLightweight,
@@ -1313,5 +1451,62 @@ mod tests {
             ),
             TicketBindingAction::BindExisting
         );
+    }
+
+    #[test]
+    fn ticket_reuse_delegation_table_exhaustively_covers_all_combinations_uniquely() {
+        for is_single_bug_archive in [false, true] {
+            for existing_commitment in [
+                ExistingTicketCommitmentState::None,
+                ExistingTicketCommitmentState::Terminated,
+                ExistingTicketCommitmentState::Active,
+            ] {
+                for delegation_identity in [
+                    TicketDelegationIdentity::SameCrossProjectDelegation,
+                    TicketDelegationIdentity::DistinctRemoteDelegation,
+                    TicketDelegationIdentity::IndependentInitiator,
+                ] {
+                    for upgrade_kind_to_engineering in [false, true] {
+                        let action = evaluate_ticket_reuse_delegation(TicketReuseDelegationFacts {
+                            is_single_bug_archive,
+                            existing_commitment,
+                            delegation_identity,
+                            upgrade_kind_to_engineering,
+                        })
+                        .expect("unique match required for every combination");
+                        if !is_single_bug_archive
+                            || existing_commitment != ExistingTicketCommitmentState::Active
+                        {
+                            assert_eq!(action, TicketReuseDelegationAction::MintNew);
+                        } else {
+                            match delegation_identity {
+                                TicketDelegationIdentity::DistinctRemoteDelegation => {
+                                    assert_eq!(
+                                        action,
+                                        TicketReuseDelegationAction::RejectDistinctDelegation
+                                    );
+                                }
+                                TicketDelegationIdentity::IndependentInitiator => {
+                                    assert_eq!(action, TicketReuseDelegationAction::MintNew);
+                                }
+                                TicketDelegationIdentity::SameCrossProjectDelegation => {
+                                    if upgrade_kind_to_engineering {
+                                        assert_eq!(
+                                            action,
+                                            TicketReuseDelegationAction::ReuseUpgradeKind
+                                        );
+                                    } else {
+                                        assert_eq!(
+                                            action,
+                                            TicketReuseDelegationAction::ReuseKeepKind
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

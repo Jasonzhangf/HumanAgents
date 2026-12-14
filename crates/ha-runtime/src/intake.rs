@@ -128,43 +128,63 @@ impl KernelRuntime {
         format!("event:user_fifo:{}", prompt_id.trim())
     }
 
-    /// True if queued user prompt `prompt_id` was durably accepted by its target journal.
-    /// A chat entry bound to a task with an unresolved approval is only a session projection;
-    /// it cannot acknowledge the FIFO item before the task accepts the answer.
-    pub fn is_user_fifo_item_already_delivered(&self, agent_key: &str, prompt_id: &str) -> bool {
+    /// Collects persisted receipt/approval facts for queued user prompt `prompt_id` and evaluates
+    /// `USER_FIFO_ACK_TABLE` (`appsdk_table_engine`) for the requested `phase`.
+    pub fn evaluate_user_fifo_item_ack(
+        &self,
+        agent_key: &str,
+        prompt_id: &str,
+        phase: intake_op::UserFifoAckPhase,
+    ) -> Result<intake_op::UserFifoAckAction, KernelError> {
         let ev_id = Self::user_fifo_delivery_event_id(prompt_id);
         let queued = self.peek_queued_prompt_by_id(prompt_id);
-        let target_id = queued.as_ref().and_then(|item| item.task_id.as_deref());
-        let state = self.read_state();
-        let task_receipt = state
-            .tasks
-            .values()
-            .find(|t| target_id.is_none_or(|id| id == t.task_id)
-                && t.consumed_delivery_ids.iter().any(|x| x == &ev_id));
+        let target_id = queued
+            .as_ref()
+            .and_then(|item| item.task_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (has_task_journal_receipt, target_task_has_pending_approval) = {
+            let state = self.read_state();
+            match state.tasks.values().find(|t| {
+                target_id.is_none_or(|id| id == t.task_id)
+                    && t.consumed_delivery_ids.iter().any(|x| x == &ev_id)
+            }) {
+                Some(task) => (true, task.pending_approval.is_some()),
+                None => (false, false),
+            }
+        };
         let chat_history = self.store.replay(&self.chat_path(Some(agent_key)));
-        let chat_has_receipt = chat_history
-            .iter()
-            .rev()
-            .find(|e| {
-                e.data.get("deliveryEventId").and_then(|v| v.as_str()) == Some(ev_id.as_str())
-            });
-        if let Some(task) = task_receipt {
-            // `task.input` is written before `task.approval_resolved` so it can be replayed
-            // idempotently after a partial failure. Keep the FIFO item until the approval
-            // lifecycle has actually left its pending state.
-            if task.pending_approval.is_none() {
-                return true;
-            }
-            return false;
-        }
-        if let Some(chat_entry) = chat_has_receipt {
-            let task_id = chat_entry.data.get("taskId").and_then(Value::as_str);
-            if target_id.is_some() || task_id.is_some() {
-                return false;
-            }
-            return true;
-        }
-        false
+        let chat_entry = chat_history.iter().rev().find(|e| {
+            e.data.get("deliveryEventId").and_then(|v| v.as_str()) == Some(ev_id.as_str())
+        });
+        let has_chat_receipt = chat_entry.is_some();
+        let chat_receipt_bound_to_task = chat_entry
+            .and_then(|e| e.data.get("taskId").and_then(Value::as_str))
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+
+        intake_op::evaluate_user_fifo_ack(intake_op::UserFifoAckFacts {
+            phase,
+            has_task_journal_receipt,
+            target_task_has_pending_approval,
+            has_chat_receipt,
+            chat_receipt_bound_to_task,
+            queued_targets_specific_task: target_id.is_some(),
+        })
+        .map_err(KernelError::Invalid)
+    }
+
+    /// True if queued user prompt `prompt_id` was durably accepted by its target journal
+    /// according to `USER_FIFO_ACK_TABLE`.
+    pub fn is_user_fifo_item_already_delivered(&self, agent_key: &str, prompt_id: &str) -> bool {
+        matches!(
+            self.evaluate_user_fifo_item_ack(
+                agent_key,
+                prompt_id,
+                intake_op::UserFifoAckPhase::PreDispatchCheck,
+            ),
+            Ok(intake_op::UserFifoAckAction::AckAlreadyDelivered)
+        )
     }
 
     pub async fn promote_queued_prompt_to_steer(
@@ -177,34 +197,58 @@ impl KernelRuntime {
             )));
         };
         let ev_id = Self::user_fifo_delivery_event_id(&item.id);
-        let res = if self.is_user_fifo_item_already_delivered(&item.agent_key, &item.id) {
-            json!({
+        let pre_action = self.evaluate_user_fifo_item_ack(
+            &item.agent_key,
+            &item.id,
+            intake_op::UserFifoAckPhase::PreDispatchCheck,
+        )?;
+        let res = match pre_action {
+            intake_op::UserFifoAckAction::AckAlreadyDelivered => json!({
                 "decision": { "kind": "deduplicated", "queuedPromptId": item.id },
                 "deduplicated": true
-            })
-        } else {
-            self.receive_chat_with_provider_and_delivery_id(
-                &item.text,
-                Some(&item.agent_key),
-                item.task_id.as_deref(),
-                item.images,
-                item.provider_id.as_deref(),
-                Some("steer"),
-                Some(&ev_id),
-            )
-            .await?
+            }),
+            intake_op::UserFifoAckAction::DispatchNow => {
+                self.receive_chat_with_provider_and_delivery_id(
+                    &item.text,
+                    Some(&item.agent_key),
+                    item.task_id.as_deref(),
+                    item.images,
+                    item.provider_id.as_deref(),
+                    Some("steer"),
+                    Some(&ev_id),
+                )
+                .await?
+            }
+            other => {
+                return Err(KernelError::Invalid(format!(
+                    "unexpected pre-dispatch USER_FIFO_ACK_TABLE action: {other:?}"
+                )));
+            }
         };
-        if !self.is_user_fifo_item_already_delivered(&item.agent_key, &item.id) {
-            return Err(KernelError::Invalid(format!("queued prompt {} has no durable target receipt", item.id)));
+        let post_action = self.evaluate_user_fifo_item_ack(
+            &item.agent_key,
+            &item.id,
+            intake_op::UserFifoAckPhase::PostDispatchVerify,
+        )?;
+        match post_action {
+            intake_op::UserFifoAckAction::AckCommitted => {
+                self.try_ack_queued_prompt_by_id(id)?;
+                Ok(res)
+            }
+            intake_op::UserFifoAckAction::RetainUnacked => Err(KernelError::Invalid(format!(
+                "queued prompt {} has no durable target receipt",
+                item.id
+            ))),
+            other => Err(KernelError::Invalid(format!(
+                "unexpected post-dispatch USER_FIFO_ACK_TABLE action: {other:?}"
+            ))),
         }
-        self.try_ack_queued_prompt_by_id(id)?;
-        Ok(res)
     }
 
     /// Single-item FIFO post-ack flush preserving each queued item's `task_id`, guarded by a
     /// per-agent in-flight lock (`flushing_user_fifo_agents`) and durable `event:user_fifo:<id>`
-    /// consumption tracking so neither concurrent flush calls nor post-delivery ack write failures
-    /// across restarts can ever double-consume a queued user message.
+    /// consumption tracking adjudicated by `USER_FIFO_ACK_TABLE` so neither concurrent flush calls
+    /// nor post-delivery ack write failures across restarts can ever double-consume a queued user message.
     pub async fn flush_queued_prompts_if_agent_idle(self: &Arc<Self>, agent_key: &str) {
         struct UserFifoFlushGuard<'a> {
             rt: &'a KernelRuntime,
@@ -234,24 +278,48 @@ impl KernelRuntime {
             let Some(front) = self.peek_next_queued_prompt_for_agent(agent_key) else {
                 break;
             };
-            if self.is_user_fifo_item_already_delivered(agent_key, &front.id) {
-                if let Err(ack_err) = self.try_ack_queued_prompt_by_id(&front.id) {
+            let pre_action = match self.evaluate_user_fifo_item_ack(
+                agent_key,
+                &front.id,
+                intake_op::UserFifoAckPhase::PreDispatchCheck,
+            ) {
+                Ok(action) => action,
+                Err(err) => {
                     eprintln!(
-                        "[intake] FIFO queued prompt {} already delivered for {agent_key}, but ack write-off failed: {ack_err}",
+                        "[intake] FIFO queued prompt {} pre-dispatch table error for {agent_key}: {err}",
                         front.id
-                    );
-                    self.broadcast_update(
-                        "chat.queue.updated",
-                        json!({
-                            "agentKey": agent_key,
-                            "queuedPromptId": front.id,
-                            "stage": "user_fifo_ack_recovery",
-                            "error": ack_err.to_string(),
-                        }),
                     );
                     break;
                 }
-                continue;
+            };
+            match pre_action {
+                intake_op::UserFifoAckAction::AckAlreadyDelivered => {
+                    if let Err(ack_err) = self.try_ack_queued_prompt_by_id(&front.id) {
+                        eprintln!(
+                            "[intake] FIFO queued prompt {} already delivered for {agent_key}, but ack write-off failed: {ack_err}",
+                            front.id
+                        );
+                        self.broadcast_update(
+                            "chat.queue.updated",
+                            json!({
+                                "agentKey": agent_key,
+                                "queuedPromptId": front.id,
+                                "stage": "user_fifo_ack_recovery",
+                                "error": ack_err.to_string(),
+                            }),
+                        );
+                        break;
+                    }
+                    continue;
+                }
+                intake_op::UserFifoAckAction::DispatchNow => {}
+                other => {
+                    eprintln!(
+                        "[intake] unexpected pre-dispatch USER_FIFO_ACK_TABLE action for {}: {other:?}",
+                        front.id
+                    );
+                    break;
+                }
             }
             let ev_id = Self::user_fifo_delivery_event_id(&front.id);
             let delivered = self
@@ -267,26 +335,54 @@ impl KernelRuntime {
                 .await;
             match delivered {
                 Ok(_) => {
-                    if !self.is_user_fifo_item_already_delivered(agent_key, &front.id) {
-                        eprintln!("[intake] FIFO queued prompt {} has no durable target receipt; keeping item un-acked", front.id);
-                        break;
-                    }
-                    if let Err(ack_err) = self.try_ack_queued_prompt_by_id(&front.id) {
-                        eprintln!(
-                            "[intake] FIFO queued prompt {} delivered for {agent_key}, but queue write-off failed (protected against replay by {ev_id}): {ack_err}",
-                            front.id
-                        );
-                        self.broadcast_update(
-                            "chat.queue.updated",
-                            json!({
-                                "agentKey": agent_key,
-                                "queuedPromptId": front.id,
-                                "deliveryEventId": ev_id,
-                                "stage": "user_fifo_ack",
-                                "error": ack_err.to_string(),
-                            }),
-                        );
-                        break;
+                    let post_action = match self.evaluate_user_fifo_item_ack(
+                        agent_key,
+                        &front.id,
+                        intake_op::UserFifoAckPhase::PostDispatchVerify,
+                    ) {
+                        Ok(action) => action,
+                        Err(err) => {
+                            eprintln!(
+                                "[intake] FIFO queued prompt {} post-dispatch table error for {agent_key}: {err}",
+                                front.id
+                            );
+                            break;
+                        }
+                    };
+                    match post_action {
+                        intake_op::UserFifoAckAction::AckCommitted => {
+                            if let Err(ack_err) = self.try_ack_queued_prompt_by_id(&front.id) {
+                                eprintln!(
+                                    "[intake] FIFO queued prompt {} delivered for {agent_key}, but queue write-off failed (protected against replay by {ev_id}): {ack_err}",
+                                    front.id
+                                );
+                                self.broadcast_update(
+                                    "chat.queue.updated",
+                                    json!({
+                                        "agentKey": agent_key,
+                                        "queuedPromptId": front.id,
+                                        "deliveryEventId": ev_id,
+                                        "stage": "user_fifo_ack",
+                                        "error": ack_err.to_string(),
+                                    }),
+                                );
+                                break;
+                            }
+                        }
+                        intake_op::UserFifoAckAction::RetainUnacked => {
+                            eprintln!(
+                                "[intake] FIFO queued prompt {} has no durable target receipt; keeping item un-acked",
+                                front.id
+                            );
+                            break;
+                        }
+                        other => {
+                            eprintln!(
+                                "[intake] unexpected post-dispatch USER_FIFO_ACK_TABLE action for {}: {other:?}",
+                                front.id
+                            );
+                            break;
+                        }
                     }
                 }
                 Err(err) => {
@@ -1102,6 +1198,205 @@ mod tests {
             "preempted background turn must be marked pending_requeue so no background work is lost"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn two_cross_task_user_fifo_answers_and_crash_replay_follow_ack_table() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-fifo-cross-task-replay-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("proj-fifo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let make_cfg = || {
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.join("data")),
+                provider: Some("fake".into()),
+                ..Default::default()
+            }))
+        };
+
+        let rt = KernelRuntime::new(make_cfg(), false);
+        let ws = rt.create_workspace("proj-fifo", proj_dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+
+        // Two distinct waiting tasks A and B with persisted pending approvals.
+        let task_a = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Waiting task A".into(),
+                    directive: "ask A".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit.clone()),
+                    creator_id: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let task_b = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Waiting task B".into(),
+                    directive: "ask B".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit.clone()),
+                    creator_id: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        rt.escalate_task_blocked(&task_a, ha_types::ApprovalKind::Feedback, "Need A choice", &explicit)
+            .unwrap();
+        rt.escalate_task_blocked(&task_b, ha_types::ApprovalKind::Feedback, "Need B choice", &explicit)
+            .unwrap();
+
+        // Queue two cross-task FIFO answers (`p1 -> task_a`, `p2 -> task_b`) and persist to disk.
+        let p1 = rt
+            .enqueue_user_prompt(&explicit, "Approve A", vec![], None, Some(&task_a))
+            .unwrap();
+        let p2 = rt
+            .enqueue_user_prompt(&explicit, "Approve B", vec![], None, Some(&task_b))
+            .unwrap();
+
+        // Case 1: Chat-only projection entry bound to `task_a` MUST NOT acknowledge `p1`.
+        let ev1 = KernelRuntime::user_fifo_delivery_event_id(&p1.id);
+        rt.append_chat_with_delivery_id(
+            "user",
+            "Approve A",
+            Some(&explicit),
+            Some(&task_a),
+            &[],
+            Some(&ev1),
+        )
+        .unwrap();
+        assert_eq!(
+            rt.evaluate_user_fifo_item_ack(
+                &explicit,
+                &p1.id,
+                intake_op::UserFifoAckPhase::PostDispatchVerify,
+            )
+            .unwrap(),
+            intake_op::UserFifoAckAction::RetainUnacked
+        );
+        assert_eq!(
+            rt.evaluate_user_fifo_item_ack(
+                &explicit,
+                &p1.id,
+                intake_op::UserFifoAckPhase::PreDispatchCheck,
+            )
+            .unwrap(),
+            intake_op::UserFifoAckAction::DispatchNow
+        );
+
+        // Case 2: Simulated mid-approval state where `consumed_delivery_ids` has `ev1` while
+        // `pending_approval` is still `Some` -> `USER_FIFO_ACK_TABLE` MUST retain & replay (`DispatchNow`).
+        {
+            let mut st = rt.write_state();
+            st.tasks
+                .get_mut(&task_a)
+                .unwrap()
+                .consumed_delivery_ids
+                .push(ev1.clone());
+        }
+        assert!(rt.get_task(&task_a).unwrap().snapshot.pending_approval.is_some());
+        assert_eq!(
+            rt.evaluate_user_fifo_item_ack(
+                &explicit,
+                &p1.id,
+                intake_op::UserFifoAckPhase::PostDispatchVerify,
+            )
+            .unwrap(),
+            intake_op::UserFifoAckAction::RetainUnacked
+        );
+        assert_eq!(
+            rt.evaluate_user_fifo_item_ack(
+                &explicit,
+                &p1.id,
+                intake_op::UserFifoAckPhase::PreDispatchCheck,
+            )
+            .unwrap(),
+            intake_op::UserFifoAckAction::DispatchNow
+        );
+
+        // Case 3: Crash replay after `task_a` durably commits `ev1` and clears `pending_approval`
+        // BEFORE queue ACK is written! `p1` is STILL in `queued_prompts` on disk, and `p2` targets `task_b`.
+        {
+            let mut m = BTreeMap::new();
+            m.insert("input".into(), json!("Approve A"));
+            m.insert("deliveryEventId".into(), json!(ev1));
+            rt.store
+                .append(&rt.store.journal_path(&task_a), "task.input", m)
+                .unwrap();
+            let rebuilt = rt.store.rebuild_task_snapshot(&task_a).unwrap();
+            rt.cache_task_snapshot(&task_a, rebuilt);
+        }
+        drop(rt);
+
+        // Restart runtime from disk (crash replay).
+        let rt_restarted = KernelRuntime::new(make_cfg(), false);
+        assert_eq!(rt_restarted.list_queued_prompts(Some(&explicit)).len(), 2);
+        // `p1` is recognized as already durably delivered -> `AckAlreadyDelivered` (no double send!)
+        assert_eq!(
+            rt_restarted
+                .evaluate_user_fifo_item_ack(
+                    &explicit,
+                    &p1.id,
+                    intake_op::UserFifoAckPhase::PreDispatchCheck,
+                )
+                .unwrap(),
+            intake_op::UserFifoAckAction::AckAlreadyDelivered
+        );
+        // `p2` targeting `task_b` is NOT satisfied by `task_a`'s receipt -> `DispatchNow`!
+        assert_eq!(
+            rt_restarted
+                .evaluate_user_fifo_item_ack(
+                    &explicit,
+                    &p2.id,
+                    intake_op::UserFifoAckPhase::PreDispatchCheck,
+                )
+                .unwrap(),
+            intake_op::UserFifoAckAction::DispatchNow
+        );
+
+        // Flush on restarted runtime: ACKs `p1` without double-sending, delivers & ACKs `p2` to `task_b`!
+        rt_restarted.flush_queued_prompts_if_agent_idle(&explicit).await;
+        assert!(
+            rt_restarted.list_queued_prompts(Some(&explicit)).is_empty(),
+            "restart replay must ACK p1 and deliver+ACK p2 to task_b"
+        );
+        let task_a_after = rt_restarted.get_task(&task_a).unwrap().snapshot;
+        let task_b_after = rt_restarted.get_task(&task_b).unwrap().snapshot;
+        assert!(task_a_after.pending_approval.is_none());
+        assert!(
+            task_b_after.pending_approval.is_none(),
+            "task_b pending approval must be resolved by p2"
+        );
+        let ev2 = KernelRuntime::user_fifo_delivery_event_id(&p2.id);
+        assert!(
+            task_b_after.consumed_delivery_ids.contains(&ev2),
+            "task_b must durably record p2 deliveryEventId"
+        );
+        assert_eq!(
+            task_a_after
+                .consumed_delivery_ids
+                .iter()
+                .filter(|id| **id == ev1)
+                .count(),
+            1,
+            "p1 must NOT be double-delivered on crash replay"
+        );
+
+        drop(rt_restarted);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
