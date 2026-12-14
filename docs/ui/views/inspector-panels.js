@@ -1325,19 +1325,40 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
     },
   }),
   design: Object.freeze({
-    render: async ({ proj, targetTitleEl, targetContentEl, els }) => {
+    render: async ({ proj, agent, taskId, isSameMainTab, targetTitleEl, targetContentEl, els }) => {
+      const target = taskId && typeof taskId === 'object' ? taskId : {};
       const pid = proj?.id || state.projId || 'global';
+      const listProjectId = agent?.role === 'ceo' ? '' : pid;
       targetTitleEl.textContent = 'Design · 多模型协同设计群聊';
       const existingShell = targetContentEl.querySelector('.design-shell');
-      if (existingShell && existingShell.dataset.projectId === pid) {
+      const projectKey = listProjectId || 'global';
+      if (
+        isSameMainTab
+        && existingShell?.dataset.projectId === projectKey
+        && existingShell?.dataset.scopeProjectId === pid
+        && !target.designId
+        && !target.filter
+      ) {
         await refreshDesignView();
-      } else {
-        await renderDesignView(targetContentEl, proj, {
-          openTrace: (tid) => openPanel('trace', tid, els),
-          openDoc: (docPath) => openPanel('doc', { path: docPath, cwd: proj?.cwd || '' }, els),
-          openTab: (panelKind) => openPanel(panelKind, null, els),
-        });
+        return;
       }
+      await renderDesignView(targetContentEl, proj, {
+        listProjectId,
+        filter: target.filter || '',
+        designId: target.designId || '',
+        projectId: target.projectId || '',
+        openTrace: (tid) => openPanel('trace', tid, els),
+        openDoc: (docPath, session) => {
+          const ownerProjectId = session?.projectId || pid;
+          const ownerProject = [
+            ...(state.globalProjects || []),
+            ...(state.workspaces || []).flatMap((w) => w.projects || []),
+          ].find((p) => p.id === ownerProjectId);
+          const cwd = ownerProject?.cwd || (session?.projectId ? '' : proj?.cwd || '');
+          return openPanel('doc', { path: docPath, cwd }, els);
+        },
+        openTab: (panelKind) => openPanel(panelKind, null, els),
+      });
     },
   }),
   callchain: Object.freeze({ render: renderCallchainPanel }),
@@ -1359,7 +1380,8 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
         ? { total: Number(ceoCompletedSlice?.total || 0), hasMore: Boolean(ceoCompletedSlice?.hasMore), projectId: '' }
         : { total: Number(agentState?.completedTotal || 0), hasMore: Boolean(agentState?.hasMoreCompleted), projectId: designQueryProjId };
       renderBoardView({
-        targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs, proj, completedSliceMeta,
+        targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
+        designsError: designsRes?.error || '', proj, completedSliceMeta,
         openPanel: (k, t) => openPanel(k, t, els),
         closePanel: () => closePanel(els),
       });
@@ -1391,7 +1413,7 @@ export async function openPanel(kind, taskId, els) {
     await spec.render({ kind, taskId, els });
     return;
   }
-  if (taskId && !isSideOverlayOnMainTab) state.selectedTaskId = taskId;
+  if (typeof taskId === 'string' && taskId && !isSideOverlayOnMainTab) state.selectedTaskId = taskId;
   const targetTitleEl = isMainTab && tabPanelTitleEl ? tabPanelTitleEl : panelTitleEl;
   const targetContentEl = isMainTab && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
   if (isMainTab && agentTabPanelEl) {
@@ -1446,7 +1468,7 @@ export async function openPanel(kind, taskId, els) {
     const designQueryProjId = agent.role === 'ceo' ? '' : (proj?.id || state.projId || '');
     [agentState, designsRes, ceoCompletedSlice] = await Promise.all([
       apiClient.getAgentState(agent.key, spec.isBoard ? { completedLimit: 30 } : {}),
-      spec.isBoard ? apiClient.listDesigns(designQueryProjId).catch(() => ({ designs: [] })) : Promise.resolve(null),
+      spec.isBoard ? apiClient.listDesigns(designQueryProjId).catch((error) => ({ designs: [], error: error?.message || String(error) })) : Promise.resolve(null),
       spec.isBoard && agent.role === 'ceo' ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null) : Promise.resolve(null),
     ]);
     if (agentState?.aborted || designsRes?.aborted || ceoCompletedSlice?.aborted || !isPanelCurrent()) {
@@ -1465,6 +1487,6 @@ export async function openPanel(kind, taskId, els) {
 
   await spec.render({
     kind, taskId, targetTaskId, agent, proj, agentState, designsRes, ceoCompletedSlice,
-    currentAddr, sessionHeader, isPanelCurrent, targetTitleEl, targetContentEl, els,
+    currentAddr, sessionHeader, isPanelCurrent, isSameMainTab, targetTitleEl, targetContentEl, els,
   });
 }

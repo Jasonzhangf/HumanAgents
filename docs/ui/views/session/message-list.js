@@ -746,7 +746,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         const stLabel = resolveDesignStatusDisplay(d).label;
         return `<div class="session-live-design-row">
       <span class="session-live-design-main"><span class="pulse-dot"></span><span class="board-role-pill">Design</span><strong title="${esc(title)}">${esc(shortTitle)}</strong><span class="muted">${esc(stLabel)}</span></span>
-      <button type="button" class="subtle-btn" data-open-design-from-session="${esc(d.designId)}">进入 Design →</button>
+      <button type="button" class="subtle-btn" data-open-design-from-session="${esc(d.designId)}" data-project-id="${esc(d.projectId || '')}">进入 Design →</button>
     </div>`;
       }).join('')
     : '';

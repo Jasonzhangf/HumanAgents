@@ -442,7 +442,10 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const designId = btn.getAttribute('data-open-design-from-session');
       if (!designId) return false;
       state.activeDesignId = designId;
-      void openPanel('design');
+      void openPanel('design', {
+        designId,
+        projectId: btn.getAttribute('data-project-id') || '',
+      });
     }],
     ['button[data-ask-multi-submit]', async (btn) => {
       const tid = btn.getAttribute('data-ask-multi-submit');

@@ -78,6 +78,7 @@ export function renderBoardView(renderArgs) {
     agentState,
     currentAddr = '',
     designs = [],
+    designsError = '',
     proj = null,
     completedSliceMeta = null,
     openPanel,
@@ -308,7 +309,7 @@ export function renderBoardView(renderArgs) {
     const title = String(d?.title || d?.goal || d?.designId || '未命名设计').replace(/\s+/g, ' ').trim();
     const timeLabel = formatTimelineTime(d?.updatedAt || d?.createdAt);
     return `
-      <div class="board-design-row ${base.cls}" data-jump-design="${esc(d.designId)}">
+      <div class="board-design-row ${base.cls}" data-jump-design="${esc(d.designId)}" data-project-id="${esc(d.projectId || '')}">
         <div class="board-design-main">
           <div class="board-design-title-line">
             ${base.dot}
@@ -320,11 +321,13 @@ export function renderBoardView(renderArgs) {
             ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
           </div>
         </div>
-        <button type="button" class="subtle-btn" data-jump-design="${esc(d.designId)}">${esc(base.btnText)}</button>
+        <button type="button" class="subtle-btn" data-jump-design="${esc(d.designId)}" data-project-id="${esc(d.projectId || '')}">${esc(base.btnText)}</button>
       </div>`;
   };
 
-  const designZoneHtml = hasDesigns
+  const designZoneHtml = designsError
+    ? `<section class="board-zone board-zone-design" aria-label="Design 协同设计"><div class="sub-card">读取 Design 失败：${esc(designsError)} <button type="button" class="subtle-btn" data-board-retry-design="1">重试</button></div></section>`
+    : hasDesigns
     ? `<section class="board-zone board-zone-design" aria-label="Design 协同设计">
         <div class="debug-section-title" style="margin-top:14px;">二、Design 协同设计（运行中 ${runningDesigns.length} · 待介入 ${waitingDesigns.length} · 已完成 ${completedDesigns.length}）</div>
         <div class="sub-card board-design-card" style="margin-top:8px;">
@@ -510,11 +513,13 @@ export function renderBoardView(renderArgs) {
     [pendingTasks.length > 0, '', '', '待进行', pendingTasks.length],
     [openTickets.length > 0, '', '', '待分诊工单', openTickets.length],
     [runningDesigns.length > 0, 'is-design-live', '<span class="pulse-dot"></span>', 'Design', `运行 ${runningDesigns.length}`],
-    [waitingDesigns.length > 0, '', '', 'Design', `待介入 ${waitingDesigns.length}`],
+    [waitingDesigns.length > 0, '', '', 'Design', `待介入 ${waitingDesigns.length}`, 'waiting'],
     [hasDesigns && runningDesigns.length === 0 && waitingDesigns.length === 0, '', '', 'Design', completedDesigns.length],
     [true, '', '', '今日完成', todayCompletedTasks.length],
   ].filter(([show]) => show)
-    .map(([, cls, dot, label, val]) => `<span class="board-kpi-pill${cls ? ` ${cls}` : ''}">${dot}${label} <strong>${val}</strong></span>`)
+    .map(([, cls, dot, label, val, action]) => action
+      ? `<button type="button" class="board-kpi-pill${cls ? ` ${cls}` : ''}" data-design-filter="${action}">${dot}${label} <strong>${val}</strong></button>`
+      : `<span class="board-kpi-pill${cls ? ` ${cls}` : ''}">${dot}${label} <strong>${val}</strong></span>`)
     .join('');
 
   const boardHeroBarHtml = `
@@ -592,7 +597,16 @@ export function renderBoardView(renderArgs) {
         if (!designId) return false;
         ev.preventDefault();
         state.activeDesignId = designId;
-        void targetContentEl._boardOpenPanel?.('design');
+        const projectId = el.getAttribute('data-project-id') || '';
+        void targetContentEl._boardOpenPanel?.('design', { designId, projectId });
+      }],
+      ['[data-design-filter="waiting"]', (_el, ev) => {
+        ev.preventDefault();
+        void targetContentEl._boardOpenPanel?.('design', { filter: 'waiting' });
+      }],
+      ['[data-board-retry-design]', (_el, ev) => {
+        ev.preventDefault();
+        void targetContentEl._boardOpenPanel?.('board', null);
       }],
     ]);
   }

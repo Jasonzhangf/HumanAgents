@@ -5,7 +5,7 @@
  */
 
 import { apiClient } from '../api/client.js';
-import { state } from '../state/store.js';
+import { state, resolveProjectName } from '../state/store.js';
 import { esc, formatTimelineTime } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { createStickyScrollController } from '../operators/chat-scroll.js';
@@ -15,6 +15,7 @@ import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.
 import {
   renderOpButtons,
   isDesignRunning,
+  isDesignWaitingHuman,
   isDesignStatus,
   isTaskStatus,
 } from '../operators/op-table.js';
@@ -658,7 +659,10 @@ export async function refreshDesignView() {
 }
 
 export async function renderDesignView(container, proj, navHooks = {}) {
-  const projectId = proj?.id || state.projId || 'global';
+  const scopeProjectId = proj?.id || state.projId || 'global';
+  const projectId = navHooks.listProjectId ?? scopeProjectId;
+  const projectKey = projectId || 'global';
+  const createProjectId = scopeProjectId;
   const projectCwd = proj?.cwd || '';
   let showCreator = false;
   let editingModels = false;
@@ -666,6 +670,10 @@ export async function renderDesignView(container, proj, navHooks = {}) {
   let selectedSeedDocs = [];
   let refBrowser = { open: false, currentDir: projectCwd || '~/.humanagent/designs/seeds', parentDir: '', dirs: [], files: [], loading: false, error: '' };
   let designs = [];
+  let designsError = '';
+  let designTargetError = '';
+  let pendingDesignId = navHooks.designId || '';
+  let statusFilter = navHooks.filter || '';
   let draftParticipants = [];
   let lastRenderedSig = '';
   let inFlightRefresh = false;
@@ -696,26 +704,53 @@ export async function renderDesignView(container, proj, navHooks = {}) {
   const isDesignScopeCurrent = () => (
     container.isConnected
     && state.activePanel === 'design'
-    && (state.projId || 'global') === projectId
+    && (state.projId || 'global') === scopeProjectId
   );
 
   async function loadData(includeProviders = false) {
     const guard = captureNavGuard(state, { activePanel: 'design' });
-    const [listRes, provRes] = await Promise.all([
-      apiClient.listDesigns(projectId).catch(() => ({ designs: [] })),
-      (includeProviders || providers.length === 0) ? apiClient.getProviders().catch(() => ({ pool: [] })) : null,
-    ]);
+    let listRes;
+    let provRes;
+    try {
+      [listRes, provRes] = await Promise.all([
+        apiClient.listDesigns(projectId),
+        (includeProviders || providers.length === 0) ? apiClient.getProviders().catch(() => ({ pool: [] })) : null,
+      ]);
+    } catch (err) {
+      if (!isNavGuardCurrent(state, guard, { checkPanel: true }) || (state.projId || 'global') !== scopeProjectId) return false;
+      designsError = err?.message || String(err);
+      showCreator = false;
+      return true;
+    }
     if (provRes && !provRes.aborted) providers = extractEnabledProviders(provRes);
-    if (listRes?.aborted || !isNavGuardCurrent(state, guard, { checkPanel: true }) || (state.projId || 'global') !== projectId) {
+    if (listRes?.aborted || !isNavGuardCurrent(state, guard, { checkPanel: true }) || (state.projId || 'global') !== scopeProjectId) {
       return false;
     }
+    designsError = '';
     designs = Array.isArray(listRes?.designs) ? listRes.designs : [];
     if (draftParticipants.length < 3) draftParticipants = buildDefaultParticipants(providers);
-    if (!state.activeDesignId && designs.length > 0) state.activeDesignId = designs[0].designId;
-    if (state.activeDesignId && !designs.some((d) => d.designId === state.activeDesignId)) {
-      state.activeDesignId = designs[0]?.designId || null;
+    const visibleDesigns = getVisibleDesigns();
+    if (pendingDesignId) {
+      const requestedDesignId = pendingDesignId;
+      pendingDesignId = '';
+      const requestedDesign = designs.find((d) => (
+        d.designId === requestedDesignId
+        && (!navHooks.projectId || d.projectId === navHooks.projectId)
+      ));
+      state.activeDesignId = requestedDesign?.designId || null;
+      designTargetError = requestedDesign
+        ? ''
+        : `指定设计已不存在${navHooks.projectId ? `：${resolveProjectName(navHooks.projectId)}` : ''}`;
+    } else if (state.activeDesignId && !designs.some((d) => d.designId === state.activeDesignId)) {
+      state.activeDesignId = null;
+      designTargetError = '当前设计已不存在';
+    } else if (statusFilter && !visibleDesigns.some((d) => d.designId === state.activeDesignId)) {
+      state.activeDesignId = visibleDesigns[0]?.designId || null;
+    } else if (!state.activeDesignId && visibleDesigns.length > 0 && !designTargetError) {
+      state.activeDesignId = visibleDesigns[0].designId;
+      designTargetError = '';
     }
-    if (designs.length === 0) showCreator = true;
+    if (designs.length === 0 && !statusFilter && !pendingDesignId && !designTargetError) showCreator = true;
     return true;
   }
 
@@ -724,6 +759,9 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     showCreator,
     editingModels,
     activeDesignId: state.activeDesignId,
+    designsError,
+    designTargetError,
+    statusFilter,
     expandedClamps: Array.from(expandedClampKeys).sort(),
     designs,
     draftParticipants: showCreator ? draftParticipants : null,
@@ -744,32 +782,48 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     const activeSession = designs.find((d) => d.designId === state.activeDesignId) || null;
     const prevMainScroll = designScrollCtrl.bind()?.scrollTop || 0;
     const prevSideScroll = container.querySelector('.design-sidebar')?.scrollTop || 0;
-    const preservedInputs = ['#design-interject-input', '#design-create-title', '#design-create-goal', '#design-create-budget']
-      .map((sel) => [sel, container.querySelector(sel)?.value || '']);
+    const previousShell = container.querySelector('.design-shell');
+    const activeProjectId = activeSession?.projectId || createProjectId;
+    const sameScope = previousShell?.dataset.projectId === projectKey
+      && previousShell?.dataset.scopeProjectId === scopeProjectId;
+    const preserveDetailDraft = sameScope && !showCreator
+      && previousShell?.dataset.activeDesignId === (state.activeDesignId || '')
+      && previousShell?.dataset.activeProjectId === activeProjectId;
+    const preserveCreatorDraft = sameScope && showCreator && previousShell?.dataset.showCreator === 'true';
+    const preservedInputs = [
+      ...(preserveDetailDraft ? ['#design-interject-input'] : []),
+      ...(preserveCreatorDraft ? ['#design-create-title', '#design-create-goal', '#design-create-budget'] : []),
+    ].map((sel) => [sel, container.querySelector(sel)?.value || '']);
     lastRenderedSig = sig;
 
-    const listHtml = designs.map((d) => `
-      <button type="button" class="design-session-item${!showCreator && d.designId === state.activeDesignId ? ' active' : ''}" data-design-id="${esc(d.designId)}">
+    const visibleDesigns = getVisibleDesigns();
+    const listHtml = visibleDesigns.map((d) => `
+      <button type="button" class="design-session-item${!showCreator && d.designId === state.activeDesignId ? ' active' : ''}" data-design-id="${esc(d.designId)}" data-project-id="${esc(d.projectId || '')}">
         <div class="design-session-item-title">${esc(d.title)}</div>
         <div class="design-session-item-meta">
+          ${projectId === '' && d.projectId ? `<span class="board-count-pill">${esc(resolveProjectName(d.projectId))}</span>` : ''}
           ${renderStatusBadge(d.status)}
           <span>${(d.participants || []).length} 模型 · ${(d.rounds || []).length}/${d.roundBudget || 6} 轮</span>
         </div>
       </button>`).join('');
 
     container.innerHTML = `
-      <div class="design-shell" data-project-id="${esc(projectId)}">
+      <div class="design-shell" data-project-id="${esc(projectKey)}" data-scope-project-id="${esc(scopeProjectId)}" data-active-project-id="${esc(activeProjectId)}" data-active-design-id="${esc(state.activeDesignId || '')}" data-show-creator="${showCreator ? 'true' : 'false'}">
         <aside class="design-sidebar">
           <div class="design-sidebar-head">
-            <span>设计群聊 (${designs.length})</span>
+            <span>设计群聊 (${visibleDesigns.length})</span>
+            ${statusFilter ? '<button type="button" class="subtle-btn" data-design-filter-all="1">返回全部</button>' : ''}
             <button type="button" class="send-btn design-new-btn" id="design-new-btn">+ 新建</button>
           </div>
-          <div class="design-session-list">${listHtml || '<div class="muted" style="padding:10px;font-size:12px;">暂无设计会话，点击右上角新建</div>'}</div>
+          ${designsError ? `<div class="sub-card" role="alert">读取 Design 失败：${esc(designsError)} <button type="button" class="subtle-btn" data-retry-design-list="1">重试</button></div>` : ''}
+          <div class="design-session-list">${listHtml || (designsError ? '' : `<div class="muted" style="padding:10px;font-size:12px;">${statusFilter ? '暂无待介入设计' : '暂无设计会话，点击右上角新建'}</div>`)}</div>
         </aside>
         <section class="design-main">
-          ${showCreator || !activeSession
+          ${designsError || designTargetError
+            ? `<div class="sub-card" role="alert">${esc(designsError || designTargetError)}</div>`
+            : showCreator
             ? renderCreatorForm(providers, draftParticipants, selectedSeedDocs, refBrowser, projectCwd)
-            : renderSessionDetail(activeSession, providers, editingModels, expandedClampKeys)}
+            : activeSession ? renderSessionDetail(activeSession, providers, editingModels, expandedClampKeys) : ''}
         </section>
       </div>`;
 
@@ -784,6 +838,10 @@ export async function renderDesignView(container, proj, navHooks = {}) {
 
     const boundScrollEl = designScrollCtrl.bind();
     if (!showCreator && activeSession && boundScrollEl && prevMainScroll > 0) boundScrollEl.scrollTop = prevMainScroll;
+  }
+
+  function getVisibleDesigns() {
+    return statusFilter === 'waiting' ? designs.filter(isDesignWaitingHuman) : designs;
   }
 
   async function submitCreate(autoStart) {
@@ -806,7 +864,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     if (submitBtn) submitBtn.disabled = true;
     if (startBtn) startBtn.disabled = true;
     try {
-      const res = await apiClient.createDesign({ projectId, title: title || null, goal, participants, roundBudget, autoStart, seedDocs: [...selectedSeedDocs] });
+      const res = await apiClient.createDesign({ projectId: createProjectId, title: title || null, goal, participants, roundBudget, autoStart, seedDocs: [...selectedSeedDocs] });
       if (res?.design) {
         state.activeDesignId = res.design.designId;
         showCreator = false;
@@ -836,6 +894,10 @@ export async function renderDesignView(container, proj, navHooks = {}) {
   function wireEvents(activeSession) {
     bindActionTable(container.querySelector('.design-sidebar'), [
       ['#design-new-btn', async () => {
+        statusFilter = '';
+        designTargetError = '';
+        pendingDesignId = '';
+        state.activeDesignId = null;
         showCreator = true;
         editingModels = false;
         await loadData(true);
@@ -844,8 +906,18 @@ export async function renderDesignView(container, proj, navHooks = {}) {
       }],
       ['.design-session-item', (btn) => {
         state.activeDesignId = btn.dataset.designId;
+        designTargetError = '';
         showCreator = false;
         editingModels = false;
+        paint(true);
+      }],
+      ['[data-design-filter-all]', () => {
+        statusFilter = '';
+        showCreator = false;
+        paint(true);
+      }],
+      ['[data-retry-design-list]', async () => {
+        await loadData(false);
         paint(true);
       }],
     ]);
@@ -933,7 +1005,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         clampBtn.textContent = isExp ? '收起 ▴' : '展开全文 ▾';
       }],
       ['[data-open-tab]', (el, ev) => { ev.stopPropagation(); void navHooks.openTab?.(el.dataset.openTab); }],
-      ['[data-open-doc]', (el, ev) => { ev.stopPropagation(); void navHooks.openDoc?.(el.dataset.openDoc); }],
+      ['[data-open-doc]', (el, ev) => { ev.stopPropagation(); void navHooks.openDoc?.(el.dataset.openDoc, activeSession); }],
       ['[data-open-trace]', (el, ev) => {
         if (!el.dataset.openTrace) return false;
         ev.stopPropagation();
@@ -1075,7 +1147,13 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     if (isDesignScopeCurrent()) syncElapsedTimers(container);
   }, 1000);
 
-  if (!container.querySelector('.design-shell') || container.querySelector('.design-shell')?.dataset?.projectId !== projectId) {
+  if (
+    navHooks.designId
+    || navHooks.filter
+    || !container.querySelector('.design-shell')
+    || container.querySelector('.design-shell')?.dataset?.projectId !== projectKey
+    || container.querySelector('.design-shell')?.dataset?.scopeProjectId !== scopeProjectId
+  ) {
     container.innerHTML = '<div class="muted" style="padding:16px;">正在加载 Design 会话…</div>';
   }
   const loaded = await loadData(true);
