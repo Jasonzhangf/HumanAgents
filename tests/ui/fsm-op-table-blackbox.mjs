@@ -243,19 +243,37 @@ assert.ok(
       + SESSION_HISTORY_WINDOW_POLICY.chunkSize * SESSION_HISTORY_WINDOW_POLICY.autoPrependBatches,
 );
 
-// Table 7: Default Board Shell -> Session Navigation + Read-Only Trace Zero-<button> Invariant (Gate 5)
+// Table 7: Split-Pane Overview/Board Shell -> Fullscreen / Mobile Toggle / Session Navigation + Read-Only Trace Zero-<button> Invariant (Gate 5)
 const { UI_VIEW_SHELL_TABLE, resolveUiViewShell } = await import('../../docs/ui/operators/ui-route-table.js');
 const { renderTaskCardHtml } = await import('../../docs/ui/components/task-card.js');
 const { buildTaskJournalStreamView } = await import('../../docs/ui/views/session/message-list.js');
 
-const defaultBoardShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'board', agentRole: 'ceo' });
-assert.equal(defaultBoardShell.shell, UI_VIEW_SHELL_TABLE.tab_panel.shell);
-assert.equal(defaultBoardShell.showTabPanel, true, 'default Board entry must show #agent-tab-panel');
-assert.equal(defaultBoardShell.showAgentSession, false, 'default Board entry must hide #agent-session');
+const defaultOverviewSplitShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: false, centerExpanded: false });
+assert.equal(defaultOverviewSplitShell.shell, UI_VIEW_SHELL_TABLE.split_pane_interactive.shell);
+assert.equal(defaultOverviewSplitShell.showTabPanel, true, 'default Overview split-pane entry must show #agent-tab-panel');
+assert.equal(defaultOverviewSplitShell.showAgentSession, true, 'default Overview split-pane entry must keep #agent-session visible alongside Project Center');
+assert.equal(defaultOverviewSplitShell.showSplitResizer, true, 'desktop split-pane must show resizable handle between Session and Project Center');
+assert.equal(defaultOverviewSplitShell.showComposer, true, 'CEO/Explicit split-pane must keep interactive composer usable');
+
+const expandedProjectCenterShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'board', agentRole: 'ceo', isMobile: false, centerExpanded: true });
+assert.equal(expandedProjectCenterShell.shell, UI_VIEW_SHELL_TABLE.tab_panel_expanded.shell);
+assert.equal(expandedProjectCenterShell.showTabPanel, true, 'expanded Project Center must show #agent-tab-panel');
+assert.equal(expandedProjectCenterShell.showAgentSession, false, 'expanded Project Center must hide #agent-session');
+
+const mobileCenterShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: true, mobilePane: 'center' });
+assert.equal(mobileCenterShell.shell, UI_VIEW_SHELL_TABLE.mobile_center.shell);
+assert.equal(mobileCenterShell.showTabPanel, true, 'mobile Project Center mode must show #agent-tab-panel');
+assert.equal(mobileCenterShell.showAgentSession, false, 'mobile Project Center mode must hide #agent-session');
+
+const mobileSessionShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: true, mobilePane: 'session' });
+assert.equal(mobileSessionShell.shell, UI_VIEW_SHELL_TABLE.mobile_session_interactive.shell);
+assert.equal(mobileSessionShell.showAgentSession, true, 'mobile Session toggle must show #agent-session');
+assert.equal(mobileSessionShell.showTabPanel, false, 'mobile Session toggle must hide #agent-tab-panel');
 
 const interactiveSessionShell = resolveUiViewShell({ viewMode: 'agent', activePanel: null, agentRole: 'ceo' });
 assert.equal(interactiveSessionShell.shell, UI_VIEW_SHELL_TABLE.agent_session_interactive.shell);
 assert.equal(interactiveSessionShell.showAgentSession, true, 'clicking Session tab must show #agent-session');
+assert.equal(interactiveSessionShell.showTabPanel, false, 'Session-only mode hides #agent-tab-panel');
 assert.equal(interactiveSessionShell.showComposer, true, 'CEO/Explicit Session must enable composer');
 
 const childPool = [

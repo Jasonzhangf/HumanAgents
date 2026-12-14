@@ -16,6 +16,9 @@ export {
   restoreNavSnapshot,
   renderNavBreadcrumbBar,
   renderTaskPills,
+  isMobileSplitViewport,
+  syncProjectCenterTabBar,
+  syncSplitShellVisibility,
 } from './session/task-header.js';
 export {
   renderChat,

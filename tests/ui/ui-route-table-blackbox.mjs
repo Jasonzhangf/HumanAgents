@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import {
   UI_NAV_ACTION_TABLE,
   OVERVIEW_VIEW_ROUTE_TABLE,
+  PROJECT_CENTER_TAB_TABLE,
   SSE_DELTA_ACTION_TABLE,
   SSE_WINDOW_EVENT_TABLE,
   applyUiNavTransition,
   captureNavGuard,
+  getMemberStatusSchemas,
+  getProjectCenterTabs,
   hydrateUiRoutesFromBackend,
   isNavGuardCurrent,
+  resolveProjectCenterTabBar,
   resolveSseDeltaAction,
   resolveSseWindowEvent,
   resolveUiViewShell,
@@ -66,12 +70,20 @@ const NAV_MATRIX = [
     expect: { viewMode: 'agent', activePanel: null, activeNodeId: null, agentKey: 'proj-b:explicit', projId: 'proj-b', selectedTaskId: null, navEpoch: 3 },
   },
   {
-    name: 'select_project switches projId, opens board, clears remote node and stale tasks, bumps navEpoch',
-    init: { viewMode: 'agent', activePanel: null, activeNodeId: 'remote-1', agentKey: 'proj-a:explicit', projId: 'proj-a', selectedTaskId: 't1', messages: [{ seq: 1 }], tasks: [{ taskId: 't1' }], navEpoch: 5, expandedProjIds: new Set() },
+    name: 'select_project switches projId, opens overview in Project Center, clears remote node and stale tasks, bumps navEpoch',
+    init: { viewMode: 'agent', activePanel: null, activeNodeId: 'remote-1', agentKey: 'proj-a:explicit', projId: 'proj-a', selectedTaskId: 't1', messages: [{ seq: 1 }], tasks: [{ taskId: 't1' }], navEpoch: 5, panelEpoch: 1, projectCenterRootTaskId: 'root-old', expandedProjIds: new Set() },
     action: 'select_project',
     payload: { projId: 'proj-b', agentKey: 'proj-b:explicit', scopeType: 'workspace' },
     expectOk: true,
-    expect: { viewMode: 'agent', activePanel: 'board', activeNodeId: null, projId: 'proj-b', agentKey: 'proj-b:explicit', selectedTaskId: null, navEpoch: 6 },
+    expect: { viewMode: 'agent', activePanel: 'overview', activeNodeId: null, projId: 'proj-b', agentKey: 'proj-b:explicit', selectedTaskId: null, projectCenterRootTaskId: null, navEpoch: 6 },
+  },
+  {
+    name: 'switch_center_tab switches overview -> members/graph/board WITHOUT bumping navEpoch or clearing messages (zero Session reload)',
+    init: { viewMode: 'agent', activePanel: 'overview', agentKey: 'proj-a:explicit', projId: 'proj-a', selectedTaskId: 't-keep', messages: [{ seq: 1 }, { seq: 2 }], navEpoch: 7, panelEpoch: 2, projectCenterRootTaskId: null, expandedProjIds: new Set() },
+    action: 'switch_center_tab',
+    payload: { panelKind: 'members', rootTaskId: 'root-42' },
+    expectOk: true,
+    expect: { viewMode: 'agent', activePanel: 'members', agentKey: 'proj-a:explicit', projId: 'proj-a', selectedTaskId: 't-keep', projectCenterRootTaskId: 'root-42', navEpoch: 7, panelEpoch: 3 },
   },
   {
     name: 'unknown nav action is strictly Fail-Closed (false)',
@@ -93,14 +105,18 @@ for (const row of NAV_MATRIX) {
 }
 assert.ok(Object.keys(UI_NAV_ACTION_TABLE).length >= 5);
 
-// Table 2: resolveUiViewShell + resolveSessionSurface + resolveLiveZoneDefaultOpen + resolveActiveModuleLoadSpec Matrices
+// Table 2: resolveUiViewShell + resolveProjectCenterTabBar + resolveSessionSurface + resolveLiveZoneDefaultOpen + resolveActiveModuleLoadSpec Matrices
 const SHELL_MATRIX = [
-  { input: { viewMode: 'agent', activePanel: null, agentRole: 'explicit' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: true, showReadonlyBar: false } },
-  { input: { viewMode: 'agent', activePanel: null, agentRole: 'auditor' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: true, showReadonlyBar: false } },
-  { input: { viewMode: 'agent', activePanel: null, agentRole: 'implicit' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: false, showReadonlyBar: true } },
-  { input: { viewMode: 'agent', activePanel: null, agentRole: '' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: false, showReadonlyBar: false } },
-  { input: { viewMode: 'agent', activePanel: 'board', agentRole: 'implicit' }, expect: { shell: 'tab_panel', showAgentSession: false, showTabPanel: true, showComposer: false } },
-  { input: { viewMode: 'task', activePanel: null, agentRole: 'implicit' }, expect: { shell: 'overview', showOverview: true, showAgentSession: false, showTabPanel: false } },
+  { input: { viewMode: 'agent', activePanel: null, agentRole: 'explicit' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showSplitResizer: false, showComposer: true, showReadonlyBar: false } },
+  { input: { viewMode: 'agent', activePanel: null, agentRole: 'auditor' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showSplitResizer: false, showComposer: true, showReadonlyBar: false } },
+  { input: { viewMode: 'agent', activePanel: null, agentRole: 'implicit' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showSplitResizer: false, showComposer: false, showReadonlyBar: true } },
+  { input: { viewMode: 'agent', activePanel: null, agentRole: '' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showSplitResizer: false, showComposer: false, showReadonlyBar: false } },
+  { input: { viewMode: 'agent', activePanel: 'overview', agentRole: 'explicit', isMobile: false, centerExpanded: false }, expect: { shell: 'split_pane', showAgentSession: true, showTabPanel: true, showSplitResizer: true, showComposer: true, showReadonlyBar: false } },
+  { input: { viewMode: 'agent', activePanel: 'board', agentRole: 'implicit', isMobile: false, centerExpanded: false }, expect: { shell: 'split_pane', showAgentSession: true, showTabPanel: true, showSplitResizer: true, showComposer: false, showReadonlyBar: true } },
+  { input: { viewMode: 'agent', activePanel: 'members', agentRole: 'explicit', isMobile: false, centerExpanded: true }, expect: { shell: 'tab_panel_expanded', showAgentSession: false, showTabPanel: true, showSplitResizer: false, showComposer: false } },
+  { input: { viewMode: 'agent', activePanel: 'graph', agentRole: 'explicit', isMobile: true, mobilePane: 'center' }, expect: { shell: 'mobile_center', showAgentSession: false, showTabPanel: true, showSplitResizer: false, showComposer: false } },
+  { input: { viewMode: 'agent', activePanel: 'overview', agentRole: 'explicit', isMobile: true, mobilePane: 'session' }, expect: { shell: 'mobile_session', showAgentSession: true, showTabPanel: false, showSplitResizer: false, showComposer: true } },
+  { input: { viewMode: 'task', activePanel: null, agentRole: 'implicit' }, expect: { shell: 'overview', showOverview: true, showAgentSession: false, showTabPanel: false, showSplitResizer: false } },
 ];
 
 for (const row of SHELL_MATRIX) {
@@ -108,6 +124,50 @@ for (const row of SHELL_MATRIX) {
   for (const [k, v] of Object.entries(row.expect)) {
     assert.equal(out[k], v, `shell(${JSON.stringify(row.input)}).${k}`);
   }
+}
+
+// Desktop Project Center tab bar: all 9 tabs visible inline, ZERO More dropdown
+assert.equal(PROJECT_CENTER_TAB_TABLE.length, 9);
+const desktopTabs = resolveProjectCenterTabBar({ isMobile: false, activePanel: 'design' });
+assert.equal(desktopTabs.layout, 'desktop_full');
+assert.equal(desktopTabs.showMoreMenu, false);
+assert.equal(desktopTabs.visibleTabs.length, 9);
+assert.equal(desktopTabs.moreTabs.length, 0);
+assert.deepEqual(
+  desktopTabs.visibleTabs.map((t) => t.id),
+  ['overview', 'board', 'members', 'graph', 'design', 'bugs', 'tickets', 'patrol', 'browser'],
+);
+
+// Mobile Project Center tab bar: primary 4 visible + secondary 5 collapsed into More menu
+const mobileTabsPrimary = resolveProjectCenterTabBar({ isMobile: true, activePanel: 'overview' });
+assert.equal(mobileTabsPrimary.layout, 'mobile_more');
+assert.equal(mobileTabsPrimary.showMoreMenu, true);
+assert.deepEqual(mobileTabsPrimary.visibleTabs.map((t) => t.id), ['overview', 'board', 'members', 'graph']);
+assert.deepEqual(mobileTabsPrimary.moreTabs.map((t) => t.id), ['design', 'bugs', 'tickets', 'patrol', 'browser']);
+assert.equal(mobileTabsPrimary.activeInMore, false);
+
+const mobileTabsSecondary = resolveProjectCenterTabBar({ isMobile: true, activePanel: 'design' });
+assert.equal(mobileTabsSecondary.activeInMore, true);
+assert.equal(mobileTabsSecondary.activeMoreLabel, 'Design');
+
+// Zero Session reload verification: switch_center_tab preserves messages and navEpoch
+{
+  const liveSessionState = {
+    viewMode: 'agent',
+    activePanel: 'overview',
+    projId: 'proj-a',
+    agentKey: 'proj-a:explicit',
+    navEpoch: 4,
+    panelEpoch: 1,
+    messages: [{ seq: 1, data: { content: 'keep me' } }],
+    mobileActivePane: 'center',
+    mobileMoreMenuOpen: true,
+  };
+  applyUiNavTransition(liveSessionState, 'switch_center_tab', { panelKind: 'graph' });
+  assert.equal(liveSessionState.navEpoch, 4, 'switching Project Center tabs must not bump navEpoch');
+  assert.equal(liveSessionState.panelEpoch, 2, 'switching Project Center tabs must bump panelEpoch for stale fetch fencing');
+  assert.equal(liveSessionState.messages.length, 1, 'switching Project Center tabs must preserve existing Session messages');
+  assert.equal(liveSessionState.mobileMoreMenuOpen, false, 'switching tabs closes mobile More dropdown');
 }
 
 assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showTopDockBar, true);
@@ -121,7 +181,8 @@ assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, isNarrow: false }), t
 
 assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'global-dashboard', activePanel: 'board' }).includeCompletedSlice, false);
 assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'agent', activePanel: 'board' }).includeCompletedSlice, true);
-assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'agent', activePanel: 'design' }).fetchChatHistory, false);
+assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'agent', activePanel: 'overview' }).fetchChatHistory, true);
+assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'agent', activePanel: 'design' }).fetchChatHistory, true);
 assert.equal(resolveActiveModuleLoadSpec({ viewMode: 'agent', activePanel: null }).fetchChatHistory, true);
 
 // Table 3: resolveImplicitSessionFocus Matrix
@@ -247,7 +308,7 @@ await samplePhase({ target: { closest: () => null } }, () => { calledNext = true
 assert.equal(calledNext, true, 'unmatched selector must delegate to next()');
 
 for (const method of [
-  'execOp', 'execQuery', 'approveMemory', 'removeMemory', 'reviseMemory', 'reviewMemory',
+  'execOp', 'execQuery', 'getProjectCenter', 'approveMemory', 'removeMemory', 'reviseMemory', 'reviewMemory',
   'archiveTask', 'stopTask', 'resumeTask', 'reopenBug', 'updateBug', 'createDesign',
   'stopDesign', 'finalizeDesign', 'getMemoryStored', 'getMemoryReconcile', 'listDesigns',
   'getQqbotStatus', 'listPatrolJobs', 'getSecurityVault',
@@ -257,7 +318,7 @@ for (const method of [
 console.log('PASS: dom-action-table + declarative apiClient table assertions');
 
 // Table 6: Slow-Network Cross-Project Isolation, ABA Epoch Fencing, Evicted Task Tracking & SSE Route Hydration
-assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 12, 'all 12 navigation actions must be table-driven');
+assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 13, 'all 13 navigation actions must be table-driven');
 {
   const tasksById = new Map([
     ['ta-1', { taskId: 'ta-1', projectId: 'proj-a', agentKey: 'proj-a:explicit', status: 'running' }],
@@ -363,10 +424,110 @@ assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 12, 'all 12 navigation act
       runtimeEvents: [
         { event: 'custom.synthetic_event', uiDeltaAction: 'refresh_chat', uiWindowEvent: 'ha:custom-evt' },
       ],
+      projectCenterTabs: [
+        { id: 'overview', label: 'Overview', group: 'primary', mobilePrimary: true, default: true },
+        { id: 'board', label: 'Board', group: 'primary', mobilePrimary: true, default: false },
+        { id: 'members', label: 'Members', group: 'primary', mobilePrimary: true, default: false },
+        { id: 'graph', label: 'Graph', group: 'primary', mobilePrimary: true, default: false },
+        { id: 'design', label: 'Design', group: 'secondary', mobilePrimary: false, default: false },
+      ],
+      memberBusinessStatuses: { executing: { label: '执行中' } },
+      memberRuntimeStatuses: { released: { label: '已释放' } },
     }),
     true,
   );
   assert.equal(resolveSseDeltaAction('custom.synthetic_event'), 'refresh_chat');
   assert.equal(resolveSseWindowEvent('custom.synthetic_event'), 'ha:custom-evt');
+  assert.equal(getProjectCenterTabs().length, 5);
+  assert.equal(getMemberStatusSchemas().memberBusinessStatuses?.executing?.label, '执行中');
+  assert.equal(getMemberStatusSchemas().memberRuntimeStatuses?.released?.label, '已释放');
 }
-console.log('PASS: slow-network isolation, ABA epoch fencing, evicted task tracking & SSE hydration assertions');
+
+// Table 7: Project Center Overview renderer (`renderProjectCenterOverview`) behavioral contract
+{
+  const { renderProjectCenterOverview } = await import('../../docs/ui/views/project-overview.js');
+  const makeFakeContainer = () => ({
+    dataset: {},
+    innerHTML: '',
+    scrollTop: 0,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+
+  // Loading state
+  const loadEl = makeFakeContainer();
+  renderProjectCenterOverview(loadEl, { proj: { id: 'proj-x', name: 'Demo' }, loading: true });
+  assert.match(loadEl.innerHTML, /正在加载项目总览/);
+
+  // Explicit error state (never fake progress or fake needsAttention)
+  const errEl = makeFakeContainer();
+  renderProjectCenterOverview(errEl, { proj: { id: 'proj-x', name: 'Demo' }, error: 'backend unavailable' });
+  assert.match(errEl.innerHTML, /加载项目总览失败：backend unavailable/);
+  assert.doesNotMatch(errEl.innerHTML, /data-pc-section="needs-attention"/);
+
+  // Real center.overview with empty needsAttention -> Needs Attention section MUST NOT render
+  const emptyAttnEl = makeFakeContainer();
+  renderProjectCenterOverview(emptyAttnEl, {
+    proj: { id: 'proj-x', name: 'Demo', cwd: '/repo/demo' },
+    center: {
+      projectId: 'proj-x',
+      projectName: 'Demo',
+      overview: {
+        goal: { title: '交付项目中心', currentStage: '阶段 1', source: 'requirements_file', requirementsPath: '/repo/demo/REQ.md' },
+        kpis: { inProgress: 2, pendingReview: 1, waiting: 1, needsAttention: 0 },
+        executingNow: [
+          { taskId: 't-run-1', title: '实现总览壳层', owner: 'proj-x:worker-1', ownerRole: 'worker', currentStep: '正在更新路由表', updatedAt: '2026-12-13T10:00:00Z' },
+        ],
+        workGoals: [
+          { rootTaskId: 'root-1', title: 'Phase 1A Shell', leader: 'proj-x:implicit', doneNodes: 3, totalNodes: 5, currentSummary: '3/5 节点完成', inProgressCount: 1, pendingReviewCount: 1, waitingCount: 0, availableOperations: [] },
+        ],
+        needsAttention: [],
+        recentDeliverables: [
+          { taskId: 'd-1', title: '交付 1', deliveryOutcome: 'verified_delivered', reportPath: '/repo/demo/r1.md', summary: '摘要 1', completedAt: '2026-12-13T09:00:00Z', fullContentAvailable: true },
+          { taskId: 'd-2', title: '交付 2', deliveryOutcome: 'verified_delivered', reportPath: null, summary: '摘要 2', completedAt: '2026-12-13T08:00:00Z', fullContentAvailable: true },
+          { taskId: 'd-3', title: '交付 3', deliveryOutcome: 'verified_delivered', reportPath: null, summary: '摘要 3', completedAt: '2026-12-13T07:00:00Z', fullContentAvailable: true },
+          { taskId: 'd-4', title: '历史交付 4', deliveryOutcome: 'verified_delivered', reportPath: null, summary: '摘要 4', completedAt: '2026-12-13T06:00:00Z', fullContentAvailable: true },
+        ],
+      },
+    },
+  });
+  assert.match(emptyAttnEl.innerHTML, /交付项目中心/);
+  assert.match(emptyAttnEl.innerHTML, /查看项目需求 →/);
+  assert.match(emptyAttnEl.innerHTML, /3 \/ 5/);
+  assert.match(emptyAttnEl.innerHTML, /data-pc-open-goal-board="root-1"/);
+  assert.doesNotMatch(emptyAttnEl.innerHTML, /data-pc-section="needs-attention"/, 'empty needsAttention must not render Needs Attention section');
+  assert.match(emptyAttnEl.innerHTML, /pc-deliverable-history/, 'more than 3 deliverables must collapse older history');
+
+  // Non-empty needsAttention -> renders section with exact kind, question, source task
+  const withAttnEl = makeFakeContainer();
+  renderProjectCenterOverview(withAttnEl, {
+    proj: { id: 'proj-x', name: 'Demo' },
+    center: {
+      projectId: 'proj-x',
+      projectName: 'Demo',
+      overview: {
+        goal: { title: '交付项目中心', currentStage: '等待确认', source: 'active_root_task', requirementsPath: null },
+        kpis: { inProgress: 1, pendingReview: 0, waiting: 1, needsAttention: 1 },
+        executingNow: [],
+        workGoals: [],
+        needsAttention: [
+          {
+            kind: 'ask_user',
+            id: 'ask-1',
+            title: '确认配色方案',
+            question: '是否保留当前深色主题？',
+            sourceTaskId: 't-ask-1',
+            initiator: 'proj-x:explicit',
+            targetRoute: { view: 'session', panel: null, agentKey: 'proj-x:explicit', taskId: 't-ask-1', designId: null },
+          },
+        ],
+        recentDeliverables: [],
+      },
+    },
+  });
+  assert.match(withAttnEl.innerHTML, /data-pc-section="needs-attention"/);
+  assert.match(withAttnEl.innerHTML, /需要你回复/);
+  assert.match(withAttnEl.innerHTML, /是否保留当前深色主题？/);
+  assert.match(withAttnEl.innerHTML, /t-ask-1/);
+}
+console.log('PASS: slow-network isolation, ABA epoch fencing, evicted task tracking, SSE hydration & Overview projection assertions');

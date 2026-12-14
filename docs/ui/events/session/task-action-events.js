@@ -266,7 +266,7 @@ export function registerPanelControls({ openPanel, closePanel }) {
   for (const [id, fn] of PANEL_BTN_TABLE) document.getElementById(id)?.addEventListener('click', fn);
 }
 
-export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll, openPanel, closePanel }) {
+export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll, openPanel, closePanel, syncSplitShell, syncTabBar }) {
   toggleRuntimeBtn?.addEventListener('click', async () => {
     const { proj, agent } = findCurrentSelection();
     if (state.viewMode === 'project' && proj) {
@@ -284,8 +284,71 @@ export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll,
     await apiClient.setAgentRuntime(agent.key, !agent.live);
     await refreshAll();
   });
-  for (const b of document.querySelectorAll('.tool-tab')) {
-    b.addEventListener('click', () => (b.dataset.panel === 'session' ? closePanel() : void openPanel(b.dataset.panel)));
+
+  const switchCenterTabZeroReload = (panelKind) => {
+    if (!panelKind) return;
+    if (panelKind === 'session') {
+      closePanel();
+      return;
+    }
+    applyUiNavTransition(state, 'switch_center_tab', {
+      panelKind,
+      mobilePane: 'center',
+    });
+    void openPanel(panelKind);
+  };
+
+  for (const b of document.querySelectorAll('.tool-tab[data-panel]')) {
+    b.addEventListener('click', () => switchCenterTabZeroReload(b.dataset.panel));
+  }
+
+  document.getElementById('open-project-center-btn')?.addEventListener('click', () => {
+    switchCenterTabZeroReload('overview');
+  });
+
+  document.getElementById('pc-expand-btn')?.addEventListener('click', () => {
+    state.projectCenterExpanded = !state.projectCenterExpanded;
+    if (state.projectCenterExpanded && !state.activePanel) {
+      state.activePanel = 'overview';
+    }
+    const panelEl = document.getElementById('agent-tab-panel');
+    if (panelEl && state.projectCenterExpanded) panelEl.style.width = '';
+    void syncSplitShell?.();
+  });
+
+  const moreBtn = document.getElementById('pc-more-btn');
+  const moreMenu = document.getElementById('pc-more-menu');
+  moreBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    state.mobileMoreMenuOpen = !state.mobileMoreMenuOpen;
+    void syncTabBar?.();
+  });
+  moreMenu?.addEventListener('click', (ev) => {
+    const item = ev.target?.closest?.('[data-panel-more]');
+    if (!item) return;
+    ev.stopPropagation();
+    const targetPanel = item.getAttribute('data-panel-more');
+    state.mobileMoreMenuOpen = false;
+    switchCenterTabZeroReload(targetPanel);
+  });
+  document.addEventListener('click', (ev) => {
+    if (!state.mobileMoreMenuOpen) return;
+    if (ev.target?.closest?.('#pc-more-wrap')) return;
+    state.mobileMoreMenuOpen = false;
+    void syncTabBar?.();
+  });
+
+  for (const btn of document.querySelectorAll('#mobile-pane-switcher [data-mobile-pane]')) {
+    btn.addEventListener('click', () => {
+      const targetPane = btn.getAttribute('data-mobile-pane') === 'session' ? 'session' : 'center';
+      state.mobileActivePane = targetPane;
+      state.mobileMoreMenuOpen = false;
+      if (targetPane === 'center' && !state.activePanel) {
+        switchCenterTabZeroReload('overview');
+        return;
+      }
+      void syncSplitShell?.();
+    });
   }
 }
 

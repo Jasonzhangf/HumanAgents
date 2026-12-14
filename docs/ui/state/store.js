@@ -3,7 +3,18 @@
  * Exports state, MAIN_TAB_PANELS, findCurrentSelection, and project lookup helpers.
  */
 
-export const MAIN_TAB_PANELS = new Set(['board', 'tickets', 'design', 'inbox', 'patrol', 'bugs', 'browser']);
+export const MAIN_TAB_PANELS = new Set([
+  'overview',
+  'board',
+  'members',
+  'graph',
+  'design',
+  'bugs',
+  'tickets',
+  'patrol',
+  'browser',
+  'inbox',
+]);
 
 // @table:ui object=UiStore kind=store_schema module=ui
 export const UI_STORE_SCHEMA_TABLE = Object.freeze([
@@ -16,6 +27,10 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'tasksVersion', group: 'domain', createDefault: () => 0 },
   { key: 'authoritativeProjection', group: 'domain', createDefault: () => null },
   { key: 'designsByProject', group: 'domain', createDefault: () => new Map() },
+  { key: 'projectCenterCache', group: 'domain', createDefault: () => new Map() },
+  { key: 'projectCenterTabs', group: 'domain', createDefault: () => null },
+  { key: 'memberBusinessStatuses', group: 'domain', createDefault: () => null },
+  { key: 'memberRuntimeStatuses', group: 'domain', createDefault: () => null },
 
   // Navigation, scope & view routing
   { key: 'viewMode', group: 'navigation', createDefault: () => 'agent' }, // 'project' | 'agent' | 'history' | 'memory-approvals' | 'global-dashboard'
@@ -23,6 +38,7 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'projId', group: 'navigation', createDefault: () => null },
   { key: 'agentKey', group: 'navigation', createDefault: () => null },
   { key: 'navEpoch', group: 'navigation', createDefault: () => 0 },
+  { key: 'panelEpoch', group: 'navigation', createDefault: () => 0 },
   { key: 'navStack', group: 'navigation', createDefault: () => [] },
   { key: 'historyScope', group: 'navigation', createDefault: () => null },
   { key: 'expandedProjIds', group: 'navigation', createDefault: () => new Set() },
@@ -30,7 +46,11 @@ export const UI_STORE_SCHEMA_TABLE = Object.freeze([
   { key: 'pinnedWorkspaceIds', group: 'navigation', createDefault: () => null },
 
   // Active panel, task focus & session timeline UI state
-  { key: 'activePanel', group: 'session', createDefault: () => 'board' },
+  { key: 'activePanel', group: 'session', createDefault: () => 'overview' },
+  { key: 'projectCenterRootTaskId', group: 'session', createDefault: () => null },
+  { key: 'projectCenterExpanded', group: 'session', createDefault: () => false },
+  { key: 'mobileActivePane', group: 'session', createDefault: () => 'center' }, // 'session' | 'center'
+  { key: 'mobileMoreMenuOpen', group: 'session', createDefault: () => false },
   { key: 'activeDesignId', group: 'session', createDefault: () => null },
   { key: 'activeDocPreview', group: 'session', createDefault: () => null },
   { key: 'selectedTaskId', group: 'session', createDefault: () => null },

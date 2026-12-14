@@ -69,9 +69,28 @@ try {
   });
 
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-  await page.locator('#agent-tab-panel:not(.hidden) .board-hero-bar').waitFor();
+  await page.locator('#agent-tab-panel:not(.hidden) .pc-overview').waitFor();
+  const splitEntry = await page.evaluate(() => {
+    const sessionEl = document.getElementById('agent-session');
+    if (sessionEl) sessionEl.dataset.pcZeroReloadToken = 'keep-session-dom';
+    return {
+      overviewTabActive: Boolean(document.querySelector('button.tool-tab.active[data-panel="overview"]')),
+      tabPanelVisible: Boolean(document.querySelector('#agent-tab-panel:not(.hidden)')),
+      sessionVisible: Boolean(document.querySelector('#agent-session:not(.hidden)')),
+    };
+  });
+  assert.equal(splitEntry.overviewTabActive, true, 'Overview tab must be active on initial desktop entry');
+  assert.equal(splitEntry.tabPanelVisible, true, 'Project Center panel must be visible on initial entry');
+  assert.equal(splitEntry.sessionVisible, true, 'Chat Session must stay visible alongside Project Center on desktop');
+
   await page.locator('button.tool-tab[data-panel="design"]').click();
   await page.locator('.design-session-item[data-design-id="fixture-design-one"]').waitFor();
+  const sessionPreserved = await page.evaluate(() => ({
+    sameNodeToken: document.getElementById('agent-session')?.dataset.pcZeroReloadToken === 'keep-session-dom',
+    sessionStillVisible: Boolean(document.querySelector('#agent-session:not(.hidden)')),
+  }));
+  assert.equal(sessionPreserved.sameNodeToken, true, 'switching Project Center tabs must not reload #agent-session');
+  assert.equal(sessionPreserved.sessionStillVisible, true, 'Session remains visible side-by-side when opening Design');
 
   const globalQuery = listRequests.at(-1);
   assert.ok(globalQuery, 'opening the global Design view must query the design list');

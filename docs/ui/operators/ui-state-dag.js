@@ -52,6 +52,14 @@ export const UI_STATE_DELTA_DAG_TABLE = Object.freeze({
     recomputesDerivedTasks: true,
     dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
   }),
+  panel_tab_switch: Object.freeze({
+    recomputesDerivedTasks: false,
+    dirtyRegions: Object.freeze(['panel']),
+  }),
+  project_center_sync: Object.freeze({
+    updatesProjectCenter: true,
+    dirtyRegions: Object.freeze(['panel']),
+  }),
 });
 
 function ensureTasksById(stateObj) {
@@ -169,8 +177,18 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
     Object.assign(stateObj, payload);
   }
 
+  if (rule.updatesProjectCenter && payload && payload.cacheKey) {
+    if (!(stateObj.projectCenterCache instanceof Map)) {
+      stateObj.projectCenterCache = new Map();
+    }
+    stateObj.projectCenterCache.set(payload.cacheKey, payload.entry || null);
+  }
+
   if (tasksMutated || rule.recomputesDerivedTasks) {
     syncDerivedTaskLists(stateObj);
+    if (tasksMutated && stateObj.projectCenterCache instanceof Map) {
+      stateObj.projectCenterCache.clear();
+    }
   }
 
   return {

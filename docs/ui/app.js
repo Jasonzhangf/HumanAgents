@@ -17,7 +17,6 @@ import { configureRemoteAuthModal } from './operators/remote-auth-guard.js';
 import {
   applyUiNavTransition,
   hydrateUiRoutesFromBackend,
-  resolveUiViewShell,
   resolveOverviewViewRoute,
 } from './operators/ui-route-table.js';
 import { createSingleExitRenderer } from './operators/ui-state-dag.js';
@@ -30,7 +29,9 @@ import {
   refreshFocusedTaskJournalStream,
   renderChat,
   renderTaskPills,
+  syncProjectCenterTabBar,
   syncProviderSelector,
+  syncSplitShellVisibility,
 } from './views/session-view.js';
 import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
@@ -60,6 +61,9 @@ void apiClient.getUiSchema().then((schema) => {
   if (schema?.ok) {
     hydrateUiSchemaFromBackend(schema);
     hydrateUiRoutesFromBackend(schema);
+    if (Array.isArray(schema.projectCenterTabs)) state.projectCenterTabs = schema.projectCenterTabs;
+    if (schema.memberBusinessStatuses) state.memberBusinessStatuses = schema.memberBusinessStatuses;
+    if (schema.memberRuntimeStatuses) state.memberRuntimeStatuses = schema.memberRuntimeStatuses;
   }
 });
 installMobileSelectSheet();
@@ -71,7 +75,8 @@ const els = {
   headerTitleEl: $('header-title'), headerCwdEl: $('header-cwd'), livenessBadgeEl: $('liveness-badge'),
   toggleRuntimeBtn: $('toggle-runtime-btn'), debugBarEl: $('debug-bar'), debugSummaryEl: $('debug-summary'),
   debugPaneEl: $('debug-pane'), taskPillBarEl: $('task-pill-bar'), debugToggleBtn: $('debug-toggle-btn'),
-  projectOverviewEl: $('project-overview'), agentTabPanelEl: $('agent-tab-panel'), tabPanelTitleEl: $('tab-panel-title'),
+  projectOverviewEl: $('project-overview'), workspaceSplitEl: $('workspace-split'),
+  pcSplitResizerEl: $('pc-split-resizer'), agentTabPanelEl: $('agent-tab-panel'), tabPanelTitleEl: $('tab-panel-title'),
   tabPanelContentEl: $('tab-panel-content'), agentSessionEl: $('agent-session'), chatFeedEl: $('chat-feed'),
   activeTasksEl: $('active-tasks'), chatForm: $('chat-form'), chatInput: $('chat-input'),
   turboModeBtn: $('turbo-mode-btn'), sidePanelEl: $('side-panel'), panelTitleEl: $('panel-title'), panelContentEl: $('panel-content'),
@@ -83,8 +88,11 @@ function showOverviewShell(hideAgentControls = true, toggleBtnLabel = null) {
   els.toggleRuntimeBtn.classList.toggle('hidden', hideAgentControls);
   if (toggleBtnLabel) els.toggleRuntimeBtn.textContent = toggleBtnLabel;
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('hidden', hideAgentControls);
+  document.getElementById('mobile-pane-switcher')?.classList.toggle('hidden', hideAgentControls);
+  document.getElementById('open-project-center-btn')?.classList.add('hidden');
   els.debugBarEl.classList.add('hidden');
   els.debugPaneEl?.classList.add('hidden');
+  els.workspaceSplitEl?.classList.add('hidden');
   els.agentSessionEl.classList.add('hidden');
   els.agentTabPanelEl?.classList.add('hidden');
   els.projectOverviewEl.classList.remove('hidden');
@@ -122,17 +130,10 @@ function renderView() {
   }
 
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.remove('hidden');
+  document.getElementById('mobile-pane-switcher')?.classList.remove('hidden');
   els.toggleRuntimeBtn.classList.add('hidden');
-  els.projectOverviewEl.classList.add('hidden');
-
-  const shell = resolveUiViewShell({
-    viewMode: state.viewMode,
-    activePanel: state.activePanel,
-    agentRole: agent?.role || '',
-  });
-  els.agentTabPanelEl?.classList.toggle('hidden', !shell.showTabPanel);
-  els.agentSessionEl.classList.toggle('hidden', !shell.showAgentSession);
-  const isUserInputAllowed = shell.showComposer;
+  const shell = syncSplitShellVisibility(els);
+  const isUserInputAllowed = Boolean(shell?.showComposer);
   const hasRunning = isUserInputAllowed && state.tasks.some((t) => isTaskActiveRun(t) || isTaskWaiting(t));
   document.getElementById('steer-btn')?.classList.toggle('hidden', !hasRunning);
   const busyBtn = document.getElementById('busy-input-mode-btn');
@@ -141,15 +142,13 @@ function renderView() {
     busyBtn.textContent = isSteer ? '直转 Steer' : '排队 Q';
     busyBtn.classList.toggle('active-mode', isSteer);
   }
-  els.chatForm?.classList.toggle('hidden', !shell.showComposer);
   const roBar = document.getElementById('non-explicit-readonly-bar');
-  roBar?.classList.toggle('hidden', !shell.showReadonlyBar);
 
   if (agent) {
     const scopeLabel = state.scopeType === 'global'
       ? (proj?.name || '全局总控处理中心')
       : (ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, ''));
-    els.headerTitleEl.textContent = state.activePanel === 'board' ? `${scopeLabel} · Board` : `${scopeLabel} / ${agent.name}`;
+    els.headerTitleEl.textContent = `${scopeLabel} / ${agent.name}`;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces, state.authoritativeProjection);
     const agentStatus = selectAgentStatus(statusSnap, agent);
@@ -175,13 +174,19 @@ function renderView() {
     }
   }
   els.debugBarEl.classList.toggle('hidden', !state.debug);
-  els.debugPaneEl?.classList.toggle('hidden', !state.debug || state.activePanel === 'trace' || state.activePanel === 'context' || state.activePanel === 'comm');
+  const hideDebugForSplit = shell.showTabPanel && window.innerWidth < 1680;
+  const hideDebugForOverlay = Boolean(els.sidePanelEl && !els.sidePanelEl.classList.contains('hidden'));
+  els.debugPaneEl?.classList.toggle(
+    'hidden',
+    !state.debug || hideDebugForSplit || hideDebugForOverlay || state.activePanel === 'trace' || state.activePanel === 'context' || state.activePanel === 'comm',
+  );
+  document.getElementById('debug-resizer')?.classList.toggle('hidden', Boolean(els.debugPaneEl?.classList.contains('hidden')));
   els.debugPaneEl?.classList.toggle('collapsed', Boolean(state.debugCollapsed));
   if (els.debugToggleBtn) els.debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
   syncProviderSelector();
   renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl });
   renderTaskPills(els.taskPillBarEl);
-  if (state.debug && agent && window.innerWidth > 960) {
+  if (state.debug && agent && window.innerWidth > 960 && !els.debugPaneEl?.classList.contains('hidden')) {
     void lazyRenderDebugPane(els.debugPaneEl, agent, state.selectedTaskId);
   }
 }
@@ -230,7 +235,23 @@ registerDomEvents({
   renderTaskPills: () => renderTaskPills(els.taskPillBarEl),
   openPanel: (kind, taskId) => lazyOpenPanel(kind, taskId, els),
   closePanel: () => lazyClosePanel(els),
+  syncSplitShell: () => syncSplitShellVisibility(els),
+  syncTabBar: () => syncProjectCenterTabBar(state.activePanel),
 });
+
+window.addEventListener('ha:request-session-refresh', () => {
+  void appRenderer.schedule(['sidebar', 'main'], { immediate: true });
+  void runtimeSync.refreshAll({ includeBackgroundShards: false });
+});
+
+let splitResizeRaf = 0;
+window.addEventListener('resize', () => {
+  if (splitResizeRaf) cancelAnimationFrame(splitResizeRaf);
+  splitResizeRaf = requestAnimationFrame(() => {
+    splitResizeRaf = 0;
+    if (state.viewMode === 'agent') syncSplitShellVisibility(els);
+  });
+}, { passive: true });
 
 document.addEventListener('click', (ev) => {
   const clampEl = ev.target?.closest?.('.card-clamp-2');

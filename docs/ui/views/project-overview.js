@@ -1,220 +1,250 @@
 /**
- * Views layer: sole owner of project overview summary presentation.
- * Exports renderProjectOverview for project navigation and inspector views.
+ * Views layer: sole owner of Project Center Overview presentation.
+ * Strictly consumes `center.overview` from `GET /api/projects/{project_id}/center`
+ * without fabricating progress percentages or synthetic needs-attention items.
  */
 
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
-import { esc, formatOwnerLabel, buildTaskHierarchy, computeProjectStats } from '../operators/task-tree.js';
-import { formatTaskTrackingBadge } from '../components/status-badge.js';
-import { isHumanApprovalRequired } from '../operators/status-selector.js';
-import {
-  isTaskActiveRun,
-  isTaskLiveOrReview,
-  isTaskReopenable,
-  isTaskSucceeded,
-  isTaskWaitingOrBlocked,
-  isTaskFailed,
-  resolveTaskPriorityHint,
-} from '../operators/op-table.js';
+import { esc, formatOwnerLabel, formatTimelineTime } from '../operators/task-tree.js';
+import { withPreservedScroll } from '../operators/scroll-preserve.js';
 
-function cleanOneLine(raw, maxLen = 110) {
-  const firstLine = String(raw || '')
-    .replace(/\r/g, '')
-    .split('\n')
-    .map((l) => l.trim())
-    .find(Boolean) || '';
-  const compact = firstLine.replace(/\s+/g, ' ');
-  return compact.length > maxLen ? `${compact.slice(0, maxLen)}…` : compact;
-}
+// @table:ui object=OverviewRoleLabel kind=overview_role_labels module=project_overview
+export const OWNER_ROLE_LABEL_TABLE = Object.freeze({
+  ceo: '全局总控',
+  explicit: '项目经理',
+  implicit: '执行 Leader',
+  worker: 'Worker',
+  reviewer: 'Reviewer',
+  planner: 'Planner',
+  patrol: '巡检',
+  auditor: '深度审计',
+});
 
-function classifyBugSeverity(text, status = '') {
-  const s = String(text || '');
-  const statusHint = resolveTaskPriorityHint(status);
-  if (/\bP0\b|严重|致命|阻断|crash|panic|死锁|阻塞/i.test(s) || statusHint === 'P0') return 'P0';
-  if (/\bP1\b|失败|异常|error|bug|回归/i.test(s) || statusHint === 'P1') return 'P1';
-  return 'P2';
-}
+// @table:ui object=OverviewAttentionKind kind=overview_attention_kinds module=project_overview
+export const ATTENTION_KIND_META_TABLE = Object.freeze({
+  ask_user: Object.freeze({ label: '需要你回复', actionLabel: '前往回复 →' }),
+  approval: Object.freeze({ label: '待人工审批', actionLabel: '前往审批 →' }),
+  design_paused_for_human: Object.freeze({ label: '设计方案待裁决', actionLabel: '查看设计 →' }),
+});
 
-function parseTaskTimeMs(iso) {
-  const ms = Date.parse(String(iso || ''));
-  return Number.isFinite(ms) ? ms : 0;
-}
+// @table:ui object=OverviewGoalSource kind=overview_goal_sources module=project_overview
+export const GOAL_SOURCE_LABEL_TABLE = Object.freeze({
+  requirements_file: '项目需求文档',
+  active_root_task: '当前活跃目标',
+  project_workspace: '项目工作区',
+});
 
-function formatWindowTime(iso, isToday) {
-  const ms = parseTaskTimeMs(iso);
-  if (!ms) return '--:--';
-  const d = new Date(ms);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  if (isToday) return `${hh}:${mm}`;
-  const mo = String(d.getMonth() + 1).padStart(2, '0');
-  const da = String(d.getDate()).padStart(2, '0');
-  return `${mo}-${da} ${hh}:${mm}`;
-}
+// @table:ui object=OverviewDeliveryOutcome kind=overview_delivery_outcomes module=project_overview
+export const DELIVERY_OUTCOME_LABEL_TABLE = Object.freeze({
+  verified_delivered: '已审查交付',
+  executed_pending_review: '待审查',
+  plan_proposed: '方案已提出',
+  investigated_only: '已完成调研',
+  handed_off: '已移交',
+  rejected: '已打回',
+});
 
-function filterTasksByWindow(tasks, windowKey) {
-  const now = new Date();
-  const cutoffMs = windowKey === '7d'
-    ? now.getTime() - (7 * 24 * 60 * 60 * 1000)
-    : new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  return tasks
-    .filter((tk) => {
-      const createdMs = parseTaskTimeMs(tk.createdAt);
-      const updatedMs = parseTaskTimeMs(tk.updatedAt);
-      if (createdMs >= cutoffMs || updatedMs >= cutoffMs) return true;
-      return windowKey === 'today' && !tk.archived && ACTIVE_TASK_STATUSES.has(tk.status);
-    })
-    .sort((a, b) => {
-      const ta = Math.max(parseTaskTimeMs(a.updatedAt), parseTaskTimeMs(a.createdAt));
-      const tb = Math.max(parseTaskTimeMs(b.updatedAt), parseTaskTimeMs(b.createdAt));
-      return tb - ta;
-    });
-}
-
-let projOverviewSeq = 0;
-
-export async function renderProjectOverview(containerEl, proj) {
-  const seq = ++projOverviewSeq;
-  const sameProjMounted = Boolean(containerEl.querySelector('.dash-shell'))
-    && containerEl.dataset.overviewProjId === proj.id;
-  if (!sameProjMounted) {
-    containerEl.innerHTML = '<div class="msg system">加载项目总览...</div>';
-    containerEl.dataset.overviewProjId = proj.id;
-    delete containerEl.dataset.lastOverviewHtml;
+function resolveRoleLabel(role, owner) {
+  const key = String(role || '').trim().toLowerCase();
+  if (key && Object.prototype.hasOwnProperty.call(OWNER_ROLE_LABEL_TABLE, key)) {
+    return OWNER_ROLE_LABEL_TABLE[key];
   }
-  const prevScrollTop = sameProjMounted ? (containerEl.scrollTop || 0) : 0;
-  const [ov, bugsRes] = await Promise.all([
-    apiClient.getProjectOverview(proj.id).catch(() => ({})),
-    apiClient.listBugs({ projectId: proj.id, includeClosed: false }),
-  ]);
-  if (seq !== projOverviewSeq || state.viewMode !== 'project' || state.projId !== proj.id) {
+  return formatOwnerLabel(owner || '') || '执行者';
+}
+
+function resolveAttentionKindMeta(kind) {
+  const key = String(kind || '').trim().toLowerCase();
+  if (key && Object.prototype.hasOwnProperty.call(ATTENTION_KIND_META_TABLE, key)) {
+    return ATTENTION_KIND_META_TABLE[key];
+  }
+  return { label: kind || '需介入', actionLabel: '前往处理 →' };
+}
+
+function resolveDeliveryOutcomeLabel(outcome) {
+  const key = String(outcome || '').trim().toLowerCase();
+  if (!key) return '';
+  return DELIVERY_OUTCOME_LABEL_TABLE[key] || outcome;
+}
+
+function renderDeliverableCardHtml(item, idx, isLatest) {
+  const outcomeLabel = resolveDeliveryOutcomeLabel(item.deliveryOutcome);
+  const completedTime = formatTimelineTime(item.completedAt);
+  const hasReport = Boolean(item.reportPath);
+  const canOpenFull = Boolean(hasReport || item.fullContentAvailable || item.taskId);
+  const reportName = hasReport ? (String(item.reportPath).split('/').pop() || item.reportPath) : '';
+  return `
+    <article class="pc-item-card${canOpenFull ? ' is-clickable' : ''}" data-pc-deliverable-idx="${idx}" data-pc-deliverable-task="${esc(item.taskId || '')}" data-pc-deliverable-report="${esc(item.reportPath || '')}">
+      <div class="pc-item-row">
+        <span class="pc-item-title">${isLatest ? '★ ' : ''}${esc(item.title || item.taskId || '交付物')}</span>
+        <span class="pc-item-meta">
+          ${outcomeLabel ? `<span class="board-role-pill">${esc(outcomeLabel)}</span>` : ''}
+          ${completedTime ? `<span class="timeline-time-pill">${esc(completedTime)}</span>` : ''}
+        </span>
+      </div>
+      ${item.summary ? `<div class="pc-item-summary card-clamp-2" title="点击展开或收起全文">${esc(item.summary)}</div>` : ''}
+      <div class="pc-item-row">
+        <span class="pc-item-meta">${reportName ? `<code>${esc(reportName)}</code>` : (item.taskId ? `<code>${esc(item.taskId)}</code>` : '')}</span>
+        <span class="pc-item-meta">
+          ${hasReport ? `<button type="button" class="subtle-btn" data-pc-open-report="${esc(item.reportPath)}">查看完整报告</button>` : ''}
+          ${item.taskId ? `<button type="button" class="subtle-btn" data-pc-open-deliverable-detail="${esc(item.taskId)}">查看交付详情 →</button>` : ''}
+        </span>
+      </div>
+    </article>
+  `;
+}
+
+/**
+ * Pure renderer for `center.overview` inside the Project Center Overview tab.
+ * Never fabricates progress percentages or synthetic `needsAttention` items.
+ */
+export function renderProjectCenterOverview(containerEl, data = {}, callbacks = {}) {
+  if (!containerEl) return;
+  const {
+    center = null,
+    proj = null,
+    loading = false,
+    error = '',
+  } = data || {};
+  const {
+    openTaskDetail = null,
+    openScopedBoard = null,
+    openPanel = null,
+    openDoc = null,
+    openAgentSession = null,
+    openApprovalInbox = null,
+    refreshCenter = null,
+  } = callbacks || {};
+
+  const projectId = center?.projectId || proj?.id || state.projId || '';
+  const projectCwd = proj?.cwd || '';
+
+  if (loading && !center) {
+    containerEl.innerHTML = `
+      <div class="pc-overview" data-pc-overview-proj="${esc(projectId)}">
+        <div class="pc-loading-box" role="status" aria-live="polite">
+          <strong>正在加载项目总览...</strong>
+          <span>正在同步项目目标、执行进度、待办事项与最近交付。</span>
+        </div>
+      </div>
+    `;
     return;
   }
-  const tasks = Array.isArray(ov.tasks) ? ov.tasks : [];
-  const s = computeProjectStats(tasks, ov.stats || {});
-  const { roots: rootTrackingTasks, childrenByParent } = buildTaskHierarchy(tasks);
 
-  const defaultExplicitKey = proj.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key
-    || proj.agents?.[0]?.key
-    || '';
-
-  const resolveTaskEntryAgent = (tk) => {
-    if (isTaskWaitingOrBlocked(tk)) {
-      return tk.pendingApproval?.originInitiator || tk.proxyAgent || defaultExplicitKey || tk.agentKey || '';
-    }
-    return tk.agentKey || defaultExplicitKey || '';
-  };
-
-  const overviewWindow = containerEl.dataset.overviewWindow === '7d' ? '7d' : 'today';
-  const windowLabel = overviewWindow === '7d' ? '近 7 天' : '今日';
-  const windowTasks = filterTasksByWindow(tasks, overviewWindow);
-  const workingTasks = windowTasks.filter((tk) => isTaskLiveOrReview(tk));
-  const doneTasks = windowTasks.filter((tk) => isTaskSucceeded(tk));
-  const failedTasks = windowTasks.filter((tk) => isTaskReopenable(tk));
-
-  const renderWindowTaskRow = (tk) => {
-    const targetAgent = resolveTaskEntryAgent(tk);
-    const isWait = isTaskWaitingOrBlocked(tk);
-    const isFail = isTaskReopenable(tk);
-    const timeText = formatWindowTime(tk.updatedAt || tk.createdAt, overviewWindow === 'today');
-    const detailLine = cleanOneLine(
-      (isWait ? (tk.pendingApproval?.reason || tk.waitingQuestion || tk.blockerDiagnosis?.diagnosis) : '')
-        || (isFail ? (tk.error?.message || tk.blockerDiagnosis?.diagnosis) : '')
-        || tk.summary
-        || tk.semanticStage
-        || '',
-      100,
-    );
-    return `
-      <div class="dash-task-row${isWait ? ' is-attention' : ''}${isFail ? ' is-failed' : ''}" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(targetAgent)}" data-proj-id="${esc(proj.id)}" title="点击进入任务详情与会话">
-        <div class="dash-task-main">
-          <div class="dash-task-title-line">
-            <span class="dash-time-tag">${esc(timeText)}</span>
-            <span class="dash-task-title">${esc(cleanOneLine(tk.title, 96))}</span>
-          </div>
-          <div class="dash-task-meta">
-            <span>${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey, tk.ownerDisplayName))}</span>
-            ${detailLine ? `<span>·</span><span class="${isWait ? 'dash-task-blocker' : (isFail ? 'dash-task-err' : 'dash-task-summary')}">${esc(detailLine)}</span>` : ''}
-          </div>
-        </div>
-        <div class="dash-task-right">
-          ${formatTaskTrackingBadge(tk)}
-          <span class="dash-row-go">${isWait ? '审批 →' : '会话 →'}</span>
+  if (error && !center) {
+    containerEl.innerHTML = `
+      <div class="pc-overview" data-pc-overview-proj="${esc(projectId)}">
+        <div class="pc-error-box" role="alert">
+          <span>加载项目总览失败：${esc(error)}</span>
+          <button type="button" class="subtle-btn" data-pc-retry-overview="1">重试</button>
         </div>
       </div>
     `;
-  };
+    containerEl.querySelector('[data-pc-retry-overview]')?.addEventListener('click', () => {
+      refreshCenter?.();
+    });
+    return;
+  }
 
-  const renderWindowBucket = (title, dotClass, list, limit = 16) => {
-    if (list.length === 0) return '';
-    return `
-      <div class="dash-window-bucket">
-        <div class="dash-bucket-head">
-          <span class="dash-dot ${dotClass}"></span>
-          <span class="dash-bucket-title">${esc(title)}</span>
-          <span class="dash-bucket-count">${list.length}</span>
-        </div>
-        <div class="dash-task-list">
-          ${list.slice(0, limit).map((tk) => renderWindowTaskRow(tk)).join('')}
+  const overview = center?.overview || null;
+  if (!overview) {
+    containerEl.innerHTML = `
+      <div class="pc-overview" data-pc-overview-proj="${esc(projectId)}">
+        <div class="pc-loading-box">
+          <strong>当前项目暂无总览投影数据</strong>
+          <span>等待后端返回项目中心数据，或点击刷新重试。</span>
+          <div><button type="button" class="subtle-btn" data-pc-retry-overview="1">刷新总览</button></div>
         </div>
       </div>
     `;
-  };
+    containerEl.querySelector('[data-pc-retry-overview]')?.addEventListener('click', () => {
+      refreshCenter?.();
+    });
+    return;
+  }
 
-  const windowOverviewHtml = `
-    <div class="dash-window-summary">
-      <span class="dash-summary-pill">部署 ${windowTasks.length}</span>
-      <span class="dash-summary-pill is-working">进行中 ${workingTasks.length}</span>
-      <span class="dash-summary-pill is-done">已完成 ${doneTasks.length}</span>
-      <span class="dash-summary-pill${failedTasks.length > 0 ? ' is-failed' : ''}">失败 / 停止 ${failedTasks.length}</span>
-    </div>
-    ${windowTasks.length === 0
-      ? `<div class="dash-empty">${overviewWindow === '7d' ? '近 7 天暂无任务记录' : '今日暂无部署或活跃任务'}</div>`
-      : `
-        <div class="dash-window-buckets">
-          ${renderWindowBucket('进行中 · Working', 'working', workingTasks, 16)}
-          ${renderWindowBucket('已完成 · Done', 'done', doneTasks, overviewWindow === '7d' ? 20 : 14)}
-          ${renderWindowBucket('失败 / 已停止 · Failed', 'fail', failedTasks, 12)}
+  const goal = overview.goal || {};
+  const kpis = overview.kpis || {};
+  const executingNow = Array.isArray(overview.executingNow) ? overview.executingNow : [];
+  const workGoals = Array.isArray(overview.workGoals) ? overview.workGoals : [];
+  const needsAttention = Array.isArray(overview.needsAttention) ? overview.needsAttention : [];
+  const recentDeliverables = Array.isArray(overview.recentDeliverables) ? overview.recentDeliverables : [];
+
+  const inProgressCount = Number(kpis.inProgress || 0);
+  const pendingReviewCount = Number(kpis.pendingReview || 0);
+  const waitingCount = Number(kpis.waiting || 0);
+  const attentionCount = Number(kpis.needsAttention ?? needsAttention.length);
+
+  // a. Project Goal card
+  const goalTitle = goal.title || center?.projectName || proj?.name || projectId || '项目目标';
+  const goalStage = goal.currentStage || '';
+  const goalSourceLabel = GOAL_SOURCE_LABEL_TABLE[goal.source] || '';
+  const reqPath = goal.requirementsPath || '';
+  const goalCardHtml = `
+    <section class="pc-goal-card" data-pc-section="goal">
+      <div class="pc-goal-head">
+        <div>
+          <div class="pc-goal-kicker">项目目标${goalSourceLabel ? ` · ${esc(goalSourceLabel)}` : ''}</div>
+          <h4 class="pc-goal-title">${esc(goalTitle)}</h4>
         </div>
-      `}
+        ${reqPath ? `<button type="button" class="subtle-btn" data-pc-open-req="${esc(reqPath)}" title="${esc(reqPath)}">查看项目需求 →</button>` : ''}
+      </div>
+      <div class="pc-goal-meta">
+        ${goalStage ? `<span class="pc-stage-pill">当前阶段：${esc(goalStage)}</span>` : ''}
+        ${loading ? '<span class="muted">同步中…</span>' : ''}
+        ${error ? `<span style="color:#fca5a5;">刷新失败：${esc(error)}</span>` : ''}
+      </div>
+    </section>
   `;
 
-  // Waiting / Blocked tasks that genuinely require human approval or input
-  const attentionTasks = tasks
-    .filter((t) => isHumanApprovalRequired(t))
-    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-  const firstAttention = attentionTasks[0] || null;
-  const firstRunning = tasks.find((t) => !t.archived && isTaskActiveRun(t)) || null;
+  // b. 4 real KPI stat chips
+  const kpiStripHtml = `
+    <div class="pc-kpi-strip" data-pc-section="kpis">
+      <button type="button" class="pc-kpi-chip${inProgressCount > 0 ? ' is-active-kpi' : ''}" data-pc-kpi-target="board">
+        <span class="pc-kpi-label">进行中</span>
+        <span class="pc-kpi-val">${esc(inProgressCount)}</span>
+      </button>
+      <button type="button" class="pc-kpi-chip" data-pc-kpi-target="board">
+        <span class="pc-kpi-label">待审查</span>
+        <span class="pc-kpi-val">${esc(pendingReviewCount)}</span>
+      </button>
+      <button type="button" class="pc-kpi-chip" data-pc-kpi-target="graph">
+        <span class="pc-kpi-label">等待中</span>
+        <span class="pc-kpi-val">${esc(waitingCount)}</span>
+      </button>
+      <button type="button" class="pc-kpi-chip${attentionCount > 0 ? ' is-attention' : ''}" data-pc-kpi-target="${attentionCount > 0 ? 'attention' : 'board'}">
+        <span class="pc-kpi-label">需介入</span>
+        <span class="pc-kpi-val">${esc(attentionCount)}</span>
+      </button>
+    </div>
+  `;
 
-  const attentionBannerHtml = attentionTasks.length > 0
+  // e. Needs Attention section (ONLY rendered when needsAttention.length > 0)
+  const attentionHtml = needsAttention.length > 0
     ? `
-      <section class="dash-attention-strip">
-        <div class="dash-strip-head">
-          <div class="dash-strip-title">
-            <span class="dash-dot warn"></span>
-            <strong>待审批 / 等待输入（${attentionTasks.length}）</strong>
-            <span class="muted">点击任意条目直接进入审批</span>
-          </div>
+      <section class="pc-section is-attention-section" id="pc-overview-attention" data-pc-section="needs-attention">
+        <div class="pc-section-head">
+          <h4 class="pc-section-title">需要你介入 <span class="pc-section-count">${needsAttention.length}</span></h4>
         </div>
-        <div class="dash-attention-list">
-          ${attentionTasks.slice(0, 6).map((tk) => {
-            const targetAgent = resolveTaskEntryAgent(tk);
-            const reason = cleanOneLine(
-              tk.pendingApproval?.reason || tk.waitingQuestion || tk.blockerDiagnosis?.diagnosis || tk.semanticStage || '等待你的确认或输入',
-              110,
-            );
+        <div class="pc-list">
+          ${needsAttention.map((item, idx) => {
+            const meta = resolveAttentionKindMeta(item.kind);
+            const initiatorLabel = item.initiator ? formatOwnerLabel(item.initiator) : '';
             return `
-              <div class="dash-attention-row" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(targetAgent)}" data-proj-id="${esc(proj.id)}" title="点击立即进入审批">
-                <div class="dash-attention-main">
-                  <span class="dash-row-title">${esc(cleanOneLine(tk.title, 96))}</span>
-                  <span class="dash-row-sub">${esc(reason)}</span>
+              <article class="pc-attention-card" data-pc-attention-idx="${idx}">
+                <div class="pc-item-row">
+                  <span class="pc-item-meta">
+                    <span class="pc-attention-kind">${esc(meta.label)}</span>
+                    <strong class="pc-item-title">${esc(item.title || item.id || '待处理事项')}</strong>
+                  </span>
+                  <button type="button" class="send-btn" data-pc-attention-open="${idx}">${esc(meta.actionLabel)}</button>
                 </div>
-                <div class="dash-attention-actions">
-                  ${formatTaskTrackingBadge(tk)}
-                  <button type="button" class="dash-cta-btn" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(targetAgent)}" data-proj-id="${esc(proj.id)}">去审批 →</button>
+                ${item.question ? `<div class="pc-attention-question">${esc(item.question)}</div>` : ''}
+                <div class="pc-item-meta">
+                  ${item.sourceTaskId ? `<span>来源任务：<code>${esc(item.sourceTaskId)}</code></span>` : ''}
+                  ${initiatorLabel ? `<span>发起方：${esc(initiatorLabel)}</span>` : ''}
                 </div>
-              </div>
+              </article>
             `;
           }).join('')}
         </div>
@@ -222,229 +252,223 @@ export async function renderProjectOverview(containerEl, proj) {
     `
     : '';
 
-  const renderTrackingItem = (tk, depth = 0, seen = new Set()) => {
-    if (seen.has(tk.taskId)) return '';
-    const nextSeen = new Set(seen);
-    nextSeen.add(tk.taskId);
-    const kids = childrenByParent.get(tk.taskId) || [];
-    const targetAgent = resolveTaskEntryAgent(tk);
-    const isWait = isTaskWaitingOrBlocked(tk);
-    const blockerText = isWait || isTaskFailed(tk)
-      ? cleanOneLine(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '', 120)
-      : '';
-    const indentPx = Math.min(depth, 3) * 18;
-    const rowHtml = `
-      <div class="dash-task-row${isWait ? ' is-attention' : ''}" style="margin-left:${indentPx}px;" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(targetAgent)}" data-proj-id="${esc(proj.id)}" title="${isWait ? '点击直接进入审批' : '点击进入任务会话'}">
-        <div class="dash-task-main">
-          <div class="dash-task-title-line">
-            ${depth > 0 ? '<span class="dash-child-arrow">↳</span>' : ''}
-            <span class="dash-task-title">${esc(cleanOneLine(tk.title, 100))}</span>
-            ${kids.length > 0 ? `<span class="board-count-pill">${kids.length} 子任务</span>` : ''}
-          </div>
-          <div class="dash-task-meta">
-            <span>负责人：${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey, tk.ownerDisplayName))}</span>
-            <span>·</span>
-            <span>${esc(tk.semanticStage || tk.status)}</span>
-            ${blockerText ? `<span>·</span><span class="dash-task-blocker">${esc(blockerText)}</span>` : ''}
-          </div>
-        </div>
-        <div class="dash-task-right">
-          ${formatTaskTrackingBadge(tk)}
-          <span class="dash-row-go">${isWait ? '审批 →' : '进入 →'}</span>
-        </div>
+  // c. Currently Executing tasks list
+  const executingHtml = `
+    <section class="pc-section" data-pc-section="executing-now">
+      <div class="pc-section-head">
+        <h4 class="pc-section-title">正在执行 <span class="pc-section-count">${executingNow.length}</span></h4>
+        <button type="button" class="subtle-btn" data-pc-nav-panel="members">查看成员 →</button>
       </div>
-    `;
-    const childrenHtml = kids.slice(0, 6).map((c) => renderTrackingItem(c, depth + 1, nextSeen)).join('');
-    return rowHtml + childrenHtml;
-  };
-
-  const trackingHtml = rootTrackingTasks.length === 0
-    ? '<div class="dash-empty">暂无任务记录</div>'
-    : `<div class="dash-task-list">${rootTrackingTasks.slice(0, 12).map((tk) => renderTrackingItem(tk, 0)).join('')}</div>`;
-
-  // Active Bugs / Features from canonical `/api/bugs` ledger (single source of truth)
-  const ledgerBugs = Array.isArray(bugsRes?.bugs) ? bugsRes.bugs : [];
-  const allBugs = ledgerBugs.map((b) => ({
-    bugId: b.bugId,
-    kind: b.kind || 'bug',
-    severity: String(b.severity || (b.kind === 'feature' ? 'FEAT' : 'P1')).toUpperCase(),
-    title: b.title || b.bugId,
-    status: b.status || 'open',
-  }));
-  const p0Bugs = allBugs.filter((b) => b.severity === 'P0');
-  const displayBugs = p0Bugs.length > 0 ? p0Bugs.slice(0, 6) : allBugs.slice(0, 5);
-  const bugsHtml = displayBugs.length === 0
-    ? '<div class="dash-empty">当前无活跃 Bug / 需求（点击右上角进入 Bug / 需求账本）</div>'
-    : `<div class="dash-compact-list">${displayBugs.map((b) => `
-          <div class="dash-bug-row" data-open-panel="bugs" title="点击进入 Bug / 需求账本">
-            <span class="dash-sev-pill sev-${esc(b.severity.toLowerCase())}">${esc(b.severity)}</span>
-            <span class="dash-bug-title">${esc(b.bugId ? `[${b.bugId}] ${b.title}` : b.title)}</span>
-            <span class="dash-row-go">查看 →</span>
-          </div>
-        `).join('')}</div>`;
-
-  // Compact Tickets preview (single-line summaries, clickable to Tickets tool)
-  const rawTickets = (Array.isArray(proj.tickets) ? proj.tickets : [])
-    .map((t) => cleanOneLine(t, 110))
-    .filter((t) => t && t !== '已从历史会话目录恢复');
-  const ticketsHtml = rawTickets.length === 0
-    ? '<div class="dash-empty">暂无 Ticket，点击右上角进入 Ticket 工具</div>'
-    : `<div class="dash-compact-list">${rawTickets.slice(0, 6).map((t) => `
-        <div class="dash-ticket-row" data-open-panel="tickets" title="点击打开 Tickets 面板">
-          <span class="dash-ticket-text">${esc(t)}</span>
-          <span class="dash-row-go">打开 →</span>
-        </div>
-      `).join('')}</div>`;
-
-  // Concurrency & DAG
-  const res = ov.resources || {};
-  const dag = ov.dagSummary || {};
-  const highConcurrency = res.highConcurrency !== false;
-  const maxConcurrency = Number(res.projectMaxConcurrency || proj.maxConcurrency || 8);
-  const globalMax = Number(res.globalMaxConcurrency || 32);
-  const availableSlots = Number(res.availableSlots ?? 0);
-  const bottlenecks = Array.isArray(dag.bottlenecks) ? dag.bottlenecks : [];
-  const blockedByFailure = Array.isArray(dag.blockedByFailure) ? dag.blockedByFailure : [];
-  const dagStatusHtml = `
-    <div class="dash-concurrency-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-      <span class="dash-inline-label" style="font-size:12px;color:var(--muted);">全局共享并发池 · 单项目不单独限流（最高可用全局上限 ${globalMax}）</span>
-      <span class="dash-slot-pill">全局可用槽位 ${availableSlots} / ${globalMax}</span>
-    </div>
-    ${bottlenecks.length > 0
-      ? `<div class="dash-compact-list">${bottlenecks.slice(0, 3).map((b) => `
-          <div class="dash-info-row"${b.taskId ? ` data-enter-task="${esc(b.taskId)}" data-agent-key="${esc(defaultExplicitKey)}" data-proj-id="${esc(proj.id)}"` : ''}>
-            <span class="dash-info-text">瓶颈：${esc(cleanOneLine(b.title, 80))}（阻塞 ${b.downstreamCount} 个下游）</span>
-            ${b.taskId ? '<span class="dash-row-go">定位 →</span>' : ''}
-          </div>
-        `).join('')}</div>`
-      : '<div class="dash-empty">当前无 DAG 瓶颈</div>'}
-    ${blockedByFailure.length > 0 ? `<div class="dash-info-row is-danger">上游失败阻塞：${blockedByFailure.map((b) => esc(cleanOneLine(b.title, 50))).join('、')}</div>` : ''}
+      ${executingNow.length === 0
+        ? '<div class="pc-empty">当前没有正在执行的任务。</div>'
+        : `<div class="pc-list">${executingNow.map((tk) => {
+            const ownerLabel = formatOwnerLabel(tk.owner || '');
+            const roleLabel = resolveRoleLabel(tk.ownerRole, tk.owner);
+            const updatedLabel = formatTimelineTime(tk.updatedAt);
+            return `
+              <article class="pc-item-card is-clickable" data-pc-exec-task="${esc(tk.taskId || '')}">
+                <div class="pc-item-row">
+                  <span class="pc-item-title">${esc(tk.title || tk.taskId || '')}</span>
+                  <span class="pc-item-meta">
+                    <span class="board-role-pill">${esc(roleLabel)}</span>
+                    ${ownerLabel ? `<span>${esc(ownerLabel)}</span>` : ''}
+                    ${updatedLabel ? `<span class="timeline-time-pill">${esc(updatedLabel)}</span>` : ''}
+                  </span>
+                </div>
+                ${tk.currentStep ? `<div class="pc-item-summary">${esc(tk.currentStep)}</div>` : ''}
+              </article>
+            `;
+          }).join('')}</div>`}
+    </section>
   `;
 
-  const todos = (Array.isArray(proj.todos) ? proj.todos : []).map((d) => cleanOneLine(d, 100)).filter(Boolean);
-  const worktrees = Array.isArray(ov.worktrees) ? ov.worktrees : [];
+  // d. Active Work Goals (real doneNodes / totalNodes progress bar, never invented percentages)
+  const workGoalsHtml = `
+    <section class="pc-section" data-pc-section="work-goals">
+      <div class="pc-section-head">
+        <h4 class="pc-section-title">活跃工作目标 <span class="pc-section-count">${workGoals.length}</span></h4>
+        <button type="button" class="subtle-btn" data-pc-nav-panel="board">全部看板 →</button>
+      </div>
+      ${workGoals.length === 0
+        ? '<div class="pc-empty">当前没有进行中的根目标。</div>'
+        : `<div class="pc-list">${workGoals.map((wg) => {
+            const done = Math.max(0, Number(wg.doneNodes || 0));
+            const total = Math.max(0, Number(wg.totalNodes || 0));
+            const barWidth = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+            const leaderLabel = wg.leader ? formatOwnerLabel(wg.leader) : '未指定 Leader';
+            return `
+              <article class="pc-item-card" data-pc-work-goal="${esc(wg.rootTaskId || '')}">
+                <div class="pc-item-row">
+                  <span class="pc-item-title">${esc(wg.title || wg.rootTaskId || '')}</span>
+                  <button type="button" class="subtle-btn" data-pc-open-goal-board="${esc(wg.rootTaskId || '')}">查看 →</button>
+                </div>
+                <div class="pc-item-meta">
+                  <span class="board-role-pill">Leader · ${esc(leaderLabel)}</span>
+                  <span>进行中 ${Number(wg.inProgressCount || 0)}</span>
+                  <span>·</span>
+                  <span>待审查 ${Number(wg.pendingReviewCount || 0)}</span>
+                  <span>·</span>
+                  <span>等待中 ${Number(wg.waitingCount || 0)}</span>
+                </div>
+                <div class="pc-progress-wrap" aria-label="已完成 ${done} / ${total} 节点">
+                  <div class="pc-progress-track"><div class="pc-progress-fill" style="width:${barWidth}%;"></div></div>
+                  <span class="pc-progress-ratio">${done} / ${total}</span>
+                </div>
+                ${wg.currentSummary ? `<div class="pc-item-summary">${esc(wg.currentSummary)}</div>` : ''}
+              </article>
+            `;
+          }).join('')}</div>`}
+    </section>
+  `;
+
+  // f. Recent Deliverables (latest shown directly; older history collapsible)
+  const latestDeliverables = recentDeliverables.slice(0, 3);
+  const olderDeliverables = recentDeliverables.slice(3);
+  const deliverablesHtml = `
+    <section class="pc-section" data-pc-section="recent-deliverables">
+      <div class="pc-section-head">
+        <h4 class="pc-section-title">最近交付 <span class="pc-section-count">${recentDeliverables.length}</span></h4>
+      </div>
+      ${recentDeliverables.length === 0
+        ? '<div class="pc-empty">暂无已验证交付记录。</div>'
+        : `
+          <div class="pc-list">
+            ${latestDeliverables.map((d, idx) => renderDeliverableCardHtml(d, idx, idx === 0)).join('')}
+          </div>
+          ${olderDeliverables.length > 0
+            ? `<details class="pc-deliverable-history">
+                <summary>展开更早交付记录（${olderDeliverables.length} 条）</summary>
+                <div class="pc-list" style="margin-top:6px;">
+                  ${olderDeliverables.map((d, idx) => renderDeliverableCardHtml(d, idx + latestDeliverables.length, false)).join('')}
+                </div>
+              </details>`
+            : ''}
+        `}
+    </section>
+  `;
 
   const nextHtml = `
-    <div class="dash-shell">
-      <div class="dash-kpi-grid">
-        <div class="dash-kpi-card${s.blocked > 0 ? ' is-warn' : ''}" ${firstAttention ? `data-enter-task="${esc(firstAttention.taskId)}" data-agent-key="${esc(resolveTaskEntryAgent(firstAttention))}" data-proj-id="${esc(proj.id)}"` : 'data-open-panel="board"'} title="${firstAttention ? '点击立即进入审批' : '查看任务看板'}">
-          <div class="dash-kpi-top"><span class="dash-kpi-label">受阻 / 待反馈</span><span class="dash-kpi-link">${firstAttention ? '去审批 →' : '看板 →'}</span></div>
-          <span class="dash-kpi-num">${s.blocked}</span>
-        </div>
-        <div class="dash-kpi-card" ${firstRunning ? `data-enter-task="${esc(firstRunning.taskId)}" data-agent-key="${esc(resolveTaskEntryAgent(firstRunning))}" data-proj-id="${esc(proj.id)}"` : 'data-open-panel="board"'} title="查看运行中任务">
-          <div class="dash-kpi-top"><span class="dash-kpi-label">在线执行</span><span class="dash-kpi-link">${firstRunning ? '查看 →' : '看板 →'}</span></div>
-          <span class="dash-kpi-num">${s.activeAgents}</span>
-        </div>
-        <div class="dash-kpi-card${s.failed > 0 ? ' is-fail' : ''}" data-open-panel="bugs" title="打开 Bug 与失败工具">
-          <div class="dash-kpi-top"><span class="dash-kpi-label">P0 / 执行失败</span><span class="dash-kpi-link">Bug 工具 →</span></div>
-          <span class="dash-kpi-num">${p0Bugs.length > 0 ? `${p0Bugs.length} P0 · ${s.failed}` : s.failed}</span>
-        </div>
-        <div class="dash-kpi-card" data-open-panel="board" title="打开项目看板">
-          <div class="dash-kpi-top"><span class="dash-kpi-label">总任务数</span><span class="dash-kpi-link">Board →</span></div>
-          <span class="dash-kpi-num">${s.total}</span>
-        </div>
-        <div class="dash-kpi-card" data-open-panel="tickets" title="打开 Tickets 面板">
-          <div class="dash-kpi-top"><span class="dash-kpi-label">已完成</span><span class="dash-kpi-link">Tickets →</span></div>
-          <span class="dash-kpi-num">${s.succeeded}</span>
-        </div>
-      </div>
-
-      ${attentionBannerHtml}
-
-      <div class="dash-main-grid">
-        <div class="dash-col-primary">
-          <section class="dash-card">
-            <div class="dash-card-head">
-              <h3>${windowLabel}任务进展</h3>
-              <div class="dash-card-actions">
-                <div class="dash-seg-toggle" role="tablist" aria-label="任务时间范围">
-                  <button type="button" class="dash-seg-btn${overviewWindow === 'today' ? ' is-active' : ''}" data-overview-window="today">今日</button>
-                  <button type="button" class="dash-seg-btn${overviewWindow === '7d' ? ' is-active' : ''}" data-overview-window="7d">近 7 天</button>
-                </div>
-              </div>
-            </div>
-            ${windowOverviewHtml}
-          </section>
-
-          <section class="dash-card">
-            <div class="dash-card-head">
-              <h3>任务跟踪</h3>
-              <div class="dash-card-actions">
-                <button type="button" class="subtle-btn" data-open-panel="board">任务看板 →</button>
-                <button type="button" class="subtle-btn" data-open-panel="tickets">Tickets →</button>
-              </div>
-            </div>
-            ${trackingHtml}
-          </section>
-
-          <section class="dash-card">
-            <div class="dash-card-head">
-              <h3>Tickets 入口</h3>
-              <button type="button" class="subtle-btn" data-open-panel="tickets">全部 Tickets →</button>
-            </div>
-            ${ticketsHtml}
-          </section>
-        </div>
-
-        <div class="dash-col-secondary">
-          <section class="dash-card">
-            <div class="dash-card-head">
-              <h3>Bug 列表（优先 P0）</h3>
-              <button type="button" class="subtle-btn" data-open-panel="bugs">进入 Bug 工具 (${allBugs.length}) →</button>
-            </div>
-            ${bugsHtml}
-          </section>
-
-          <section class="dash-card">
-            <div class="dash-card-head">
-              <h3>并发调度与 DAG 瓶颈</h3>
-            </div>
-            ${dagStatusHtml}
-          </section>
-
-          <section class="dash-card">
-            <div class="dash-card-head">
-              <h3>项目路径与待办</h3>
-            </div>
-            <div class="dash-path-box" title="${esc(proj.cwd)}">${esc(proj.cwd || '未设置路径')}</div>
-            ${worktrees.length > 0 ? `<div class="dash-compact-list">${worktrees.slice(0, 4).map((w) => `<div class="dash-path-box">${esc(w)}</div>`).join('')}</div>` : ''}
-            ${todos.length > 0 ? `<div class="dash-compact-list">${todos.slice(0, 4).map((d) => `<div class="dash-info-row"><span class="dash-info-text">${esc(d)}</span></div>`).join('')}</div>` : ''}
-          </section>
-        </div>
-      </div>
+    <div class="pc-overview" data-pc-overview-proj="${esc(projectId)}">
+      ${goalCardHtml}
+      ${kpiStripHtml}
+      ${attentionHtml}
+      ${executingHtml}
+      ${workGoalsHtml}
+      ${deliverablesHtml}
     </div>
   `;
 
-  if (
-    containerEl.querySelector('.dash-shell')
-    && containerEl.dataset.overviewProjId === proj.id
-    && containerEl.dataset.lastOverviewHtml === nextHtml
-  ) {
+  if (containerEl.dataset.lastOverviewHtml === nextHtml && containerEl.dataset.overviewProjId === projectId) {
     return;
   }
-  containerEl.innerHTML = nextHtml;
-  containerEl.dataset.overviewProjId = proj.id;
+  withPreservedScroll(containerEl, () => {
+    containerEl.innerHTML = nextHtml;
+  });
+  containerEl.dataset.overviewProjId = projectId;
   containerEl.dataset.lastOverviewHtml = nextHtml;
-  if (sameProjMounted) {
-    containerEl.scrollTop = prevScrollTop;
-  }
 
-  containerEl.querySelectorAll('[data-overview-window]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const nextWin = btn.getAttribute('data-overview-window') === '7d' ? '7d' : 'today';
-      if (containerEl.dataset.overviewWindow === nextWin) return;
-      containerEl.dataset.overviewWindow = nextWin;
-      delete containerEl.dataset.lastOverviewHtml;
-      await renderProjectOverview(containerEl, proj);
+  // Bind interactive targets cleanly
+  containerEl.querySelector('[data-pc-open-req]')?.addEventListener('click', (ev) => {
+    const req = ev.currentTarget.getAttribute('data-pc-open-req');
+    if (req) openDoc?.(req, projectCwd);
+  });
+
+  containerEl.querySelectorAll('[data-pc-kpi-target]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-pc-kpi-target');
+      if (target === 'attention') {
+        containerEl.querySelector('#pc-overview-attention')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (target) {
+        openPanel?.(target);
+      }
     });
   });
 
-  document.getElementById('proj-concurrency-form')?.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const hc = Boolean(document.getElementById('proj-high-concurrency')?.checked);
-    const mc = Number(document.getElementById('proj-max-concurrency')?.value || maxConcurrency);
-    await apiClient.setProjectConcurrency(proj.id, { highConcurrency: hc, maxConcurrency: mc });
-    delete containerEl.dataset.lastOverviewHtml;
-    await renderProjectOverview(containerEl, proj);
+  containerEl.querySelectorAll('[data-pc-nav-panel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const panel = btn.getAttribute('data-pc-nav-panel');
+      if (panel) openPanel?.(panel);
+    });
   });
+
+  containerEl.querySelectorAll('[data-pc-exec-task]').forEach((card) => {
+    card.addEventListener('click', (ev) => {
+      if (ev.target?.closest?.('button')) return;
+      const tid = card.getAttribute('data-pc-exec-task');
+      if (tid) openTaskDetail?.(tid, null);
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-open-goal-board]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const rootId = btn.getAttribute('data-pc-open-goal-board');
+      if (rootId) openScopedBoard?.(rootId);
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-attention-open]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.getAttribute('data-pc-attention-open'));
+      const item = needsAttention[idx];
+      if (!item) return;
+      const route = item.targetRoute || {};
+      if (route.view === 'design' || route.panel === 'design' || item.kind === 'design_paused_for_human') {
+        openPanel?.('design', {
+          designId: route.designId || item.id || '',
+          projectId,
+        });
+        return;
+      }
+      if (route.view === 'approvals') {
+        openApprovalInbox?.();
+        return;
+      }
+      const targetTaskId = route.taskId || item.sourceTaskId || null;
+      const targetAgentKey = route.agentKey || null;
+      if (targetAgentKey || targetTaskId) {
+        openAgentSession?.(targetAgentKey, targetTaskId);
+      }
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-open-report]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const reportPath = btn.getAttribute('data-pc-open-report');
+      if (reportPath) openDoc?.(reportPath, projectCwd);
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-open-deliverable-detail]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const tid = btn.getAttribute('data-pc-open-deliverable-detail');
+      if (tid) openTaskDetail?.(tid, { focusTab: 'deliverable' });
+    });
+  });
+}
+
+let projOverviewSeq = 0;
+
+/**
+ * Legacy `OVERVIEW_VIEW_ROUTE_TABLE.project` entry point.
+ * Fetches `GET /api/projects/{project_id}/center` and delegates directly to `renderProjectCenterOverview`.
+ */
+export async function renderProjectOverview(containerEl, proj, refreshAll) {
+  if (!containerEl || !proj?.id) return;
+  const seq = ++projOverviewSeq;
+  renderProjectCenterOverview(containerEl, { proj, loading: true });
+  try {
+    const center = await apiClient.getProjectCenter(proj.id, { viewerAgentKey: state.agentKey || '' });
+    if (seq !== projOverviewSeq || state.projId !== proj.id) return;
+    renderProjectCenterOverview(containerEl, { center, proj }, {
+      refreshCenter: () => { void renderProjectOverview(containerEl, proj, refreshAll); },
+    });
+  } catch (err) {
+    if (seq !== projOverviewSeq) return;
+    renderProjectCenterOverview(containerEl, { proj, error: err?.message || String(err) }, {
+      refreshCenter: () => { void renderProjectOverview(containerEl, proj, refreshAll); },
+    });
+  }
 }

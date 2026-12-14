@@ -441,6 +441,10 @@ export const API_REST_METHOD_TABLE = [
   ['getProviders', 'GET', '/api/providers', null, () => ({ pool: [], subagentDefaults: {} }), { fetchOpts: { persistentRead: true } }],
   ['getUsageStats', 'GET', '/api/stats/usage', (params = {}) => params],
   ['getWorkspaces', 'GET', '/api/workspaces'],
+  ['getProjectCenter', 'GET', (projectId) => `/api/projects/${encodeURIComponent(projectId)}/center`, (_projectId, opts = {}) => ({
+    ...(opts?.rootTaskId ? { rootTaskId: opts.rootTaskId } : {}),
+    ...(opts?.viewerAgentKey ? { viewerAgentKey: opts.viewerAgentKey } : {}),
+  })],
   ['getLiveness', 'GET', '/api/liveness', null, NO_FALLBACK, { ota: true }],
   ['getStateSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion = null, activeLimit = 150 } = {}) => ({
     ...(Number(sinceVersion) > 0 ? { sinceVersion: Number(sinceVersion) } : {}),
