@@ -140,15 +140,27 @@ pub fn derive_auto_project_name(
         .or_else(|| pick(fallback_input))
 }
 
-/// Consume exactly one decision. A complete Markdown fence is allowed by the replay contract.
+fn extract_single_fenced_block(raw: &str) -> Option<&str> {
+    let mut blocks = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("```") {
+        let after_ticks = &rest[start + 3..];
+        let body_start = after_ticks.find('\n').map(|i| i + 1).unwrap_or(0);
+        let body_and_tail = &after_ticks[body_start..];
+        let end = body_and_tail.find("```")?;
+        let block = body_and_tail[..end].trim();
+        if !block.is_empty() {
+            blocks.push(block);
+        }
+        rest = &body_and_tail[end + 3..];
+    }
+    (blocks.len() == 1).then(|| blocks[0])
+}
+
+/// Consume exactly one decision. A single Markdown fence is allowed by the replay contract.
 pub fn parse_intake_result(raw: &str, _original: &str) -> IntakeParseResult {
     let raw = raw.trim();
-    let candidate = raw
-        .strip_prefix("```json")
-        .or_else(|| raw.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(raw)
-        .trim();
+    let candidate = extract_single_fenced_block(raw).unwrap_or(raw).trim();
     let rejected = IntakeParseResult {
         decision: ExplicitIntakeDecision::Rejected(IntakeFailure::InvalidDecision),
         session_title: None,
@@ -541,6 +553,13 @@ mod tests {
                 directive: "审计算子化进度".into(),
             }
         );
+
+        let wrapped = "好的，马上处理\n```json\n{\"kind\":\"dispatch\",\"title\":\"无头测试修正\",\"directive\":\"强制改为无头模式\",\"sessionTitle\":\"无头测试修正\"}\n```";
+        let wrapped_res = parse_intake_result(wrapped, "fallback");
+        assert!(matches!(
+            wrapped_res.decision,
+            ExplicitIntakeDecision::Dispatch { .. }
+        ));
     }
 
     #[test]

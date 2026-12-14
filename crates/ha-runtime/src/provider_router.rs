@@ -542,7 +542,7 @@ impl KernelRuntime {
             ));
         }
 
-        Err("未配置全局默认 Provider（或当前配置未通过 Probe 检测），请在系统设置中配置全局默认 Provider 并完成 Probe 验证。".to_string())
+        Err("未配置全局默认 Provider，请在系统设置中配置全局默认 Provider。".to_string())
     }
 
     /// Resolves the next healthy fallback endpoint for Two-Tier Intake from the ordered

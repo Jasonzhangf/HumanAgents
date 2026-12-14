@@ -1704,6 +1704,7 @@ impl KernelRuntime {
                 }
             });
         }
+        let parsed_agent = intake_op::chat_agent(agent_key).ok();
         let task_lines: Vec<String> = all_tasks
             .into_iter()
             .take(INTAKE_TASKS)
@@ -1726,9 +1727,18 @@ impl KernelRuntime {
                     .project_id
                     .as_deref()
                     .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+                let owner = t.snapshot.agent_key.as_deref().unwrap_or("-");
+                let steerable = if parsed_agent
+                    .as_ref()
+                    .is_some_and(|a| intake_op::can_steer(a, &t.snapshot))
+                {
+                    "yes"
+                } else {
+                    "no"
+                };
                 format!(
-                    "> - [{} | {} | projectId={} | {} | {:?}] {}",
-                    weight, ts, t_proj, t.snapshot.task_id, t.snapshot.status, t.snapshot.title
+                    "> - [{} | {} | projectId={} | owner={} | steerable={} | {} | {:?}] {}",
+                    weight, ts, t_proj, owner, steerable, t.snapshot.task_id, t.snapshot.status, t.snapshot.title
                 )
             })
             .collect();
@@ -1781,11 +1791,12 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
             format!("- PROJECT EXPLICIT ISOLATION: You are strictly scoped to project '{own_proj}'. NEVER emit `route_project` or redirect user requests to any other project; ALWAYS handle or dispatch strictly within your own project.")
         };
         let static_sys = format!(
-            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
+            "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Output ONLY a single valid raw JSON object (no surrounding prose, no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
              PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. Explicit/CEO agents support CONCURRENT multi-request dispatch: whenever the user sends a new or independent request (even while another task is running in the same project, or even if the message starts with \"继续...\"), default to `dispatch` so Explicit handles and dispatches it independently without hijacking unrelated running tasks.\n\
+             MID-FLIGHT SWARM / REQUIREMENT CHANGES: If the user adds a constraint, changes a requirement, or corrects ongoing execution (e.g., headless test mode, forbidding focus stealing, scope changes), NEVER emit `route_task` with a `steerable=no` taskId (such as `:implicit`, `worker`, `planner`, or `reviewer`). Either emit `route_task(action=\"steer\")` targeting THIS agent's own `steerable=yes` task, OR emit `dispatch` to THIS agent so Explicit/CEO immediately wakes up, replies to the user first, and propagates the updated constraint to the Swarm.\n\
              {role_routing_rule}\n\
              - If request needs execution or routing/dispatch within this agent's own scope (DEFAULT for all actionable user requests) -> {{\"kind\":\"dispatch\",\"title\":\"...\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
-             - Only if user explicitly asks to cancel/correct a specific running task's exact topic -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+             - Only if user explicitly asks to cancel/correct a specific running task with `steerable=yes` -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
              - Only when human input is required, explicitly request ask.user: {{\"kind\":\"relay\",\"ask.user\":{{\"question\":\"...\",\"options\":[\"...\",\"...\"],{approval_fields}}},\"sessionTitle\":\"...\"}}. Fill every field yourself with 2-4 actionable options.",
              approval_fields = ha_operators::escalation_op::HUMAN_APPROVAL_BRIEF_FIELDS_TABLE.iter()
@@ -2020,7 +2031,99 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
                 return Err(IntakeFailure::Upstream.into());
             }
         };
-        let parsed = ha_operators::intake_op::parse_intake_result(&raw_text, text);
+        let mut parsed = ha_operators::intake_op::parse_intake_result(&raw_text, text);
+        let chat_agent_ok = intake_op::chat_agent(agent_key).ok();
+        let repair_reason = match &parsed.decision {
+            ExplicitIntakeDecision::Rejected(ha_operators::intake_op::IntakeFailure::InvalidDecision) => {
+                Some("上一轮输出不符合 JSON 路由协议：不得输出自然语言前后缀、解释或 <tool_call>，必须仅输出唯一合法 JSON 决策对象。")
+            }
+            ExplicitIntakeDecision::RouteTask { task_id, .. }
+                if chat_agent_ok.as_ref().is_some_and(|a| {
+                    self.get_task(task_id)
+                        .is_none_or(|t| !intake_op::can_steer(a, &t.snapshot))
+                }) =>
+            {
+                Some("上一轮 route_task 选择了不存在或 steerable=no（非当前入口拥有）的任务 ID。严禁转向 `:implicit` 或子任务；若需变更进行中的 Swarm 需求或约束，请直接输出 `dispatch`（由 Explicit/CEO 立即接单并转达）或仅选择 `steerable=yes` 的本入口任务。")
+            }
+            _ => None,
+        };
+        let (raw_text, usage) = if let Some(reason) = repair_reason {
+            let mut repair_messages = intake_messages.clone();
+            repair_messages.push(ha_types::ModelMessage {
+                role: ha_types::MessageRole::Assistant,
+                content: raw_text.chars().take(1_200).collect(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+            repair_messages.push(ha_types::ModelMessage {
+                role: ha_types::MessageRole::User,
+                content: format!("{reason} 现在只输出单行纯 JSON 对象。"),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+            let mut repair_endpoint = live_endpoint.clone();
+            repair_endpoint.first_response_timeout_ms = Self::effective_intake_first_response_timeout_ms(
+                live_endpoint.first_response_timeout_ms,
+                0,
+            );
+            let req = ModelRequest {
+                endpoint: repair_endpoint,
+                messages: repair_messages,
+                tools: Vec::new(),
+                stream: true,
+                cache_key: intake_cache_key.clone(),
+                session_id: intake_session_id.clone(),
+            };
+            let t0 = std::time::Instant::now();
+            let mut rep_raw = String::new();
+            let mut rep_streamed = String::new();
+            let mut rep_usage: Option<ModelUsage> = None;
+            let mut rep_err: Option<RetryError> = None;
+            invoke_model_codec(&self.client, &req, |evt| match evt {
+                ModelEvent::TextDelta { delta } => rep_streamed.push_str(&delta),
+                ModelEvent::Completed { text: t, usage: u, .. } => {
+                    rep_raw = t;
+                    rep_usage = u;
+                }
+                ModelEvent::Error { code, message, retryable } => {
+                    rep_err = Some(RetryError { code, message, retryable });
+                }
+                _ => {}
+            })
+            .await;
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
+            if let Some(err) = rep_err {
+                if err.code != "task.aborted" {
+                    self.record_provider_outcome(
+                        &live_provider_id,
+                        false,
+                        elapsed_ms,
+                        Some(&live_endpoint.model),
+                        Some(&err.message),
+                    );
+                }
+                (raw_text, usage)
+            } else {
+                let repaired_text = if !rep_raw.trim().is_empty() {
+                    rep_raw
+                } else {
+                    rep_streamed
+                };
+                self.record_provider_outcome(
+                    &live_provider_id,
+                    true,
+                    elapsed_ms,
+                    Some(&live_endpoint.model),
+                    None,
+                );
+                parsed = ha_operators::intake_op::parse_intake_result(&repaired_text, text);
+                (repaired_text, rep_usage)
+            }
+        } else {
+            (raw_text, usage)
+        };
         if self.save_success_logs_enabled() {
             let mut dbg = BTreeMap::new();
             dbg.insert(
@@ -2658,6 +2761,65 @@ mod tests {
         assert!(raw_entries.iter().any(|e| e.kind == "chat.compact"));
         assert!(raw_entries.iter().any(|e| e.kind == "chat.session_new"));
         assert!(raw_entries.iter().any(|e| e.kind == "chat.clear"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn build_intake_context_reference_tags_steerable_ownership_accurately() {
+        let dir = std::env::temp_dir().join(format!("ha-intake-steerable-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let proj = format!(
+            "proj-steer-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..6]
+        );
+        let explicit = format!("{proj}:explicit");
+        let implicit = format!("{proj}:implicit");
+
+        let t_exp = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "explicit parent".into(),
+                    directive: "audit".into(),
+                    project_id: Some(proj.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let t_imp = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "implicit child".into(),
+                    directive: "work".into(),
+                    project_id: Some(proj.clone()),
+                    creator_id: Some(explicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+
+        let ctx_ref = rt.build_intake_context_reference_with_cutoff(&explicit, None);
+        assert!(ctx_ref.contains(&format!("owner={explicit} | steerable=yes | {t_exp}")), "{ctx_ref}");
+        assert!(ctx_ref.contains(&format!("owner={implicit} | steerable=no | {t_imp}")), "{ctx_ref}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

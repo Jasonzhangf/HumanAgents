@@ -439,6 +439,23 @@ export function createComposerEvents(ctx) {
     if (e.dataTransfer?.files?.length) { e.preventDefault(); await addImageFiles(e.dataTransfer.files); }
   });
 
+  const composerErrorBannerEl = document.getElementById('composer-error-banner');
+  const composerErrorTextEl = document.getElementById('composer-error-text');
+  const dismissComposerErrorBtn = document.getElementById('dismiss-composer-error-btn');
+
+  function showComposerError(msg) {
+    if (!composerErrorBannerEl || !composerErrorTextEl) return;
+    composerErrorTextEl.textContent = String(msg || '请求失败：未知错误');
+    composerErrorBannerEl.classList.remove('hidden');
+  }
+
+  function hideComposerError() {
+    if (composerErrorBannerEl) composerErrorBannerEl.classList.add('hidden');
+    if (composerErrorTextEl) composerErrorTextEl.textContent = '';
+  }
+
+  dismissComposerErrorBtn?.addEventListener('click', hideComposerError);
+
   chatForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = chatInput.value.trim();
@@ -451,6 +468,7 @@ export function createComposerEvents(ctx) {
     const rerunImagesSnapshot = isRerun && Array.isArray(state.rerunImages) ? state.rerunImages.slice() : [];
     const effectiveRerunImages = imagesToSend.length > 0 ? imagesToSend : rerunImagesSnapshot;
     if (!input && imagesToSend.length === 0 && effectiveRerunImages.length === 0) return;
+    hideComposerError();
     chatInput.value = '';
     hideSlashMenu();
     pendingImages = [];
@@ -535,7 +553,7 @@ export function createComposerEvents(ctx) {
         renderChat(agent);
       }
     } catch (err) {
-      if (isRerun && !chatInput.value && input) {
+      if (!chatInput.value && input) {
         chatInput.value = input;
         autoGrowChatInput();
       }
@@ -546,7 +564,9 @@ export function createComposerEvents(ctx) {
           bannerText.textContent = `重跑自 #${rerunSeq}（失败已恢复原历史，可重新发送）`;
         }
       }
-      state.messages.push({ data: { role: 'system', content: `请求失败：${err?.message || '未知错误'}` } });
+      const errMsg = `请求发送失败（已保留原输入，可修改后重试）：${err?.message || '未知错误'}`;
+      showComposerError(errMsg);
+      state.messages.push({ data: { role: 'system', content: errMsg } });
     } finally {
       state.pendingIntakeStartedAt = null;
       state.pendingText = null;

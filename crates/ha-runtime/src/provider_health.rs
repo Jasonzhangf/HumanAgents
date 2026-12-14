@@ -211,9 +211,9 @@ impl KernelRuntime {
         pool_entries.into_iter().find(|e| e.id == selected_id)
     }
 
-    /// Enforces the Probe-Pass & Auth Gate before any routing config (`defaultProvider` /
-    /// `subagentDefaults`) is allowed to take effect. Unspecified roles remain empty and
-    /// automatically inherit the system default provider/model.
+    /// Validates routing config (`defaultProvider` / `subagentDefaults`) structure and returns
+    /// non-blocking cached health warnings learned from real traffic (`record_provider_outcome`).
+    /// Probes are strictly manual-only (triggered only by explicit user UI clicks), never on save.
     pub async fn validate_provider_routing_with_probe(
         self: &Arc<Self>,
         default_provider: Option<&str>,

@@ -112,7 +112,7 @@ pub struct KernelRuntimeConfig {
     pub low_power_gpu_soft_limit_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_low_power_override: Option<bool>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub provider_probe_enabled: bool,
     #[serde(default = "default_provider_probe_interval_secs")]
     pub provider_probe_interval_secs: u64,
@@ -149,7 +149,7 @@ pub struct KernelRuntimeConfig {
 }
 
 fn default_provider_probe_interval_secs() -> u64 {
-    120
+    0
 }
 
 #[derive(Debug, Default, Clone)]
@@ -197,5 +197,12 @@ mod tests {
         )
         .expect("explicit custom firstResponseTimeoutMs must deserialize");
         assert_eq!(custom_timeout.first_response_timeout_ms, 120_000);
+    }
+
+    #[test]
+    fn provider_probe_defaults_to_manual_only_disabled() {
+        assert_eq!(default_provider_probe_interval_secs(), 0);
+        let cfg_probe_flag: bool = serde_json::from_str("false").unwrap();
+        assert!(!cfg_probe_flag);
     }
 }

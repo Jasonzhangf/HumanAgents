@@ -486,6 +486,19 @@ button[data-set-button-style][aria-pressed="true"] {
   color: var(--muted);
 }
 
+.composer-error-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  background: rgba(220, 38, 38, 0.12);
+  border: 1px solid rgba(220, 38, 38, 0.45);
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
 .session-wrap {
   flex: 1;
   min-height: 0;

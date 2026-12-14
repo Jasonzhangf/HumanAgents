@@ -66,7 +66,7 @@ description: 内置 Provider 统一配置技能：配置本机与远程节点（
    - `planner` / `task_review` / `memory_review` / `auditor`：独立审查与规划，默认 `effort: "medium"`；`auditor` 建议与主执行模型异构（如主执行用 Codex，深度审计用 AGY/Claude）。
    - `worker`：代码实施，默认 `effort: "high"`。
    - 必须为关键角色配置 `fallbackProvider`（`failoverStrategy: "on_failure"`），避免单 Provider 限流/断链导致任务卡死。
-2. **发现模型目录与最小探针实测（配置完成前必做）**：
+2. **发现模型目录与按需手动探针（严禁自动探测）**：
    - 发现可用模型：`POST /api/providers/discover-models`
-   - 最小探针验证：`POST /api/providers/probe`（必须在本机与每个目标远程节点均实测 `ok: true` 才算配置完成！）
+   - 手动探针验证：`POST /api/providers/probe` **仅限用户在界面主动点击「探针验证」或明确下达探针指令时手动触发**；严禁在保存配置后、服务启动时或后台定时任务中自动发送任何探针请求。
    - 订阅额度核查：`GET /api/providers/{id}/quota`（Codex OAuth / AGY）。

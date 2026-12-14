@@ -520,4 +520,18 @@ model = "claude-sonnet-4-6"
         );
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn default_kernel_config_disables_automatic_provider_probes() {
+        let dir = std::env::temp_dir().join(format!("ha-cfg-probe-default-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert!(!cfg.provider_probe_enabled);
+        assert_eq!(cfg.provider_probe_interval_secs, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
