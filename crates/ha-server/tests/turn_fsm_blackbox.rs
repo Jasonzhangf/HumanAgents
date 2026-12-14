@@ -894,7 +894,11 @@ async fn blackbox_table_engine_gates_archive_stop_and_steer_across_live_and_term
 async fn blackbox_shell_delivery_registers_multiple_files() {
     let (mock_url, _captured, mock_handle) = spawn_mock_llm(vec![
         resp_tool_call("shell-delivery", "exec_command", json!({"command":"printf one > first.rs; printf two > second.rs"})),
-        resp_tool_call("end-delivery", "task__close", json!({"outcome":"succeeded", "summary":"done"})),
+        resp_tool_call("end-delivery", "task__close", json!({
+            "outcome": "succeeded",
+            "summary": "Registered both shell writes",
+            "userReply": "### 结论摘要\n已写入 first.rs 与 second.rs 两个文件。\n\n### 执行来龙去脉\n通过 exec_command 在本轮内改写两个文件，随后结案。\n\n### 核心结果与证据\n两个文件的字节变化由同一次 shell 调用产生，作为一条交付来源登记。\n\n### 遗留问题与下一步\n无"
+        })),
     ]).await;
     let (base, rt, dir, srv_handle) = spawn_live_test_server(&mock_url).await;
     let ws = dir.join("workspace");
