@@ -369,9 +369,11 @@ const normProjectBoard = normalizeBoardProjection(SAMPLE_CENTER.board, [], {
   viewerAgentKey: 'proj-alpha:implicit',
 });
 assert.equal(normProjectBoard.scope, 'project');
-assert.deepEqual(normProjectBoard.counts, { all: 4, mine: 2, pendingReview: 1, done: 1 });
+assert.deepEqual(normProjectBoard.counts, { all: 4, mine: 2, pendingReview: 1, done: 1, failed: 0, stopped: 0, ended: 1 });
 assert.equal(BOARD_COLUMN_SPECS.length, 4);
+assert.equal(BOARD_COLUMN_SPECS.find((c) => c.key === 'done')?.label, '已结束');
 assert.equal(BOARD_FILTER_SPECS.length, 4);
+assert.equal(BOARD_FILTER_SPECS.find((f) => f.id === 'done')?.label, '已结束');
 assert.deepEqual(BOARD_LIST_COLUMNS, ['工作内容', '负责人', '状态', '当前进展', '依赖', '交付']);
 
 const mineFiltered = filterBoardColumns(normProjectBoard, {
@@ -466,6 +468,32 @@ assert.ok(scopedBoardHtml.includes('返回项目看板'), 'Scoped board breadcru
 assert.ok(scopedBoardHtml.includes('实现 Project Center 视图与投影'), 'Scoped board displays goal title');
 assert.ok(scopedBoardHtml.includes('隐式编排 Agent'), 'Scoped board displays human-readable Leader label');
 
+// Terminal breakdown (succeeded / failed / stopped) and failed/stopped card badges
+const mixedTerminalBoard = normalizeBoardProjection({
+  scope: 'project',
+  counts: { all: 3, mine: 1, pendingReview: 0, done: 1, failed: 1, stopped: 1, ended: 3 },
+  columns: {
+    pending: [],
+    in_progress: [],
+    pending_review: [],
+    done: [
+      { taskId: 't-ok', title: '成功任务', owner: 'proj-alpha:worker-1', role: 'worker', status: 'succeeded', businessStatus: 'completed', runtimeStatus: 'released', availableOperations: [] },
+      { taskId: 't-fail', title: '失败任务', owner: 'proj-alpha:worker-2', role: 'worker', status: 'failed', terminalOutcome: 'failed', businessStatus: 'failed', runtimeStatus: 'released', availableOperations: [] },
+      { taskId: 't-stop', title: '已停止任务', owner: 'proj-alpha:worker-3', role: 'worker', status: 'stopped', terminalOutcome: 'stopped', businessStatus: 'idle', runtimeStatus: 'released', availableOperations: [] },
+    ],
+  },
+});
+const mixedBoardHtml = renderBoardViewHtml({
+  projId: 'proj-alpha',
+  projDisplayName: 'Alpha 引擎',
+  board: mixedTerminalBoard,
+  leaders: [],
+}, { filter: 'all', viewMode: 'kanban' });
+assert.ok(mixedBoardHtml.includes('已结束 <strong>3</strong>'), 'Board KPI shows total ended count');
+assert.ok(mixedBoardHtml.includes('成功 1 / 失败 1 / 已停止 1'), 'Board renders separated succeeded/failed/stopped breakdown');
+assert.ok(mixedBoardHtml.includes('data-terminal-outcome="failed"'), 'Failed card in 已结束 column renders failed terminal badge');
+assert.ok(mixedBoardHtml.includes('data-terminal-outcome="stopped"'), 'Stopped card in 已结束 column renders stopped terminal badge');
+
 // 2. Task Detail Drawer: dependencies, full deliverable content, activity log, technical details, Fail-Closed ops
 const resolvedDeadTask = resolveTaskFromCenterOrPool('task-wait-dead', SAMPLE_CENTER);
 assert.ok(resolvedDeadTask, 'resolveTaskFromCenterOrPool resolves task from center');
@@ -492,6 +520,19 @@ const deadDrawerHtml = renderTaskDetailDrawerHtml(resolvedDeadTask, { center: SA
 assert.ok(deadDrawerHtml.includes('data-drawer-blocker-banner="1"'), 'Drawer highlights dead producer blocker banner');
 assert.ok(deadDrawerHtml.includes('上游生产者已终止'), 'Drawer flags dead producer clearly');
 assert.ok(deadDrawerHtml.includes('隐式编排 Agent'), 'Drawer shows recovery owner');
+
+const inlineDeliverableDrawerHtml = renderTaskDetailDrawerHtml({
+  taskId: 'task-inline-deliv',
+  title: '无 reportPath 的完整交付',
+  owner: 'proj-alpha:worker-1',
+  role: 'worker',
+  status: 'succeeded',
+  reportPath: null,
+  deliverableSummary: '简短摘要',
+  deliverableContent: '## 正文交付\n\n完整交付内容-INLINE-FULL',
+  availableOperations: [],
+}, { focusTab: 'deliverable' });
+assert.ok(inlineDeliverableDrawerHtml.includes('完整交付内容-INLINE-FULL'), 'Drawer prefers task.deliverableContent over summary when no reportPath');
 
 // 3. Members View: Management + Execution groups & Dual Business + Runtime Status
 assert.ok(Object.keys(MEMBER_BUSINESS_STATUS_META).length >= 7);
@@ -543,8 +584,23 @@ assert.ok(graphHtml.includes('data-dead-producer="true"'), 'Graph flags deadProd
 assert.ok(graphHtml.includes('data-graph-dead-producer-alert="1"'), 'Graph displays top deadProducer alert banner');
 assert.ok(graphHtml.includes('恢复人：隐式编排 Agent') || graphHtml.includes('恢复负责人：<strong>隐式编排 Agent</strong>'), 'Graph displays recoveryOwner');
 assert.ok(graphHtml.includes('等待上游「构建后端投影接口」提交结果'), 'Graph displays exact waitingReason');
-assert.ok(graphHtml.includes('data-graph-leader-pill="task-root-1"'), 'Graph renders Leader subgraph filter pills');
+assert.equal(graphHtml.includes('pc-filter-pills'), false, 'Graph must NOT render .pc-filter-pills multi-button wall');
+assert.equal(graphHtml.includes('data-graph-leader-pill'), false, 'Graph must NOT render leader pill buttons');
+assert.ok(graphHtml.includes('data-graph-toolbar="1"'), 'Graph renders compact toolbar');
+assert.ok(graphHtml.includes('data-graph-global-toggle="1"'), 'Graph renders global view toggle');
 assert.ok(graphHtml.includes('data-graph-leader-select="1"'), 'Graph renders Leader subgraph dropdown');
+
+const manyLeadersGraphHtml = renderGraphViewHtml({
+  ...SAMPLE_CENTER.graph,
+  leaders: Array.from({ length: 32 }, (_, idx) => ({
+    rootTaskId: `root-${idx}`,
+    title: `目标 ${idx}`,
+    leader: 'proj-alpha:implicit',
+    isActive: idx === 0,
+  })),
+}, { rootTaskId: '' });
+assert.equal(manyLeadersGraphHtml.includes('pc-filter-pills'), false, '32 leaders must stay inside <select>, never a pill button wall');
+assert.ok(manyLeadersGraphHtml.includes('value="root-31"'), '32nd leader is selectable in compact dropdown');
 
 assert.equal(resolveGraphNodeFocusTab(SAMPLE_CENTER.graph.nodes[2]), 'dependencies', 'deadProducer/waiting node opens dependencies tab');
 assert.equal(resolveGraphNodeFocusTab(SAMPLE_CENTER.graph.nodes[3]), 'deliverable', 'deliverable node opens deliverable tab');

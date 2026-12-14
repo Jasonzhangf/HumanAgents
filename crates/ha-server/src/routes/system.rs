@@ -185,12 +185,14 @@ pub async fn get_state_snapshot(
             .take(active_limit)
             .map(compact_projected_task)
             .collect();
+        let active_intakes = rt.active_intakes_list();
         json!({
             "ok": true,
             "unchanged": false,
             "tasksVersion": projection.tasks_version,
             "projection": projection,
             "activeTasks": active_tasks,
+            "activeIntakes": active_intakes,
         })
     })
     .await

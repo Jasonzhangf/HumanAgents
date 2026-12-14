@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use super::api::compact_projected_task;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::stream::Stream;
-use ha_operators::projection_op::{compact_checkpoint, compact_debug_request, truncate_json_strings};
+use ha_operators::projection_op::{compact_checkpoint, compact_debug_request, truncate_chars, truncate_json_strings};
 use ha_types::{ImageAttachment, KernelError};
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
@@ -547,6 +547,21 @@ pub struct ChatHistoryQuery {
     task_limit: Option<usize>,
 }
 
+fn serialize_chat_entry_preserving_content(entry: &ha_types::JournalEntry) -> Value {
+    let original_content = entry
+        .data
+        .get("content")
+        .and_then(Value::as_str)
+        .map(|s| truncate_chars(s, 200_000));
+    let mut val = truncate_json_strings(&json!(entry), 4_000);
+    if let Some(content) = original_content {
+        if let Some(data_obj) = val.get_mut("data").and_then(Value::as_object_mut) {
+            data_obj.insert("content".into(), Value::String(content));
+        }
+    }
+    val
+}
+
 pub async fn get_chat_history(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -567,6 +582,7 @@ pub async fn get_chat_history(
     }
     let latest_seq = raw_msgs.last().map(|m| m.seq).unwrap_or(0);
     let first_seq = raw_msgs.first().map(|m| m.seq).unwrap_or(0);
+    let latest_rollback_seq = st.runtime.latest_chat_rollback_seq(q.agent_key.as_deref());
     let mut hasher = DefaultHasher::new();
     q.agent_key.hash(&mut hasher);
     q.before_seq.hash(&mut hasher);
@@ -574,8 +590,10 @@ pub async fn get_chat_history(
     raw_msgs.len().hash(&mut hasher);
     first_seq.hash(&mut hasher);
     latest_seq.hash(&mut hasher);
-    if let Some(last) = raw_msgs.last() {
-        last.ts.hash(&mut hasher);
+    latest_rollback_seq.hash(&mut hasher);
+    for m in &raw_msgs {
+        m.seq.hash(&mut hasher);
+        m.ts.hash(&mut hasher);
     }
     hash_tasks_fingerprint(&raw_tasks, &mut hasher);
     let etag = format!("\"chat-{:016x}\"", hasher.finish());
@@ -585,7 +603,12 @@ pub async fn get_chat_history(
 
     let can_incremental = q.before_seq.is_none()
         && q.since_seq
-            .map(|since| since > 0 && latest_seq >= since && (raw_msgs.is_empty() || first_seq <= since + 1))
+            .map(|since| {
+                since > 0
+                    && !st.runtime.chat_has_rollback_after(q.agent_key.as_deref(), since)
+                    && latest_seq >= since
+                    && (raw_msgs.is_empty() || first_seq <= since + 1)
+            })
             .unwrap_or(false);
 
     let (incremental, messages, has_more_before, oldest_seq): (bool, Vec<Value>, bool, u64) =
@@ -596,7 +619,7 @@ pub async fn get_chat_history(
             let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
             let msgs = slice
                 .iter()
-                .map(|m| truncate_json_strings(&json!(m), 4_000))
+                .map(|m| serialize_chat_entry_preserving_content(m))
                 .collect();
             (false, msgs, start > 0, oldest)
         } else if can_incremental {
@@ -604,7 +627,7 @@ pub async fn get_chat_history(
             let delta: Vec<Value> = raw_msgs
                 .iter()
                 .filter(|m| m.seq > since)
-                .map(|m| truncate_json_strings(&json!(m), 4_000))
+                .map(serialize_chat_entry_preserving_content)
                 .collect();
             (true, delta, false, first_seq)
         } else {
@@ -613,7 +636,7 @@ pub async fn get_chat_history(
             let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
             let full = slice
                 .iter()
-                .map(|m| truncate_json_strings(&json!(m), 4_000))
+                .map(serialize_chat_entry_preserving_content)
                 .collect();
             (false, full, start > 0, oldest)
         };
@@ -673,6 +696,8 @@ pub struct ChatBody {
     task_id: Option<String>,
     provider_id: Option<String>,
     mode: Option<String>,
+    request_id: Option<String>,
+    delivery_event_id: Option<String>,
     #[serde(default)]
     images: Vec<ImageAttachment>,
 }
@@ -687,15 +712,20 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     if text.is_empty() {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "input or images is required" }))).into_response();
     }
+    let delivery_id = body
+        .request_id
+        .as_deref()
+        .or(body.delivery_event_id.as_deref());
     match st
         .runtime
-        .receive_chat_with_provider(
+        .receive_chat_with_provider_and_delivery_id(
             &text,
             body.agent_key.as_deref(),
             body.task_id.as_deref(),
             body.images,
             body.provider_id.as_deref(),
             body.mode.as_deref(),
+            delivery_id,
         )
         .await
     {
@@ -704,6 +734,119 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
             Json(val).into_response()
         }
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_runtime::KernelRuntime;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn get_chat_history_preserves_long_content_and_disables_incremental_after_rollback() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-tasks-chat-hist-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let agent = "proj-hist:explicit";
+        let long_content = "Z".repeat(12_000);
+        let noisy_extra = "N".repeat(6_000);
+        let mut entry_map = BTreeMap::new();
+        entry_map.insert("role".into(), Value::String("assistant".into()));
+        entry_map.insert("content".into(), Value::String(long_content.clone()));
+        entry_map.insert("noisyField".into(), Value::String(noisy_extra));
+        let chat_file = dir.join("chat").join("proj-hist_explicit.jsonl");
+        rt.store.append(&chat_file, "chat.message", entry_map.clone()).unwrap();
+        rt.store.append(&chat_file, "chat.message", entry_map).unwrap();
+
+        let st = AppState {
+            runtime: Arc::clone(&rt),
+            ui_root: None,
+            auth: Arc::new(crate::auth::AllowAllPolicy),
+        };
+        let resp = get_chat_history(
+            State(st.clone()),
+            HeaderMap::new(),
+            Query(ChatHistoryQuery {
+                agent_key: Some(agent.into()),
+                since_seq: None,
+                before_seq: None,
+                limit: Some(50),
+                active_tasks_only: None,
+                task_limit: None,
+            }),
+        )
+        .await;
+        let etag_before = resp
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let body: Value = serde_json::from_slice(
+            &to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let msg0 = &body["messages"][0];
+        assert_eq!(msg0["data"]["content"].as_str(), Some(long_content.as_str()));
+        assert!(
+            msg0["data"]["noisyField"].as_str().unwrap().len() < 4_100,
+            "non-content noisy fields must still be capped around 4,000 chars"
+        );
+
+        // Append non-destructive rollback before seq 2, then append a new message
+        rt.store
+            .append(
+                &chat_file,
+                "chat.rollback",
+                BTreeMap::from([("beforeSeq".into(), Value::from(2u64))]),
+            )
+            .unwrap();
+        rt.append_chat("user", "after-rb", Some(agent), None, &[]);
+
+        let resp_after = get_chat_history(
+            State(st),
+            HeaderMap::new(),
+            Query(ChatHistoryQuery {
+                agent_key: Some(agent.into()),
+                since_seq: Some(2),
+                before_seq: None,
+                limit: Some(50),
+                active_tasks_only: None,
+                task_limit: None,
+            }),
+        )
+        .await;
+        let etag_after = resp_after
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(etag_before, etag_after, "rollback seq must change ETag");
+        let body_after: Value = serde_json::from_slice(
+            &to_bytes(resp_after.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body_after["incremental"], false,
+            "incremental must be disabled when chat_has_rollback_after(since) is true"
+        );
+        assert_eq!(body_after["messages"].as_array().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

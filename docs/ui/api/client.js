@@ -69,6 +69,35 @@ function loadPersistedChatCache(cacheKey) {
   }
 }
 
+function clearPersistedChatCache(agentKey = null) {
+  const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
+  if (agentKey) {
+    const cacheKey = `${baseKey}::${agentKey}`;
+    chatHistoryCache.delete(cacheKey);
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      try {
+        window.sessionStorage.removeItem(`${CHAT_CACHE_STORAGE_PREFIX}${cacheKey}`);
+      } catch {}
+    }
+    return;
+  }
+  chatHistoryCache.clear();
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      const keysToDrop = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const k = window.sessionStorage.key(i);
+        if (k && k.startsWith(CHAT_CACHE_STORAGE_PREFIX)) keysToDrop.push(k);
+      }
+      for (const k of keysToDrop) window.sessionStorage.removeItem(k);
+    } catch {}
+  }
+}
+
+export function invalidateChatCache(agentKey = null) {
+  clearPersistedChatCache(agentKey);
+}
+
 function savePersistedChatCache(cacheKey, entry) {
   chatHistoryCache.set(cacheKey, entry);
   if (typeof window === 'undefined' || !window.sessionStorage) return;
@@ -324,7 +353,12 @@ export const API_OP_METHOD_TABLE = [
   ['removeAgentPath', 'agent', idArg, 'remove_path', (_k, path) => ({ path })],
   ['setAgentPaused', 'agent', idArg, 'pause', (_k, paused) => ({ paused: Boolean(paused) })],
   ['setAgentRuntime', 'agent', idArg, 'runtime', (_k, live) => ({ live })],
-  ['rerunSession', 'agent', idArg, 'session_rerun', (_k, seq, input) => ({ seq, input })],
+  ['rerunSession', 'agent', idArg, 'session_rerun', (_k, seq, input, providerId = '', images = []) => ({
+    seq,
+    input,
+    ...(providerId ? { providerId } : {}),
+    ...(Array.isArray(images) && images.length > 0 ? { images } : {}),
+  })],
   ['removeSessionSeq', 'agent', idArg, 'session_remove', (_k, seq) => ({ seq })],
   ['forkSessionSeq', 'agent', idArg, 'session_fork', (_k, seq) => ({ seq })],
   ['addBoardTodo', 'agent', idArg, 'add_board', (_k, item) => ({ item })],
@@ -739,6 +773,7 @@ function compileDeclarativeApiMethods() {
 export const apiClient = {
   execOp,
   execQuery,
+  invalidateChatCache,
   ...compileDeclarativeApiMethods(),
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
   requestRawJson: async (url, opts) => {

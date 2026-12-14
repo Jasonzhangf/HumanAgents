@@ -22,11 +22,13 @@ import { isTaskTerminal } from './op-table.js';
 export const UI_STATE_DELTA_DAG_TABLE = Object.freeze({
   state_snapshot: Object.freeze({
     replacesActiveTasks: true,
+    updatesActiveIntakes: true,
     updatesProjection: true,
     dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
   }),
   task_patch: Object.freeze({
     upsertsTasks: true,
+    updatesActiveIntakes: true,
     updatesProjection: true,
     dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
   }),
@@ -158,6 +160,10 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
       }
     }
     tasksMutated = true;
+  }
+
+  if (rule.updatesActiveIntakes && Array.isArray(payload.activeIntakes)) {
+    stateObj.activeIntakes = payload.activeIntakes;
   }
 
   if (rule.upsertsTasks && Array.isArray(payload.tasks)) {

@@ -159,6 +159,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
                 initial_owner: Some(implicit.clone()),
                 subagent_role: Some(SubagentRole::Worker),
                 task_kind: Some(TaskKind::Work),
+                write_scope: vec!["crates/ha-operators/src/project_center_op.rs".into()],
                 ..Default::default()
             },
             false,
@@ -189,7 +190,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         )
         .unwrap();
 
-    // 5. Verified delivered task -> recentDeliverables + done column
+    // 5. Verified delivered task WITHOUT output/reportPath -> summary-only MUST have fullContentAvailable == false
     let worker_done = rt
         .create_task(
             TaskCreateInput {
@@ -228,6 +229,141 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
             BTreeMap::from([
                 ("outcome".into(), json!("succeeded")),
                 ("closedBy".into(), json!(implicit)),
+                ("deliveryOutcome".into(), json!("verified_delivered")),
+            ]),
+        )
+        .unwrap();
+
+    // 5b. Verified delivered task WITH real model.text output -> deliverableContent populated & fullContentAvailable == true
+    let worker_rich_deliverable = rt
+        .create_task(
+            TaskCreateInput {
+                title: "完整产出交付物".into(),
+                directive: "输出完整设计文档".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(leader_task.task_id.clone()),
+                creator_id: Some(implicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let rich_output = "# Full Architecture Deliverable\n\nDetailed module contracts and verification steps.";
+    rt.store
+        .append(
+            &rt.store.journal_path(&worker_rich_deliverable.task_id),
+            "model.text",
+            BTreeMap::from([("text".into(), json!(rich_output))]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&worker_rich_deliverable.task_id),
+            "checkpoint",
+            BTreeMap::from([
+                ("checkpointId".into(), json!("ckpt-rich-1")),
+                ("outcome".into(), json!("succeeded")),
+                ("summary".into(), json!("已输出完整架构文档")),
+                ("turnCount".into(), json!(1)),
+            ]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&worker_rich_deliverable.task_id),
+            "task.closed",
+            BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("closedBy".into(), json!(implicit)),
+                ("deliveryOutcome".into(), json!("verified_delivered")),
+            ]),
+        )
+        .unwrap();
+
+    // 5c. Stopped worker under leader_task -> counted in board.counts.stopped & ended, NEVER in counts.done
+    let worker_stopped = rt
+        .create_task(
+            TaskCreateInput {
+                title: "已中止探索任务".into(),
+                directive: "模拟停止".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(leader_task.task_id.clone()),
+                creator_id: Some(implicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.store
+        .append(
+            &rt.store.journal_path(&worker_stopped.task_id),
+            "task.closed",
+            BTreeMap::from([
+                ("outcome".into(), json!("stopped")),
+                ("closedBy".into(), json!(implicit)),
+                ("summary".into(), json!("人工中止")),
+            ]),
+        )
+        .unwrap();
+
+    // 5d. Dedicated waiting Reviewer (separate canonical identity (implicit, reviewer)) -> tests waiting/runtime separation
+    let reviewer_waiting_dep = rt
+        .create_task(
+            TaskCreateInput {
+                title: "独立审查等待上游".into(),
+                directive: "等待后端 API 完成后审查".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(leader_task.task_id.clone()),
+                creator_id: Some(implicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                subagent_role: Some(SubagentRole::Reviewer),
+                task_kind: Some(TaskKind::Fast),
+                depends_on: vec![worker_running.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // 5e. Historical terminal root task -> MUST appear in overview.historicalGoals, NEVER in overview.workGoals
+    let historical_root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "历史已结案根目标".into(),
+                directive: "已完成的历史目标".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.store
+        .append(
+            &rt.store.journal_path(&historical_root.task_id),
+            "task.closed",
+            BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("closedBy".into(), json!("user")),
                 ("deliveryOutcome".into(), json!("verified_delivered")),
             ]),
         )
@@ -446,32 +582,76 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     assert!(!attention.iter().any(|a| a["sourceTaskId"] == routine_wait.task_id));
     assert_eq!(center["overview"]["kpis"]["needsAttention"], 2);
 
-    // Overview: workGoals uses real node counts (doneNodes / totalNodes) and actual Leader
+    // Overview: workGoals contains active roots ONLY (never historical_root), historicalGoals has historical_root
     let goals = center["overview"]["workGoals"].as_array().unwrap();
+    assert!(
+        !goals.iter().any(|g| g["rootTaskId"] == historical_root.task_id),
+        "terminal root must NOT appear in active workGoals"
+    );
+    let hist_goals = center["overview"]["historicalGoals"].as_array().unwrap();
+    assert!(
+        hist_goals.iter().any(|g| g["rootTaskId"] == historical_root.task_id && g["isActive"] == false),
+        "terminal root must appear in historicalGoals"
+    );
     let root_goal = goals
         .iter()
         .find(|g| g["rootTaskId"] == root_task.task_id)
         .expect("root workGoal must exist");
     assert_eq!(root_goal["leader"], implicit);
-    assert_eq!(root_goal["doneNodes"], 1);
-    assert_eq!(root_goal["totalNodes"], 8);
+    assert_eq!(root_goal["isActive"], true);
+    assert_eq!(root_goal["doneNodes"], 2);
+    assert_eq!(root_goal["totalNodes"], 11);
 
-    // Overview: recentDeliverables contains verified_delivered worker_done
+    // Unified Leader across Overview, Board, and Graph (primary active root agrees across all 3)
+    let graph_leaders = center["graph"]["leaders"].as_array().unwrap();
+    assert_eq!(graph_leaders[0]["isActive"], true);
+    assert_eq!(center["board"]["leader"], goals[0]["leader"]);
+    assert_eq!(center["board"]["leader"], graph_leaders[0]["leader"]);
+    assert_ne!(center["board"]["leader"], "user");
+    let graph_root_leader = graph_leaders
+        .iter()
+        .find(|l| l["rootTaskId"] == root_task.task_id)
+        .unwrap();
+    assert_eq!(graph_root_leader["leader"], implicit);
+    assert_eq!(graph_root_leader["isActive"], true);
+    let graph_hist_leader = graph_leaders
+        .iter()
+        .find(|l| l["rootTaskId"] == historical_root.task_id)
+        .unwrap();
+    assert_eq!(graph_hist_leader["isActive"], false);
+
+    // Overview: recentDeliverables truthful fullContentAvailable & deliverableContent
     let delivs = center["overview"]["recentDeliverables"].as_array().unwrap();
-    assert!(delivs.iter().any(|d| d["taskId"] == worker_done.task_id && d["deliveryOutcome"] == "verified_delivered"));
+    let summary_only_deliv = delivs
+        .iter()
+        .find(|d| d["taskId"] == worker_done.task_id)
+        .expect("worker_done in recentDeliverables");
+    assert_eq!(summary_only_deliv["deliveryOutcome"], "verified_delivered");
+    assert_eq!(summary_only_deliv["fullContentAvailable"], false);
+    assert!(summary_only_deliv["deliverableContent"].is_null());
 
-    // Board: 4 columns with real items
+    let rich_deliv = delivs
+        .iter()
+        .find(|d| d["taskId"] == worker_rich_deliverable.task_id)
+        .expect("worker_rich_deliverable in recentDeliverables");
+    assert_eq!(rich_deliv["fullContentAvailable"], true);
+    assert_eq!(rich_deliv["deliverableContent"], rich_output);
+
+    // Board: 4 columns with separated done vs ended / failed / stopped counts + terminalOutcome metadata
     assert_eq!(center["board"]["scope"], "project");
     assert!(center["board"]["columns"]["pending_review"]
         .as_array()
         .unwrap()
         .iter()
         .any(|t| t["taskId"] == worker_pending_review.task_id));
-    assert!(center["board"]["columns"]["done"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|t| t["taskId"] == worker_done.task_id));
+    let done_col = center["board"]["columns"]["done"].as_array().unwrap();
+    assert!(done_col.iter().any(|t| t["taskId"] == worker_done.task_id && t["terminalOutcome"] == "succeeded"));
+    assert!(done_col.iter().any(|t| t["taskId"] == failed_upstream.task_id && t["terminalOutcome"] == "failed"));
+    assert!(done_col.iter().any(|t| t["taskId"] == worker_stopped.task_id && t["terminalOutcome"] == "stopped"));
+    assert_eq!(center["board"]["counts"]["done"], 3); // worker_done + worker_rich_deliverable + historical_root
+    assert_eq!(center["board"]["counts"]["failed"], 1);
+    assert_eq!(center["board"]["counts"]["stopped"], 1);
+    assert_eq!(center["board"]["counts"]["ended"], 5);
     let board_dead_item = center["board"]["columns"]["pending"]
         .as_array()
         .unwrap()
@@ -486,23 +666,36 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         .as_str()
         .is_some_and(|s| !s.is_empty()));
 
-    // Members: management (Explicit + Implicit) and execution (Worker dual statuses)
+    // Members: management (Explicit + Implicit) and deduplicated execution members with waiting/runtime separation
     let mgmt = center["members"]["management"].as_array().unwrap();
     assert!(mgmt.iter().any(|m| m["role"] == "explicit" && m["agentKey"] == explicit));
     assert!(mgmt.iter().any(|m| m["role"] == "implicit" && m["agentKey"] == implicit));
     let exec = center["members"]["execution"].as_array().unwrap();
-    let pending_rev_member = exec
+    let implicit_workers: Vec<&Value> = exec
         .iter()
-        .find(|m| m["taskId"] == worker_pending_review.task_id)
-        .expect("submitted worker in execution members");
-    assert_eq!(pending_rev_member["businessStatus"], "pending_review");
-    assert_eq!(pending_rev_member["runtimeStatus"], "released");
-    let wait_dep_member = exec
+        .filter(|m| m["agentKey"] == implicit && m["role"] == "worker")
+        .collect();
+    assert_eq!(
+        implicit_workers.len(),
+        1,
+        "all active + historical worker tasks under {implicit} must deduplicate into 1 member entry, got {implicit_workers:?}"
+    );
+    assert_eq!(implicit_workers[0]["taskId"], worker_pending_review.task_id);
+    assert_eq!(implicit_workers[0]["scope"], json!(["crates/ha-operators/src/project_center_op.rs"]));
+    assert_eq!(implicit_workers[0]["businessStatus"], "pending_review");
+    assert_eq!(implicit_workers[0]["runtimeStatus"], "released");
+
+    let wait_dep_reviewer = exec
         .iter()
-        .find(|m| m["taskId"] == worker_waiting_dep.task_id)
-        .expect("dependency-waiting worker in execution members");
-    assert_eq!(wait_dep_member["businessStatus"], "waiting_dependency");
-    assert_eq!(wait_dep_member["runtimeStatus"], "not_started");
+        .find(|m| m["agentKey"] == implicit && m["role"] == "reviewer")
+        .expect("waiting reviewer member in execution members");
+    assert_eq!(wait_dep_reviewer["currentTaskId"], reviewer_waiting_dep.task_id);
+    assert_eq!(wait_dep_reviewer["currentTaskTitle"], reviewer_waiting_dep.title);
+    assert_eq!(wait_dep_reviewer["scope"], json!([]));
+    assert!(wait_dep_reviewer["waitingReason"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(wait_dep_reviewer["lastProgress"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(wait_dep_reviewer["businessStatus"], "waiting_dependency");
+    assert_eq!(wait_dep_reviewer["runtimeStatus"], "not_started");
 
     // Graph: distinguishes decomposition vs dependency edges + highlights deadProducer
     let edges = center["graph"]["edges"].as_array().unwrap();
@@ -540,7 +733,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     assert_eq!(scoped["board"]["scope"], "task");
     assert_eq!(scoped["board"]["rootTaskId"], root_task.task_id);
     assert_eq!(scoped["board"]["leader"], implicit);
-    assert_eq!(scoped["board"]["counts"]["all"], 8);
+    assert_eq!(scoped["board"]["counts"]["all"], 11);
 
     let via_query: Value = client
         .get(format!(
@@ -553,7 +746,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         .json()
         .await
         .unwrap();
-    assert_eq!(via_query["board"]["counts"]["all"], 8);
+    assert_eq!(via_query["board"]["counts"]["all"], 11);
     assert_eq!(via_query["projectId"], proj_id);
 
     // Verify GET /api/system/ui-schema exposes projectCenterTabs & dual member statuses
@@ -583,6 +776,142 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         schema["memberRuntimeStatuses"]["released"]["badgeCls"],
         "pc-rt-released"
     );
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn idle_project_reports_empty_work_goals_and_dynamic_leader_override_unifies_views() {
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-pc-idle-leader-{}", uuid::Uuid::new_v4().simple())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace("IdleLeaderDemo", &root.0.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    // 1. Only terminal root exists -> idle project reports workGoals.len() == 0, historicalGoals.len() == 1
+    let hist = rt
+        .create_task(
+            TaskCreateInput {
+                title: "已关闭历史目标".into(),
+                directive: "历史记录".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.store
+        .append(
+            &rt.store.journal_path(&hist.task_id),
+            "task.closed",
+            BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("closedBy".into(), json!("user")),
+            ]),
+        )
+        .unwrap();
+    let rt_rebuilt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+    let idle_proj = rt_rebuilt.project_center_projection(&proj_id, None, None);
+    assert_eq!(idle_proj["overview"]["workGoals"].as_array().unwrap().len(), 0);
+    assert_eq!(idle_proj["overview"]["historicalGoals"].as_array().unwrap().len(), 1);
+    assert_eq!(idle_proj["board"]["leader"], explicit);
+
+    // 2. Active root with explicit `leaderAgentKey` overrides child delegation across Overview, Board, and Graph
+    let held_root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "动态 Leader 测试目标".into(),
+                directive: "Explicit 显式持单作为 Leader".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit.clone()),
+                initial_owner: Some(explicit.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    // Even if an implicit child exists, explicit `leaderAgentKey` on root takes precedence
+    let _child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "协助子任务".into(),
+                directive: "子任务".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(held_root.task_id.clone()),
+                creator_id: Some(explicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&held_root.task_id),
+            "task.updated",
+            BTreeMap::from([("leaderAgentKey".into(), json!(explicit))]),
+        )
+        .unwrap();
+
+    let app = build_headless_router(KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let center: Value = reqwest::Client::new()
+        .get(format!("http://{addr}/api/projects/{proj_id}/center"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let wg = center["overview"]["workGoals"].as_array().unwrap();
+    assert_eq!(wg.len(), 1);
+    assert_eq!(wg[0]["rootTaskId"], held_root.task_id);
+    assert_eq!(wg[0]["leader"], explicit);
+    assert_eq!(center["board"]["leader"], explicit);
+    let leaders = center["graph"]["leaders"].as_array().unwrap();
+    assert_eq!(leaders[0]["rootTaskId"], held_root.task_id);
+    assert_eq!(leaders[0]["leader"], explicit);
+    assert_eq!(leaders[0]["isActive"], true);
+    assert_eq!(leaders[1]["rootTaskId"], hist.task_id);
+    assert_eq!(leaders[1]["isActive"], false);
 
     handle.abort();
 }

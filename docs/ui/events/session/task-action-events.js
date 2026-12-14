@@ -859,15 +859,21 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     ['button[data-rerun-seq]', (btn) => {
       const seq = Number(btn.getAttribute('data-rerun-seq'));
       const msg = state.messages.find((m) => m.seq === seq);
-      if (!msg?.data?.content) return;
+      if (!msg) return;
+      const content = String(msg.data?.content || '');
+      const imgs = Array.isArray(msg.data?.images) ? msg.data.images.slice() : [];
+      if (!content && imgs.length === 0) return;
       state.rerunFromSeq = seq;
-      chatInput.value = String(msg.data.content);
+      state.rerunAgentKey = state.agentKey || '';
+      state.rerunImages = imgs;
+      chatInput.value = content;
       autoGrowChatInput();
       chatInput.focus();
       const banner = document.getElementById('rerun-banner');
       const bannerText = document.getElementById('rerun-banner-text');
       if (banner && bannerText) {
-        bannerText.textContent = `重跑自 #${seq}（可直接发送或编辑后发送）`;
+        const imgHint = imgs.length > 0 ? `（附带 ${imgs.length} 张原图）` : '';
+        bannerText.textContent = `重跑自 #${seq}${imgHint}（将回退 #${seq} 及之后的上下文与显示，可直接发送或编辑后发送）`;
         banner.classList.remove('hidden');
       }
     }],

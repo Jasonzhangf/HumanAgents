@@ -833,7 +833,7 @@ fn execute_hybrid_board_peer_handoff(
 ) -> Result<Option<Value>, String> {
     use ha_operators::project_center_op::{
         evaluate_hybrid_board_handoff, HybridBoardHandoffAction, HybridBoardHandoffFacts,
-        HybridHandoffActorRole, HybridReviewVerdict,
+        HybridHandoffActorRole, HybridReviewVerdict, PeerBindingCardinality,
     };
 
     let actor_role = HybridHandoffActorRole::from_subagent_role(committed.subagent_role);
@@ -852,70 +852,52 @@ fn execute_hybrid_board_peer_handoff(
         .map(|p| !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal())
         .unwrap_or(false);
 
-    let (bound_peer_reviewer, bound_peer_worker) = {
+    let (reviewer_matches, worker_matches) = {
         let st = ctx.rt.read_state();
-        let peer_reviewer = if actor_role == HybridHandoffActorRole::Worker && parent_is_open {
-            let mut candidates: Vec<&ha_types::TaskSnapshot> = st
-                .tasks
-                .values()
-                .filter(|cand| {
-                    cand.task_id != committed.task_id
-                        && !cand.archived
-                        && cand.subagent_role == Some(ha_types::SubagentRole::Reviewer)
-                        && !matches!(
-                            cand.status,
-                            ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
-                        )
-                        && (cand.depends_on.iter().any(|d| d == &committed.task_id)
-                            || (parent_tid.is_some()
-                                && cand.parent_task_id.as_deref() == parent_tid))
-                })
-                .collect();
-            candidates.sort_by(|a, b| {
-                let a_dep = a.depends_on.iter().any(|d| d == &committed.task_id);
-                let b_dep = b.depends_on.iter().any(|d| d == &committed.task_id);
-                b_dep
-                    .cmp(&a_dep)
-                    .then_with(|| b.updated_at.cmp(&a.updated_at))
-                    .then_with(|| a.task_id.cmp(&b.task_id))
-            });
-            candidates.first().map(|c| c.task_id.clone())
-        } else {
-            None
-        };
+        let peer_reviewers: Vec<String> =
+            if actor_role == HybridHandoffActorRole::Worker && parent_is_open {
+                st.tasks
+                    .values()
+                    .filter(|cand| {
+                        cand.task_id != committed.task_id
+                            && !cand.archived
+                            && cand.subagent_role == Some(ha_types::SubagentRole::Reviewer)
+                            && !matches!(
+                                cand.status,
+                                ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
+                            )
+                            && cand.depends_on.iter().any(|d| d == &committed.task_id)
+                    })
+                    .map(|cand| cand.task_id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
-        let peer_worker = if actor_role == HybridHandoffActorRole::Reviewer && parent_is_open {
-            let mut candidates: Vec<&ha_types::TaskSnapshot> = st
-                .tasks
-                .values()
-                .filter(|cand| {
-                    cand.task_id != committed.task_id
-                        && !cand.archived
-                        && cand.subagent_role == Some(ha_types::SubagentRole::Worker)
-                        && !matches!(
-                            cand.status,
-                            ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
-                        )
-                        && (committed.depends_on.iter().any(|d| d == &cand.task_id)
-                            || (parent_tid.is_some()
-                                && cand.parent_task_id.as_deref() == parent_tid))
-                })
-                .collect();
-            candidates.sort_by(|a, b| {
-                let a_dep = committed.depends_on.iter().any(|d| d == &a.task_id);
-                let b_dep = committed.depends_on.iter().any(|d| d == &b.task_id);
-                b_dep
-                    .cmp(&a_dep)
-                    .then_with(|| b.updated_at.cmp(&a.updated_at))
-                    .then_with(|| a.task_id.cmp(&b.task_id))
-            });
-            candidates.first().map(|c| c.task_id.clone())
-        } else {
-            None
-        };
+        let peer_workers: Vec<String> =
+            if actor_role == HybridHandoffActorRole::Reviewer && parent_is_open {
+                st.tasks
+                    .values()
+                    .filter(|cand| {
+                        cand.task_id != committed.task_id
+                            && !cand.archived
+                            && cand.subagent_role == Some(ha_types::SubagentRole::Worker)
+                            && !matches!(
+                                cand.status,
+                                ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
+                            )
+                            && committed.depends_on.iter().any(|d| d == &cand.task_id)
+                    })
+                    .map(|cand| cand.task_id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
-        (peer_reviewer, peer_worker)
+        (peer_reviewers, peer_workers)
     };
+    let peer_reviewer_cardinality = PeerBindingCardinality::from_count(reviewer_matches.len());
+    let peer_worker_cardinality = PeerBindingCardinality::from_count(worker_matches.len());
 
     let rejection_breaker_tripped = if actor_role == HybridHandoffActorRole::Reviewer {
         parent_tid
@@ -939,8 +921,8 @@ fn execute_hybrid_board_peer_handoff(
         delivery_outcome_pending_review: effective_delivery_outcome
             == Some(ha_types::DeliveryOutcome::ExecutedPendingReview),
         review_verdict: HybridReviewVerdict::from_opt(explicit_verdict),
-        has_bound_peer_reviewer: bound_peer_reviewer.is_some(),
-        has_bound_peer_worker: bound_peer_worker.is_some(),
+        peer_reviewer_cardinality,
+        peer_worker_cardinality,
         rejection_breaker_tripped,
     })?;
 
@@ -978,12 +960,15 @@ fn execute_hybrid_board_peer_handoff(
 
     match action {
         HybridBoardHandoffAction::WakeReviewerPeer => {
-            let target_tid = bound_peer_reviewer.ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::OperationFailed,
-                    "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeReviewerPeer 但缺少绑定 Reviewer taskId",
-                )
-            })?;
+            let target_tid = (reviewer_matches.len() == 1)
+                .then(|| reviewer_matches.into_iter().next())
+                .flatten()
+                .ok_or_else(|| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeReviewerPeer 但缺少唯一绑定 Reviewer taskId",
+                    )
+                })?;
             reopen_peer_if_closed(&target_tid, "hybrid_peer_handoff_to_reviewer")?;
             if let Some(pid) = parent_tid {
                 if let Some(parent_snap) = ctx.rt.store.rebuild_task_snapshot(pid) {
@@ -1049,12 +1034,15 @@ fn execute_hybrid_board_peer_handoff(
             })))
         }
         HybridBoardHandoffAction::WakeWorkerPeerForRework => {
-            let target_tid = bound_peer_worker.ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::OperationFailed,
-                    "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeWorkerPeerForRework 但缺少绑定 Worker taskId",
-                )
-            })?;
+            let target_tid = (worker_matches.len() == 1)
+                .then(|| worker_matches.into_iter().next())
+                .flatten()
+                .ok_or_else(|| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeWorkerPeerForRework 但缺少唯一绑定 Worker taskId",
+                    )
+                })?;
             reopen_peer_if_closed(&target_tid, "hybrid_peer_handoff_review_rejected")?;
             let peer_ev_id = format!("peer-handoff:{}:to:{target_tid}", delivery_event_id);
             let report_line = verified_report_path
@@ -1488,6 +1476,7 @@ mod task_close_inbound_ticket_conservation_tests {
                     initial_owner: Some(implicit.clone()),
                     subagent_role: Some(ha_types::SubagentRole::Reviewer),
                     task_kind: Some(ha_types::TaskKind::Work),
+                    depends_on: vec![worker.task_id.clone()],
                     reviewed_delivery_version: Some(0),
                     ..Default::default()
                 },
@@ -1655,6 +1644,261 @@ mod task_close_inbound_ticket_conservation_tests {
             1,
             "Leader MUST be woken once Reviewer returns verdict=ok"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn parallel_worker_reviewer_pairs_only_wake_explicit_depends_on_partner() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-parallel-peer-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, false);
+        rt.write_state().startup_inference_gate.paused = true;
+        let ws = rt.create_workspace("parallel-peer", &dir.display().to_string());
+        let proj = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj);
+        let implicit = ha_types::default_implicit_agent_for_project(&proj);
+
+        let leader = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Leader".into(),
+                    directive: "协调并行 pairs".into(),
+                    project_id: Some(proj.clone()),
+                    creator_id: Some(explicit),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        let w1 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Worker 1".into(),
+                    directive: "实现模块 1".into(),
+                    project_id: Some(proj.clone()),
+                    parent_task_id: Some(leader.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let w2 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Worker 2".into(),
+                    directive: "实现模块 2".into(),
+                    project_id: Some(proj.clone()),
+                    parent_task_id: Some(leader.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        // Explicit 1-to-1 bindings via depends_on (`r1 -> w1`, `r2 -> w2`); created under same parent.
+        let r1 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Reviewer 1".into(),
+                    directive: "审查模块 1".into(),
+                    project_id: Some(proj.clone()),
+                    parent_task_id: Some(leader.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    depends_on: vec![w1.task_id.clone()],
+                    reviewed_delivery_version: Some(0),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        // Update r2 later than r1 so updated_at sorting would have picked r2 if fallback still existed.
+        let r2 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Reviewer 2".into(),
+                    directive: "审查模块 2".into(),
+                    project_id: Some(proj.clone()),
+                    parent_task_id: Some(leader.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    depends_on: vec![w2.task_id.clone()],
+                    reviewed_delivery_version: Some(0),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        // 1. w1 submits -> MUST wake r1 ONLY (never r2 even though r2 has newer updated_at)
+        let w1_end = rt
+            .handle_kernel_tool(
+                &w1.task_id,
+                &w1,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "par-w1".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "executed_pending_review",
+                        "summary": "Worker 1 提交待审"
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(w1_end.ok, "{}", w1_end.output);
+        let w1_json: Value = serde_json::from_str(&w1_end.output).unwrap();
+        assert_eq!(w1_json["peerHandoff"]["action"], "wake_reviewer");
+        assert_eq!(w1_json["peerHandoff"]["targetTaskId"], r1.task_id);
+        assert_eq!(w1_json["peerHandoff"]["wokeLeader"], false);
+        assert_eq!(
+            rt.store
+                .replay(&rt.store.journal_path(&r2.task_id))
+                .into_iter()
+                .filter(|e| e.kind == "task.input")
+                .count(),
+            0,
+            "r2 must NEVER be cross-woken by w1"
+        );
+
+        // 2. r2 rejects -> MUST wake w2 ONLY (never w1)
+        let r2_rep = rt
+            .handle_kernel_tool(
+                &r2.task_id,
+                &r2,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "par-r2-rep".into(),
+                    name: "review.write_report".into(),
+                    arguments: mk_args(json!({
+                        "content": "# Review 2\nGate 1: defect in module 2. Gate 2: missing test. Verdict: rejected."
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        let rp2 = serde_json::from_str::<Value>(&r2_rep.output).unwrap()["reportPath"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let r2_rej = rt
+            .handle_kernel_tool(
+                &r2.task_id,
+                &r2,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "par-r2-rej".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "rejected",
+                        "reportPath": rp2,
+                        "summary": "模块 2 需返工"
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(r2_rej.ok, "{}", r2_rej.output);
+        let r2_json: Value = serde_json::from_str(&r2_rej.output).unwrap();
+        assert_eq!(r2_json["peerHandoff"]["action"], "wake_worker");
+        assert_eq!(r2_json["peerHandoff"]["targetTaskId"], w2.task_id);
+        assert_eq!(r2_json["peerHandoff"]["wokeLeader"], false);
+        assert_eq!(
+            rt.store
+                .replay(&rt.store.journal_path(&w1.task_id))
+                .into_iter()
+                .filter(|e| e.kind == "task.input")
+                .count(),
+            0,
+            "w1 must NEVER be cross-woken by r2"
+        );
+
+        // 3. Unbound sibling Worker w3 (zero explicit depends_on Reviewer) MUST escalate to Leader
+        let w3 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Worker 3 unbound".into(),
+                    directive: "无绑定 Reviewer".into(),
+                    project_id: Some(proj.clone()),
+                    parent_task_id: Some(leader.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let w3_end = rt
+            .handle_kernel_tool(
+                &w3.task_id,
+                &w3,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "par-w3".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "executed_pending_review",
+                        "summary": "无绑定 Reviewer，必须上报 Leader"
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(w3_end.ok, "{}", w3_end.output);
+        let w3_json: Value = serde_json::from_str(&w3_end.output).unwrap();
+        assert_eq!(w3_json["peerHandoff"]["action"], "wake_leader");
+        assert_eq!(w3_json["peerHandoff"]["wokeLeader"], true);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

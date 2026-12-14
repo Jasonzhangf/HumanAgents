@@ -99,6 +99,7 @@ export function resolveTaskFromCenterOrPool(taskId, center = null, explicitTask 
   base.recoveryOwner = base.recoveryOwner || graphMatch?.recoveryOwner || null;
   base.deliveryOutcome = base.deliveryOutcome || graphMatch?.deliveryOutcome || delivMatch?.deliveryOutcome || null;
   base.reportPath = base.reportPath || graphMatch?.reportPath || delivMatch?.reportPath || null;
+  base.deliverableContent = base.deliverableContent || delivMatch?.deliverableContent || '';
   base.deliverableSummary = base.deliverableSummary || delivMatch?.summary || base.checkpoint?.compressed?.result || base.checkpoint?.summary || base.output || '';
   base.currentProgress = base.currentProgress || base.progressNote || base.checkpoint?.title || base.semanticStage || '';
   base.writeScope = Array.isArray(base.writeScope) ? base.writeScope : [];
@@ -272,18 +273,18 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
       ${renderDependencyChips(task.dependents, 'downstream', center, fallbackPool, taskEdges)}
     </section>`;
 
-  const fullDeliverableContent = typeof opts.deliverableContent === 'string' && opts.deliverableContent.length > 0
+  const fullDeliverableContent = (typeof opts.deliverableContent === 'string' && opts.deliverableContent.length > 0)
     ? opts.deliverableContent
-    : '';
+    : ((typeof task.deliverableContent === 'string' && task.deliverableContent.length > 0)
+      ? task.deliverableContent
+      : (typeof task.deliverableSummary === 'string' && task.deliverableSummary.length > 0 ? task.deliverableSummary : ''));
   const deliverableBodyHtml = opts.deliverableLoading
     ? '<div class="muted" style="font-size:12px;padding:8px 0;">正在加载完整交付物内容…</div>'
     : opts.deliverableError
       ? `<div class="task-error" style="font-size:12px;">读取交付物失败：${esc(opts.deliverableError)}</div>`
       : fullDeliverableContent
         ? `<div class="pc-deliverable-full md-body" data-drawer-deliverable-full="1">${renderMarkdown(fullDeliverableContent)}</div>`
-        : (task.deliverableSummary
-          ? `<div class="pc-deliverable-full md-body" data-drawer-deliverable-full="1">${renderMarkdown(task.deliverableSummary)}</div>`
-          : '<div class="muted" style="font-size:12px;">暂未提交交付物或审查报告。</div>');
+        : '<div class="muted" style="font-size:12px;">暂未提交交付物或审查报告。</div>';
 
   const deliverableSectionHtml = `
     <section class="pc-drawer-section" data-drawer-section="deliverable">
@@ -376,7 +377,9 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
     center,
     activeTab,
     cwd,
-    deliverableContent: typeof data?.deliverableContent === 'string' ? data.deliverableContent : '',
+    deliverableContent: typeof data?.deliverableContent === 'string' && data.deliverableContent.length > 0
+      ? data.deliverableContent
+      : (typeof resolved?.deliverableContent === 'string' ? resolved.deliverableContent : ''),
     deliverableLoading: false,
     deliverableError: '',
     loadedReportPath: '',
@@ -540,6 +543,7 @@ export function openTaskDetailDrawer(taskOrId, opts = {}) {
       projectId: opts.projectId || state.projId || '',
       cwd: opts.cwd || '',
       focusTab: opts.focusTab || opts.initialTab || 'summary',
+      ...(typeof opts.deliverableContent === 'string' ? { deliverableContent: opts.deliverableContent } : {}),
       memberBusinessStatuses: opts.memberBusinessStatuses,
       memberRuntimeStatuses: opts.memberRuntimeStatuses,
     },

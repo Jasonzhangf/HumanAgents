@@ -5222,17 +5222,24 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 .pc-tabs-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  overflow: visible;
+  position: relative;
 }
 .pc-primary-tabs,
 .pc-secondary-tabs {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 3px;
+}
+.pc-secondary-tabs.hidden,
+.pc-tabs-divider.hidden,
+.pc-tab-overflowed {
+  display: none !important;
 }
 .pc-tabs-divider {
   width: 1px;
@@ -5274,10 +5281,25 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   flex-wrap: wrap;
 }
 
-/* Desktop hides More dropdown; all 9 tabs are directly visible */
+/* Overflow More dropdown: shown dynamically only when tabs exceed available width */
 .pc-more-wrap {
-  display: none;
+  display: inline-flex;
   position: relative;
+  flex-shrink: 0;
+}
+.pc-more-wrap.hidden {
+  display: none !important;
+}
+.pc-tabs-row[data-measuring="1"] .pc-secondary-tabs.hidden,
+.pc-tabs-row[data-measuring="1"] .pc-tabs-divider.hidden,
+.pc-tabs-row[data-measuring="1"] .pc-tab-overflowed,
+.pc-tabs-row[data-measuring="1"] .pc-more-wrap.hidden {
+  display: inline-flex !important;
+  position: fixed !important;
+  left: -9999px !important;
+  top: -9999px !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 .pc-more-menu {
   position: absolute;
@@ -5305,6 +5327,9 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   border-radius: 6px;
   color: var(--text);
 }
+.pc-more-item.hidden {
+  display: none !important;
+}
 .pc-more-item:hover {
   background: var(--surface-2);
 }
@@ -5314,22 +5339,17 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   font-weight: 600;
 }
 
-/* Mobile / small screens ONLY: collapse secondary tabs into More menu + show mobile pane switcher */
+/* Mobile / small screens: show mobile pane switcher & stack split-pane; tabs still follow measured space */
 @media (max-width: 960px) {
   .mobile-pane-switcher {
     display: inline-flex;
   }
   .session-nav-tab,
   #open-project-center-btn,
-  .pc-secondary-tabs,
-  .pc-tabs-divider,
   #pc-expand-btn,
   #pc-split-resizer,
   #back-to-session-tab-btn {
     display: none !important;
-  }
-  .pc-more-wrap {
-    display: inline-flex;
   }
   .workspace-split > .session-wrap {
     min-width: 0;
@@ -5350,18 +5370,13 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   }
   .pc-tabs-row {
     flex-wrap: nowrap;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: 4px;
   }
   .pc-primary-tabs {
     flex-wrap: nowrap;
     gap: 2px;
     min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .pc-primary-tabs::-webkit-scrollbar {
-    display: none;
   }
   .pc-tabs-row .tool-tab {
     padding: 4px 7px;
@@ -5649,4 +5664,134 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   flex-wrap: wrap;
   color: #fca5a5;
   font-size: 12.5px;
+}
+
+.toolbar-nav-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.session-nav-tab {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.live-intake-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.06);
+}
+.live-intake-card.is-retrying {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+.live-intake-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.live-intake-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.live-intake-stage-pill {
+  font-weight: 600;
+  color: var(--text);
+}
+.live-intake-attempt {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.live-intake-text {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.live-intake-error {
+  font-size: 11.5px;
+  color: #fca5a5;
+}
+
+.msg-history-fold {
+  margin-top: 6px;
+}
+.msg-history-toggle {
+  cursor: pointer;
+  font-size: 12px;
+  color: #93c5fd;
+  padding: 3px 0;
+  user-select: none;
+}
+.msg-history-full {
+  margin-top: 6px;
+}
+.msg:has(> details.msg-history-fold[open]) > .msg-history-preview {
+  display: none;
+}
+
+.pc-historical-goals-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.pc-historical-goals-summary::-webkit-details-marker {
+  display: none;
+}
+.board-ended-breakdown {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.pc-terminal-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+.pc-graph-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+  padding: 6px 10px;
+}
+.pc-graph-toolbar-left,
+.pc-graph-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pc-graph-toolbar-left {
+  flex: 1 1 auto;
+}
+.pc-graph-toolbar-right {
+  flex-shrink: 0;
+}
+.pc-graph-goal-select {
+  max-width: 340px;
+  min-width: 140px;
+  flex: 0 1 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

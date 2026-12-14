@@ -560,6 +560,9 @@ pub struct TaskSnapshot {
     pub creator_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_id: Option<String>,
+    /// Explicit dynamic Leader agent key for this root/goal task when held or delegated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader_agent_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

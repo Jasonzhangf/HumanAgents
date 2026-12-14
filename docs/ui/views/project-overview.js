@@ -67,6 +67,45 @@ function resolveDeliveryOutcomeLabel(outcome) {
   return DELIVERY_OUTCOME_LABEL_TABLE[key] || outcome;
 }
 
+const GOAL_TERMINAL_META_TABLE = Object.freeze({
+  succeeded: Object.freeze({ label: '已完成', cls: 'pc-biz-completed' }),
+  failed: Object.freeze({ label: '失败', cls: 'pc-biz-failed' }),
+  stopped: Object.freeze({ label: '已停止', cls: 'pc-biz-waiting' }),
+});
+
+function renderWorkGoalCardHtml(wg, { isHistorical = false } = {}) {
+  const done = Math.max(0, Number(wg.doneNodes || 0));
+  const total = Math.max(0, Number(wg.totalNodes || 0));
+  const barWidth = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  const leaderLabel = wg.leader ? formatOwnerLabel(wg.leader) : '未指定 Leader';
+  const terminalKey = String(wg.terminalOutcome || wg.status || '').trim().toLowerCase();
+  const terminalMeta = isHistorical ? (GOAL_TERMINAL_META_TABLE[terminalKey] || null) : null;
+  return `
+    <article class="pc-item-card${isHistorical ? ' is-historical-goal' : ''}" data-pc-work-goal="${esc(wg.rootTaskId || '')}">
+      <div class="pc-item-row">
+        <span class="pc-item-title">${esc(wg.title || wg.rootTaskId || '')}</span>
+        <span class="pc-item-meta">
+          ${terminalMeta ? `<span class="pc-status-badge ${esc(terminalMeta.cls)}">${esc(terminalMeta.label)}</span>` : ''}
+          <button type="button" class="subtle-btn" data-pc-open-goal-board="${esc(wg.rootTaskId || '')}">查看 →</button>
+        </span>
+      </div>
+      <div class="pc-item-meta">
+        <span class="board-role-pill">Leader · ${esc(leaderLabel)}</span>
+        <span>进行中 ${Number(wg.inProgressCount || 0)}</span>
+        <span>·</span>
+        <span>待审查 ${Number(wg.pendingReviewCount || 0)}</span>
+        <span>·</span>
+        <span>等待中 ${Number(wg.waitingCount || 0)}</span>
+      </div>
+      <div class="pc-progress-wrap" aria-label="已完成 ${done} / ${total} 节点">
+        <div class="pc-progress-track"><div class="pc-progress-fill" style="width:${barWidth}%;"></div></div>
+        <span class="pc-progress-ratio">${done} / ${total}</span>
+      </div>
+      ${wg.currentSummary ? `<div class="pc-item-summary">${esc(wg.currentSummary)}</div>` : ''}
+    </article>
+  `;
+}
+
 function renderDeliverableCardHtml(item, idx, isLatest) {
   const outcomeLabel = resolveDeliveryOutcomeLabel(item.deliveryOutcome);
   const completedTime = formatTimelineTime(item.completedAt);
@@ -167,6 +206,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   const kpis = overview.kpis || {};
   const executingNow = Array.isArray(overview.executingNow) ? overview.executingNow : [];
   const workGoals = Array.isArray(overview.workGoals) ? overview.workGoals : [];
+  const historicalGoals = Array.isArray(overview.historicalGoals) ? overview.historicalGoals : [];
   const needsAttention = Array.isArray(overview.needsAttention) ? overview.needsAttention : [];
   const recentDeliverables = Array.isArray(overview.recentDeliverables) ? overview.recentDeliverables : [];
 
@@ -291,35 +331,23 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       </div>
       ${workGoals.length === 0
         ? '<div class="pc-empty">当前没有进行中的根目标。</div>'
-        : `<div class="pc-list">${workGoals.map((wg) => {
-            const done = Math.max(0, Number(wg.doneNodes || 0));
-            const total = Math.max(0, Number(wg.totalNodes || 0));
-            const barWidth = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-            const leaderLabel = wg.leader ? formatOwnerLabel(wg.leader) : '未指定 Leader';
-            return `
-              <article class="pc-item-card" data-pc-work-goal="${esc(wg.rootTaskId || '')}">
-                <div class="pc-item-row">
-                  <span class="pc-item-title">${esc(wg.title || wg.rootTaskId || '')}</span>
-                  <button type="button" class="subtle-btn" data-pc-open-goal-board="${esc(wg.rootTaskId || '')}">查看 →</button>
-                </div>
-                <div class="pc-item-meta">
-                  <span class="board-role-pill">Leader · ${esc(leaderLabel)}</span>
-                  <span>进行中 ${Number(wg.inProgressCount || 0)}</span>
-                  <span>·</span>
-                  <span>待审查 ${Number(wg.pendingReviewCount || 0)}</span>
-                  <span>·</span>
-                  <span>等待中 ${Number(wg.waitingCount || 0)}</span>
-                </div>
-                <div class="pc-progress-wrap" aria-label="已完成 ${done} / ${total} 节点">
-                  <div class="pc-progress-track"><div class="pc-progress-fill" style="width:${barWidth}%;"></div></div>
-                  <span class="pc-progress-ratio">${done} / ${total}</span>
-                </div>
-                ${wg.currentSummary ? `<div class="pc-item-summary">${esc(wg.currentSummary)}</div>` : ''}
-              </article>
-            `;
-          }).join('')}</div>`}
+        : `<div class="pc-list">${workGoals.map((wg) => renderWorkGoalCardHtml(wg, { isHistorical: false })).join('')}</div>`}
     </section>
   `;
+
+  const historicalGoalsHtml = historicalGoals.length > 0
+    ? `<section class="pc-section" data-pc-section="historical-goals">
+        <details class="pc-deliverable-history pc-historical-goals-fold" data-fold-key="overview-historical-goals:${esc(projectId)}">
+          <summary class="pc-historical-goals-summary">
+            <span class="pc-section-title">历史工作目标 <span class="pc-section-count">${historicalGoals.length}</span></span>
+            <span class="muted" style="font-size:11.5px;">展开查看已结束目标 ▾</span>
+          </summary>
+          <div class="pc-list" style="margin-top:8px;">
+            ${historicalGoals.map((wg) => renderWorkGoalCardHtml(wg, { isHistorical: true })).join('')}
+          </div>
+        </details>
+      </section>`
+    : '';
 
   // f. Recent Deliverables (latest shown directly; older history collapsible)
   const latestDeliverables = recentDeliverables.slice(0, 3);
@@ -354,6 +382,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       ${attentionHtml}
       ${executingHtml}
       ${workGoalsHtml}
+      ${historicalGoalsHtml}
       ${deliverablesHtml}
     </div>
   `;

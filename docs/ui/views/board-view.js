@@ -42,15 +42,53 @@ export const BOARD_COLUMN_SPECS = Object.freeze([
   Object.freeze({ key: 'pending',        label: '待执行', emptyText: '暂无待执行任务' }),
   Object.freeze({ key: 'in_progress',    label: '执行中', emptyText: '暂无执行中任务' }),
   Object.freeze({ key: 'pending_review', label: '待审查', emptyText: '暂无待审查任务' }),
-  Object.freeze({ key: 'done',           label: '已完成', emptyText: '暂无已完成任务' }),
+  Object.freeze({ key: 'done',           label: '已结束', emptyText: '暂无已结束任务' }),
 ]);
 
 export const BOARD_FILTER_SPECS = Object.freeze([
   Object.freeze({ id: 'all',           label: '全部任务', countKey: 'all' }),
   Object.freeze({ id: 'mine',          label: '我的任务', countKey: 'mine' }),
   Object.freeze({ id: 'pendingReview', label: '待审查',   countKey: 'pendingReview' }),
-  Object.freeze({ id: 'done',          label: '已完成',   countKey: 'done' }),
+  Object.freeze({ id: 'done',          label: '已结束',   countKey: 'ended' }),
 ]);
+
+const TERMINAL_OUTCOME_BADGE_TABLE = Object.freeze({
+  failed: Object.freeze({ label: '失败', cls: 'pc-biz-failed' }),
+  stopped: Object.freeze({ label: '已停止', cls: 'pc-biz-waiting' }),
+});
+
+function resolveTaskTerminalKey(task) {
+  if (!task) return '';
+  const outcome = String(task.terminalOutcome || '').trim().toLowerCase();
+  if (outcome === 'failed' || outcome === 'stopped') return outcome;
+  const st = String(task.status || '').trim().toLowerCase();
+  if (st === 'failed' || st === 'stopped') return st;
+  const biz = String(task.businessStatus || '').trim().toLowerCase();
+  if (biz === 'failed' || biz === 'stopped') return biz;
+  return '';
+}
+
+function summarizeTerminalBreakdown(items = []) {
+  let done = 0;
+  let failed = 0;
+  let stopped = 0;
+  for (const t of items) {
+    const key = resolveTaskTerminalKey(t);
+    if (key === 'failed') failed += 1;
+    else if (key === 'stopped') stopped += 1;
+    else done += 1;
+  }
+  return { done, failed, stopped, ended: items.length };
+}
+
+function renderBoardKanbanCardWithTerminalBadge(task, opts) {
+  const html = renderBoardKanbanCardHtml(task, opts);
+  const termKey = resolveTaskTerminalKey(task);
+  const badge = TERMINAL_OUTCOME_BADGE_TABLE[termKey];
+  if (!badge) return html;
+  const badgeHtml = `<span class="pc-status-badge ${esc(badge.cls)} pc-terminal-outcome-badge" data-terminal-outcome="${esc(termKey)}">${esc(badge.label)}</span>`;
+  return html.replace(/(<div class="pc-kanban-card-title">[\s\S]*?<\/div>)/, `$1<div class="pc-terminal-badge-row">${badgeHtml}</div>`);
+}
 
 export const BOARD_LIST_COLUMNS = Object.freeze([
   '工作内容',
@@ -94,6 +132,7 @@ export function normalizeBoardProjection(boardData, fallbackTasks = [], opts = {
       done: Array.isArray(boardData.columns.done) ? boardData.columns.done : [],
     };
     const allItems = [...columns.pending, ...columns.in_progress, ...columns.pending_review, ...columns.done];
+    const doneBreakdown = summarizeTerminalBreakdown(columns.done);
     const counts = {
       all: Number.isFinite(Number(boardData.counts?.all)) ? Number(boardData.counts.all) : allItems.length,
       mine: Number.isFinite(Number(boardData.counts?.mine))
@@ -104,7 +143,16 @@ export function normalizeBoardProjection(boardData, fallbackTasks = [], opts = {
         : columns.pending_review.length,
       done: Number.isFinite(Number(boardData.counts?.done))
         ? Number(boardData.counts.done)
-        : columns.done.length,
+        : doneBreakdown.done,
+      failed: Number.isFinite(Number(boardData.counts?.failed))
+        ? Number(boardData.counts.failed)
+        : doneBreakdown.failed,
+      stopped: Number.isFinite(Number(boardData.counts?.stopped))
+        ? Number(boardData.counts.stopped)
+        : doneBreakdown.stopped,
+      ended: Number.isFinite(Number(boardData.counts?.ended))
+        ? Number(boardData.counts.ended)
+        : doneBreakdown.ended,
     };
     const rootTaskId = boardData.rootTaskId || opts.rootTaskId || null;
     return {
@@ -119,6 +167,7 @@ export function normalizeBoardProjection(boardData, fallbackTasks = [], opts = {
 
   const columns = bucketLegacyTasksByBackendLane(fallbackTasks);
   const allItems = [...columns.pending, ...columns.in_progress, ...columns.pending_review, ...columns.done];
+  const doneBreakdown = summarizeTerminalBreakdown(columns.done);
   const rootTaskId = opts.rootTaskId || null;
   const rootMatch = rootTaskId ? allItems.find((t) => t.taskId === rootTaskId) : null;
   return {
@@ -130,7 +179,10 @@ export function normalizeBoardProjection(boardData, fallbackTasks = [], opts = {
       all: allItems.length,
       mine: viewerAgentKey ? allItems.filter((t) => isMyTask(t, viewerAgentKey)).length : 0,
       pendingReview: columns.pending_review.length,
-      done: columns.done.length,
+      done: doneBreakdown.done,
+      failed: doneBreakdown.failed,
+      stopped: doneBreakdown.stopped,
+      ended: doneBreakdown.ended,
     },
     columns,
   };
@@ -298,13 +350,17 @@ export function renderBoardViewHtml(model, uiState = {}) {
           : ''}
       </div>`;
 
+  const endedTotal = Number(board.counts?.ended ?? board.columns.done.length);
+  const endedDone = Number(board.counts?.done ?? 0);
+  const endedFailed = Number(board.counts?.failed ?? 0);
+  const endedStopped = Number(board.counts?.stopped ?? 0);
   const heroKpisHtml = `
     <div class="board-hero-bar sub-card">
       <div class="board-hero-kpis">
         <span class="board-kpi-pill${board.columns.in_progress.length > 0 ? ' is-live' : ''}">${board.columns.in_progress.length > 0 ? '<span class="pulse-dot"></span>' : ''}执行中 <strong>${board.columns.in_progress.length}</strong></span>
         <span class="board-kpi-pill">待执行 <strong>${board.columns.pending.length}</strong></span>
         <span class="board-kpi-pill">待审查 <strong>${board.columns.pending_review.length}</strong></span>
-        <span class="board-kpi-pill">已完成 <strong>${board.columns.done.length}</strong></span>
+        <span class="board-kpi-pill" data-board-ended-kpi="1">已结束 <strong>${endedTotal}</strong> <span class="board-ended-breakdown">（成功 ${endedDone} / 失败 ${endedFailed} / 已停止 ${endedStopped}）</span></span>
       </div>
       <div class="board-hero-actions">
         ${model.currentAddr ? `<span class="agent-addr-pill" title="当前项目入口寻址">${esc(model.currentAddr)}</span>` : ''}
@@ -339,14 +395,22 @@ export function renderBoardViewHtml(model, uiState = {}) {
     <div class="pc-kanban-grid" data-board-view="kanban">
       ${BOARD_COLUMN_SPECS.map((col) => {
         const items = filteredColumns[col.key] || [];
+        const colBreakdown = col.key === 'done'
+          ? (activeFilter === 'mine'
+            ? summarizeTerminalBreakdown(items)
+            : { done: endedDone, failed: endedFailed, stopped: endedStopped })
+          : null;
+        const colBreakdownHtml = colBreakdown
+          ? `<span class="board-ended-breakdown" data-board-col-breakdown="1">（成功 ${colBreakdown.done} / 失败 ${colBreakdown.failed} / 已停止 ${colBreakdown.stopped}）</span>`
+          : '';
         return `<section class="pc-kanban-col" data-board-col="${esc(col.key)}" aria-label="${esc(col.label)}">
           <header class="pc-kanban-col-head">
-            <span>${esc(col.label)}</span>
+            <span>${esc(col.label)}${colBreakdownHtml}</span>
             <span class="board-count-pill">${items.length}</span>
           </header>
           <div class="pc-kanban-col-body">
             ${items.length > 0
-              ? items.map((t) => renderBoardKanbanCardHtml(t, {
+              ? items.map((t) => renderBoardKanbanCardWithTerminalBadge(t, {
                   ...cardOpts,
                   canFocusScope: board.scope === 'project' && (leaderRootIds.has(t.taskId) || !t.parentTaskId),
                 })).join('')

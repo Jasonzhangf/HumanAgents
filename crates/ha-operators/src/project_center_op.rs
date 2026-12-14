@@ -915,6 +915,24 @@ impl HybridReviewVerdict {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum PeerBindingCardinality {
+    Zero,
+    Unique,
+    Ambiguous,
+}
+
+impl PeerBindingCardinality {
+    pub fn from_count(count: usize) -> Self {
+        match count {
+            0 => Self::Zero,
+            1 => Self::Unique,
+            _ => Self::Ambiguous,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HybridBoardHandoffAction {
     WakeReviewerPeer,
     WakeWorkerPeerForRework,
@@ -941,8 +959,8 @@ pub struct HybridBoardHandoffFacts {
     pub outcome_succeeded: bool,
     pub delivery_outcome_pending_review: bool,
     pub review_verdict: HybridReviewVerdict,
-    pub has_bound_peer_reviewer: bool,
-    pub has_bound_peer_worker: bool,
+    pub peer_reviewer_cardinality: PeerBindingCardinality,
+    pub peer_worker_cardinality: PeerBindingCardinality,
     pub rejection_breaker_tripped: bool,
 }
 
@@ -952,17 +970,17 @@ pub struct HybridBoardHandoffRule {
     pub outcome_succeeded: Option<bool>,
     pub delivery_outcome_pending_review: Option<bool>,
     pub review_verdict: Option<HybridReviewVerdict>,
-    pub has_bound_peer_reviewer: Option<bool>,
-    pub has_bound_peer_worker: Option<bool>,
+    pub peer_reviewer_cardinality: Option<PeerBindingCardinality>,
+    pub peer_worker_cardinality: Option<PeerBindingCardinality>,
     pub rejection_breaker_tripped: Option<bool>,
     pub action: HybridBoardHandoffAction,
 }
 
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 // Direct peer handoffs:
-//   - Worker (`executed_pending_review`) + bound Reviewer peer -> WakeReviewerPeer (does NOT wake Leader)
-//   - Reviewer (`verdict="rejected"`) under 2-round breaker + bound Worker peer -> WakeWorkerPeerForRework (does NOT wake Leader)
-//   - Reviewer (`verdict="ok"`), 2-round breaker tripped, failed/stopped, or no peer -> WakeLeader
+//   - Worker (`executed_pending_review`) + Unique explicit-dependsOn Reviewer peer -> WakeReviewerPeer (does NOT wake Leader)
+//   - Reviewer (`verdict="rejected"`) under 2-round breaker + Unique explicit-dependsOn Worker peer -> WakeWorkerPeerForRework (does NOT wake Leader)
+//   - Zero or Ambiguous peer cardinality, Reviewer (`verdict="ok"`), 2-round breaker tripped, or failed/stopped -> WakeLeader (never guesses a peer)
 // @table:decisions object=HybridBoardHandoff module=project_center_op
 pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
     HybridBoardHandoffRule {
@@ -970,8 +988,8 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: None,
         delivery_outcome_pending_review: None,
         review_verdict: None,
-        has_bound_peer_reviewer: None,
-        has_bound_peer_worker: None,
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: None,
         rejection_breaker_tripped: None,
         action: HybridBoardHandoffAction::WakeLeader,
     },
@@ -980,8 +998,8 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(false),
         delivery_outcome_pending_review: None,
         review_verdict: None,
-        has_bound_peer_reviewer: None,
-        has_bound_peer_worker: None,
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: None,
         rejection_breaker_tripped: None,
         action: HybridBoardHandoffAction::WakeLeader,
     },
@@ -990,8 +1008,8 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(true),
         delivery_outcome_pending_review: Some(false),
         review_verdict: None,
-        has_bound_peer_reviewer: None,
-        has_bound_peer_worker: None,
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: None,
         rejection_breaker_tripped: None,
         action: HybridBoardHandoffAction::WakeLeader,
     },
@@ -1000,8 +1018,8 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(true),
         delivery_outcome_pending_review: Some(true),
         review_verdict: None,
-        has_bound_peer_reviewer: Some(false),
-        has_bound_peer_worker: None,
+        peer_reviewer_cardinality: Some(PeerBindingCardinality::Zero),
+        peer_worker_cardinality: None,
         rejection_breaker_tripped: None,
         action: HybridBoardHandoffAction::WakeLeader,
     },
@@ -1010,8 +1028,18 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(true),
         delivery_outcome_pending_review: Some(true),
         review_verdict: None,
-        has_bound_peer_reviewer: Some(true),
-        has_bound_peer_worker: None,
+        peer_reviewer_cardinality: Some(PeerBindingCardinality::Ambiguous),
+        peer_worker_cardinality: None,
+        rejection_breaker_tripped: None,
+        action: HybridBoardHandoffAction::WakeLeader,
+    },
+    HybridBoardHandoffRule {
+        actor_role: HybridHandoffActorRole::Worker,
+        outcome_succeeded: Some(true),
+        delivery_outcome_pending_review: Some(true),
+        review_verdict: None,
+        peer_reviewer_cardinality: Some(PeerBindingCardinality::Unique),
+        peer_worker_cardinality: None,
         rejection_breaker_tripped: None,
         action: HybridBoardHandoffAction::WakeReviewerPeer,
     },
@@ -1020,8 +1048,8 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(false),
         delivery_outcome_pending_review: None,
         review_verdict: None,
-        has_bound_peer_reviewer: None,
-        has_bound_peer_worker: None,
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: None,
         rejection_breaker_tripped: None,
         action: HybridBoardHandoffAction::WakeLeader,
     },
@@ -1030,8 +1058,8 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(true),
         delivery_outcome_pending_review: None,
         review_verdict: Some(HybridReviewVerdict::None),
-        has_bound_peer_reviewer: None,
-        has_bound_peer_worker: None,
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: None,
         rejection_breaker_tripped: None,
         action: HybridBoardHandoffAction::WakeLeader,
     },
@@ -1040,8 +1068,8 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(true),
         delivery_outcome_pending_review: None,
         review_verdict: Some(HybridReviewVerdict::Ok),
-        has_bound_peer_reviewer: None,
-        has_bound_peer_worker: None,
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: None,
         rejection_breaker_tripped: None,
         action: HybridBoardHandoffAction::WakeLeader,
     },
@@ -1050,8 +1078,8 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(true),
         delivery_outcome_pending_review: None,
         review_verdict: Some(HybridReviewVerdict::Rejected),
-        has_bound_peer_reviewer: None,
-        has_bound_peer_worker: None,
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: None,
         rejection_breaker_tripped: Some(true),
         action: HybridBoardHandoffAction::WakeLeader,
     },
@@ -1060,8 +1088,8 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(true),
         delivery_outcome_pending_review: None,
         review_verdict: Some(HybridReviewVerdict::Rejected),
-        has_bound_peer_reviewer: None,
-        has_bound_peer_worker: Some(false),
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: Some(PeerBindingCardinality::Zero),
         rejection_breaker_tripped: Some(false),
         action: HybridBoardHandoffAction::WakeLeader,
     },
@@ -1070,8 +1098,18 @@ pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
         outcome_succeeded: Some(true),
         delivery_outcome_pending_review: None,
         review_verdict: Some(HybridReviewVerdict::Rejected),
-        has_bound_peer_reviewer: None,
-        has_bound_peer_worker: Some(true),
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: Some(PeerBindingCardinality::Ambiguous),
+        rejection_breaker_tripped: Some(false),
+        action: HybridBoardHandoffAction::WakeLeader,
+    },
+    HybridBoardHandoffRule {
+        actor_role: HybridHandoffActorRole::Reviewer,
+        outcome_succeeded: Some(true),
+        delivery_outcome_pending_review: None,
+        review_verdict: Some(HybridReviewVerdict::Rejected),
+        peer_reviewer_cardinality: None,
+        peer_worker_cardinality: Some(PeerBindingCardinality::Unique),
         rejection_breaker_tripped: Some(false),
         action: HybridBoardHandoffAction::WakeWorkerPeerForRework,
     },
@@ -1089,8 +1127,11 @@ pub fn evaluate_hybrid_board_handoff_with_table(
                 facts.delivery_outcome_pending_review,
             )
             && opt_eq(r.review_verdict, facts.review_verdict)
-            && opt_eq(r.has_bound_peer_reviewer, facts.has_bound_peer_reviewer)
-            && opt_eq(r.has_bound_peer_worker, facts.has_bound_peer_worker)
+            && opt_eq(
+                r.peer_reviewer_cardinality,
+                facts.peer_reviewer_cardinality,
+            )
+            && opt_eq(r.peer_worker_cardinality, facts.peer_worker_cardinality)
             && opt_eq(r.rejection_breaker_tripped, facts.rejection_breaker_tripped)
     })
     .map_err(|code| format!("HYBRID_BOARD_HANDOFF_TABLE conflict: {code}"))?
@@ -1333,12 +1374,21 @@ mod tests {
             HybridReviewVerdict::Ok,
             HybridReviewVerdict::Rejected,
         ];
+        let cardinalities = [
+            PeerBindingCardinality::Zero,
+            PeerBindingCardinality::Unique,
+            PeerBindingCardinality::Ambiguous,
+        ];
+        assert_eq!(PeerBindingCardinality::from_count(0), PeerBindingCardinality::Zero);
+        assert_eq!(PeerBindingCardinality::from_count(1), PeerBindingCardinality::Unique);
+        assert_eq!(PeerBindingCardinality::from_count(2), PeerBindingCardinality::Ambiguous);
+
         for actor_role in roles {
             for outcome_succeeded in [false, true] {
                 for delivery_outcome_pending_review in [false, true] {
                     for review_verdict in verdicts {
-                        for has_bound_peer_reviewer in [false, true] {
-                            for has_bound_peer_worker in [false, true] {
+                        for peer_reviewer_cardinality in cardinalities {
+                            for peer_worker_cardinality in cardinalities {
                                 for rejection_breaker_tripped in [false, true] {
                                     let _ = evaluate_hybrid_board_handoff(
                                         HybridBoardHandoffFacts {
@@ -1346,8 +1396,8 @@ mod tests {
                                             outcome_succeeded,
                                             delivery_outcome_pending_review,
                                             review_verdict,
-                                            has_bound_peer_reviewer,
-                                            has_bound_peer_worker,
+                                            peer_reviewer_cardinality,
+                                            peer_worker_cardinality,
                                             rejection_breaker_tripped,
                                         },
                                     )
@@ -1360,71 +1410,105 @@ mod tests {
             }
         }
 
-        // 1. Worker submits executed_pending_review with bound Reviewer -> wakes Reviewer directly
+        // 1. Worker submits executed_pending_review with Unique bound Reviewer -> wakes Reviewer directly
         assert_eq!(
             evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
                 actor_role: HybridHandoffActorRole::Worker,
                 outcome_succeeded: true,
                 delivery_outcome_pending_review: true,
                 review_verdict: HybridReviewVerdict::None,
-                has_bound_peer_reviewer: true,
-                has_bound_peer_worker: false,
+                peer_reviewer_cardinality: PeerBindingCardinality::Unique,
+                peer_worker_cardinality: PeerBindingCardinality::Zero,
                 rejection_breaker_tripped: false,
             })
             .unwrap(),
             HybridBoardHandoffAction::WakeReviewerPeer
         );
 
-        // 2. Reviewer returns verdict=rejected under 2-round breaker with bound Worker -> wakes Worker directly
+        // 2. Zero or Ambiguous Reviewer cardinality escalates to Leader (never guesses a peer)
+        for card in [PeerBindingCardinality::Zero, PeerBindingCardinality::Ambiguous] {
+            assert_eq!(
+                evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
+                    actor_role: HybridHandoffActorRole::Worker,
+                    outcome_succeeded: true,
+                    delivery_outcome_pending_review: true,
+                    review_verdict: HybridReviewVerdict::None,
+                    peer_reviewer_cardinality: card,
+                    peer_worker_cardinality: PeerBindingCardinality::Zero,
+                    rejection_breaker_tripped: false,
+                })
+                .unwrap(),
+                HybridBoardHandoffAction::WakeLeader
+            );
+        }
+
+        // 3. Reviewer returns verdict=rejected under 2-round breaker with Unique bound Worker -> wakes Worker directly
         assert_eq!(
             evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
                 actor_role: HybridHandoffActorRole::Reviewer,
                 outcome_succeeded: true,
                 delivery_outcome_pending_review: false,
                 review_verdict: HybridReviewVerdict::Rejected,
-                has_bound_peer_reviewer: false,
-                has_bound_peer_worker: true,
+                peer_reviewer_cardinality: PeerBindingCardinality::Zero,
+                peer_worker_cardinality: PeerBindingCardinality::Unique,
                 rejection_breaker_tripped: false,
             })
             .unwrap(),
             HybridBoardHandoffAction::WakeWorkerPeerForRework
         );
 
-        // 3. Reviewer returns verdict=rejected when 2-round breaker trips -> wakes Leader
+        // 4. Zero or Ambiguous Worker cardinality escalates to Leader (never guesses a peer)
+        for card in [PeerBindingCardinality::Zero, PeerBindingCardinality::Ambiguous] {
+            assert_eq!(
+                evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
+                    actor_role: HybridHandoffActorRole::Reviewer,
+                    outcome_succeeded: true,
+                    delivery_outcome_pending_review: false,
+                    review_verdict: HybridReviewVerdict::Rejected,
+                    peer_reviewer_cardinality: PeerBindingCardinality::Zero,
+                    peer_worker_cardinality: card,
+                    rejection_breaker_tripped: false,
+                })
+                .unwrap(),
+                HybridBoardHandoffAction::WakeLeader
+            );
+        }
+
+        // 5. Reviewer returns verdict=rejected when 2-round breaker trips -> wakes Leader
         assert_eq!(
             evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
                 actor_role: HybridHandoffActorRole::Reviewer,
                 outcome_succeeded: true,
                 delivery_outcome_pending_review: false,
                 review_verdict: HybridReviewVerdict::Rejected,
-                has_bound_peer_reviewer: false,
-                has_bound_peer_worker: true,
+                peer_reviewer_cardinality: PeerBindingCardinality::Zero,
+                peer_worker_cardinality: PeerBindingCardinality::Unique,
                 rejection_breaker_tripped: true,
             })
             .unwrap(),
             HybridBoardHandoffAction::WakeLeader
         );
 
-        // 4. Reviewer returns verdict=ok -> wakes Leader
+        // 6. Reviewer returns verdict=ok -> wakes Leader
         assert_eq!(
             evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
                 actor_role: HybridHandoffActorRole::Reviewer,
                 outcome_succeeded: true,
                 delivery_outcome_pending_review: false,
                 review_verdict: HybridReviewVerdict::Ok,
-                has_bound_peer_reviewer: false,
-                has_bound_peer_worker: true,
+                peer_reviewer_cardinality: PeerBindingCardinality::Zero,
+                peer_worker_cardinality: PeerBindingCardinality::Unique,
                 rejection_breaker_tripped: false,
             })
             .unwrap(),
             HybridBoardHandoffAction::WakeLeader
         );
 
-        // 5. Table-mutation proof: mutating the Worker->Reviewer rule changes outcome immediately
+        // 7. Table-mutation proof: mutating the Worker->Reviewer rule changes outcome immediately
         let mut mutated = HYBRID_BOARD_HANDOFF_TABLE.to_vec();
         for row in &mut mutated {
             if row.actor_role == HybridHandoffActorRole::Worker
-                && row.has_bound_peer_reviewer == Some(true)
+                && row.peer_reviewer_cardinality == Some(PeerBindingCardinality::Unique)
             {
                 row.action = HybridBoardHandoffAction::WakeLeader;
             }
@@ -1436,14 +1520,44 @@ mod tests {
                     outcome_succeeded: true,
                     delivery_outcome_pending_review: true,
                     review_verdict: HybridReviewVerdict::None,
-                    has_bound_peer_reviewer: true,
-                    has_bound_peer_worker: false,
+                    peer_reviewer_cardinality: PeerBindingCardinality::Unique,
+                    peer_worker_cardinality: PeerBindingCardinality::Zero,
                     rejection_breaker_tripped: false,
                 },
                 &mutated
             )
             .unwrap(),
             HybridBoardHandoffAction::WakeLeader
+        );
+
+        // 8. Conflict-rejection proof: duplicate matching rule in table MUST be rejected by find_rule
+        let mut conflicting = HYBRID_BOARD_HANDOFF_TABLE.to_vec();
+        conflicting.push(HybridBoardHandoffRule {
+            actor_role: HybridHandoffActorRole::Worker,
+            outcome_succeeded: Some(true),
+            delivery_outcome_pending_review: Some(true),
+            review_verdict: None,
+            peer_reviewer_cardinality: Some(PeerBindingCardinality::Unique),
+            peer_worker_cardinality: None,
+            rejection_breaker_tripped: None,
+            action: HybridBoardHandoffAction::WakeLeader,
+        });
+        let conflict_err = evaluate_hybrid_board_handoff_with_table(
+            HybridBoardHandoffFacts {
+                actor_role: HybridHandoffActorRole::Worker,
+                outcome_succeeded: true,
+                delivery_outcome_pending_review: true,
+                review_verdict: HybridReviewVerdict::None,
+                peer_reviewer_cardinality: PeerBindingCardinality::Unique,
+                peer_worker_cardinality: PeerBindingCardinality::Zero,
+                rejection_breaker_tripped: false,
+            },
+            &conflicting,
+        )
+        .expect_err("conflicting table rules must be rejected by appsdk_table_engine::find_rule");
+        assert!(
+            conflict_err.contains("conflict"),
+            "expected conflict error, got: {conflict_err}"
         );
     }
 

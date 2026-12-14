@@ -514,22 +514,35 @@ impl KernelRuntime {
             let _ = self.store.append(debug_path, "debug.exchange", dbg_data);
         }
 
+        let mut wrote_live_output = false;
         if !reasoning.trim().is_empty() {
             let mut rm = BTreeMap::new();
             rm.insert("text".into(), Value::String(reasoning.clone()));
             rm.insert("modelTiming".into(), round_model_timing.clone());
-            let _ = self
+            if self
                 .store
-                .append(&self.store.journal_path(task_id), "model.reasoning", rm);
+                .append(&self.store.journal_path(task_id), "model.reasoning", rm)
+                .is_ok()
+            {
+                wrote_live_output = true;
+            }
         }
 
         if !text.is_empty() {
             let mut tm = BTreeMap::new();
             tm.insert("text".into(), Value::String(text.clone()));
             tm.insert("modelTiming".into(), round_model_timing.clone());
-            let _ = self
+            if self
                 .store
-                .append(&self.store.journal_path(task_id), "model.text", tm);
+                .append(&self.store.journal_path(task_id), "model.text", tm)
+                .is_ok()
+            {
+                wrote_live_output = true;
+            }
+        }
+
+        if wrote_live_output {
+            self.broadcast_update("model.text", json!({ "taskId": task_id }));
         }
 
         let Some(output_snap) = self.store.rebuild_task_snapshot(task_id) else {

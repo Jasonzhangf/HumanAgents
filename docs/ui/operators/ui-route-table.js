@@ -29,7 +29,8 @@ export const TAB_PANEL_KINDS = Object.freeze([
 /**
  * @table:ui object=UiProjectCenterTab kind=project_center_tabs module=ui_route_table
  * Authoritative ordered Project Center tabs; hydrated live from `/api/system/ui-schema` (`projectCenterTabs`).
- * Desktop shows all 9 tabs directly; mobile keeps primary 4 visible and collapses secondary 5 into `More`.
+ * Space-aware layout shows every tab that fits in the available header width and only moves
+ * genuinely overflowing tabs into `More` (with `isMobile` fallback when unmeasured).
  */
 export const PROJECT_CENTER_TAB_TABLE = Object.freeze([
   Object.freeze({ id: 'overview', label: 'Overview', group: 'primary', mobilePrimary: true, default: true }),
@@ -47,19 +48,22 @@ export const PROJECT_CENTER_TAB_LAYOUT_TABLE = Object.freeze({
   desktop_full: Object.freeze({
     layout: 'desktop_full',
     collapseSecondary: false,
+    measureOverflow: false,
     showMoreMenu: false,
+  }),
+  overflow_more: Object.freeze({
+    layout: 'overflow_more',
+    collapseSecondary: false,
+    measureOverflow: true,
+    showMoreMenu: true,
   }),
   mobile_more: Object.freeze({
     layout: 'mobile_more',
     collapseSecondary: true,
+    measureOverflow: false,
     showMoreMenu: true,
   }),
 });
-
-export const PROJECT_CENTER_TAB_LAYOUT_RULES = Object.freeze([
-  Object.freeze({ id: 'desktop_full', when: Object.freeze({ isMobile: false }), planKey: 'desktop_full' }),
-  Object.freeze({ id: 'mobile_more', when: Object.freeze({ isMobile: true }), planKey: 'mobile_more' }),
-]);
 
 export const OVERVIEW_VIEW_MODES = Object.freeze([
   'global-dashboard',
@@ -309,12 +313,20 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     }
   }
 
+  if (nodeChanged || projChanged || agentChanged) {
+    stateObj.rerunFromSeq = null;
+    if ('rerunSeq' in stateObj) stateObj.rerunSeq = null;
+    stateObj.rerunAgentKey = '';
+    stateObj.rerunImages = [];
+  }
+
   // Isolate node-scoped & project/agent-scoped transient state immediately so slow-network latency
   // never leaves previous node/project data visible on screen.
   if (nodeChanged) {
     stateObj.messages = [];
     stateObj.tasks = [];
     stateObj.allTasks = [];
+    stateObj.activeIntakes = [];
     stateObj.queuedPrompts = [];
     stateObj.activeDesignId = null;
     stateObj.pendingIntakeStartedAt = null;
@@ -393,26 +405,6 @@ export function isNavGuardCurrent(stateObj, guard, {
   return true;
 }
 
-/**
- * Single clean unique-match lookup over declarative `{ id, when, ... }` rows.
- * Rejects ambiguous multi-row overlap or unmatched facts instead of silently falling through.
- */
-function selectUniqueDecisionRow(rows, facts) {
-  let matched = null;
-  for (const row of rows) {
-    const ok = Object.entries(row.when).every(([k, v]) => facts[k] === v);
-    if (!ok) continue;
-    if (matched) {
-      throw new Error(`Ambiguous UI decision table match: ${matched.id} vs ${row.id}`);
-    }
-    matched = row;
-  }
-  if (!matched) {
-    throw new Error(`Unmatched UI decision table facts: ${JSON.stringify(facts)}`);
-  }
-  return matched;
-}
-
 export const UI_AGENT_ROLE_SURFACE_TABLE = Object.freeze({
   ceo: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
   explicit: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
@@ -421,6 +413,9 @@ export const UI_AGENT_ROLE_SURFACE_TABLE = Object.freeze({
   memory: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
   patrol: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
 });
+
+const OVERVIEW_VIEW_MODE_SET = new Set(OVERVIEW_VIEW_MODES);
+const TAB_PANEL_KIND_SET = new Set(TAB_PANEL_KINDS);
 
 function lookupAgentRoleSurface(agentRole) {
   const key = String(agentRole || '').toLowerCase();
@@ -549,69 +544,6 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
   }),
 });
 
-export const UI_VIEW_SHELL_RULES = Object.freeze([
-  Object.freeze({
-    id: 'overview',
-    when: Object.freeze({ isOverview: true }),
-    planKey: 'overview',
-  }),
-  Object.freeze({
-    id: 'tab_panel_expanded',
-    when: Object.freeze({ isOverview: false, isTabPanel: true, isMobile: false, centerExpanded: true }),
-    planKey: 'tab_panel_expanded',
-  }),
-  Object.freeze({
-    id: 'split_pane_interactive',
-    when: Object.freeze({ isOverview: false, isTabPanel: true, isMobile: false, centerExpanded: false, hasRole: true, interactiveComposer: true }),
-    planKey: 'split_pane_interactive',
-  }),
-  Object.freeze({
-    id: 'split_pane_readonly',
-    when: Object.freeze({ isOverview: false, isTabPanel: true, isMobile: false, centerExpanded: false, hasRole: true, interactiveComposer: false }),
-    planKey: 'split_pane_readonly',
-  }),
-  Object.freeze({
-    id: 'split_pane_unselected',
-    when: Object.freeze({ isOverview: false, isTabPanel: true, isMobile: false, centerExpanded: false, hasRole: false }),
-    planKey: 'split_pane_unselected',
-  }),
-  Object.freeze({
-    id: 'mobile_center',
-    when: Object.freeze({ isOverview: false, isTabPanel: true, isMobile: true, mobilePaneIsSession: false }),
-    planKey: 'mobile_center',
-  }),
-  Object.freeze({
-    id: 'mobile_session_interactive',
-    when: Object.freeze({ isOverview: false, isTabPanel: true, isMobile: true, mobilePaneIsSession: true, hasRole: true, interactiveComposer: true }),
-    planKey: 'mobile_session_interactive',
-  }),
-  Object.freeze({
-    id: 'mobile_session_readonly',
-    when: Object.freeze({ isOverview: false, isTabPanel: true, isMobile: true, mobilePaneIsSession: true, hasRole: true, interactiveComposer: false }),
-    planKey: 'mobile_session_readonly',
-  }),
-  Object.freeze({
-    id: 'mobile_session_unselected',
-    when: Object.freeze({ isOverview: false, isTabPanel: true, isMobile: true, mobilePaneIsSession: true, hasRole: false }),
-    planKey: 'mobile_session_unselected',
-  }),
-  Object.freeze({
-    id: 'agent_session_interactive',
-    when: Object.freeze({ isOverview: false, isTabPanel: false, hasRole: true, interactiveComposer: true }),
-    planKey: 'agent_session_interactive',
-  }),
-  Object.freeze({
-    id: 'agent_session_readonly',
-    when: Object.freeze({ isOverview: false, isTabPanel: false, hasRole: true, interactiveComposer: false }),
-    planKey: 'agent_session_readonly',
-  }),
-  Object.freeze({
-    id: 'agent_session_unselected',
-    when: Object.freeze({ isOverview: false, isTabPanel: false, hasRole: false }),
-    planKey: 'agent_session_unselected',
-  }),
-]);
-
 export function resolveUiViewShell({
   viewMode = 'agent',
   activePanel = null,
@@ -620,17 +552,26 @@ export function resolveUiViewShell({
   mobilePane = 'center',
   centerExpanded = false,
 } = {}) {
+  if (OVERVIEW_VIEW_MODE_SET.has(viewMode)) {
+    return { ...UI_VIEW_SHELL_TABLE.overview };
+  }
   const roleSurface = lookupAgentRoleSurface(agentRole);
-  const row = selectUniqueDecisionRow(UI_VIEW_SHELL_RULES, {
-    isOverview: OVERVIEW_VIEW_MODES.includes(viewMode),
-    isTabPanel: Boolean(activePanel && TAB_PANEL_KINDS.includes(activePanel)),
-    isMobile: Boolean(isMobile),
-    mobilePaneIsSession: mobilePane === 'session',
-    centerExpanded: Boolean(centerExpanded),
-    hasRole: roleSurface.hasRole,
-    interactiveComposer: roleSurface.interactiveComposer,
-  });
-  return { ...UI_VIEW_SHELL_TABLE[row.planKey] };
+  const suffix = !roleSurface.hasRole
+    ? 'unselected'
+    : (roleSurface.interactiveComposer ? 'interactive' : 'readonly');
+  const isTabPanel = Boolean(activePanel && TAB_PANEL_KIND_SET.has(activePanel));
+  if (!isTabPanel) {
+    return { ...UI_VIEW_SHELL_TABLE[`agent_session_${suffix}`] };
+  }
+  if (isMobile) {
+    return mobilePane === 'session'
+      ? { ...UI_VIEW_SHELL_TABLE[`mobile_session_${suffix}`] }
+      : { ...UI_VIEW_SHELL_TABLE.mobile_center };
+  }
+  if (centerExpanded) {
+    return { ...UI_VIEW_SHELL_TABLE.tab_panel_expanded };
+  }
+  return { ...UI_VIEW_SHELL_TABLE[`split_pane_${suffix}`] };
 }
 
 /**
@@ -705,7 +646,7 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: true,
-    showOnlyDelegatedInLiveZone: true,
+    showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: true,
     allowEnterOwnRootTask: false,
     showHumanApprovalCards: true,
@@ -739,34 +680,15 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
   }),
 });
 
-export const UI_SESSION_SURFACE_RULES = Object.freeze([
-  Object.freeze({
-    id: 'focused_task_session',
-    when: Object.freeze({ hasFocusedTask: true }),
-    planKey: 'focused_task_session',
-  }),
-  Object.freeze({
-    id: 'user_facing_session',
-    when: Object.freeze({ hasFocusedTask: false, userFacingSession: true }),
-    planKey: 'user_facing_session',
-  }),
-  Object.freeze({
-    id: 'implicit_overview_session',
-    when: Object.freeze({ hasFocusedTask: false, userFacingSession: false }),
-    planKey: 'implicit_overview_session',
-  }),
-]);
-
 /**
  * Resolve the exact rendering policy for a Session view from `UI_SESSION_SURFACE_TABLE`.
  */
 export function resolveSessionSurface({ agentRole = '', hasFocusedTask = false } = {}) {
+  if (hasFocusedTask) return UI_SESSION_SURFACE_TABLE.focused_task_session;
   const roleSurface = lookupAgentRoleSurface(agentRole);
-  const row = selectUniqueDecisionRow(UI_SESSION_SURFACE_RULES, {
-    hasFocusedTask: Boolean(hasFocusedTask),
-    userFacingSession: roleSurface.userFacingSession,
-  });
-  return UI_SESSION_SURFACE_TABLE[row.planKey];
+  return roleSurface.userFacingSession
+    ? UI_SESSION_SURFACE_TABLE.user_facing_session
+    : UI_SESSION_SURFACE_TABLE.implicit_overview_session;
 }
 
 /**
@@ -802,30 +724,11 @@ export const LIVE_ZONE_FOLD_TABLE = Object.freeze({
   wide_running_only: Object.freeze({ defaultOpen: true }),
 });
 
-export const LIVE_ZONE_FOLD_RULES = Object.freeze([
-  Object.freeze({
-    id: 'has_waiting_approval',
-    when: Object.freeze({ hasWaiting: true }),
-    planKey: 'has_waiting_approval',
-  }),
-  Object.freeze({
-    id: 'narrow_running_only',
-    when: Object.freeze({ hasWaiting: false, isNarrow: true }),
-    planKey: 'narrow_running_only',
-  }),
-  Object.freeze({
-    id: 'wide_running_only',
-    when: Object.freeze({ hasWaiting: false, isNarrow: false }),
-    planKey: 'wide_running_only',
-  }),
-]);
-
 export function resolveLiveZoneDefaultOpen({ waitingCount = 0, isNarrow = false } = {}) {
-  const row = selectUniqueDecisionRow(LIVE_ZONE_FOLD_RULES, {
-    hasWaiting: Number(waitingCount || 0) > 0,
-    isNarrow: Boolean(isNarrow),
-  });
-  return LIVE_ZONE_FOLD_TABLE[row.planKey].defaultOpen;
+  if (Number(waitingCount || 0) > 0) return LIVE_ZONE_FOLD_TABLE.has_waiting_approval.defaultOpen;
+  return isNarrow
+    ? LIVE_ZONE_FOLD_TABLE.narrow_running_only.defaultOpen
+    : LIVE_ZONE_FOLD_TABLE.wide_running_only.defaultOpen;
 }
 
 /**
@@ -889,36 +792,11 @@ export const UI_MODULE_LOAD_TABLE = Object.freeze({
   }),
 });
 
-export const UI_MODULE_LOAD_RULES = Object.freeze([
-  Object.freeze({
-    id: 'overview',
-    when: Object.freeze({ isOverview: true }),
-    planKey: 'overview',
-  }),
-  Object.freeze({
-    id: 'board',
-    when: Object.freeze({ isOverview: false, isBoardPanel: true }),
-    planKey: 'board',
-  }),
-  Object.freeze({
-    id: 'tab_panel',
-    when: Object.freeze({ isOverview: false, isBoardPanel: false, isTabPanel: true }),
-    planKey: 'tab_panel',
-  }),
-  Object.freeze({
-    id: 'session',
-    when: Object.freeze({ isOverview: false, isBoardPanel: false, isTabPanel: false }),
-    planKey: 'session',
-  }),
-]);
-
 export function resolveActiveModuleLoadSpec({ viewMode = 'agent', activePanel = null } = {}) {
-  const row = selectUniqueDecisionRow(UI_MODULE_LOAD_RULES, {
-    isOverview: OVERVIEW_VIEW_MODES.includes(viewMode),
-    isBoardPanel: activePanel === 'board',
-    isTabPanel: Boolean(activePanel && TAB_PANEL_KINDS.includes(activePanel)),
-  });
-  return UI_MODULE_LOAD_TABLE[row.planKey];
+  if (OVERVIEW_VIEW_MODE_SET.has(viewMode)) return UI_MODULE_LOAD_TABLE.overview;
+  if (activePanel === 'board') return UI_MODULE_LOAD_TABLE.board;
+  if (activePanel && TAB_PANEL_KIND_SET.has(activePanel)) return UI_MODULE_LOAD_TABLE.tab_panel;
+  return UI_MODULE_LOAD_TABLE.session;
 }
 
 /**
@@ -944,6 +822,7 @@ export const SSE_DELTA_ACTION_TABLE = Object.freeze({
   'task.child_abnormal': 'patch_task',
   'task.review_wakeup': 'patch_task',
   'timer.fired': 'patch_task',
+  'intake.updated': 'patch_task',
   'model.text': 'refresh_live_journal',
   'tool.started': 'refresh_live_journal',
   'tool.completed': 'refresh_live_journal',
@@ -1017,12 +896,81 @@ export function resolveProjectCenterTabBar({
   isMobile = false,
   activePanel = 'overview',
   tabs = null,
+  availableWidth = null,
+  tabWidths = null,
+  moreBtnWidth = 68,
+  dividerWidth = 7,
+  tabGap = 3,
 } = {}) {
   const orderedTabs = Array.isArray(tabs) && tabs.length > 0 ? tabs : getProjectCenterTabs();
-  const row = selectUniqueDecisionRow(PROJECT_CENTER_TAB_LAYOUT_RULES, {
-    isMobile: Boolean(isMobile),
-  });
-  const plan = PROJECT_CENTER_TAB_LAYOUT_TABLE[row.planKey];
+  const hasMeasurement = typeof availableWidth === 'number'
+    && Number.isFinite(availableWidth)
+    && availableWidth > 0
+    && Boolean(tabWidths && typeof tabWidths === 'object');
+
+  let allFit = false;
+  let totalWidth = 0;
+  if (hasMeasurement) {
+    let prevGroup = null;
+    for (let i = 0; i < orderedTabs.length; i++) {
+      const t = orderedTabs[i];
+      const w = Math.ceil(Number(tabWidths[t.id] || 64));
+      const grp = t.group === 'secondary' ? 'secondary' : 'primary';
+      if (i > 0) {
+        totalWidth += tabGap;
+        if (prevGroup === 'primary' && grp === 'secondary') {
+          totalWidth += dividerWidth + tabGap;
+        }
+      }
+      totalWidth += w;
+      prevGroup = grp;
+    }
+    allFit = totalWidth <= availableWidth;
+  }
+
+  const planKey = hasMeasurement
+    ? (allFit ? 'desktop_full' : 'overflow_more')
+    : (isMobile ? 'mobile_more' : 'desktop_full');
+  const plan = PROJECT_CENTER_TAB_LAYOUT_TABLE[planKey];
+
+  if (plan.measureOverflow) {
+    const budget = Math.max(0, availableWidth - moreBtnWidth - tabGap);
+    const visibleTabs = [];
+    const moreTabs = [];
+    let used = 0;
+    let prevGroup = null;
+    let overflowed = false;
+    for (let i = 0; i < orderedTabs.length; i++) {
+      const t = orderedTabs[i];
+      const w = Math.ceil(Number(tabWidths[t.id] || 64));
+      const grp = t.group === 'secondary' ? 'secondary' : 'primary';
+      let extra = 0;
+      if (visibleTabs.length > 0) {
+        extra += tabGap;
+        if (prevGroup === 'primary' && grp === 'secondary') {
+          extra += dividerWidth + tabGap;
+        }
+      }
+      if (!overflowed && (visibleTabs.length === 0 || used + extra + w <= budget)) {
+        visibleTabs.push(t);
+        used += extra + w;
+        prevGroup = grp;
+      } else {
+        overflowed = true;
+        moreTabs.push(t);
+      }
+    }
+    const activeMore = moreTabs.find((t) => t.id === activePanel) || null;
+    return {
+      layout: plan.layout,
+      showMoreMenu: moreTabs.length > 0,
+      visibleTabs,
+      moreTabs,
+      activeInMore: Boolean(activeMore),
+      activeMoreLabel: activeMore?.label || '',
+    };
+  }
+
   if (!plan.collapseSecondary) {
     return {
       layout: plan.layout,
@@ -1104,36 +1052,26 @@ export function resolveSseWindowEvent(eventKind) {
  * @table:ui object=UiSessionScroll kind=ui_session_scroll_policy module=ui_route_table
  * Single declarative policy for Session scroll anchoring. First matching row wins.
  */
-export const SESSION_SCROLL_POLICY_TABLE = Object.freeze([
-  Object.freeze({
+export const SESSION_SCROLL_POLICY_TABLE = Object.freeze({
+  enter_session: Object.freeze({
     id: 'enter_session',
-    when: Object.freeze({ enteredNewSession: true }),
     setAnchor: false,
     clearAnchor: true,
     followBottom: true,
   }),
-  Object.freeze({
+  live_ended_following: Object.freeze({
     id: 'live_ended_following',
-    when: Object.freeze({ enteredNewSession: false, liveEnded: true, sticky: true }),
     setAnchor: true,
     clearAnchor: false,
     followBottom: false,
   }),
-  Object.freeze({
+  default: Object.freeze({
     id: 'default',
-    when: Object.freeze({ enteredNewSession: false, liveEnded: true, sticky: false }),
     setAnchor: false,
     clearAnchor: false,
     followBottom: false,
   }),
-  Object.freeze({
-    id: 'default',
-    when: Object.freeze({ enteredNewSession: false, liveEnded: false }),
-    setAnchor: false,
-    clearAnchor: false,
-    followBottom: false,
-  }),
-]);
+});
 
 /** Ordered DOM lookup table for the summary start: spoken conclusion first, then task card. */
 export const SESSION_SUMMARY_ANCHOR_SELECTORS = Object.freeze([
@@ -1145,11 +1083,9 @@ export const SESSION_SUMMARY_ANCHOR_SELECTORS = Object.freeze([
 export const SESSION_SUMMARY_ANCHOR_WAIT_MS = 8000;
 
 export function resolveSessionScrollIntent({ enteredNewSession = false, endedLiveCount = 0, sticky = true } = {}) {
-  return selectUniqueDecisionRow(SESSION_SCROLL_POLICY_TABLE, {
-    enteredNewSession: Boolean(enteredNewSession),
-    liveEnded: endedLiveCount > 0,
-    sticky: Boolean(sticky),
-  });
+  if (enteredNewSession) return SESSION_SCROLL_POLICY_TABLE.enter_session;
+  if (endedLiveCount > 0 && sticky) return SESSION_SCROLL_POLICY_TABLE.live_ended_following;
+  return SESSION_SCROLL_POLICY_TABLE.default;
 }
 
 const resolveWorkspaceLabel = (ws, proj) => ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');

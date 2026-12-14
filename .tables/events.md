@@ -49,6 +49,7 @@ source_paths:
 | memory.reconcile.completed | sse | MemoryReconciler | WebUI | RefreshMemory | none | sse_reconnect | no | crates/ha-runtime/src/memory/reconcile.rs |
 | memory.reconcile.resolved | sse | MemoryReconciler | WebUI | RefreshMemory | none | sse_reconnect | no | crates/ha-runtime/src/memory/reconcile.rs |
 | chat.message | sse | ChatProjection | WebUI | AppendChat | seq | sse_reconnect | no | crates/ha-runtime/src/projection.rs |
+| intake.updated | sse | IntakeRouter | WebUI | PatchTask | tasks_version | sse_reconnect | yes | crates/ha-runtime/src/intake.rs |
 | chat.queue.updated | sse | WorkspaceSync | WebUI | RefreshChatQueue | none | sse_reconnect | no | crates/ha-runtime/src/workspace/sync.rs |
 | comm.message | sse | WorkspaceSync | WebUI | AppendComm | none | sse_reconnect | no | crates/ha-runtime/src/workspace/sync.rs |
 | workspace.updated | sse | WorkspaceSync | WebUI | RefreshWorkspaces | none | sse_reconnect | no | crates/ha-runtime/src/workspace/sync.rs |

@@ -276,22 +276,17 @@ export function renderGraphViewHtml(graphData, opts = {}) {
   const decompCount = filtered.edges.filter((e) => e?.kind === 'decomposition').length;
   const depCount = filtered.edges.filter((e) => e?.kind === 'dependency').length;
 
+  const totalNodeCount = Array.isArray(graphData?.nodes) ? graphData.nodes.length : filtered.nodes.length;
   const leaderFilterHtml = `
     <div class="pc-graph-toolbar" data-graph-toolbar="1">
-      <div class="pc-filter-pills" role="group" aria-label="Leader 子图筛选">
-        <button type="button" class="pc-pill-btn${!activeRootTaskId ? ' active' : ''}" data-graph-leader-pill="">项目全局图</button>
-        ${leaders.map((l) => `
-          <button type="button" class="pc-pill-btn${activeRootTaskId === l.rootTaskId ? ' active' : ''}" data-graph-leader-pill="${esc(l.rootTaskId)}" title="Leader：${esc(formatOwnerLabel(l.leader))}">
-            ${esc(l.title || l.rootTaskId)}
-          </button>`).join('')}
+      <div class="pc-graph-toolbar-left">
+        <button type="button" class="pc-pill-btn${!activeRootTaskId ? ' active' : ''}" data-graph-global-toggle="1">项目全局图 (${totalNodeCount})</button>
+        <select class="pc-pill-btn pc-graph-goal-select" data-graph-leader-select="1" aria-label="选择目标子图">
+          <option value="">全部目标 (${totalNodeCount})</option>
+          ${leaders.map((l) => `<option value="${esc(l.rootTaskId)}"${activeRootTaskId === l.rootTaskId ? ' selected' : ''}>${l.isActive === false ? '[历史] ' : ''}${esc(l.title || l.rootTaskId)} · ${esc(formatOwnerLabel(l.leader))}</option>`).join('')}
+        </select>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        ${leaders.length > 0
-          ? `<select class="pc-pill-btn" data-graph-leader-select="1" aria-label="选择 Leader 子图">
-              <option value="">项目全局图 (${filtered.nodes.length})</option>
-              ${leaders.map((l) => `<option value="${esc(l.rootTaskId)}"${activeRootTaskId === l.rootTaskId ? ' selected' : ''}>${esc(l.title || l.rootTaskId)} · ${esc(formatOwnerLabel(l.leader))}</option>`).join('')}
-            </select>`
-          : ''}
+      <div class="pc-graph-toolbar-right">
         ${activeRootTaskId ? `<button type="button" class="subtle-btn" data-graph-open-board="${esc(activeRootTaskId)}">查看对应看板 →</button>` : ''}
       </div>
     </div>`;
@@ -489,9 +484,9 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
   if (container.dataset.graphBound !== '1') {
     container.dataset.graphBound = '1';
     bindActionTable(container, [
-      ['[data-graph-leader-pill]', (el, ev) => {
+      ['[data-graph-global-toggle]', (_el, ev) => {
         ev.preventDefault();
-        applyLeaderFilter(el.getAttribute('data-graph-leader-pill') || null);
+        applyLeaderFilter(null);
       }],
       ['[data-graph-open-board]', (el, ev) => {
         ev.preventDefault();

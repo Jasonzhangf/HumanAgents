@@ -90,6 +90,23 @@ pub struct StartupInferenceGateState {
     pub triggered_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveIntakeRecord {
+    pub request_id: String,
+    pub agent_key: String,
+    pub project_id: String,
+    pub text: String,
+    pub stage: String,
+    pub attempt: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
 const STARTUP_STORM_THRESHOLD: usize = 10;  // >= 10 starts within 5 minutes -> single global gate
 
@@ -208,6 +225,8 @@ pub(crate) struct RuntimeState {
     pub(crate) runtime_topology: topology::RuntimeTopologySnapshot,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
     pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
+    pub(crate) active_intakes: HashMap<String, ActiveIntakeRecord>,
+    pub(crate) completed_intake_results: HashMap<String, Value>,
 }
 
 pub struct KernelRuntime {
@@ -325,6 +344,8 @@ impl KernelRuntime {
                 runtime_topology: topology::RuntimeTopologySnapshot::default(),
                 task_error_backoff: HashMap::new(),
                 approval_audits: HashMap::new(),
+                active_intakes: HashMap::new(),
+                completed_intake_results: HashMap::new(),
             }),
             live_turn_contexts: std::sync::Mutex::new(HashMap::new()),
             live_turn_cache_cap,
@@ -377,6 +398,21 @@ impl KernelRuntime {
 
     pub fn uptime_secs(&self) -> u64 {
         self.started_at.elapsed().as_secs()
+    }
+
+    pub fn active_intakes_list(&self) -> Vec<ActiveIntakeRecord> {
+        let mut list: Vec<ActiveIntakeRecord> = self
+            .read_state()
+            .active_intakes
+            .values()
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.request_id.cmp(&b.request_id))
+        });
+        list
     }
 
     /// Returns the configured Playground root directory (auto-granted write permission to agents).

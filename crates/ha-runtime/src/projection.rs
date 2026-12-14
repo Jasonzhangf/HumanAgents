@@ -1171,6 +1171,28 @@ impl KernelRuntime {
         images: &[ImageAttachment],
         delivery_event_id: Option<&str>,
     ) -> Result<(), KernelError> {
+        self.append_chat_with_delivery_id_and_provider(
+            role,
+            content,
+            agent_key,
+            task_id,
+            images,
+            delivery_event_id,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn append_chat_with_delivery_id_and_provider(
+        &self,
+        role: &str,
+        content: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: &[ImageAttachment],
+        delivery_event_id: Option<&str>,
+        provider_id: Option<&str>,
+    ) -> Result<(), KernelError> {
         let cleaned = Self::strip_zero_width_and_trim(content);
         if role == "assistant" && images.is_empty() && cleaned.is_empty() {
             return Ok(());
@@ -1188,6 +1210,11 @@ impl KernelRuntime {
         }
         if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
             m.insert("deliveryEventId".into(), Value::String(eid.to_string()));
+        }
+        if role == "user" {
+            if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+                m.insert("providerId".into(), Value::String(pid.to_string()));
+            }
         }
         if !images.is_empty() {
             if let Ok(v) = serde_json::to_value(images) {
@@ -1290,9 +1317,59 @@ impl KernelRuntime {
         );
     }
 
+    pub fn fold_effective_chat_entries(
+        entries: Vec<ha_types::JournalEntry>,
+    ) -> Vec<ha_types::JournalEntry> {
+        let mut effective = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if entry.kind == "chat.rollback" {
+                if let Some(before_seq) = entry.data.get("beforeSeq").and_then(Value::as_u64) {
+                    effective.retain(|e: &ha_types::JournalEntry| e.seq < before_seq);
+                }
+            } else {
+                effective.push(entry);
+            }
+        }
+        effective
+    }
+
     pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
+        let raw = self.store.replay(&self.chat_path(agent_key));
+        let mut effective = Self::fold_effective_chat_entries(raw);
+        if effective.len() > 200 {
+            let drain_end = effective.len() - 200;
+            effective.drain(..drain_end);
+        }
+        effective
+    }
+
+    pub fn read_chat_history_before_seq(
+        &self,
+        agent_key: Option<&str>,
+        before_seq: u64,
+    ) -> Vec<ha_types::JournalEntry> {
+        let raw = self.store.replay(&self.chat_path(agent_key));
+        let mut effective = Self::fold_effective_chat_entries(raw);
+        effective.retain(|e| e.seq < before_seq);
+        if effective.len() > 200 {
+            let drain_end = effective.len() - 200;
+            effective.drain(..drain_end);
+        }
+        effective
+    }
+
+    pub fn latest_chat_rollback_seq(&self, agent_key: Option<&str>) -> u64 {
         self.store
-            .replay_tail(&self.chat_path(agent_key), 80, 512 * 1024)
+            .replay(&self.chat_path(agent_key))
+            .into_iter()
+            .rev()
+            .find(|e| e.kind == "chat.rollback")
+            .map(|e| e.seq)
+            .unwrap_or(0)
+    }
+
+    pub fn chat_has_rollback_after(&self, agent_key: Option<&str>, since_seq: u64) -> bool {
+        self.latest_chat_rollback_seq(agent_key) > since_seq
     }
 
     fn rewrite_chat_journal_where<F>(&self, agent_key: &str, keep: F) -> bool
@@ -1311,6 +1388,382 @@ impl KernelRuntime {
 
     pub fn fork_chat_from_seq(&self, agent_key: &str, seq: u64) -> bool {
         self.rewrite_chat_journal_where(agent_key, |e| e.seq <= seq)
+    }
+
+    /// Rolls back `agent_key`'s chat journal, shared main session task journal/checkpoints,
+    /// in-memory `live_turn_contexts`, and post-cutoff tasks strictly before `seq`.
+    pub async fn rollback_session_before_seq(
+        self: &Arc<Self>,
+        agent_key: &str,
+        seq: u64,
+    ) -> Result<Value, ha_types::KernelError> {
+        if seq == 0 {
+            return Err(ha_types::KernelError::Invalid("seq 必须大于 0".into()));
+        }
+        let chat_path = self.chat_path(Some(agent_key));
+        let entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
+        let target_entry = entries
+            .iter()
+            .find(|e| e.seq == seq)
+            .cloned()
+            .ok_or_else(|| ha_types::KernelError::Invalid(format!("未找到消息 #{seq}")))?;
+        self.commit_rollback_session_before_seq(agent_key, seq, &target_entry)
+            .await
+    }
+
+    /// Commits a non-destructive `"chat.rollback"` marker in `chat.jsonl`, stops active turns
+    /// on `agent_key`, rewinds shared main task journal/checkpoints, and stops & archives
+    /// post-cutoff tasks.
+    pub async fn commit_rollback_session_before_seq(
+        self: &Arc<Self>,
+        agent_key: &str,
+        seq: u64,
+        target_entry: &ha_types::JournalEntry,
+    ) -> Result<Value, ha_types::KernelError> {
+        if seq == 0 {
+            return Err(ha_types::KernelError::Invalid("seq 必须大于 0".into()));
+        }
+        let chat_path = self.chat_path(Some(agent_key));
+        let entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
+
+        let cutoff_ts = target_entry.ts.clone();
+        let cutoff_dt = chrono::DateTime::parse_from_rfc3339(&cutoff_ts).ok();
+        let target_content = target_entry
+            .data
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let kept_count = entries.iter().filter(|e| e.seq < seq).count();
+        let removed_task_ids: std::collections::HashSet<String> = entries
+            .iter()
+            .filter(|e| e.seq >= seq)
+            .filter_map(|e| e.data.get("taskId").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+
+        // Stop any active turns on this agent BEFORE appending rollback / rewinding journals.
+        let _ = self
+            .stop_agent_cascade(agent_key, "session-rerun-rollback")
+            .await;
+
+        let mut rollback_data = BTreeMap::new();
+        rollback_data.insert("beforeSeq".into(), Value::from(seq));
+        rollback_data.insert("cutoffTs".into(), Value::String(cutoff_ts.clone()));
+        self.store
+            .append(&chat_path, "chat.rollback", rollback_data)?;
+
+        let ts_at_or_after = |ts: &str| -> bool {
+            if let (Some(c_dt), Ok(e_dt)) =
+                (cutoff_dt, chrono::DateTime::parse_from_rfc3339(ts))
+            {
+                return e_dt >= c_dt;
+            }
+            ts >= cutoff_ts.as_str()
+        };
+
+        let owned_tasks: Vec<(String, String, bool)> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && t.agent_key.as_deref() == Some(agent_key))
+                .map(|t| {
+                    (
+                        t.task_id.clone(),
+                        t.created_at.clone(),
+                        Self::is_shared_main_session_task(t),
+                    )
+                })
+                .collect()
+        };
+
+        for (tid, _, _) in &owned_tasks {
+            self.clear_live_turn_context(tid);
+        }
+
+        let mut to_archive: Vec<String> = Vec::new();
+        let mut archived_task_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut rewound_task_ids: Vec<String> = Vec::new();
+
+        for (tid, created_at, is_shared_main) in owned_tasks {
+            if ts_at_or_after(&created_at)
+                || (!is_shared_main && removed_task_ids.contains(&tid))
+            {
+                to_archive.push(tid.clone());
+                archived_task_ids.insert(tid);
+                continue;
+            }
+            if !is_shared_main {
+                continue;
+            }
+            let jpath = self.store.journal_path(&tid);
+            let kept_entries = self.store.update_atomic(&jpath, |jentries| {
+                let mut filtered: Vec<ha_types::JournalEntry> = jentries
+                    .into_iter()
+                    .filter(|e| !ts_at_or_after(&e.ts))
+                    .collect();
+                // Handle mirror-to-chat ordering where `task.input` was written milliseconds
+                // before `target_entry` in `chat_path`.
+                if !target_content.is_empty() {
+                    let matches_mirrored_input = filtered.last().is_some_and(|e| {
+                        if e.kind != "task.input" {
+                            return false;
+                        }
+                        let within_5s = match (
+                            cutoff_dt,
+                            chrono::DateTime::parse_from_rfc3339(&e.ts).ok(),
+                        ) {
+                            (Some(c), Some(t)) => {
+                                let d = c.signed_duration_since(t).num_milliseconds();
+                                (0..=5_000).contains(&d)
+                            }
+                            _ => false,
+                        };
+                        if !within_5s {
+                            return false;
+                        }
+                        let txt = e
+                            .data
+                            .get("rawUserText")
+                            .or_else(|| e.data.get("text"))
+                            .or_else(|| e.data.get("directive"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        txt == target_content
+                    });
+                    if matches_mirrored_input {
+                        if let Some(popped) = filtered.pop() {
+                            let pop_dt = chrono::DateTime::parse_from_rfc3339(&popped.ts).ok();
+                            while let Some(prev) = filtered.last() {
+                                if !matches!(
+                                    prev.kind.as_str(),
+                                    "task.reopened" | "task.queued" | "task.started"
+                                ) {
+                                    break;
+                                }
+                                let close_in_time = match (
+                                    pop_dt,
+                                    chrono::DateTime::parse_from_rfc3339(&prev.ts).ok(),
+                                ) {
+                                    (Some(p), Some(t)) => {
+                                        let d = p.signed_duration_since(t).num_milliseconds();
+                                        (0..=5_000).contains(&d)
+                                    }
+                                    _ => false,
+                                };
+                                if close_in_time {
+                                    filtered.pop();
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                filtered
+            })?;
+            let has_created = kept_entries.iter().any(|e| e.kind == "task.created");
+            if !has_created {
+                to_archive.push(tid.clone());
+                archived_task_ids.insert(tid);
+                continue;
+            }
+            if let Some(mut rebuilt) = self.store.rebuild_task_snapshot(&tid) {
+                if matches!(
+                    rebuilt.status,
+                    ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
+                ) {
+                    let mut stop_data = BTreeMap::new();
+                    stop_data.insert(
+                        "reason".into(),
+                        Value::String("session-rerun-rollback-settle".into()),
+                    );
+                    let _ = self.store.append(&jpath, "task.stopped", stop_data);
+                    if let Some(settled) = self.store.rebuild_task_snapshot(&tid) {
+                        rebuilt = settled;
+                    }
+                }
+                let mut st = self.write_state();
+                st.tasks.insert(tid.clone(), rebuilt);
+                st.active.remove(&tid);
+                st.queue.retain(|q| q != &tid);
+                st.pending_requeue.remove(&tid);
+            }
+            rewound_task_ids.push(tid);
+        }
+
+        // Also stop & archive any non-archived child/delegated tasks created at or after cutoff_ts.
+        let rewound_set: std::collections::HashSet<String> =
+            rewound_task_ids.iter().cloned().collect();
+        let child_to_archive: Vec<String> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && !archived_task_ids.contains(&t.task_id))
+                .filter(|t| {
+                    let from_parent = t.parent_task_id.as_deref().is_some_and(|pid| {
+                        archived_task_ids.contains(pid) || rewound_set.contains(pid)
+                    });
+                    let created_by_agent = t.creator_id.as_deref() == Some(agent_key);
+                    (from_parent || created_by_agent) && ts_at_or_after(&t.created_at)
+                })
+                .map(|t| t.task_id.clone())
+                .collect()
+        };
+        for cid in child_to_archive {
+            self.clear_live_turn_context(&cid);
+            if archived_task_ids.insert(cid.clone()) {
+                to_archive.push(cid);
+            }
+        }
+
+        if !to_archive.is_empty() {
+            let need_stop: Vec<String> = {
+                let st = self.read_state();
+                to_archive
+                    .iter()
+                    .filter(|tid| {
+                        st.tasks.get(tid.as_str()).is_some_and(|s| {
+                            !s.status.is_terminal() && s.stage != Some(ha_types::TaskStage::Closed)
+                        })
+                    })
+                    .cloned()
+                    .collect()
+            };
+            if !need_stop.is_empty() {
+                let _ = self
+                    .stop_task_set_internal(&need_stop, "session-rerun-rollback", true, true)
+                    .await;
+            }
+            for tid in &to_archive {
+                self.clear_live_turn_context(tid);
+                let _ = self.set_task_archived(tid, true);
+            }
+        }
+
+        self.bump_tasks_version();
+        self.broadcast_update(
+            "chat.message",
+            json!({
+                "agentKey": agent_key,
+                "rollbackBeforeSeq": seq,
+            }),
+        );
+        Ok(json!({
+            "ok": true,
+            "agentKey": agent_key,
+            "rolledBackBeforeSeq": seq,
+            "keptMessages": kept_count,
+            "rewoundTaskIds": rewound_task_ids,
+            "archivedTaskIds": archived_task_ids.into_iter().collect::<Vec<_>>(),
+        }))
+    }
+
+    pub async fn rerun_session_from_seq(
+        self: &Arc<Self>,
+        agent_key: &str,
+        seq: u64,
+        input: &str,
+        provider_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+    ) -> Result<Value, ha_types::KernelError> {
+        if seq == 0 {
+            return Err(ha_types::KernelError::Invalid("seq 必须大于 0".into()));
+        }
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(ha_types::KernelError::Invalid("重跑输入不能为空".into()));
+        }
+        let chat_path = self.chat_path(Some(agent_key));
+        let effective_entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
+        let target_entry = effective_entries
+            .iter()
+            .find(|e| e.seq == seq)
+            .cloned()
+            .ok_or_else(|| ha_types::KernelError::Invalid(format!("未找到消息 #{seq}")))?;
+        if target_entry.data.get("role").and_then(Value::as_str) != Some("user") {
+            return Err(ha_types::KernelError::Invalid(format!(
+                "消息 #{seq} 不是用户消息，无法重跑"
+            )));
+        }
+
+        let explicit_provider = provider_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let entry_provider = target_entry
+            .data
+            .get("providerId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let linked_task_provider = target_entry
+            .data
+            .get("taskId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|tid| {
+                self.read_state()
+                    .tasks
+                    .get(tid)
+                    .and_then(|t| t.provider_id.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            });
+        let inherited_provider = explicit_provider
+            .or(entry_provider)
+            .or(linked_task_provider);
+
+        let inherited_images = if !images.is_empty() {
+            images
+        } else {
+            target_entry
+                .data
+                .get("images")
+                .and_then(|v| serde_json::from_value::<Vec<ImageAttachment>>(v.clone()).ok())
+                .unwrap_or_default()
+        };
+
+        let prepared = self
+            .prepare_chat_intake(
+                trimmed,
+                Some(agent_key),
+                None,
+                inherited_images,
+                inherited_provider.as_deref(),
+                None,
+                None,
+                Some((seq, target_entry.ts.as_str())),
+            )
+            .await?;
+
+        let rollback = match self
+            .commit_rollback_session_before_seq(agent_key, seq, &target_entry)
+            .await
+        {
+            Ok(rb) => rb,
+            Err(err) => {
+                if let Some(guard) = prepared.guard {
+                    guard.fail(&err.to_string());
+                }
+                return Err(err);
+            }
+        };
+
+        let mut result = self.execute_chat_intake(prepared).await?;
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("rollback".into(), rollback);
+            obj.insert("rolledBackBeforeSeq".into(), Value::from(seq));
+        }
+        Ok(result)
     }
 
     /// Single-entry runtime facade for error sample inspection (prevents ha-server -> ha-operators bypass).
@@ -1368,13 +1821,29 @@ impl KernelRuntime {
                 cloned
             })
             .collect();
-        ha_operators::status_projection_op::project_authoritative_status_snapshot_with_active(
+        let mut proj = ha_operators::status_projection_op::project_authoritative_status_snapshot_with_active(
             &snaps,
             &known_projects,
             &known_agents,
             &st.active,
             tasks_version,
-        )
+        );
+        for intake in st.active_intakes.values() {
+            proj.global.live_count += 1;
+            let p = proj.projects.entry(intake.project_id.clone()).or_default();
+            p.live_count += 1;
+            p.is_busy = true;
+            let a = proj.agents.entry(intake.agent_key.clone()).or_default();
+            a.live_count += 1;
+            a.reasoning_count += 1;
+            a.runtime_status = "busy".to_string();
+        }
+        proj.global.active_project_count = proj
+            .projects
+            .values()
+            .filter(|p| p.live_count > 0)
+            .count();
+        proj
     }
 }
 
@@ -1446,6 +1915,608 @@ mod tests {
             history[0].data.get("content").and_then(|v| v.as_str()),
             Some("实际回复内容")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rerun_session_from_seq_rolls_back_chat_main_journal_live_context_and_post_cutoff_tasks() {
+        let dir = std::env::temp_dir().join(format!("ha-rerun-rb-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+        let implicit_agent = format!("{proj_id}:implicit");
+
+        // Invalid seq fails closed with zero side effects.
+        assert!(rt.rollback_session_before_seq(&agent, 0).await.is_err());
+        assert!(rt.rollback_session_before_seq(&agent, 99).await.is_err());
+
+        // Turn 1: direct Q&A -> seq 1 (user), seq 2 (assistant)
+        rt.receive_chat("first?", Some(&agent), None, Vec::new()).await.unwrap();
+        // Shared main session task created BEFORE turn 2
+        let main_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "main session".into(),
+                    directive: "first main turn".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(agent.clone()),
+                    agent_key: Some(agent.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let main_tid = main_task.snapshot.task_id.clone();
+        rt.save_live_turn_context(
+            &main_tid,
+            crate::LiveTurnContext {
+                holder: agent.clone(),
+                role: ha_types::ConsoleAgentRole::Explicit,
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                messages: vec![ha_types::ModelMessage {
+                    role: ha_types::MessageRole::User,
+                    content: "stale live message".into(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                }],
+                checkpoint_count: 0,
+                seen_journal_len: 1,
+            },
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+
+        // Turn 2: seq 3 (user), seq 4 (assistant) + journal input + post-cutoff child task
+        rt.receive_chat("second?", Some(&agent), None, Vec::new()).await.unwrap();
+        let cutoff_seq = rt.read_chat_history(Some(&agent))[2].seq;
+        let mut inp_data = std::collections::BTreeMap::new();
+        inp_data.insert("text".into(), serde_json::json!("second?"));
+        inp_data.insert("source".into(), serde_json::json!("chat_reuse"));
+        inp_data.insert("isHumanOrigin".into(), serde_json::json!(true));
+        rt.store.append(&rt.store.journal_path(&main_tid), "task.input", inp_data).unwrap();
+        let post_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "post cutoff".into(),
+                    directive: "created after seq 3".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(agent.clone()),
+                    parent_task_id: Some(main_tid.clone()),
+                    initial_owner: Some(implicit_agent.clone()),
+                    agent_key: Some(implicit_agent.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        // Turn 3: seq 5 (user), seq 6 (assistant)
+        rt.receive_chat("third?", Some(&agent), None, Vec::new()).await.unwrap();
+        assert_eq!(rt.read_chat_history(Some(&agent)).len(), 6);
+
+        // Rerun from turn 2 (`cutoff_seq = 3`) with edited prompt `"second-rerun?"`.
+        let rerun_res = rt
+            .rerun_session_from_seq(&agent, cutoff_seq, "second-rerun?", None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(rerun_res["rolledBackBeforeSeq"], cutoff_seq);
+
+        let after_chat = rt.read_chat_history(Some(&agent));
+        let contents: Vec<&str> = after_chat
+            .iter()
+            .filter_map(|e| e.data.get("content").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(
+            contents,
+            vec![
+                "first?",
+                "已直接回答：first?",
+                "second-rerun?",
+                "已直接回答：second-rerun?",
+            ],
+            "chat history must roll back turn 2 & turn 3 and keep turn 1 + rerun turn"
+        );
+        assert!(
+            rt.take_live_turn_context(&main_tid).is_none(),
+            "in-memory & disk live_turn_context must be cleared on rollback"
+        );
+        let main_journal = rt.store.replay(&rt.store.journal_path(&main_tid));
+        assert!(
+            !main_journal.iter().any(|e| e.kind == "task.input" && e.data.get("text").and_then(|v| v.as_str()) == Some("second?")),
+            "post-cutoff task.input in shared main session journal must be rolled back"
+        );
+        assert!(
+            rt.get_task(&post_task.snapshot.task_id).unwrap().snapshot.archived,
+            "tasks created at/after cutoff must be archived"
+        );
+        let raw_chat = rt.store.replay(&rt.chat_path(Some(&agent)));
+        assert!(
+            raw_chat.iter().any(|e| e.kind == "chat.rollback"),
+            "chat.jsonl must append chat.rollback non-destructively instead of rewriting"
+        );
+        assert!(raw_chat.len() >= 9, "original messages must remain in raw chat.jsonl");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn spawn_mock_intake_server<F>(
+        handler: F,
+    ) -> (String, tokio::task::JoinHandle<()>)
+    where
+        F: Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let handler = std::sync::Arc::new(handler);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = std::sync::Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = bytes.windows(4).position(|p| p == b"\r\n\r\n") {
+                                for line in String::from_utf8_lossy(&bytes[..pos]).lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                                header_end = Some(pos + 4);
+                            }
+                        }
+                        if header_end.is_some_and(|end| bytes.len() >= end + content_len) {
+                            break;
+                        }
+                    }
+                    let req_str = String::from_utf8_lossy(&bytes).to_string();
+                    let resp = handler(req_str).await;
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (base_url, handle)
+    }
+
+    fn http_json_response(status_line: &str, body: Value) -> String {
+        let s = body.to_string();
+        format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            s.len(),
+            s
+        )
+    }
+
+    #[tokio::test]
+    async fn rerun_session_rejects_invalid_non_user_and_empty_with_zero_writes() {
+        let dir = std::env::temp_dir().join(format!("ha-rerun-precond-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+
+        rt.receive_chat("first?", Some(&agent), None, Vec::new()).await.unwrap();
+        let raw_before = std::fs::read_to_string(rt.chat_path(Some(&agent))).unwrap();
+
+        let err_missing = rt
+            .rerun_session_from_seq(&agent, 99_999, "edit", None, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err_missing, ha_types::KernelError::Invalid(_)));
+
+        // seq=2 is assistant reply -> must be rejected with zero writes
+        let err_non_user = rt
+            .rerun_session_from_seq(&agent, 2, "edit assistant", None, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err_non_user, ha_types::KernelError::Invalid(_)));
+
+        let err_empty = rt
+            .rerun_session_from_seq(&agent, 1, "   ", None, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err_empty, ha_types::KernelError::Invalid(_)));
+
+        let raw_after = std::fs::read_to_string(rt.chat_path(Some(&agent))).unwrap();
+        assert_eq!(raw_before, raw_after, "failed preconditions must leave chat.jsonl untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rerun_session_failed_intake_preserves_original_messages_and_tasks() {
+        let dir = std::env::temp_dir().join(format!("ha-rerun-fail-{}", uuid::Uuid::new_v4().simple()));
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let (base_url, server) = spawn_mock_intake_server(|_req| {
+            Box::pin(async move {
+                http_json_response(
+                    "400 Bad Request",
+                    json!({ "error": { "message": "simulated intake rejection" } }),
+                )
+            })
+        })
+        .await;
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("rcc".to_string()),
+            rcc_base_url: Some(base_url),
+            model: Some("gpt-test".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+
+        rt.append_chat("user", "turn 1 question", Some(&agent), None, &[]);
+        rt.append_chat("assistant", "turn 1 answer", Some(&agent), None, &[]);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rt.append_chat("user", "turn 2 question", Some(&agent), None, &[]);
+        rt.append_chat("assistant", "turn 2 answer", Some(&agent), None, &[]);
+
+        let post_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "post-cutoff".into(),
+                    directive: "do work".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(agent.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let raw_before = std::fs::read_to_string(rt.chat_path(Some(&agent))).unwrap();
+
+        let err = rt
+            .rerun_session_from_seq(&agent, 1, "rerun turn 1", None, Vec::new())
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(matches!(err, ha_types::KernelError::Invalid(_)));
+
+        let raw_after = std::fs::read_to_string(rt.chat_path(Some(&agent))).unwrap();
+        assert_eq!(raw_before, raw_after, "failed Intake must NOT mutate chat.jsonl");
+        assert_eq!(rt.read_chat_history(Some(&agent)).len(), 4);
+        assert!(
+            !rt.get_task(&post_task.snapshot.task_id).unwrap().snapshot.archived,
+            "failed Intake must NOT archive tasks"
+        );
+        assert!(rt.active_intakes_list().is_empty(), "active_intakes must be cleaned up on Err");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rerun_session_cutoff_context_non_destructive_rollback_and_inheritance() {
+        let dir = std::env::temp_dir().join(format!("ha-rerun-inherit-{}", uuid::Uuid::new_v4().simple()));
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let captured_requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (base_url, server) = spawn_mock_intake_server({
+            let captured_requests = std::sync::Arc::clone(&captured_requests);
+            move |req| {
+                let captured_requests = std::sync::Arc::clone(&captured_requests);
+                Box::pin(async move {
+                    captured_requests.lock().unwrap().push(req);
+                    let decision = "{\"kind\":\"answer\",\"answer\":\"rerun ok\",\"sessionTitle\":\"重跑会话\"}";
+                    http_json_response(
+                        "200 OK",
+                        json!({
+                            "id": "resp_rerun",
+                            "object": "response",
+                            "status": "completed",
+                            "output": [{
+                                "type": "message",
+                                "status": "completed",
+                                "content": [{ "type": "output_text", "text": decision }]
+                            }],
+                            "output_text": decision,
+                            "usage": { "input_tokens": 1, "output_tokens": 1, "total_tokens": 2 }
+                        }),
+                    )
+                })
+            }
+        })
+        .await;
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("rcc".to_string()),
+            rcc_base_url: Some(base_url),
+            model: Some("gpt-test".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+
+        let pre_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "PRE_CUTOFF_TASK".into(),
+                    directive: "before cutoff".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(agent.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let _ = pre_task;
+        rt.append_chat("user", "PRE_CUTOFF_CHAT_1", Some(&agent), None, &[]);
+        rt.append_chat("assistant", "PRE_CUTOFF_ANS_1", Some(&agent), None, &[]);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+
+        let img = ha_types::ImageAttachment {
+            id: Some("img-1".into()),
+            name: Some("diagram.png".into()),
+            mime_type: "image/png".into(),
+            data_url: "data:image/png;base64,AAAA".into(),
+            size_bytes: Some(4),
+        };
+        rt.append_chat_with_delivery_id_and_provider(
+            "user",
+            "TARGET_USER_MSG_2",
+            Some(&agent),
+            None,
+            std::slice::from_ref(&img),
+            None,
+            Some("provider-inherited-1"),
+        )
+        .unwrap();
+        let target_entry = rt.read_chat_history(Some(&agent)).pop().unwrap();
+        rt.append_chat("assistant", "POST_CUTOFF_ANS_2", Some(&agent), None, &[]);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let post_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "POST_CUTOFF_TASK".into(),
+                    directive: "after cutoff".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(agent.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        let cutoff_ctx = rt.build_intake_context_reference_with_cutoff(
+            &agent,
+            Some((target_entry.seq, target_entry.ts.as_str())),
+        );
+        assert!(cutoff_ctx.contains("PRE_CUTOFF_CHAT_1"));
+        assert!(cutoff_ctx.contains("PRE_CUTOFF_TASK"));
+        assert!(!cutoff_ctx.contains("TARGET_USER_MSG_2"));
+        assert!(!cutoff_ctx.contains("POST_CUTOFF_ANS_2"));
+        assert!(!cutoff_ctx.contains("POST_CUTOFF_TASK"));
+
+        let res = rt
+            .rerun_session_from_seq(&agent, target_entry.seq, "RERUN_EDITED_2?", None, Vec::new())
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(res["rolledBackBeforeSeq"], target_entry.seq);
+        assert!(res["requestId"].as_str().is_some_and(|s| !s.is_empty()));
+
+        let req_body = captured_requests.lock().unwrap().join("\n");
+        assert!(req_body.contains("PRE_CUTOFF_CHAT_1"));
+        assert!(!req_body.contains("POST_CUTOFF_ANS_2"));
+        assert!(!req_body.contains("POST_CUTOFF_TASK"));
+
+        let folded = rt.read_chat_history(Some(&agent));
+        let contents: Vec<&str> = folded
+            .iter()
+            .filter_map(|e| e.data.get("content").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            contents,
+            vec!["PRE_CUTOFF_CHAT_1", "PRE_CUTOFF_ANS_1", "RERUN_EDITED_2?", "rerun ok"]
+        );
+        let rerun_user = &folded[2];
+        assert_eq!(
+            rerun_user.data.get("providerId").and_then(Value::as_str),
+            Some("provider-inherited-1"),
+            "rerun must inherit providerId from target entry"
+        );
+        let inherited_imgs: Vec<ha_types::ImageAttachment> = serde_json::from_value(
+            rerun_user.data.get("images").cloned().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inherited_imgs, vec![img], "rerun must inherit images from target entry");
+
+        let rb_seq = rt.latest_chat_rollback_seq(Some(&agent));
+        assert!(rb_seq > target_entry.seq);
+        assert!(rt.chat_has_rollback_after(Some(&agent), target_entry.seq));
+        assert!(!rt.chat_has_rollback_after(Some(&agent), rb_seq));
+        assert!(rt.get_task(&post_task.snapshot.task_id).unwrap().snapshot.archived);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn active_intakes_marks_agent_busy_and_clears_on_ok_and_err() {
+        let dir = std::env::temp_dir().join(format!("ha-active-intake-{}", uuid::Uuid::new_v4().simple()));
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let fail_next = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base_url, server) = spawn_mock_intake_server({
+            let started = std::sync::Arc::clone(&started);
+            let gate = std::sync::Arc::clone(&gate);
+            let fail_next = std::sync::Arc::clone(&fail_next);
+            move |_req| {
+                let started = std::sync::Arc::clone(&started);
+                let gate = std::sync::Arc::clone(&gate);
+                let fail_next = std::sync::Arc::clone(&fail_next);
+                Box::pin(async move {
+                    if fail_next.load(std::sync::atomic::Ordering::SeqCst) {
+                        return http_json_response(
+                            "400 Bad Request",
+                            json!({ "error": { "message": "boom" } }),
+                        );
+                    }
+                    started.notify_one();
+                    gate.notified().await;
+                    let decision = "{\"kind\":\"answer\",\"answer\":\"simple ok\",\"sessionTitle\":\"问答\"}";
+                    http_json_response(
+                        "200 OK",
+                        json!({
+                            "id": "resp_intake",
+                            "object": "response",
+                            "status": "completed",
+                            "output": [{
+                                "type": "message",
+                                "status": "completed",
+                                "content": [{ "type": "output_text", "text": decision }]
+                            }],
+                            "output_text": decision,
+                            "usage": { "input_tokens": 1, "output_tokens": 1, "total_tokens": 2 }
+                        }),
+                    )
+                })
+            }
+        })
+        .await;
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("rcc".to_string()),
+            rcc_base_url: Some(base_url),
+            model: Some("gpt-test".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+
+        let rt_bg = Arc::clone(&rt);
+        let agent_bg = agent.clone();
+        let handle = tokio::spawn(async move {
+            rt_bg
+                .receive_chat_with_provider_and_delivery_id(
+                    "simple question?",
+                    Some(&agent_bg),
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                    Some("req-dedup-1"),
+                )
+                .await
+        });
+
+        started.notified().await;
+        let active = rt.active_intakes_list();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].request_id, "req-dedup-1");
+        assert_eq!(active[0].stage, "routing");
+
+        let proj = rt.authoritative_status_projection();
+        assert_eq!(proj.agents[&agent].runtime_status, "busy");
+        assert_eq!(proj.agents[&agent].live_count, 1);
+        assert_eq!(proj.agents[&agent].reasoning_count, 1);
+        assert!(proj.projects[&proj_id].is_busy);
+        assert_eq!(proj.projects[&proj_id].live_count, 1);
+        assert_eq!(proj.global.live_count, 1);
+        assert_eq!(proj.global.active_project_count, 1);
+
+        gate.notify_one();
+        let ok_res = handle.await.unwrap().unwrap();
+        assert_eq!(ok_res["requestId"], "req-dedup-1");
+        assert!(rt.active_intakes_list().is_empty());
+        assert!(
+            rt.list_tasks(Some(&proj_id)).is_empty(),
+            "simple Answer must NOT create an engineering Task"
+        );
+        let proj_after = rt.authoritative_status_projection();
+        assert_eq!(proj_after.agents[&agent].runtime_status, "idle");
+        assert_eq!(proj_after.global.live_count, 0);
+
+        // Idempotent dedup via deliveryEventId/requestId
+        let dedup_res = rt
+            .receive_chat_with_provider_and_delivery_id(
+                "simple question?",
+                Some(&agent),
+                None,
+                Vec::new(),
+                None,
+                None,
+                Some("req-dedup-1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dedup_res, ok_res);
+
+        // Failure path clears active_intakes and creates zero tasks
+        fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = rt
+            .receive_chat_with_provider_and_delivery_id(
+                "fail me",
+                Some(&agent),
+                None,
+                Vec::new(),
+                None,
+                None,
+                Some("req-fail-1"),
+            )
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(matches!(err, ha_types::KernelError::Invalid(_)));
+        assert!(rt.active_intakes_list().is_empty());
+        assert!(rt.list_tasks(Some(&proj_id)).is_empty());
+
+        let intake_log = rt.store.replay(&rt.intake_log_path());
+        assert!(intake_log.iter().any(|e| e.kind == "intake.accepted"));
+        assert!(intake_log.iter().any(|e| e.kind == "intake.completed"));
+        assert!(intake_log.iter().any(|e| e.kind == "intake.failed"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

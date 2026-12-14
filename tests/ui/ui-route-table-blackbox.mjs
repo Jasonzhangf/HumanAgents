@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import {
   UI_NAV_ACTION_TABLE,
   OVERVIEW_VIEW_ROUTE_TABLE,
@@ -42,6 +45,22 @@ import {
   getNavigationReadSignal,
   isAbortError,
 } from '../../docs/ui/api/client.js';
+
+// Table 0: Verify frontend local rule-interpreter loops are completely ablated from ui-route-table.js
+{
+  const here = dirname(fileURLToPath(import.meta.url));
+  const routeTableSource = readFileSync(join(here, '../../docs/ui/operators/ui-route-table.js'), 'utf8');
+  assert.equal(routeTableSource.includes('selectUniqueDecisionRow'), false, 'selectUniqueDecisionRow must be completely deleted');
+  for (const removedSymbol of [
+    'UI_VIEW_SHELL_RULES',
+    'UI_SESSION_SURFACE_RULES',
+    'LIVE_ZONE_FOLD_RULES',
+    'UI_MODULE_LOAD_RULES',
+    'PROJECT_CENTER_TAB_LAYOUT_RULES',
+  ]) {
+    assert.equal(routeTableSource.includes(removedSymbol), false, `${removedSymbol} must be ablated`);
+  }
+}
 
 // Table 1: UI_NAV_ACTION_TABLE Transition Matrix
 const NAV_MATRIX = [
@@ -150,7 +169,58 @@ const mobileTabsSecondary = resolveProjectCenterTabBar({ isMobile: true, activeP
 assert.equal(mobileTabsSecondary.activeInMore, true);
 assert.equal(mobileTabsSecondary.activeMoreLabel, 'Design');
 
-// Zero Session reload verification: switch_center_tab preserves messages and navEpoch
+// Space-aware measured tab layout: even when isMobile=true (<=960px), if all 9 tabs fit in availableWidth, ZERO More dropdown
+const measuredWidths = {
+  overview: 66,
+  board: 48,
+  members: 68,
+  graph: 50,
+  design: 54,
+  bugs: 46,
+  tickets: 56,
+  patrol: 50,
+  browser: 60,
+};
+const mobileSpaceFitsAll = resolveProjectCenterTabBar({
+  isMobile: true,
+  activePanel: 'design',
+  availableWidth: 800,
+  tabWidths: measuredWidths,
+});
+assert.equal(mobileSpaceFitsAll.layout, 'desktop_full');
+assert.equal(mobileSpaceFitsAll.showMoreMenu, false);
+assert.equal(mobileSpaceFitsAll.visibleTabs.length, 9);
+assert.equal(mobileSpaceFitsAll.moreTabs.length, 0);
+
+// Measured overflow: keep Design visible if it fits, overflow only genuinely non-fitting tail tabs
+const mobileNarrowMeasured = resolveProjectCenterTabBar({
+  isMobile: true,
+  activePanel: 'design',
+  availableWidth: 420,
+  tabWidths: measuredWidths,
+  moreBtnWidth: 68,
+});
+assert.equal(mobileNarrowMeasured.layout, 'overflow_more');
+assert.equal(mobileNarrowMeasured.showMoreMenu, true);
+assert.ok(mobileNarrowMeasured.visibleTabs.some((t) => t.id === 'design'), 'Design fits in 420px and must stay inline');
+assert.ok(!mobileNarrowMeasured.moreTabs.some((t) => t.id === 'design'), 'Design must not be forced into More when space fits');
+assert.equal(mobileNarrowMeasured.activeInMore, false);
+
+const desktopNarrowMeasured = resolveProjectCenterTabBar({
+  isMobile: false,
+  activePanel: 'browser',
+  availableWidth: 460,
+  tabWidths: measuredWidths,
+  moreBtnWidth: 68,
+});
+assert.equal(desktopNarrowMeasured.layout, 'overflow_more');
+assert.equal(desktopNarrowMeasured.showMoreMenu, true);
+assert.ok(desktopNarrowMeasured.visibleTabs.some((t) => t.id === 'design'), 'Design fits in 460px desktop split-pane');
+assert.ok(desktopNarrowMeasured.moreTabs.some((t) => t.id === 'browser'), 'Browser overflows 460px into More');
+assert.equal(desktopNarrowMeasured.activeInMore, true);
+assert.equal(desktopNarrowMeasured.activeMoreLabel, 'Browser');
+
+  // Zero Session reload verification: switch_center_tab preserves messages, navEpoch, and same-agent rerun state
 {
   const liveSessionState = {
     viewMode: 'agent',
@@ -159,6 +229,9 @@ assert.equal(mobileTabsSecondary.activeMoreLabel, 'Design');
     agentKey: 'proj-a:explicit',
     navEpoch: 4,
     panelEpoch: 1,
+    rerunFromSeq: 3,
+    rerunAgentKey: 'proj-a:explicit',
+    rerunImages: [{ name: 'keep.png', dataUrl: 'data:image/png;base64,AA==' }],
     messages: [{ seq: 1, data: { content: 'keep me' } }],
     mobileActivePane: 'center',
     mobileMoreMenuOpen: true,
@@ -168,10 +241,21 @@ assert.equal(mobileTabsSecondary.activeMoreLabel, 'Design');
   assert.equal(liveSessionState.panelEpoch, 2, 'switching Project Center tabs must bump panelEpoch for stale fetch fencing');
   assert.equal(liveSessionState.messages.length, 1, 'switching Project Center tabs must preserve existing Session messages');
   assert.equal(liveSessionState.mobileMoreMenuOpen, false, 'switching tabs closes mobile More dropdown');
+  assert.equal(liveSessionState.rerunFromSeq, 3, 'switching center tabs on same agent keeps rerunFromSeq');
+  assert.equal(liveSessionState.rerunAgentKey, 'proj-a:explicit');
+  assert.equal(liveSessionState.rerunImages.length, 1);
+
+  // Switching agent clears rerun state immediately for cross-session isolation
+  applyUiNavTransition(liveSessionState, 'select_agent', { agentKey: 'proj-a:implicit', projId: 'proj-a' });
+  assert.equal(liveSessionState.rerunFromSeq, null, 'switching agent must clear rerunFromSeq');
+  assert.equal(liveSessionState.rerunAgentKey, '', 'switching agent must clear rerunAgentKey');
+  assert.deepEqual(liveSessionState.rerunImages, [], 'switching agent must clear rerunImages');
 }
 
 assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showTopDockBar, true);
 assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showTopDockBar, true);
+assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showOnlyDelegatedInLiveZone, false);
+assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showOnlyDelegatedInLiveZone, false);
 assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: false }).showBoardJumpBar, true);
 assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: true }).showTaskCardsInTimeline, true);
 
@@ -396,9 +480,14 @@ assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 13, 'all 13 navigation act
     activeTasks: [
       { taskId: 't-still-live', projectId: 'proj-a', agentKey: 'proj-a:explicit', status: 'running' },
     ],
+    activeIntakes: [
+      { requestId: 'req-1', agentKey: 'proj-a:explicit', projectId: 'proj-a', text: '正在路由', stage: 'routing', attempt: 1 },
+    ],
   });
   assert.deepEqual(deltaRes.evictedTaskIds, ['t-finishing'], 'must report previously live tasks evicted from activeTasks');
   assert.equal(deriveScopedTasks(st.allTasks, 'proj-a:explicit', 'proj-a').some((t) => t.taskId === 't-still-live'), true);
+  assert.equal(st.activeIntakes.length, 1);
+  assert.equal(st.activeIntakes[0].requestId, 'req-1');
 }
 
 {
@@ -415,6 +504,7 @@ assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 13, 'all 13 navigation act
 {
   // SSE delta & window event routing + backend schema hydration
   assert.equal(SSE_DELTA_ACTION_TABLE['chat.message'], 'refresh_chat');
+  assert.equal(SSE_DELTA_ACTION_TABLE['intake.updated'], 'patch_task');
   assert.equal(SSE_DELTA_ACTION_TABLE['model.text'], 'refresh_live_journal');
   assert.equal(SSE_DELTA_ACTION_TABLE['bug.updated'], 'refresh_active_module');
   assert.equal(SSE_DELTA_ACTION_TABLE['workspaces.updated'], 'refresh_workspaces');
@@ -529,5 +619,31 @@ assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 13, 'all 13 navigation act
   assert.match(withAttnEl.innerHTML, /需要你回复/);
   assert.match(withAttnEl.innerHTML, /是否保留当前深色主题？/);
   assert.match(withAttnEl.innerHTML, /t-ask-1/);
+
+  // Idle project with historicalGoals -> active=0 and collapsible historical goals section
+  const idleHistoricalEl = makeFakeContainer();
+  renderProjectCenterOverview(idleHistoricalEl, {
+    proj: { id: 'proj-idle', name: 'Idle Demo' },
+    center: {
+      projectId: 'proj-idle',
+      projectName: 'Idle Demo',
+      overview: {
+        goal: { title: '历史项目总览', currentStage: '空闲', source: 'project_workspace', requirementsPath: null },
+        kpis: { inProgress: 0, pendingReview: 0, waiting: 0, needsAttention: 0 },
+        executingNow: [],
+        workGoals: [],
+        historicalGoals: [
+          { rootTaskId: 'hist-1', title: '已完成历史目标 1', leader: 'proj-idle:implicit', doneNodes: 4, totalNodes: 4, status: 'succeeded', terminalOutcome: 'succeeded', inProgressCount: 0, pendingReviewCount: 0, waitingCount: 0 },
+        ],
+        needsAttention: [],
+        recentDeliverables: [],
+      },
+    },
+  });
+  assert.match(idleHistoricalEl.innerHTML, /活跃工作目标 <span class="pc-section-count">0<\/span>/);
+  assert.match(idleHistoricalEl.innerHTML, /当前没有进行中的根目标/);
+  assert.match(idleHistoricalEl.innerHTML, /data-pc-section="historical-goals"/);
+  assert.match(idleHistoricalEl.innerHTML, /历史工作目标 <span class="pc-section-count">1<\/span>/);
+  assert.match(idleHistoricalEl.innerHTML, /已完成历史目标 1/);
 }
 console.log('PASS: slow-network isolation, ABA epoch fencing, evicted task tracking, SSE hydration & Overview projection assertions');

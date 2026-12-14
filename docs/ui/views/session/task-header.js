@@ -896,18 +896,102 @@ export function isMobileSplitViewport() {
   return typeof window !== 'undefined' && window.innerWidth <= 960;
 }
 
+let _pcTabsResizeObserver = null;
+let _pcTabsResizeRaf = 0;
+let _lastObservedTabsWidth = -1;
+
+function ensureProjectCenterTabsObserved(tabsRowEl) {
+  if (!tabsRowEl || typeof ResizeObserver !== 'function') return;
+  if (tabsRowEl.dataset.resizeObserved === '1') return;
+  tabsRowEl.dataset.resizeObserved = '1';
+  if (!_pcTabsResizeObserver) {
+    _pcTabsResizeObserver = new ResizeObserver(() => {
+      if (_pcTabsResizeRaf) cancelAnimationFrame(_pcTabsResizeRaf);
+      _pcTabsResizeRaf = requestAnimationFrame(() => {
+        _pcTabsResizeRaf = 0;
+        const row = document.getElementById('pc-tabs-row');
+        const curW = row ? Math.floor(row.clientWidth || 0) : 0;
+        if (curW > 0 && curW !== _lastObservedTabsWidth) {
+          syncProjectCenterTabBar(state.activePanel);
+        } else if (curW === 0) {
+          _lastObservedTabsWidth = 0;
+        }
+      });
+    });
+  }
+  const headerEl = document.getElementById('project-center-header');
+  const panelEl = document.getElementById('agent-tab-panel');
+  if (headerEl) _pcTabsResizeObserver.observe(headerEl);
+  if (panelEl) _pcTabsResizeObserver.observe(panelEl);
+  _pcTabsResizeObserver.observe(tabsRowEl);
+}
+
+function measureProjectCenterTabsLayout(tabsRowEl) {
+  if (!tabsRowEl || tabsRowEl.clientWidth <= 0) return null;
+  const availableWidth = Math.floor(tabsRowEl.clientWidth);
+  _lastObservedTabsWidth = availableWidth;
+  tabsRowEl.dataset.measuring = '1';
+  const tabWidths = {};
+  for (const tabEl of tabsRowEl.querySelectorAll('button.tool-tab[data-panel]')) {
+    const id = tabEl.dataset.panel;
+    if (!id) continue;
+    const w = Math.ceil(tabEl.getBoundingClientRect().width);
+    if (w > 0) tabWidths[id] = w;
+  }
+  const moreBtn = document.getElementById('pc-more-btn');
+  const moreRectW = moreBtn ? Math.ceil(moreBtn.getBoundingClientRect().width) : 0;
+  const moreBtnWidth = moreRectW > 0 ? moreRectW : 68;
+  const dividerEl = tabsRowEl.querySelector('.pc-tabs-divider');
+  const dividerRectW = dividerEl ? Math.ceil(dividerEl.getBoundingClientRect().width) : 0;
+  const dividerWidth = dividerRectW > 0 ? dividerRectW + 8 : 9;
+  delete tabsRowEl.dataset.measuring;
+  return { availableWidth, tabWidths, moreBtnWidth, dividerWidth };
+}
+
 export function syncProjectCenterTabBar(activePanel = state.activePanel) {
   if (typeof document === 'undefined') return;
   const isMobile = isMobileSplitViewport();
-  const layout = resolveProjectCenterTabBar({ isMobile, activePanel });
+  const tabsRowEl = document.getElementById('pc-tabs-row');
+  ensureProjectCenterTabsObserved(tabsRowEl);
+  const measured = measureProjectCenterTabsLayout(tabsRowEl);
+  const layout = resolveProjectCenterTabBar({
+    isMobile,
+    activePanel,
+    ...(measured || {}),
+  });
   const effectivePanel = activePanel || 'session';
   for (const b of document.querySelectorAll('.tool-tab')) {
     const isAct = b.dataset.panel === effectivePanel;
     b.classList.toggle('active', isAct);
     if (b.getAttribute('role') === 'tab') {
       b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    } else if (b.dataset.panel === 'session') {
+      b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
     }
   }
+  const visibleSet = new Set((layout.visibleTabs || []).map((t) => t.id));
+  const moreSet = new Set((layout.moreTabs || []).map((t) => t.id));
+  let hasPrimaryVisible = false;
+  let hasSecondaryVisible = false;
+  if (tabsRowEl) {
+    for (const b of tabsRowEl.querySelectorAll('button.tool-tab[data-panel]')) {
+      const panelId = b.dataset.panel;
+      const isVisible = visibleSet.has(panelId);
+      b.classList.toggle('pc-tab-overflowed', !isVisible);
+      if (isVisible) {
+        if (b.getAttribute('data-tab-group') === 'secondary') hasSecondaryVisible = true;
+        else hasPrimaryVisible = true;
+      }
+    }
+    const secondaryWrap = document.getElementById('pc-secondary-tabs');
+    if (secondaryWrap) secondaryWrap.classList.toggle('hidden', !hasSecondaryVisible);
+    const dividerEl = tabsRowEl.querySelector('.pc-tabs-divider');
+    if (dividerEl) dividerEl.classList.toggle('hidden', !(hasPrimaryVisible && hasSecondaryVisible));
+  }
+  const showMore = Boolean(layout.showMoreMenu && moreSet.size > 0);
+  if (!showMore) state.mobileMoreMenuOpen = false;
+  const moreWrap = document.getElementById('pc-more-wrap');
+  if (moreWrap) moreWrap.classList.toggle('hidden', !showMore);
   const moreBtn = document.getElementById('pc-more-btn');
   const moreMenu = document.getElementById('pc-more-menu');
   if (moreBtn) {
@@ -916,9 +1000,11 @@ export function syncProjectCenterTabBar(activePanel = state.activePanel) {
     moreBtn.setAttribute('aria-expanded', state.mobileMoreMenuOpen ? 'true' : 'false');
   }
   if (moreMenu) {
-    moreMenu.classList.toggle('hidden', !state.mobileMoreMenuOpen);
+    moreMenu.classList.toggle('hidden', !state.mobileMoreMenuOpen || !showMore);
     for (const item of moreMenu.querySelectorAll('[data-panel-more]')) {
-      item.classList.toggle('active', item.getAttribute('data-panel-more') === effectivePanel);
+      const pid = item.getAttribute('data-panel-more');
+      item.classList.toggle('hidden', !moreSet.has(pid));
+      item.classList.toggle('active', pid === effectivePanel);
     }
   }
   const expandBtn = document.getElementById('pc-expand-btn');

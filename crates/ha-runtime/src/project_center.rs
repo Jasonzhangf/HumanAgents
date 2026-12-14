@@ -288,6 +288,40 @@ fn probe_project_requirements_goal(project_cwd: Option<&str>) -> Option<(String,
     None
 }
 
+fn resolve_existing_report_file(
+    rp: &str,
+    task_cwd: Option<&str>,
+    project_cwd: &str,
+    data_root: &Path,
+) -> Option<std::path::PathBuf> {
+    let trimmed = rp.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = Path::new(trimmed);
+    if direct.is_absolute() {
+        return direct.is_file().then(|| direct.to_path_buf());
+    }
+    if let Some(cwd) = task_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let cand = Path::new(cwd).join(trimmed);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    let proj_trimmed = project_cwd.trim();
+    if !proj_trimmed.is_empty() {
+        let cand = Path::new(proj_trimmed).join(trimmed);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    let data_cand = data_root.join(trimmed);
+    if data_cand.is_file() {
+        return Some(data_cand);
+    }
+    None
+}
+
 struct ComputedTaskFacts {
     board_col: ProjectCenterBoardColumn,
     business_status: MemberBusinessStatus,
@@ -299,6 +333,71 @@ struct ComputedTaskFacts {
 }
 
 impl KernelRuntime {
+    fn resolve_deliverable_content_and_availability(
+        &self,
+        snap: &TaskSnapshot,
+        report_path: Option<&str>,
+        project_cwd: &str,
+    ) -> (Option<String>, bool) {
+        let real_report_file = report_path.and_then(|rp| {
+            resolve_existing_report_file(
+                rp,
+                snap.workspace_cwd.as_deref(),
+                project_cwd,
+                &self.config.data_root,
+            )
+        });
+        let real_report_exists = real_report_file.is_some();
+
+        let from_report = real_report_file
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let from_compressed = snap
+            .checkpoint
+            .as_ref()
+            .and_then(|c| c.compressed.as_ref())
+            .and_then(|cm| cm.result.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let from_output = {
+            let out = snap.output.trim();
+            (!out.is_empty()).then(|| out.to_string())
+        };
+
+        let from_model_text = if from_report.is_none()
+            && from_compressed.is_none()
+            && from_output.is_none()
+        {
+            self.store
+                .replay(&self.store.journal_path(&snap.task_id))
+                .into_iter()
+                .rev()
+                .filter(|e| e.kind == "model.text")
+                .find_map(|e| {
+                    e.data
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+        } else {
+            None
+        };
+
+        let deliverable_content = from_report
+            .or(from_compressed)
+            .or(from_output)
+            .or(from_model_text);
+        let full_content_available = real_report_exists || deliverable_content.is_some();
+        (deliverable_content, full_content_available)
+    }
+
     /// Single authoritative projection for the Project Center (`Overview`, `Board`, `Members`, `Graph`).
     pub fn project_center_projection(
         &self,
@@ -542,12 +641,29 @@ impl KernelRuntime {
         };
 
         let resolve_leader_for_root = |root: &ProjectedTask| -> String {
+            if let Some(explicit_leader) = root
+                .snapshot
+                .leader_agent_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return explicit_leader.to_string();
+            }
             let root_owner = root
                 .snapshot
                 .current_owner
                 .as_deref()
-                .or(root.snapshot.agent_key.as_deref())
-                .unwrap_or(&default_implicit);
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "user")
+                .or_else(|| {
+                    root.snapshot
+                        .agent_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != "user")
+                })
+                .unwrap_or(&default_explicit);
             let root_role = ConsoleAgentRole::from_agent_key(root_owner);
             if matches!(root_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
                 if let Some(kids) = children_by_parent.get(root.snapshot.task_id.as_str()) {
@@ -592,6 +708,15 @@ impl KernelRuntime {
             order
         };
 
+        let is_node_active = |pt: &ProjectedTask| -> bool {
+            pt.snapshot.stage != Some(TaskStage::Closed) && !pt.snapshot.status.is_terminal()
+        };
+        let is_root_active = |root: &ProjectedTask| -> bool {
+            collect_subtree_ids(&root.snapshot.task_id)
+                .into_iter()
+                .any(|nid| by_id.get(nid.as_str()).is_some_and(|n| is_node_active(n)))
+        };
+
         // Identify root tasks in this project.
         let mut root_tasks: Vec<&ProjectedTask> = all_tasks
             .iter()
@@ -606,15 +731,23 @@ impl KernelRuntime {
             })
             .collect();
         root_tasks.sort_by(|a, b| {
-            let a_active = computed[a.snapshot.task_id.as_str()].board_col
-                != ProjectCenterBoardColumn::Done;
-            let b_active = computed[b.snapshot.task_id.as_str()].board_col
-                != ProjectCenterBoardColumn::Done;
+            let a_active = is_root_active(a);
+            let b_active = is_root_active(b);
             b_active
                 .cmp(&a_active)
                 .then_with(|| b.snapshot.updated_at.cmp(&a.snapshot.updated_at))
                 .then_with(|| a.snapshot.task_id.cmp(&b.snapshot.task_id))
         });
+        let active_roots: Vec<&ProjectedTask> = root_tasks
+            .iter()
+            .copied()
+            .filter(|r| is_root_active(r))
+            .collect();
+        let historical_roots: Vec<&ProjectedTask> = root_tasks
+            .iter()
+            .copied()
+            .filter(|r| !is_root_active(r))
+            .collect();
 
         // -------------------------------------------------------------------
         // Section 1: Overview
@@ -761,9 +894,7 @@ impl KernelRuntime {
             if let Some((req_title, req_path)) = probe_project_requirements_goal(Some(&project_cwd))
             {
                 (req_title, "requirements_file", Some(req_path))
-            } else if let Some(active_root) = root_tasks.iter().find(|r| {
-                computed[r.snapshot.task_id.as_str()].board_col != ProjectCenterBoardColumn::Done
-            }) {
+            } else if let Some(active_root) = active_roots.first() {
                 (active_root.snapshot.title.clone(), "active_root_task", None)
             } else {
                 (project_name.clone(), "project_workspace", None)
@@ -799,50 +930,62 @@ impl KernelRuntime {
                 .cmp(a["updatedAt"].as_str().unwrap_or(""))
         });
 
-        let work_goals: Vec<Value> = root_tasks
-            .iter()
-            .take(12)
-            .map(|root| {
-                let subtree_ids = collect_subtree_ids(&root.snapshot.task_id);
-                let total_nodes = subtree_ids.len();
-                let mut done_nodes = 0usize;
-                let mut in_prog = 0usize;
-                let mut pend_rev = 0usize;
-                let mut wait_cnt = 0usize;
-                let mut live_summary: Option<String> = None;
-                for nid in &subtree_ids {
-                    if let (Some(node), Some(cf)) = (by_id.get(nid.as_str()), computed.get(nid.as_str())) {
-                        match cf.board_col {
-                            ProjectCenterBoardColumn::InProgress => {
-                                in_prog += 1;
-                                if live_summary.is_none() {
-                                    live_summary = Some(current_progress_for_task(node));
-                                }
+        let build_goal_card = |root: &ProjectedTask, is_active: bool| -> Value {
+            let subtree_ids = collect_subtree_ids(&root.snapshot.task_id);
+            let total_nodes = subtree_ids.len();
+            let mut done_nodes = 0usize;
+            let mut in_prog = 0usize;
+            let mut pend_rev = 0usize;
+            let mut wait_cnt = 0usize;
+            let mut live_summary: Option<String> = None;
+            for nid in &subtree_ids {
+                if let (Some(node), Some(cf)) = (by_id.get(nid.as_str()), computed.get(nid.as_str()))
+                {
+                    match cf.board_col {
+                        ProjectCenterBoardColumn::InProgress => {
+                            in_prog += 1;
+                            if live_summary.is_none() {
+                                live_summary = Some(current_progress_for_task(node));
                             }
-                            ProjectCenterBoardColumn::PendingReview => pend_rev += 1,
-                            ProjectCenterBoardColumn::Pending => wait_cnt += 1,
-                            ProjectCenterBoardColumn::Done => {
-                                if node.snapshot.status == TaskStatus::Succeeded {
-                                    done_nodes += 1;
-                                }
+                        }
+                        ProjectCenterBoardColumn::PendingReview => pend_rev += 1,
+                        ProjectCenterBoardColumn::Pending => wait_cnt += 1,
+                        ProjectCenterBoardColumn::Done => {
+                            if node.snapshot.status == TaskStatus::Succeeded {
+                                done_nodes += 1;
                             }
                         }
                     }
                 }
-                let current_summary = live_summary.unwrap_or_else(|| current_progress_for_task(root));
-                json!({
-                    "rootTaskId": root.snapshot.task_id,
-                    "title": root.snapshot.title,
-                    "leader": resolve_leader_for_root(root),
-                    "doneNodes": done_nodes,
-                    "totalNodes": total_nodes,
-                    "currentSummary": current_summary,
-                    "inProgressCount": in_prog,
-                    "pendingReviewCount": pend_rev,
-                    "waitingCount": wait_cnt,
-                    "availableOperations": root.available_operations,
-                })
+            }
+            let current_summary =
+                live_summary.unwrap_or_else(|| current_progress_for_task(root));
+            json!({
+                "rootTaskId": root.snapshot.task_id,
+                "title": root.snapshot.title,
+                "leader": resolve_leader_for_root(root),
+                "isActive": is_active,
+                "status": root.snapshot.status,
+                "doneNodes": done_nodes,
+                "totalNodes": total_nodes,
+                "currentSummary": current_summary,
+                "inProgressCount": in_prog,
+                "pendingReviewCount": pend_rev,
+                "waitingCount": wait_cnt,
+                "completedAt": (!is_active).then(|| root.snapshot.closed_at.as_deref().unwrap_or(&root.snapshot.updated_at)),
+                "availableOperations": root.available_operations,
             })
+        };
+
+        let work_goals: Vec<Value> = active_roots
+            .iter()
+            .take(12)
+            .map(|root| build_goal_card(root, true))
+            .collect();
+        let historical_goals: Vec<Value> = historical_roots
+            .iter()
+            .take(12)
+            .map(|root| build_goal_card(root, false))
             .collect();
 
         let mut deliverable_candidates: Vec<&ProjectedTask> = all_tasks
@@ -878,25 +1021,30 @@ impl KernelRuntime {
             .map(|pt| {
                 let s = &pt.snapshot;
                 let cf = &computed[s.task_id.as_str()];
+                let (deliverable_content, full_content_available) =
+                    self.resolve_deliverable_content_and_availability(
+                        s,
+                        cf.report_path.as_deref(),
+                        &project_cwd,
+                    );
                 let summary = s
                     .checkpoint
                     .as_ref()
                     .map(|c| c.summary.trim().to_string())
                     .filter(|v| !v.is_empty())
                     .or_else(|| {
-                        let out = s.output.trim();
-                        (!out.is_empty()).then(|| out.chars().take(240).collect())
+                        deliverable_content
+                            .as_deref()
+                            .map(|v| v.chars().take(240).collect())
                     })
                     .unwrap_or_else(|| s.title.clone());
-                let full_content_available = cf.report_path.is_some()
-                    || !summary.is_empty()
-                    || !s.output.trim().is_empty();
                 json!({
                     "taskId": s.task_id,
                     "title": s.title,
                     "deliveryOutcome": s.delivery_outcome,
                     "reportPath": cf.report_path,
                     "summary": summary,
+                    "deliverableContent": deliverable_content,
                     "completedAt": s.closed_at.as_deref().unwrap_or(&s.updated_at),
                     "fullContentAvailable": full_content_available,
                 })
@@ -927,10 +1075,24 @@ impl KernelRuntime {
                     resolve_leader_for_root(root),
                 )
             } else {
-                ("task", None, default_implicit.clone())
+                (
+                    "task",
+                    None,
+                    active_roots
+                        .first()
+                        .map(|r| resolve_leader_for_root(r))
+                        .unwrap_or_else(|| default_explicit.clone()),
+                )
             }
         } else {
-            ("project", None, default_implicit.clone())
+            (
+                "project",
+                None,
+                active_roots
+                    .first()
+                    .map(|r| resolve_leader_for_root(r))
+                    .unwrap_or_else(|| default_explicit.clone()),
+            )
         };
 
         let viewer = viewer_agent_key
@@ -943,6 +1105,9 @@ impl KernelRuntime {
         let mut col_pending_review: Vec<Value> = Vec::new();
         let mut col_done: Vec<Value> = Vec::new();
         let mut mine_count = 0usize;
+        let mut succeeded_count = 0usize;
+        let mut failed_count = 0usize;
+        let mut stopped_count = 0usize;
 
         for pt in &scoped_tasks {
             let s = &pt.snapshot;
@@ -964,15 +1129,38 @@ impl KernelRuntime {
                 .get(s.task_id.as_str())
                 .cloned()
                 .unwrap_or_default();
+            let (deliverable_content, full_content_available) =
+                self.resolve_deliverable_content_and_availability(
+                    s,
+                    cf.report_path.as_deref(),
+                    &project_cwd,
+                );
             let deliverable_summary = s
                 .checkpoint
                 .as_ref()
                 .map(|c| c.summary.trim().to_string())
                 .filter(|v| !v.is_empty())
-                .or_else(|| {
-                    let out = s.output.trim();
-                    (!out.is_empty()).then(|| out.to_string())
-                });
+                .or_else(|| deliverable_content.clone());
+            let (terminal_outcome, terminal_status_label) =
+                if cf.board_col == ProjectCenterBoardColumn::Done {
+                    match s.status {
+                        TaskStatus::Failed => {
+                            failed_count += 1;
+                            (Some("failed"), Some("失败"))
+                        }
+                        TaskStatus::Stopped => {
+                            stopped_count += 1;
+                            (Some("stopped"), Some("已停止"))
+                        }
+                        TaskStatus::Succeeded => {
+                            succeeded_count += 1;
+                            (Some("succeeded"), Some("成功"))
+                        }
+                        _ => (Some("closed"), Some("已结束")),
+                    }
+                } else {
+                    (None, None)
+                };
             let item = json!({
                 "taskId": s.task_id,
                 "title": s.title,
@@ -981,6 +1169,8 @@ impl KernelRuntime {
                 "role": role_label_for_task(s),
                 "status": s.status,
                 "boardLane": cf.board_col.as_str(),
+                "terminalOutcome": terminal_outcome,
+                "terminalStatusLabel": terminal_status_label,
                 "businessStatus": cf.business_status,
                 "runtimeStatus": cf.runtime_status,
                 "waitingReason": cf.waiting_reason,
@@ -994,6 +1184,8 @@ impl KernelRuntime {
                 "reportPath": cf.report_path,
                 "directive": s.directive,
                 "deliverableSummary": deliverable_summary,
+                "deliverableContent": deliverable_content,
+                "fullContentAvailable": full_content_available,
                 "activityFeed": build_activity_feed(s),
                 "technicalDetails": {
                     "taskId": s.task_id,
@@ -1184,17 +1376,39 @@ impl KernelRuntime {
             })
             .collect();
         exec_tasks.sort_by(|a, b| {
-            let a_active = computed[a.snapshot.task_id.as_str()].board_col
-                != ProjectCenterBoardColumn::Done;
-            let b_active = computed[b.snapshot.task_id.as_str()].board_col
-                != ProjectCenterBoardColumn::Done;
-            b_active
-                .cmp(&a_active)
+            let a_col = computed[a.snapshot.task_id.as_str()].board_col;
+            let b_col = computed[b.snapshot.task_id.as_str()].board_col;
+            let rank = |col: ProjectCenterBoardColumn, tid: &str| -> u8 {
+                if active_set.contains(tid) {
+                    return 5;
+                }
+                match col {
+                    ProjectCenterBoardColumn::InProgress => 4,
+                    ProjectCenterBoardColumn::PendingReview => 3,
+                    ProjectCenterBoardColumn::Pending => 2,
+                    ProjectCenterBoardColumn::Done => 1,
+                }
+            };
+            let a_rank = rank(a_col, &a.snapshot.task_id);
+            let b_rank = rank(b_col, &b.snapshot.task_id);
+            b_rank
+                .cmp(&a_rank)
                 .then_with(|| b.snapshot.updated_at.cmp(&a.snapshot.updated_at))
                 .then_with(|| a.snapshot.task_id.cmp(&b.snapshot.task_id))
         });
+        let mut seen_exec_members: HashSet<(String, &'static str)> = HashSet::new();
         let execution: Vec<Value> = exec_tasks
             .into_iter()
+            .filter(|pt| {
+                let s = &pt.snapshot;
+                let agent_key = s
+                    .agent_key
+                    .as_deref()
+                    .or(s.current_owner.as_deref())
+                    .unwrap_or(&default_implicit);
+                let role = role_label_for_task(s);
+                seen_exec_members.insert((agent_key.to_string(), role))
+            })
             .take(24)
             .map(|pt| {
                 let s = &pt.snapshot;
@@ -1204,6 +1418,9 @@ impl KernelRuntime {
                     .as_deref()
                     .or(s.current_owner.as_deref())
                     .unwrap_or(&default_implicit);
+                let role = role_label_for_task(s);
+                let is_active_task = cf.board_col != ProjectCenterBoardColumn::Done;
+                let progress = current_progress_for_task(pt);
                 let last_act = if !pt.last_activity_at.is_empty() {
                     Some(pt.last_activity_at.clone())
                 } else if !s.updated_at.is_empty() {
@@ -1213,11 +1430,16 @@ impl KernelRuntime {
                 };
                 json!({
                     "agentKey": agent_key,
-                    "role": role_label_for_task(s),
+                    "role": role,
                     "taskId": s.task_id,
                     "taskTitle": s.title,
+                    "currentTaskId": is_active_task.then_some(s.task_id.as_str()),
+                    "currentTaskTitle": is_active_task.then_some(s.title.as_str()),
                     "writeScope": s.write_scope,
-                    "latestProgress": current_progress_for_task(pt),
+                    "scope": s.write_scope,
+                    "waitingReason": cf.waiting_reason,
+                    "latestProgress": progress,
+                    "lastProgress": progress,
                     "businessStatus": cf.business_status,
                     "runtimeStatus": cf.runtime_status,
                     "lastActivityAt": last_act,
@@ -1294,6 +1516,7 @@ impl KernelRuntime {
                     "rootTaskId": root.snapshot.task_id,
                     "title": root.snapshot.title,
                     "leader": resolve_leader_for_root(root),
+                    "isActive": is_root_active(root),
                 })
             })
             .collect();
@@ -1319,6 +1542,7 @@ impl KernelRuntime {
                 },
                 "executingNow": executing_now,
                 "workGoals": work_goals,
+                "historicalGoals": historical_goals,
                 "needsAttention": needs_attention,
                 "recentDeliverables": recent_deliverables,
             },
@@ -1331,7 +1555,10 @@ impl KernelRuntime {
                     "all": scoped_tasks.len(),
                     "mine": mine_count,
                     "pendingReview": col_pending_review.len(),
-                    "done": col_done.len(),
+                    "done": succeeded_count,
+                    "ended": col_done.len(),
+                    "failed": failed_count,
+                    "stopped": stopped_count,
                 },
                 "columns": {
                     "pending": col_pending,

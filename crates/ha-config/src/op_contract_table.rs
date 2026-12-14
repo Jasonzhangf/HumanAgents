@@ -511,6 +511,13 @@ const PLAN_STEP_PARAMS: &[ParamSpec] = &[
         "",
     ),
 ];
+const IMAGE_ATTACHMENT_PARAMS: &[ParamSpec] = &[
+    opt("id", Str, ""),
+    opt("name", Str, ""),
+    req("mimeType", Str, ""),
+    req("dataUrl", Str, ""),
+    opt("sizeBytes", Int, ""),
+];
 const DELIVERY_OUTCOMES: &[&str] = &[
     "investigated_only",
     "plan_proposed",
@@ -1179,7 +1186,12 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op(
         "agent.session_rerun",
         "human_ui_only",
-        &[opt("seq", Int, ""), opt("input", Str, "")],
+        &[
+            opt("seq", Int, ""),
+            opt("input", Str, ""),
+            opt("providerId", Str, ""),
+            opt("images", ObjArray(IMAGE_ATTACHMENT_PARAMS), ""),
+        ],
     ),
     http_op("agent.add_board", "human_ui_only", &[opt("item", Str, "")]),
     http_op(

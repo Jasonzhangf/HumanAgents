@@ -434,11 +434,54 @@ impl KernelRuntime {
                 // conclusion message yet. Deduplicate strictly against recent chat messages.
                 let report = match bucket {
                     ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed => {
-                        if detail == "无附加摘要" {
-                            format!("任务「{}」已完成。", snap.title)
-                        } else {
-                            detail.to_string()
-                        }
+                        let full_snap = self.store.rebuild_task_snapshot(&snap.task_id);
+                        let compressed_result = full_snap
+                            .as_ref()
+                            .into_iter()
+                            .chain(std::iter::once(snap))
+                            .find_map(|s| {
+                                s.checkpoint
+                                    .as_ref()
+                                    .filter(|c| c.turn_count == s.turn_count)
+                                    .and_then(|c| c.compressed.as_ref())
+                                    .and_then(|cc| cc.result.as_deref())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                            });
+                        let latest_model_text = || {
+                            self.store
+                                .replay(&self.store.journal_path(&snap.task_id))
+                                .into_iter()
+                                .rev()
+                                .find(|e| e.kind == "model.text")
+                                .and_then(|e| {
+                                    e.data
+                                        .get("text")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(ToString::to_string)
+                                })
+                        };
+                        let snap_output = full_snap
+                            .as_ref()
+                            .into_iter()
+                            .chain(std::iter::once(snap))
+                            .find_map(|s| {
+                                let out = s.output.trim();
+                                (!out.is_empty()).then(|| out.to_string())
+                            });
+                        compressed_result
+                            .or_else(latest_model_text)
+                            .or(snap_output)
+                            .unwrap_or_else(|| {
+                                if detail == "无附加摘要" {
+                                    format!("任务「{}」已完成。", snap.title)
+                                } else {
+                                    detail.to_string()
+                                }
+                            })
                     }
                     ha_operators::fsm::TaskOutcomeStatusBucket::Failed => {
                         format!("【任务失败交代】任务「{}」因异常停止：{detail}", snap.title)
@@ -968,6 +1011,131 @@ mod tests {
             !rt.live_turn_context_path(&imp_tid).exists(),
             "dedicated non-shared worker task must clear live-turn-context.json on terminal close"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn twelve_thousand_char_conclusion_preserved_intact_in_finalize_and_chat_history() {
+        let dir = std::env::temp_dir()
+            .join(format!("ha-finalize-long-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // Case A: 12,000-char model.text + 240-char checkpoint.summary (compressed.result = None)
+        let explicit_a = "proj-long-a:explicit".to_string();
+        let task_a = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "长文本交付A".into(),
+                    directive: "生成长报告A".into(),
+                    project_id: Some("proj-long-a".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_a.clone()),
+                    agent_key: Some(explicit_a.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let long_a = "A".repeat(12_000);
+        let short_summary = "S".repeat(240);
+        rt.store
+            .append(
+                &rt.store.journal_path(&task_a.task_id),
+                "model.text",
+                BTreeMap::from([("text".into(), json!(long_a))]),
+            )
+            .unwrap();
+        commit_checkpoint(
+            &rt.store,
+            &task_a.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: short_summary.clone(),
+                turn_count: task_a.turn_count,
+                compressed: Some(CompressedCheckpoint {
+                    summary: short_summary.clone(),
+                    purpose: Some(task_a.title.clone()),
+                    process: Some("test".into()),
+                    result: None,
+                    key_facts: Vec::new(),
+                    artifacts: Vec::new(),
+                    file_changes: Vec::new(),
+                }),
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+        task_close_op(&rt.store, &task_a.task_id, "admin", &[], "succeeded", Some(&short_summary)).unwrap();
+        rt.finalize_turn(&task_a.task_id, None);
+
+        let chat_a = rt.read_chat_history(Some(&explicit_a));
+        let conclusion_a = chat_a
+            .iter()
+            .rev()
+            .find(|e| e.data.get("isTaskConclusion").and_then(Value::as_bool) == Some(true))
+            .and_then(|e| e.data.get("content").and_then(Value::as_str))
+            .expect("conclusion message must be written for task A");
+        assert_eq!(conclusion_a.len(), 12_000, "model.text 12k deliverable must not be truncated to 240-char summary");
+        assert_eq!(conclusion_a, long_a);
+
+        // Case B: 12,000-char checkpoint.compressed.result + 240-char checkpoint.summary
+        let explicit_b = "proj-long-b:explicit".to_string();
+        let task_b = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "长文本交付B".into(),
+                    directive: "生成长报告B".into(),
+                    project_id: Some("proj-long-b".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_b.clone()),
+                    agent_key: Some(explicit_b.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let long_b = "B".repeat(12_000);
+        commit_checkpoint(
+            &rt.store,
+            &task_b.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: short_summary.clone(),
+                turn_count: task_b.turn_count,
+                compressed: Some(CompressedCheckpoint {
+                    summary: short_summary.clone(),
+                    purpose: Some(task_b.title.clone()),
+                    process: Some("test".into()),
+                    result: Some(long_b.clone()),
+                    key_facts: Vec::new(),
+                    artifacts: Vec::new(),
+                    file_changes: Vec::new(),
+                }),
+                recovery_state: None,
+            },
+        )
+        .unwrap();
+        task_close_op(&rt.store, &task_b.task_id, "admin", &[], "succeeded", Some(&short_summary)).unwrap();
+        rt.finalize_turn(&task_b.task_id, None);
+
+        let chat_b = rt.read_chat_history(Some(&explicit_b));
+        let conclusion_b = chat_b
+            .iter()
+            .rev()
+            .find(|e| e.data.get("isTaskConclusion").and_then(Value::as_bool) == Some(true))
+            .and_then(|e| e.data.get("content").and_then(Value::as_str))
+            .expect("conclusion message must be written for task B");
+        assert_eq!(conclusion_b.len(), 12_000, "compressed.result 12k deliverable must survive slim_cold_task_snapshot");
+        assert_eq!(conclusion_b, long_b);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

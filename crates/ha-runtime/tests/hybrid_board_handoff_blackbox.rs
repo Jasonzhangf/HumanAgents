@@ -112,6 +112,7 @@ async fn worker_reviewer_peer_handoff_loop_skips_leader_until_ok_and_respects_tw
                 initial_owner: Some(implicit.clone()),
                 subagent_role: Some(SubagentRole::Reviewer),
                 task_kind: Some(TaskKind::Work),
+                depends_on: vec![worker.task_id.clone()],
                 reviewed_delivery_version: Some(0),
                 ..Default::default()
             },
@@ -411,6 +412,7 @@ async fn reviewer_second_rejection_trips_two_round_breaker_and_wakes_leader() {
                 initial_owner: Some(implicit.clone()),
                 subagent_role: Some(SubagentRole::Reviewer),
                 task_kind: Some(TaskKind::Work),
+                depends_on: vec![worker.task_id.clone()],
                 reviewed_delivery_version: Some(0),
                 ..Default::default()
             },
@@ -531,4 +533,105 @@ async fn reviewer_second_rejection_trips_two_round_breaker_and_wakes_leader() {
     assert_eq!(e2["peerHandoff"]["action"], "wake_leader");
     assert_eq!(e2["peerHandoff"]["wokeLeader"], true);
     assert_eq!(e2["peerHandoff"]["rejectionBreakerTripped"], true);
+}
+
+#[tokio::test]
+async fn unbound_or_ambiguous_sibling_peer_escalates_to_leader_without_guessing() {
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-hybrid-ambig-{}", uuid::Uuid::new_v4().simple())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace("hybrid-ambig", &root.0.to_string_lossy());
+    let project_id = ws.projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&project_id);
+    let implicit = ha_types::default_implicit_agent_for_project(&project_id);
+
+    let leader = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Leader".into(),
+                directive: "检查无绑定/歧义绑定上交 Leader".into(),
+                project_id: Some(project_id.clone()),
+                creator_id: Some(explicit),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                task_kind: Some(TaskKind::Work),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let worker_unbound = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Unbound Worker".into(),
+                directive: "无 depends_on 绑定".into(),
+                project_id: Some(project_id.clone()),
+                parent_task_id: Some(leader.task_id.clone()),
+                creator_id: Some(implicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Work),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // Sibling Reviewer under same parent WITHOUT depends_on on worker_unbound
+    let _sibling_reviewer = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Unrelated Sibling Reviewer".into(),
+                directive: "未绑定到 worker_unbound".into(),
+                project_id: Some(project_id.clone()),
+                parent_task_id: Some(leader.task_id.clone()),
+                creator_id: Some(implicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                subagent_role: Some(SubagentRole::Reviewer),
+                task_kind: Some(TaskKind::Work),
+                reviewed_delivery_version: Some(0),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let end_unbound = rt
+        .handle_kernel_tool(
+            &worker_unbound.task_id,
+            &worker_unbound,
+            &implicit,
+            &ToolCall {
+                call_id: "unbound-end".into(),
+                name: "turn.end".into(),
+                arguments: args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "executed_pending_review",
+                    "summary": "无显式 depends_on 绑定"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(end_unbound.ok, "{}", end_unbound.output);
+    let u_json: Value = serde_json::from_str(&end_unbound.output).unwrap();
+    assert_eq!(u_json["peerHandoff"]["action"], "wake_leader");
+    assert_eq!(u_json["peerHandoff"]["wokeLeader"], true);
 }

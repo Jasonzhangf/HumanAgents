@@ -110,7 +110,52 @@ export function isInternalAgentSystemMessage(m) {
   return INTERNAL_AGENT_SYSTEM_PREFIXES.some((prefix) => content.startsWith(prefix));
 }
 
-export function renderMessageHtml(m) {
+const INTAKE_STAGE_META_TABLE = Object.freeze({
+  accepted: Object.freeze({ label: '已接收 · 等待处理', cls: 'is-accepted' }),
+  routing: Object.freeze({ label: '正在解析并路由', cls: 'is-routing' }),
+  retrying: Object.freeze({ label: '请求重试中', cls: 'is-retrying' }),
+});
+
+function renderActiveIntakeCardHtml(intake) {
+  const stageKey = String(intake?.stage || 'routing').trim().toLowerCase();
+  const meta = INTAKE_STAGE_META_TABLE[stageKey] || { label: stageKey || '处理中', cls: 'is-routing' };
+  const attempt = Number(intake?.attempt || 0);
+  const attemptBadge = attempt > 1 || stageKey === 'retrying'
+    ? `<span class="live-intake-attempt">第 ${attempt || 1} 次尝试</span>`
+    : '';
+  const ts = intake?.createdAt || intake?.updatedAt || '';
+  const timerHtml = ts
+    ? `<span class="live-timer" data-started-at="${esc(ts)}">${formatElapsed(ts)}</span>`
+    : '';
+  const rawText = String(intake?.text || '').replace(/\s+/g, ' ').trim();
+  const previewText = rawText.length > 120 ? `${rawText.slice(0, 120)}…` : rawText;
+  const errHtml = intake?.error
+    ? `<div class="live-intake-error">${esc(String(intake.error))}</div>`
+    : '';
+  return `<div class="live-intake-card ${esc(meta.cls)}" data-intake-id="${esc(intake?.requestId || '')}" data-intake-stage="${esc(stageKey)}">
+    <div class="live-intake-head">
+      <span class="live-intake-head-left">
+        <span class="pulse-dot"></span>
+        <span class="live-intake-stage-pill">${esc(meta.label)}</span>
+        ${attemptBadge}
+      </span>
+      ${timerHtml}
+    </div>
+    ${previewText ? `<div class="live-intake-text">${esc(previewText)}</div>` : ''}
+    ${errHtml}
+  </div>`;
+}
+
+function buildHistoryDeliveryPreview(content, maxLen = 400) {
+  const text = String(content || '').trim();
+  if (text.length <= maxLen) return text;
+  const slice = text.slice(0, maxLen);
+  const breakIdx = Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf('。'), slice.lastIndexOf(' '));
+  const cut = breakIdx >= 240 ? slice.slice(0, breakIdx + 1) : slice;
+  return `${cut.trimEnd()}…`;
+}
+
+export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
   const role = m.data?.role || 'system';
   const content = m.data?.content || '';
   const seq = m.seq;
@@ -203,7 +248,16 @@ export function renderMessageHtml(m) {
         ${tsHtml}
       </div>`
     : '';
-  return `<div class="msg ${esc(role)}${formalClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+  const isCollapsedHistory = role === 'assistant' && !isLatestAssistant && content.length > 1800;
+  const histFoldKey = `histmsg:${typeof seq === 'number' ? seq : `${m.ts || ''}:${content.length}`}`;
+  const bodyHtml = isCollapsedHistory
+    ? `<div class="msg-history-preview md-body">${renderMarkdown(buildHistoryDeliveryPreview(content, 400))}</div>
+       <details class="msg-history-fold" data-fold-key="${esc(histFoldKey)}">
+         <summary class="msg-history-toggle">展开完整历史交付（${content.length.toLocaleString()} 字）</summary>
+         <div class="msg-history-full md-body">${renderMarkdown(content)}</div>
+       </details>`
+    : `<div class="md-body">${renderMarkdown(content)}</div>`;
+  return `<div class="msg ${esc(role)}${formalClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}${bodyHtml}${actionsHtml}</div>`;
 }
 
 const fullDirectiveCache = new Map();
@@ -255,9 +309,13 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
     const wasNearBottom = existingList && existingList.scrollHeight > existingList.clientHeight
       ? (existingList.scrollHeight - existingList.scrollTop - existingList.clientHeight) < 36
       : (savedScroll ? savedScroll.nearBottom : true);
+    const isTaskStreaming = Boolean(taskObj && isTaskLive(taskObj) && !isTaskCreated(taskObj));
+    const streamTitleHtml = isTaskStreaming
+      ? '<span class="pulse-dot"></span><span>执行过程（实时）</span>'
+      : '<span>执行过程（已收拢回流）</span>';
     const nextStreamInner = `
         <summary class="live-stream-head">
-          <span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span><span>执行过程</span></span>
+          <span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span>${streamTitleHtml}</span>
           <span class="muted live-stream-meta">${esc(metaText)}</span>
           <span class="live-stream-fold-hint" aria-hidden="true"></span>
         </summary>
@@ -499,6 +557,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const preScoped = !state.selectedTaskId
     ? collectUserFacingScopedTasks(agent, proj)
     : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+  const isUserFacingSession = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
   const { implicitTasks, focusedTask, forceOpenJournal } = resolveImplicitSessionFocus(
     agent,
@@ -509,11 +568,20 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   if (isImplicitView && focusedTask && state.selectedTaskId !== focusedTask.taskId) {
     state.selectedTaskId = focusedTask.taskId;
   }
+  const matchingIntakesAll = (!focusedTask && isUserFacingSession && Array.isArray(state.activeIntakes))
+    ? state.activeIntakes.filter((it) => {
+        if (!it) return false;
+        if (it.agentKey && agent?.key) return it.agentKey === agent.key;
+        if (it.projectId && proj?.id) return it.projectId === proj.id;
+        return !it.agentKey && !it.projectId;
+      })
+    : [];
   if (
     state.messages.length === 0
     && implicitTasks.length === 0
     && preScoped.relayedApprovals.length === 0
     && preScoped.delegatedLiveTasks.length === 0
+    && matchingIntakesAll.length === 0
     && !state.pendingIntakeStartedAt
   ) {
     const emptyMsg = agent && (agent.runtimeStatus === 'offline' || !agent.live)
@@ -630,11 +698,25 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const useUnifiedLiveZone = Boolean(isUserFacingAgent && !focusedTask);
   const timelineStableTasks = surface.showTaskCardsInTimeline ? stableTasks : [];
   const timelineLiveTasks = surface.showTaskCardsInTimeline && !useUnifiedLiveZone ? liveTasks : [];
+  let latestAssistantMsg = null;
+  for (let i = visibleMessages.length - 1; i >= 0; i -= 1) {
+    const cand = visibleMessages[i];
+    if (cand?.data?.role === 'assistant' && !parseIncomingAgentMessage(cand.data?.content || '')) {
+      latestAssistantMsg = cand;
+      break;
+    }
+  }
   const timeline = sortTimelineItems([
     ...visibleMessages.map((m, idx) => {
       const sortMs = Date.parse(m.ts || '') || 0;
       const role = m.data?.role || 'system';
-      return { kind: 'message', role, sortMs, order: idx, html: renderMessageHtml(m) };
+      return {
+        kind: 'message',
+        role,
+        sortMs,
+        order: idx,
+        html: renderMessageHtml(m, { isLatestAssistant: m === latestAssistantMsg }),
+      };
     }),
     ...syntheticCallerItems.map((it) => ({ ...it, role: 'user' })),
     ...timelineStableTasks.map((t, idx) => ({
@@ -679,7 +761,6 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     if (item.sortMs > 0) lastTimelineMs = item.sortMs;
     timelineParts.push(item.html);
   }
-  const isUserFacingSession = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
   const agentQueuedItems = (!focusedTask && isUserFacingSession)
     ? (state.queuedPrompts || []).filter((q) => !q.agentKey || q.agentKey === agent.key)
     : [];
@@ -701,22 +782,34 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           && Date.parse(m.ts || '') >= (state.pendingIntakeStartedAt - 5000),
       )
       || agentQueuedItems.some((q) => String(q.text || '').trim() === state.pendingText.trim())
+      || matchingIntakesAll.some((it) => String(it.text || '').trim() === state.pendingText.trim())
     ),
   );
   const pendingHtml = state.pendingIntakeStartedAt
-    ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
-       <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
+    ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}${!useUnifiedLiveZone ? `<div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>` : ''}`
     : '';
+  const isOwnAgentTask = (t) => Boolean(
+    t && (!agent?.key || t.agentKey === agent.key || t.currentOwner === agent.key),
+  );
+  const ownLiveTasks = useUnifiedLiveZone ? liveTasks.filter(isOwnAgentTask) : [];
+  const scopedDelegatedLiveTasks = useUnifiedLiveZone ? liveTasks.filter((t) => !isOwnAgentTask(t)) : [];
   const liveTaskIds = new Set(liveTasks.map((t) => t.taskId));
   const { relayedApprovals, delegatedLiveTasks } = !focusedTask
     ? collectUserFacingScopedTasks(agent, proj, liveTaskIds)
     : { relayedApprovals: [], delegatedLiveTasks: [] };
   const ownWaitingTasks = useUnifiedLiveZone ? liveTasks.filter((t) => isHumanApprovalRequired(t)) : [];
-  const ownRunningTasks = useUnifiedLiveZone ? liveTasks.filter((t) => !isHumanApprovalRequired(t)) : [];
+  const ownRunningTasks = ownLiveTasks.filter((t) => !isHumanApprovalRequired(t));
+  const scopedDelegatedRunning = scopedDelegatedLiveTasks.filter((t) => !isHumanApprovalRequired(t));
   const unifiedApprovals = [...ownWaitingTasks, ...relayedApprovals];
-  const rawRunning = surface.showOnlyDelegatedInLiveZone
-    ? [...delegatedLiveTasks]
-    : [...ownRunningTasks, ...delegatedLiveTasks];
+  const rawRunningPool = surface.showOnlyDelegatedInLiveZone
+    ? [...scopedDelegatedRunning, ...delegatedLiveTasks]
+    : [...ownRunningTasks, ...scopedDelegatedRunning, ...delegatedLiveTasks];
+  const seenRunningIds = new Set();
+  const rawRunning = rawRunningPool.filter((t) => {
+    if (!t?.taskId || seenRunningIds.has(t.taskId)) return false;
+    seenRunningIds.add(t.taskId);
+    return true;
+  });
   const rawRunningIds = new Set(rawRunning.map((t) => t.taskId));
   const unifiedRunning = rawRunning.filter((t) => {
     const pid = t.parentTaskId && t.parentTaskId !== t.taskId ? t.parentTaskId : null;
@@ -727,8 +820,21 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const runningDesigns = !focusedTask
     ? cachedDesigns.filter((d) => d && (isDesignRunning(d) || isDesignWaitingHuman(d)))
     : [];
+  const matchingIntakes = matchingIntakesAll.filter((it) => !it.taskId || !seenRunningIds.has(it.taskId));
+  const optimisticIntake = (useUnifiedLiveZone && state.pendingIntakeStartedAt && matchingIntakes.length === 0)
+    ? {
+        requestId: 'pending-local',
+        stage: 'routing',
+        attempt: 1,
+        text: state.pendingText || '',
+        createdAt: new Date(state.pendingIntakeStartedAt).toISOString(),
+      }
+    : null;
+  const liveIntakesList = optimisticIntake ? [optimisticIntake, ...matchingIntakes] : matchingIntakes;
+  const liveIntakesHtml = liveIntakesList.map(renderActiveIntakeCardHtml).join('');
   const waitingCount = unifiedApprovals.length;
-  const runningCount = unifiedRunning.length + runningDesigns.length;
+  const intakeCount = liveIntakesList.length;
+  const runningCount = unifiedRunning.length + runningDesigns.length + intakeCount;
   const relayedBodyHtml = surface.showHumanApprovalCards
     ? unifiedApprovals
         .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
@@ -762,23 +868,17 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         <button type="button" class="subtle-btn" data-open-panel="board">查看任务看板 →</button>
       </div>`
     : '';
-  const liveBodyHtml = relayedBodyHtml + delegatedBodyHtml + liveDesignsHtml;
-  const hasLiveCardContent = Boolean(liveBodyHtml.trim());
+  const liveBodyHtml = liveIntakesHtml + relayedBodyHtml + delegatedBodyHtml + liveDesignsHtml;
   const liveZoneTitle = waitingCount > 0
     ? `待审批 ${waitingCount}`
-    : (runningCount > 0 ? `正在运行 ${runningCount}` : '执行中');
-  const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth <= 900;
+    : (runningCount > 0
+      ? (unifiedRunning.length === 0 && runningDesigns.length === 0 && intakeCount > 0
+        ? `接入处理中 ${intakeCount}`
+        : `正在运行 ${runningCount}`)
+      : '执行中');
+  const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth <= 759;
   const liveZoneFoldKey = `livezone:${agent?.key || 'session'}`;
   const liveZoneOpen = resolveLiveZoneDefaultOpen({ waitingCount, isNarrow: isNarrowViewport });
-  const liveZoneHtml = boardJumpBarHtml + (hasLiveCardContent
-    ? `<details class="live-zone" data-fold-key="${esc(liveZoneFoldKey)}"${liveZoneOpen ? ' open' : ''} aria-label="会话待处理项">
-        <summary class="live-zone-head live-zone-toggle">
-          <span class="live-zone-head-left"><span class="live-fold-chevron" aria-hidden="true"></span><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></span>
-          <span class="live-zone-fold-hint" aria-hidden="true"></span>
-        </summary>
-        <div class="live-zone-body">${liveBodyHtml}</div>
-      </details>`
-    : '');
   const archiveBarHtml = !focusedTask
     ? `<div class="history-tier-head" style="margin-bottom:6px;">
         <span></span>
@@ -805,11 +905,24 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const focusedJournalPlaceholder = liveJournalTask
     ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span></span><span class="muted live-stream-meta">加载中…</span><span class="live-stream-fold-hint" aria-hidden="true"></span></summary><div class="live-stream-list"></div></details>`
     : '';
+  const includeJournalInLiveZone = Boolean(useUnifiedLiveZone && focusedJournalPlaceholder && (Boolean(liveBodyHtml.trim()) || Boolean(liveJournalTask)));
+  const unifiedLiveBodyHtml = liveBodyHtml + (includeJournalInLiveZone ? focusedJournalPlaceholder : '');
+  const hasLiveCardContent = Boolean(unifiedLiveBodyHtml.trim());
+  const liveZoneHtml = boardJumpBarHtml + (hasLiveCardContent
+    ? `<details class="live-zone" data-fold-key="${esc(liveZoneFoldKey)}"${liveZoneOpen ? ' open' : ''} aria-label="会话待处理项">
+        <summary class="live-zone-head live-zone-toggle">
+          <span class="live-zone-head-left"><span class="live-fold-chevron" aria-hidden="true"></span><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></span>
+          <span class="live-zone-fold-hint" aria-hidden="true"></span>
+        </summary>
+        <div class="live-zone-body">${unifiedLiveBodyHtml}</div>
+      </details>`
+    : '');
+  const trailingJournalHtml = includeJournalInLiveZone ? '' : focusedJournalPlaceholder;
   const historyMeta = !focusedTask && agent?.key ? state.chatHistoryMetaByAgent?.get(agent.key) : null;
   const loadOlderBarHtml = historyMeta?.hasMoreBefore
     ? `<div class="session-history-top-bar"><button type="button" class="subtle-btn session-load-older-btn" data-load-older-chat="${esc(agent.key)}"${historyMeta.loadingOlder ? ' disabled' : ''}>${historyMeta.loadingOlder ? '正在向上加载更早消息…' : '↑ 加载更早消息'}</button></div>`
     : '';
-  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + loadOlderBarHtml + timelineParts.join('') + queuedFeedHtml + pendingHtml + liveZoneHtml + focusedJournalPlaceholder;
+  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + loadOlderBarHtml + timelineParts.join('') + queuedFeedHtml + pendingHtml + liveZoneHtml + trailingJournalHtml;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
   // Never destroy DOM under an actively focused input/textarea or active Chinese IME composition
   // inside chatFeedEl (prevents SSE re-renders from wiping user keystrokes or aborting IME).

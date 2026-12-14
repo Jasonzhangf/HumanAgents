@@ -44,6 +44,7 @@ impl TaskSnapshotAcc {
                 consumed_delivery_ids: Vec::new(),
                 creator_id: None,
                 manager_id: None,
+                leader_agent_key: None,
                 current_owner: None,
                 proxy_agent: None,
                 owner_epoch: 0,
@@ -225,6 +226,9 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(v) = str_field(d, "managerId") {
         s.manager_id = Some(v);
     }
+    if let Some(v) = str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()) {
+        s.leader_agent_key = Some(v);
+    }
     if let Some(requirements) = d.get("dependencyRequirements").and_then(Value::as_object) {
         s.dependency_requirements = requirements.iter().filter_map(|(task_id, raw)| {
             serde_json::from_value::<ha_types::DependencyRequirement>(raw.clone())
@@ -350,6 +354,9 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(v) = str_field(d, "progressNote") {
         s.progress_note = Some(v);
     }
+    if let Some(v) = str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()) {
+        s.leader_agent_key = Some(v);
+    }
     if let Some(st) = str_field(d, "stage")
         .and_then(|x| parse_stage(&x))
         .filter(|x| *x != TaskStage::Closed)
@@ -429,6 +436,9 @@ fn reduce_handoff(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
     if let Some(v) = str_field(d, "progressNote") {
         s.progress_note = Some(v);
+    }
+    if let Some(v) = str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()) {
+        s.leader_agent_key = Some(v);
     }
     s.active_lease = None;
     match s.stage {

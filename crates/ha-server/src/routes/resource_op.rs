@@ -583,11 +583,27 @@ fn op_agent_session_rerun(st: AppState, id: String, body: Value) -> RouteFuture 
     Box::pin(async move {
         let seq = body.get("seq").and_then(Value::as_u64).unwrap_or(0);
         let input = opt_str(&body, "input").unwrap_or("").to_string();
-        let _ = st.runtime.remove_chat_seq(&id, seq);
-        super::json_ok_or_bad_request(st.runtime.receive_chat(&input, Some(&id), None, Vec::new()).await.map(|val| {
-            let _ = st.runtime.record_successful_request();
-            val
-        }))
+        let provider_id = opt_trimmed(&body, "providerId").map(ToString::to_string);
+        let images: Vec<ha_types::ImageAttachment> = match body.get("images") {
+            Some(v) if !v.is_null() => match serde_json::from_value(v.clone()) {
+                Ok(imgs) => imgs,
+                Err(e) => {
+                    return super::json_ok_or_bad_request::<String>(Err(format!(
+                        "invalid images: {e}"
+                    )));
+                }
+            },
+            _ => Vec::new(),
+        };
+        super::json_ok_or_bad_request(
+            st.runtime
+                .rerun_session_from_seq(&id, seq, &input, provider_id.as_deref(), images)
+                .await
+                .map(|val| {
+                    let _ = st.runtime.record_successful_request();
+                    val
+                }),
+        )
     })
 }
 

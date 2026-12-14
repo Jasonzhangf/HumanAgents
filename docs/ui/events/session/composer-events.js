@@ -342,25 +342,44 @@ export function createComposerEvents(ctx) {
     e.preventDefault();
     const input = chatInput.value.trim();
     const imagesToSend = pendingImages.slice();
-    if (!input && imagesToSend.length === 0) return;
+    const hasRerunSeq = state.rerunFromSeq !== null && state.rerunFromSeq !== undefined;
+    const { agent } = findCurrentSelection();
+    if (!isUserFacingAgent(agent)) return;
+    const isRerun = Boolean(hasRerunSeq && (!state.rerunAgentKey || state.rerunAgentKey === agent.key));
+    const rerunSeq = isRerun ? state.rerunFromSeq : null;
+    const rerunImagesSnapshot = isRerun && Array.isArray(state.rerunImages) ? state.rerunImages.slice() : [];
+    const effectiveRerunImages = imagesToSend.length > 0 ? imagesToSend : rerunImagesSnapshot;
+    if (!input && imagesToSend.length === 0 && effectiveRerunImages.length === 0) return;
     chatInput.value = '';
     pendingImages = [];
     renderPendingImages();
     autoGrowChatInput();
-    const { agent } = findCurrentSelection();
-    if (!isUserFacingAgent(agent)) return;
+    const selectedProvider = agent?.role === 'auditor' ? '' : (state.selectedProviderId || '');
     state.pendingIntakeStartedAt = Date.now();
-    state.pendingText = input || `（已附 ${imagesToSend.length} 张图片）`;
+    state.pendingText = input || `（已附 ${effectiveRerunImages.length || imagesToSend.length} 张图片）`;
     renderChat(agent);
     try {
-      if (state.rerunFromSeq !== null) {
-        const seq = state.rerunFromSeq;
-        state.rerunFromSeq = null;
-        document.getElementById('rerun-banner')?.classList.add('hidden');
-        await runUiEffect('session.rerun', { agentKey: agent.key, seq, input }, ctx);
+      if (isRerun) {
+        await runUiEffect('session.rerun', {
+          agentKey: agent.key,
+          seq: rerunSeq,
+          input,
+          ...(selectedProvider ? { providerId: selectedProvider } : {}),
+          ...(effectiveRerunImages.length > 0 ? { images: effectiveRerunImages } : {}),
+        }, {
+          ...ctx,
+          refreshAll: async (...args) => {
+            state.rerunFromSeq = null;
+            state.rerunAgentKey = '';
+            state.rerunImages = [];
+            document.getElementById('rerun-banner')?.classList.add('hidden');
+            state.focusedJournalHtmlByTask?.clear?.();
+            apiClient.invalidateChatCache?.(agent.key);
+            if (typeof ctx?.refreshAll === 'function') await ctx.refreshAll(...args);
+          },
+        });
         return;
       }
-      const selectedProvider = agent?.role === 'auditor' ? '' : (state.selectedProviderId || '');
       const focusedLiveTask = state.selectedTaskId
         ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
         : null;
@@ -382,6 +401,10 @@ export function createComposerEvents(ctx) {
         renderChat(agent);
       }
     } catch (err) {
+      if (isRerun && !chatInput.value && input) {
+        chatInput.value = input;
+        autoGrowChatInput();
+      }
       if (imagesToSend.length > 0) { pendingImages = imagesToSend; renderPendingImages(); }
       state.messages.push({ data: { role: 'system', content: `请求失败：${err?.message || '未知错误'}` } });
       renderChat(agent);
@@ -403,6 +426,8 @@ export function registerTurboControl({ els: { turboModeBtn }, refreshAll }) {
 export function registerRerunControl() {
   document.getElementById('cancel-rerun-btn')?.addEventListener('click', () => {
     state.rerunFromSeq = null;
+    state.rerunAgentKey = '';
+    state.rerunImages = [];
     document.getElementById('rerun-banner')?.classList.add('hidden');
   });
 }

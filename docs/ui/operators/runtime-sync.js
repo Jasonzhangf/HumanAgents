@@ -253,6 +253,7 @@ export function createRuntimeSyncController({
         if (patched.length > 0 || (snapRes?.ok && !snapRes.unchanged)) {
           const res = commitUiStateDelta(state, 'task_patch', {
             tasks: patched,
+            ...(Array.isArray(snapRes?.activeIntakes) ? { activeIntakes: snapRes.activeIntakes } : {}),
             projection: snapRes?.projection || null,
             tasksVersion: Math.max(maxVer, Number(snapRes?.tasksVersion || 0)),
           });
@@ -264,6 +265,7 @@ export function createRuntimeSyncController({
         if (snapRes?.ok && !snapRes.unchanged) {
           const res = commitUiStateDelta(state, 'state_snapshot', {
             activeTasks: snapRes.activeTasks || [],
+            activeIntakes: Array.isArray(snapRes.activeIntakes) ? snapRes.activeIntakes : [],
             projection: snapRes.projection || null,
             tasksVersion: Number(snapRes.tasksVersion || 0),
           });
@@ -499,6 +501,9 @@ export function createRuntimeSyncController({
       },
       refresh_chat: ({ kind, parsed }) => {
         const evAgent = String(parsed?.data?.agentKey || '').trim();
+        if (parsed?.data?.rollbackBeforeSeq) {
+          apiClient.invalidateChatCache?.(evAgent || state.agentKey || null);
+        }
         if (!evAgent || !state.agentKey || evAgent === state.agentKey) {
           pendingSseNeedsChat = true;
           scheduleFastChatFlush(100);
@@ -683,6 +688,7 @@ export function createRuntimeSyncController({
       commitUiStateDelta(state, 'liveness_sync', { liveness: liveRes, projection, tasksVersion });
       const snapCommit = commitUiStateDelta(state, 'state_snapshot', {
         activeTasks: Array.isArray(snapRes.activeTasks) ? snapRes.activeTasks : [],
+        activeIntakes: Array.isArray(snapRes.activeIntakes) ? snapRes.activeIntakes : [],
         projection,
         tasksVersion,
       });

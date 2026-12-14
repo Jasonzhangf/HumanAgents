@@ -55,17 +55,31 @@ export const UI_EFFECT_TABLE = Object.freeze({
   'session.rerun': Object.freeze({
     post: 'refresh_all',
     swallowError: false,
-    run: (p) => apiClient.rerunSession(p.agentKey, p.seq, p.input),
+    run: async (p) => {
+      const res = await apiClient.rerunSession(p.agentKey, p.seq, p.input, p.providerId || '', p.images || []);
+      apiClient.invalidateChatCache(p.agentKey);
+      return res;
+    },
   }),
   'session.remove_seq': Object.freeze({
     post: 'refresh_all',
     swallowError: false,
-    run: (p) => apiClient.removeSessionSeq(p.agentKey, p.seq),
+    run: async (p) => {
+      apiClient.invalidateChatCache(p.agentKey);
+      const res = await apiClient.removeSessionSeq(p.agentKey, p.seq);
+      apiClient.invalidateChatCache(p.agentKey);
+      return res;
+    },
   }),
   'session.fork_seq': Object.freeze({
     post: 'refresh_all',
     swallowError: false,
-    run: (p) => apiClient.forkSessionSeq(p.agentKey, p.seq),
+    run: async (p) => {
+      apiClient.invalidateChatCache(p.agentKey);
+      const res = await apiClient.forkSessionSeq(p.agentKey, p.seq);
+      apiClient.invalidateChatCache(p.agentKey);
+      return res;
+    },
   }),
   'runtime.set_mode': Object.freeze({
     post: 'refresh_all',

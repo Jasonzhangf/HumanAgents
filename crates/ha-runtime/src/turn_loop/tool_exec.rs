@@ -233,6 +233,14 @@ impl KernelRuntime {
         }
         self.store
             .append(&self.store.journal_path(task_id), "tool.call", data)?;
+        self.broadcast_update(
+            "tool.started",
+            json!({
+                "taskId": task_id,
+                "callId": call.call_id,
+                "name": call.name,
+            }),
+        );
         Ok(())
     }
 
@@ -1782,5 +1790,29 @@ mod tests {
         assert_eq!(next_turn.state.turn_file_changes.len(), 1);
         assert_eq!(rt.store.rebuild_task_snapshot(&task.task_id).unwrap().delivery_version, 3,
             "a later-turn write must advance the version after the earlier checkpoint");
+    }
+
+    #[tokio::test]
+    async fn record_tool_call_broadcasts_tool_started_sse_event() {
+        let dir = std::env::temp_dir().join(format!("ha-tool-sse-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, false);
+        let mut rx = rt.subscribe_events();
+        let mut args = std::collections::BTreeMap::new();
+        args.insert("path".into(), json!("Cargo.toml"));
+        let call = ToolCall {
+            call_id: "call-sse-1".into(),
+            name: "read_file".into(),
+            arguments: args,
+        };
+        rt.record_tool_call("task-sse-1", &call).unwrap();
+        let parsed = rx.try_recv().expect("record_tool_call must emit tool.started SSE event");
+        assert_eq!(parsed["kind"], "tool.started");
+        assert_eq!(parsed["data"]["taskId"], "task-sse-1");
+        assert_eq!(parsed["data"]["callId"], "call-sse-1");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

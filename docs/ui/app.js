@@ -110,6 +110,13 @@ function renderView() {
   if (agent && !state.agentKey) state.agentKey = agent.key;
   const cwd = ws ? ws.cwd : (proj?.cwd || '');
 
+  const rerunBannerEl = document.getElementById('rerun-banner');
+  if (rerunBannerEl) {
+    const activeRerunSeq = state.rerunFromSeq ?? state.rerunSeq;
+    const showRerun = Boolean(activeRerunSeq && state.rerunAgentKey && state.rerunAgentKey === state.agentKey);
+    rerunBannerEl.classList.toggle('hidden', !showRerun);
+  }
+
   const overviewRoute = resolveOverviewViewRoute({
     state, ws, proj, cwd,
     containerEl: els.projectOverviewEl,
