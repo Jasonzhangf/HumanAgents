@@ -1,0 +1,12 @@
+/build-profile.json5
+/.hvigor/
+/.idea/
+/.signing/
+**/build/
+**/oh_modules/
+*.hap
+*.cer
+*.p7b
+*.p12
+*.jks
+*.tmp
