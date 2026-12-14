@@ -5,8 +5,9 @@ use ha_config::canonical_provider_id;
 use ha_operators::provider_health_op::{
     effective_circuit_state, evaluate_pool_health_tier, evaluate_role_health_tier,
     is_provider_routable, record_probe_failure, record_probe_success,
-    resolve_ordered_fallback_chain, rolling_10m_latency_stats,
-    CircuitState, ProviderHealthState, ProviderPoolHealthTier,
+    resolve_ordered_fallback_chain, rolling_10m_latency_stats, select_default_provider,
+    try_is_provider_routable, DefaultProviderCandidateFact, ProviderHealthState,
+    ProviderPoolHealthTier,
 };
 use ha_types::{ModelEndpointConfig, TaskSnapshot};
 use serde_json::{json, Value};
@@ -181,8 +182,8 @@ impl KernelRuntime {
         true
     }
 
-    /// Picks the best currently routable default provider (preferring configured default,
-    /// then `rcc-responses`, then any enabled routable HTTP/RCC provider).
+    /// Picks the best currently routable default provider using the static
+    /// `DEFAULT_PROVIDER_SELECTION_TABLE` evaluated by `appsdk_table_engine`.
     pub fn resolve_first_routable_default_provider(&self) -> Option<ha_config::ProviderPoolEntry> {
         let (default_pid, pool_entries): (Option<String>, Vec<ha_config::ProviderPoolEntry>) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -191,28 +192,23 @@ impl KernelRuntime {
                 st.provider_pool.values().cloned().collect(),
             )
         };
-        if let Some(dp) = default_pid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let canon = canonical_provider_id(dp);
-            if self.is_provider_auth_and_probe_routable(canon) {
-                if let Some(e) = pool_entries.iter().find(|e| e.id == canon) {
-                    return Some(e.clone());
-                }
-            }
-        }
-        if self.is_provider_auth_and_probe_routable("rcc-responses") {
-            if let Some(e) = pool_entries.iter().find(|e| e.id == "rcc-responses") {
-                return Some(e.clone());
-            }
-        }
-        if let Some(e) = pool_entries
+        let configured_default = default_pid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(canonical_provider_id);
+        let facts: Vec<DefaultProviderCandidateFact> = pool_entries
             .iter()
-            .find(|e| e.kind == "http" && self.is_provider_auth_and_probe_routable(&e.id))
-        {
-            return Some(e.clone());
-        }
-        pool_entries
-            .into_iter()
-            .find(|e| self.is_provider_auth_and_probe_routable(&e.id))
+            .map(|e| DefaultProviderCandidateFact {
+                provider_id: e.id.clone(),
+                kind: e.kind.clone(),
+                is_configured_default: configured_default == Some(e.id.as_str()),
+                routable: self.is_provider_auth_and_probe_routable(&e.id),
+            })
+            .collect();
+        let selected_id = select_default_provider(&facts)
+            .expect("DEFAULT_PROVIDER_SELECTION_TABLE evaluation failed")?;
+        pool_entries.into_iter().find(|e| e.id == selected_id)
     }
 
     /// Enforces the Probe-Pass & Auth Gate before any routing config (`defaultProvider` /
@@ -364,12 +360,15 @@ impl KernelRuntime {
                 .get(pid)
                 .cloned()
                 .unwrap_or_else(|| ProviderHealthState::new(pid));
-            let eff_circuit = effective_circuit_state(&h, now);
             let oauth_unauthed =
                 entry.kind == "codex-oauth" && self.load_codex_oauth_token(&entry.id).is_none();
-            let routable = entry.enabled
-                && !oauth_unauthed
-                && eff_circuit != CircuitState::Open;
+            let (circuit_json, circuit_error, circuit_routable) = match effective_circuit_state(&h, now)
+                .and_then(|eff| try_is_provider_routable(&h, now).map(|can_route| (eff, can_route)))
+            {
+                Ok((eff_circuit, can_route)) => (json!(eff_circuit), Value::Null, can_route),
+                Err(err) => (Value::Null, json!(err), false),
+            };
+            let routable = entry.enabled && !oauth_unauthed && circuit_routable;
             let (avg_10m_ms, samples_10m) = rolling_10m_latency_stats(&h, now);
             providers_out.push(json!({
                 "providerId": pid,
@@ -377,7 +376,8 @@ impl KernelRuntime {
                 "kind": entry.kind,
                 "enabled": entry.enabled,
                 "model": entry.model.as_deref().or_else(|| entry.models.first().map(String::as_str)),
-                "circuit": eff_circuit,
+                "circuit": circuit_json,
+                "circuitError": circuit_error,
                 "routable": routable,
                 "consecutiveFailures": h.consecutive_failures,
                 "consecutiveSuccesses": h.consecutive_successes,
@@ -546,6 +546,87 @@ mod rwlock_deadlock_regression_tests {
             .unwrap();
         stop.store(true, Ordering::Relaxed);
         let _ = writer.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_first_routable_default_provider_uses_static_table_and_keeps_rcc_recoverable() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-provider-default-select-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("http".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+
+        let mk_entry = |id: &str, kind: &str| ha_config::ProviderPoolEntry {
+            id: id.into(),
+            kind: kind.into(),
+            label: Some(id.into()),
+            enabled: true,
+            protocol: Some("responses".into()),
+            base_url: Some("http://127.0.0.1:4444".into()),
+            api_key: None,
+            profile: None,
+            model: Some("gpt-5.4".into()),
+            models: vec!["gpt-5.4".into()],
+            headers: BTreeMap::new(),
+            effort: None,
+            prompt_mode: None,
+            custom_system_prompt: None,
+            timeout_ms: None,
+            first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+        };
+
+        {
+            let mut st = rt.write_state();
+            st.default_provider_id = None;
+            st.provider_pool.clear();
+            st.provider_pool.insert("alt-http".into(), mk_entry("alt-http", "http"));
+            st.provider_pool
+                .insert("rcc-responses".into(), mk_entry("rcc-responses", "http"));
+            st.provider_pool.insert("agy-local".into(), mk_entry("agy-local", "agy"));
+        }
+
+        // Without explicit default, table picks rcc-responses ahead of generic http
+        assert_eq!(
+            rt.resolve_first_routable_default_provider()
+                .map(|e| e.id),
+            Some("rcc-responses".to_string())
+        );
+
+        // Single transient RCC timeout leaves rcc-responses Degraded (still routable, NOT hard-banned)
+        rt.record_provider_outcome("rcc-responses", false, 30_000, Some("gpt-5.4"), Some("timeout"));
+        assert_eq!(
+            rt.resolve_first_routable_default_provider()
+                .map(|e| e.id),
+            Some("rcc-responses".to_string())
+        );
+
+        // After 3 consecutive failures, circuit opens -> table falls through to alt-http
+        rt.record_provider_outcome("rcc-responses", false, 30_000, Some("gpt-5.4"), Some("timeout"));
+        rt.record_provider_outcome("rcc-responses", false, 30_000, Some("gpt-5.4"), Some("timeout"));
+        assert_eq!(
+            rt.resolve_first_routable_default_provider()
+                .map(|e| e.id),
+            Some("alt-http".to_string())
+        );
+
+        // Explicit configured default takes priority 1 when routable
+        {
+            let mut st = rt.write_state();
+            st.default_provider_id = Some("agy-local".into());
+        }
+        assert_eq!(
+            rt.resolve_first_routable_default_provider()
+                .map(|e| e.id),
+            Some("agy-local".to_string())
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

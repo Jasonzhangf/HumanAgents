@@ -3,7 +3,7 @@
 /// Single source of truth shared between `build.rs` (compile-time `.md` compilation) and
 /// `ha-config` runtime queries.
 
-use routecodex_v3_fsm::select;
+use routecodex_v3_fsm::try_select;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptBlock {
@@ -474,11 +474,15 @@ pub const SKILL_ROLE_VARIANT_TABLE: &[SkillRoleVariantRule] = &[
 /// `PROMPT_ROLE_COMPOSITION_TABLE`.
 pub fn routed_skills_for_role(role_id: &str) -> Option<&'static [&'static str]> {
     select_prompt_role(PROMPT_ROLE_COMPOSITION_TABLE, role_id)
+        .expect("PROMPT_ROLE_COMPOSITION_TABLE must not contain ambiguous role keys")
         .map(|r| r.routed_skills)
 }
 
-fn select_prompt_role<'a>(rows: &'a [PromptRoleSpec], role_id: &str) -> Option<&'a PromptRoleSpec> {
-    select(rows, |r| r.role_id == role_id)
+fn select_prompt_role<'a>(
+    rows: &'a [PromptRoleSpec],
+    role_id: &str,
+) -> Result<Option<&'a PromptRoleSpec>, &'static str> {
+    try_select(rows, |r| r.role_id == role_id)
 }
 
 #[cfg(test)]
@@ -490,6 +494,13 @@ mod routecodex_selection_tests {
         let role = PROMPT_ROLE_COMPOSITION_TABLE[0];
         let duplicate_roles = [role, role];
 
-        assert!(select_prompt_role(&duplicate_roles, role.role_id).is_none());
+        assert!(matches!(
+            select_prompt_role(&duplicate_roles, role.role_id),
+            Err("TABLE_RULE_AMBIGUOUS")
+        ));
+        assert!(matches!(
+            select_prompt_role(&[role], "__missing_role__"),
+            Ok(None)
+        ));
     }
 }

@@ -171,3 +171,31 @@ pub struct ConfigOverrides {
     pub sessions_backup_dir: Option<PathBuf>,
     pub playground_dir: Option<PathBuf>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_pool_entry_uses_authoritative_30s_default_and_preserves_explicit_values() {
+        assert_eq!(DEFAULT_FIRST_RESPONSE_TIMEOUT_MS, 30_000);
+
+        let defaulted: ProviderPoolEntry = serde_json::from_str(
+            r#"{"id":"rcc-responses","kind":"http","enabled":true}"#,
+        )
+        .expect("omitted firstResponseTimeoutMs must deserialize using schema default");
+        assert_eq!(defaulted.first_response_timeout_ms, 30_000);
+
+        let disabled_timer: ProviderPoolEntry = serde_json::from_str(
+            r#"{"id":"local-ollama","kind":"http","enabled":true,"firstResponseTimeoutMs":0}"#,
+        )
+        .expect("explicit 0 firstResponseTimeoutMs must deserialize");
+        assert_eq!(disabled_timer.first_response_timeout_ms, 0);
+
+        let custom_timeout: ProviderPoolEntry = serde_json::from_str(
+            r#"{"id":"slow-provider","kind":"http","enabled":true,"firstResponseTimeoutMs":120000}"#,
+        )
+        .expect("explicit custom firstResponseTimeoutMs must deserialize");
+        assert_eq!(custom_timeout.first_response_timeout_ms, 120_000);
+    }
+}

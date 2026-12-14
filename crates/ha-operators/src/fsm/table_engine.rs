@@ -1,21 +1,12 @@
 //! HumanAgent transition rows and projections for the shared table engine.
 
 use super::EnabledOp;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TransitionRule<S: Copy + Eq, Op: Copy + Eq> {
-    pub from: S,
-    pub op: Op,
-    pub to: S,
-}
-
-impl<S: Copy + Eq, Op: Copy + Eq> TransitionRule<S, Op> {
-    pub const fn new(from: S, op: Op, to: S) -> Self {
-        Self { from, op, to }
-    }
-}
+pub use routecodex_v3_fsm::{
+    select_unique, try_ordered, try_select, TableSelectError, TransitionRule,
+};
 
 /// Projects the shared unique-row decision into HumanAgent's enabled-op type.
+/// Preserves table conflict errors distinctly from normal no-match denials.
 pub fn table_enabled_operations<S, Op, F>(
     state: S,
     all_ops: &[Op],
@@ -29,12 +20,10 @@ where
 {
     all_ops
         .iter()
-        .map(|&op| {
-            if table_is_op_enabled(state, op, rules) {
-                EnabledOp::allow(op)
-            } else {
-                EnabledOp::deny(op, deny_reason(state, op))
-            }
+        .map(|&op| match transition(state, op, rules) {
+            Ok(Some(_)) => EnabledOp::allow(op),
+            Ok(None) => EnabledOp::deny(op, deny_reason(state, op)),
+            Err(conflict_code) => EnabledOp::deny(op, conflict_code),
         })
         .collect()
 }
@@ -185,13 +174,20 @@ mod tests {
 
     #[test]
     fn ambiguous_transition_is_neither_advertised_nor_executable() {
-        let rows = [
+        let rows: [routecodex_v3_fsm::TransitionRule<S, O>; 2] = [
             TransitionRule::new(S::A, O::Go, S::B),
             TransitionRule::new(S::A, O::Go, S::Unknown),
         ];
         assert!(!table_is_op_enabled(S::A, O::Go, &rows));
-        assert!(!table_enabled_operations(S::A, &[O::Go], &rows, |_, _| "denied")[0].enabled);
-        assert!(table_evaluate_transition(S::A, O::Go, &rows, |_, _| "denied").is_err());
+        let ops = table_enabled_operations(S::A, &[O::Go, O::Reset], &rows, |_, _| "denied");
+        assert!(!ops[0].enabled);
+        assert_eq!(ops[0].reason.as_deref(), Some("TABLE_RULE_AMBIGUOUS"));
+        assert!(!ops[1].enabled);
+        assert_eq!(ops[1].reason.as_deref(), Some("denied"));
+        assert_eq!(
+            table_evaluate_transition(S::A, O::Go, &rows, |_, _| "denied").unwrap_err(),
+            "TABLE_RULE_AMBIGUOUS"
+        );
     }
 
     #[test]

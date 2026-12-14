@@ -8,7 +8,7 @@
 //! 4. Turn-loop termination semantics (`TurnExitMode`) & active-CEO-node gating
 //! 5. Role x Channel permission matrix metadata (`PermissionMeta`) for `.tables/permissions.md`
 
-use routecodex_v3_fsm::select;
+use routecodex_v3_fsm::{select, try_select};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoleSurfaceMask(pub u16);
@@ -1390,10 +1390,14 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
 /// Resolves an operation contract row by canonical `name` OR any registered legacy `aliases`.
 pub fn lookup_op_contract(name: &str) -> Option<&'static OpContractRow> {
     select_op_contract(OPERATION_CONTRACT_TABLE, name)
+        .expect("OPERATION_CONTRACT_TABLE must not contain ambiguous contract keys")
 }
 
-fn select_op_contract<'a>(rows: &'a [OpContractRow], name: &str) -> Option<&'a OpContractRow> {
-    select(rows, |r| r.name == name || r.aliases.contains(&name))
+fn select_op_contract<'a>(
+    rows: &'a [OpContractRow],
+    name: &str,
+) -> Result<Option<&'a OpContractRow>, &'static str> {
+    try_select(rows, |r| r.name == name || r.aliases.contains(&name))
 }
 
 pub fn lookup_http_ui_op_contract(route: &str) -> Option<&'static HttpUiOpContractRow> {
@@ -1435,6 +1439,13 @@ mod routecodex_selection_tests {
         let row = OPERATION_CONTRACT_TABLE[0];
         let duplicate_rows = [row, row];
 
-        assert!(select_op_contract(&duplicate_rows, row.name).is_none());
+        assert!(matches!(
+            select_op_contract(&duplicate_rows, row.name),
+            Err("TABLE_RULE_AMBIGUOUS")
+        ));
+        assert!(matches!(
+            select_op_contract(&[row], "__missing_op__"),
+            Ok(None)
+        ));
     }
 }

@@ -84,6 +84,47 @@ fn resolve_provider_transport_mode(kind: &str) -> ProviderTransportMode {
         .unwrap_or(ProviderTransportMode::HttpEndpoint)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FallbackResolutionErrorAction {
+    SkipCandidateAndContinue,
+    ReturnError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FallbackProbePolicyRule {
+    is_ceo: bool,
+    max_probes: usize,
+    on_resolve_error: FallbackResolutionErrorAction,
+}
+
+// @table:decisions object=FallbackProbePolicy module=provider-router
+const FALLBACK_PROBE_POLICY_TABLE: &[FallbackProbePolicyRule] = &[
+    FallbackProbePolicyRule {
+        is_ceo: true,
+        max_probes: 16,
+        on_resolve_error: FallbackResolutionErrorAction::SkipCandidateAndContinue,
+    },
+    FallbackProbePolicyRule {
+        is_ceo: false,
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+];
+
+fn resolve_fallback_probe_policy_with_rules(
+    rules: &[FallbackProbePolicyRule],
+    role_key: &str,
+) -> Result<FallbackProbePolicyRule, &'static str> {
+    let is_ceo = role_key == "ceo";
+    appsdk_table_engine::find_rule(rules, |r| r.is_ceo == is_ceo)?
+        .copied()
+        .ok_or("TABLE_NO_MATCH")
+}
+
+fn resolve_fallback_probe_policy(role_key: &str) -> Result<FallbackProbePolicyRule, &'static str> {
+    resolve_fallback_probe_policy_with_rules(FALLBACK_PROBE_POLICY_TABLE, role_key)
+}
+
 impl KernelRuntime {
     pub fn get_provider_pool_config(&self) -> Value {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -134,6 +175,7 @@ impl KernelRuntime {
             "configPath": self.config.data_root.join("config.toml").display().to_string(),
             "defaultProvider": default_provider,
             "defaultModel": default_model,
+            "defaultFirstResponseTimeoutMs": ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
             "hasLocalCodexAuth": codex_oauth::has_local_codex_auth_file(),
             "pool": pool,
             "subagentDefaults": st.subagent_defaults,
@@ -226,8 +268,9 @@ impl KernelRuntime {
             return Ok(None);
         }
         let role_key = Self::role_routing_key_for_task(snap);
-        let max_probes = if role_key == "ceo" { 16 } else { 1 };
-        for _ in 0..max_probes {
+        let probe_policy = resolve_fallback_probe_policy(role_key)
+            .map_err(|code| format!("fallback probe policy table error: {code}"))?;
+        for _ in 0..probe_policy.max_probes {
             let fallback_spec = {
                 let st = self.state.read().unwrap_or_else(|e| e.into_inner());
                 ha_operators::provider_routing_op::resolve_next_fallback_provider_spec(
@@ -248,11 +291,13 @@ impl KernelRuntime {
             alt_snap.model_override = fb_model;
             match self.resolve_live_endpoint_with_meta_for_task(&alt_snap).await {
                 Ok((ep, pid, key_id)) => return Ok(Some((ep, pid, key_id))),
-                Err(_) if role_key == "ceo" => {
-                    tried_providers.insert(fb_provider);
-                    continue;
-                }
-                Err(e) => return Err(e),
+                Err(e) => match probe_policy.on_resolve_error {
+                    FallbackResolutionErrorAction::SkipCandidateAndContinue => {
+                        tried_providers.insert(fb_provider);
+                        continue;
+                    }
+                    FallbackResolutionErrorAction::ReturnError => return Err(e),
+                },
             }
         }
         Ok(None)
@@ -845,4 +890,77 @@ impl KernelRuntime {
         self.return_failed_turn(task_id, holder, err_summary);
     }
 
+}
+
+#[cfg(test)]
+mod provider_router_table_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn fallback_probe_policy_table_drives_ceo_vs_non_ceo_and_rejects_conflicts() {
+        let ceo = resolve_fallback_probe_policy("ceo").expect("ceo policy");
+        assert_eq!(ceo.max_probes, 16);
+        assert_eq!(
+            ceo.on_resolve_error,
+            FallbackResolutionErrorAction::SkipCandidateAndContinue
+        );
+
+        let worker = resolve_fallback_probe_policy("worker").expect("worker policy");
+        assert_eq!(worker.max_probes, 1);
+        assert_eq!(
+            worker.on_resolve_error,
+            FallbackResolutionErrorAction::ReturnError
+        );
+
+        // Mutating a table row directly changes runtime policy
+        let mut mutated = FALLBACK_PROBE_POLICY_TABLE.to_vec();
+        mutated[1].max_probes = 4;
+        mutated[1].on_resolve_error = FallbackResolutionErrorAction::SkipCandidateAndContinue;
+        let updated_worker =
+            resolve_fallback_probe_policy_with_rules(&mutated, "worker").expect("mutated worker");
+        assert_eq!(updated_worker.max_probes, 4);
+        assert_eq!(
+            updated_worker.on_resolve_error,
+            FallbackResolutionErrorAction::SkipCandidateAndContinue
+        );
+
+        // Conflicting rows return explicit TABLE_RULE_AMBIGUOUS, distinct from TABLE_NO_MATCH
+        let mut conflicting = FALLBACK_PROBE_POLICY_TABLE.to_vec();
+        conflicting.push(FallbackProbePolicyRule {
+            is_ceo: true,
+            max_probes: 2,
+            on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+        });
+        assert_eq!(
+            resolve_fallback_probe_policy_with_rules(&conflicting, "ceo"),
+            Err("TABLE_RULE_AMBIGUOUS")
+        );
+        assert_eq!(
+            resolve_fallback_probe_policy_with_rules(&[], "ceo"),
+            Err("TABLE_NO_MATCH")
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_pool_config_exposes_authoritative_first_response_timeout_default() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-provider-config-timeout-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let view = rt.get_provider_pool_config();
+        assert_eq!(
+            view["defaultFirstResponseTimeoutMs"].as_u64(),
+            Some(ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS)
+        );
+        assert_eq!(view["defaultFirstResponseTimeoutMs"].as_u64(), Some(30_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

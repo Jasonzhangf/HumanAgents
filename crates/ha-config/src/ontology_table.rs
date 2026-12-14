@@ -4,7 +4,7 @@
 //! introspection, and deterministic zero-drift generation of `.tables/{objects,relations,events,resources}.md`.
 
 use serde_json::{json, Value};
-use routecodex_v3_fsm::select;
+use routecodex_v3_fsm::{select, try_select};
 
 #[derive(Debug, Clone, Copy)]
 pub struct OntologyObjectRow {
@@ -341,13 +341,14 @@ pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
 #[inline]
 pub fn lookup_runtime_event(wire_name: &str) -> Option<&'static RuntimeEventRow> {
     select_runtime_event(RUNTIME_EVENTS_TABLE, wire_name)
+        .expect("RUNTIME_EVENTS_TABLE must not contain ambiguous event keys")
 }
 
 fn select_runtime_event<'a>(
     rows: &'a [RuntimeEventRow],
     wire_name: &str,
-) -> Option<&'a RuntimeEventRow> {
-    select(rows, |r| r.event == wire_name)
+) -> Result<Option<&'a RuntimeEventRow>, &'static str> {
+    try_select(rows, |r| r.event == wire_name)
 }
 
 #[inline]
@@ -400,7 +401,14 @@ mod tests {
         let row = RUNTIME_EVENTS_TABLE[0];
         let duplicate_rows = [row, row];
 
-        assert!(select_runtime_event(&duplicate_rows, row.event).is_none());
+        assert!(matches!(
+            select_runtime_event(&duplicate_rows, row.event),
+            Err("TABLE_RULE_AMBIGUOUS")
+        ));
+        assert!(matches!(
+            select_runtime_event(&[row], "__missing_event__"),
+            Ok(None)
+        ));
     }
 
     fn render_objects_markdown() -> String {
