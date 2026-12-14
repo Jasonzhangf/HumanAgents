@@ -42,6 +42,17 @@ export function isDesignMemberTask(t) {
   return Boolean(t && t.taskCategory === 'design_member');
 }
 
+/**
+ * Single authoritative frontend predicate for background Memory / System Diagnostic tasks.
+ * Memory Agent audits run asynchronously in their own `:memory` slot and MUST NOT leak into
+ * user-facing Explicit/CEO sessions or Project Center work boards.
+ */
+export function isMemoryBackgroundTask(t) {
+  if (!t) return false;
+  if (t.taskCategory === 'memory_audit' || t.taskCategory === 'system_diagnostic') return true;
+  return /:memory$/i.test(String(t.agentKey || ''));
+}
+
 export function isAttentionTaskStatus(status) {
   return isTaskWaitingOrBlocked(status);
 }
@@ -54,7 +65,7 @@ export function isAttentionTaskStatus(status) {
  */
 export function isHumanApprovalRequired(t) {
   if (!t || !isAttentionTaskStatus(t.status)) return false;
-  if (isDesignMemberTask(t)) return false;
+  if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return false;
   if (t.archived || t.subagentRole === 'reviewer' || t.subagentRole === 'auditor') return false;
   // Passive UI Invariant: display human approval ONLY when backend explicitly routes the
   // recorded request to a human. Never infer or fabricate from status/question.
@@ -162,6 +173,7 @@ export function computeStatusSnapshot(
     for (const t of allTasks || []) {
       if (!t?.taskId || t.archived || isDesignMemberTask(t)) continue;
       taskById.set(t.taskId, t);
+      if (isMemoryBackgroundTask(t)) continue;
       const { projectId } = attributeTaskScope(t, knownProjects, knownAgents);
       if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
       projectTasks.get(projectId).push(t);
@@ -209,7 +221,7 @@ export function computeStatusSnapshot(
   const projectTasks = new Map();
   const { knownProjects, knownAgents } = collectKnownScopes(globalProjects, workspaces);
   for (const t of allTasks || []) {
-    if (!t || t.archived || isDesignMemberTask(t)) continue;
+    if (!t || t.archived || isDesignMemberTask(t) || isMemoryBackgroundTask(t)) continue;
     const { projectId } = attributeTaskScope(t, knownProjects, knownAgents);
     if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
     projectTasks.get(projectId).push(t);

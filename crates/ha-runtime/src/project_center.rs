@@ -455,7 +455,12 @@ impl KernelRuntime {
         let all_tasks: Vec<ProjectedTask> = self
             .list_tasks(Some(pid))
             .into_iter()
-            .filter(|pt| !pt.snapshot.archived && !pt.snapshot.is_design_member())
+            .filter(|pt| {
+                !pt.snapshot.archived
+                    && !pt.snapshot.is_design_member()
+                    && !pt.snapshot.is_memory_background()
+                    && !pt.snapshot.is_system_diagnostic()
+            })
             .collect();
 
         let by_id: HashMap<&str, &ProjectedTask> = all_tasks

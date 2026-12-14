@@ -673,18 +673,24 @@ impl TaskSnapshot {
         self.task_category == TaskCategory::SystemDiagnostic
     }
 
+    pub fn is_memory_background(&self) -> bool {
+        self.task_category == TaskCategory::MemoryAudit
+            || self.agent_key.as_deref().is_some_and(|k| {
+                crate::ConsoleAgentRole::from_agent_key(k) == crate::ConsoleAgentRole::Memory
+            })
+            || self.dispatch_purpose.as_ref().is_some_and(|dp| {
+                matches!(
+                    dp.kind,
+                    DispatchPurposeKind::MemoryAudit | DispatchPurposeKind::MemoryReconcile
+                )
+            })
+    }
+
     pub fn skips_memory_curation(&self) -> bool {
         if self.task_category != TaskCategory::Standard {
             return true;
         }
-        if self.is_design_member() {
-            return true;
-        }
-        if self
-            .agent_key
-            .as_deref()
-            .is_some_and(|k| crate::ConsoleAgentRole::from_agent_key(k) == crate::ConsoleAgentRole::Memory)
-        {
+        if self.is_design_member() || self.is_memory_background() {
             return true;
         }
         false

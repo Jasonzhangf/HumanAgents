@@ -168,6 +168,31 @@ impl KernelRuntime {
         process_label: &str,
         file_changes: &[ha_types::FileChangeRecord],
     ) -> Result<ha_types::CheckpointData, KernelError> {
+        Self::commit_terminal_summary_with_detail(
+            journal,
+            snap,
+            outcome,
+            summary,
+            summary,
+            process_label,
+            file_changes,
+        )
+    }
+
+    pub(crate) fn commit_terminal_summary_with_detail(
+        journal: &dyn ha_types::JournalSink,
+        snap: &TaskSnapshot,
+        outcome: &str,
+        summary: &str,
+        detail: &str,
+        process_label: &str,
+        file_changes: &[ha_types::FileChangeRecord],
+    ) -> Result<ha_types::CheckpointData, KernelError> {
+        let effective_detail = if detail.trim().is_empty() {
+            summary
+        } else {
+            detail
+        };
         commit_checkpoint(
             journal,
             &snap.task_id,
@@ -179,7 +204,7 @@ impl KernelRuntime {
                     summary: summary.into(),
                     purpose: Some(snap.title.clone()),
                     process: Some(process_label.into()),
-                    result: Some(summary.into()),
+                    result: Some(effective_detail.into()),
                     key_facts: Vec::new(),
                     artifacts: Vec::new(),
                     file_changes: file_changes.to_vec(),

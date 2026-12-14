@@ -166,7 +166,11 @@ impl KernelRuntime {
                     include_archived,
                 )
                 .into_iter()
-                .filter(|t| !t.snapshot.is_design_member())
+                .filter(|t| {
+                    !t.snapshot.is_design_member()
+                        && !t.snapshot.is_memory_background()
+                        && !t.snapshot.is_system_diagnostic()
+                })
                 .collect();
         }
         if let Some((proj_id, _role)) = key.split_once(':') {

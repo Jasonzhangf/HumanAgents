@@ -8,6 +8,7 @@ import { state, findCurrentSelection } from '../../state/store.js';
 import {
   isActiveRunningStatus,
   isDesignMemberTask,
+  isMemoryBackgroundTask,
   isHumanApprovalRequired,
   isLiveSessionStatus,
 } from '../../operators/status-selector.js';
@@ -812,7 +813,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     t && (!agent?.key || t.agentKey === agent.key || t.currentOwner === agent.key),
   );
   const ownLiveTasks = useUnifiedLiveZone ? liveTasks.filter(isOwnAgentTask) : [];
-  const scopedDelegatedLiveTasks = useUnifiedLiveZone ? liveTasks.filter((t) => !isOwnAgentTask(t)) : [];
+  const scopedDelegatedLiveTasks = useUnifiedLiveZone
+    ? liveTasks.filter((t) => !isOwnAgentTask(t) && !isMemoryBackgroundTask(t))
+    : [];
   const liveTaskIds = new Set(liveTasks.map((t) => t.taskId));
   const { relayedApprovals, delegatedLiveTasks } = !focusedTask
     ? collectUserFacingScopedTasks(agent, proj, liveTaskIds)

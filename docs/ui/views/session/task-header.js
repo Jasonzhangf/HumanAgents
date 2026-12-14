@@ -10,6 +10,7 @@ import {
   isActiveRunningStatus,
   isAttentionTaskStatus,
   isDesignMemberTask,
+  isMemoryBackgroundTask,
   isHumanApprovalRequired,
   isLiveSessionStatus,
   selectTaskTreeStatus,
@@ -514,7 +515,7 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
   const seenDelegated = new Set();
   const pushDelegated = (t) => {
     if (!t || t.archived) return;
-    if (isDesignMemberTask(t)) return;
+    if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return;
     if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
     if (!isActiveRunningStatus(t.status)) return;
     seenDelegated.add(t.taskId);

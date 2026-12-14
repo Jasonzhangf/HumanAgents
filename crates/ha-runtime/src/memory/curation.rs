@@ -8,16 +8,27 @@ impl KernelRuntime {
         project_id: Option<&str>,
         limit: usize,
     ) -> Vec<String> {
+        self.recent_user_conversation_signals_since(project_id, limit, None)
+    }
+
+    pub fn recent_user_conversation_signals_since(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+        since_ts: Option<&str>,
+    ) -> Vec<String> {
         let agent_key = match project_id {
             Some(pid) if !pid.trim().is_empty() && !ha_types::is_global_project(pid) => {
                 ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit)
             }
             _ => DEFAULT_CEO_AGENT_KEY.to_string(),
         };
+        let min_ts = since_ts.map(str::trim).filter(|s| !s.is_empty());
         let entries = self.read_chat_history(Some(&agent_key));
         let mut msgs: Vec<String> = entries
             .into_iter()
             .filter(|e| e.kind == "chat.message")
+            .filter(|e| min_ts.is_none_or(|since| e.ts.as_str() >= since))
             .filter(|e| e.data.get("role").and_then(|v| v.as_str()) == Some("user"))
             .filter_map(|e| {
                 let text = e.data.get("content").and_then(|v| v.as_str())?.trim();

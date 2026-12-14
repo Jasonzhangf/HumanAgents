@@ -1078,3 +1078,105 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn memory_audit_tasks_remain_isolated_from_explicit_state_and_project_center() {
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-pc-mem-iso-{}", uuid::Uuid::new_v4().simple())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+    let ws = rt.create_workspace("mem-iso-ws", &root.0.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+    let memory_agent = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+
+    let mem_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "[记忆审计:task-deadbeef] Background Memory Scan".into(),
+                directive: "silent memory audit".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(memory_agent.clone()),
+                initial_owner: Some(memory_agent.clone()),
+                task_category: Some(ha_types::TaskCategory::MemoryAudit),
+                dispatch_purpose: Some(ha_types::DispatchPurpose {
+                    kind: ha_types::DispatchPurposeKind::MemoryAudit,
+                    source_task_id: None,
+                    target_id: None,
+                }),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let exp_state: Value = client
+        .get(format!("http://{addr}/api/agents/{explicit}/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let exp_ids: Vec<&str> = exp_state["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["taskId"].as_str())
+        .collect();
+    assert!(
+        !exp_ids.contains(&mem_task.task_id.as_str()),
+        "MemoryAudit task must NOT appear in Explicit agent state: {exp_ids:?}"
+    );
+
+    let mem_state: Value = client
+        .get(format!("http://{addr}/api/agents/{memory_agent}/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mem_ids: Vec<&str> = mem_state["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["taskId"].as_str())
+        .collect();
+    assert!(
+        mem_ids.contains(&mem_task.task_id.as_str()),
+        "MemoryAudit task must remain visible in its own :memory agent state"
+    );
+
+    let center: Value = client
+        .get(format!("http://{addr}/api/projects/{proj_id}/center"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(center["overview"]["executingNow"].as_array().unwrap().len(), 0);
+    assert_eq!(center["overview"]["workGoals"].as_array().unwrap().len(), 0);
+    assert_eq!(center["board"]["counts"]["all"], 0);
+
+    handle.abort();
+}

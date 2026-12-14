@@ -25,6 +25,9 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             "没有 summary 不可以停止/关闭任务：调用 task.close 必须提供非空 summary（说明目标、过程与结果），以写入最终 checkpoint 并推进显式会话总结。",
         )
     })?;
+    let user_reply = ctx
+        .args
+        .alias_trimmed(&["userReply", "user_reply", "report"]);
     let current = ctx.rt.store.rebuild_task_snapshot(tid).ok_or_else(|| {
         ha_operators::fsm::format_agent_error(
             ha_operators::fsm::AgentErrorCode::ResourceNotFound,
@@ -50,7 +53,15 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         target_snap, tid == ctx.task_id, outcome, effective_delivery_outcome,
         tid == ctx.task_id && !ctx.turn_file_changes.is_empty(),
     )?;
-    close_task(ctx, target_snap, outcome, raw_summary, effective_delivery_outcome, verified_review_receipt_id)
+    close_task(
+        ctx,
+        target_snap,
+        outcome,
+        raw_summary,
+        user_reply,
+        effective_delivery_outcome,
+        verified_review_receipt_id,
+    )
 }
 
 fn parse_delivery_outcome(raw: Option<&str>) -> Result<Option<ha_types::DeliveryOutcome>, String> {
@@ -206,6 +217,7 @@ fn close_task(
     target_snap: &ha_types::TaskSnapshot,
     outcome: &str,
     raw_summary: &str,
+    user_reply: Option<&str>,
     effective_delivery_outcome: Option<ha_types::DeliveryOutcome>,
     verified_review_receipt_id: Option<String>,
 ) -> Result<String, String> {
@@ -237,10 +249,20 @@ fn close_task(
         ));
     }
     let fc = if tid == ctx.task_id { ctx.turn_file_changes } else { &[] };
+    let effective_user_delivery = user_reply
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_summary);
     let closed = ctx.rt.store.with_task_journal(tid, |journal| {
         crate::KernelRuntime::require_admitted_snapshot(journal, target_snap)?;
-        let checkpoint = crate::KernelRuntime::commit_terminal_summary(
-            journal, target_snap, outcome, raw_summary, "完成本轮收口校验并执行 task.close 交付关闭", fc,
+        let checkpoint = crate::KernelRuntime::commit_terminal_summary_with_detail(
+            journal,
+            target_snap,
+            outcome,
+            raw_summary,
+            effective_user_delivery,
+            "完成本轮收口校验并执行 task.close 交付关闭",
+            fc,
         )?;
         let closed = task_close_with_delivery_op(
             journal, tid, ctx.holder, close_roles, outcome, Some(raw_summary), effective_delivery_outcome,
@@ -248,8 +270,9 @@ fn close_task(
         Ok((closed, checkpoint.summary))
     }).flatten();
     match closed {
-        Ok((s, summary)) => {
-            ctx.rt.emit_explicit_session_summary_if_top_level(tid, &summary);
+        Ok((s, _summary)) => {
+            ctx.rt
+                .emit_explicit_session_summary_if_top_level(tid, effective_user_delivery);
             ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
             ctx.rt.record_dispatch_event(
                 tid, None, None, ctx.holder, None, None, None, "task.close", outcome,
@@ -2017,6 +2040,83 @@ mod task_close_inbound_ticket_conservation_tests {
         let w3_json: Value = serde_json::from_str(&w3_end.output).unwrap();
         assert_eq!(w3_json["peerHandoff"]["action"], "wake_leader");
         assert_eq!(w3_json["peerHandoff"]["wokeLeader"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn task_close_posts_full_user_reply_to_explicit_session_while_preserving_concise_ledger_summary() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-close-user-reply-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let ws = rt.create_workspace("reply-ws", &dir.to_string_lossy());
+        let proj = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj);
+
+        let root = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Readonly project audit".into(),
+                    directive: "audit current state".into(),
+                    project_id: Some(proj.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let full_report = "## 审计过程\n已核对核心表与入口。\n\n## 核心发现\n1. A 处已表化。\n2. B 处存在表外分支。\n\n## 建议\n优先收口 B 处并补充回归测试。";
+        let close_res = rt
+            .handle_kernel_tool(
+                &root.task_id,
+                &root,
+                &explicit,
+                &ha_types::ToolCall {
+                    call_id: "close-with-reply".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "taskId": root.task_id,
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "investigated_only",
+                        "summary": "完成只读审计并输出报告",
+                        "userReply": full_report
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(close_res.ok, "{}", close_res.output);
+
+        let snap = rt.store.rebuild_task_snapshot(&root.task_id).unwrap();
+        let ckpt = snap.checkpoint.expect("checkpoint persisted");
+        assert_eq!(ckpt.summary, "完成只读审计并输出报告");
+        assert_eq!(ckpt.detail, full_report);
+
+        let chat = rt.read_chat_history(Some(&explicit));
+        let posted = chat.iter().rev().find(|e| {
+            e.kind == "chat.message"
+                && e.data.get("isTaskConclusion").and_then(Value::as_bool) == Some(true)
+        });
+        assert!(posted.is_some(), "conclusion message must be posted to explicit chat");
+        assert_eq!(
+            posted.unwrap().data.get("content").and_then(Value::as_str),
+            Some(full_report)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

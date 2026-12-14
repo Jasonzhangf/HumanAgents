@@ -27,6 +27,10 @@ import {
 } from '../../docs/ui/operators/ui-route-table.js';
 import { hydrateUiSchemaFromBackend } from '../../docs/ui/operators/op-table.js';
 import {
+  isMemoryBackgroundTask,
+  isHumanApprovalRequired,
+} from '../../docs/ui/operators/status-selector.js';
+import {
   commitUiStateDelta,
   deriveScopedTasks,
 } from '../../docs/ui/operators/ui-state-dag.js';
@@ -696,5 +700,25 @@ assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 13, 'all 13 navigation act
   assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, intakeCount: 1, isNarrow: true }), true);
   assert.equal(resolveSseDeltaAction('swarm.board_message'), 'refresh_active_module');
   assert.equal(resolveSseDeltaAction('task.model_switched'), 'patch_task');
+
+  const memAuditTask = {
+    taskId: 't-mem-audit',
+    taskCategory: 'memory_audit',
+    agentKey: 'proj-x:memory',
+    status: 'waiting',
+    pendingApproval: { requiresHuman: true, currentApprover: 'human' },
+  };
+  const normalTask = {
+    taskId: 't-std',
+    taskCategory: 'standard',
+    agentKey: 'proj-x:explicit',
+    status: 'waiting',
+    pendingApproval: { requiresHuman: true, currentApprover: 'human' },
+  };
+  assert.equal(isMemoryBackgroundTask(memAuditTask), true);
+  assert.equal(isMemoryBackgroundTask({ taskId: 't-mem-role', agentKey: 'proj-x:memory' }), true);
+  assert.equal(isMemoryBackgroundTask(normalTask), false);
+  assert.equal(isHumanApprovalRequired(memAuditTask), false);
+  assert.equal(isHumanApprovalRequired(normalTask), true);
 }
 console.log('PASS: slow-network isolation, ABA epoch fencing, evicted task tracking, SSE hydration & Overview projection assertions');
