@@ -1,7 +1,7 @@
 use crate::{ActiveIntakeRecord, CreateTrustLevel, KernelRuntime};
 use ha_operators::intake_op::{self, ChatRoute, ExplicitIntakeDecision, IntakeFailure, IntakeParseResult};
 use ha_operators::invoke_model_codec;
-use ha_operators::retry_op::{run_with_retry_budget, RetryBudget, RetryError};
+use ha_operators::retry_op::{retry_delay_ms, RetryError};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     ImageAttachment, KernelError, ModelEvent, ModelRequest, ModelUsage, TaskStatus,
@@ -1425,6 +1425,17 @@ impl KernelRuntime {
         )
     }
 
+fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_streak: usize) -> u64 {
+    if base_timeout_ms == 0 || timeout_streak == 0 {
+        return base_timeout_ms;
+    }
+    let step = (base_timeout_ms / 2).max(1);
+    let max_cap = base_timeout_ms.saturating_mul(2).min(60_000).max(base_timeout_ms);
+    base_timeout_ms
+        .saturating_add(step.saturating_mul(timeout_streak as u64))
+        .min(max_cap)
+}
+
     async fn run_real_intake_with_cutoff(
         &self,
         agent_key: &str,
@@ -1455,7 +1466,7 @@ impl KernelRuntime {
                  .collect::<Vec<_>>().join(",")
         );
         let dynamic_ref = self.build_intake_context_reference_with_cutoff(agent_key, cutoff);
-        let (live_endpoint, live_provider_id, live_key_id) = self
+        let (mut live_endpoint, mut live_provider_id, mut live_key_id) = self
             .resolve_live_intake_endpoint_with_meta(agent_key)
             .await
             .map_err(|_| IntakeFailure::Endpoint)?;
@@ -1464,24 +1475,21 @@ impl KernelRuntime {
         layers.put(Layer::System, static_sys, vec![]);
         layers.put(Layer::IntakeReference, dynamic_ref, vec![]);
         layers.put(Layer::IntakeInput, text.to_string(), images.to_vec());
-        let req = ModelRequest {
-            endpoint: live_endpoint.clone(),
-            messages: layers.compose(INTAKE_LAYERS, vec![]),
-            tools: Vec::new(),
-            stream: false,
-            cache_key: Some(ha_operators::context_op::build_prompt_cache_key(
-                Some(ha_types::project_id_from_agent_key(agent_key)),
-                ha_types::ConsoleAgentRole::from_agent_key(agent_key),
-                None,
-                "intake",
-                None,
-            )),
-            session_id: Some(format!("ha-intake-{agent_key}")),
-        };
+        let intake_messages = layers.compose(INTAKE_LAYERS, vec![]);
+        let intake_cache_key = Some(ha_operators::context_op::build_prompt_cache_key(
+            Some(ha_types::project_id_from_agent_key(agent_key)),
+            ha_types::ConsoleAgentRole::from_agent_key(agent_key),
+            None,
+            "intake",
+            None,
+        ));
+        let intake_session_id = Some(format!("ha-intake-{agent_key}"));
+        let mut tried_providers = vec![live_provider_id.clone()];
         let intake_res = {
             use ha_operators::context_op::budget::{Action, Budget, Stage};
-            let budget = Budget::new(self.config.context_window_tokens, &req.endpoint, &req.tools);
-            let cost = budget.tokens(&req.messages);
+            use ha_operators::fsm::{classify_turn_error_kind, TurnErrorDecision as Decision, TurnOp, TurnStepCounters};
+            let budget = Budget::new(self.config.context_window_tokens, &live_endpoint, &[]);
+            let cost = budget.tokens(&intake_messages);
             if budget.decide(Stage::Auxiliary, cost) == Action::Reject {
                 Err(RetryError {
                     code: "context.budget".into(),
@@ -1489,62 +1497,161 @@ impl KernelRuntime {
                     retryable: false,
                 })
             } else {
-                let client = self.client.clone();
-                let mut retries = RetryBudget::default();
-                let t0 = std::time::Instant::now();
-                let res = run_with_retry_budget(
-                    &mut retries,
-                    2_000,
-                    None,
-                    |_| {
-                        let c = client.clone();
-                        let r = req.clone();
-                        async move {
-                            let mut raw_text = String::new();
-                            let mut usage: Option<ModelUsage> = None;
-                            let mut err_opt: Option<RetryError> = None;
-                            invoke_model_codec(&c, &r, |evt| match evt {
-                                ModelEvent::Completed { text: t, usage: u, .. } => {
-                                    raw_text = t;
-                                    usage = u;
-                                }
-                                ModelEvent::Error { code, message, retryable } => {
-                                    err_opt = Some(RetryError {
-                                        code,
-                                        message,
-                                        retryable,
-                                    });
-                                }
-                                _ => {}
-                            })
-                            .await;
-                            if let Some(e) = err_opt {
-                                Err(e)
+                let mut turn = TurnStepCounters::default();
+                let mut timeout_streak = 0usize;
+                loop {
+                    if let Err(reason) = turn.transition(TurnOp::CallModel) {
+                        break Err(RetryError {
+                            code: "intake.fsm".into(),
+                            message: reason,
+                            retryable: false,
+                        });
+                    }
+                    let mut attempt_endpoint = live_endpoint.clone();
+                    attempt_endpoint.first_response_timeout_ms =
+                        Self::effective_intake_first_response_timeout_ms(
+                            live_endpoint.first_response_timeout_ms,
+                            timeout_streak,
+                        );
+                    let req = ModelRequest {
+                        endpoint: attempt_endpoint,
+                        messages: intake_messages.clone(),
+                        tools: Vec::new(),
+                        stream: true,
+                        cache_key: intake_cache_key.clone(),
+                        session_id: intake_session_id.clone(),
+                    };
+                    let t0 = std::time::Instant::now();
+                    let mut raw_text = String::new();
+                    let mut streamed_text = String::new();
+                    let mut usage: Option<ModelUsage> = None;
+                    let mut err_opt: Option<RetryError> = None;
+                    invoke_model_codec(&self.client, &req, |evt| match evt {
+                        ModelEvent::TextDelta { delta } => {
+                            streamed_text.push_str(&delta);
+                        }
+                        ModelEvent::Completed { text: t, usage: u, .. } => {
+                            raw_text = t;
+                            usage = u;
+                        }
+                        ModelEvent::Error { code, message, retryable } => {
+                            err_opt = Some(RetryError {
+                                code,
+                                message,
+                                retryable,
+                            });
+                        }
+                        _ => {}
+                    })
+                    .await;
+                    let elapsed_ms = t0.elapsed().as_millis() as u64;
+                    let err = match err_opt {
+                        Some(e) => e,
+                        None => {
+                            let final_text = if !raw_text.trim().is_empty() {
+                                raw_text
                             } else {
-                                Ok((raw_text, usage))
+                                streamed_text
+                            };
+                            self.record_provider_outcome(
+                                &live_provider_id,
+                                true,
+                                elapsed_ms,
+                                Some(&live_endpoint.model),
+                                None,
+                            );
+                            break Ok((final_text, usage));
+                        }
+                    };
+                    let error_kind = classify_turn_error_kind(&err.code, &err.message);
+                    let plan = turn.error_plan(error_kind, err.retryable, false, false);
+                    let fb_candidate = if plan.needs_backup() {
+                        self.resolve_next_healthy_intake_fallback_endpoint(agent_key, &tried_providers)
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    let decision = plan.resolve(fb_candidate.is_some(), false);
+                    let op = match decision {
+                        Decision::Abort => TurnOp::Abort,
+                        Decision::FailTerminal => TurnOp::Fail,
+                        Decision::Retry => TurnOp::Retry,
+                        Decision::Failover { .. } => TurnOp::Failover,
+                    };
+                    if let Err(reason) = turn.transition(op) {
+                        if err.code != "task.aborted" {
+                            self.record_provider_outcome(
+                                &live_provider_id,
+                                false,
+                                elapsed_ms,
+                                Some(&live_endpoint.model),
+                                Some(&err.message),
+                            );
+                        }
+                        break Err(RetryError {
+                            code: err.code,
+                            message: format!("{}（{}）", err.message, reason),
+                            retryable: false,
+                        });
+                    }
+                    match decision {
+                        Decision::Abort | Decision::FailTerminal => {
+                            if err.code != "task.aborted" {
+                                self.record_provider_outcome(
+                                    &live_provider_id,
+                                    false,
+                                    elapsed_ms,
+                                    Some(&live_endpoint.model),
+                                    Some(&err.message),
+                                );
                             }
+                            break Err(err);
                         }
-                    },
-                    |attempt, _delay, err| {
-                        if let Some(g) = guard {
-                            g.update_stage("retrying", attempt as u32, None, Some(&err.message));
+                        Decision::Failover { .. } => {
+                            self.record_provider_outcome(
+                                &live_provider_id,
+                                false,
+                                elapsed_ms,
+                                Some(&live_endpoint.model),
+                                Some(&err.message),
+                            );
+                            self.record_provider_failover_event(&live_provider_id);
+                            let (fb_ep, fb_pid, fb_key) = fb_candidate.expect("checked Some");
+                            let prev_err = err.message.clone();
+                            live_endpoint = fb_ep;
+                            live_provider_id = fb_pid.clone();
+                            live_key_id = fb_key;
+                            tried_providers.push(fb_pid);
+                            timeout_streak = 0;
+                            let attempt = turn.retry_budget.used();
+                            if let Some(g) = guard {
+                                g.update_stage(
+                                    "retrying",
+                                    attempt as u32,
+                                    None,
+                                    Some(&format!("已切换备用线路 {live_provider_id}（原线路：{prev_err}）")),
+                                );
+                            }
+                            let delay_ms = retry_delay_ms(attempt, 2_000);
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         }
-                        Ok(())
-                    },
-                )
-                .await;
-                let elapsed_ms = t0.elapsed().as_millis() as u64;
-                let error = res.as_ref().err();
-                if !error.is_some_and(|err| err.code == "task.aborted") {
-                    self.record_provider_outcome(
-                        &live_provider_id,
-                        res.is_ok(),
-                        elapsed_ms,
-                        Some(&req.endpoint.model),
-                        error.map(|err| err.message.as_str()),
-                    );
+                        Decision::Retry => {
+                            if err.code == "provider.first_response_timeout" {
+                                timeout_streak += 1;
+                            } else {
+                                timeout_streak = 0;
+                            }
+                            let attempt = turn.retry_budget.used();
+                            if let Some(g) = guard {
+                                g.update_stage("retrying", attempt as u32, None, Some(&err.message));
+                            }
+                            let delay_ms = retry_delay_ms(attempt, 2_000);
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        }
+                    }
                 }
-                res
             }
         };
         let (raw_text, usage) = match intake_res {
@@ -1573,7 +1680,7 @@ impl KernelRuntime {
                         project_id: Some(
                             ha_types::project_id_from_agent_key(agent_key).to_string(),
                         ),
-                        tried_providers: vec![live_provider_id.clone()],
+                        tried_providers,
                         request_context: Some(
                             json!({ "inputPreview": text.chars().take(400).collect::<String>() }),
                         ),

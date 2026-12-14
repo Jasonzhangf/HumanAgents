@@ -544,6 +544,74 @@ impl KernelRuntime {
         Err("未配置全局默认 Provider（或当前配置未通过 Probe 检测），请在系统设置中配置全局默认 Provider 并完成 Probe 验证。".to_string())
     }
 
+    /// Resolves the next healthy fallback endpoint for Two-Tier Intake from the ordered
+    /// fallback chain, skipping any provider already in `exclude_providers`.
+    pub async fn resolve_next_healthy_intake_fallback_endpoint(
+        &self,
+        agent_key: &str,
+        exclude_providers: &[String],
+    ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
+        let role_key = if ha_types::ConsoleAgentRole::from_agent_key(agent_key)
+            == ha_types::ConsoleAgentRole::Ceo
+        {
+            "ceo"
+        } else {
+            "explicit"
+        };
+        let now = crate::cluster::now_epoch_ms();
+        let (chain, role_cfg_cloned) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let chain = ha_operators::provider_health_op::resolve_ordered_fallback_chain(
+                role_key,
+                exclude_providers,
+                &st.subagent_defaults,
+                &st.provider_pool,
+                &self.config.global_fallback_providers,
+                st.default_provider_id.as_deref(),
+                st.default_model_id.as_deref(),
+                &st.provider_health,
+                now,
+            );
+            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
+                role_key,
+                &st.subagent_defaults,
+            )
+            .cloned();
+            (chain, role_cfg)
+        };
+        for (fb_provider, fb_model) in chain {
+            if !self.is_provider_auth_and_probe_routable(&fb_provider) {
+                continue;
+            }
+            let entry_opt = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                st.provider_pool
+                    .get(&fb_provider)
+                    .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(&fb_provider)))
+                    .cloned()
+            };
+            let Some(entry) = entry_opt else {
+                continue;
+            };
+            let effective_effort =
+                ha_operators::provider_routing_op::resolve_effective_thinking_effort(
+                    role_key,
+                    role_cfg_cloned.as_ref(),
+                    &entry,
+                );
+            match self
+                .build_endpoint_from_pool_entry(&entry, fb_model, effective_effort)
+                .await
+            {
+                Ok(resolved) => return Ok(Some(resolved)),
+                Err(error) => {
+                    eprintln!("intake fallback endpoint {fb_provider} could not resolve: {error}");
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`.
     pub async fn resolve_live_endpoint_with_meta_for_task(
         &self,
