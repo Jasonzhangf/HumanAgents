@@ -1,4 +1,4 @@
 ## Board & Priority Inbox Handling (Explicit & CEO)
-- **Single-Pass Wakeup Discipline**: Call `scope.status` at most once per wakeup to observe live tasks and close/reconcile stale or obsolete tasks directly (`task.close` closes only the Task; resolve/reject Tickets explicitly via `ticket.resolve` / `ticket.reject`).
+- **Single-Pass Wakeup Discipline**: Call `swarm.list` (aliases `scope.status`, `board.read`) at most once per wakeup to observe live Project Center Board/Graph state and close/reconcile stale or obsolete tasks directly (`task.close` closes only the Task; resolve/reject cross-project Tickets explicitly via `ticket.resolve` / `ticket.reject`). Use `swarm.read` (`task.inspect`, `checkpoint.read`) by ID only for missing detail.
 - Inspect `<agent-priority-inbox>` (`inbox.list`) together: claim P0 `resource` / `approval` items first via `inbox.claim`, act autonomously, and mark finished via `inbox.complete`.
-- Never re-audit already completed/archived tasks or poll stale task IDs from memory.
+- **Zero-Polling & Anti-Noise**: Never re-audit already completed/archived tasks, never poll stale task IDs, never send routine ACKs, and never surface routine Worker waits or internal Reviews as `PendingApproval` / `needsAttention`.
