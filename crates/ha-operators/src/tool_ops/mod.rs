@@ -7,6 +7,7 @@ mod readonly_plan;
 mod registry;
 mod safety_guard;
 mod shell_semantic;
+pub mod shell_snapshot;
 use fs_sandbox::{check_shell_command_workspace_paths, check_workspace_boundary};
 use ha_types::{FileChangeRecord, SandboxConfig, SandboxMode, ToolCall, ToolResult, ToolSemantic};
 pub use fs_sandbox::{
@@ -23,6 +24,7 @@ pub use shell_semantic::{
 };
 pub(crate) use shell_semantic::denied_result;
 use shell_semantic::{classify_tool_category, fail_result, fail_result_with_capability};
+pub use shell_snapshot::{diff_snapshots, snapshot_workspace, WorkspaceSnapshot};
 use std::{fs, path::Path, time::Duration};
 use tokio::{process::Command, sync::watch};
 pub struct ToolContext<'a> {
@@ -100,7 +102,7 @@ pub async fn run_tool_operator_with_cancel(
     shell_timeout_ms: Option<u64>,
 ) -> ToolResult {
     let name = call.name.as_str();
-    let mut file_change: Option<FileChangeRecord> = None;
+    let mut file_changes: Vec<FileChangeRecord> = Vec::new();
     let result: Result<String, String> = match name {
         "read_file" | "file.read" => {
             let Some(path_arg) = arg_str(call, "path") else {
@@ -138,7 +140,7 @@ pub async fn run_tool_operator_with_cancel(
                         return io_failure(call, &format!("write {}", p.display()), e);
                     }
                     let message = format!("wrote {} (+{} -{})", p.display(), fc.added, fc.removed);
-                    file_change = Some(fc);
+                    file_changes.push(fc);
                     Ok(message)
                 }
                 Err(e) => return denied_result(call, &e),
@@ -179,7 +181,7 @@ pub async fn run_tool_operator_with_cancel(
                                 return io_failure(call, &format!("edit {}", p.display()), e);
                             }
                             let message = format!("edited {} (+{} -{})", p.display(), fc.added, fc.removed);
-                            file_change = Some(fc);
+                            file_changes.push(fc);
                             Ok(message)
                         }
                     }
@@ -249,6 +251,10 @@ pub async fn run_tool_operator_with_cancel(
                     Err(e) => Err(e),
                 }
             } else {
+            let before = match shell_snapshot::snapshot_ctx(ctx) {
+                Ok(s) => s,
+                Err(e) => return fail_result(call, &e),
+            };
             let needs_os_write_sandbox = !ctx.sandbox.restricted_write_dirs.is_empty()
                 || !ctx.sandbox.readonly_protected_dirs.is_empty();
             let mut cmd_builder = if needs_os_write_sandbox {
@@ -329,6 +335,14 @@ pub async fn run_tool_operator_with_cancel(
                             let stderr = String::from_utf8_lossy(&out.stderr);
                             let combined = format!("{stdout}{stderr}").trim().to_string();
                             if out.status.success() {
+                                let after = match shell_snapshot::snapshot_ctx(ctx) {
+                                    Ok(s) => s,
+                                    Err(e) => return fail_result(call, &e),
+                                };
+                                file_changes = match shell_snapshot::diff_snapshots(&before, &after) {
+                                    Ok(changes) => changes,
+                                    Err(e) => return fail_result(call, &e),
+                                };
                                 Ok(if combined.is_empty() { "(no output)".into() } else { combined })
                             } else {
                                 let code = out.status.code().unwrap_or(-1);
@@ -420,7 +434,7 @@ pub async fn run_tool_operator_with_cancel(
     let parsed_shell = parse_shell_tool_call(call);
     match result {
         Ok(output) => {
-            let diff = file_change.as_ref().and_then(|fc| fc.diff.clone());
+            let diff = file_changes.first().and_then(|fc| fc.diff.clone());
             let (category, title, action) = if let Some(ref sh) = parsed_shell {
                 (
                     classify_shell_tool_category(sh).to_string(),
@@ -446,7 +460,7 @@ pub async fn run_tool_operator_with_cancel(
                     status: "succeeded".into(),
                     summary: None,
                     diff,
-                    file_change,
+                    file_changes,
                     permission_blocked: false,
                     blocked_capability: None,
                     shell_tool: parsed_shell,

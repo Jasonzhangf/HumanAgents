@@ -464,6 +464,7 @@ dependencies = [
 name = "ha-types"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "serde",
  "serde_json",
  "thiserror",

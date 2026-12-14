@@ -4,7 +4,7 @@
 //! identifiers remain backend details rather than HumanAgent task identities.
 use crate::KernelRuntime;
 use ha_types::{
-    FileChangeRecord, KernelError, SandboxMode, TaskSnapshot,
+    KernelError, SandboxMode, TaskSnapshot,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -163,6 +163,22 @@ impl KernelRuntime {
         })
         .to_string();
         let stdin_stdio = create_stdin_stdio_for_line(&line).map_err(KernelError::Invalid)?;
+        // Real delivery sources come from observed filesystem state around the subprocess run,
+        // through the same snapshot operator the shell tools use. AGY's own `file_change_path`
+        // report is never used as evidence: a path hint is not a proven change.
+        let effective_sandbox = self
+            .resolve_effective_permission_view(
+                snap.agent_key.as_deref().or(Some(holder)),
+                snap.project_id.as_deref(),
+                Some(cwd),
+                snap.subagent_role,
+                snap.is_design_member(),
+                &snap.write_scope,
+                &snap.approved_extra_paths,
+            )
+            .effective_sandbox;
+        let before_snapshot =
+            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox).map_err(KernelError::Invalid)?;
 
         let mut cmd = Command::new(bin);
         cmd.current_dir(cwd)
@@ -205,8 +221,6 @@ impl KernelRuntime {
         let mut usage_acc = AgyUsageAccumulator::default();
         let mut result_error: Option<String> = None;
         let mut seen_tool_calls: HashSet<String> = HashSet::new();
-        let mut seen_file_changes: HashSet<String> = HashSet::new();
-        let mut file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut pending_model_timing: Option<Value> = None;
 
         loop {
@@ -293,16 +307,6 @@ impl KernelRuntime {
                                                     "tool.completed",
                                                     json!({ "taskId": task_id, "name": tool_ev.tool_name }),
                                                 );
-                                                if let Some(fc_path) = tool_ev.file_change_path {
-                                                    if seen_file_changes.insert(fc_path.clone()) {
-                                                        file_changes.push(FileChangeRecord {
-                                                            path: fc_path,
-                                                            added: 0,
-                                                            removed: 0,
-                                                            diff: None,
-                                                        });
-                                                    }
-                                                }
                                             }
                                         }
                                         if let Some(delta) = su.get("text_delta").and_then(|x| x.as_str()) {
@@ -434,6 +438,10 @@ impl KernelRuntime {
             return Err(KernelError::Invalid("AGY 未返回有效正文结果".into()));
         }
 
+        let after_snapshot =
+            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox).map_err(KernelError::Invalid)?;
+        let file_changes = ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after_snapshot)
+            .map_err(KernelError::Invalid)?;
         let usage = usage_acc.finish_turn_usage();
         let ctx_tokens = usage_acc.context_window_tokens();
         Ok((

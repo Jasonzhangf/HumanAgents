@@ -128,7 +128,7 @@ pub(crate) fn reduce_single_tool_result(
     if let Some(ref sh) = parsed_shell {
         trace_entry.insert("shellTool".into(), json!(sh));
     }
-    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.as_ref()) {
+    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_changes.first()) {
         trace_entry.insert("fileChange".into(), json!(fc));
     }
     if let Some(ref ri) = read_info {
@@ -147,7 +147,7 @@ pub(crate) fn reduce_single_tool_result(
     if let Some(ref sh) = parsed_shell {
         journal_entry.insert("shellTool".into(), json!(sh));
     }
-    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.as_ref()) {
+    if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_changes.first()) {
         let bounded_diff = fc.diff.as_ref().map(|d| {
             if d.chars().count() > MAX_JOURNAL_DIFF_CHARS {
                 let cut: String = d.chars().take(MAX_JOURNAL_DIFF_CHARS).collect();
@@ -592,8 +592,8 @@ impl KernelRuntime {
             }
             state.last_failed_tool = last_failed;
             state.consecutive_tool_failures = failures;
-            if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.clone()) {
-                state.turn_file_changes.push(fc);
+            if let Some(semantic) = tr.semantic.as_ref() {
+                state.turn_file_changes.extend(semantic.file_changes.iter().cloned());
             }
             state.turn_tool_trace.push(reduced.trace_label);
             if !turn_ended {
@@ -1057,6 +1057,169 @@ mod tests {
             res.output
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn shell_delivery_case(command: &str, path: &str) {
+        use ha_operators::task_ops::TaskCreateInput;
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+        }
+        let root = Fixture(std::env::temp_dir().join(format!("ha-delivery-{}", uuid::Uuid::new_v4())));
+        fs::create_dir(&root.0).unwrap();
+        let ws = root.0.join("ws");
+        assert!(std::process::Command::new("git")
+            .args(["clone", "--shared", "--quiet", "--sparse", concat!(env!("CARGO_MANIFEST_DIR"), "/../..")])
+            .arg(&ws).status().unwrap().success());
+        assert_eq!(ws.join(path).exists(), path == "README.md");
+        let boot = || KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.join("data")), provider: Some("fake".into()), ..Default::default()
+        })), false);
+        let rt = boot();
+        let project = rt.create_workspace("delivery", ws.to_str().unwrap()).projects[0].id.clone();
+        let creator = ha_types::default_explicit_agent_for_project(&project);
+        let holder = ha_types::default_implicit_agent_for_project(&project);
+        let parent = rt.create_task(TaskCreateInput {
+            title: "delivery parent".into(), directive: "receive".into(),
+            project_id: Some(project.clone()), creator_id: Some("user".into()),
+            initial_owner: Some(creator.clone()), agent_key: Some(creator.clone()),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot.task_id;
+        let task = rt.create_task(TaskCreateInput {
+            title: "delivery child".into(), directive: "change source".into(),
+            project_id: Some(project), creator_id: Some(creator), parent_task_id: Some(parent.clone()),
+            initial_owner: Some(holder.clone()), agent_key: Some(holder.clone()),
+            workspace_cwd: Some(ws.display().to_string()), write_scope: vec![ws.display().to_string()],
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let id = &task.task_id;
+        assert_eq!((task.accounted_delivery_sources.len(), task.delivery_version), (0, 0));
+        let calls = vec![
+            ToolCall { call_id: "inline".into(), name: "exec_command".into(),
+                arguments: BTreeMap::from([("command".into(), json!(command))]) },
+            ToolCall { call_id: "end".into(), name: "turn.end".into(),
+                arguments: BTreeMap::from([("summary".into(), json!("delivery regression")),
+                    ("outcome".into(), json!("succeeded"))]) },
+        ];
+        let (_tx, mut rx) = watch::channel(false);
+        let outcome = rt.execute_turn_tools(id, &task, &holder, ConsoleAgentRole::Implicit, &ws,
+            &test_tool_policy(&["exec_command", "turn.end"]), calls, &json!({}), &mut rx,
+            TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
+                progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0 }
+        ).await;
+        assert_eq!(fs::read(ws.join(path)).unwrap(), b"changed\n", "{path} {:?}", outcome.state.messages);
+        assert!(outcome.turn_ended, "{:?}", outcome.state.messages);
+        let child = rt.store.rebuild_task_snapshot(id).unwrap();
+        let cp = child.checkpoint.as_ref().expect("turn.end checkpoint");
+        assert_eq!(cp.summary, "delivery regression");
+        assert_eq!((child.accounted_delivery_sources.len(), child.delivery_version), (1, 1),
+            "{path} after exec_command + turn.end (accountedDeliverySources.len, deliveryVersion)");
+        let source = format!("self:{}", cp.checkpoint_id);
+        assert_eq!(child.accounted_delivery_sources, [source.clone()]);
+        let changes = &cp.compressed.as_ref().unwrap().file_changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, path);
+        let expected = format!("child:{id}:{source}");
+        let received = rt.store.rebuild_task_snapshot(&parent).unwrap();
+        assert_eq!(received.accounted_delivery_sources, [expected]);
+        assert_eq!(received.delivery_version, 1);
+        drop(rt);
+        let restarted = boot();
+        for before in [child, received] {
+            let after = restarted.get_task(&before.task_id).unwrap().snapshot;
+            assert_eq!(after.accounted_delivery_sources, before.accounted_delivery_sources);
+            assert_eq!(after.delivery_version, before.delivery_version);
+        }
+    }
+
+    async fn shell_delivery_two_files_case(command: &str, path: &str) {
+        use ha_operators::task_ops::TaskCreateInput;
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+        }
+        let root = Fixture(std::env::temp_dir().join(format!("ha-delivery-{}", uuid::Uuid::new_v4())));
+        fs::create_dir(&root.0).unwrap();
+        let ws = root.0.join("ws");
+        assert!(std::process::Command::new("git")
+            .args(["clone", "--shared", "--quiet", "--sparse", concat!(env!("CARGO_MANIFEST_DIR"), "/../..")])
+            .arg(&ws).status().unwrap().success());
+        assert_eq!(ws.join(path).exists(), path == "README.md");
+        let boot = || KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.join("data")), provider: Some("fake".into()), ..Default::default()
+        })), false);
+        let rt = boot();
+        let project = rt.create_workspace("delivery", ws.to_str().unwrap()).projects[0].id.clone();
+        let creator = ha_types::default_explicit_agent_for_project(&project);
+        let holder = ha_types::default_implicit_agent_for_project(&project);
+        let parent = rt.create_task(TaskCreateInput {
+            title: "delivery parent".into(), directive: "receive".into(),
+            project_id: Some(project.clone()), creator_id: Some("user".into()),
+            initial_owner: Some(creator.clone()), agent_key: Some(creator.clone()),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot.task_id;
+        let task = rt.create_task(TaskCreateInput {
+            title: "delivery child".into(), directive: "change source".into(),
+            project_id: Some(project), creator_id: Some(creator), parent_task_id: Some(parent.clone()),
+            initial_owner: Some(holder.clone()), agent_key: Some(holder.clone()),
+            workspace_cwd: Some(ws.display().to_string()), write_scope: vec![ws.display().to_string()],
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let id = &task.task_id;
+        assert_eq!((task.accounted_delivery_sources.len(), task.delivery_version), (0, 0));
+        let calls = vec![
+            ToolCall { call_id: "inline".into(), name: "exec_command".into(),
+                arguments: BTreeMap::from([("command".into(), json!(command))]) },
+            ToolCall { call_id: "end".into(), name: "turn.end".into(),
+                arguments: BTreeMap::from([("summary".into(), json!("delivery regression")),
+                    ("outcome".into(), json!("succeeded"))]) },
+        ];
+        let (_tx, mut rx) = watch::channel(false);
+        let outcome = rt.execute_turn_tools(id, &task, &holder, ConsoleAgentRole::Implicit, &ws,
+            &test_tool_policy(&["exec_command", "turn.end"]), calls, &json!({}), &mut rx,
+            TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
+                progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0 }
+        ).await;
+        assert_eq!(fs::read(ws.join(path)).unwrap(), b"changed\n", "{path} {:?}", outcome.state.messages);
+        assert_eq!(fs::read(ws.join("fresh.rs")).unwrap(), b"changed\n");
+        assert!(outcome.turn_ended, "{:?}", outcome.state.messages);
+        let child = rt.store.rebuild_task_snapshot(id).unwrap();
+        let cp = child.checkpoint.as_ref().expect("turn.end checkpoint");
+        assert_eq!(cp.summary, "delivery regression");
+        assert_eq!((child.accounted_delivery_sources.len(), child.delivery_version), (1, 1),
+            "{path} after exec_command + turn.end (accountedDeliverySources.len, deliveryVersion)");
+        let source = format!("self:{}", cp.checkpoint_id);
+        assert_eq!(child.accounted_delivery_sources, [source.clone()]);
+        let changes = &cp.compressed.as_ref().unwrap().file_changes;
+        assert_eq!(changes.len(), 2);
+        assert!(changes.iter().any(|c| c.path == path));
+        assert!(changes.iter().any(|c| c.path == "fresh.rs"));
+        let expected = format!("child:{id}:{source}");
+        let received = rt.store.rebuild_task_snapshot(&parent).unwrap();
+        assert_eq!(received.accounted_delivery_sources, [expected]);
+        assert_eq!(received.delivery_version, 1);
+        drop(rt);
+        let restarted = boot();
+        for before in [child, received] {
+            let after = restarted.get_task(&before.task_id).unwrap().snapshot;
+            assert_eq!(after.accounted_delivery_sources, before.accounted_delivery_sources);
+            assert_eq!(after.delivery_version, before.delivery_version);
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_two_files_same_command() {
+        shell_delivery_two_files_case("printf 'changed\\n' > README.md; printf 'changed\\n' > fresh.rs", "README.md").await;
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_tracked() {
+        shell_delivery_case("printf 'changed\\n' > README.md", "README.md").await;
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_untracked() {
+        shell_delivery_case("printf 'changed\\n' > fresh.rs", "fresh.rs").await;
     }
 
     fn test_tool_policy(allowed_names: &'static [&'static str]) -> TurnToolPolicy {

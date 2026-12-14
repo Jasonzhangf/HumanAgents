@@ -321,8 +321,8 @@ pub struct ToolSemantic {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_change: Option<FileChangeRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_changes: Vec<FileChangeRecord>,
     #[serde(default)]
     pub permission_blocked: bool,
     /// Capability the sandbox guard refused for this call, when the refusal is a capability

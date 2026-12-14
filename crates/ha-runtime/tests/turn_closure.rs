@@ -36,6 +36,30 @@ impl Drop for Root {
     }
 }
 
+/// Creates a task whose workspace is the given directory (the shared `create` helper
+/// pins every task to the runtime data root, which would mix journal writes with sources).
+fn create_in_workspace(
+    rt: &Arc<KernelRuntime>,
+    owner: &str,
+    workspace: &std::path::Path,
+    input: TaskCreateInput,
+) -> TaskSnapshot {
+    rt.create_task(
+        TaskCreateInput {
+            title: "Turn closure".into(),
+            directive: "Report the outcome".into(),
+            initial_owner: Some(owner.into()),
+            agent_key: Some(owner.into()),
+            workspace_cwd: Some(workspace.display().to_string()),
+            ..input
+        },
+        false,
+        CreateTrustLevel::Internal,
+    )
+    .unwrap()
+    .snapshot
+}
+
 fn create(rt: &Arc<KernelRuntime>, owner: &str, input: TaskCreateInput) -> TaskSnapshot {
     rt.create_task(
         TaskCreateInput {
@@ -787,8 +811,14 @@ async fn agy_cannot_close_unverified_engineering_work() {
     // Scope the CLI override to this exact test in a separate process.
     if std::env::var_os("HA_CLOSURE_CHILD").is_none() {
         let cli = root.0.join("agy");
+        // The fixture writes only where the task workspace opts in: a real edit must be
+        // observed by the runtime itself, never inferred from the reported path.
         fs::write(&cli, r#"#!/bin/sh
 cat >/dev/null
+if [ -f allow-write ]; then
+  mkdir -p src
+  printf 'changed\n' > src/change.rs
+fi
 echo '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"src/change.rs"}}}}'
 echo '{"event":"result","result":{"status":"SUCCESS","response":"AGY reply"}}'
 "#).unwrap();
@@ -815,7 +845,14 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"AGY reply"}}'
         .unwrap(),
     )
     .unwrap();
-    let approved = create(&rt, DEFAULT_CEO_AGENT_KEY, TaskCreateInput {
+    // The editing task owns a dedicated workspace so its real source change is not mixed
+    // with the runtime data root, and the negative task owns a clean one.
+    let write_ws = root.0.join("ws-write");
+    fs::create_dir_all(&write_ws).unwrap();
+    fs::write(write_ws.join("allow-write"), "").unwrap();
+    let quiet_ws = root.0.join("ws-quiet");
+    fs::create_dir_all(&quiet_ws).unwrap();
+    let approved = create_in_workspace(&rt, DEFAULT_CEO_AGENT_KEY, &write_ws, TaskCreateInput {
         provider_id: Some("fixture-agy".into()), task_kind: Some(TaskKind::Work), ..Default::default()
     });
     let id = &approved.task_id;
@@ -828,9 +865,26 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"AGY reply"}}'
     run(&rt, id).await;
     let edited = rt.store.rebuild_task_snapshot(id).unwrap();
     assert_eq!(edited.delivery_version, approved.delivery_version + 1);
+    let recorded = &edited.checkpoint.as_ref().unwrap().compressed.as_ref().unwrap().file_changes;
+    assert!(
+        recorded.iter().any(|fc| fc.path == "src/change.rs" && fc.added > 0),
+        "the real source edit must be recorded: {recorded:?}"
+    );
     assert_ne!(edited.stage, Some(TaskStage::Closed));
     assert_eq!(edited.checkpoint.as_ref().unwrap().outcome, "failed");
     assert!(rt.check_review_receipt_gate(id).is_err());
+    // Negative case: the CLI reports the same path hint but changes nothing, so no
+    // delivery source may be accounted and the version must not move.
+    let quiet = create_in_workspace(&rt, DEFAULT_CEO_AGENT_KEY, &quiet_ws, TaskCreateInput {
+        provider_id: Some("fixture-agy".into()), task_kind: Some(TaskKind::Work), ..Default::default()
+    });
+    run(&rt, &quiet.task_id).await;
+    let unchanged = rt.store.rebuild_task_snapshot(&quiet.task_id).unwrap();
+    assert_eq!(
+        (unchanged.accounted_delivery_sources.len(), unchanged.delivery_version),
+        (0, 0),
+        "a path hint without a real change must never be accounted as a delivery source"
+    );
     // Replay the reopen event without dispatching another editing CLI turn.
     rt.store.append(&rt.store.journal_path(id), "task.reopened",
         [("reopenedBy".into(), json!(DEFAULT_CEO_AGENT_KEY))].into()).unwrap();

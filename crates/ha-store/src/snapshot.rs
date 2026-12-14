@@ -724,7 +724,14 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .unwrap_or(&ckpt.summary)
             .to_string();
     }
-    if ckpt.compressed.as_ref().is_some_and(|c| !c.file_changes.is_empty()) {
+    // A checkpoint accounts a delivery source only when it carries a real, non-excluded change.
+    // Zero-delta records (path hints without proven edits) never move `delivery_version`.
+    if ckpt.compressed.as_ref().is_some_and(|c| {
+        c.file_changes.iter().any(|fc| {
+            (fc.added > 0 || fc.removed > 0)
+                && ha_types::delivery_path_included(std::path::Path::new(&fc.path))
+        })
+    }) {
         record_accounted_delivery_source(s, &format!("self:{}", ckpt.checkpoint_id));
     }
     s.resume_checkpoint_id = Some(ckpt.checkpoint_id.clone());
