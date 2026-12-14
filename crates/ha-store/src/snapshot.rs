@@ -663,9 +663,10 @@ fn checkpoint_effect(s: &TaskSnapshot, result: Option<TaskStatus>) -> Checkpoint
 #[derive(Clone, Copy)]
 enum DeliverySourcePolicy { Legacy, Verified, Unknown }
 // @table:decisions object=DeliverySourcePolicy module=ha_store
-const DELIVERY_SOURCE_POLICIES: &[(Option<u64>, DeliverySourcePolicy)] = &[
-    (None, DeliverySourcePolicy::Legacy),
-    (Some(1), DeliverySourcePolicy::Verified),
+const DELIVERY_SOURCE_POLICIES: &[(ha_types::DeliveryPolicyVersion, DeliverySourcePolicy)] = &[
+    (ha_types::DeliveryPolicyVersion::Missing, DeliverySourcePolicy::Legacy),
+    (ha_types::DeliveryPolicyVersion::Current, DeliverySourcePolicy::Verified),
+    (ha_types::DeliveryPolicyVersion::Invalid, DeliverySourcePolicy::Unknown),
 ];
 
 fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -732,19 +733,13 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .unwrap_or(&ckpt.summary)
             .to_string();
     }
-    // Missing version denotes an old journal; it must keep the original rule.
-    let policy = match d.get("deliverySourcePolicyVersion") {
-        None => DeliverySourcePolicy::Legacy,
-        Some(value) => {
-            let version = value.as_u64();
-            let rows = appsdk_table_engine::decide(
-                DELIVERY_SOURCE_POLICIES, appsdk_table_engine::Mode::Unique,
-                |(key, _)| key.is_some() && *key == version,
-                |(_, policy)| Ok(*policy),
-            ).expect("delivery source policy table must be unambiguous");
-            rows.first().copied().unwrap_or(DeliverySourcePolicy::Unknown)
-        }
-    };
+    use ha_types::DeliveryPolicyVersion;
+    let version = DeliveryPolicyVersion::decode(d.get(DeliveryPolicyVersion::KEY));
+    let policy = appsdk_table_engine::decide(
+        DELIVERY_SOURCE_POLICIES, appsdk_table_engine::Mode::Unique,
+        |(key, _)| *key == version,
+        |(_, policy)| Ok(*policy),
+    ).expect("every delivery policy version has exactly one row")[0];
     let has_source = ckpt.compressed.as_ref().is_some_and(|c| match policy {
         DeliverySourcePolicy::Legacy => !c.file_changes.is_empty(),
         DeliverySourcePolicy::Verified => c.file_changes.iter().any(|fc| {
@@ -961,6 +956,12 @@ mod reducer_tests {
         let hint = checkpoint("hint", serde_json::json!({"path":"src/file", "added":0,"removed":0}));
         let changed = checkpoint("changed", serde_json::json!({"path":"src/file", "added":0,"removed":0,
             "byteEvidence":{"beforeSha256":"a".repeat(64), "afterSha256":"b".repeat(64)}}));
+        for (i, version) in [serde_json::json!(2), Value::Null, serde_json::json!("1"), serde_json::json!({})].into_iter().enumerate() {
+            let mut invalid = changed.clone();
+            invalid.insert("deliverySourcePolicyVersion".into(), version);
+            invalid.insert("checkpointId".into(), serde_json::json!(format!("invalid-{i}")));
+            store.append(&path, "checkpoint", invalid).unwrap();
+        }
         store.append(&path, "checkpoint", hint).unwrap();
         store.append(&path, "checkpoint", changed.clone()).unwrap();
         store.append(&path, "checkpoint", changed).unwrap();

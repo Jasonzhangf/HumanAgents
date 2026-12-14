@@ -1060,6 +1060,25 @@ mod tests {
     }
 
     async fn shell_delivery_case(command: &str, path: &str, before: Option<&str>, expected_bytes: &[u8]) {
+        delivery_tool_case(ToolCall { call_id: "inline".into(), name: "exec_command".into(),
+            arguments: BTreeMap::from([("command".into(), json!(command))]) }, path, before, expected_bytes, true).await;
+    }
+
+    #[tokio::test]
+    async fn delivery_unregistered_write_stays_local() {
+        for (path, initial, content) in [("empty", Some(""), ""), ("target/excluded", None, "excluded")] {
+            delivery_tool_case(ToolCall { call_id: "write".into(), name: "write_file".into(),
+                arguments: BTreeMap::from([("path".into(), json!(path)), ("content".into(), json!(content))]) },
+                path, initial, content.as_bytes(), false).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_failed_process() {
+        shell_delivery_case("printf changed > failed.txt; exit 7", "failed.txt", None, b"changed").await;
+    }
+
+    async fn delivery_tool_case(call: ToolCall, path: &str, before: Option<&str>, expected_bytes: &[u8], registered: bool) {
         use ha_operators::task_ops::TaskCreateInput;
         struct Fixture(PathBuf);
         impl Drop for Fixture {
@@ -1067,7 +1086,8 @@ mod tests {
         }
         let root = Fixture(std::env::temp_dir().join(format!("ha-delivery-{}", uuid::Uuid::new_v4())));
         fs::create_dir(&root.0).unwrap();
-        let ws = root.0.join("ws");
+        let workspace = Fixture(std::env::current_dir().unwrap().join(format!("ha-ws-{}", uuid::Uuid::new_v4())));
+        let ws = workspace.0.clone();
         assert!(std::process::Command::new("git")
             .args(["clone", "--shared", "--quiet", "--sparse", concat!(env!("CARGO_MANIFEST_DIR"), "/../..")])
             .arg(&ws).status().unwrap().success());
@@ -1096,34 +1116,41 @@ mod tests {
         let id = &task.task_id;
         assert_eq!((task.accounted_delivery_sources.len(), task.delivery_version), (0, 0));
         let calls = vec![
-            ToolCall { call_id: "inline".into(), name: "exec_command".into(),
-                arguments: BTreeMap::from([("command".into(), json!(command))]) },
+            call,
             ToolCall { call_id: "end".into(), name: "turn.end".into(),
                 arguments: BTreeMap::from([("summary".into(), json!("delivery regression")),
                     ("outcome".into(), json!("succeeded"))]) },
         ];
         let (_tx, mut rx) = watch::channel(false);
         let outcome = rt.execute_turn_tools(id, &task, &holder, ConsoleAgentRole::Implicit, &ws,
-            &test_tool_policy(&["exec_command", "turn.end"]), calls, &json!({}), &mut rx,
+            &test_tool_policy(&["exec_command", "write_file", "turn.end"]), calls, &json!({}), &mut rx,
             TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
                 progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0 }
         ).await;
-        assert_eq!(fs::read(ws.join(path)).unwrap(), expected_bytes, "{path} {:?}", outcome.state.messages);
+        assert!(outcome.state.messages[0].content.contains(if path == "failed.txt" { "exit code 7" } else { "ok=true" }), "{:?}", outcome.state.messages);
+        assert_eq!(fs::read(ws.join(path)).unwrap_or_else(|e| panic!("{path}: {e} {:?}", outcome.state.messages)), expected_bytes, "{path} {:?}", outcome.state.messages);
         assert!(outcome.turn_ended, "{:?}", outcome.state.messages);
         let child = rt.store.rebuild_task_snapshot(id).unwrap();
         let cp = child.checkpoint.as_ref().expect("turn.end checkpoint");
         assert_eq!(cp.summary, "delivery regression");
-        assert_eq!((child.accounted_delivery_sources.len(), child.delivery_version), (1, 1),
-            "{path} after exec_command + turn.end (accountedDeliverySources.len, deliveryVersion)");
-        let source = format!("self:{}", cp.checkpoint_id);
-        assert_eq!(child.accounted_delivery_sources, [source.clone()]);
-        let changes = &cp.compressed.as_ref().unwrap().file_changes;
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].path, path);
-        let expected = format!("child:{id}:{source}");
         let received = rt.store.rebuild_task_snapshot(&parent).unwrap();
-        assert_eq!(received.accounted_delivery_sources, [expected]);
-        assert_eq!(received.delivery_version, 1);
+        if registered {
+            assert_eq!((child.accounted_delivery_sources.len(), child.delivery_version), (1, 1),
+                "{path} after exec_command + turn.end (accountedDeliverySources.len, deliveryVersion)");
+            let source = format!("self:{}", cp.checkpoint_id);
+            assert_eq!(child.accounted_delivery_sources, [source.clone()]);
+            let changes = &cp.compressed.as_ref().unwrap().file_changes;
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].path, path);
+            let expected = format!("child:{id}:{source}");
+            assert_eq!(received.accounted_delivery_sources, [expected]);
+            assert_eq!(received.delivery_version, 1);
+        } else {
+            for snapshot in [&child, &received] {
+                assert_eq!(snapshot.delivery_version, 0, "{path}: {:?}", snapshot.accounted_delivery_sources);
+                assert!(snapshot.accounted_delivery_sources.is_empty());
+            }
+        }
         drop(rt);
         let restarted = boot();
         for before in [child, received] {

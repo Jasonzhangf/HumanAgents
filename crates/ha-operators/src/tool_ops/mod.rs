@@ -78,15 +78,32 @@ const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
     ci_spec("code.query", "query", Some(("--symbol", &["symbol", "query"])), &[("--scope", "scope"), ("--file", "file")], &[("--max-depth", "maxDepth"), ("--limit", "limit")], IncludeTextFlag::UnlessFalse),
 ];
 
-fn kill_process_group(pid: Option<u32>) {
-    #[cfg(unix)]
-    if let Some(pgid) = pid {
-        let _ = std::process::Command::new("/bin/kill")
-            .args(["-KILL", &format!("-{pgid}")])
-            .output();
+#[cfg(unix)]
+async fn stop_process_group(child: &mut tokio::process::Child, pid: Option<u32>) -> Result<(), String> {
+    let pid = pid.ok_or_else(|| "process group ID unavailable".to_string())?;
+    let output = Command::new("/bin/kill").args(["-KILL", "--", &format!("-{pid}")])
+        .output().await.map_err(|e| format!("signal process group {pid}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("signal process group {pid}: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
-    #[cfg(not(unix))]
-    let _ = pid;
+    child.wait().await.map_err(|e| format!("wait for shell {pid}: {e}"))?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let output = Command::new("/bin/ps").args(["-axo", "pgid="]).output().await
+            .map_err(|e| format!("inspect process group {pid}: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("inspect process group {pid}: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        let lines = std::str::from_utf8(&output.stdout).map_err(|e| format!("inspect process group {pid}: {e}"))?;
+        if !lines.lines().any(|line| line.trim() == pid.to_string()) { return Ok(()); }
+        if tokio::time::Instant::now() >= deadline { return Err(format!("process group {pid} still exists after termination")); }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(not(unix))]
+async fn stop_process_group(_child: &mut tokio::process::Child, _pid: Option<u32>) -> Result<(), String> {
+    Err("cannot verify subprocess group termination on this platform".into())
 }
 
 /// Pure tool execution operator for filesystem, shell (with Turbo guard), and in-process Rust code-intel.
@@ -129,7 +146,7 @@ pub async fn run_tool_operator_with_cancel(
                     if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
                         return denied_result(call, &format!("safety guard blocked file write: {reason}"));
                     }
-                    let before = match fs::read_to_string(&p) {
+                    let before = match fs::read(&p) {
                         Ok(text) => Some(text),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                         Err(e) => return io_failure(call, &format!("read {}", p.display()), e),
@@ -139,10 +156,7 @@ pub async fn run_tool_operator_with_cancel(
                             return io_failure(call, &format!("create {}", parent.display()), e);
                         }
                     }
-                    let mut fc = build_line_diff(path_arg, before.as_deref().unwrap_or(""), content);
-                    if before.as_deref() != Some(content) {
-                        fc.byte_evidence = Some(shell_snapshot::byte_change_evidence(before.as_deref().map(str::as_bytes), Some(content.as_bytes())));
-                    }
+                    let fc = shell_snapshot::byte_record(path_arg, before.as_deref(), Some(content.as_bytes()));
                     if let Err(e) = fs::write(&p, content) {
                         return io_failure(call, &format!("write {}", p.display()), e);
                     }
@@ -268,10 +282,10 @@ pub async fn run_tool_operator_with_cancel(
                 #[cfg(target_os = "macos")]
                 {
                     if Path::new("/usr/bin/sandbox-exec").exists() {
-                        let profile = fs_sandbox::build_macos_write_scope_seatbelt_profile(
+                        let profile = match fs_sandbox::build_macos_write_scope_seatbelt_profile(
                             ctx.workspace_root,
                             ctx.sandbox,
-                        );
+                        ) { Ok(profile) => profile, Err(e) => return fail_result(call, &e) };
                         let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
                         sb_cmd.arg("-p").arg(profile).arg("/bin/bash").arg("-lc").arg(cmd);
                         sb_cmd
@@ -299,64 +313,70 @@ pub async fn run_tool_operator_with_cancel(
                 cmd_builder.process_group(0);
             }
             match cmd_builder.spawn() {
-                Ok(child) => {
+                Ok(mut child) => {
+                    use tokio::io::AsyncReadExt;
                     let child_pid = child.id();
-                    let wait_fut = async {
-                        match tokio::time::timeout(
-                            Duration::from_millis(effective_timeout_ms),
-                            child.wait_with_output(),
-                        )
-                        .await
-                        {
-                            Ok(Ok(out)) => Ok(out),
-                            Ok(Err(e)) => Err(format!("shell wait failed: {e}")),
-                            Err(_) => {
-                                kill_process_group(child_pid);
-                                Err(format!(
-                                    "shell timed out after {effective_timeout_ms}ms (default {DEFAULT_SHELL_TIMEOUT_MS}ms / 3m; pass timeoutMs or timeoutSecs if a longer command is genuinely needed)"
-                                ))
-                            }
-                        }
+                    let stdout = child.stdout.take();
+                    let stderr = child.stderr.take();
+                    let read_pipe = |pipe: Option<tokio::process::ChildStdout>| async move {
+                        let mut bytes = Vec::new();
+                        if let Some(mut pipe) = pipe { pipe.read_to_end(&mut bytes).await.map_err(|e| e.to_string())?; }
+                        Ok::<_, String>(bytes)
                     };
-                    let outcome = if let Some(ref mut rx) = abort_rx {
-                        tokio::select! {
-                            biased;
-                            _ = async {
-                                while !*rx.borrow() {
-                                    if rx.changed().await.is_err() {
-                                        std::future::pending::<()>().await;
-                                    }
-                                }
-                            } => {
-                                kill_process_group(child_pid);
-                                Err("shell cancelled: task aborted".to_string())
+                    let mut stdout = tokio::spawn(read_pipe(stdout));
+                    let mut stderr = tokio::spawn(async move {
+                        let mut bytes = Vec::new();
+                        if let Some(mut pipe) = stderr { pipe.read_to_end(&mut bytes).await.map_err(|e| e.to_string())?; }
+                        Ok::<_, String>(bytes)
+                    });
+                    let cancellation = async {
+                        if let Some(rx) = abort_rx.as_mut() {
+                            while !*rx.borrow() {
+                                if rx.changed().await.is_err() { std::future::pending::<()>().await; }
                             }
-                            res = wait_fut => res,
-                        }
-                    } else {
-                        wait_fut.await
+                        } else { std::future::pending::<()>().await; }
+                    };
+                    let outcome = tokio::select! {
+                        biased;
+                        _ = cancellation => Err("shell cancelled: task aborted".to_string()),
+                        _ = tokio::time::sleep(Duration::from_millis(effective_timeout_ms)) => Err(format!(
+                            "shell timed out after {effective_timeout_ms}ms (default {DEFAULT_SHELL_TIMEOUT_MS}ms / 3m; pass timeoutMs or timeoutSecs if a longer command is genuinely needed)")),
+                        res = async {
+                            let status = child.wait().await.map_err(|e| format!("shell wait failed: {e}"))?;
+                            let stdout = (&mut stdout).await.map_err(|e| format!("shell stdout task failed: {e}"))?
+                                .map_err(|e| format!("shell stdout read failed: {e}"))?;
+                            let stderr = (&mut stderr).await.map_err(|e| format!("shell stderr task failed: {e}"))?
+                                .map_err(|e| format!("shell stderr read failed: {e}"))?;
+                            Ok::<_, String>((status, stdout, stderr))
+                        } => res,
                     };
                     match outcome {
-                        Ok(out) => {
-                            let stdout = String::from_utf8_lossy(&out.stdout);
-                            let stderr = String::from_utf8_lossy(&out.stderr);
-                            let combined = format!("{stdout}{stderr}").trim().to_string();
-                            if out.status.success() {
-                                let after = match shell_snapshot::snapshot_ctx(ctx) {
-                                    Ok(s) => s,
-                                    Err(e) => return fail_result(call, &e),
-                                };
-                                file_changes = match shell_snapshot::diff_snapshots(&before, &after) {
-                                    Ok(changes) => changes,
-                                    Err(e) => return fail_result(call, &e),
-                                };
-                                Ok(if combined.is_empty() { "(no output)".into() } else { combined })
-                            } else {
-                                let code = out.status.code().unwrap_or(-1);
-                                Err(format!("Command failed (exit code {code}):\n{combined}"))
-                            }
+                        Ok((status, stdout, stderr)) => {
+                            let combined = format!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr)).trim().to_string();
+                            let process_error = (!status.success()).then(|| format!("Command failed (exit code {}):\n{combined}", status.code().unwrap_or(-1)));
+                            file_changes = match shell_snapshot::snapshot_ctx(ctx)
+                                .and_then(|after| shell_snapshot::diff_snapshots(&before, &after)) {
+                                Ok(changes) => changes,
+                                Err(e) => return fail_result(call, &match process_error {
+                                    Some(reason) => format!("{reason}\nFile evidence collection failed: {e}"),
+                                    None => format!("File evidence collection failed: {e}"),
+                                }),
+                            };
+                            match process_error { Some(reason) => Err(reason), None => Ok(if combined.is_empty() { "(no output)".into() } else { combined }) }
                         }
-                        Err(e) => Err(e),
+                        Err(reason) => {
+                            stdout.abort();
+                            stderr.abort();
+                            let stopped = stop_process_group(&mut child, child_pid).await;
+                            // A vanished process group never proves that descendants which left
+                            // the group have stopped, so observed differences stay unregistered
+                            // and the uncertainty is reported together with the original error.
+                            let detail = match stopped {
+                                Ok(()) => "process group confirmed gone; descendant termination not provable".to_string(),
+                                Err(e) => format!("process termination not confirmed: {e}"),
+                            };
+                            Err(format!("{reason}\nFile changes unregistered (uncertain stop): {detail}"))
+                        }
                     }
                 }
                 Err(e) => return io_failure(call, "shell spawn failed", e),
@@ -474,7 +494,11 @@ pub async fn run_tool_operator_with_cancel(
                 }),
             }
         }
-        Err(err) => fail_result(call, &err),
+        Err(err) => {
+            let mut failed = fail_result(call, &err);
+            if let Some(semantic) = failed.semantic.as_mut() { semantic.file_changes = file_changes; }
+            failed
+        },
     }
 }
 

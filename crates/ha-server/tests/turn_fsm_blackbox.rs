@@ -111,12 +111,13 @@ async fn spawn_live_test_server(
     fs::create_dir_all(&ws_dir).unwrap();
     fs::write(ui_dir.join("index.html"), "<!doctype html><title>HA</title>").unwrap();
 
-    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+    let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("responses".into()),
         model: Some("mock-gpt-fsm".into()),
         ..Default::default()
     }));
+    cfg.agent_cwd = ws_dir;
     let rt = KernelRuntime::new(cfg, false);
     let app = build_router(Arc::clone(&rt), ui_dir);
 
@@ -867,4 +868,33 @@ async fn blackbox_table_engine_gates_archive_stop_and_steer_across_live_and_term
     srv_handle.abort();
     mock_handle.abort();
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn blackbox_shell_delivery_registers_multiple_files() {
+    let (mock_url, _captured, mock_handle) = spawn_mock_llm(vec![
+        resp_tool_call("shell-delivery", "exec_command", json!({"command":"printf one > first.rs; printf two > second.rs"})),
+        resp_tool_call("end-delivery", "task__close", json!({"outcome":"succeeded", "summary":"done"})),
+    ]).await;
+    let (base, rt, dir, srv_handle) = spawn_live_test_server(&mock_url).await;
+    let ws = dir.join("workspace");
+    let project = rt.create_workspace("http-delivery", ws.to_str().unwrap()).projects[0].id.clone();
+    let client = reqwest::Client::new();
+    let response = client.post(format!("{base}/api/tasks")).json(&json!({
+        "title":"shell delivery", "directive":"write two files", "agentKey":format!("{project}:explicit"), "projectId":project
+    })).send().await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    let body: Value = response.json().await.unwrap();
+    let id = body["taskId"].as_str().unwrap();
+    let projected = await_task_status(&client, &base, id, &["succeeded", "failed", "stopped"], Duration::from_secs(10)).await;
+    assert_eq!(fs::read(ws.join("first.rs")).unwrap_or_else(|e| panic!("{e}: {projected}")), b"one");
+    assert_eq!(fs::read(ws.join("second.rs")).unwrap(), b"two");
+    assert_eq!(projected["task"]["deliveryVersion"], 1);
+    let snapshot = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert_eq!(snapshot.accounted_delivery_sources.len(), 1);
+    assert_eq!(snapshot.checkpoint.unwrap().compressed.unwrap().file_changes.len(), 2);
+    srv_handle.abort(); mock_handle.abort();
+    assert!(srv_handle.await.unwrap_err().is_cancelled());
+    assert!(mock_handle.await.unwrap_err().is_cancelled());
+    drop(rt); fs::remove_dir_all(dir).unwrap();
 }

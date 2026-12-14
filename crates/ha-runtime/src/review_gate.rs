@@ -949,24 +949,6 @@ impl KernelRuntime {
                     push_unique(&mut candidate_sources, src.clone());
                 }
             }
-            for ckpt in &effective_snap.checkpoints {
-                if ckpt
-                    .compressed
-                    .as_ref()
-                    .is_some_and(|cm| !cm.file_changes.is_empty())
-                {
-                    push_unique(
-                        &mut candidate_sources,
-                        format!("child:{task_id}:self:{}", ckpt.checkpoint_id),
-                    );
-                }
-            }
-            if candidate_sources.is_empty() && effective_snap.delivery_version > 0 {
-                push_unique(
-                    &mut candidate_sources,
-                    format!("child:{task_id}:ver:{}", effective_snap.delivery_version),
-                );
-            }
             if !candidate_sources.is_empty() {
                 if let Some(parent_tid) = effective_snap
                     .parent_task_id

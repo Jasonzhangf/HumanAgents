@@ -146,7 +146,7 @@ fn commit_with_outcomes(
         ));
     };
     let mut btree: BTreeMap<String, Value> = map.into_iter().collect();
-    btree.insert("deliverySourcePolicyVersion".into(), Value::from(1));
+    btree.insert(ha_types::DeliveryPolicyVersion::KEY.into(), Value::from(ha_types::DeliveryPolicyVersion::CURRENT));
     store.append(&store.journal_path(task_id), "checkpoint", btree)?;
     Ok(ckpt)
 }

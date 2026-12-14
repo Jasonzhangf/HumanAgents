@@ -80,3 +80,24 @@ mod tests {
         }
     }
 }
+
+/// Wire format of the checkpoint delivery policy. Only absent keys predate versioning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryPolicyVersion {
+    Missing,
+    Current,
+    Invalid,
+}
+
+impl DeliveryPolicyVersion {
+    pub const KEY: &'static str = "deliverySourcePolicyVersion";
+    pub const CURRENT: u64 = 1;
+
+    pub fn decode(value: Option<&serde_json::Value>) -> Self {
+        match value {
+            None => Self::Missing,
+            Some(v) if v.as_u64() == Some(Self::CURRENT) => Self::Current,
+            Some(_) => Self::Invalid,
+        }
+    }
+}
