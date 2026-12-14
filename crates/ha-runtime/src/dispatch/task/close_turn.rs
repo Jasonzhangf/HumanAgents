@@ -299,17 +299,30 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
         .parent_task_id
         .as_deref()
         .filter(|id| !id.trim().is_empty());
-    let reviewed_delivery_version = ctx
+    let reviewer_events = ctx
         .rt
         .store
-        .replay(&ctx.rt.store.journal_path(ctx.task_id))
-        .into_iter()
-        .find(|event| event.kind == "task.created")
+        .replay(&ctx.rt.store.journal_path(ctx.task_id));
+    let reviewed_delivery_version = reviewer_events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "review.round_bound")
         .and_then(|event| {
             event
                 .data
                 .get("reviewedDeliveryVersion")
                 .and_then(Value::as_u64)
+        })
+        .or_else(|| {
+            reviewer_events
+                .iter()
+                .find(|event| event.kind == "task.created")
+                .and_then(|event| {
+                    event
+                        .data
+                        .get("reviewedDeliveryVersion")
+                        .and_then(Value::as_u64)
+                })
         })
         .ok_or_else(|| {
             ha_operators::fsm::format_agent_error(
@@ -507,6 +520,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     );
     let mut review_breaker_escalated = false;
     let mut actual_returned_to: Option<String> = None;
+    let mut peer_handoff_receipt: Option<Value> = None;
+    let parsed_turn_delivery_outcome = parse_delivery_outcome(ctx.args.trimmed("deliveryOutcome"))?;
     let has_inflight = ctx.rt.has_inflight_delegations(ctx.task_id);
     let effect = TurnEndEffect::resolve(
         should_rollback, has_inflight, holder_turn_policy.self_closes_on_turn_end,
@@ -658,7 +673,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 ))?;
             return Ok::<_, String>(authorized);
         }
-        if let Some(parsed) = parse_delivery_outcome(ctx.args.trimmed("deliveryOutcome"))? {
+        if let Some(parsed) = parsed_turn_delivery_outcome {
             let mut upd = BTreeMap::new();
             upd.insert("deliveryOutcome".into(), Value::String(parsed.as_str().to_string()));
             journal.append(&journal.journal_path(ctx.task_id), "task.updated", upd)
@@ -754,6 +769,15 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ctx.rt
                 .wake_dependency_dependents(ctx.task_id)
                 .map_err(operation_error)?;
+            peer_handoff_receipt = execute_hybrid_board_peer_handoff(
+                ctx,
+                &committed,
+                &outcome,
+                parsed_turn_delivery_outcome.or(committed.delivery_outcome),
+                explicit_verdict.as_deref(),
+                verified_review_report_path.as_deref(),
+                &user_summary,
+            )?;
             // Execution authority has been returned. Ticket disposition belongs
             // to the ticket lifecycle and is independent of this turn's outcome.
         }
@@ -790,7 +814,307 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "returnedToCreator": returned_to,
         "deliveryEventId": delivery_event_id,
         "deliveryVersion": delivery_version,
+        "peerHandoff": peer_handoff_receipt,
     }))
+}
+
+/// Evaluates `HYBRID_BOARD_HANDOFF_TABLE` (`appsdk_table_engine::find_rule`) on subagent `turn.end`
+/// to route `Worker -> Reviewer` and `Reviewer(rejected) -> Worker` directly on the Swarm Board
+/// without waking the Leader (`Implicit`) unless `verdict="ok"`, 2-round breaker trips, blocker,
+/// or no bound peer exists.
+fn execute_hybrid_board_peer_handoff(
+    ctx: &KernelToolCtx<'_>,
+    committed: &ha_types::TaskSnapshot,
+    outcome: &str,
+    effective_delivery_outcome: Option<ha_types::DeliveryOutcome>,
+    explicit_verdict: Option<&str>,
+    verified_report_path: Option<&str>,
+    summary: &str,
+) -> Result<Option<Value>, String> {
+    use ha_operators::project_center_op::{
+        evaluate_hybrid_board_handoff, HybridBoardHandoffAction, HybridBoardHandoffFacts,
+        HybridHandoffActorRole, HybridReviewVerdict,
+    };
+
+    let actor_role = HybridHandoffActorRole::from_subagent_role(committed.subagent_role);
+    if actor_role == HybridHandoffActorRole::Other {
+        return Ok(None);
+    }
+
+    let parent_tid = committed
+        .parent_task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let parent_is_open = parent_tid
+        .and_then(|pid| ctx.rt.read_state().tasks.get(pid).cloned())
+        .map(|p| !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal())
+        .unwrap_or(false);
+
+    let (bound_peer_reviewer, bound_peer_worker) = {
+        let st = ctx.rt.read_state();
+        let peer_reviewer = if actor_role == HybridHandoffActorRole::Worker && parent_is_open {
+            let mut candidates: Vec<&ha_types::TaskSnapshot> = st
+                .tasks
+                .values()
+                .filter(|cand| {
+                    cand.task_id != committed.task_id
+                        && !cand.archived
+                        && cand.subagent_role == Some(ha_types::SubagentRole::Reviewer)
+                        && !matches!(
+                            cand.status,
+                            ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
+                        )
+                        && (cand.depends_on.iter().any(|d| d == &committed.task_id)
+                            || (parent_tid.is_some()
+                                && cand.parent_task_id.as_deref() == parent_tid))
+                })
+                .collect();
+            candidates.sort_by(|a, b| {
+                let a_dep = a.depends_on.iter().any(|d| d == &committed.task_id);
+                let b_dep = b.depends_on.iter().any(|d| d == &committed.task_id);
+                b_dep
+                    .cmp(&a_dep)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+            candidates.first().map(|c| c.task_id.clone())
+        } else {
+            None
+        };
+
+        let peer_worker = if actor_role == HybridHandoffActorRole::Reviewer && parent_is_open {
+            let mut candidates: Vec<&ha_types::TaskSnapshot> = st
+                .tasks
+                .values()
+                .filter(|cand| {
+                    cand.task_id != committed.task_id
+                        && !cand.archived
+                        && cand.subagent_role == Some(ha_types::SubagentRole::Worker)
+                        && !matches!(
+                            cand.status,
+                            ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
+                        )
+                        && (committed.depends_on.iter().any(|d| d == &cand.task_id)
+                            || (parent_tid.is_some()
+                                && cand.parent_task_id.as_deref() == parent_tid))
+                })
+                .collect();
+            candidates.sort_by(|a, b| {
+                let a_dep = committed.depends_on.iter().any(|d| d == &a.task_id);
+                let b_dep = committed.depends_on.iter().any(|d| d == &b.task_id);
+                b_dep
+                    .cmp(&a_dep)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+            candidates.first().map(|c| c.task_id.clone())
+        } else {
+            None
+        };
+
+        (peer_reviewer, peer_worker)
+    };
+
+    let rejection_breaker_tripped = if actor_role == HybridHandoffActorRole::Reviewer {
+        parent_tid
+            .and_then(|pid| ctx.rt.store.rebuild_task_snapshot(pid))
+            .map(|parent| {
+                ha_operators::review_op::summarize_valid_review_round(
+                    &parent.review_receipts,
+                    Some(parent.task_id.as_str()),
+                )
+                .valid_rejection_count
+                    >= ha_types::MAX_REVIEW_REJECT_ROUNDS
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let action = evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
+        actor_role,
+        outcome_succeeded: outcome == "succeeded",
+        delivery_outcome_pending_review: effective_delivery_outcome
+            == Some(ha_types::DeliveryOutcome::ExecutedPendingReview),
+        review_verdict: HybridReviewVerdict::from_opt(explicit_verdict),
+        has_bound_peer_reviewer: bound_peer_reviewer.is_some(),
+        has_bound_peer_worker: bound_peer_worker.is_some(),
+        rejection_breaker_tripped,
+    })?;
+
+    let delivery_event_id = committed
+        .checkpoint
+        .as_ref()
+        .map(|c| c.checkpoint_id.as_str())
+        .unwrap_or("");
+
+    let reopen_peer_if_closed = |target_tid: &str, reason: &str| -> Result<(), String> {
+        let needs_reopen = ctx
+            .rt
+            .store
+            .rebuild_task_snapshot(target_tid)
+            .map(|s| s.stage == Some(TaskStage::Closed) || s.status.is_terminal())
+            .unwrap_or(false);
+        if needs_reopen {
+            let mut reopen_data = BTreeMap::new();
+            reopen_data.insert("reason".into(), Value::String(reason.to_string()));
+            reopen_data.insert("reopenedBy".into(), Value::String(ctx.holder.to_string()));
+            ctx.rt
+                .store
+                .append(
+                    &ctx.rt.store.journal_path(target_tid),
+                    "task.reopened",
+                    reopen_data,
+                )
+                .map_err(|e| e.to_string())?;
+            if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
+                ctx.rt.cache_task_snapshot(target_tid, rebuilt);
+            }
+        }
+        Ok(())
+    };
+
+    match action {
+        HybridBoardHandoffAction::WakeReviewerPeer => {
+            let target_tid = bound_peer_reviewer.ok_or_else(|| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::OperationFailed,
+                    "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeReviewerPeer 但缺少绑定 Reviewer taskId",
+                )
+            })?;
+            reopen_peer_if_closed(&target_tid, "hybrid_peer_handoff_to_reviewer")?;
+            if let Some(pid) = parent_tid {
+                if let Some(parent_snap) = ctx.rt.store.rebuild_task_snapshot(pid) {
+                    let mut bound = BTreeMap::new();
+                    bound.insert(
+                        "reviewedDeliveryVersion".into(),
+                        Value::from(parent_snap.delivery_version),
+                    );
+                    bound.insert("fromWorkerTaskId".into(), Value::String(committed.task_id.clone()));
+                    ctx.rt
+                        .store
+                        .append(
+                            &ctx.rt.store.journal_path(&target_tid),
+                            "review.round_bound",
+                            bound,
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            let peer_ev_id = format!("peer-handoff:{}:to:{target_tid}", delivery_event_id);
+            let msg = format!(
+                "[Swarm Board Peer Handoff · @reviewer]\nWorker 任务「{}」（{}）已提交待审查交付（executed_pending_review）。\n提交摘要：{}\n请独立复核并调用 review.write_report + turn.end(verdict=\"ok\"|\"rejected\", reportPath=\"...\")。",
+                committed.title, committed.task_id, summary
+            );
+            ctx.rt
+                .wake_task_with_correlated_input(
+                    &target_tid,
+                    &msg,
+                    "hybrid_peer_handoff_to_reviewer",
+                    Some("收到 Worker 提交，开始独立审查"),
+                    "comm_send",
+                    Some(&peer_ev_id),
+                )
+                .map_err(|e| e.to_string())?;
+            let mut ev = BTreeMap::new();
+            ev.insert("action".into(), Value::String(action.as_str().into()));
+            ev.insert("targetTaskId".into(), Value::String(target_tid.clone()));
+            ev.insert("targetRole".into(), Value::String("reviewer".into()));
+            ev.insert("deliveryEventId".into(), Value::String(delivery_event_id.into()));
+            ev.insert("wokeLeader".into(), Value::Bool(false));
+            ctx.rt
+                .store
+                .append(&ctx.rt.store.journal_path(ctx.task_id), "board.peer_handoff", ev)
+                .map_err(|e| e.to_string())?;
+            ctx.rt.record_dispatch_event(
+                ctx.task_id,
+                parent_tid,
+                committed.ticket_id.as_deref(),
+                ctx.holder,
+                Some(&target_tid),
+                Some(ha_types::SubagentRole::Reviewer),
+                committed.task_kind,
+                "board.peer_handoff",
+                action.as_str(),
+                None,
+                Some(summary),
+            );
+            Ok(Some(json!({
+                "action": action.as_str(),
+                "targetTaskId": target_tid,
+                "targetRole": "reviewer",
+                "wokeLeader": false,
+            })))
+        }
+        HybridBoardHandoffAction::WakeWorkerPeerForRework => {
+            let target_tid = bound_peer_worker.ok_or_else(|| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::OperationFailed,
+                    "HYBRID_BOARD_HANDOFF_TABLE 命中 WakeWorkerPeerForRework 但缺少绑定 Worker taskId",
+                )
+            })?;
+            reopen_peer_if_closed(&target_tid, "hybrid_peer_handoff_review_rejected")?;
+            let peer_ev_id = format!("peer-handoff:{}:to:{target_tid}", delivery_event_id);
+            let report_line = verified_report_path
+                .map(|p| format!("\n独立审查报告：{p}"))
+                .unwrap_or_default();
+            let msg = format!(
+                "[Swarm Board Peer Handoff · @worker]\n独立 Reviewer（{}）判定 verdict=\"rejected\"，请直接按审查报告修复阻断缺陷后重新提交 executed_pending_review（未达 2 轮熔断上限，无需唤醒 Leader）。{}\n打回摘要：{}",
+                committed.task_id, report_line, summary
+            );
+            ctx.rt
+                .wake_task_with_correlated_input(
+                    &target_tid,
+                    &msg,
+                    "hybrid_peer_handoff_review_rejected",
+                    Some("收到 Reviewer 打回意见，开始修复"),
+                    "comm_send",
+                    Some(&peer_ev_id),
+                )
+                .map_err(|e| e.to_string())?;
+            let mut ev = BTreeMap::new();
+            ev.insert("action".into(), Value::String(action.as_str().into()));
+            ev.insert("targetTaskId".into(), Value::String(target_tid.clone()));
+            ev.insert("targetRole".into(), Value::String("worker".into()));
+            ev.insert("deliveryEventId".into(), Value::String(delivery_event_id.into()));
+            if let Some(rp) = verified_report_path {
+                ev.insert("reportPath".into(), Value::String(rp.into()));
+            }
+            ev.insert("wokeLeader".into(), Value::Bool(false));
+            ctx.rt
+                .store
+                .append(&ctx.rt.store.journal_path(ctx.task_id), "board.peer_handoff", ev)
+                .map_err(|e| e.to_string())?;
+            ctx.rt.record_dispatch_event(
+                ctx.task_id,
+                parent_tid,
+                committed.ticket_id.as_deref(),
+                ctx.holder,
+                Some(&target_tid),
+                Some(ha_types::SubagentRole::Worker),
+                committed.task_kind,
+                "board.peer_handoff",
+                action.as_str(),
+                None,
+                Some(summary),
+            );
+            Ok(Some(json!({
+                "action": action.as_str(),
+                "targetTaskId": target_tid,
+                "targetRole": "worker",
+                "wokeLeader": false,
+            })))
+        }
+        HybridBoardHandoffAction::WakeLeader => Ok(Some(json!({
+            "action": action.as_str(),
+            "targetTaskId": parent_tid,
+            "targetRole": "leader",
+            "wokeLeader": true,
+            "rejectionBreakerTripped": rejection_breaker_tripped,
+        }))),
+    }
 }
 
 #[cfg(test)]
@@ -1092,6 +1416,244 @@ mod task_close_inbound_ticket_conservation_tests {
         assert_eq!(
             rt.get_structured_ticket(&tkt2.ticket_id).unwrap().status,
             TicketStatus::Open
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn finalize_outcome_notification_suppresses_leader_wake_on_peer_handoff_and_wakes_on_ok() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-peer-finalize-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, false);
+        rt.write_state().startup_inference_gate.paused = true;
+        let ws = rt.create_workspace("peer-finalize", &dir.display().to_string());
+        let proj = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj);
+        let implicit = ha_types::default_implicit_agent_for_project(&proj);
+
+        let leader = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Leader".into(),
+                    directive: "等待审查通过".into(),
+                    project_id: Some(proj.clone()),
+                    creator_id: Some(explicit),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let worker = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Worker".into(),
+                    directive: "实现".into(),
+                    project_id: Some(proj.clone()),
+                    parent_task_id: Some(leader.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let reviewer = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Reviewer".into(),
+                    directive: "审查".into(),
+                    project_id: Some(proj.clone()),
+                    parent_task_id: Some(leader.task_id.clone()),
+                    creator_id: Some(implicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    reviewed_delivery_version: Some(0),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        // 1. Worker submits -> peer handoff wakes Reviewer; finalize notification must NOT wake Leader
+        let w_end = rt
+            .handle_kernel_tool(
+                &worker.task_id,
+                &worker,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "fin-w1".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "executed_pending_review",
+                        "summary": "Worker 完成待审"
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(w_end.ok, "{}", w_end.output);
+        let w_after = rt.store.rebuild_task_snapshot(&worker.task_id).unwrap();
+        rt.dispatch_table_driven_outcome_notification(&w_after);
+        assert_eq!(
+            rt.store
+                .replay(&rt.store.journal_path(&leader.task_id))
+                .into_iter()
+                .filter(|e| e.kind == "task.input")
+                .count(),
+            0,
+            "Leader must NOT be woken when Worker hands off directly to bound Reviewer"
+        );
+
+        // 2. Reviewer rejects round 1 -> wakes Worker; finalize notification must NOT wake Leader
+        let r_snap = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
+        let rep1 = rt
+            .handle_kernel_tool(
+                &reviewer.task_id,
+                &r_snap,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "fin-rep1".into(),
+                    name: "review.write_report".into(),
+                    arguments: mk_args(json!({
+                        "content": "# Review\nGate 1: defect found in edge case. Gate 2: incomplete. Verdict: rejected."
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        let rp1 = serde_json::from_str::<Value>(&rep1.output).unwrap()["reportPath"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let r_rej = rt
+            .handle_kernel_tool(
+                &reviewer.task_id,
+                &r_snap,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "fin-r-rej".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "rejected",
+                        "reportPath": rp1,
+                        "summary": "打回给 Worker 修复"
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(r_rej.ok, "{}", r_rej.output);
+        let r_after_rej = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
+        rt.dispatch_table_driven_outcome_notification(&r_after_rej);
+        assert_eq!(
+            rt.store
+                .replay(&rt.store.journal_path(&leader.task_id))
+                .into_iter()
+                .filter(|e| e.kind == "task.input")
+                .count(),
+            0,
+            "Leader must NOT be woken when Reviewer round 1 rejects back to Worker"
+        );
+
+        // 3. Reviewer ok -> wakes Leader in finalize notification!
+        let w2 = rt.store.rebuild_task_snapshot(&worker.task_id).unwrap();
+        let _ = rt
+            .handle_kernel_tool(
+                &worker.task_id,
+                &w2,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "fin-w2".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "executed_pending_review",
+                        "summary": "修复完成再审"
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        let r_snap2 = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
+        let rep2 = rt
+            .handle_kernel_tool(
+                &reviewer.task_id,
+                &r_snap2,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "fin-rep2".into(),
+                    name: "review.write_report".into(),
+                    arguments: mk_args(json!({
+                        "content": "# Review 2\nGate 1: edge case verified green. Gate 2: matches plan. Verdict: ok."
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        let rp2 = serde_json::from_str::<Value>(&rep2.output).unwrap()["reportPath"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let r_ok = rt
+            .handle_kernel_tool(
+                &reviewer.task_id,
+                &r_snap2,
+                &implicit,
+                &ha_types::ToolCall {
+                    call_id: "fin-r-ok".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "ok",
+                        "reportPath": rp2,
+                        "summary": "独立审查通过"
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(r_ok.ok, "{}", r_ok.output);
+        let r_after_ok = rt.store.rebuild_task_snapshot(&reviewer.task_id).unwrap();
+        rt.dispatch_table_driven_outcome_notification(&r_after_ok);
+        assert_eq!(
+            rt.store
+                .replay(&rt.store.journal_path(&leader.task_id))
+                .into_iter()
+                .filter(|e| e.kind == "task.input")
+                .count(),
+            1,
+            "Leader MUST be woken once Reviewer returns verdict=ok"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

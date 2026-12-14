@@ -197,6 +197,44 @@ fn q_project_overview(st: AppState, q: BTreeMap<String, String>) -> QueryFuture 
     })
 }
 
+fn q_project_center(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let id = opt_q(&q, "id").unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let root_task_id = opt_q(&q, "rootTaskId");
+        let viewer = opt_q(&q, "viewerAgentKey");
+        st.runtime.project_center_projection(id, root_task_id, viewer)
+    })
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct ProjectCenterQuery {
+    #[serde(rename = "rootTaskId")]
+    pub root_task_id: Option<String>,
+    #[serde(rename = "viewerAgentKey")]
+    pub viewer_agent_key: Option<String>,
+}
+
+/// Unified Project Center Projection API (`GET /api/projects/{project_id}/center`).
+pub async fn get_project_center(
+    State(st): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(q): Query<ProjectCenterQuery>,
+) -> Json<Value> {
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let root_tid = q.root_task_id;
+    let viewer = q.viewer_agent_key;
+    let payload = tokio::task::spawn_blocking(move || {
+        rt.project_center_projection(
+            &project_id,
+            root_tid.as_deref(),
+            viewer.as_deref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "project center projection failed" }));
+    Json(payload)
+}
+
 fn q_memory_stored(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     Box::pin(async move {
         let rt = st.runtime.clone();
@@ -324,6 +362,7 @@ pub static RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("fs.dirs", "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
     q_row("fs.read", "workspace_doc_scope", &["path", "cwd"], q_fs_read),
     q_row("project.overview", "readonly_query", &["id"], q_project_overview),
+    q_row("project.center", "readonly_query", &["id", "rootTaskId", "viewerAgentKey"], q_project_center),
     q_row("memory.stored", "readonly_query", &["projectId"], q_memory_stored),
     q_row("memory.reconcile", "readonly_query", &["projectId"], q_memory_reconcile),
     q_row("design.list", "readonly_query", &["projectId"], q_design_list),

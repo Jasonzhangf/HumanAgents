@@ -294,6 +294,23 @@ impl KernelRuntime {
                     eprintln!("ERROR: completed delegated task {} has no checkpoint delivery identity", snap.task_id);
                     return;
                 };
+                // Hybrid Swarm Board peer handoff: when Worker->Reviewer or Reviewer(rejected)->Worker
+                // already woke the peer directly for this exact deliveryEventId (`wokeLeader=false`),
+                // do NOT wake the Leader parent until final verdict/blocker/2-round breaker.
+                let handled_by_peer_handoff = self
+                    .store
+                    .replay(&self.store.journal_path(&snap.task_id))
+                    .iter()
+                    .rev()
+                    .any(|event| {
+                        event.kind == "board.peer_handoff"
+                            && event.data.get("deliveryEventId").and_then(Value::as_str)
+                                == Some(delivery_event_id.as_str())
+                            && event.data.get("wokeLeader").and_then(Value::as_bool) == Some(false)
+                    });
+                if handled_by_peer_handoff {
+                    return;
+                }
                 let notice = if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
                     let current_receipt = if bucket
                         == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed

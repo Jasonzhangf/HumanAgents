@@ -339,9 +339,17 @@ pub fn build_system_ui_schema_value() -> Value {
         },
     });
     let status_schema = ha_operators::status_projection_op::export_ui_status_schema_json();
-    if let (Some(dst), Some(src)) = (base.as_object_mut(), status_schema.as_object()) {
-        for (k, v) in src {
-            dst.insert(k.clone(), v.clone());
+    let pc_schema = ha_operators::project_center_op::export_project_center_ui_schema_json();
+    if let Some(dst) = base.as_object_mut() {
+        if let Some(src) = status_schema.as_object() {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(src) = pc_schema.as_object() {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
         }
     }
     base
@@ -694,6 +702,10 @@ mod tests {
         assert!(v["resourceOperations"].is_array());
         assert!(v["resourceQueries"].is_array());
         assert!(v["sliceContracts"]["tasks"]["endpoint"].is_string());
+        assert_eq!(v["projectCenterTabs"].as_array().map(|a| a.len()), Some(9));
+        assert_eq!(v["projectCenterTabs"][0]["id"], "overview");
+        assert!(v["memberBusinessStatuses"]["waiting_dependency"].is_object());
+        assert!(v["memberRuntimeStatuses"]["released"].is_object());
     }
 }
 

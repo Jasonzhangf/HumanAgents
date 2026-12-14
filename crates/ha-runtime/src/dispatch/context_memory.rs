@@ -186,7 +186,17 @@ pub(super) fn op_inbox_complete(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
 
 pub(super) fn op_board_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let pid = ctx.args.str("projectId").or(ctx.snap.project_id.as_deref());
-    Ok(ctx.rt.unified_state_snapshot(ctx.holder, pid).to_string())
+    let mut out = ctx.rt.unified_state_snapshot(ctx.holder, pid);
+    if let Some(obj) = out.as_object_mut() {
+        let center_pid = pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+        let root_scope = ctx.snap.parent_task_id.as_deref();
+        obj.insert(
+            "projectCenter".into(),
+            ctx.rt
+                .project_center_projection(center_pid, root_scope, Some(ctx.holder)),
+        );
+    }
+    Ok(out.to_string())
 }
 
 pub(super) fn op_session_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -431,6 +441,13 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             obj.insert(
                 "board".into(),
                 ctx.rt.unified_state_snapshot(ctx.holder, pid),
+            );
+            let center_pid = pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+            let root_scope = ctx.snap.parent_task_id.as_deref();
+            obj.insert(
+                "projectCenter".into(),
+                ctx.rt
+                    .project_center_projection(center_pid, root_scope, Some(ctx.holder)),
             );
         }
         if include_tickets {

@@ -2,6 +2,9 @@ use super::*;
 use std::path::PathBuf;
 use ha_types::DEFAULT_CEO_AGENT_KEY;
 
+#[path = "project_center.rs"]
+mod project_center;
+
 pub const DEFAULT_STALL_SUSPECT_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

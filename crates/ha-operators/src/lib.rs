@@ -26,6 +26,7 @@ pub mod model_sample_op;
 pub mod ota_op;
 pub mod patrol_op;
 pub mod patrol_pool_op;
+pub mod project_center_op;
 pub mod projection_op;
 pub mod provider_health_op;
 pub mod provider_routing_op;
@@ -58,6 +59,7 @@ pub mod pure {
     pub use crate::ota_op;
     pub use crate::patrol_op;
     pub use crate::patrol_pool_op;
+    pub use crate::project_center_op;
     pub use crate::projection_op;
     pub use crate::provider_health_op;
     pub use crate::provider_routing_op;
