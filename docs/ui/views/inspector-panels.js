@@ -18,13 +18,19 @@ import {
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
-import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
+import {
+  applyUiNavTransition,
+  captureNavGuard,
+  getMemberStatusSchemas,
+  isNavGuardCurrent,
+} from '../operators/ui-route-table.js';
 import {
   TICKET_KIND_FORM_META,
   isBugClosed,
   isBugDispatchable,
   isBugInProgress,
   isBugPending,
+  isCrossProjectScopeAgent,
   isTaskActiveRun,
   isTaskLive,
   isTaskSucceeded,
@@ -33,6 +39,7 @@ import {
   renderOpButtons,
   resolveAutoDispatchPhaseMeta,
   resolveBugStatusLabel,
+  resolveDesignQueryScope,
   resolveTaskCardStatusClass,
   resolveTicketCardClass,
   resolveTicketKindFormMeta,
@@ -48,7 +55,13 @@ import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
 import { renderBrowserView, stopBrowserStreamLoop } from './browser-view.js';
 import { renderDesignView, refreshDesignView } from './design-view.js';
+import { renderProjectCenterOverview } from './project-overview.js';
 import { buildTaskJournalStreamView } from './session/message-list.js';
+import {
+  isMobileSplitViewport,
+  syncProjectCenterTabBar,
+  syncSplitShellVisibility,
+} from './session/task-header.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import {
   renderLastActivitySpanHtml,
@@ -170,6 +183,22 @@ export function parseTraceSemantic(entry) {
   return { title: '运行记录', action: JSON.stringify(d) };
 }
 
+const _optionalViewModules = new Map();
+async function loadOptionalViewModule(spec) {
+  if (!_optionalViewModules.has(spec)) {
+    _optionalViewModules.set(
+      spec,
+      import(spec).catch((err) => {
+        _optionalViewModules.delete(spec);
+        return { __loadError: err?.message || String(err) };
+      }),
+    );
+  }
+  return _optionalViewModules.get(spec);
+}
+
+export { syncProjectCenterTabBar, syncSplitShellVisibility };
+
 function syncHeaderTitleForActivePanel() {
   const headerTitleEl = document.getElementById('header-title');
   if (!headerTitleEl || state.viewMode !== 'agent') return;
@@ -178,27 +207,25 @@ function syncHeaderTitleForActivePanel() {
   const scopeLabel = state.scopeType === 'global'
     ? (proj?.name || '全局总控处理中心')
     : (ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, ''));
-  headerTitleEl.textContent = state.activePanel === 'board' ? `${scopeLabel} · Board` : `${scopeLabel} / ${agent.name}`;
+  headerTitleEl.textContent = `${scopeLabel} / ${agent.name}`;
 }
 
-export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debugPaneEl, projectOverviewEl }) {
+export function closePanel(els) {
+  const { sidePanelEl } = els;
   stopTracePollLoop();
   if (MAIN_TAB_PANELS.has(state.activePanel) && sidePanelEl && !sidePanelEl.classList.contains('hidden')) {
     sidePanelEl.classList.add('hidden');
+    syncSplitShellVisibility(els);
     return;
   }
   stopAutoDispatchCountdownLoop();
   stopBrowserStreamLoop();
   state.activePanel = null;
-  sidePanelEl.classList.add('hidden');
-  agentTabPanelEl?.classList.add('hidden');
-  if (state.viewMode === 'agent') {
-    agentSessionEl.classList.remove('hidden');
-    if (state.debugOpen) debugPaneEl?.classList.remove('hidden');
-  } else if (state.viewMode === 'project') {
-    projectOverviewEl.classList.remove('hidden');
-  }
-  for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === 'session');
+  state.projectCenterExpanded = false;
+  state.mobileActivePane = 'session';
+  state.mobileMoreMenuOpen = false;
+  sidePanelEl?.classList.add('hidden');
+  syncSplitShellVisibility(els);
   syncHeaderTitleForActivePanel();
 }
 
@@ -515,12 +542,40 @@ async function renderCheckpointsPanel({ agent, targetTaskId, isPanelCurrent, els
 async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
   targetTitleEl.textContent = `Ticket 调用链与协作账本 · ${agent.name}`;
   const projId = state.projId;
-  const agentState = await apiClient.getAgentState(agent.key);
+  const reqObj = taskId && typeof taskId === 'object' ? taskId : {};
+  const isLoadMore = Boolean(reqObj.appendTickets);
+  const ticketScopeKey = `${state.activeNodeId || 'local'}::${agent.key}`;
+  const prevSlice = targetContentEl._ticketsSlice;
+  const slice = (isLoadMore && prevSlice && prevSlice.scopeKey === ticketScopeKey)
+    ? prevSlice
+    : { scopeKey: ticketScopeKey, tickets: [], closedTicketsTotal: 0, closedLoaded: 0, ticketsHasMore: false };
+  const pageLimit = 25;
+  const reqOffset = isLoadMore ? slice.closedLoaded : 0;
+  const agentState = await apiClient.getAgentState(agent.key, { ticketsLimit: pageLimit, ticketsOffset: reqOffset });
   if (agentState?.aborted || (isPanelCurrent && !isPanelCurrent()) || state.activePanel !== 'tickets') return;
+  const isClosedTkt = (tk) => isTicketDone(tk) || isTicketFailed(tk);
+  const incomingTickets = Array.isArray(agentState?.tickets) ? agentState.tickets : [];
+  if (!isLoadMore) {
+    slice.tickets = incomingTickets;
+    slice.closedLoaded = incomingTickets.filter(isClosedTkt).length;
+  } else {
+    const byTktId = new Map(slice.tickets.map((t) => [t.ticketId, t]));
+    for (const tk of incomingTickets) {
+      if (tk?.ticketId) byTktId.set(tk.ticketId, tk);
+    }
+    slice.tickets = Array.from(byTktId.values());
+    slice.closedLoaded = slice.tickets.filter(isClosedTkt).length;
+  }
+  slice.closedTicketsTotal = Number.isFinite(Number(agentState?.closedTicketsTotal))
+    ? Number(agentState.closedTicketsTotal)
+    : slice.closedLoaded;
+  slice.ticketsHasMore = Boolean(agentState?.ticketsHasMore) && slice.closedLoaded < slice.closedTicketsTotal;
+  targetContentEl._ticketsSlice = slice;
+
   const ticketTasks = sortNewestFirst(
     (state.allTasks || []).filter((t) => String(t.title || '').startsWith('Ticket [') && (!projId || state.scopeType === 'global' || t.projectId === projId || t.agentKey === agent.key || t.creatorId === agent.key)),
   );
-  const structuredTickets = sortNewestFirst(Array.isArray(agentState?.tickets) ? agentState.tickets : [], (tk) => tk.updatedAt || tk.createdAt);
+  const structuredTickets = sortNewestFirst(slice.tickets, (tk) => tk.updatedAt || tk.createdAt);
   const liveTaskByTicketId = new Map();
   for (const tk of ticketTasks) if (tk.ticketId) liveTaskByTicketId.set(tk.ticketId, tk);
 
@@ -537,7 +592,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     return true;
   });
 
-  const structuredHtml = filteredStructuredTickets.slice(0, 80).map((tk) => {
+  const structuredHtml = filteredStructuredTickets.map((tk) => {
     const [stText, stCls] = resolveTicketStatusBadge(tk);
     const fromLabel = formatOwnerLabel(tk.fromAgentKey || tk.createdBy || 'user');
     const toLabel = formatOwnerLabel(tk.assigneeAgentKey || agent.key || '');
@@ -614,8 +669,13 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     </div>`;
   }).join('');
 
-  const totalTicketCount = structuredTickets.length + unlinkedTicketTasks.length;
+  const totalTicketCount = Number.isFinite(Number(agentState?.ticketsTotal))
+    ? (Number(agentState.ticketsTotal) + unlinkedTicketTasks.length)
+    : (structuredTickets.length + unlinkedTicketTasks.length);
   const combinedHtml = `${extraTaskHtml}${structuredHtml}`;
+  const loadMoreTicketsHtml = slice.ticketsHasMore
+    ? `<div style="margin-top:8px;display:flex;justify-content:center;"><button type="button" class="subtle-btn" data-ticket-load-more="1">加载更多历史 Ticket（已加载 ${slice.closedLoaded} / 共 ${slice.closedTicketsTotal} 条已关闭）</button></div>`
+    : '';
   const filterButtonsHtml = [
     ['all', `全部 (${structuredTickets.length})`],
     ['active', `进行中 (${activeTicketCnt})`],
@@ -623,7 +683,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
     ['failed', `失败/受阻 (${failedTicketCnt})`],
   ].map(([k, lbl]) => `<button type="button" class="dash-seg-btn${ticketStatusFilter === k ? ' is-active' : ''}" data-ticket-status-filter="${k}">${lbl}</button>`).join('');
   const ticketFilterBarHtml = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:6px 0;">
-    <span class="debug-section-title" style="margin:0;">结构化 Ticket 协作单（共 ${totalTicketCount} 条${filteredStructuredTickets.length > 80 ? ' · 显示最新 80 条' : ''}）</span>
+    <span class="debug-section-title" style="margin:0;">结构化 Ticket 协作单（共 ${totalTicketCount} 条${structuredTickets.length < Number(agentState?.ticketsTotal || 0) ? ` · 已加载 ${structuredTickets.length}` : ''}）</span>
     <span class="dash-seg-toggle" role="tablist" aria-label="Ticket 状态筛选">${filterButtonsHtml}</span>
   </div>`;
   const kindOptionsHtml = Object.values(TICKET_KIND_FORM_META).map((row) => `<option value="${esc(row.kind)}">${esc(row.label)}</option>`).join('');
@@ -642,7 +702,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
       <div id="panel-ticket-form-error" class="muted" style="font-size:11.5px;color:#fca5a5;display:none;"></div>
     </form>`,
     totalTicketCount > 0
-      ? `${ticketFilterBarHtml}${combinedHtml ? `<div class="timeline-list">${combinedHtml}</div>` : '<div class="muted" style="font-size:12px;">当前筛选下暂无 Ticket</div>'}`
+      ? `${ticketFilterBarHtml}${combinedHtml ? `<div class="timeline-list">${combinedHtml}</div>${loadMoreTicketsHtml}` : '<div class="muted" style="font-size:12px;">当前筛选下暂无 Ticket</div>'}`
       : '<div class="muted" style="font-size:12px;">当前作用域暂无结构化 Ticket 协作单</div>',
   ].join('');
 
@@ -662,6 +722,7 @@ async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetT
 
   bindClickActions(targetContentEl, [
     ['[data-ticket-status-filter]', (btn) => { targetContentEl.dataset.ticketStatusFilter = btn.getAttribute('data-ticket-status-filter') || 'all'; void refreshTickets(); }],
+    ['[data-ticket-load-more]', (btn) => { btn.disabled = true; btn.textContent = '加载中…'; delete targetContentEl.dataset.lastTicketsHtml; void openPanel('tickets', { appendTickets: true }, els); }],
     ['[data-open-review-doc]', (btn) => { const p = btn.getAttribute('data-open-review-doc'); if (p) void openPanel('doc', { path: p, cwd: proj?.cwd || '' }, els); }],
     ['button[data-ticket-triage]', (btn) => runTicketBtnOp(btn, 'data-ticket-triage', '分诊失败', (tid) => apiClient.triageTicket(tid, '人工从 Ticket 账本确认分诊'))],
     ['button[data-ticket-resolve]', (btn) => {
@@ -1029,8 +1090,8 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
     if (batchBtn) { batchBtn.disabled = true; batchBtn.textContent = `派发中（${ids.length} 项）...`; }
     try {
       const r = await apiClient.dispatchBugs(ids);
-      if (r && r.errorCount > 0 && r.dispatchedCount === 0) window.alert(`派发失败：${(r.errors || []).map((e) => `${e.bugId}: ${e.error}`).join('\n')}`);
-      else for (const id of ids) state.selectedBugIds.delete(id);
+      for (const item of r.dispatched) state.selectedBugIds.delete(item.bugId);
+      if (r.errorCount > 0) window.alert(`以下项目派发失败，已保留选择以便重试：${r.errors.map((e) => `${e.bugId}: ${e.error}`).join('\n')}`);
     } catch (err) {
       window.alert(`批量派发失败：${err?.message || err}`);
     }
@@ -1316,8 +1377,416 @@ async function renderCommPanel({ agent, agentState, sessionHeader, taskId, els }
   });
 }
 
+function projectCenterCacheKey(projectId, section = 'all', rootTaskId = null, viewerAgentKey = '') {
+  return `${state.activeNodeId || 'local'}::${projectId || 'global'}::${section || 'all'}::${rootTaskId || ''}::${viewerAgentKey || ''}`;
+}
+
+async function fetchProjectCenterData({
+  projectId,
+  section = 'all',
+  rootTaskId = null,
+  viewerAgentKey = '',
+  forceRefresh = false,
+  historyLimit,
+  historyOffset = 0,
+  doneLimit,
+  doneOffset = 0,
+  deliverablesLimit,
+}) {
+  const pid = projectId || 'global';
+  const sec = section || 'all';
+  const cacheKey = projectCenterCacheKey(pid, sec, rootTaskId, viewerAgentKey);
+  const cached = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(cacheKey) : null;
+  const isDirty = Boolean(state.dirtyProjectCenterIds instanceof Set && state.dirtyProjectCenterIds.has(pid));
+  if (!forceRefresh && !isDirty && historyOffset === 0 && doneOffset === 0 && cached?.data) {
+    return { center: cached.data, error: '', fromCache: true, unchanged: true };
+  }
+  try {
+    const res = await apiClient.getProjectCenter(pid, {
+      ...(sec ? { section: sec } : {}),
+      ...(rootTaskId ? { rootTaskId } : {}),
+      ...(viewerAgentKey ? { viewerAgentKey } : {}),
+      ...(historyOffset === 0 && doneOffset === 0 && cached?.data?.projectVersion ? { sinceVersion: cached.data.projectVersion } : {}),
+      ...(Number.isFinite(Number(historyLimit)) ? { historyLimit: Number(historyLimit) } : {}),
+      ...(Number(historyOffset) > 0 ? { historyOffset: Number(historyOffset) } : {}),
+      ...(Number.isFinite(Number(doneLimit)) ? { doneLimit: Number(doneLimit) } : {}),
+      ...(Number(doneOffset) > 0 ? { doneOffset: Number(doneOffset) } : {}),
+      ...(Number.isFinite(Number(deliverablesLimit)) ? { deliverablesLimit: Number(deliverablesLimit) } : {}),
+    });
+    if (res?.aborted) return { center: cached?.data || null, error: '', aborted: true };
+    if (res?.unchanged && cached?.data) {
+      state.dirtyProjectCenterIds?.delete?.(pid);
+      commitUiStateDelta(state, 'project_center_sync', {
+        cacheKey,
+        entry: { data: cached.data, fetchedAt: Date.now() },
+      });
+      return { center: cached.data, error: '', fromCache: true, unchanged: true };
+    }
+    if (historyOffset === 0 && doneOffset === 0) {
+      state.dirtyProjectCenterIds?.delete?.(pid);
+      commitUiStateDelta(state, 'project_center_sync', {
+        cacheKey,
+        entry: { data: res, fetchedAt: Date.now() },
+      });
+    }
+    return { center: res, error: '', fromCache: false, unchanged: false };
+  } catch (err) {
+    return {
+      center: cached?.data || null,
+      error: err?.message || String(err),
+      fromCache: Boolean(cached?.data),
+      unchanged: false,
+    };
+  }
+}
+
+function invalidateProjectCenterCache(projectId = null) {
+  if (!(state.projectCenterCache instanceof Map)) return;
+  if (!projectId) {
+    state.projectCenterCache.clear();
+    return;
+  }
+  if (!(state.dirtyProjectCenterIds instanceof Set)) {
+    state.dirtyProjectCenterIds = new Set();
+  }
+  state.dirtyProjectCenterIds.add(projectId);
+  for (const k of Array.from(state.projectCenterCache.keys())) {
+    if (k.includes(`::${projectId}::`)) state.projectCenterCache.delete(k);
+  }
+}
+
+function buildProjectCenterCallbacks({ proj, agent, center, els }) {
+  const projectId = center?.projectId || proj?.id || state.projId || 'global';
+  const projectCwd = proj?.cwd || '';
+
+  const openTaskDetail = (taskIdOrObj, opts = {}) => {
+    const isObj = Boolean(taskIdOrObj && typeof taskIdOrObj === 'object');
+    const tid = isObj ? (taskIdOrObj.taskId || taskIdOrObj.id || '') : String(taskIdOrObj || '');
+    const taskObj = isObj
+      ? taskIdOrObj
+      : (opts && typeof opts === 'object' && (opts.taskId || opts.title || opts.status)
+        ? opts
+        : (opts?.task || null));
+    if (!tid && !taskObj) return;
+    void openPanel('task_detail', {
+      taskId: tid || taskObj?.taskId || '',
+      task: taskObj,
+      center,
+      focusTab: opts?.focusTab || opts?.initialTab || 'summary',
+    }, els);
+  };
+
+  const switchTabZeroReload = (panelKind, extra = {}) => {
+    applyUiNavTransition(state, 'switch_center_tab', {
+      panelKind,
+      ...(extra.rootTaskId !== undefined ? { rootTaskId: extra.rootTaskId } : {}),
+      mobilePane: 'center',
+    });
+    void openPanel(panelKind, extra.taskArg ?? null, els);
+  };
+
+  const openScopedBoard = (rootTaskId = null) => {
+    switchTabZeroReload('board', { rootTaskId: rootTaskId || null });
+  };
+
+  const openScopedGraph = (rootTaskId = null) => {
+    switchTabZeroReload('graph', { rootTaskId: rootTaskId || null });
+  };
+
+  const onChangeScope = (rootTaskIdOrNull = null) => {
+    state.projectCenterRootTaskId = rootTaskIdOrNull || null;
+    const currentTab = state.activePanel === 'graph' ? 'graph' : 'board';
+    switchTabZeroReload(currentTab, { rootTaskId: state.projectCenterRootTaskId });
+  };
+
+  const openDoc = (docPath, cwd = '') => {
+    if (!docPath) return;
+    void openPanel('doc', { path: docPath, cwd: cwd || projectCwd }, els);
+  };
+
+  const openAgentSession = (agentKey, taskId = null) => {
+    const nextAgentKey = agentKey || agent?.key || state.agentKey;
+    const nextTaskId = taskId || null;
+    if (nextAgentKey && (nextAgentKey !== state.agentKey || nextTaskId !== state.selectedTaskId)) {
+      applyUiNavTransition(state, nextTaskId ? 'enter_implicit_session' : 'open_agent_session', {
+        agentKey: nextAgentKey,
+        projId: projectId,
+        taskId: nextTaskId,
+        keepRemoteNode: Boolean(state.activeNodeId),
+        mobilePane: 'session',
+      });
+      window.dispatchEvent(new CustomEvent('ha:request-session-refresh', { detail: { agentKey: nextAgentKey, taskId: nextTaskId } }));
+    } else if (state.activePanel) {
+      state.activePanel = null;
+    }
+    syncSplitShellVisibility(els);
+  };
+
+  const openApprovalInbox = () => {
+    document.querySelector('[data-open-approval-inbox]')?.click();
+  };
+
+  const refreshCenter = () => {
+    invalidateProjectCenterCache(projectId);
+    const active = state.activePanel || 'overview';
+    if (MAIN_TAB_PANELS.has(active)) {
+      void openPanel(active, { forceRefresh: true }, els);
+    }
+  };
+
+  const closeDrawer = () => {
+    els.sidePanelEl?.classList.add('hidden');
+    syncSplitShellVisibility(els);
+  };
+
+  return {
+    // Primary #32 callback contract
+    openTaskDetail,
+    openScopedBoard,
+    openScopedGraph,
+    openAgentSession,
+    onChangeScope,
+    onSelectLeader: onChangeScope,
+    openPanel: (kind, arg) => switchTabZeroReload(kind, { taskArg: arg }),
+    openDoc,
+    openApprovalInbox,
+    refreshCenter,
+    closeDrawer,
+    // #31 compatibility aliases
+    onSelectTask: openTaskDetail,
+    onOpenBoard: openScopedBoard,
+    onOpenGraph: openScopedGraph,
+    onScopeChange: onChangeScope,
+    onOpenView: (tabId, opts) => switchTabZeroReload(tabId, { taskArg: opts, rootTaskId: opts?.rootTaskId }),
+    onOpenDoc: openDoc,
+    onEnterSession: (taskId, agentKey) => openAgentSession(agentKey, taskId),
+    onClose: closeDrawer,
+  };
+}
+
+async function renderTaskDetailPanel({ taskId, els }) {
+  const { sidePanelEl, panelTitleEl, panelContentEl } = els;
+  const req = taskId && typeof taskId === 'object' ? taskId : { taskId: String(taskId || '') };
+  const targetTaskId = req.taskId || req.task?.taskId || '';
+  const { agent, proj } = findCurrentSelection();
+  sidePanelEl?.classList.remove('hidden');
+  syncSplitShellVisibility(els);
+  if (panelTitleEl) {
+    panelTitleEl.textContent = req.task?.title ? `任务详情 · ${req.task.title}` : `任务详情 · ${targetTaskId}`;
+  }
+  const mod = await loadOptionalViewModule('../components/task-detail-drawer.js');
+  const callbacks = buildProjectCenterCallbacks({ proj, agent, center: req.center || null, els });
+  const taskObj = req.task
+    || (state.allTasks || []).find((t) => t.taskId === targetTaskId)
+    || (state.tasks || []).find((t) => t.taskId === targetTaskId)
+    || null;
+  if (typeof mod?.renderTaskDetailDrawer === 'function') {
+    mod.renderTaskDetailDrawer(panelContentEl, {
+      taskId: targetTaskId,
+      task: taskObj,
+      center: req.center || null,
+      projectId: proj?.id || state.projId || 'global',
+      cwd: proj?.cwd || '',
+      focusTab: req.focusTab || 'summary',
+      ...getMemberStatusSchemas(),
+    }, callbacks);
+    return;
+  }
+  if (typeof mod?.openTaskDetailDrawer === 'function') {
+    mod.openTaskDetailDrawer(taskObj || targetTaskId, {
+      center: req.center || null,
+      allTasks: state.allTasks || [],
+      initialTab: req.focusTab || 'summary',
+      ...getMemberStatusSchemas(),
+      ...callbacks,
+    });
+    return;
+  }
+  panelContentEl.innerHTML = `<div class="sub-card"><strong>${esc(taskObj?.title || targetTaskId || '任务详情')}</strong><div class="muted" style="margin-top:6px;">${esc(taskObj?.checkpoint?.summary || taskObj?.summary || '任务详情视图尚未加载')}</div></div>`;
+}
+
+async function renderOverviewPanel({ proj, agent, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
+  const projectId = proj?.id || state.projId || 'global';
+  const projLabel = String(proj?.name || projectId).replace(/\s*项目$/, '');
+  const forceRefresh = Boolean(taskId && typeof taskId === 'object' && taskId.forceRefresh);
+  targetTitleEl.textContent = `Overview · ${projLabel}`;
+  const cacheKey = projectCenterCacheKey(projectId, 'overview', null, agent?.key || '');
+  const cached = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(cacheKey) : null;
+  const loadMoreHistoricalGoals = async () => {
+    const curEntry = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(cacheKey) : null;
+    const curCenter = curEntry?.data || cached?.data;
+    const curHist = Array.isArray(curCenter?.overview?.historicalGoals) ? curCenter.overview.historicalGoals : [];
+    const nextRes = await fetchProjectCenterData({
+      projectId,
+      section: 'overview',
+      rootTaskId: null,
+      viewerAgentKey: agent?.key || '',
+      historyLimit: 12,
+      historyOffset: curHist.length,
+      deliverablesLimit: 6,
+      forceRefresh: true,
+    });
+    if (nextRes?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+    const nextHist = Array.isArray(nextRes?.center?.overview?.historicalGoals)
+      ? nextRes.center.overview.historicalGoals
+      : [];
+    const seen = new Set(curHist.map((g) => g?.rootTaskId).filter(Boolean));
+    const mergedHist = [...curHist];
+    for (const item of nextHist) {
+      if (item?.rootTaskId && !seen.has(item.rootTaskId)) {
+        seen.add(item.rootTaskId);
+        mergedHist.push(item);
+      }
+    }
+    const mergedCenter = {
+      ...(curCenter || nextRes.center || {}),
+      overview: {
+        ...(curCenter?.overview || nextRes?.center?.overview || {}),
+        historicalGoals: mergedHist,
+        historicalGoalsTotal: Number(
+          nextRes?.center?.overview?.historicalGoalsTotal
+          ?? curCenter?.overview?.historicalGoalsTotal
+          ?? mergedHist.length,
+        ),
+        historicalGoalsHasMore: Boolean(nextRes?.center?.overview?.historicalGoalsHasMore),
+      },
+    };
+    commitUiStateDelta(state, 'project_center_sync', {
+      cacheKey,
+      entry: { data: mergedCenter, fetchedAt: Date.now() },
+    });
+    delete targetContentEl.dataset.lastOverviewHtml;
+    const cbs = buildProjectCenterCallbacks({ proj, agent, center: mergedCenter, els });
+    renderProjectCenterOverview(targetContentEl, {
+      center: mergedCenter,
+      proj,
+      loading: false,
+      error: nextRes.error || '',
+    }, { ...cbs, loadMoreHistoricalGoals });
+  };
+
+  if (cached?.data && targetContentEl.dataset.overviewProjId !== projectId) {
+    const initialCallbacks = buildProjectCenterCallbacks({ proj, agent, center: cached.data, els });
+    renderProjectCenterOverview(targetContentEl, {
+      center: cached.data,
+      proj,
+      loading: false,
+      error: '',
+    }, { ...initialCallbacks, loadMoreHistoricalGoals });
+  } else if (!cached?.data) {
+    const initialCallbacks = buildProjectCenterCallbacks({ proj, agent, center: null, els });
+    renderProjectCenterOverview(targetContentEl, {
+      center: null,
+      proj,
+      loading: true,
+      error: '',
+    }, { ...initialCallbacks, loadMoreHistoricalGoals });
+  }
+  const res = await fetchProjectCenterData({
+    projectId,
+    section: 'overview',
+    rootTaskId: null,
+    viewerAgentKey: agent?.key || '',
+    forceRefresh,
+    historyLimit: 6,
+    deliverablesLimit: 6,
+  });
+  if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+  if (res?.unchanged && targetContentEl.dataset.overviewProjId === projectId && targetContentEl.dataset.lastOverviewHtml) {
+    return;
+  }
+  const callbacks = buildProjectCenterCallbacks({ proj, agent, center: res.center, els });
+  renderProjectCenterOverview(targetContentEl, {
+    center: res.center,
+    proj,
+    loading: false,
+    error: res.error || '',
+  }, { ...callbacks, loadMoreHistoricalGoals });
+}
+
+async function renderMembersPanel({ proj, agent, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
+  const projectId = proj?.id || state.projId || 'global';
+  const projLabel = String(proj?.name || projectId).replace(/\s*项目$/, '');
+  const forceRefresh = Boolean(taskId && typeof taskId === 'object' && taskId.forceRefresh);
+  targetTitleEl.textContent = `Members · ${projLabel}`;
+  const [mod, res] = await Promise.all([
+    loadOptionalViewModule('./members-view.js'),
+    fetchProjectCenterData({
+      projectId,
+      section: 'members',
+      rootTaskId: state.projectCenterRootTaskId || null,
+      viewerAgentKey: agent?.key || '',
+      forceRefresh,
+    }),
+  ]);
+  if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+  if (res?.unchanged && targetContentEl.dataset.lastMembersHtml && targetContentEl.dataset.renderedPanelKind === 'members') {
+    return;
+  }
+  const callbacks = buildProjectCenterCallbacks({ proj, agent, center: res.center, els });
+  if (typeof mod?.renderMembersView === 'function') {
+    mod.renderMembersView(targetContentEl, {
+      center: res.center,
+      members: res.center?.members || null,
+      projectId,
+      projectName: res.center?.projectName || projLabel,
+      rootTaskId: state.projectCenterRootTaskId || null,
+      viewerAgentKey: agent?.key || '',
+      ...getMemberStatusSchemas(),
+      loading: false,
+      error: res.error || '',
+    }, callbacks);
+    return;
+  }
+  targetContentEl.innerHTML = `<div class="pc-loading-box"><strong>Members 视图就绪中</strong><span>${esc(mod?.__loadError || '等待 Members 视图模块加载')}</span></div>`;
+}
+
+async function renderGraphPanel({ proj, agent, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
+  const projectId = proj?.id || state.projId || 'global';
+  const projLabel = String(proj?.name || projectId).replace(/\s*项目$/, '');
+  const forceRefresh = Boolean(taskId && typeof taskId === 'object' && taskId.forceRefresh);
+  const rootTaskId = (taskId && typeof taskId === 'object' && taskId.rootTaskId !== undefined)
+    ? (taskId.rootTaskId || null)
+    : (state.projectCenterRootTaskId || null);
+  state.projectCenterRootTaskId = rootTaskId;
+  targetTitleEl.textContent = `Graph · ${projLabel}`;
+  const [mod, res] = await Promise.all([
+    loadOptionalViewModule('./graph-view.js'),
+    fetchProjectCenterData({
+      projectId,
+      section: 'graph',
+      rootTaskId,
+      viewerAgentKey: agent?.key || '',
+      forceRefresh,
+    }),
+  ]);
+  if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+  if (res?.unchanged && targetContentEl.dataset.lastGraphHtml && targetContentEl.dataset.renderedPanelKind === 'graph') {
+    return;
+  }
+  const callbacks = buildProjectCenterCallbacks({ proj, agent, center: res.center, els });
+  if (typeof mod?.renderGraphView === 'function') {
+    mod.renderGraphView(targetContentEl, {
+      center: res.center,
+      graph: res.center?.graph || null,
+      projectId,
+      projectName: res.center?.projectName || projLabel,
+      rootTaskId,
+      ...getMemberStatusSchemas(),
+      loading: false,
+      error: res.error || '',
+    }, callbacks);
+    return;
+  }
+  targetContentEl.innerHTML = `<div class="pc-loading-box"><strong>Graph 视图就绪中</strong><span>${esc(mod?.__loadError || '等待 Graph 视图模块加载')}</span></div>`;
+}
+
 const INSPECTOR_PANEL_TABLE = Object.freeze({
   doc: Object.freeze({ standaloneOverlay: true, render: renderDocPanel }),
+  task_detail: Object.freeze({ standaloneOverlay: true, render: renderTaskDetailPanel }),
+  overview: Object.freeze({ render: renderOverviewPanel }),
+  members: Object.freeze({ render: renderMembersPanel }),
+  graph: Object.freeze({ render: renderGraphPanel }),
   browser: Object.freeze({
     render: async ({ targetTitleEl, targetContentEl }) => {
       targetTitleEl.textContent = '浏览器串流与人工接管';
@@ -1325,19 +1794,40 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
     },
   }),
   design: Object.freeze({
-    render: async ({ proj, targetTitleEl, targetContentEl, els }) => {
+    render: async ({ proj, agent, taskId, isSameMainTab, targetTitleEl, targetContentEl, els }) => {
+      const target = taskId && typeof taskId === 'object' ? taskId : {};
       const pid = proj?.id || state.projId || 'global';
+      const listProjectId = resolveDesignQueryScope(agent, pid);
       targetTitleEl.textContent = 'Design · 多模型协同设计群聊';
       const existingShell = targetContentEl.querySelector('.design-shell');
-      if (existingShell && existingShell.dataset.projectId === pid) {
+      const projectKey = listProjectId || 'global';
+      if (
+        isSameMainTab
+        && existingShell?.dataset.projectId === projectKey
+        && existingShell?.dataset.scopeProjectId === pid
+        && !target.designId
+        && !target.filter
+      ) {
         await refreshDesignView();
-      } else {
-        await renderDesignView(targetContentEl, proj, {
-          openTrace: (tid) => openPanel('trace', tid, els),
-          openDoc: (docPath) => openPanel('doc', { path: docPath, cwd: proj?.cwd || '' }, els),
-          openTab: (panelKind) => openPanel(panelKind, null, els),
-        });
+        return;
       }
+      await renderDesignView(targetContentEl, proj, {
+        listProjectId,
+        filter: target.filter || '',
+        designId: target.designId || '',
+        projectId: target.projectId || '',
+        openTrace: (tid) => openPanel('trace', tid, els),
+        openDoc: (docPath, session) => {
+          const ownerProjectId = session?.projectId || pid;
+          const ownerProject = [
+            ...(state.globalProjects || []),
+            ...(state.workspaces || []).flatMap((w) => w.projects || []),
+          ].find((p) => p.id === ownerProjectId);
+          const cwd = ownerProject?.cwd || (session?.projectId ? '' : proj?.cwd || '');
+          return openPanel('doc', { path: docPath, cwd }, els);
+        },
+        openTab: (panelKind) => openPanel(panelKind, null, els),
+      });
     },
   }),
   callchain: Object.freeze({ render: renderCallchainPanel }),
@@ -1350,16 +1840,86 @@ const INSPECTOR_PANEL_TABLE = Object.freeze({
     requiresAgent: true,
     prefetchAgentState: true,
     isBoard: true,
-    render: async ({ agent, proj, agentState, designsRes, ceoCompletedSlice, sessionHeader, currentAddr, targetTitleEl, targetContentEl, els }) => {
-      const designQueryProjId = agent.role === 'ceo' ? '' : (proj?.id || state.projId || '');
+    render: async ({ agent, proj, agentState, designsRes, ceoCompletedSlice, centerRes, sessionHeader, currentAddr, targetTitleEl, targetContentEl, els, isPanelCurrent }) => {
+      const designQueryProjId = resolveDesignQueryScope(agent, proj?.id || state.projId || '');
       const designs = Array.isArray(designsRes?.designs) ? designsRes.designs : [];
       if (!state.designsByProject) state.designsByProject = new Map();
       state.designsByProject.set(designQueryProjId || 'global', designs);
-      const completedSliceMeta = agent.role === 'ceo'
+      const completedSliceMeta = isCrossProjectScopeAgent(agent)
         ? { total: Number(ceoCompletedSlice?.total || 0), hasMore: Boolean(ceoCompletedSlice?.hasMore), projectId: '' }
         : { total: Number(agentState?.completedTotal || 0), hasMore: Boolean(agentState?.hasMoreCompleted), projectId: designQueryProjId };
+      const center = centerRes?.center || null;
+      const boardProjId = proj?.id || center?.projectId || state.projId || 'global';
+      const boardRootTaskId = state.projectCenterRootTaskId || null;
+      const boardCacheKey = projectCenterCacheKey(boardProjId, 'board', boardRootTaskId, agent?.key || '');
+      const loadMoreDoneBoardTasks = async () => {
+        const curEntry = state.projectCenterCache instanceof Map ? state.projectCenterCache.get(boardCacheKey) : null;
+        const curCenter = curEntry?.data || center;
+        const curDone = Array.isArray(curCenter?.board?.columns?.done) ? curCenter.board.columns.done : [];
+        const nextRes = await fetchProjectCenterData({
+          projectId: boardProjId,
+          section: 'board',
+          rootTaskId: boardRootTaskId,
+          viewerAgentKey: agent?.key || '',
+          doneLimit: 20,
+          doneOffset: curDone.length,
+          forceRefresh: true,
+        });
+        if (nextRes?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
+        const nextDone = Array.isArray(nextRes?.center?.board?.columns?.done)
+          ? nextRes.center.board.columns.done
+          : [];
+        const seen = new Set(curDone.map((t) => t?.taskId).filter(Boolean));
+        const mergedDone = [...curDone];
+        for (const item of nextDone) {
+          if (item?.taskId && !seen.has(item.taskId)) {
+            seen.add(item.taskId);
+            mergedDone.push(item);
+          }
+        }
+        const mergedCenter = {
+          ...(curCenter || nextRes.center || {}),
+          board: {
+            ...(curCenter?.board || nextRes?.center?.board || {}),
+            doneTotal: Number(nextRes?.center?.board?.doneTotal ?? curCenter?.board?.doneTotal ?? mergedDone.length),
+            doneHasMore: Boolean(nextRes?.center?.board?.doneHasMore),
+            columns: {
+              ...(curCenter?.board?.columns || nextRes?.center?.board?.columns || {}),
+              done: mergedDone,
+            },
+          },
+        };
+        commitUiStateDelta(state, 'project_center_sync', {
+          cacheKey: boardCacheKey,
+          entry: { data: mergedCenter, fetchedAt: Date.now() },
+        });
+        delete targetContentEl.dataset.lastBoardHtml;
+        const nextCallbacks = buildProjectCenterCallbacks({ proj, agent, center: mergedCenter, els });
+        renderBoardView({
+          targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
+          designsError: designsRes?.error || '', proj, completedSliceMeta,
+          center: mergedCenter,
+          boardData: mergedCenter?.board || null,
+          rootTaskId: boardRootTaskId,
+          viewerAgentKey: agent?.key || '',
+          ...getMemberStatusSchemas(),
+          ...nextCallbacks,
+          loadMoreDoneBoardTasks,
+          openPanel: (k, t) => openPanel(k, t, els),
+          closePanel: () => closePanel(els),
+        });
+      };
+      const callbacks = buildProjectCenterCallbacks({ proj, agent, center, els });
       renderBoardView({
-        targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs, proj, completedSliceMeta,
+        targetTitleEl, targetContentEl, agent, agentState, sessionHeader, currentAddr, designs,
+        designsError: designsRes?.error || '', proj, completedSliceMeta,
+        center,
+        boardData: center?.board || null,
+        rootTaskId: boardRootTaskId,
+        viewerAgentKey: agent?.key || '',
+        ...getMemberStatusSchemas(),
+        ...callbacks,
+        loadMoreDoneBoardTasks,
         openPanel: (k, t) => openPanel(k, t, els),
         closePanel: () => closePanel(els),
       });
@@ -1376,13 +1936,16 @@ export async function openPanel(kind, taskId, els) {
   const {
     sidePanelEl, panelTitleEl, panelContentEl,
     agentTabPanelEl, tabPanelTitleEl, tabPanelContentEl,
-    agentSessionEl, projectOverviewEl, debugPaneEl,
+    debugPaneEl,
   } = els;
   const prevActivePanel = state.activePanel;
   const isMainTab = MAIN_TAB_PANELS.has(kind);
   const isSideOverlayOnMainTab = !isMainTab && MAIN_TAB_PANELS.has(prevActivePanel);
   const isSameMainTab = isMainTab && prevActivePanel === kind && Boolean(agentTabPanelEl && !agentTabPanelEl.classList.contains('hidden'));
-  if (!isSideOverlayOnMainTab) state.activePanel = kind;
+  if (!isSideOverlayOnMainTab) {
+    state.activePanel = kind;
+    state.mobileMoreMenuOpen = false;
+  }
   if (kind !== 'trace' && !isSameMainTab) stopTracePollLoop();
   if (kind !== 'browser' && !isSideOverlayOnMainTab && !isSameMainTab) stopBrowserStreamLoop();
   if (kind !== 'bugs' && !isSideOverlayOnMainTab && !isSameMainTab) stopAutoDispatchCountdownLoop();
@@ -1391,37 +1954,35 @@ export async function openPanel(kind, taskId, els) {
     await spec.render({ kind, taskId, els });
     return;
   }
-  if (taskId && !isSideOverlayOnMainTab) state.selectedTaskId = taskId;
+  if (typeof taskId === 'string' && taskId && !isSideOverlayOnMainTab) state.selectedTaskId = taskId;
   const targetTitleEl = isMainTab && tabPanelTitleEl ? tabPanelTitleEl : panelTitleEl;
   const targetContentEl = isMainTab && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
   if (isMainTab && agentTabPanelEl) {
-    if (!isSameMainTab) sidePanelEl.classList.add('hidden');
-    agentSessionEl.classList.add('hidden');
-    projectOverviewEl.classList.add('hidden');
-    agentTabPanelEl.classList.remove('hidden');
-    if (state.debugOpen && state.viewMode === 'agent' && sidePanelEl.classList.contains('hidden')) {
-      debugPaneEl?.classList.remove('hidden');
-    }
-    for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === kind);
+    if (!isSameMainTab) sidePanelEl?.classList.add('hidden');
+    syncSplitShellVisibility(els);
     syncHeaderTitleForActivePanel();
   } else {
     enforceExclusiveSpacePanel('sidePanel');
-    sidePanelEl.classList.remove('hidden');
+    sidePanelEl?.classList.remove('hidden');
     debugPaneEl?.classList.add('hidden');
   }
 
   const { agent, proj } = findCurrentSelection();
   if (spec.requiresAgent && !agent) return;
-  const scopeKey = `${state.activeNodeId || 'local'}::${proj?.id || state.projId || ''}::${spec.requiresAgent ? (agent?.key || '') : ''}::${kind}`;
+  const activeRootTaskId = (kind === 'board' || kind === 'graph') ? (state.projectCenterRootTaskId || '') : '';
+  const scopeKey = `${state.activeNodeId || 'local'}::${proj?.id || state.projId || ''}::${spec.requiresAgent ? (agent?.key || '') : ''}::${kind}::${activeRootTaskId}`;
   if (targetContentEl.dataset.renderedScopeKey !== scopeKey || targetContentEl.dataset.renderedPanelKind !== kind) {
     delete targetContentEl.dataset.lastBoardHtml;
+    delete targetContentEl.dataset.lastOverviewHtml;
+    delete targetContentEl.dataset.lastMembersHtml;
+    delete targetContentEl.dataset.lastGraphHtml;
     delete targetContentEl.dataset.lastTicketsHtml;
     delete targetContentEl.dataset.lastBugsSig;
     delete targetContentEl.dataset.lastInboxHtml;
     delete targetContentEl.dataset.bugAutomationDetail;
     targetContentEl.dataset.renderedPanelKind = kind;
     targetContentEl.dataset.renderedScopeKey = scopeKey;
-    if (isMainTab) {
+    if (isMainTab && kind !== 'overview') {
       targetContentEl.innerHTML = '<div class="muted" style="padding:14px;">正在同步当前项目数据…</div>';
     }
   }
@@ -1429,8 +1990,11 @@ export async function openPanel(kind, taskId, els) {
     projId: proj?.id || state.projId,
     agentKey: agent?.key,
     activePanel: isSideOverlayOnMainTab ? prevActivePanel : kind,
+    rootTaskId: state.projectCenterRootTaskId || null,
   });
   const isPanelCurrent = () => isNavGuardCurrent(state, guard, {
+    checkEpoch: true,
+    checkPanelEpoch: isMainTab,
     checkProject: true,
     checkAgent: Boolean(spec.requiresAgent),
     checkPanel: !isSideOverlayOnMainTab,
@@ -1440,16 +2004,29 @@ export async function openPanel(kind, taskId, els) {
   let agentState = null;
   let designsRes = null;
   let ceoCompletedSlice = null;
+  let centerRes = null;
   let currentAddr = '';
   let sessionHeader = '';
   if (spec.prefetchAgentState && agent) {
-    const designQueryProjId = agent.role === 'ceo' ? '' : (proj?.id || state.projId || '');
-    [agentState, designsRes, ceoCompletedSlice] = await Promise.all([
-      apiClient.getAgentState(agent.key, spec.isBoard ? { completedLimit: 30 } : {}),
-      spec.isBoard ? apiClient.listDesigns(designQueryProjId).catch(() => ({ designs: [] })) : Promise.resolve(null),
-      spec.isBoard && agent.role === 'ceo' ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null) : Promise.resolve(null),
+    const designQueryProjId = resolveDesignQueryScope(agent, proj?.id || state.projId || '');
+    const isCrossProjectBoard = spec.isBoard && isCrossProjectScopeAgent(agent);
+    const boardProjectId = proj?.id || state.projId || 'global';
+    [agentState, designsRes, ceoCompletedSlice, centerRes] = await Promise.all([
+      apiClient.getAgentState(agent.key, spec.isBoard ? { completedLimit: 30, ticketsLimit: 25, ticketsOffset: 0 } : { ticketsLimit: 25, ticketsOffset: 0 }),
+      spec.isBoard ? apiClient.listDesigns(designQueryProjId).catch((error) => ({ designs: [], error: error?.message || String(error) })) : Promise.resolve(null),
+      isCrossProjectBoard ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null) : Promise.resolve(null),
+      spec.isBoard
+        ? fetchProjectCenterData({
+            projectId: boardProjectId,
+            section: 'board',
+            rootTaskId: state.projectCenterRootTaskId || null,
+            viewerAgentKey: agent.key,
+            doneLimit: 20,
+            forceRefresh: Boolean(taskId && typeof taskId === 'object' && taskId.forceRefresh),
+          })
+        : Promise.resolve(null),
     ]);
-    if (agentState?.aborted || designsRes?.aborted || ceoCompletedSlice?.aborted || !isPanelCurrent()) {
+    if (agentState?.aborted || designsRes?.aborted || ceoCompletedSlice?.aborted || centerRes?.aborted || !isPanelCurrent()) {
       return;
     }
     if (spec.isBoard) {
@@ -1464,7 +2041,7 @@ export async function openPanel(kind, taskId, els) {
   }
 
   await spec.render({
-    kind, taskId, targetTaskId, agent, proj, agentState, designsRes, ceoCompletedSlice,
-    currentAddr, sessionHeader, isPanelCurrent, targetTitleEl, targetContentEl, els,
+    kind, taskId, targetTaskId, agent, proj, agentState, designsRes, ceoCompletedSlice, centerRes,
+    currentAddr, sessionHeader, isPanelCurrent, isSameMainTab, targetTitleEl, targetContentEl, els,
   });
 }

@@ -14,6 +14,7 @@ fn request(protocol: ProviderProtocol, listener: &TcpListener) -> ModelRequest {
             api_key: None,
             model: "fixture".into(),
             timeout_ms: Some(5000),
+            first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
             extra_headers: Default::default(),
             reasoning_effort: None,
         },

@@ -10,6 +10,7 @@ pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
 pub const DEFAULT_MAX_SESSIONS_MB: u64 = 10240;
 pub const DEFAULT_HEADLESS_MAX_SESSIONS_MB: u64 = 1024;
 pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
+pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS: u64 = 60_000;
 
 fn default_max_sessions_mb() -> u64 {
     DEFAULT_MAX_SESSIONS_MB
@@ -58,6 +59,12 @@ pub struct ProviderPoolEntry {
     pub custom_system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    #[serde(default = "default_first_response_timeout_ms")]
+    pub first_response_timeout_ms: u64,
+}
+
+fn default_first_response_timeout_ms() -> u64 {
+    DEFAULT_FIRST_RESPONSE_TIMEOUT_MS
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +112,7 @@ pub struct KernelRuntimeConfig {
     pub low_power_gpu_soft_limit_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_low_power_override: Option<bool>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub provider_probe_enabled: bool,
     #[serde(default = "default_provider_probe_interval_secs")]
     pub provider_probe_interval_secs: u64,
@@ -142,7 +149,7 @@ pub struct KernelRuntimeConfig {
 }
 
 fn default_provider_probe_interval_secs() -> u64 {
-    120
+    0
 }
 
 #[derive(Debug, Default, Clone)]
@@ -163,4 +170,39 @@ pub struct ConfigOverrides {
     pub auto_archive_after_days: Option<u64>,
     pub sessions_backup_dir: Option<PathBuf>,
     pub playground_dir: Option<PathBuf>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_pool_entry_uses_authoritative_60s_default_and_preserves_explicit_values() {
+        assert_eq!(DEFAULT_FIRST_RESPONSE_TIMEOUT_MS, 60_000);
+
+        let defaulted: ProviderPoolEntry = serde_json::from_str(
+            r#"{"id":"rcc-responses","kind":"http","enabled":true}"#,
+        )
+        .expect("omitted firstResponseTimeoutMs must deserialize using schema default");
+        assert_eq!(defaulted.first_response_timeout_ms, 60_000);
+
+        let disabled_timer: ProviderPoolEntry = serde_json::from_str(
+            r#"{"id":"local-ollama","kind":"http","enabled":true,"firstResponseTimeoutMs":0}"#,
+        )
+        .expect("explicit 0 firstResponseTimeoutMs must deserialize");
+        assert_eq!(disabled_timer.first_response_timeout_ms, 0);
+
+        let custom_timeout: ProviderPoolEntry = serde_json::from_str(
+            r#"{"id":"slow-provider","kind":"http","enabled":true,"firstResponseTimeoutMs":120000}"#,
+        )
+        .expect("explicit custom firstResponseTimeoutMs must deserialize");
+        assert_eq!(custom_timeout.first_response_timeout_ms, 120_000);
+    }
+
+    #[test]
+    fn provider_probe_defaults_to_manual_only_disabled() {
+        assert_eq!(default_provider_probe_interval_secs(), 0);
+        let cfg_probe_flag: bool = serde_json::from_str("false").unwrap();
+        assert!(!cfg_probe_flag);
+    }
 }

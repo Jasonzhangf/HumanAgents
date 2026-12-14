@@ -53,6 +53,47 @@ mod tests {
     }
 
     #[test]
+    fn install_builtin_skills_preserves_user_managed_global_skill() {
+        const CHILD_HOME_ENV: &str = "HA_CONFIG_SKILL_INSTALL_TEST_HOME";
+        if let Some(home) = std::env::var_os(CHILD_HOME_ENV) {
+            let home = std::path::PathBuf::from(home);
+            let global_skill =
+                home.join(".agents/skills/fsm-operator-architecture/SKILL.md");
+            fs::create_dir_all(global_skill.parent().unwrap()).unwrap();
+            let user_content = "user-managed global skill\n";
+            fs::write(&global_skill, user_content).unwrap();
+
+            install_builtin_skills(&home.join(".humanagent"));
+
+            assert_eq!(fs::read_to_string(&global_skill).unwrap(), user_content);
+            let installed = fs::read_to_string(
+                home.join(".humanagent/skills/fsm-operator-architecture/SKILL.md"),
+            )
+            .unwrap();
+            assert_eq!(
+                installed,
+                include_str!("../skills/fsm-operator-architecture/SKILL.md")
+            );
+            return;
+        }
+
+        let home = std::env::temp_dir().join(format!("ha-skill-global-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::install_builtin_skills_preserves_user_managed_global_skill",
+            ])
+            .env(CHILD_HOME_ENV, &home)
+            .env("HOME", &home)
+            .status()
+            .unwrap();
+        let _ = fs::remove_dir_all(&home);
+        assert!(status.success(), "isolated install subprocess failed: {status}");
+    }
+
+    #[test]
     fn leaf_worker_tool_allowlist_excludes_orchestration_and_subworker_spawning() {
         let worker_tools = read_only_subagent_tools(SubagentRole::Worker)
             .expect("Worker must have an explicit leaf tool allowlist");
@@ -155,6 +196,55 @@ mod tests {
         for forbidden in ["write_file", "edit_file", "bug.create", "ask.user", "permission.request"] {
             assert!(!rev.contains(&forbidden), "Reviewer must NOT expose `{forbidden}`");
         }
+        // plan.update must be authorized and model-exposed across all console, subagent, and design roles.
+        for role in [
+            ConsoleAgentRole::Ceo,
+            ConsoleAgentRole::Explicit,
+            ConsoleAgentRole::Patrol,
+            ConsoleAgentRole::Implicit,
+            ConsoleAgentRole::Memory,
+            ConsoleAgentRole::Auditor,
+        ] {
+            assert!(
+                default_allowed_tools(role).contains(&"plan.update"),
+                "console role {role:?} must expose `plan.update`"
+            );
+        }
+        for sub in [
+            SubagentRole::Planner,
+            SubagentRole::Reviewer,
+            SubagentRole::Auditor,
+            SubagentRole::Worker,
+        ] {
+            let tools = read_only_subagent_tools(sub).expect("subagent allowlist");
+            assert!(
+                tools.contains(&"plan.update"),
+                "subagent role {sub:?} must expose `plan.update`"
+            );
+        }
+        for mask in [
+            crate::op_contract_table::RoleSurfaceMask::DESIGN_AUTHOR,
+            crate::op_contract_table::RoleSurfaceMask::DESIGN_READONLY,
+            crate::op_contract_table::RoleSurfaceMask::CEO,
+            crate::op_contract_table::RoleSurfaceMask::EXPLICIT,
+            crate::op_contract_table::RoleSurfaceMask::PATROL,
+            crate::op_contract_table::RoleSurfaceMask::IMPLICIT,
+            crate::op_contract_table::RoleSurfaceMask::MEMORY,
+            crate::op_contract_table::RoleSurfaceMask::AUDITOR,
+            crate::op_contract_table::RoleSurfaceMask::SUB_PLANNER,
+            crate::op_contract_table::RoleSurfaceMask::SUB_REVIEWER,
+            crate::op_contract_table::RoleSurfaceMask::SUB_AUDITOR,
+            crate::op_contract_table::RoleSurfaceMask::SUB_WORKER,
+        ] {
+            assert!(
+                crate::tools::authorized_tools_for_mask(mask).contains(&"plan.update"),
+                "surface {mask:?} must authorize `plan.update`"
+            );
+            assert!(
+                crate::tools::model_exposed_tools_for_mask(mask).contains(&"plan.update"),
+                "surface {mask:?} must expose `plan.update` to model"
+            );
+        }
     }
 
     #[test]
@@ -181,20 +271,54 @@ mod tests {
             "worker prompt must enforce bottom-up FSM/Behavior Operator execution and blackbox verification"
         );
         let reviewer = reviewer_system_prompt();
-        assert!(reviewer.contains("Result Correctness") && reviewer.contains("Plan Conformance") && reviewer.contains("verdict=\"rejected\""));
         assert!(
-            reviewer.contains("enabled_operations")
-                && reviewer.contains("finalize")
-                && reviewer.contains("blackbox")
-                && reviewer.contains("是否双重实现")
-                && reviewer.contains("是否写了 fallback")
-                && reviewer.contains("防御性编程")
-                && reviewer.contains("是否硬编码")
-                && reviewer.contains("查表")
-                && reviewer.contains("最小必要性")
-                && reviewer.contains("建议实现"),
-            "reviewer prompt must enforce FSM/Operator, dual-impl, fallback, defensive-programming, hardcoding, table-driven, minimum-necessity checks and require recommended replacement implementations"
+            reviewer
+                .contains("Read the goal, contract, current result, and evidence supplied with this task")
+                && reviewer.contains("do not repeat a completed check without a reason")
+                && reviewer.contains("Keep any required public-entry blackbox acceptance")
+                && reviewer.contains("Check the assigned goal, contract, applicable plan, and delivery rules"),
+            "the compiled Reviewer role must check the assigned contract, reuse current evidence, and preserve required acceptance"
         );
+        assert!(
+            reviewer.contains("affected `enabled_operations` owner, table/FSM/Behavior Operator path, and `finalize` exit")
+                && reviewer.contains("For code or architecture changes")
+                && reviewer.contains("duplicate state logic")
+                && reviewer.contains("an unplanned fallback")
+                && reviewer.contains("swallowed errors or defensive patches")
+                && reviewer.contains("hard-coded state decisions")
+                && reviewer.contains("a specific `建议实现` for each blocking defect")
+                && reviewer.contains("assess whether added rules or layers are necessary for that acceptance")
+                && reviewer.contains("Do not scan unrelated source across the repository"),
+            "architecture counterexamples must apply to relevant code changes without requiring unrelated source scans"
+        );
+        assert!(
+            reviewer.contains("review.write_report")
+                && reviewer.contains("turn.end(outcome=\"succeeded\"")
+                && reviewer.contains("verdict=\"ok\"|\"rejected\"")
+                && reviewer.contains("reviewedDeliveryVersion"),
+            "the compiled Reviewer role must retain independent report, verdict, and version-bound receipt closure"
+        );
+        let reviewer_skills = routed_skills_for_agent(
+            ha_types::ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Reviewer),
+        )
+        .expect("Reviewer role must resolve its runtime skills");
+        assert!(reviewer_skills.contains(&"internal-collaboration-ticket"));
+        let implicit_review_skill = builtin_skill_for_role(
+            "internal-collaboration-ticket",
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        assert!(implicit_review_skill.contains("两轮仍未收敛时按 `concurrent-dag-scheduling` 升级"));
+        let implicit_schedule_skill = builtin_skill_for_role(
+            "concurrent-dag-scheduling",
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        assert!(implicit_schedule_skill.contains("同一层连续两轮驳回仍未收敛"));
+        assert!(implicit_schedule_skill.contains("CEO 两轮仍未收敛时交人类裁决"));
+        let implicit_skills = routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, None)
+            .expect("Implicit role must resolve its runtime skills");
+        assert!(implicit_skills.contains(&"concurrent-dag-scheduling"));
+        assert!(implicit_skills.contains(&"internal-collaboration-ticket"));
         let implicit = role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
         assert!(implicit.contains("fsm-operator-architecture") && implicit.contains("enabled_operations"));
         let auditor = auditor_system_prompt();
@@ -300,6 +424,7 @@ model = "claude-sonnet-4-6"
                 prompt_mode: None,
                 custom_system_prompt: None,
                 timeout_ms: None,
+                first_response_timeout_ms: 120_000,
             },
         )
         .unwrap();
@@ -323,6 +448,7 @@ model = "claude-sonnet-4-6"
                     "Always verify with live tests.\nKeep output concise.".into(),
                 ),
                 timeout_ms: None,
+                first_response_timeout_ms: 0,
             },
         )
         .unwrap();
@@ -367,6 +493,7 @@ model = "claude-sonnet-4-6"
             Some("https://chatgpt.com/backend-api")
         );
         assert_eq!(codex.models, vec!["gpt-5.4", "gpt-5.4-mini", "gpt-5.5"]);
+        assert_eq!(codex.first_response_timeout_ms, 120_000);
         assert_eq!(
             codex.headers.get("X-Tenant").map(String::as_str),
             Some("demo")
@@ -374,6 +501,7 @@ model = "claude-sonnet-4-6"
         let agy = reloaded.provider_pool.get("agy-flash").unwrap();
         assert_eq!(agy.kind, "agy");
         assert_eq!(agy.effort.as_deref(), Some("medium"));
+        assert_eq!(agy.first_response_timeout_ms, 0);
         assert_eq!(
             reloaded
                 .subagent_defaults
@@ -388,6 +516,29 @@ model = "claude-sonnet-4-6"
             ..Default::default()
         }));
         assert!(!after_del.provider_pool.contains_key("agy-flash"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_provider_configuration_gets_first_response_timeout_default() {
+        let dir =
+            std::env::temp_dir().join(format!("ha-cfg-legacy-provider-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            "[providers.legacy]\nkind = \"http\"\nmodel = \"m1\"\n",
+        )
+        .unwrap();
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let provider = cfg.provider_pool.get("legacy").unwrap();
+        assert_eq!(provider.first_response_timeout_ms, 60_000);
+        assert_eq!(provider.timeout_ms, None);
+
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -416,6 +567,20 @@ model = "claude-sonnet-4-6"
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
             Some(&["internal-tools"][..])
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_kernel_config_disables_automatic_provider_probes() {
+        let dir = std::env::temp_dir().join(format!("ha-cfg-probe-default-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        assert!(!cfg.provider_probe_enabled);
+        assert_eq!(cfg.provider_probe_interval_secs, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

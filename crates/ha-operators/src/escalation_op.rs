@@ -2,6 +2,7 @@ use ha_types::{
     default_explicit_agent_for_project, is_ceo_agent, is_global_project, project_id_from_agent_key,
     sibling_agent_key, ApprovalKind, ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY,
 };
+use routecodex_v3_fsm::{ordered, select};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
@@ -130,9 +131,9 @@ pub fn format_approval_notice(
     reason: &str,
     opts_suffix: &str,
 ) -> String {
-    let row = APPROVAL_NOTICE_TEMPLATE_TABLE
-        .iter()
-        .find(|r| r.requires_human == requires_human && &r.kind == kind)
+    let row = select(&APPROVAL_NOTICE_TEMPLATE_TABLE, |r| {
+        r.requires_human == requires_human && &r.kind == kind
+    })
         .expect("APPROVAL_NOTICE_TEMPLATE_TABLE must cover all (requires_human, ApprovalKind) pairs");
     format!(
         "{} {requester_label} → {approver_label}：任务「{task_title}」({task_id}) {}：{reason}{opts_suffix}",
@@ -243,29 +244,27 @@ pub fn normalize_manager_approver(candidate: &str, project_id: Option<&str>) -> 
         has_non_global_fallback_project: fallback_pid.is_some(),
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let action = MANAGER_APPROVER_NORMALIZATION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.is_human_literal, facts.is_human_literal)
-                && m(
-                    r.is_scoped_non_framework_agent,
-                    facts.is_scoped_non_framework_agent,
-                )
-                && m(
-                    r.candidate_is_explicit_or_ceo,
-                    facts.candidate_is_explicit_or_ceo,
-                )
-                && m(
-                    r.candidate_has_non_global_project,
-                    facts.candidate_has_non_global_project,
-                )
-                && m(
-                    r.has_non_global_fallback_project,
-                    facts.has_non_global_fallback_project,
-                )
-        })
+    let action = ordered(&MANAGER_APPROVER_NORMALIZATION_TABLE, |r| {
+        m(r.is_human_literal, facts.is_human_literal)
+            && m(
+                r.is_scoped_non_framework_agent,
+                facts.is_scoped_non_framework_agent,
+            )
+            && m(
+                r.candidate_is_explicit_or_ceo,
+                facts.candidate_is_explicit_or_ceo,
+            )
+            && m(
+                r.candidate_has_non_global_project,
+                facts.candidate_has_non_global_project,
+            )
+            && m(
+                r.has_non_global_fallback_project,
+                facts.has_non_global_fallback_project,
+            )
+    })
         .map(|r| r.action)
-        .unwrap_or(ManagerApproverAction::GlobalCeo);
+        .expect("MANAGER_APPROVER_NORMALIZATION_TABLE must cover every candidate");
 
     match action {
         ManagerApproverAction::KeepHuman => "human".to_string(),
@@ -299,6 +298,165 @@ pub fn normalize_origin_to_explicit_hub(agent: &str) -> String {
                 default_explicit_agent_for_project(pid)
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginInitiatorSource {
+    RootTicketIssuer,
+    RootTaskCreator,
+    RootTaskManager,
+    RootTaskAgentKey,
+    RootTaskCurrentOwner,
+    MissingResponsibilityFacts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OriginInitiatorFacts<'a> {
+    pub root_ticket_issuer: Option<&'a str>,
+    pub root_task_creator: Option<&'a str>,
+    pub root_task_manager: Option<&'a str>,
+    pub root_task_agent_key: Option<&'a str>,
+    pub root_task_current_owner: Option<&'a str>,
+    pub root_task_project_id: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OriginInitiatorRule {
+    pub has_root_ticket_issuer: Option<bool>,
+    pub has_root_task_creator: Option<bool>,
+    pub has_root_task_manager: Option<bool>,
+    pub has_root_task_agent_key: Option<bool>,
+    pub has_root_task_current_owner: Option<bool>,
+    pub source: OriginInitiatorSource,
+}
+
+// @table:decisions object=OriginInitiatorResolution module=escalation
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+// Strictly resolves from persisted responsibility facts with zero string-prefix guessing
+// and explicit failure when responsibility facts are absent.
+pub const ORIGIN_INITIATOR_RESOLUTION_TABLE: &[OriginInitiatorRule] = &[
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(true),
+        has_root_task_creator: None,
+        has_root_task_manager: None,
+        has_root_task_agent_key: None,
+        has_root_task_current_owner: None,
+        source: OriginInitiatorSource::RootTicketIssuer,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(true),
+        has_root_task_manager: None,
+        has_root_task_agent_key: None,
+        has_root_task_current_owner: None,
+        source: OriginInitiatorSource::RootTaskCreator,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(false),
+        has_root_task_manager: Some(true),
+        has_root_task_agent_key: None,
+        has_root_task_current_owner: None,
+        source: OriginInitiatorSource::RootTaskManager,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(false),
+        has_root_task_manager: Some(false),
+        has_root_task_agent_key: Some(true),
+        has_root_task_current_owner: None,
+        source: OriginInitiatorSource::RootTaskAgentKey,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(false),
+        has_root_task_manager: Some(false),
+        has_root_task_agent_key: Some(false),
+        has_root_task_current_owner: Some(true),
+        source: OriginInitiatorSource::RootTaskCurrentOwner,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(false),
+        has_root_task_manager: Some(false),
+        has_root_task_agent_key: Some(false),
+        has_root_task_current_owner: Some(false),
+        source: OriginInitiatorSource::MissingResponsibilityFacts,
+    },
+];
+
+fn normalize_persisted_task_actor(candidate: Option<&str>, project_id: Option<&str>) -> Option<String> {
+    let c = candidate?.trim();
+    if c.is_empty()
+        || c == "user"
+        || c == "human"
+        || c == "auto-dispatch"
+        || c.starts_with("framework-")
+        || !c.contains(':')
+    {
+        return None;
+    }
+    let normalized = normalize_manager_approver(c, project_id);
+    (normalized != "human").then_some(normalized)
+}
+
+fn normalize_persisted_ticket_issuer(candidate: Option<&str>) -> Option<String> {
+    let c = candidate?.trim();
+    if c.is_empty()
+        || c == "user"
+        || c == "human"
+        || c == "auto-dispatch"
+        || c.starts_with("framework-")
+    {
+        return None;
+    }
+    Some(normalize_origin_to_explicit_hub(c))
+}
+
+/// Resolves the root user-facing initiator strictly from persisted responsibility facts via
+/// `ORIGIN_INITIATOR_RESOLUTION_TABLE` (`appsdk_table_engine::find_rule`).
+/// Returns `Err(...)` when no persisted responsibility fact exists; never guesses from ID prefixes
+/// and never fabricates `"human"` approval.
+pub fn resolve_origin_initiator_from_facts(
+    facts: OriginInitiatorFacts<'_>,
+) -> Result<(OriginInitiatorSource, String), String> {
+    let ticket_issuer = normalize_persisted_ticket_issuer(facts.root_ticket_issuer);
+    let task_creator =
+        normalize_persisted_task_actor(facts.root_task_creator, facts.root_task_project_id);
+    let task_manager =
+        normalize_persisted_task_actor(facts.root_task_manager, facts.root_task_project_id);
+    let task_agent =
+        normalize_persisted_task_actor(facts.root_task_agent_key, facts.root_task_project_id);
+    let task_owner =
+        normalize_persisted_task_actor(facts.root_task_current_owner, facts.root_task_project_id);
+
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let row = appsdk_table_engine::find_rule(ORIGIN_INITIATOR_RESOLUTION_TABLE, |r| {
+        m(r.has_root_ticket_issuer, ticket_issuer.is_some())
+            && m(r.has_root_task_creator, task_creator.is_some())
+            && m(r.has_root_task_manager, task_manager.is_some())
+            && m(r.has_root_task_agent_key, task_agent.is_some())
+            && m(r.has_root_task_current_owner, task_owner.is_some())
+    })
+    .map_err(|code| format!("ORIGIN_INITIATOR_RESOLUTION_TABLE conflict ({code})"))?
+    .ok_or_else(|| "ORIGIN_INITIATOR_RESOLUTION_TABLE no matching row".to_string())?;
+
+    let resolved = match row.source {
+        OriginInitiatorSource::RootTicketIssuer => ticket_issuer,
+        OriginInitiatorSource::RootTaskCreator => task_creator,
+        OriginInitiatorSource::RootTaskManager => task_manager,
+        OriginInitiatorSource::RootTaskAgentKey => task_agent,
+        OriginInitiatorSource::RootTaskCurrentOwner => task_owner,
+        OriginInitiatorSource::MissingResponsibilityFacts => None,
+    };
+    match resolved {
+        Some(agent) => Ok((row.source, agent)),
+        None => Err(
+            "缺少持久化责任归属事实（root ticket issuer / creator / manager / agentKey / currentOwner），拒绝猜测发起方或伪造人类审批"
+                .to_string(),
+        ),
     }
 }
 
@@ -379,35 +537,40 @@ pub fn resolve_lineage_return_target(
         .filter(|p| !p.is_empty())
         .map(default_explicit_agent_for_project);
 
-    for row in LINEAGE_RETURN_TARGET_TABLE {
-        let raw_opt: Option<&str> = match row.tier {
-            LineageReturnTierKind::LiveParentAgent => candidates.parent_agent_key,
-            LineageReturnTierKind::TicketIssuerAgent => candidates.ticket_issuer_key,
-            LineageReturnTierKind::TaskCreatorAgent => candidates.creator_id,
-            LineageReturnTierKind::OriginInitiatorAgent => candidates.origin_initiator_key,
-            LineageReturnTierKind::SameProjectExplicitAgent => proj_explicit.as_deref(),
-            LineageReturnTierKind::GlobalCeoFallback => return DEFAULT_CEO_AGENT_KEY.to_string(),
+    let candidate_for_tier = |tier: LineageReturnTierKind| match tier {
+        LineageReturnTierKind::LiveParentAgent => candidates.parent_agent_key,
+        LineageReturnTierKind::TicketIssuerAgent => candidates.ticket_issuer_key,
+        LineageReturnTierKind::TaskCreatorAgent => candidates.creator_id,
+        LineageReturnTierKind::OriginInitiatorAgent => candidates.origin_initiator_key,
+        LineageReturnTierKind::SameProjectExplicitAgent => proj_explicit.as_deref(),
+        LineageReturnTierKind::GlobalCeoFallback => None,
+    };
+    let row = ordered(&LINEAGE_RETURN_TARGET_TABLE, |row| {
+        if row.tier == LineageReturnTierKind::GlobalCeoFallback {
+            return true;
+        }
+        let Some(candidate) = candidate_for_tier(row.tier) else {
+            return false;
         };
-        let Some(raw) = raw_opt else {
-            continue;
-        };
-        let c = raw.trim();
-        if c.is_empty() || c == "user" || c == holder {
-            continue;
+        let candidate = candidate.trim();
+        !candidate.is_empty()
+            && candidate != "user"
+            && candidate != holder
+            && (registered_agents.contains(candidate)
+                || (row.allow_unregistered_explicit_or_ceo
+                    && matches!(
+                        ConsoleAgentRole::from_agent_key(candidate),
+                        ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+                    )))
+    })
+    .expect("LINEAGE_RETURN_TARGET_TABLE must include its terminal CEO row");
+    match candidate_for_tier(row.tier) {
+        Some(candidate) => candidate.trim().to_string(),
+        None if row.tier == LineageReturnTierKind::GlobalCeoFallback => {
+            DEFAULT_CEO_AGENT_KEY.to_string()
         }
-        if registered_agents.contains(c) {
-            return c.to_string();
-        }
-        if row.allow_unregistered_explicit_or_ceo
-            && matches!(
-                ConsoleAgentRole::from_agent_key(c),
-                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-            )
-        {
-            return c.to_string();
-        }
+        None => unreachable!("non-terminal lineage tier must have a candidate"),
     }
-    DEFAULT_CEO_AGENT_KEY.to_string()
 }
 
 /// Resolves the registered user-facing Explicit/CEO hub for a task (`origin` -> `<project>:explicit` -> `global:ceo`).
@@ -563,21 +726,19 @@ pub fn resolve_escalation_approver_decision(
         requester_is_explicit: requester_role == ConsoleAgentRole::Explicit,
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let rule = ESCALATION_APPROVER_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            m(r.agent_only, facts.agent_only)
-                && m(
-                    r.has_human_only_capability,
-                    facts.has_human_only_capability,
-                )
-                && m(r.requester_is_user_facing, facts.requester_is_user_facing)
-                && m(
-                    r.raw_approver_is_self_or_human,
-                    facts.raw_approver_is_self_or_human,
-                )
-                && m(r.requester_is_explicit, facts.requester_is_explicit)
-        })
+    let rule = select(&ESCALATION_APPROVER_DECISION_TABLE, |r| {
+        m(r.agent_only, facts.agent_only)
+            && m(
+                r.has_human_only_capability,
+                facts.has_human_only_capability,
+            )
+            && m(r.requester_is_user_facing, facts.requester_is_user_facing)
+            && m(
+                r.raw_approver_is_self_or_human,
+                facts.raw_approver_is_self_or_human,
+            )
+            && m(r.requester_is_explicit, facts.requester_is_explicit)
+    })
         .expect("ESCALATION_APPROVER_DECISION_TABLE must cover all boolean combinations");
 
     let resolved = match rule.source {
@@ -639,16 +800,14 @@ pub fn lookup_sandbox_triage_mode_hint(
     non_critical_paths_writable: bool,
 ) -> &'static str {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    SANDBOX_TRIAGE_HINT_TABLE
-        .iter()
-        .find(|r| {
-            m(
-                r.explicit_auto_approves_necessary_ops,
-                explicit_auto_approves_necessary_ops,
-            ) && m(r.non_critical_paths_writable, non_critical_paths_writable)
-        })
+    ordered(&SANDBOX_TRIAGE_HINT_TABLE, |r| {
+        m(
+            r.explicit_auto_approves_necessary_ops,
+            explicit_auto_approves_necessary_ops,
+        ) && m(r.non_critical_paths_writable, non_critical_paths_writable)
+    })
         .map(|r| r.hint)
-        .unwrap_or(SANDBOX_TRIAGE_HINT_TABLE[2].hint)
+        .expect("SANDBOX_TRIAGE_HINT_TABLE must cover every sandbox mode combination")
 }
 
 /// Extracts the root `tkt-...` identifier from arbitrary text (stripping any `.1`/`.2` sub-ticket suffix).
@@ -795,6 +954,18 @@ mod tests {
         assert!(!req_human);
         assert!(chain.contains(&exp));
         assert_eq!(chain.last().map(String::as_str), Some("human"));
+        assert_eq!(
+            resolve_escalation_approver_decision(
+                &imp,
+                ConsoleAgentRole::Implicit,
+                Some("proj-a"),
+                &approver,
+                true,
+                false,
+            ),
+            (exp, false),
+            "ask.agent must remain an internal Explicit handoff"
+        );
     }
 
     #[test]
@@ -811,6 +982,20 @@ mod tests {
             assert_eq!(approver, "human", "req_by={req_by} origin={origin} kind={kind:?}");
             assert!(req_human, "req_by={req_by} origin={origin} kind={kind:?}");
         }
+
+        let imp = default_implicit_agent_for_project("proj-a");
+        assert_eq!(
+            resolve_escalation_approver_decision(
+                &imp,
+                ConsoleAgentRole::Implicit,
+                Some("proj-a"),
+                &exp,
+                false,
+                true,
+            ),
+            ("human".to_string(), true),
+            "a human-only capability must override an internal approver candidate"
+        );
     }
 
     #[test]
@@ -854,6 +1039,58 @@ mod tests {
             resolve_lineage_return_target(&orphan_cands, &orphan_imp, &reg),
             DEFAULT_CEO_AGENT_KEY
         );
+
+        let exp_b = default_explicit_agent_for_project("proj-b");
+        let unregistered_explicit = default_explicit_agent_for_project("proj-unregistered");
+        let all_registered: HashSet<String> = [
+            exp.clone(),
+            exp_b.clone(),
+            DEFAULT_CEO_AGENT_KEY.to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let competing_candidates = LineageReturnCandidates {
+            parent_agent_key: Some(&exp),
+            ticket_issuer_key: Some(&exp_b),
+            creator_id: Some(DEFAULT_CEO_AGENT_KEY),
+            origin_initiator_key: Some(&exp_b),
+            project_id: Some("proj-b"),
+        };
+        assert_eq!(
+            resolve_lineage_return_target(&competing_candidates, &imp, &all_registered),
+            exp,
+            "a registered live parent must keep priority over ticket issuer and creator"
+        );
+
+        let skipped_parent_candidates = LineageReturnCandidates {
+            parent_agent_key: Some(&unregistered_explicit),
+            ticket_issuer_key: Some(&exp_b),
+            creator_id: Some(&exp),
+            origin_initiator_key: None,
+            project_id: Some("proj-b"),
+        };
+        assert_eq!(
+            resolve_lineage_return_target(&skipped_parent_candidates, &imp, &all_registered),
+            exp_b,
+            "an ineligible parent must not displace the registered ticket issuer"
+        );
+
+        let unregistered_creator_candidates = LineageReturnCandidates {
+            parent_agent_key: None,
+            ticket_issuer_key: None,
+            creator_id: Some(&unregistered_explicit),
+            origin_initiator_key: None,
+            project_id: None,
+        };
+        assert_eq!(
+            resolve_lineage_return_target(
+                &unregistered_creator_candidates,
+                &imp,
+                &all_registered
+            ),
+            unregistered_explicit,
+            "the creator tier retains its explicit unregistered-agent exception"
+        );
     }
 
     #[test]
@@ -889,5 +1126,45 @@ mod tests {
         let formatted = validate_and_format_human_approval_brief(&full).unwrap();
         assert!(formatted.contains("1. 审批项目：授权清理 3 个已合入的历史 Worktree"));
         assert!(formatted.contains("6. 为何 Agent 做不了：按安全规则 Agent 无权擅自删除流程外工作区目录"));
+    }
+
+    #[test]
+    fn origin_initiator_resolution_table_is_exhaustive_and_fails_explicitly_when_facts_missing() {
+        let (src, agent) = resolve_origin_initiator_from_facts(OriginInitiatorFacts {
+            root_ticket_issuer: Some("global:ceo"),
+            root_task_creator: Some("p1:explicit"),
+            root_task_manager: None,
+            root_task_agent_key: Some("p1:implicit"),
+            root_task_current_owner: None,
+            root_task_project_id: Some("p1"),
+        })
+        .unwrap();
+        assert_eq!(src, OriginInitiatorSource::RootTicketIssuer);
+        assert_eq!(agent, DEFAULT_CEO_AGENT_KEY);
+
+        // Missing all persisted responsibility facts returns explicit error (never guesses CEO or human).
+        let err = resolve_origin_initiator_from_facts(OriginInitiatorFacts {
+            root_ticket_issuer: None,
+            root_task_creator: Some("user"),
+            root_task_manager: Some("framework-reconcile"),
+            root_task_agent_key: None,
+            root_task_current_owner: Some("human"),
+            root_task_project_id: Some("p1"),
+        })
+        .unwrap_err();
+        assert!(err.contains("缺少持久化责任归属事实"), "{err}");
+
+        // Root task implicit agent normalizes to that project's explicit hub via persisted fact.
+        let (src_imp, agent_imp) = resolve_origin_initiator_from_facts(OriginInitiatorFacts {
+            root_ticket_issuer: None,
+            root_task_creator: Some("user"),
+            root_task_manager: None,
+            root_task_agent_key: Some("p1:implicit"),
+            root_task_current_owner: None,
+            root_task_project_id: Some("p1"),
+        })
+        .unwrap();
+        assert_eq!(src_imp, OriginInitiatorSource::RootTaskAgentKey);
+        assert_eq!(agent_imp, "p1:explicit");
     }
 }

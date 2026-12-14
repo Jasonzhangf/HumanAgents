@@ -23,7 +23,11 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
         (!p.is_empty()).then_some(p)
     });
     let action = ctx.args.trimmed_or("action", "inspect");
-    let default_scope = if actor_policy.can_manage_global_workspace { "global" } else { "project" };
+    let default_scope = if actor_policy.can_manage_global_workspace {
+        "global"
+    } else {
+        "project"
+    };
     let requested_scope = ctx.args.trimmed_or("scope", default_scope);
     let target_pid = ctx.args.trimmed("projectId").or(actor_pid);
 
@@ -150,10 +154,15 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
 }
 
 pub(super) fn op_inbox_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let category = ctx.args.str("category").map(ha_types::InboxCategory::from_str_loose);
-    let items = ctx
-        .rt
-        .list_inbox_items(Some(ctx.holder), category, ctx.args.bool_or("includeDone", false));
+    let category = ctx
+        .args
+        .str("category")
+        .map(ha_types::InboxCategory::from_str_loose);
+    let items = ctx.rt.list_inbox_items(
+        Some(ctx.holder),
+        category,
+        ctx.args.bool_or("includeDone", false),
+    );
     ok_json(json!({ "ok": true, "agentKey": ctx.holder, "count": items.len(), "items": items }))
 }
 
@@ -177,12 +186,25 @@ pub(super) fn op_inbox_complete(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
 
 pub(super) fn op_board_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let pid = ctx.args.str("projectId").or(ctx.snap.project_id.as_deref());
-    Ok(ctx.rt.unified_state_snapshot(ctx.holder, pid).to_string())
+    let mut out = ctx.rt.unified_state_snapshot(ctx.holder, pid);
+    if let Some(obj) = out.as_object_mut() {
+        let center_pid = pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+        let root_scope = ctx.snap.parent_task_id.as_deref();
+        obj.insert(
+            "projectCenter".into(),
+            ctx.rt
+                .project_center_projection(center_pid, root_scope, Some(ctx.holder)),
+        );
+    }
+    Ok(out.to_string())
 }
 
 pub(super) fn op_session_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let pid = ctx.args.str("projectId").or(ctx.snap.project_id.as_deref());
-    Ok(ctx.rt.list_agent_sessions_summary(ctx.holder, pid).to_string())
+    Ok(ctx
+        .rt
+        .list_agent_sessions_summary(ctx.holder, pid)
+        .to_string())
 }
 
 pub(super) fn op_checkpoint_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -225,10 +247,7 @@ pub(super) fn op_checkpoint_prune(ctx: &KernelToolCtx<'_>) -> Result<String, Str
     Ok(res.to_string())
 }
 
-fn load_full_task_snapshot(
-    rt: &crate::KernelRuntime,
-    tid: &str,
-) -> Option<ha_types::TaskSnapshot> {
+fn load_full_task_snapshot(rt: &crate::KernelRuntime, tid: &str) -> Option<ha_types::TaskSnapshot> {
     let cached = rt.read_state().tasks.get(tid).cloned()?;
     let needs_disk_reload = cached.checkpoints.is_empty()
         || cached.archived
@@ -317,7 +336,9 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
     );
     let pid = if vis.can_query_foreign_project_scope {
-        ctx.args.trimmed("projectId").or(ctx.snap.project_id.as_deref())
+        ctx.args
+            .trimmed("projectId")
+            .or(ctx.snap.project_id.as_deref())
     } else {
         ctx.snap.project_id.as_deref()
     };
@@ -339,10 +360,28 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .map(|t| t.task_id.clone())
             .collect();
 
+        let caller_is_shared_main = crate::KernelRuntime::is_shared_main_session_task(ctx.snap);
+        let caller_proj = ctx
+            .snap
+            .project_id
+            .as_deref()
+            .map(ha_types::canonical_project_id);
         let mut matched: Vec<ha_types::TaskSnapshot> = st
             .tasks
             .values()
-            .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(ctx.task_id))
+            .filter(|c| {
+                !c.archived
+                    && (c.parent_task_id.as_deref() == Some(ctx.task_id)
+                        || (caller_is_shared_main
+                            && c.task_id != ctx.task_id
+                            && c.parent_task_id.is_none()
+                            && c.task_category.is_standard()
+                            && c.creator_id.as_deref() == Some(ctx.holder)
+                            && c.project_id
+                                .as_deref()
+                                .map(ha_types::canonical_project_id)
+                                == caller_proj))
+            })
             .cloned()
             .collect();
         drop(st);
@@ -397,7 +436,10 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .into_iter()
         .map(|(tid, mut v)| {
             if let Some(obj) = v.as_object_mut() {
-                obj.insert("bugIds".into(), json!(resolve_projected_task_bug_ids(ctx.rt, &tid)));
+                obj.insert(
+                    "bugIds".into(),
+                    json!(resolve_projected_task_bug_ids(ctx.rt, &tid)),
+                );
             }
             v
         })
@@ -414,7 +456,17 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     });
     if let Some(obj) = out.as_object_mut() {
         if !only_subagents {
-            obj.insert("board".into(), ctx.rt.unified_state_snapshot(ctx.holder, pid));
+            obj.insert(
+                "board".into(),
+                ctx.rt.unified_state_snapshot(ctx.holder, pid),
+            );
+            let center_pid = pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+            let root_scope = ctx.snap.parent_task_id.as_deref();
+            obj.insert(
+                "projectCenter".into(),
+                ctx.rt
+                    .project_center_projection(center_pid, root_scope, Some(ctx.holder)),
+            );
         }
         if include_tickets {
             let mut raw_tickets = ctx.rt.list_structured_tickets(pid);
@@ -451,7 +503,10 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             obj.insert("openBugs".into(), json!(bugs));
         }
         if include_history {
-            obj.insert("sessions".into(), ctx.rt.list_agent_sessions_summary(ctx.holder, pid));
+            obj.insert(
+                "sessions".into(),
+                ctx.rt.list_agent_sessions_summary(ctx.holder, pid),
+            );
         }
     }
     ok_json(out)
@@ -485,8 +540,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
     let tid = explicit_task_id.unwrap_or(ctx.task_id);
     let inspect_raw = super::task_mutate::op_task_inspect(ctx)?;
-    let mut inspect_val: Value =
-        serde_json::from_str(&inspect_raw).unwrap_or_else(|_| json!({}));
+    let mut inspect_val: Value = serde_json::from_str(&inspect_raw).unwrap_or_else(|_| json!({}));
     let full_snap_opt = load_full_task_snapshot(ctx.rt, tid);
     let layers = ctx.rt.store.get_checkpoint_index_layers(tid);
     let mut ckpts = full_snap_opt
@@ -564,7 +618,10 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         if let Some(ops) = avail_ops_opt {
             obj.insert("availableOperations".into(), json!(ops));
         }
-        obj.insert("bugIds".into(), json!(resolve_projected_task_bug_ids(ctx.rt, tid)));
+        obj.insert(
+            "bugIds".into(),
+            json!(resolve_projected_task_bug_ids(ctx.rt, tid)),
+        );
         obj.insert("children".into(), json!(sorted_children));
         obj.insert("indexLayers".into(), json!(layers));
         obj.insert("checkpoints".into(), json!(ckpts));
@@ -655,9 +712,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                     ha_types::DEFAULT_CEO_AGENT_KEY
                                 ),
                             ));
-                            return Ok(Some(
-                                ha_operators::fsm::WorkspaceCreateBranch::Rejected,
-                            ));
+                            return Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Rejected));
                         }
                         Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Next))
                     }
@@ -667,9 +722,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 ha_operators::fsm::AgentErrorCode::InvalidInput,
                                 "workspace.create 必须提供非空 cwd 目录路径。",
                             ));
-                            return Ok(Some(
-                                ha_operators::fsm::WorkspaceCreateBranch::Rejected,
-                            ));
+                            return Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Rejected));
                         };
                         wctx.raw_cwd = raw_cwd;
                         if wctx.machine_id.is_none() {
@@ -689,10 +742,11 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             if !path.exists() {
                                 if wctx.create_if_missing {
                                     if let Err(e) = std::fs::create_dir_all(path) {
-                                        wctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                            ha_operators::fsm::AgentErrorCode::OperationFailed,
-                                            &format!("创建本地目录失败（{raw_cwd}）：{e}"),
-                                        ));
+                                        wctx.rejection =
+                                            Some(ha_operators::fsm::format_agent_error(
+                                                ha_operators::fsm::AgentErrorCode::OperationFailed,
+                                                &format!("创建本地目录失败（{raw_cwd}）：{e}"),
+                                            ));
                                         return Ok(Some(
                                             ha_operators::fsm::WorkspaceCreateBranch::Rejected,
                                         ));
@@ -791,7 +845,9 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         if let Some(err) = wctx.rejection {
             return Err(err);
         }
-        let ws = wctx.workspace.expect("workspace present on non-rejected exit");
+        let ws = wctx
+            .workspace
+            .expect("workspace present on non-rejected exit");
         let remote_sync = match ws.machine_id.as_deref() {
             Some(rid) => Some(
                 ctx.rt
@@ -841,7 +897,10 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
         _ => ha_types::MemoryTargetScope::ProjectMemory,
     };
     let target_skill = if scope == ha_types::MemoryTargetScope::ErpSkill {
-        let raw_skill = ctx.args.alias_str(&["targetSkill", "target_skill"]).unwrap_or("");
+        let raw_skill = ctx
+            .args
+            .alias_str(&["targetSkill", "target_skill"])
+            .unwrap_or("");
         Some(crate::KernelRuntime::sanitize_erp_skill_slug(raw_skill)?)
     } else {
         None
@@ -862,4 +921,82 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
         target_skill.as_deref(),
     );
     ok_json(json!({ "proposed": true, "entry": entry }))
+}
+
+pub(super) fn op_swarm_post(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let text = ctx
+        .args
+        .trimmed("text")
+        .ok_or_else(|| "text 不能为空".to_string())?;
+    let kind = ctx.args.trimmed("kind").unwrap_or("progress");
+    let mentions = ctx.args.str_vec("mentions");
+    let root_id = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
+    let from_role = if ctx.task_id == root_id {
+        "leader"
+    } else {
+        classify_swarm_role_label(ctx.snap)
+    };
+    let out = ctx
+        .rt
+        .post_swarm_board_message(
+            &root_id,
+            Some(ctx.task_id),
+            &ctx.snap.title,
+            from_role,
+            kind,
+            text,
+            &mentions,
+        )
+        .map_err(|e| e.to_string())?;
+    ok_json(out)
+}
+
+pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let since = ctx.call.arguments.get("since").and_then(Value::as_u64);
+    let seqs: Option<Vec<u64>> = ctx
+        .call
+        .arguments
+        .get("seqs")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_u64).collect());
+    let limit = ctx.args.u64_or("limit", 20).clamp(1, 100) as usize;
+    let include_roster = ctx.args.bool_or("includeRoster", false);
+    let root_id = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
+    let out = ctx.rt.read_swarm_board(
+        &root_id,
+        since,
+        seqs.as_deref(),
+        limit,
+        include_roster,
+    );
+    ok_json(out)
+}
+
+pub(super) fn op_swarm_model(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let target_tid = ctx
+        .args
+        .trimmed("taskId")
+        .ok_or_else(|| "taskId 不能为空".to_string())?;
+    let target = ctx
+        .rt
+        .get_task(target_tid)
+        .ok_or_else(|| format!("未找到目标任务 {target_tid}"))?;
+    let caller_proj = ctx.caller_project_id();
+    if !ha_types::is_global_project(caller_proj)
+        && !ctx.rt.task_belongs_to_project(&target.snapshot, caller_proj)
+    {
+        return Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+            "跨项目封装红线：禁止切换其他项目任务的模型配置",
+        ));
+    }
+    let provider_id = ctx.args.trimmed("providerId");
+    let model = ctx.args.alias_trimmed(&["model", "modelOverride"]);
+    let reason = ctx.args.trimmed("reason");
+    let resume = ctx.args.bool_or("resume", false);
+    let out = ctx
+        .rt
+        .switch_task_model(target_tid, ctx.holder, provider_id, model, reason, resume)
+        .map_err(|e| e.to_string())?;
+    ok_json(out)
 }

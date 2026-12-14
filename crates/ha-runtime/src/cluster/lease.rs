@@ -71,16 +71,17 @@ pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
 
 impl KernelRuntime {
     pub(crate) fn persist_cluster_state(&self) {
+        if let Err(e) = self.try_persist_cluster_state() {
+            eprintln!("[ha-runtime][cluster] persist failed: {e}");
+        }
+    }
+
+    pub(crate) fn try_persist_cluster_state(&self) -> Result<(), KernelError> {
         let snap = {
             self.read_cluster().clone()
         };
         let state_path = cluster_state_path(self.data_root());
-        if let Err(e) = ha_store::write_json_document(&state_path, &snap) {
-            eprintln!(
-                "[ha-runtime][cluster] persist cluster state failed ({}): {e}",
-                state_path.display()
-            );
-        }
+        ha_store::write_json_document(&state_path, &snap)?;
         // Keep node.json role & leaseEpoch in sync when present so /api/health always reflects live state
         let node_path = self.data_root().join("node.json");
         match ha_store::read_json_document::<Value>(&node_path) {
@@ -94,22 +95,13 @@ impl KernelRuntime {
                         }),
                     );
                     obj.insert("leaseEpoch".into(), Value::Number(snap.lease_epoch.into()));
-                    if let Err(e) = ha_store::write_json_document(&node_path, &v) {
-                        eprintln!(
-                            "[ha-runtime][cluster] persist node.json lease sync failed ({}): {e}",
-                            node_path.display()
-                        );
-                    }
+                    ha_store::write_json_document(&node_path, &v)?;
                 }
             }
             Ok(None) => {}
-            Err(e) => {
-                eprintln!(
-                    "[ha-runtime][cluster] read node.json for lease sync failed ({}): {e}",
-                    node_path.display()
-                );
-            }
+            Err(e) => return Err(e.into()),
         }
+        Ok(())
     }
 
     pub fn cluster_status(&self) -> ClusterState {
@@ -325,6 +317,140 @@ impl KernelRuntime {
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClusterLeaseTickAction {
+    PromoteLocalToActiveCeo,
+    BroadcastCeoHeartbeat,
+    SendInfraSyncToActiveCeo,
+    Noop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClusterLeaseTickFacts {
+    pub role: ClusterNodeRole,
+    pub lease_should_elect: bool,
+    pub has_configured_ceo_url: bool,
+    pub has_active_ceo_node: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClusterLeaseTickRule {
+    pub role: ClusterNodeRole,
+    pub lease_should_elect: Option<bool>,
+    pub has_configured_ceo_url: Option<bool>,
+    pub has_active_ceo_node: Option<bool>,
+    pub action: ClusterLeaseTickAction,
+}
+
+// @table:decisions object=ClusterLeaseTick module=cluster-lease
+pub(crate) const CLUSTER_LEASE_TICK_TABLE: &[ClusterLeaseTickRule] = &[
+    ClusterLeaseTickRule {
+        role: ClusterNodeRole::ActiveCeo,
+        lease_should_elect: None,
+        has_configured_ceo_url: None,
+        has_active_ceo_node: None,
+        action: ClusterLeaseTickAction::BroadcastCeoHeartbeat,
+    },
+    ClusterLeaseTickRule {
+        role: ClusterNodeRole::LocalPresident,
+        lease_should_elect: Some(true),
+        has_configured_ceo_url: Some(false),
+        has_active_ceo_node: None,
+        action: ClusterLeaseTickAction::PromoteLocalToActiveCeo,
+    },
+    ClusterLeaseTickRule {
+        role: ClusterNodeRole::LocalPresident,
+        lease_should_elect: Some(true),
+        has_configured_ceo_url: Some(true),
+        has_active_ceo_node: Some(true),
+        action: ClusterLeaseTickAction::SendInfraSyncToActiveCeo,
+    },
+    ClusterLeaseTickRule {
+        role: ClusterNodeRole::LocalPresident,
+        lease_should_elect: Some(true),
+        has_configured_ceo_url: Some(true),
+        has_active_ceo_node: Some(false),
+        action: ClusterLeaseTickAction::Noop,
+    },
+    ClusterLeaseTickRule {
+        role: ClusterNodeRole::LocalPresident,
+        lease_should_elect: Some(false),
+        has_configured_ceo_url: None,
+        has_active_ceo_node: Some(true),
+        action: ClusterLeaseTickAction::SendInfraSyncToActiveCeo,
+    },
+    ClusterLeaseTickRule {
+        role: ClusterNodeRole::LocalPresident,
+        lease_should_elect: Some(false),
+        has_configured_ceo_url: None,
+        has_active_ceo_node: Some(false),
+        action: ClusterLeaseTickAction::Noop,
+    },
+];
+
+pub(crate) fn evaluate_cluster_lease_tick_with_rules(
+    rules: &[ClusterLeaseTickRule],
+    facts: ClusterLeaseTickFacts,
+) -> Result<ClusterLeaseTickAction, &'static str> {
+    appsdk_table_engine::find_rule(rules, |rule| {
+        rule.role == facts.role
+            && rule
+                .lease_should_elect
+                .is_none_or(|expected| expected == facts.lease_should_elect)
+            && rule
+                .has_configured_ceo_url
+                .is_none_or(|expected| expected == facts.has_configured_ceo_url)
+            && rule
+                .has_active_ceo_node
+                .is_none_or(|expected| expected == facts.has_active_ceo_node)
+    })?
+    .map(|rule| rule.action)
+    .ok_or("TABLE_NO_MATCH")
+}
+
+#[cfg(test)]
+pub(crate) fn evaluate_cluster_lease_tick(
+    facts: ClusterLeaseTickFacts,
+) -> Result<ClusterLeaseTickAction, &'static str> {
+    evaluate_cluster_lease_tick_with_rules(CLUSTER_LEASE_TICK_TABLE, facts)
+}
+
+impl KernelRuntime {
+    pub(crate) fn evaluate_local_cluster_lease_tick_with_rules(
+        &self,
+        now_ms: u64,
+        rules: &[ClusterLeaseTickRule],
+    ) -> Result<(ClusterLeaseTickAction, Option<String>), &'static str> {
+        let has_configured_ceo_url = self.configured_ceo_url().is_some();
+        let (facts, active_ceo) = self.mutate_cluster(|cluster| {
+            refresh_peer_liveness(cluster, now_ms, DEFAULT_CEO_LEASE_TTL_MS);
+            let lease_should_elect = matches!(
+                evaluate_lease_timeout(cluster, now_ms, DEFAULT_CEO_LEASE_TTL_MS),
+                LeaseCheckOutcome::ShouldElect { .. }
+            );
+            let active_ceo = cluster.active_ceo_node_id.clone();
+            (
+                ClusterLeaseTickFacts {
+                    role: cluster.role,
+                    lease_should_elect,
+                    has_configured_ceo_url,
+                    has_active_ceo_node: active_ceo.is_some(),
+                },
+                active_ceo,
+            )
+        });
+        let action = evaluate_cluster_lease_tick_with_rules(rules, facts)?;
+        Ok((action, active_ceo))
+    }
+
+    pub(crate) fn evaluate_local_cluster_lease_tick(
+        &self,
+        now_ms: u64,
+    ) -> Result<(ClusterLeaseTickAction, Option<String>), &'static str> {
+        self.evaluate_local_cluster_lease_tick_with_rules(now_ms, CLUSTER_LEASE_TICK_TABLE)
+    }
 
     /// Dispatches a cross-machine Ticket from `ActiveCeo` to a target `LocalPresident` node.
     /// If the target peer is offline or ZTerm delivery fails, the envelope is durably queued in
@@ -341,31 +467,27 @@ impl KernelRuntime {
             loop {
                 interval.tick().await;
                 if let Some(ref ceo_url) = rt.configured_ceo_url() {
-                    let _ = rt.sync_with_ceo_url(ceo_url).await;
+                    if let Err(err) = rt.sync_with_ceo_url(ceo_url).await {
+                        eprintln!("[ha-runtime][cluster] ceo sync failed: {err}");
+                    }
                 }
                 let now = now_epoch_ms();
-                let (role, active_ceo, should_elect) = rt.mutate_cluster(|cluster| {
-                    refresh_peer_liveness(cluster, now, DEFAULT_CEO_LEASE_TTL_MS);
-                    let elect = matches!(
-                        evaluate_lease_timeout(cluster, now, DEFAULT_CEO_LEASE_TTL_MS),
-                        LeaseCheckOutcome::ShouldElect { .. }
-                    );
-                    (
-                        cluster.role,
-                        cluster.active_ceo_node_id.clone(),
-                        elect,
-                    )
-                });
-                if role == ClusterNodeRole::LocalPresident && should_elect && rt.configured_ceo_url().is_none() {
-                    let _ = rt.promote_local_to_active_ceo();
-                    continue;
-                }
-                match role {
-                    ClusterNodeRole::ActiveCeo => {
+                let (action, active_ceo) = match rt.evaluate_local_cluster_lease_tick(now) {
+                    Ok(decision) => decision,
+                    Err(err) => {
+                        eprintln!("[ha-runtime][cluster] lease tick decision table error: {err}");
+                        continue;
+                    }
+                };
+                match action {
+                    ClusterLeaseTickAction::PromoteLocalToActiveCeo => {
+                        let _env = rt.promote_local_to_active_ceo();
+                    }
+                    ClusterLeaseTickAction::BroadcastCeoHeartbeat => {
                         let hb = rt.build_local_infra_envelope(ClusterEnvelopeKind::CeoHeartbeat, None);
                         rt.relay_cluster_envelope_to_peers(&hb).await;
                     }
-                    ClusterNodeRole::LocalPresident => {
+                    ClusterLeaseTickAction::SendInfraSyncToActiveCeo => {
                         if let Some(ceo_id) = active_ceo {
                             let snap = rt.build_local_infra_envelope(
                                 ClusterEnvelopeKind::InfraSyncSnapshot,
@@ -374,6 +496,7 @@ impl KernelRuntime {
                             rt.relay_cluster_envelope_to_peers(&snap).await;
                         }
                     }
+                    ClusterLeaseTickAction::Noop => {}
                 }
             }
         });
@@ -387,5 +510,149 @@ impl KernelRuntime {
     pub fn local_node_id(&self) -> String {
         let cluster = self.read_cluster();
         cluster.local_node_id.clone()
+    }
+}
+
+#[cfg(test)]
+mod lease_tick_table_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn cluster_lease_tick_table_covers_cartesian_product_uniquely_and_rejects_conflicts() {
+        for role in [ClusterNodeRole::ActiveCeo, ClusterNodeRole::LocalPresident] {
+            for lease_should_elect in [false, true] {
+                for has_configured_ceo_url in [false, true] {
+                    for has_active_ceo_node in [false, true] {
+                        let facts = ClusterLeaseTickFacts {
+                            role,
+                            lease_should_elect,
+                            has_configured_ceo_url,
+                            has_active_ceo_node,
+                        };
+                        let action = evaluate_cluster_lease_tick(facts)
+                            .expect("every lease tick fact combination must have a unique rule");
+                        if role == ClusterNodeRole::ActiveCeo {
+                            assert_eq!(action, ClusterLeaseTickAction::BroadcastCeoHeartbeat);
+                        } else if lease_should_elect && !has_configured_ceo_url {
+                            assert_eq!(action, ClusterLeaseTickAction::PromoteLocalToActiveCeo);
+                        } else if has_active_ceo_node {
+                            assert_eq!(action, ClusterLeaseTickAction::SendInfraSyncToActiveCeo);
+                        } else {
+                            assert_eq!(action, ClusterLeaseTickAction::Noop);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Conflict vs no-match must return distinct explicit errors
+        let mut conflicting = CLUSTER_LEASE_TICK_TABLE.to_vec();
+        conflicting.push(ClusterLeaseTickRule {
+            role: ClusterNodeRole::LocalPresident,
+            lease_should_elect: Some(true),
+            has_configured_ceo_url: Some(false),
+            has_active_ceo_node: None,
+            action: ClusterLeaseTickAction::Noop,
+        });
+        let promote_facts = ClusterLeaseTickFacts {
+            role: ClusterNodeRole::LocalPresident,
+            lease_should_elect: true,
+            has_configured_ceo_url: false,
+            has_active_ceo_node: true,
+        };
+        assert_eq!(
+            evaluate_cluster_lease_tick_with_rules(&conflicting, promote_facts),
+            Err("TABLE_RULE_AMBIGUOUS")
+        );
+        assert_eq!(
+            evaluate_cluster_lease_tick_with_rules(&[], promote_facts),
+            Err("TABLE_NO_MATCH")
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_cluster_lease_promotion_follows_table_for_explicit_ceo_and_offline_role() {
+        // Case 1: Explicit ceo_url configured -> LocalPresident with expired/offline CEO does NOT promote
+        let dir_explicit = std::env::temp_dir().join(format!(
+            "ha-lease-explicit-ceo-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir_explicit).unwrap();
+        let cfg_explicit = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir_explicit.clone()),
+            provider: Some("fake".into()),
+            ceo_url: Some("http://100.64.0.10:10086".into()),
+            ..Default::default()
+        }));
+        let rt_explicit = KernelRuntime::new(cfg_explicit, false);
+        rt_explicit.mutate_cluster(|c| {
+            c.role = ClusterNodeRole::LocalPresident;
+            c.active_ceo_node_id = Some("ceo-node".into());
+            c.last_ceo_heartbeat_ms = 1_000;
+            c.lease_epoch = 2;
+        });
+        let expired_now = 1_000 + DEFAULT_CEO_LEASE_TTL_MS + 1_000;
+        let (action_explicit, ceo_id) = rt_explicit
+            .evaluate_local_cluster_lease_tick(expired_now)
+            .expect("explicit ceo_url lease tick");
+        assert_eq!(action_explicit, ClusterLeaseTickAction::SendInfraSyncToActiveCeo);
+        assert_eq!(ceo_id.as_deref(), Some("ceo-node"));
+        assert_eq!(rt_explicit.cluster_status().role, ClusterNodeRole::LocalPresident);
+
+        // Case 2: No explicit ceo_url + LocalPresident with offline/expired CEO -> table directs promotion
+        let dir_offline = std::env::temp_dir().join(format!(
+            "ha-lease-offline-ceo-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir_offline).unwrap();
+        let cfg_offline = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir_offline.clone()),
+            provider: Some("fake".into()),
+            ceo_url: None,
+            ..Default::default()
+        }));
+        let rt_offline = KernelRuntime::new(cfg_offline, false);
+        rt_offline.mutate_cluster(|c| {
+            c.role = ClusterNodeRole::LocalPresident;
+            c.active_ceo_node_id = Some("offline-ceo".into());
+            c.last_ceo_heartbeat_ms = 1_000;
+            c.lease_epoch = 2;
+        });
+        let (action_offline, _) = rt_offline
+            .evaluate_local_cluster_lease_tick(expired_now)
+            .expect("offline ceo lease tick");
+        assert_eq!(action_offline, ClusterLeaseTickAction::PromoteLocalToActiveCeo);
+
+        // Conflict table rejects with TABLE_RULE_AMBIGUOUS and zero promotion writes
+        let mut conflicting = CLUSTER_LEASE_TICK_TABLE.to_vec();
+        conflicting.push(ClusterLeaseTickRule {
+            role: ClusterNodeRole::LocalPresident,
+            lease_should_elect: Some(true),
+            has_configured_ceo_url: Some(false),
+            has_active_ceo_node: None,
+            action: ClusterLeaseTickAction::Noop,
+        });
+        assert_eq!(
+            rt_offline.evaluate_local_cluster_lease_tick_with_rules(expired_now, &conflicting),
+            Err("TABLE_RULE_AMBIGUOUS")
+        );
+        assert_eq!(rt_offline.cluster_status().role, ClusterNodeRole::LocalPresident);
+        assert_eq!(rt_offline.cluster_status().lease_epoch, 2);
+
+        // Executing the table-approved PromoteLocalToActiveCeo transitions role and bumps epoch
+        let env = rt_offline.promote_local_to_active_ceo();
+        assert_eq!(env.kind, ClusterEnvelopeKind::CeoHandover);
+        assert_eq!(rt_offline.cluster_status().role, ClusterNodeRole::ActiveCeo);
+        assert_eq!(rt_offline.cluster_status().lease_epoch, 3);
+
+        // ActiveCeo now selects BroadcastCeoHeartbeat
+        let (action_ceo, _) = rt_offline
+            .evaluate_local_cluster_lease_tick(expired_now + 100)
+            .expect("active ceo tick");
+        assert_eq!(action_ceo, ClusterLeaseTickAction::BroadcastCeoHeartbeat);
+
+        let _ = std::fs::remove_dir_all(&dir_explicit);
+        let _ = std::fs::remove_dir_all(&dir_offline);
     }
 }

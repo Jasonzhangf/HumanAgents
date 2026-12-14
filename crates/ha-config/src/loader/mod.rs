@@ -292,8 +292,8 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         low_power_memory_soft_limit_mb: None,
         low_power_cpu_soft_limit_pct: None,
         low_power_gpu_soft_limit_pct: None,
-        provider_probe_enabled: true,
-        provider_probe_interval_secs: 120,
+        provider_probe_enabled: false,
+        provider_probe_interval_secs: 0,
         global_fallback_providers: Vec::new(),
         ceo_url: None,
         advertise_url: None,
@@ -401,6 +401,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         api_key: None,
         model: st.model,
         timeout_ms: Some(st.timeout_ms),
+        first_response_timeout_ms: crate::schema::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
         extra_headers: BTreeMap::new(),
         reasoning_effort: None,
     };

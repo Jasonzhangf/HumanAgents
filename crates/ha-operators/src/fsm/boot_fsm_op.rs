@@ -285,6 +285,10 @@ mod tests {
             review_receipts: vec![],
             summary: None,
             resolution: None,
+            remote_delivery_outcome: None,
+            remote_report_idempotency_key: None,
+            remote_report_summary: None,
+            remote_delivery_proof: None,
             created_at: "2026-12-09T00:00:00Z".into(),
             updated_at: "2026-12-09T00:00:00Z".into(),
         }

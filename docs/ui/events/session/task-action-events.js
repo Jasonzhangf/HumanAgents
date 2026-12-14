@@ -10,6 +10,7 @@ import { renderMarkdown } from '../../operators/checkpoint-view.js';
 import { renderToolDiffHtml, renderTimingDetailPopoverHtml } from '../../operators/shell-tool.js';
 import { openChangesModal, selectChangesModalFile, closeChangesModal } from '../../components/changes-modal.js';
 import { closeWorkspaceModal } from '../../components/workspace-modal.js';
+import { openTaskDetailDrawer } from '../../components/task-detail-drawer.js';
 import { renderStepItem } from '../../components/task-card.js';
 import { renderDebugPane } from '../../views/debug-pane.js';
 import { pushNavSnapshot } from '../../views/session-view.js';
@@ -257,7 +258,6 @@ function findTaskById(tid) {
 export function registerPanelControls({ openPanel, closePanel }) {
   const PANEL_BTN_TABLE = [
     ['close-panel-btn', () => closePanel()],
-    ['back-to-session-tab-btn', () => closePanel()],
     ['open-context-btn', () => void openPanel('context')],
     ['corner-ckpt-btn', () => void openPanel('checkpoints')],
     ['corner-trace-btn', () => void openPanel('trace')],
@@ -266,7 +266,7 @@ export function registerPanelControls({ openPanel, closePanel }) {
   for (const [id, fn] of PANEL_BTN_TABLE) document.getElementById(id)?.addEventListener('click', fn);
 }
 
-export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll, openPanel, closePanel }) {
+export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll, openPanel, closePanel, syncTabBar }) {
   toggleRuntimeBtn?.addEventListener('click', async () => {
     const { proj, agent } = findCurrentSelection();
     if (state.viewMode === 'project' && proj) {
@@ -284,9 +284,45 @@ export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll,
     await apiClient.setAgentRuntime(agent.key, !agent.live);
     await refreshAll();
   });
-  for (const b of document.querySelectorAll('.tool-tab')) {
-    b.addEventListener('click', () => (b.dataset.panel === 'session' ? closePanel() : void openPanel(b.dataset.panel)));
+
+  const switchCenterTabZeroReload = (panelKind) => {
+    if (!panelKind) return;
+    if (panelKind === 'session') {
+      closePanel();
+      return;
+    }
+    applyUiNavTransition(state, 'switch_center_tab', {
+      panelKind,
+      mobilePane: 'center',
+    });
+    void openPanel(panelKind);
+  };
+
+  for (const b of document.querySelectorAll('.tool-tab[data-panel]')) {
+    b.addEventListener('click', () => switchCenterTabZeroReload(b.dataset.panel));
   }
+
+  const moreBtn = document.getElementById('pc-more-btn');
+  const moreMenu = document.getElementById('pc-more-menu');
+  moreBtn?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    state.mobileMoreMenuOpen = !state.mobileMoreMenuOpen;
+    void syncTabBar?.();
+  });
+  moreMenu?.addEventListener('click', (ev) => {
+    const item = ev.target?.closest?.('[data-panel-more]');
+    if (!item) return;
+    ev.stopPropagation();
+    const targetPanel = item.getAttribute('data-panel-more');
+    state.mobileMoreMenuOpen = false;
+    switchCenterTabZeroReload(targetPanel);
+  });
+  document.addEventListener('click', (ev) => {
+    if (!state.mobileMoreMenuOpen) return;
+    if (ev.target?.closest?.('#pc-more-wrap')) return;
+    state.mobileMoreMenuOpen = false;
+    void syncTabBar?.();
+  });
 }
 
 
@@ -442,7 +478,10 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const designId = btn.getAttribute('data-open-design-from-session');
       if (!designId) return false;
       state.activeDesignId = designId;
-      void openPanel('design');
+      void openPanel('design', {
+        designId,
+        projectId: btn.getAttribute('data-project-id') || '',
+      });
     }],
     ['button[data-ask-multi-submit]', async (btn) => {
       const tid = btn.getAttribute('data-ask-multi-submit');
@@ -774,6 +813,16 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       }
       box.hidden = false;
     }],
+    ['button[data-open-task-detail]', (btn) => {
+      const tid = btn.getAttribute('data-open-task-detail');
+      if (!tid) return;
+      const taskObj = (state.tasks || []).find((t) => t?.taskId === tid)
+        || (state.allTasks || []).find((t) => t?.taskId === tid)
+        || { taskId: tid };
+      openTaskDetailDrawer(taskObj, {
+        refreshCenter: typeof ctx?.refreshAll === 'function' ? () => ctx.refreshAll() : null,
+      });
+    }],
     ['button[data-copy-seq]', async (btn) => {
       const msg = state.messages.find((m) => m.seq === Number(btn.getAttribute('data-copy-seq')));
       if (msg?.data?.content && navigator.clipboard) {
@@ -793,15 +842,21 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     ['button[data-rerun-seq]', (btn) => {
       const seq = Number(btn.getAttribute('data-rerun-seq'));
       const msg = state.messages.find((m) => m.seq === seq);
-      if (!msg?.data?.content) return;
+      if (!msg) return;
+      const content = String(msg.data?.content || '');
+      const imgs = Array.isArray(msg.data?.images) ? msg.data.images.slice() : [];
+      if (!content && imgs.length === 0) return;
       state.rerunFromSeq = seq;
-      chatInput.value = String(msg.data.content);
+      state.rerunAgentKey = state.agentKey || '';
+      state.rerunImages = imgs;
+      chatInput.value = content;
       autoGrowChatInput();
       chatInput.focus();
       const banner = document.getElementById('rerun-banner');
       const bannerText = document.getElementById('rerun-banner-text');
       if (banner && bannerText) {
-        bannerText.textContent = `重跑自 #${seq}（可直接发送或编辑后发送）`;
+        const imgHint = imgs.length > 0 ? `（附带 ${imgs.length} 张原图）` : '';
+        bannerText.textContent = `重跑自 #${seq}${imgHint}（将回退 #${seq} 及之后的上下文与显示，可直接发送或编辑后发送）`;
         banner.classList.remove('hidden');
       }
     }],

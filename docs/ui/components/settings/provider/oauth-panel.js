@@ -3,7 +3,10 @@
  * Exports createOAuthPanel; renders and binds provider authorization state inside settings.
  */
 
-import { normalizeProviderSavePayload } from '../../../operators/provider-kind-table.js';
+import {
+  getProviderDefaultFirstResponseTimeoutMs,
+  normalizeProviderSavePayload,
+} from '../../../operators/provider-kind-table.js';
 
 const DRAFT_DOM_FIELD_TABLE = Object.freeze([
   ['prov-id', 'id', true, true],
@@ -12,6 +15,7 @@ const DRAFT_DOM_FIELD_TABLE = Object.freeze([
   ['prov-baseurl', 'baseUrl', true, false],
   ['prov-apikey', 'apiKey', true, false],
   ['prov-effort', 'effort', false, false],
+  ['prov-first-response-timeout-seconds', 'firstResponseTimeoutMs', false, false, 1000],
   ['prov-prompt-mode', 'promptMode', false, false],
   ['prov-custom-system-prompt', 'customSystemPrompt', false, false],
 ]);
@@ -25,10 +29,13 @@ export function createOAuthPanel(state) {
   return (result) => {
     const syncDraftFromDom = () => {
       if (!state.draft) return;
-      for (const [elId, prop, trimVal, skipReadonly] of DRAFT_DOM_FIELD_TABLE) {
+      for (const [elId, prop, trimVal, skipReadonly, multiplier = 1] of DRAFT_DOM_FIELD_TABLE) {
         const el = document.getElementById(elId);
         if (el && (!skipReadonly || !el.readOnly)) {
-          state.draft[prop] = trimVal ? el.value.trim() : el.value;
+          const value = trimVal ? el.value.trim() : el.value;
+          state.draft[prop] = multiplier === 1
+            ? value
+            : (String(value).trim() === '' ? undefined : Number(value) * multiplier);
         }
       }
       modal.querySelectorAll('[data-hdr-k]').forEach((el) => {
@@ -79,7 +86,7 @@ export function createOAuthPanel(state) {
 
     const resetWizardForKind = (kind) => {
       stopOAuthPolling();
-      state.draft = makeEmptyDraft(kind);
+      state.draft = makeEmptyDraft(kind, result?.data || null);
       state.codexStep = 1;
       state.codexAuthState = null;
       state.probeState = null;
@@ -91,6 +98,8 @@ export function createOAuthPanel(state) {
     document.getElementById('prov-open-add')?.addEventListener('click', () => {
       state.cardMode = 'add';
       state.editingId = null;
+      state.saveBusy = false;
+      state.saveFeedback = null;
       resetWizardForKind('codex-oauth');
     });
 
@@ -100,6 +109,8 @@ export function createOAuthPanel(state) {
       state.editingId = null;
       state.draft = null;
       state.probeState = null;
+      state.saveBusy = false;
+      state.saveFeedback = null;
       void renderModal(result.data);
     });
 
@@ -251,14 +262,33 @@ export function createOAuthPanel(state) {
     });
 
     document.getElementById('prov-save-btn')?.addEventListener('click', async () => {
-      if (!state.draft) return;
+      if (!state.draft || state.saveBusy) return;
       syncDraftFromDom();
       if (!state.draft.id) {
-        shared.feedbackText = '请填写唯一的 Provider ID。';
+        const msg = '请填写唯一的 Provider ID。';
+        state.saveFeedback = { kind: 'err', text: msg };
+        shared.feedbackText = msg;
+        await renderModal(result.data);
+        return;
+      }
+      if (state.draft.firstResponseTimeoutMs === undefined) {
+        const fallbackMs = getProviderDefaultFirstResponseTimeoutMs(result?.data);
+        if (fallbackMs !== undefined) state.draft.firstResponseTimeoutMs = fallbackMs;
+      }
+      if (state.draft.firstResponseTimeoutMs !== undefined
+          && (!Number.isSafeInteger(state.draft.firstResponseTimeoutMs)
+            || state.draft.firstResponseTimeoutMs < 0
+            || state.draft.firstResponseTimeoutMs % 1000 !== 0)) {
+        const msg = '首响应超时请输入 0 或正整数秒数；0 表示关闭计时。';
+        state.saveFeedback = { kind: 'err', text: msg };
+        shared.feedbackText = msg;
         await renderModal(result.data);
         return;
       }
       const payload = normalizeProviderSavePayload(state.draft, headersArrayToMap(state.draft.headers));
+      state.saveBusy = true;
+      state.saveFeedback = { kind: 'info', text: `正在保存 Provider「${payload.id}」…` };
+      await renderModal(result.data);
       try {
         const next = await apiClient.upsertProvider(payload);
         stopOAuthPolling();
@@ -267,11 +297,17 @@ export function createOAuthPanel(state) {
         state.draft = null;
         state.probeState = null;
         state.routingDraft = null;
-        shared.feedbackText = `✓ 已将 Provider「${payload.id}」保存到配置池并写入 config.toml。`;
+        state.saveBusy = false;
+        const okMsg = `✓ 已将 Provider「${payload.id}」保存到配置池并写入 config.toml。`;
+        state.saveFeedback = { kind: 'ok', text: okMsg };
+        shared.feedbackText = okMsg;
         await renderModal(next);
         await onChanged?.();
       } catch (err) {
-        shared.feedbackText = `保存失败：${err?.message || err}`;
+        state.saveBusy = false;
+        const errMsg = `保存失败：${err?.message || err}`;
+        state.saveFeedback = { kind: 'err', text: errMsg };
+        shared.feedbackText = errMsg;
         await renderModal(result.data);
       }
     });

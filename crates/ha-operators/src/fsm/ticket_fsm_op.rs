@@ -148,6 +148,144 @@ pub fn should_upgrade_ticket_kind_on_reuse(existing_kind: &str, requested_kind: 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ExistingTicketCommitmentState {
+    None,
+    Terminated,
+    Active,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketDelegationIdentity {
+    SameCrossProjectDelegation,
+    DistinctRemoteDelegation,
+    IndependentInitiator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketReuseDelegationFacts {
+    pub is_single_bug_archive: bool,
+    pub existing_commitment: ExistingTicketCommitmentState,
+    pub delegation_identity: TicketDelegationIdentity,
+    pub upgrade_kind_to_engineering: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketReuseDelegationAction {
+    MintNew,
+    ReuseKeepKind,
+    ReuseUpgradeKind,
+    RejectDistinctDelegation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketReuseDelegationRule {
+    pub is_single_bug_archive: Option<bool>,
+    pub existing_commitment: Option<ExistingTicketCommitmentState>,
+    pub delegation_identity: Option<TicketDelegationIdentity>,
+    pub upgrade_kind_to_engineering: Option<bool>,
+    pub action: TicketReuseDelegationAction,
+}
+
+// @table:decisions object=TicketReuseDelegation module=ticket_fsm_op
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+// Distinguishes: multi-bug/no-bug vs single archive, terminated vs active commitment,
+// same cross-project delegation vs independent local initiator vs distinct remote delegation.
+pub const TICKET_REUSE_DELEGATION_TABLE: &[TicketReuseDelegationRule] = &[
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(false),
+        existing_commitment: None,
+        delegation_identity: None,
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::MintNew,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::None),
+        delegation_identity: None,
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::MintNew,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Terminated),
+        delegation_identity: None,
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::MintNew,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Active),
+        delegation_identity: Some(TicketDelegationIdentity::DistinctRemoteDelegation),
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::RejectDistinctDelegation,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Active),
+        delegation_identity: Some(TicketDelegationIdentity::IndependentInitiator),
+        upgrade_kind_to_engineering: None,
+        action: TicketReuseDelegationAction::MintNew,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Active),
+        delegation_identity: Some(TicketDelegationIdentity::SameCrossProjectDelegation),
+        upgrade_kind_to_engineering: Some(false),
+        action: TicketReuseDelegationAction::ReuseKeepKind,
+    },
+    TicketReuseDelegationRule {
+        is_single_bug_archive: Some(true),
+        existing_commitment: Some(ExistingTicketCommitmentState::Active),
+        delegation_identity: Some(TicketDelegationIdentity::SameCrossProjectDelegation),
+        upgrade_kind_to_engineering: Some(true),
+        action: TicketReuseDelegationAction::ReuseUpgradeKind,
+    },
+];
+
+/// Pure classifier for an existing Ticket commitment relative to an incoming delegation.
+pub fn classify_ticket_delegation_identity(
+    existing_from_agent: &str,
+    existing_remote_origin: Option<&ha_types::RemoteTicketOrigin>,
+    incoming_from_agent: &str,
+    incoming_remote_origin: Option<&ha_types::RemoteTicketOrigin>,
+) -> TicketDelegationIdentity {
+    if existing_remote_origin != incoming_remote_origin {
+        TicketDelegationIdentity::DistinctRemoteDelegation
+    } else if existing_from_agent.trim() == incoming_from_agent.trim() {
+        TicketDelegationIdentity::SameCrossProjectDelegation
+    } else {
+        TicketDelegationIdentity::IndependentInitiator
+    }
+}
+
+/// Evaluates `TICKET_REUSE_DELEGATION_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
+pub fn evaluate_ticket_reuse_delegation(
+    facts: TicketReuseDelegationFacts,
+) -> Result<TicketReuseDelegationAction, String> {
+    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m_state = |opt: Option<ExistingTicketCommitmentState>,
+                   actual: ExistingTicketCommitmentState| opt.map_or(true, |v| v == actual);
+    let m_id = |opt: Option<TicketDelegationIdentity>, actual: TicketDelegationIdentity| {
+        opt.map_or(true, |v| v == actual)
+    };
+    let row = appsdk_table_engine::find_rule(TICKET_REUSE_DELEGATION_TABLE, |r| {
+        m_bool(r.is_single_bug_archive, facts.is_single_bug_archive)
+            && m_state(r.existing_commitment, facts.existing_commitment)
+            && m_id(r.delegation_identity, facts.delegation_identity)
+            && m_bool(
+                r.upgrade_kind_to_engineering,
+                facts.upgrade_kind_to_engineering,
+            )
+    })
+    .map_err(|code| format!("TICKET_REUSE_DELEGATION_TABLE conflict ({code})"))?
+    .ok_or_else(|| "TICKET_REUSE_DELEGATION_TABLE no matching row".to_string())?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TicketBindingSource {
     ExplicitEngineering,
     ExplicitLightweight,
@@ -429,6 +567,88 @@ fn ticket_deny_reason(_status: TicketStatus, op: TicketOp) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TicketOperationPlan {
+    KeepBaseDecision,
+    Allow,
+    Deny(&'static str),
+    DenyReviewReceipt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TicketOperationDecisionRule {
+    op: Option<TicketOp>,
+    transition_enabled: bool,
+    has_live_linked_task: Option<bool>,
+    needs_review: Option<bool>,
+    has_valid_ok_review: Option<bool>,
+    plan: TicketOperationPlan,
+}
+
+/// Context guards are ordered by specificity. The shared engine selects the final plan;
+/// optional columns are declarative wildcards over facts collected by the caller.
+const TICKET_OPERATION_DECISION_TABLE: &[TicketOperationDecisionRule] = &[
+    TicketOperationDecisionRule {
+        op: Some(TicketOp::DispatchTask),
+        transition_enabled: true,
+        has_live_linked_task: Some(true),
+        needs_review: None,
+        has_valid_ok_review: None,
+        plan: TicketOperationPlan::Deny("工单已绑定运行中的执行任务，禁止重复派单"),
+    },
+    TicketOperationDecisionRule {
+        op: Some(TicketOp::Resolve),
+        transition_enabled: true,
+        has_live_linked_task: None,
+        needs_review: Some(true),
+        has_valid_ok_review: Some(false),
+        plan: TicketOperationPlan::DenyReviewReceipt,
+    },
+    TicketOperationDecisionRule {
+        op: None,
+        transition_enabled: false,
+        has_live_linked_task: None,
+        needs_review: None,
+        has_valid_ok_review: None,
+        plan: TicketOperationPlan::KeepBaseDecision,
+    },
+    TicketOperationDecisionRule {
+        op: None,
+        transition_enabled: true,
+        has_live_linked_task: None,
+        needs_review: None,
+        has_valid_ok_review: None,
+        plan: TicketOperationPlan::Allow,
+    },
+];
+
+#[derive(Debug, Clone, Copy)]
+struct TicketOperationDecisionFacts {
+    op: TicketOp,
+    transition_enabled: bool,
+    has_live_linked_task: bool,
+    needs_review: bool,
+    has_valid_ok_review: bool,
+}
+
+fn ticket_operation_plan(facts: TicketOperationDecisionFacts) -> TicketOperationPlan {
+    routecodex_v3_fsm::ordered(TICKET_OPERATION_DECISION_TABLE, |rule| {
+        rule.op.map_or(true, |op| op == facts.op)
+            && rule.transition_enabled == facts.transition_enabled
+            && rule
+                .has_live_linked_task
+                .map_or(true, |value| value == facts.has_live_linked_task)
+            && rule
+                .needs_review
+                .map_or(true, |value| value == facts.needs_review)
+            && rule
+                .has_valid_ok_review
+                .map_or(true, |value| value == facts.has_valid_ok_review)
+    })
+    .map(|rule| rule.plan)
+    .expect("Ticket operation decision table must cover enabled and denied operations")
+}
+
 /// Pure table-driven operation-enablement query for `Ticket`.
 pub fn enabled_ticket_operations(
     rec: &TicketRecord,
@@ -450,20 +670,22 @@ pub fn enabled_ticket_operations_with_reason(
     table_enabled_operations(rec.status, ALL_TICKET_OPS, TICKET_TRANSITIONS, ticket_deny_reason)
         .into_iter()
         .map(|entry| {
-            if !entry.enabled {
-                return entry;
-            }
-            match entry.op {
-                TicketOp::DispatchTask if has_live_linked_task => {
-                    EnabledOp::deny(TicketOp::DispatchTask, "工单已绑定运行中的执行任务，禁止重复派单")
-                }
-                TicketOp::Resolve if needs_review && !has_valid_ok_review => EnabledOp::deny(
-                    TicketOp::Resolve,
+            let plan = ticket_operation_plan(TicketOperationDecisionFacts {
+                op: entry.op,
+                transition_enabled: entry.enabled,
+                has_live_linked_task,
+                needs_review,
+                has_valid_ok_review,
+            });
+            match plan {
+                TicketOperationPlan::KeepBaseDecision | TicketOperationPlan::Allow => entry,
+                TicketOperationPlan::Deny(reason) => EnabledOp::deny(entry.op, reason),
+                TicketOperationPlan::DenyReviewReceipt => EnabledOp::deny(
+                    entry.op,
                     review_denial_reason.unwrap_or(
                         "工程类工单必须先由独立 Reviewer 生成 .md 审查报告并签发 verdict=\"ok\" 的 ReviewReceipt 后才可 resolve",
                     ),
                 ),
-                _ => entry,
             }
         })
         .collect()
@@ -479,10 +701,12 @@ pub fn evaluate_ticket_transition(
     if rec.status == target {
         return Ok(target);
     }
-    let allowed_by_table = TICKET_TRANSITIONS
-        .iter()
-        .any(|r| r.from == rec.status && r.to == target);
-    if !allowed_by_table {
+    let has_transition = routecodex_v3_fsm::matching(TICKET_TRANSITIONS, |r| {
+        r.from == rec.status && r.to == target
+    })
+    .next()
+    .is_some();
+    if !has_transition {
         if is_ticket_terminal(rec.status) {
             return Err(super::error_catalog::format_agent_error(
                 super::error_catalog::AgentErrorCode::TicketTerminalNoRollback,
@@ -577,6 +801,22 @@ pub fn apply_ticket_journal_entry(
                         rec.summary = Some(res.clone());
                         rec.resolution = Some(res);
                     }
+                    if let Some(key) = str_f("remoteReportIdempotencyKey") {
+                        rec.remote_report_idempotency_key = Some(key);
+                    }
+                    if let Some(outcome) = d.get("deliveryOutcome")
+                        .and_then(|value| serde_json::from_value::<ha_types::DeliveryOutcome>(value.clone()).ok())
+                    {
+                        rec.remote_delivery_outcome = Some(outcome);
+                    }
+                    if let Some(proof) = d.get("deliveryProof")
+                        .and_then(|value| serde_json::from_value::<ha_types::RemoteDeliveryProof>(value.clone()).ok())
+                    {
+                        rec.remote_delivery_proof = Some(proof);
+                    }
+                    if let Some(summary) = str_f("remoteReportSummary") {
+                        rec.remote_report_summary = Some(summary);
+                    }
                     rec.updated_at = entry.ts.clone();
                 }
             }
@@ -616,6 +856,39 @@ pub fn apply_ticket_journal_entry(
                             rec.updated_at = entry.ts.clone();
                         }
                     }
+                }
+            }
+        }
+        "ticket.remote_report_received" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    if let Some(key) = str_f("idempotencyKey").filter(|key| !key.trim().is_empty()) {
+                        rec.remote_report_idempotency_key = Some(key);
+                    }
+                    if let Some(summary) = str_f("summary") {
+                        rec.remote_report_summary = Some(summary);
+                    }
+                    if let Some(outcome) = d.get("deliveryOutcome")
+                        .and_then(|value| serde_json::from_value::<ha_types::DeliveryOutcome>(value.clone()).ok())
+                    {
+                        rec.remote_delivery_outcome = Some(outcome);
+                    }
+                    if let Some(proof) = d.get("deliveryProof")
+                        .and_then(|value| serde_json::from_value::<ha_types::RemoteDeliveryProof>(value.clone()).ok())
+                    {
+                        rec.remote_delivery_proof = Some(proof);
+                    }
+                    if let Some(task_id) = str_f("remoteTaskId").filter(|id| !id.trim().is_empty()) {
+                        rec.linked_task_id = Some(task_id);
+                    }
+                    if let Some(receipt) = d.get("receipt")
+                        .and_then(|value| serde_json::from_value::<ha_types::ReviewReceipt>(value.clone()).ok())
+                    {
+                        if !rec.review_receipts.iter().any(|existing| existing.receipt_id == receipt.receipt_id) {
+                            rec.review_receipts.push(receipt);
+                        }
+                    }
+                    rec.updated_at = entry.ts.clone();
                 }
             }
         }
@@ -1021,6 +1294,10 @@ mod tests {
             review_receipts: vec![],
             summary: None,
             resolution: None,
+            remote_delivery_outcome: None,
+            remote_report_idempotency_key: None,
+            remote_report_summary: None,
+            remote_delivery_proof: None,
             created_at: "2026-12-09T00:00:00Z".into(),
             updated_at: "2026-12-09T00:00:00Z".into(),
         }
@@ -1089,6 +1366,55 @@ mod tests {
     }
 
     #[test]
+    fn ticket_context_table_selects_final_guards_and_keeps_same_target_operations() {
+        let ticket = mk_ticket("debug", TicketStatus::Open);
+        let review_denial = "delivery version is missing its valid reviewer receipt";
+        let operations =
+            enabled_ticket_operations_with_reason(&ticket, true, false, Some(review_denial));
+
+        let dispatch = operations
+            .iter()
+            .find(|entry| entry.op == TicketOp::DispatchTask)
+            .unwrap();
+        assert!(!dispatch.enabled);
+        assert_eq!(
+            dispatch.reason.as_deref(),
+            Some("工单已绑定运行中的执行任务，禁止重复派单")
+        );
+
+        let resolve = operations
+            .iter()
+            .find(|entry| entry.op == TicketOp::Resolve)
+            .unwrap();
+        assert!(!resolve.enabled);
+        assert_eq!(resolve.reason.as_deref(), Some(review_denial));
+
+        let allowed = enabled_ticket_operations(&ticket, false, true);
+        assert!(
+            allowed
+                .iter()
+                .find(|entry| entry.op == TicketOp::StartProgress)
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            allowed
+                .iter()
+                .find(|entry| entry.op == TicketOp::DispatchTask)
+                .unwrap()
+                .enabled
+        );
+        assert_eq!(
+            routecodex_v3_fsm::matching(TICKET_TRANSITIONS, |rule| {
+                rule.from == TicketStatus::Open && rule.to == TicketStatus::InProgress
+            })
+            .count(),
+            2,
+            "StartProgress and DispatchTask must both remain valid for the same target state"
+        );
+    }
+
+    #[test]
     fn ticket_binding_policy_table_enforces_zero_subticket_and_engineering_archive_coupling() {
         let all_sources = [
             TicketBindingSource::ExplicitEngineering,
@@ -1125,5 +1451,62 @@ mod tests {
             ),
             TicketBindingAction::BindExisting
         );
+    }
+
+    #[test]
+    fn ticket_reuse_delegation_table_exhaustively_covers_all_combinations_uniquely() {
+        for is_single_bug_archive in [false, true] {
+            for existing_commitment in [
+                ExistingTicketCommitmentState::None,
+                ExistingTicketCommitmentState::Terminated,
+                ExistingTicketCommitmentState::Active,
+            ] {
+                for delegation_identity in [
+                    TicketDelegationIdentity::SameCrossProjectDelegation,
+                    TicketDelegationIdentity::DistinctRemoteDelegation,
+                    TicketDelegationIdentity::IndependentInitiator,
+                ] {
+                    for upgrade_kind_to_engineering in [false, true] {
+                        let action = evaluate_ticket_reuse_delegation(TicketReuseDelegationFacts {
+                            is_single_bug_archive,
+                            existing_commitment,
+                            delegation_identity,
+                            upgrade_kind_to_engineering,
+                        })
+                        .expect("unique match required for every combination");
+                        if !is_single_bug_archive
+                            || existing_commitment != ExistingTicketCommitmentState::Active
+                        {
+                            assert_eq!(action, TicketReuseDelegationAction::MintNew);
+                        } else {
+                            match delegation_identity {
+                                TicketDelegationIdentity::DistinctRemoteDelegation => {
+                                    assert_eq!(
+                                        action,
+                                        TicketReuseDelegationAction::RejectDistinctDelegation
+                                    );
+                                }
+                                TicketDelegationIdentity::IndependentInitiator => {
+                                    assert_eq!(action, TicketReuseDelegationAction::MintNew);
+                                }
+                                TicketDelegationIdentity::SameCrossProjectDelegation => {
+                                    if upgrade_kind_to_engineering {
+                                        assert_eq!(
+                                            action,
+                                            TicketReuseDelegationAction::ReuseUpgradeKind
+                                        );
+                                    } else {
+                                        assert_eq!(
+                                            action,
+                                            TicketReuseDelegationAction::ReuseKeepKind
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

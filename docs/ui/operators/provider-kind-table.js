@@ -114,7 +114,42 @@ export function getProviderKindSpec(kind) {
   return PROVIDER_KIND_TABLE[canonicalProviderKind(kind)];
 }
 
-export function makeEmptyProviderDraft(kind = 'codex-oauth') {
+const liveProviderDefaults = {
+  firstResponseTimeoutMs: undefined,
+};
+
+function parseNonNegativeTimeoutMs(val) {
+  if (val === undefined || val === null || val === '') return undefined;
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : undefined;
+}
+
+function extractFirstResponseTimeoutDefault(source) {
+  if (!source || typeof source !== 'object') return undefined;
+  return parseNonNegativeTimeoutMs(
+    source.defaultFirstResponseTimeoutMs
+    ?? source.firstResponseTimeoutMs
+    ?? source.providerDefaults?.firstResponseTimeoutMs,
+  );
+}
+
+/**
+ * Hydrate provider defaults directly from backend schema (`/api/system/ui-schema`
+ * `providerDefaults.firstResponseTimeoutMs` or `/api/providers` `defaultFirstResponseTimeoutMs`).
+ */
+export function hydrateProviderDefaultsFromBackend(source) {
+  const candidate = extractFirstResponseTimeoutDefault(source);
+  if (candidate === undefined) return false;
+  liveProviderDefaults.firstResponseTimeoutMs = candidate;
+  return true;
+}
+
+export function getProviderDefaultFirstResponseTimeoutMs(source = null) {
+  const direct = extractFirstResponseTimeoutDefault(source);
+  return direct !== undefined ? direct : liveProviderDefaults.firstResponseTimeoutMs;
+}
+
+export function makeEmptyProviderDraft(kind = 'codex-oauth', backendDefaults = null) {
   const spec = getProviderKindSpec(kind);
   return {
     ...spec.defaultDraft,
@@ -125,6 +160,8 @@ export function makeEmptyProviderDraft(kind = 'codex-oauth') {
     models: [],
     headers: [],
     customSystemPrompt: '',
+    timeoutMs: undefined,
+    firstResponseTimeoutMs: getProviderDefaultFirstResponseTimeoutMs(backendDefaults),
   };
 }
 
@@ -144,6 +181,8 @@ export function hydrateProviderEditDraft(target, models) {
     effort: target.effort || '',
     promptMode: target.promptMode || (spec.kind === 'agy' ? 'humanagent' : ''),
     customSystemPrompt: target.customSystemPrompt || '',
+    timeoutMs: target.timeoutMs,
+    firstResponseTimeoutMs: target.firstResponseTimeoutMs ?? getProviderDefaultFirstResponseTimeoutMs(),
   };
 }
 
@@ -163,5 +202,15 @@ export function normalizeProviderSavePayload(draft, headersMap) {
     effort: draft.effort || undefined,
     promptMode: spec.kind === 'agy' ? (draft.promptMode || 'humanagent') : undefined,
     customSystemPrompt: spec.kind === 'agy' ? (String(draft.customSystemPrompt || '').trim() || undefined) : undefined,
+    timeoutMs: Number.isFinite(Number(draft.timeoutMs)) && Number(draft.timeoutMs) > 0
+      ? Number(draft.timeoutMs)
+      : undefined,
+    firstResponseTimeoutMs: draft.firstResponseTimeoutMs !== undefined
+      && draft.firstResponseTimeoutMs !== null
+      && draft.firstResponseTimeoutMs !== ''
+      && Number.isFinite(Number(draft.firstResponseTimeoutMs))
+      && Number(draft.firstResponseTimeoutMs) >= 0
+      ? Number(draft.firstResponseTimeoutMs)
+      : undefined,
   };
 }

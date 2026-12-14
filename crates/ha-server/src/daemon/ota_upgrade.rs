@@ -155,6 +155,12 @@ pub(super) fn atomic_replace_symlink(link_path: &Path, target: &Path) -> Result<
 pub fn list_daemon_releases(data_root: &Path) -> Value {
     let dir = releases_dir(data_root);
     let manifest = read_release_manifest(data_root);
+    let current_version = manifest
+        .current_release_id
+        .as_deref()
+        .and_then(|rid| manifest.history.iter().find(|h| h.release_id == rid))
+        .map(|h| h.version.clone())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
     let current_target = std::fs::read_link(dir.join("current"))
         .ok()
         .map(|p| p.display().to_string());
@@ -186,7 +192,7 @@ pub fn list_daemon_releases(data_root: &Path) -> Value {
     json!({
         "ok": true,
         "releasesDir": dir.display().to_string(),
-        "currentVersion": env!("CARGO_PKG_VERSION"),
+        "currentVersion": current_version,
         "currentReleaseId": manifest.current_release_id,
         "previousReleaseId": manifest.previous_release_id,
         "currentTarget": current_target,
@@ -224,6 +230,7 @@ pub fn stage_and_activate_release(
         .filter(|s| !s.is_empty())
         .unwrap_or(env!("CARGO_PKG_VERSION"))
         .to_string();
+
     let ts = unix_now_string();
     let short_uid = &uuid::Uuid::new_v4().simple().to_string()[..6];
     let safe_ver: String = ver
@@ -424,6 +431,27 @@ pub fn stage_pending_release(
         .filter(|s| !s.is_empty())
         .unwrap_or(env!("CARGO_PKG_VERSION"))
         .to_string();
+
+    // Never let a binary-only WiFi auto-download clobber a locally staged release
+    // (which carries its synced `ui/` bundle) for the same or older version.
+    let existing_manifest = read_release_manifest(data_root);
+    if source == "wifi_auto_download" && source_ui_dir.is_none() {
+        if let Some(existing) = existing_manifest.pending_release {
+            let existing_has_valid_ui_bundle = existing.source == "local_stage"
+                && existing.ui_dir.as_deref().is_some_and(|p| Path::new(p).is_dir())
+                && Path::new(&existing.binary_path).is_file();
+            let incoming_rank = ha_operators::ota_op::parse_version_rank(&ver);
+            let existing_rank = ha_operators::ota_op::parse_version_rank(&existing.version);
+            let same_or_older = incoming_rank < existing_rank
+                || (incoming_rank == existing_rank
+                    && (ver == existing.version
+                        || published_at.unwrap_or(0) <= existing.published_at.unwrap_or(0)));
+            if existing_has_valid_ui_bundle && same_or_older {
+                return Ok(existing);
+            }
+        }
+    }
+
     let ts = unix_now_string();
     let short_uid = &uuid::Uuid::new_v4().simple().to_string()[..6];
     let safe_ver: String = ver
@@ -818,5 +846,72 @@ pub fn set_headless_in_config_toml(data_root: &Path, headless: bool) -> Result<(
     out.push('\n');
     std::fs::write(&cfg_path, out)
         .map_err(|e| format!("failed to write {}: {e}", cfg_path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_pending_release_resolves_real_current_version_and_preserves_local_ui_stage() {
+        let tmp = std::env::temp_dir().join(format!("ha-ota-upgrade-test-{}", uuid::Uuid::new_v4().simple()));
+        let data_root = tmp.join("data");
+        let ui_root = tmp.join("ui");
+        let src_ui = tmp.join("src_ui");
+        std::fs::create_dir_all(&data_root).unwrap();
+        std::fs::create_dir_all(&src_ui).unwrap();
+        std::fs::write(src_ui.join("index.html"), "<html>test</html>").unwrap();
+
+        let src_bin = tmp.join("humanagent-rs");
+        std::fs::write(&src_bin, vec![b'x'; 4096]).unwrap();
+
+        let staged = stage_pending_release(
+            &data_root,
+            &src_bin,
+            Some(&src_ui),
+            Some("0.1.0-68b9c45d5"),
+            Some("local build"),
+            "local_stage",
+            Some(1797254065),
+        )
+        .expect("local stage should succeed");
+        assert!(staged.ui_dir.is_some());
+
+        // Attempting wifi_auto_download with ui_dir=None for the same version must NOT overwrite local_stage
+        let preserved = stage_pending_release(
+            &data_root,
+            &src_bin,
+            None,
+            Some("0.1.0-68b9c45d5"),
+            None,
+            "wifi_auto_download",
+            Some(1797254065),
+        )
+        .expect("preservation should succeed");
+        assert_eq!(preserved.release_id, staged.release_id);
+        assert_eq!(preserved.source, "local_stage");
+        assert!(preserved.ui_dir.is_some());
+
+        if cfg!(not(target_os = "macos")) {
+            let applied = apply_pending_release(&data_root, &ui_root, &staged.release_id)
+                .expect("apply_pending_release should succeed");
+            assert_eq!(applied["ok"], true);
+            let releases = list_daemon_releases(&data_root);
+            assert_eq!(releases["currentVersion"], "0.1.0-68b9c45d5");
+            assert_eq!(releases["pendingUpdateReady"], false);
+        } else {
+            // Even on macOS (without invoking codesign in unit test), verify manifest history lookup:
+            let activated = stage_and_activate_release(&data_root, &src_bin, Some("0.1.0-68b9c45d5")).unwrap();
+            let mut m = read_release_manifest(&data_root);
+            m.pending_release = None;
+            write_release_manifest(&data_root, &m).unwrap();
+            let releases = list_daemon_releases(&data_root);
+            assert_eq!(releases["currentReleaseId"], activated["releaseId"]);
+            assert_eq!(releases["currentVersion"], "0.1.0-68b9c45d5");
+            assert_eq!(releases["pendingUpdateReady"], false);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 

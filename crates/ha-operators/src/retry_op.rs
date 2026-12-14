@@ -19,6 +19,7 @@ impl std::error::Error for RetryError {}
 
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
 pub const MAX_TRANSIENT_RETRIES: usize = 10;
+pub const TRANSIENT_RETRIES_BEFORE_FAILOVER: usize = 3;
 
 /// One submission owns this budget. A new model step or an auxiliary call
 /// borrows the same counter, including for its backoff ordinal.

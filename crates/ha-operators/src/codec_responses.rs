@@ -44,24 +44,11 @@ const RESPONSE_HTTP_RETRY: &[(fn(u16) -> bool, bool)] =
     &[(|code| code == 429 || code >= 500, true), (|_| true, false)];
 
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
-pub async fn responses_codec_op(
-    client: &Client,
-    req: &ModelRequest,
-    on_event: impl FnMut(ModelEvent),
-) {
-    invoke(
-        &mut crate::ModelCodecSession::default(),
-        client,
-        req,
-        on_event,
-    )
-    .await
-}
-
 pub(crate) async fn invoke(
     session: &mut crate::ModelCodecSession,
     client: &Client,
     req: &ModelRequest,
+    first_response: crate::first_response_timeout_op::FirstResponseSignal,
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
@@ -199,14 +186,16 @@ pub(crate) async fn invoke(
     if !req.stream {
         builder = builder.timeout(header_timeout);
     }
+    if req.stream || is_codex {
+        builder = builder.header("accept", "text/event-stream");
+        sent_headers.push(("accept".into(), "text/event-stream".into()));
+    }
     if is_codex {
         builder = builder
             .header("OpenAI-Beta", "responses=experimental")
-            .header("originator", "pi")
-            .header("accept", "text/event-stream");
+            .header("originator", "pi");
         sent_headers.push(("OpenAI-Beta".into(), "responses=experimental".into()));
         sent_headers.push(("originator".into(), "pi".into()));
-        sent_headers.push(("accept".into(), "text/event-stream".into()));
     }
     if let Some(key) = &req.endpoint.api_key {
         let auth = format!("Bearer {key}");
@@ -372,7 +361,22 @@ pub(crate) async fn invoke(
         crate::read_sse(
             resp,
             req,
-            |raw| acc.fold_sse_raw_line(raw, &wire_to_internal),
+            &first_response,
+            |raw| {
+                if raw_responses_event_is_heartbeat(raw) {
+                    first_response.heartbeat();
+                } else if raw_responses_event_is_first_response(raw) {
+                    first_response.notify();
+                }
+                let events = acc.fold_sse_raw_line(raw, &wire_to_internal)?;
+                if events
+                    .iter()
+                    .any(crate::first_response_timeout_op::is_valid_first_response)
+                {
+                    first_response.notify();
+                }
+                Ok(events)
+            },
             &mut on_event,
         )
         .await
@@ -427,6 +431,80 @@ pub(crate) async fn invoke(
             events.into_iter().for_each(on_event);
         }
         Err(err) => crate::emit_error(err, on_event),
+    }
+}
+
+fn raw_responses_event_is_heartbeat(raw: &str) -> bool {
+    let Ok(event) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    matches!(
+        event.get("type").and_then(Value::as_str),
+        Some("ping" | "keepalive" | "keep_alive")
+    )
+}
+
+fn responses_item_is_nonempty_first_response(item: &Value) -> bool {
+    match item.get("type").and_then(Value::as_str) {
+        Some("function_call") => {
+            item.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                && item.get("call_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                && item.get("name").and_then(Value::as_str).is_some_and(|name| !name.is_empty())
+        }
+        Some("message") => item
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts.iter().any(|p| {
+                    p.get("type").and_then(Value::as_str) == Some("output_text")
+                        && p.get("text")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| !t.trim().is_empty())
+                })
+            }),
+        _ => false,
+    }
+}
+
+fn raw_responses_event_is_first_response(raw: &str) -> bool {
+    let Ok(event) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    match event.get("type").and_then(Value::as_str) {
+        Some("response.output_text.delta") => event
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.trim().is_empty()),
+        Some(
+            "response.reasoning_text.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning.delta",
+        ) => event
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.trim().is_empty()),
+        Some("response.function_call_arguments.delta") => event
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.trim().is_empty()),
+        Some("response.output_item.added") => event
+            .get("item")
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some("function_call"))
+            .is_some_and(responses_item_is_nonempty_first_response),
+        Some("response.output_item.done") => event
+            .get("item")
+            .is_some_and(responses_item_is_nonempty_first_response),
+        Some("response.completed" | "response.done") => {
+            let resp = &event["response"];
+            resp.get("output_text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty())
+                || resp
+                    .get("output")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| items.iter().any(responses_item_is_nonempty_first_response))
+        }
+        _ => false,
     }
 }
 

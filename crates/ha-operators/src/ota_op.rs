@@ -548,7 +548,7 @@ pub struct ArtifactReleaseCandidate {
     pub notes: Option<String>,
 }
 
-fn parse_version_rank(raw: &str) -> (u64, u64, u64) {
+pub fn parse_version_rank(raw: &str) -> (u64, u64, u64) {
     let trimmed = raw.trim().trim_start_matches('v');
     let core = trimmed.split(['-', '+']).next().unwrap_or("");
     let mut parts = core.split('.');
@@ -684,24 +684,25 @@ pub fn select_latest_artifact_candidate<'a>(
 
     let cur_ver = current_version.trim();
     let older_than_running = parse_version_rank(best_ver) < parse_version_rank(cur_ver);
-    let same_version_and_id_as_running = best_ver == cur_ver
-        && best.release_id.as_deref().map(str::trim) == current_release_id.map(str::trim);
+    let same_version_and_id_as_running = !best_ver.is_empty()
+        && (best_ver == cur_ver
+            || cur_rid.is_some_and(|r| r.starts_with(&format!("rel-{best_ver}-"))));
 
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let accepted = OTA_CANDIDATE_ELIGIBILITY_TABLE
-        .iter()
-        .find(|r| {
-            m(r.version_empty, best_ver.is_empty())
-                && m(r.same_running_release_id, same_running_release_id)
-                && m(r.already_staged_in_pending, already_staged_in_pending)
-                && m(r.older_than_pending, older_than_pending)
-                && m(r.older_than_running, older_than_running)
-                && m(
-                    r.same_version_and_id_as_running,
-                    same_version_and_id_as_running,
-                )
-        })
-        .is_some_and(|r| r.accept);
+    let accepted = appsdk_table_engine::find_rule(OTA_CANDIDATE_ELIGIBILITY_TABLE, |r| {
+        m(r.version_empty, best_ver.is_empty())
+            && m(r.same_running_release_id, same_running_release_id)
+            && m(r.already_staged_in_pending, already_staged_in_pending)
+            && m(r.older_than_pending, older_than_pending)
+            && m(r.older_than_running, older_than_running)
+            && m(
+                r.same_version_and_id_as_running,
+                same_version_and_id_as_running,
+            )
+    })
+    .ok()
+    .flatten()
+    .is_some_and(|r| r.accept);
 
     accepted.then_some(best)
 }
@@ -915,6 +916,44 @@ mod tests {
             Some(&pending_46),
         )
         .is_none());
+
+        // Regression: artifact catalog IDs (`art-<ver>-<ts>`) differ from installed `rel-<ver>-<ts>-<uid>`.
+        // Once running `0.1.0-68b9c45d5`, the same commit artifact MUST NOT be re-selected forever.
+        let commit_cands = vec![ArtifactReleaseCandidate {
+            version: "0.1.0-68b9c45d5".into(),
+            release_id: Some("art-0.1.0-68b9c45d5-1797254065".into()),
+            published_at: Some(1797254065),
+            download_url: "http://host/api/daemon/releases/download/darwin/aarch64".into(),
+            size_bytes: 1000,
+            notes: None,
+        }];
+        assert!(select_latest_artifact_candidate(
+            &commit_cands,
+            "0.1.0-68b9c45d5",
+            Some("rel-0.1.0-68b9c45d5-1797254061-2e1c47"),
+            None,
+        )
+        .is_none());
+
+        // A genuinely newer commit version on the same base semver IS still selected.
+        let newer_commit = vec![ArtifactReleaseCandidate {
+            version: "0.1.0-abc123456".into(),
+            release_id: Some("art-0.1.0-abc123456-1797259999".into()),
+            published_at: Some(1797259999),
+            download_url: "http://host/api/daemon/releases/download/darwin/aarch64".into(),
+            size_bytes: 1000,
+            notes: None,
+        }];
+        assert_eq!(
+            select_latest_artifact_candidate(
+                &newer_commit,
+                "0.1.0-68b9c45d5",
+                Some("rel-0.1.0-68b9c45d5-1797254061-2e1c47"),
+                None,
+            )
+            .map(|c| c.version.as_str()),
+            Some("0.1.0-abc123456")
+        );
     }
 
     #[test]

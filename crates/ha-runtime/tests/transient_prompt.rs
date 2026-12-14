@@ -513,6 +513,7 @@ fn transient_message_counts_toward_final_request_budget() {
         model: "gpt-transient".into(),
         api_key: None,
         timeout_ms: None,
+        first_response_timeout_ms: 30_000,
         extra_headers: Default::default(),
         reasoning_effort: None,
     };

@@ -126,7 +126,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     },
     TaskStatusClassificationRow {
         status: TaskStatus::Waiting,
-        semantic_stage_zh: "等待补充信息",
+        semantic_stage_zh: "等待中",
         is_live: false,
         is_attention: true,
         is_non_terminal_live_child: true,
@@ -309,6 +309,114 @@ pub fn resolve_task_semantic_stage(status: TaskStatus, stage: Option<TaskStage>)
         status
     };
     classify_task_status(effective).semantic_stage_zh
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WaitingSemanticFacts {
+    pub status: Option<TaskStatus>,
+    pub has_live_reviewer: bool,
+    pub has_live_child: bool,
+    pub has_user_question: bool,
+    pub has_human_permission_request: bool,
+    pub awaits_manager_acceptance: bool,
+    pub awaits_review: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitingSemanticRule {
+    pub status: TaskStatus,
+    pub has_live_reviewer: Option<bool>,
+    pub has_live_child: Option<bool>,
+    pub has_user_question: Option<bool>,
+    pub has_human_permission_request: Option<bool>,
+    pub awaits_manager_acceptance: Option<bool>,
+    pub awaits_review: Option<bool>,
+    pub semantic_stage_zh: &'static str,
+}
+
+// @table:decisions object=WaitingSemanticStage module=status-projection
+// Ordered by the most specific current persisted wait fact; the first matching row wins.
+pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
+    WaitingSemanticRule {
+        status: TaskStatus::Waiting,
+        has_live_reviewer: Some(true),
+        has_live_child: None,
+        has_user_question: None,
+        has_human_permission_request: None,
+        awaits_manager_acceptance: None,
+        awaits_review: None,
+        semantic_stage_zh: "等待审查",
+    },
+    WaitingSemanticRule {
+        status: TaskStatus::Waiting,
+        has_live_reviewer: None,
+        has_live_child: Some(true),
+        has_user_question: None,
+        has_human_permission_request: None,
+        awaits_manager_acceptance: None,
+        awaits_review: None,
+        semantic_stage_zh: "等待内部交付",
+    },
+    WaitingSemanticRule {
+        status: TaskStatus::Waiting,
+        has_live_reviewer: None,
+        has_live_child: None,
+        has_user_question: None,
+        has_human_permission_request: None,
+        awaits_manager_acceptance: Some(true),
+        awaits_review: None,
+        semantic_stage_zh: "等待交付验收",
+    },
+    WaitingSemanticRule {
+        status: TaskStatus::Waiting,
+        has_live_reviewer: None,
+        has_live_child: None,
+        has_user_question: None,
+        has_human_permission_request: None,
+        awaits_manager_acceptance: None,
+        awaits_review: Some(true),
+        semantic_stage_zh: "等待审查",
+    },
+    WaitingSemanticRule {
+        status: TaskStatus::Waiting,
+        has_live_reviewer: None,
+        has_live_child: None,
+        has_user_question: Some(true),
+        has_human_permission_request: None,
+        awaits_manager_acceptance: None,
+        awaits_review: None,
+        semantic_stage_zh: "等待你回复",
+    },
+    WaitingSemanticRule {
+        status: TaskStatus::Blocked,
+        has_live_reviewer: None,
+        has_live_child: None,
+        has_user_question: None,
+        has_human_permission_request: Some(true),
+        awaits_manager_acceptance: None,
+        awaits_review: None,
+        semantic_stage_zh: "等待权限授权",
+    },
+];
+
+pub fn resolve_waiting_semantic_stage(facts: WaitingSemanticFacts) -> Option<&'static str> {
+    WAITING_SEMANTIC_STAGE_TABLE
+        .iter()
+        .find(|rule| {
+            Some(rule.status) == facts.status
+                && rule.has_live_reviewer
+                .is_none_or(|value| value == facts.has_live_reviewer)
+                && rule.has_live_child.is_none_or(|value| value == facts.has_live_child)
+                && rule.has_user_question.is_none_or(|value| value == facts.has_user_question)
+                && rule
+                    .has_human_permission_request
+                    .is_none_or(|value| value == facts.has_human_permission_request)
+                && rule
+                    .awaits_manager_acceptance
+                    .is_none_or(|value| value == facts.awaits_manager_acceptance)
+                && rule.awaits_review.is_none_or(|value| value == facts.awaits_review)
+        })
+        .map(|rule| rule.semantic_stage_zh)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1269,6 +1377,68 @@ mod tests {
             resolve_task_semantic_stage(TaskStatus::Running, None),
             "执行中"
         );
+    }
+
+    #[test]
+    fn waiting_projection_uses_persisted_child_and_user_wait_facts() {
+        let review = resolve_waiting_semantic_stage(WaitingSemanticFacts {
+            status: Some(TaskStatus::Waiting),
+            has_live_reviewer: true,
+            has_live_child: true,
+            ..Default::default()
+        });
+        assert_eq!(review, Some("等待审查"));
+
+        let pending_review = resolve_waiting_semantic_stage(WaitingSemanticFacts {
+            status: Some(TaskStatus::Waiting),
+            awaits_review: true,
+            ..Default::default()
+        });
+        assert_eq!(pending_review, Some("等待审查"));
+
+        let pending_acceptance = resolve_waiting_semantic_stage(WaitingSemanticFacts {
+            status: Some(TaskStatus::Waiting),
+            awaits_manager_acceptance: true,
+            ..Default::default()
+        });
+        assert_eq!(pending_acceptance, Some("等待交付验收"));
+
+        let internal_delivery = resolve_waiting_semantic_stage(WaitingSemanticFacts {
+            status: Some(TaskStatus::Waiting),
+            has_live_child: true,
+            ..Default::default()
+        });
+        assert_eq!(internal_delivery, Some("等待内部交付"));
+
+        let user_question = resolve_waiting_semantic_stage(WaitingSemanticFacts {
+            status: Some(TaskStatus::Waiting),
+            has_user_question: true,
+            ..Default::default()
+        });
+        assert_eq!(user_question, Some("等待你回复"));
+
+        let permission = resolve_waiting_semantic_stage(WaitingSemanticFacts {
+            status: Some(TaskStatus::Blocked),
+            has_human_permission_request: true,
+            ..Default::default()
+        });
+        assert_eq!(permission, Some("等待权限授权"));
+
+        let no_evidence = resolve_waiting_semantic_stage(WaitingSemanticFacts::default());
+        assert_eq!(no_evidence, None);
+
+        let blocked_without_human_permission = resolve_waiting_semantic_stage(WaitingSemanticFacts {
+            status: Some(TaskStatus::Blocked),
+            ..Default::default()
+        });
+        assert_eq!(blocked_without_human_permission, None);
+
+        let permission_without_blocked_status = resolve_waiting_semantic_stage(WaitingSemanticFacts {
+            status: Some(TaskStatus::Waiting),
+            has_human_permission_request: true,
+            ..Default::default()
+        });
+        assert_eq!(permission_without_blocked_status, None);
     }
 
     #[test]

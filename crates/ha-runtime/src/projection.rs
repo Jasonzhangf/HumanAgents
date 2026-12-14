@@ -2,6 +2,10 @@ use super::*;
 use std::path::PathBuf;
 use ha_types::DEFAULT_CEO_AGENT_KEY;
 
+#[path = "project_center.rs"]
+mod project_center;
+pub use project_center::ProjectCenterOptions;
+
 pub const DEFAULT_STALL_SUSPECT_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -220,113 +224,216 @@ impl KernelRuntime {
         .err()
     }
 
-    pub(crate) fn project_task_owned(&self, mut effective: TaskSnapshot) -> ProjectedTask {
-        let (eff_status, waiting_on_timer, audit_advice) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let eff = Self::effective_task_status_in_state(&st, &effective);
-            let is_active = eff == TaskStatus::Running;
-            let wot = !is_active
-                && st
-                    .pending_timers
-                    .values()
-                    .any(|tmr| tmr.task_id.as_deref() == Some(effective.task_id.as_str()));
-            let audit = st.approval_audits.get(&effective.task_id).cloned();
-            (eff, wot, audit)
-        };
-        effective.status = eff_status;
-        let is_active = eff_status == TaskStatus::Running;
-        let is_queued = eff_status == TaskStatus::Queued;
-        if effective.status != TaskStatus::Waiting
-            && effective
-                .current_owner
-                .as_deref()
-                .map(|o| o.trim().is_empty() || o == "user")
-                .unwrap_or(true)
-        {
-            effective.current_owner = effective
-                .active_lease
-                .as_ref()
-                .map(|l| l.holder.clone())
-                .or_else(|| effective.agent_key.clone())
-                .or_else(|| effective.creator_id.clone())
-                .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
+    pub(crate) fn project_task_owned(&self, effective: TaskSnapshot) -> ProjectedTask {
+        self.project_tasks_batch(vec![effective])
+            .into_iter()
+            .next()
+            .expect("single task batch must yield one projected task")
+    }
+
+    /// Single-read-lock batch projection for any slice of `TaskSnapshot`s (`O(N)` instead of `O(N^2)`).
+    pub(crate) fn project_tasks_batch(&self, snaps: Vec<TaskSnapshot>) -> Vec<ProjectedTask> {
+        if snaps.is_empty() {
+            return Vec::new();
         }
-        // Passive Projection Invariant: read-only projection NEVER fabricates a synthetic
-        // `PendingApproval` when the journal did not record one. Human approvals exist ONLY when
-        // an Explicit Agent or CEO explicitly submitted one via `ask.user` / `approval.escalate`.
-        let runtime_status = if is_active {
-            AgentRuntimeStatus::Busy
-        } else if waiting_on_timer
-            || is_queued
-            || matches!(
-                effective.status,
-                TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
-            )
-        {
-            AgentRuntimeStatus::Idle
-        } else {
-            AgentRuntimeStatus::Offline
-        };
-        let semantic_stage = if waiting_on_timer {
-            "等待定时唤醒".to_string()
-        } else {
-            to_semantic_stage(effective.status, effective.stage).to_string()
-        };
-        let live_stats = self.resolve_task_live_stats(&effective);
-        let (last_activity_at, stall_diagnosis) = self.compute_callchain_activity_and_stall_at(
-            &effective,
-            waiting_on_timer,
-            DEFAULT_STALL_SUSPECT_SECS,
-            chrono::Utc::now(),
-        );
-        let (has_live_subtasks, is_paused) = {
+        let now = chrono::Utc::now();
+        struct PreparedTaskMeta {
+            snap: TaskSnapshot,
+            runtime_status: AgentRuntimeStatus,
+            waiting_on_timer: bool,
+            live_stats: TaskLiveStats,
+            last_activity_at: String,
+            stall_diagnosis: Option<CallChainStallDiagnosis>,
+            has_live_subtasks: bool,
+            has_live_reviewer: bool,
+            is_paused: bool,
+            audit_advice: Option<crate::ApprovalAuditAdvice>,
+        }
+        let prepared: Vec<PreparedTaskMeta> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let live_kids = st.tasks.values().any(|c| {
-                !c.archived
-                    && c.parent_task_id.as_deref() == Some(effective.task_id.as_str())
-                    && matches!(
-                        Self::effective_task_status_in_state(&st, c),
-                        TaskStatus::Created
-                            | TaskStatus::Queued
-                            | TaskStatus::Running
-                            | TaskStatus::Waiting
-                            | TaskStatus::Blocked
-                    )
+            let stats_map = self
+                .task_live_stats
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut timer_task_ids: HashSet<&str> = HashSet::new();
+            for tmr in st.pending_timers.values() {
+                if let Some(tid) = tmr.task_id.as_deref() {
+                    timer_task_ids.insert(tid);
+                }
+            }
+            let mut live_children_flags: std::collections::HashMap<&str, (bool, bool)> =
+                std::collections::HashMap::new();
+            let mut children_by_parent: std::collections::HashMap<&str, Vec<&TaskSnapshot>> =
+                std::collections::HashMap::new();
+            let needs_callchain_walk = snaps.iter().any(|s| {
+                let eff = Self::effective_task_status_in_state(&st, s);
+                let wot = eff != TaskStatus::Running && timer_task_ids.contains(s.task_id.as_str());
+                !wot && matches!(eff, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created)
             });
-            let paused = Self::is_task_inference_paused_in_state(&st, &effective);
-            (live_kids, paused)
+            for child in st.tasks.values() {
+                if child.archived {
+                    continue;
+                }
+                let Some(pid) = child.parent_task_id.as_deref() else {
+                    continue;
+                };
+                if needs_callchain_walk {
+                    children_by_parent.entry(pid).or_default().push(child);
+                }
+                if matches!(
+                    Self::effective_task_status_in_state(&st, child),
+                    TaskStatus::Created
+                        | TaskStatus::Queued
+                        | TaskStatus::Running
+                        | TaskStatus::Waiting
+                        | TaskStatus::Blocked
+                ) {
+                    let entry = live_children_flags.entry(pid).or_insert((false, false));
+                    entry.0 = true;
+                    entry.1 |= child.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+                }
+            }
+
+            snaps
+                .into_iter()
+                .map(|mut effective| {
+                    let eff = Self::effective_task_status_in_state(&st, &effective);
+                    effective.status = eff;
+                    let is_active = eff == TaskStatus::Running;
+                    let is_queued = eff == TaskStatus::Queued;
+                    let waiting_on_timer =
+                        !is_active && timer_task_ids.contains(effective.task_id.as_str());
+                    let audit_advice = st.approval_audits.get(&effective.task_id).cloned();
+                    if effective.status != TaskStatus::Waiting
+                        && effective
+                            .current_owner
+                            .as_deref()
+                            .map(|o| o.trim().is_empty() || o == "user")
+                            .unwrap_or(true)
+                    {
+                        effective.current_owner = effective
+                            .active_lease
+                            .as_ref()
+                            .map(|l| l.holder.clone())
+                            .or_else(|| effective.agent_key.clone())
+                            .or_else(|| effective.creator_id.clone())
+                            .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
+                    }
+                    let runtime_status = if is_active {
+                        AgentRuntimeStatus::Busy
+                    } else if waiting_on_timer
+                        || is_queued
+                        || matches!(
+                            effective.status,
+                            TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
+                        )
+                    {
+                        AgentRuntimeStatus::Idle
+                    } else {
+                        AgentRuntimeStatus::Offline
+                    };
+                    let live_stats =
+                        self.resolve_task_live_stats_in_state(&st, &stats_map, &effective);
+                    let (last_activity_at, stall_diagnosis) =
+                        Self::compute_callchain_activity_with_ctx(
+                            &st,
+                            &stats_map,
+                            &children_by_parent,
+                            &timer_task_ids,
+                            &effective,
+                            waiting_on_timer,
+                            DEFAULT_STALL_SUSPECT_SECS,
+                            now,
+                        );
+                    let (has_live_subtasks, has_live_reviewer) = live_children_flags
+                        .get(effective.task_id.as_str())
+                        .copied()
+                        .unwrap_or((false, false));
+                    let is_paused = Self::is_task_inference_paused_in_state(&st, &effective);
+                    PreparedTaskMeta {
+                        snap: effective,
+                        runtime_status,
+                        waiting_on_timer,
+                        live_stats,
+                        last_activity_at,
+                        stall_diagnosis,
+                        has_live_subtasks,
+                        has_live_reviewer,
+                        is_paused,
+                        audit_advice,
+                    }
+                })
+                .collect()
         };
-        let is_agent_issued = effective
-            .creator_id
-            .as_deref()
-            .map(|c| !c.trim().is_empty() && c != "user")
-            .unwrap_or(false);
-        let board_lane = ha_operators::fsm::classify_board_lane(&effective);
-        let engineering_delivery_blocked_reason = self.delivery_blocked_reason(&effective);
-        let available_operations = ha_operators::fsm::enabled_task_operations(
-            &effective,
-            &ha_operators::fsm::TaskOpContext {
-                is_agent_issued,
-                has_live_subtasks,
-                waiting_on_timer,
-                is_paused,
-                caller_role: None,
-                approval_channel: None,
-                engineering_delivery_blocked_reason,
-            },
-        );
-        ProjectedTask {
-            snapshot: effective,
-            runtime_status,
-            semantic_stage,
-            waiting_on_timer,
-            live_stats,
-            last_activity_at,
-            stall_diagnosis,
-            board_lane,
-            available_operations,
-            audit_advice,
-        }
+
+        prepared
+            .into_iter()
+            .map(|p| {
+                let effective = p.snap;
+                let waiting_semantic_facts =
+                    ha_operators::status_projection_op::WaitingSemanticFacts {
+                        status: Some(effective.status),
+                        has_live_reviewer: p.has_live_reviewer,
+                        has_live_child: p.has_live_subtasks,
+                        has_user_question: effective.pending_ask.is_some(),
+                        has_human_permission_request: effective
+                            .pending_approval
+                            .as_ref()
+                            .is_some_and(|approval| {
+                                approval.kind == ha_types::ApprovalKind::Permission
+                                    && approval.requires_human
+                                    && approval.current_approver == "human"
+                            }),
+                        awaits_manager_acceptance: effective.requires_manager_acceptance,
+                        awaits_review: effective.delivery_outcome
+                            == Some(ha_types::DeliveryOutcome::ExecutedPendingReview)
+                            || effective.stage == Some(TaskStage::ReadyForReview),
+                    };
+                let semantic_stage = if p.waiting_on_timer {
+                    "等待定时唤醒".to_string()
+                } else if let Some(stage) =
+                    ha_operators::status_projection_op::resolve_waiting_semantic_stage(
+                        waiting_semantic_facts,
+                    )
+                {
+                    stage.to_string()
+                } else {
+                    to_semantic_stage(effective.status, effective.stage).to_string()
+                };
+                let is_agent_issued = effective
+                    .creator_id
+                    .as_deref()
+                    .map(|c| !c.trim().is_empty() && c != "user")
+                    .unwrap_or(false);
+                let board_lane = ha_operators::fsm::classify_board_lane(&effective);
+                let engineering_delivery_blocked_reason =
+                    self.delivery_blocked_reason(&effective);
+                let available_operations = ha_operators::fsm::enabled_task_operations(
+                    &effective,
+                    &ha_operators::fsm::TaskOpContext {
+                        is_agent_issued,
+                        has_live_subtasks: p.has_live_subtasks,
+                        waiting_on_timer: p.waiting_on_timer,
+                        is_paused: p.is_paused,
+                        caller_role: None,
+                        approval_channel: None,
+                        engineering_delivery_blocked_reason,
+                    },
+                );
+                ProjectedTask {
+                    snapshot: effective,
+                    runtime_status: p.runtime_status,
+                    semantic_stage,
+                    waiting_on_timer: p.waiting_on_timer,
+                    live_stats: p.live_stats,
+                    last_activity_at: p.last_activity_at,
+                    stall_diagnosis: p.stall_diagnosis,
+                    board_lane,
+                    available_operations,
+                    audit_advice: p.audit_advice,
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn note_task_live_activity(&self, task_id: &str, step_label: Option<&str>) {
@@ -378,6 +485,62 @@ impl KernelRuntime {
             .task_live_stats
             .read()
             .unwrap_or_else(|e| e.into_inner());
+        let empty_timers = HashSet::new();
+        let empty_children = std::collections::HashMap::new();
+        let is_live_task = matches!(
+            snap.status,
+            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+        );
+        if !is_live_task || waiting_on_timer {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            return Self::compute_callchain_activity_with_ctx(
+                &st,
+                &stats_map,
+                &empty_children,
+                &empty_timers,
+                snap,
+                waiting_on_timer,
+                threshold_secs,
+                now,
+            );
+        }
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut timer_task_ids: HashSet<&str> = HashSet::new();
+        for tmr in st.pending_timers.values() {
+            if let Some(tid) = tmr.task_id.as_deref() {
+                timer_task_ids.insert(tid);
+            }
+        }
+        let mut children_by_parent: std::collections::HashMap<&str, Vec<&TaskSnapshot>> =
+            std::collections::HashMap::new();
+        for child in st.tasks.values().filter(|c| !c.archived) {
+            if let Some(pid) = child.parent_task_id.as_deref() {
+                children_by_parent.entry(pid).or_default().push(child);
+            }
+        }
+        Self::compute_callchain_activity_with_ctx(
+            &st,
+            &stats_map,
+            &children_by_parent,
+            &timer_task_ids,
+            snap,
+            waiting_on_timer,
+            threshold_secs,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compute_callchain_activity_with_ctx(
+        st: &crate::RuntimeState,
+        stats_map: &std::collections::HashMap<String, TaskLiveStats>,
+        children_by_parent: &std::collections::HashMap<&str, Vec<&TaskSnapshot>>,
+        timer_task_ids: &HashSet<&str>,
+        snap: &TaskSnapshot,
+        waiting_on_timer: bool,
+        threshold_secs: u64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> (String, Option<CallChainStallDiagnosis>) {
         let parse_ts = |raw: &str| -> Option<chrono::DateTime<chrono::Utc>> {
             chrono::DateTime::parse_from_rfc3339(raw.trim())
                 .ok()
@@ -449,14 +612,17 @@ impl KernelRuntime {
             return (own_ts, None);
         }
 
-        // Walk live call-chain subtree under `snap.task_id` to find true latest activity & any stalled leaf.
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        // Walk live call-chain subtree under `snap.task_id` using prebuilt `children_by_parent` (`O(subtree)`).
         let has_active_upstream_dep = |t: &TaskSnapshot| -> bool {
             matches!(t.status, TaskStatus::Queued | TaskStatus::Created)
                 && t.depends_on.iter().any(|dep_id| {
                     st.tasks.get(dep_id).is_some_and(|dep| {
                         !dep.archived
                             && dep.stage != Some(TaskStage::Closed)
+                            && ha_operators::dag_sched_op::dependency_edge_readiness(
+                                dep,
+                                t.dependency_requirements.get(dep_id).copied().unwrap_or_default(),
+                            ) == ha_operators::dag_sched_op::DependencyReadiness::Waiting
                             && matches!(
                                 Self::effective_task_status_in_state(&st, dep),
                                 TaskStatus::Created
@@ -484,14 +650,13 @@ impl KernelRuntime {
         let mut stalled_leaf: Option<(TaskSnapshot, TaskStatus, chrono::DateTime<chrono::Utc>, String, u64, Vec<String>, bool)> = None;
 
         while let Some((cur_id, path)) = queue.pop_front() {
-            let children: Vec<&TaskSnapshot> = st
-                .tasks
-                .values()
-                .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(cur_id.as_str()))
-                .collect();
+            let children = children_by_parent
+                .get(cur_id.as_str())
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
             let mut has_live_child = false;
-            for child in children {
-                let child_eff = Self::effective_task_status_in_state(&st, child);
+            for &child in children {
+                let child_eff = Self::effective_task_status_in_state(st, child);
                 let child_live = matches!(
                     child_eff,
                     TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
@@ -500,10 +665,7 @@ impl KernelRuntime {
                     continue;
                 }
                 let child_timer_wait = !st.active.contains(&child.task_id)
-                    && st
-                        .pending_timers
-                        .values()
-                        .any(|tmr| tmr.task_id.as_deref() == Some(child.task_id.as_str()));
+                    && timer_task_ids.contains(child.task_id.as_str());
                 if child_timer_wait {
                     continue;
                 }
@@ -625,16 +787,17 @@ impl KernelRuntime {
         (chain_best_ts, Some(diag))
     }
 
-    fn resolve_task_live_stats(&self, snap: &TaskSnapshot) -> TaskLiveStats {
-        let mut stats = self
-            .task_live_stats
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+    fn resolve_task_live_stats_in_state(
+        &self,
+        st: &crate::RuntimeState,
+        stats_map: &std::collections::HashMap<String, TaskLiveStats>,
+        snap: &TaskSnapshot,
+    ) -> TaskLiveStats {
+        let mut stats = stats_map
             .get(&snap.task_id)
             .cloned()
             .unwrap_or_default();
         if stats.provider_id.is_none() || stats.model.is_none() {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let role_key = ha_operators::provider_routing_op::role_routing_key_for_task(snap);
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
@@ -702,15 +865,8 @@ impl KernelRuntime {
         stats
     }
 
-    pub fn runtime_status(&self) -> Value {
-        let tasks: Vec<ProjectedTask> = self
-            .list_tasks(None)
-            .into_iter()
-            .map(|mut pt| {
-                ha_operators::projection_op::compact_snapshot_for_list(&mut pt.snapshot);
-                pt
-            })
-            .collect();
+    /// Builds runtime metadata without iterating or projecting any task list (`O(1)`).
+    pub fn runtime_status_without_tasks(&self) -> Value {
         let (active_count, queued_count) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             (st.active.len(), st.queue.len())
@@ -783,8 +939,23 @@ impl KernelRuntime {
             "startupGate": self.get_startup_inference_gate(),
             "pauseState": self.get_inference_pause_state(),
             "topology": self.get_runtime_topology(),
-            "tasks": tasks,
         })
+    }
+
+    pub fn runtime_status(&self) -> Value {
+        let tasks: Vec<ProjectedTask> = self
+            .list_tasks(None)
+            .into_iter()
+            .map(|mut pt| {
+                ha_operators::projection_op::compact_snapshot_for_list(&mut pt.snapshot);
+                pt
+            })
+            .collect();
+        let mut status = self.runtime_status_without_tasks();
+        if let Some(obj) = status.as_object_mut() {
+            obj.insert("tasks".into(), json!(tasks));
+        }
+        status
     }
     pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
         let vis = ha_operators::fsm::lookup_scope_visibility(ConsoleAgentRole::from_agent_key(
@@ -881,6 +1052,9 @@ impl KernelRuntime {
                     "currentOwner": s.current_owner,
                     "parentTaskId": s.parent_task_id,
                     "dependsOn": s.depends_on,
+                    "dependencyRequirements": s.dependency_requirements,
+                    "deliveryEventId": s.checkpoint.as_ref().map(|checkpoint| checkpoint.checkpoint_id.as_str()),
+                    "deliveryVersion": s.delivery_version,
                     "writeScope": s.write_scope,
                     "createdAt": s.created_at,
                     "updatedAt": s.updated_at,
@@ -949,6 +1123,9 @@ impl KernelRuntime {
                     "subagentRole": s.subagent_role,
                     "writeScope": s.write_scope,
                     "dependsOn": s.depends_on,
+                    "dependencyRequirements": s.dependency_requirements,
+                    "deliveryEventId": s.checkpoint.as_ref().map(|checkpoint| checkpoint.checkpoint_id.as_str()),
+                    "deliveryVersion": s.delivery_version,
                     "editableInQueue": matches!(s.status, TaskStatus::Queued | TaskStatus::Created),
                 })
             })
@@ -1128,6 +1305,28 @@ impl KernelRuntime {
         images: &[ImageAttachment],
         delivery_event_id: Option<&str>,
     ) -> Result<(), KernelError> {
+        self.append_chat_with_delivery_id_and_provider(
+            role,
+            content,
+            agent_key,
+            task_id,
+            images,
+            delivery_event_id,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn append_chat_with_delivery_id_and_provider(
+        &self,
+        role: &str,
+        content: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: &[ImageAttachment],
+        delivery_event_id: Option<&str>,
+        provider_id: Option<&str>,
+    ) -> Result<(), KernelError> {
         let cleaned = Self::strip_zero_width_and_trim(content);
         if role == "assistant" && images.is_empty() && cleaned.is_empty() {
             return Ok(());
@@ -1145,6 +1344,11 @@ impl KernelRuntime {
         }
         if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
             m.insert("deliveryEventId".into(), Value::String(eid.to_string()));
+        }
+        if role == "user" {
+            if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+                m.insert("providerId".into(), Value::String(pid.to_string()));
+            }
         }
         if !images.is_empty() {
             if let Ok(v) = serde_json::to_value(images) {
@@ -1192,6 +1396,18 @@ impl KernelRuntime {
         );
     }
 
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TaskConclusionMeta {
+    pub task_title: String,
+    pub task_outcome: String,
+    pub delivery_outcome: Option<String>,
+    pub conclusion_summary: Option<String>,
+    pub delegated_steps: Vec<Value>,
+}
+
+impl KernelRuntime {
     /// Idempotently appends a formal task conclusion summary (`isTaskConclusion: true`) into the
     /// user-facing Explicit/CEO session chat so the session ALWAYS advances forward when a live
     /// turn ends and the Live Zone clears.
@@ -1200,6 +1416,16 @@ impl KernelRuntime {
         content: &str,
         agent_key: &str,
         task_id: &str,
+    ) {
+        self.append_task_conclusion_chat_with_meta(content, agent_key, task_id, None);
+    }
+
+    pub fn append_task_conclusion_chat_with_meta(
+        &self,
+        content: &str,
+        agent_key: &str,
+        task_id: &str,
+        meta: Option<&TaskConclusionMeta>,
     ) {
         let trimmed = content.trim();
         if trimmed.is_empty() || agent_key.trim().is_empty() {
@@ -1235,6 +1461,46 @@ impl KernelRuntime {
         m.insert("content".into(), Value::String(trimmed.to_string()));
         m.insert("taskId".into(), Value::String(task_id.to_string()));
         m.insert("isTaskConclusion".into(), Value::Bool(true));
+        let task_outcome = meta
+            .map(|x| x.task_outcome.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("succeeded");
+        if let Some(meta) = meta {
+            if !meta.task_title.trim().is_empty() {
+                m.insert(
+                    "taskTitle".into(),
+                    Value::String(meta.task_title.trim().to_string()),
+                );
+            }
+            if !meta.task_outcome.trim().is_empty() {
+                m.insert(
+                    "taskOutcome".into(),
+                    Value::String(meta.task_outcome.trim().to_string()),
+                );
+            }
+            if let Some(deliv) = meta
+                .delivery_outcome
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                m.insert("deliveryOutcome".into(), Value::String(deliv.to_string()));
+            }
+            if let Some(sum) = meta
+                .conclusion_summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                m.insert("conclusionSummary".into(), Value::String(sum.to_string()));
+            }
+            if !meta.delegated_steps.is_empty() {
+                m.insert(
+                    "delegatedSteps".into(),
+                    Value::Array(meta.delegated_steps.clone()),
+                );
+            }
+        }
         let _ = self.store.append(&self.chat_path(Some(agent_key)), "chat.message", m);
         self.broadcast_update(
             "chat.message",
@@ -1242,14 +1508,131 @@ impl KernelRuntime {
                 "role": "assistant",
                 "agentKey": agent_key,
                 "taskId": task_id,
-                "isTaskConclusion": true
+                "isTaskConclusion": true,
+                "taskOutcome": task_outcome,
             }),
         );
     }
 
+    pub fn fold_effective_chat_entries(
+        entries: Vec<ha_types::JournalEntry>,
+    ) -> Vec<ha_types::JournalEntry> {
+        let mut effective = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match entry.kind.as_str() {
+                "chat.rollback" => {
+                    if let Some(before_seq) = entry.data.get("beforeSeq").and_then(Value::as_u64) {
+                        effective.retain(|e: &ha_types::JournalEntry| e.seq < before_seq);
+                    }
+                }
+                "chat.clear" => {
+                    effective.clear();
+                }
+                "chat.session_new" | "chat.compact" => {
+                    effective.clear();
+                    effective.push(entry);
+                }
+                _ => {
+                    effective.push(entry);
+                }
+            }
+        }
+        effective
+    }
+
     pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
+        let raw = self.store.replay(&self.chat_path(agent_key));
+        let mut effective = Self::fold_effective_chat_entries(raw);
+        if effective.len() > 200 {
+            let drain_end = effective.len() - 200;
+            effective.drain(..drain_end);
+        }
+        effective
+    }
+
+    pub fn read_chat_history_before_seq(
+        &self,
+        agent_key: Option<&str>,
+        before_seq: u64,
+    ) -> Vec<ha_types::JournalEntry> {
+        let raw = self.store.replay(&self.chat_path(agent_key));
+        let mut effective = Self::fold_effective_chat_entries(raw);
+        effective.retain(|e| e.seq < before_seq);
+        if effective.len() > 200 {
+            let drain_end = effective.len() - 200;
+            effective.drain(..drain_end);
+        }
+        effective
+    }
+
+    pub fn latest_chat_rollback_seq(&self, agent_key: Option<&str>) -> u64 {
         self.store
-            .replay_tail(&self.chat_path(agent_key), 80, 512 * 1024)
+            .replay(&self.chat_path(agent_key))
+            .into_iter()
+            .rev()
+            .find(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "chat.rollback" | "chat.clear" | "chat.session_new" | "chat.compact"
+                )
+            })
+            .map(|e| e.seq)
+            .unwrap_or(0)
+    }
+
+    pub fn latest_session_boundary_ts(&self, agent_key: Option<&str>) -> Option<String> {
+        self.store
+            .replay(&self.chat_path(agent_key))
+            .into_iter()
+            .rev()
+            .find(|e| matches!(e.kind.as_str(), "chat.clear" | "chat.session_new"))
+            .map(|e| e.ts)
+    }
+
+    pub fn latest_chat_timeline_cutoff_ts(&self, agent_key: Option<&str>) -> Option<String> {
+        self.store
+            .replay(&self.chat_path(agent_key))
+            .into_iter()
+            .rev()
+            .find(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "chat.clear" | "chat.session_new" | "chat.compact"
+                )
+            })
+            .map(|e| e.ts)
+    }
+
+    pub fn retain_tasks_for_chat_timeline(
+        &self,
+        agent_key: Option<&str>,
+        tasks: &mut Vec<ProjectedTask>,
+    ) -> Option<String> {
+        use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
+        let cutoff = self.latest_chat_timeline_cutoff_ts(agent_key)?;
+        let cutoff_dt = chrono::DateTime::parse_from_rfc3339(&cutoff).ok();
+        tasks.retain(|pt| {
+            let is_active = !matches!(
+                classify_board_lane(&pt.snapshot),
+                BoardLane::Completed | BoardLane::Archived
+            );
+            if is_active {
+                return true;
+            }
+            if let (Some(c_dt), Ok(t_dt)) = (
+                cutoff_dt,
+                chrono::DateTime::parse_from_rfc3339(&pt.snapshot.created_at),
+            ) {
+                t_dt > c_dt
+            } else {
+                pt.snapshot.created_at.as_str() > cutoff.as_str()
+            }
+        });
+        Some(cutoff)
+    }
+
+    pub fn chat_has_rollback_after(&self, agent_key: Option<&str>, since_seq: u64) -> bool {
+        self.latest_chat_rollback_seq(agent_key) > since_seq
     }
 
     fn rewrite_chat_journal_where<F>(&self, agent_key: &str, keep: F) -> bool
@@ -1268,6 +1651,382 @@ impl KernelRuntime {
 
     pub fn fork_chat_from_seq(&self, agent_key: &str, seq: u64) -> bool {
         self.rewrite_chat_journal_where(agent_key, |e| e.seq <= seq)
+    }
+
+    /// Rolls back `agent_key`'s chat journal, shared main session task journal/checkpoints,
+    /// in-memory `live_turn_contexts`, and post-cutoff tasks strictly before `seq`.
+    pub async fn rollback_session_before_seq(
+        self: &Arc<Self>,
+        agent_key: &str,
+        seq: u64,
+    ) -> Result<Value, ha_types::KernelError> {
+        if seq == 0 {
+            return Err(ha_types::KernelError::Invalid("seq 必须大于 0".into()));
+        }
+        let chat_path = self.chat_path(Some(agent_key));
+        let entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
+        let target_entry = entries
+            .iter()
+            .find(|e| e.seq == seq)
+            .cloned()
+            .ok_or_else(|| ha_types::KernelError::Invalid(format!("未找到消息 #{seq}")))?;
+        self.commit_rollback_session_before_seq(agent_key, seq, &target_entry)
+            .await
+    }
+
+    /// Commits a non-destructive `"chat.rollback"` marker in `chat.jsonl`, stops active turns
+    /// on `agent_key`, rewinds shared main task journal/checkpoints, and stops & archives
+    /// post-cutoff tasks.
+    pub async fn commit_rollback_session_before_seq(
+        self: &Arc<Self>,
+        agent_key: &str,
+        seq: u64,
+        target_entry: &ha_types::JournalEntry,
+    ) -> Result<Value, ha_types::KernelError> {
+        if seq == 0 {
+            return Err(ha_types::KernelError::Invalid("seq 必须大于 0".into()));
+        }
+        let chat_path = self.chat_path(Some(agent_key));
+        let entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
+
+        let cutoff_ts = target_entry.ts.clone();
+        let cutoff_dt = chrono::DateTime::parse_from_rfc3339(&cutoff_ts).ok();
+        let target_content = target_entry
+            .data
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let kept_count = entries.iter().filter(|e| e.seq < seq).count();
+        let removed_task_ids: std::collections::HashSet<String> = entries
+            .iter()
+            .filter(|e| e.seq >= seq)
+            .filter_map(|e| e.data.get("taskId").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+
+        // Stop any active turns on this agent BEFORE appending rollback / rewinding journals.
+        let _ = self
+            .stop_agent_cascade(agent_key, "session-rerun-rollback")
+            .await;
+
+        let mut rollback_data = BTreeMap::new();
+        rollback_data.insert("beforeSeq".into(), Value::from(seq));
+        rollback_data.insert("cutoffTs".into(), Value::String(cutoff_ts.clone()));
+        self.store
+            .append(&chat_path, "chat.rollback", rollback_data)?;
+
+        let ts_at_or_after = |ts: &str| -> bool {
+            if let (Some(c_dt), Ok(e_dt)) =
+                (cutoff_dt, chrono::DateTime::parse_from_rfc3339(ts))
+            {
+                return e_dt >= c_dt;
+            }
+            ts >= cutoff_ts.as_str()
+        };
+
+        let owned_tasks: Vec<(String, String, bool)> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && t.agent_key.as_deref() == Some(agent_key))
+                .map(|t| {
+                    (
+                        t.task_id.clone(),
+                        t.created_at.clone(),
+                        Self::is_shared_main_session_task(t),
+                    )
+                })
+                .collect()
+        };
+
+        for (tid, _, _) in &owned_tasks {
+            self.clear_live_turn_context(tid);
+        }
+
+        let mut to_archive: Vec<String> = Vec::new();
+        let mut archived_task_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut rewound_task_ids: Vec<String> = Vec::new();
+
+        for (tid, created_at, is_shared_main) in owned_tasks {
+            if ts_at_or_after(&created_at)
+                || (!is_shared_main && removed_task_ids.contains(&tid))
+            {
+                to_archive.push(tid.clone());
+                archived_task_ids.insert(tid);
+                continue;
+            }
+            if !is_shared_main {
+                continue;
+            }
+            let jpath = self.store.journal_path(&tid);
+            let kept_entries = self.store.update_atomic(&jpath, |jentries| {
+                let mut filtered: Vec<ha_types::JournalEntry> = jentries
+                    .into_iter()
+                    .filter(|e| !ts_at_or_after(&e.ts))
+                    .collect();
+                // Handle mirror-to-chat ordering where `task.input` was written milliseconds
+                // before `target_entry` in `chat_path`.
+                if !target_content.is_empty() {
+                    let matches_mirrored_input = filtered.last().is_some_and(|e| {
+                        if e.kind != "task.input" {
+                            return false;
+                        }
+                        let within_5s = match (
+                            cutoff_dt,
+                            chrono::DateTime::parse_from_rfc3339(&e.ts).ok(),
+                        ) {
+                            (Some(c), Some(t)) => {
+                                let d = c.signed_duration_since(t).num_milliseconds();
+                                (0..=5_000).contains(&d)
+                            }
+                            _ => false,
+                        };
+                        if !within_5s {
+                            return false;
+                        }
+                        let txt = e
+                            .data
+                            .get("rawUserText")
+                            .or_else(|| e.data.get("text"))
+                            .or_else(|| e.data.get("directive"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        txt == target_content
+                    });
+                    if matches_mirrored_input {
+                        if let Some(popped) = filtered.pop() {
+                            let pop_dt = chrono::DateTime::parse_from_rfc3339(&popped.ts).ok();
+                            while let Some(prev) = filtered.last() {
+                                if !matches!(
+                                    prev.kind.as_str(),
+                                    "task.reopened" | "task.queued" | "task.started"
+                                ) {
+                                    break;
+                                }
+                                let close_in_time = match (
+                                    pop_dt,
+                                    chrono::DateTime::parse_from_rfc3339(&prev.ts).ok(),
+                                ) {
+                                    (Some(p), Some(t)) => {
+                                        let d = p.signed_duration_since(t).num_milliseconds();
+                                        (0..=5_000).contains(&d)
+                                    }
+                                    _ => false,
+                                };
+                                if close_in_time {
+                                    filtered.pop();
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                filtered
+            })?;
+            let has_created = kept_entries.iter().any(|e| e.kind == "task.created");
+            if !has_created {
+                to_archive.push(tid.clone());
+                archived_task_ids.insert(tid);
+                continue;
+            }
+            if let Some(mut rebuilt) = self.store.rebuild_task_snapshot(&tid) {
+                if matches!(
+                    rebuilt.status,
+                    ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
+                ) {
+                    let mut stop_data = BTreeMap::new();
+                    stop_data.insert(
+                        "reason".into(),
+                        Value::String("session-rerun-rollback-settle".into()),
+                    );
+                    let _ = self.store.append(&jpath, "task.stopped", stop_data);
+                    if let Some(settled) = self.store.rebuild_task_snapshot(&tid) {
+                        rebuilt = settled;
+                    }
+                }
+                let mut st = self.write_state();
+                st.tasks.insert(tid.clone(), rebuilt);
+                st.active.remove(&tid);
+                st.queue.retain(|q| q != &tid);
+                st.pending_requeue.remove(&tid);
+            }
+            rewound_task_ids.push(tid);
+        }
+
+        // Also stop & archive any non-archived child/delegated tasks created at or after cutoff_ts.
+        let rewound_set: std::collections::HashSet<String> =
+            rewound_task_ids.iter().cloned().collect();
+        let child_to_archive: Vec<String> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && !archived_task_ids.contains(&t.task_id))
+                .filter(|t| {
+                    let from_parent = t.parent_task_id.as_deref().is_some_and(|pid| {
+                        archived_task_ids.contains(pid) || rewound_set.contains(pid)
+                    });
+                    let created_by_agent = t.creator_id.as_deref() == Some(agent_key);
+                    (from_parent || created_by_agent) && ts_at_or_after(&t.created_at)
+                })
+                .map(|t| t.task_id.clone())
+                .collect()
+        };
+        for cid in child_to_archive {
+            self.clear_live_turn_context(&cid);
+            if archived_task_ids.insert(cid.clone()) {
+                to_archive.push(cid);
+            }
+        }
+
+        if !to_archive.is_empty() {
+            let need_stop: Vec<String> = {
+                let st = self.read_state();
+                to_archive
+                    .iter()
+                    .filter(|tid| {
+                        st.tasks.get(tid.as_str()).is_some_and(|s| {
+                            !s.status.is_terminal() && s.stage != Some(ha_types::TaskStage::Closed)
+                        })
+                    })
+                    .cloned()
+                    .collect()
+            };
+            if !need_stop.is_empty() {
+                let _ = self
+                    .stop_task_set_internal(&need_stop, "session-rerun-rollback", true, true)
+                    .await;
+            }
+            for tid in &to_archive {
+                self.clear_live_turn_context(tid);
+                let _ = self.set_task_archived(tid, true);
+            }
+        }
+
+        self.bump_tasks_version();
+        self.broadcast_update(
+            "chat.message",
+            json!({
+                "agentKey": agent_key,
+                "rollbackBeforeSeq": seq,
+            }),
+        );
+        Ok(json!({
+            "ok": true,
+            "agentKey": agent_key,
+            "rolledBackBeforeSeq": seq,
+            "keptMessages": kept_count,
+            "rewoundTaskIds": rewound_task_ids,
+            "archivedTaskIds": archived_task_ids.into_iter().collect::<Vec<_>>(),
+        }))
+    }
+
+    pub async fn rerun_session_from_seq(
+        self: &Arc<Self>,
+        agent_key: &str,
+        seq: u64,
+        input: &str,
+        provider_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+    ) -> Result<Value, ha_types::KernelError> {
+        if seq == 0 {
+            return Err(ha_types::KernelError::Invalid("seq 必须大于 0".into()));
+        }
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(ha_types::KernelError::Invalid("重跑输入不能为空".into()));
+        }
+        let chat_path = self.chat_path(Some(agent_key));
+        let effective_entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
+        let target_entry = effective_entries
+            .iter()
+            .find(|e| e.seq == seq)
+            .cloned()
+            .ok_or_else(|| ha_types::KernelError::Invalid(format!("未找到消息 #{seq}")))?;
+        if target_entry.data.get("role").and_then(Value::as_str) != Some("user") {
+            return Err(ha_types::KernelError::Invalid(format!(
+                "消息 #{seq} 不是用户消息，无法重跑"
+            )));
+        }
+
+        let explicit_provider = provider_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let entry_provider = target_entry
+            .data
+            .get("providerId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let linked_task_provider = target_entry
+            .data
+            .get("taskId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|tid| {
+                self.read_state()
+                    .tasks
+                    .get(tid)
+                    .and_then(|t| t.provider_id.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            });
+        let inherited_provider = explicit_provider
+            .or(entry_provider)
+            .or(linked_task_provider);
+
+        let inherited_images = if !images.is_empty() {
+            images
+        } else {
+            target_entry
+                .data
+                .get("images")
+                .and_then(|v| serde_json::from_value::<Vec<ImageAttachment>>(v.clone()).ok())
+                .unwrap_or_default()
+        };
+
+        let prepared = self
+            .prepare_chat_intake(
+                trimmed,
+                Some(agent_key),
+                None,
+                inherited_images,
+                inherited_provider.as_deref(),
+                None,
+                None,
+                Some((seq, target_entry.ts.as_str())),
+            )
+            .await?;
+
+        let rollback = match self
+            .commit_rollback_session_before_seq(agent_key, seq, &target_entry)
+            .await
+        {
+            Ok(rb) => rb,
+            Err(err) => {
+                if let Some(guard) = prepared.guard {
+                    guard.fail(&err.to_string());
+                }
+                return Err(err);
+            }
+        };
+
+        let mut result = self.execute_chat_intake(prepared).await?;
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("rollback".into(), rollback);
+            obj.insert("rolledBackBeforeSeq".into(), Value::from(seq));
+        }
+        Ok(result)
     }
 
     /// Single-entry runtime facade for error sample inspection (prevents ha-server -> ha-operators bypass).
@@ -1318,20 +2077,42 @@ impl KernelRuntime {
         let snaps: Vec<TaskSnapshot> = st
             .tasks
             .values()
-            .filter(|t| !t.archived)
-            .map(|t| {
+            .filter_map(|t| {
+                if t.archived {
+                    return None;
+                }
+                let eff = Self::effective_task_status_in_state(&st, t);
+                if eff.is_terminal() {
+                    return None;
+                }
                 let mut cloned = t.clone();
-                cloned.status = Self::effective_task_status_in_state(&st, t);
-                cloned
+                cloned.status = eff;
+                Some(cloned)
             })
             .collect();
-        ha_operators::status_projection_op::project_authoritative_status_snapshot_with_active(
+        let mut proj = ha_operators::status_projection_op::project_authoritative_status_snapshot_with_active(
             &snaps,
             &known_projects,
             &known_agents,
             &st.active,
             tasks_version,
-        )
+        );
+        for intake in st.active_intakes.values() {
+            proj.global.live_count += 1;
+            let p = proj.projects.entry(intake.project_id.clone()).or_default();
+            p.live_count += 1;
+            p.is_busy = true;
+            let a = proj.agents.entry(intake.agent_key.clone()).or_default();
+            a.live_count += 1;
+            a.reasoning_count += 1;
+            a.runtime_status = "busy".to_string();
+        }
+        proj.global.active_project_count = proj
+            .projects
+            .values()
+            .filter(|p| p.live_count > 0)
+            .count();
+        proj
     }
 }
 
@@ -1339,6 +2120,51 @@ impl KernelRuntime {
 mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    fn task_snapshot(value: serde_json::Value) -> TaskSnapshot {
+        serde_json::from_value(value).expect("valid task snapshot fixture")
+    }
+
+    #[tokio::test]
+    async fn waiting_parent_projects_live_reviewer_as_review_wait() {
+        let dir = std::env::temp_dir().join(format!("ha-proj-wait-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let parent = task_snapshot(serde_json::json!({
+            "taskId": "parent",
+            "title": "delivery",
+            "directive": "review delivery",
+            "ownerEpoch": 1,
+            "status": "waiting",
+            "createdAt": "2026-12-12T00:00:00Z",
+            "updatedAt": "2026-12-12T00:00:00Z"
+        }));
+        let reviewer = task_snapshot(serde_json::json!({
+            "taskId": "reviewer",
+            "title": "review",
+            "directive": "review delivery",
+            "parentTaskId": "parent",
+            "ownerEpoch": 1,
+            "subagentRole": "reviewer",
+            "status": "running",
+            "createdAt": "2026-12-12T00:00:00Z",
+            "updatedAt": "2026-12-12T00:00:00Z"
+        }));
+        {
+            let mut state = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            state.tasks.insert(parent.task_id.clone(), parent.clone());
+            state.tasks.insert(reviewer.task_id.clone(), reviewer);
+            state.active.insert("reviewer".to_string());
+        }
+
+        let projected = rt.project_task_owned(parent);
+        assert_eq!(projected.semantic_stage, "等待审查");
+        assert!(projected.snapshot.pending_approval.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn append_chat_skips_zero_width_only_assistant_replies() {
@@ -1358,6 +2184,608 @@ mod tests {
             history[0].data.get("content").and_then(|v| v.as_str()),
             Some("实际回复内容")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rerun_session_from_seq_rolls_back_chat_main_journal_live_context_and_post_cutoff_tasks() {
+        let dir = std::env::temp_dir().join(format!("ha-rerun-rb-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+        let implicit_agent = format!("{proj_id}:implicit");
+
+        // Invalid seq fails closed with zero side effects.
+        assert!(rt.rollback_session_before_seq(&agent, 0).await.is_err());
+        assert!(rt.rollback_session_before_seq(&agent, 99).await.is_err());
+
+        // Turn 1: direct Q&A -> seq 1 (user), seq 2 (assistant)
+        rt.receive_chat("first?", Some(&agent), None, Vec::new()).await.unwrap();
+        // Shared main session task created BEFORE turn 2
+        let main_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "main session".into(),
+                    directive: "first main turn".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(agent.clone()),
+                    agent_key: Some(agent.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let main_tid = main_task.snapshot.task_id.clone();
+        rt.save_live_turn_context(
+            &main_tid,
+            crate::LiveTurnContext {
+                holder: agent.clone(),
+                role: ha_types::ConsoleAgentRole::Explicit,
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                messages: vec![ha_types::ModelMessage {
+                    role: ha_types::MessageRole::User,
+                    content: "stale live message".into(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                }],
+                checkpoint_count: 0,
+                seen_journal_len: 1,
+            },
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+
+        // Turn 2: seq 3 (user), seq 4 (assistant) + journal input + post-cutoff child task
+        rt.receive_chat("second?", Some(&agent), None, Vec::new()).await.unwrap();
+        let cutoff_seq = rt.read_chat_history(Some(&agent))[2].seq;
+        let mut inp_data = std::collections::BTreeMap::new();
+        inp_data.insert("text".into(), serde_json::json!("second?"));
+        inp_data.insert("source".into(), serde_json::json!("chat_reuse"));
+        inp_data.insert("isHumanOrigin".into(), serde_json::json!(true));
+        rt.store.append(&rt.store.journal_path(&main_tid), "task.input", inp_data).unwrap();
+        let post_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "post cutoff".into(),
+                    directive: "created after seq 3".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(agent.clone()),
+                    parent_task_id: Some(main_tid.clone()),
+                    initial_owner: Some(implicit_agent.clone()),
+                    agent_key: Some(implicit_agent.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        // Turn 3: seq 5 (user), seq 6 (assistant)
+        rt.receive_chat("third?", Some(&agent), None, Vec::new()).await.unwrap();
+        assert_eq!(rt.read_chat_history(Some(&agent)).len(), 6);
+
+        // Rerun from turn 2 (`cutoff_seq = 3`) with edited prompt `"second-rerun?"`.
+        let rerun_res = rt
+            .rerun_session_from_seq(&agent, cutoff_seq, "second-rerun?", None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(rerun_res["rolledBackBeforeSeq"], cutoff_seq);
+
+        let after_chat = rt.read_chat_history(Some(&agent));
+        let contents: Vec<&str> = after_chat
+            .iter()
+            .filter_map(|e| e.data.get("content").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(
+            contents,
+            vec![
+                "first?",
+                "已直接回答：first?",
+                "second-rerun?",
+                "已直接回答：second-rerun?",
+            ],
+            "chat history must roll back turn 2 & turn 3 and keep turn 1 + rerun turn"
+        );
+        assert!(
+            rt.take_live_turn_context(&main_tid).is_none(),
+            "in-memory & disk live_turn_context must be cleared on rollback"
+        );
+        let main_journal = rt.store.replay(&rt.store.journal_path(&main_tid));
+        assert!(
+            !main_journal.iter().any(|e| e.kind == "task.input" && e.data.get("text").and_then(|v| v.as_str()) == Some("second?")),
+            "post-cutoff task.input in shared main session journal must be rolled back"
+        );
+        assert!(
+            rt.get_task(&post_task.snapshot.task_id).unwrap().snapshot.archived,
+            "tasks created at/after cutoff must be archived"
+        );
+        let raw_chat = rt.store.replay(&rt.chat_path(Some(&agent)));
+        assert!(
+            raw_chat.iter().any(|e| e.kind == "chat.rollback"),
+            "chat.jsonl must append chat.rollback non-destructively instead of rewriting"
+        );
+        assert!(raw_chat.len() >= 9, "original messages must remain in raw chat.jsonl");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn spawn_mock_intake_server<F>(
+        handler: F,
+    ) -> (String, tokio::task::JoinHandle<()>)
+    where
+        F: Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let handler = std::sync::Arc::new(handler);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = std::sync::Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = bytes.windows(4).position(|p| p == b"\r\n\r\n") {
+                                for line in String::from_utf8_lossy(&bytes[..pos]).lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                                header_end = Some(pos + 4);
+                            }
+                        }
+                        if header_end.is_some_and(|end| bytes.len() >= end + content_len) {
+                            break;
+                        }
+                    }
+                    let req_str = String::from_utf8_lossy(&bytes).to_string();
+                    let resp = handler(req_str).await;
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (base_url, handle)
+    }
+
+    fn http_json_response(status_line: &str, body: Value) -> String {
+        let s = body.to_string();
+        format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            s.len(),
+            s
+        )
+    }
+
+    #[tokio::test]
+    async fn rerun_session_rejects_invalid_non_user_and_empty_with_zero_writes() {
+        let dir = std::env::temp_dir().join(format!("ha-rerun-precond-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+
+        rt.receive_chat("first?", Some(&agent), None, Vec::new()).await.unwrap();
+        let raw_before = std::fs::read_to_string(rt.chat_path(Some(&agent))).unwrap();
+
+        let err_missing = rt
+            .rerun_session_from_seq(&agent, 99_999, "edit", None, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err_missing, ha_types::KernelError::Invalid(_)));
+
+        // seq=2 is assistant reply -> must be rejected with zero writes
+        let err_non_user = rt
+            .rerun_session_from_seq(&agent, 2, "edit assistant", None, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err_non_user, ha_types::KernelError::Invalid(_)));
+
+        let err_empty = rt
+            .rerun_session_from_seq(&agent, 1, "   ", None, Vec::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err_empty, ha_types::KernelError::Invalid(_)));
+
+        let raw_after = std::fs::read_to_string(rt.chat_path(Some(&agent))).unwrap();
+        assert_eq!(raw_before, raw_after, "failed preconditions must leave chat.jsonl untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rerun_session_failed_intake_preserves_original_messages_and_tasks() {
+        let dir = std::env::temp_dir().join(format!("ha-rerun-fail-{}", uuid::Uuid::new_v4().simple()));
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let (base_url, server) = spawn_mock_intake_server(|_req| {
+            Box::pin(async move {
+                http_json_response(
+                    "400 Bad Request",
+                    json!({ "error": { "message": "simulated intake rejection" } }),
+                )
+            })
+        })
+        .await;
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("rcc".to_string()),
+            rcc_base_url: Some(base_url),
+            model: Some("gpt-test".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+
+        rt.append_chat("user", "turn 1 question", Some(&agent), None, &[]);
+        rt.append_chat("assistant", "turn 1 answer", Some(&agent), None, &[]);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rt.append_chat("user", "turn 2 question", Some(&agent), None, &[]);
+        rt.append_chat("assistant", "turn 2 answer", Some(&agent), None, &[]);
+
+        let post_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "post-cutoff".into(),
+                    directive: "do work".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(agent.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let raw_before = std::fs::read_to_string(rt.chat_path(Some(&agent))).unwrap();
+
+        let err = rt
+            .rerun_session_from_seq(&agent, 1, "rerun turn 1", None, Vec::new())
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(matches!(err, ha_types::KernelError::Invalid(_)));
+
+        let raw_after = std::fs::read_to_string(rt.chat_path(Some(&agent))).unwrap();
+        assert_eq!(raw_before, raw_after, "failed Intake must NOT mutate chat.jsonl");
+        assert_eq!(rt.read_chat_history(Some(&agent)).len(), 4);
+        assert!(
+            !rt.get_task(&post_task.snapshot.task_id).unwrap().snapshot.archived,
+            "failed Intake must NOT archive tasks"
+        );
+        assert!(rt.active_intakes_list().is_empty(), "active_intakes must be cleaned up on Err");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rerun_session_cutoff_context_non_destructive_rollback_and_inheritance() {
+        let dir = std::env::temp_dir().join(format!("ha-rerun-inherit-{}", uuid::Uuid::new_v4().simple()));
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let captured_requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (base_url, server) = spawn_mock_intake_server({
+            let captured_requests = std::sync::Arc::clone(&captured_requests);
+            move |req| {
+                let captured_requests = std::sync::Arc::clone(&captured_requests);
+                Box::pin(async move {
+                    captured_requests.lock().unwrap().push(req);
+                    let decision = "{\"kind\":\"answer\",\"answer\":\"rerun ok\",\"sessionTitle\":\"重跑会话\"}";
+                    http_json_response(
+                        "200 OK",
+                        json!({
+                            "id": "resp_rerun",
+                            "object": "response",
+                            "status": "completed",
+                            "output": [{
+                                "type": "message",
+                                "status": "completed",
+                                "content": [{ "type": "output_text", "text": decision }]
+                            }],
+                            "output_text": decision,
+                            "usage": { "input_tokens": 1, "output_tokens": 1, "total_tokens": 2 }
+                        }),
+                    )
+                })
+            }
+        })
+        .await;
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("rcc".to_string()),
+            rcc_base_url: Some(base_url),
+            model: Some("gpt-test".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+
+        let pre_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "PRE_CUTOFF_TASK".into(),
+                    directive: "before cutoff".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(agent.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let _ = pre_task;
+        rt.append_chat("user", "PRE_CUTOFF_CHAT_1", Some(&agent), None, &[]);
+        rt.append_chat("assistant", "PRE_CUTOFF_ANS_1", Some(&agent), None, &[]);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+
+        let img = ha_types::ImageAttachment {
+            id: Some("img-1".into()),
+            name: Some("diagram.png".into()),
+            mime_type: "image/png".into(),
+            data_url: "data:image/png;base64,AAAA".into(),
+            size_bytes: Some(4),
+        };
+        rt.append_chat_with_delivery_id_and_provider(
+            "user",
+            "TARGET_USER_MSG_2",
+            Some(&agent),
+            None,
+            std::slice::from_ref(&img),
+            None,
+            Some("provider-inherited-1"),
+        )
+        .unwrap();
+        let target_entry = rt.read_chat_history(Some(&agent)).pop().unwrap();
+        rt.append_chat("assistant", "POST_CUTOFF_ANS_2", Some(&agent), None, &[]);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let post_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "POST_CUTOFF_TASK".into(),
+                    directive: "after cutoff".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(agent.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        let cutoff_ctx = rt.build_intake_context_reference_with_cutoff(
+            &agent,
+            Some((target_entry.seq, target_entry.ts.as_str())),
+        );
+        assert!(cutoff_ctx.contains("PRE_CUTOFF_CHAT_1"));
+        assert!(cutoff_ctx.contains("PRE_CUTOFF_TASK"));
+        assert!(!cutoff_ctx.contains("TARGET_USER_MSG_2"));
+        assert!(!cutoff_ctx.contains("POST_CUTOFF_ANS_2"));
+        assert!(!cutoff_ctx.contains("POST_CUTOFF_TASK"));
+
+        let res = rt
+            .rerun_session_from_seq(&agent, target_entry.seq, "RERUN_EDITED_2?", None, Vec::new())
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(res["rolledBackBeforeSeq"], target_entry.seq);
+        assert!(res["requestId"].as_str().is_some_and(|s| !s.is_empty()));
+
+        let req_body = captured_requests.lock().unwrap().join("\n");
+        assert!(req_body.contains("PRE_CUTOFF_CHAT_1"));
+        assert!(!req_body.contains("POST_CUTOFF_ANS_2"));
+        assert!(!req_body.contains("POST_CUTOFF_TASK"));
+
+        let folded = rt.read_chat_history(Some(&agent));
+        let contents: Vec<&str> = folded
+            .iter()
+            .filter_map(|e| e.data.get("content").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            contents,
+            vec!["PRE_CUTOFF_CHAT_1", "PRE_CUTOFF_ANS_1", "RERUN_EDITED_2?", "rerun ok"]
+        );
+        let rerun_user = &folded[2];
+        assert_eq!(
+            rerun_user.data.get("providerId").and_then(Value::as_str),
+            Some("provider-inherited-1"),
+            "rerun must inherit providerId from target entry"
+        );
+        let inherited_imgs: Vec<ha_types::ImageAttachment> = serde_json::from_value(
+            rerun_user.data.get("images").cloned().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inherited_imgs, vec![img], "rerun must inherit images from target entry");
+
+        let rb_seq = rt.latest_chat_rollback_seq(Some(&agent));
+        assert!(rb_seq > target_entry.seq);
+        assert!(rt.chat_has_rollback_after(Some(&agent), target_entry.seq));
+        assert!(!rt.chat_has_rollback_after(Some(&agent), rb_seq));
+        assert!(rt.get_task(&post_task.snapshot.task_id).unwrap().snapshot.archived);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn active_intakes_marks_agent_busy_and_clears_on_ok_and_err() {
+        let dir = std::env::temp_dir().join(format!("ha-active-intake-{}", uuid::Uuid::new_v4().simple()));
+        let ws_dir = dir.join("ws-p1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let fail_next = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base_url, server) = spawn_mock_intake_server({
+            let started = std::sync::Arc::clone(&started);
+            let gate = std::sync::Arc::clone(&gate);
+            let fail_next = std::sync::Arc::clone(&fail_next);
+            move |_req| {
+                let started = std::sync::Arc::clone(&started);
+                let gate = std::sync::Arc::clone(&gate);
+                let fail_next = std::sync::Arc::clone(&fail_next);
+                Box::pin(async move {
+                    if fail_next.load(std::sync::atomic::Ordering::SeqCst) {
+                        return http_json_response(
+                            "400 Bad Request",
+                            json!({ "error": { "message": "boom" } }),
+                        );
+                    }
+                    started.notify_one();
+                    gate.notified().await;
+                    let decision = "{\"kind\":\"answer\",\"answer\":\"simple ok\",\"sessionTitle\":\"问答\"}";
+                    http_json_response(
+                        "200 OK",
+                        json!({
+                            "id": "resp_intake",
+                            "object": "response",
+                            "status": "completed",
+                            "output": [{
+                                "type": "message",
+                                "status": "completed",
+                                "content": [{ "type": "output_text", "text": decision }]
+                            }],
+                            "output_text": decision,
+                            "usage": { "input_tokens": 1, "output_tokens": 1, "total_tokens": 2 }
+                        }),
+                    )
+                })
+            }
+        })
+        .await;
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("rcc".to_string()),
+            rcc_base_url: Some(base_url),
+            model: Some("gpt-test".to_string()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("Project 1", &ws_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let agent = format!("{proj_id}:explicit");
+
+        let rt_bg = Arc::clone(&rt);
+        let agent_bg = agent.clone();
+        let handle = tokio::spawn(async move {
+            rt_bg
+                .receive_chat_with_provider_and_delivery_id(
+                    "simple question?",
+                    Some(&agent_bg),
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                    Some("req-dedup-1"),
+                )
+                .await
+        });
+
+        started.notified().await;
+        let active = rt.active_intakes_list();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].request_id, "req-dedup-1");
+        assert_eq!(active[0].stage, "routing");
+
+        let proj = rt.authoritative_status_projection();
+        assert_eq!(proj.agents[&agent].runtime_status, "busy");
+        assert_eq!(proj.agents[&agent].live_count, 1);
+        assert_eq!(proj.agents[&agent].reasoning_count, 1);
+        assert!(proj.projects[&proj_id].is_busy);
+        assert_eq!(proj.projects[&proj_id].live_count, 1);
+        assert_eq!(proj.global.live_count, 1);
+        assert_eq!(proj.global.active_project_count, 1);
+
+        gate.notify_one();
+        let ok_res = handle.await.unwrap().unwrap();
+        assert_eq!(ok_res["requestId"], "req-dedup-1");
+        assert!(rt.active_intakes_list().is_empty());
+        assert!(
+            rt.list_tasks(Some(&proj_id)).is_empty(),
+            "simple Answer must NOT create an engineering Task"
+        );
+        let proj_after = rt.authoritative_status_projection();
+        assert_eq!(proj_after.agents[&agent].runtime_status, "idle");
+        assert_eq!(proj_after.global.live_count, 0);
+
+        // Idempotent dedup via deliveryEventId/requestId
+        let dedup_res = rt
+            .receive_chat_with_provider_and_delivery_id(
+                "simple question?",
+                Some(&agent),
+                None,
+                Vec::new(),
+                None,
+                None,
+                Some("req-dedup-1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dedup_res, ok_res);
+
+        // Failure path clears active_intakes and creates zero tasks
+        fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = rt
+            .receive_chat_with_provider_and_delivery_id(
+                "fail me",
+                Some(&agent),
+                None,
+                Vec::new(),
+                None,
+                None,
+                Some("req-fail-1"),
+            )
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(matches!(err, ha_types::KernelError::Invalid(_)));
+        assert!(rt.active_intakes_list().is_empty());
+        assert!(rt.list_tasks(Some(&proj_id)).is_empty());
+
+        let intake_log = rt.store.replay(&rt.intake_log_path());
+        assert!(intake_log.iter().any(|e| e.kind == "intake.accepted"));
+        assert!(intake_log.iter().any(|e| e.kind == "intake.completed"));
+        assert!(intake_log.iter().any(|e| e.kind == "intake.failed"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -32,6 +32,18 @@ pub enum TaskCategory {
     WakeupRelay,
 }
 
+/// Required lifecycle point for one `dependsOn` edge. Missing entries preserve legacy
+/// successful-task dependency behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyRequirement {
+    Submitted,
+    Accepted,
+    Verified,
+    #[default]
+    LegacySuccess,
+}
+
 impl TaskCategory {
     pub fn is_standard(&self) -> bool {
         matches!(self, Self::Standard)
@@ -531,6 +543,10 @@ pub struct TaskSnapshot {
     /// Worker records newly un-accounted file modifications, invalidating stale `ReviewReceipt`s.
     #[serde(default)]
     pub delivery_version: u64,
+    /// Manager-selected node acceptance gate. A successful worker turn remains submitted until
+    /// the Manager closes this task successfully; the field is journal-derived and survives restart.
+    #[serde(default)]
+    pub requires_manager_acceptance: bool,
     /// Deduplicated modification source tokens (`self:<checkpoint_id>`, `child:<task_id>:ckpt:<checkpoint_id>`,
     /// `child:<task_id>:v:<delivery_version>`) already folded into `delivery_version`, preventing
     /// duplicate returns of the same child result from advancing `delivery_version` twice.
@@ -544,6 +560,9 @@ pub struct TaskSnapshot {
     pub creator_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_id: Option<String>,
+    /// Explicit dynamic Leader agent key for this root/goal task when held or delegated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader_agent_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -579,6 +598,16 @@ pub struct TaskSnapshot {
     pub model_override: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependency_requirements: BTreeMap<String, DependencyRequirement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_delivery_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_delivery_version: Option<u64>,
+    /// Exact Manager feedback for the current rejected delivery. The rejected checkpoint remains
+    /// the worker's submitted result; this field carries only the Manager's correction request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_rejection_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub write_scope: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -622,6 +651,10 @@ pub struct TaskSnapshot {
     pub approved_extra_paths: Vec<String>,
     #[serde(default)]
     pub last_input_is_human_origin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_board_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_on_board: Option<String>,
 }
 
 impl TaskSnapshot {
@@ -640,18 +673,49 @@ impl TaskSnapshot {
         self.task_category == TaskCategory::SystemDiagnostic
     }
 
+    pub fn is_system_wakeup_or_diagnostic(&self) -> bool {
+        if self.is_system_diagnostic() || self.task_category == TaskCategory::WakeupRelay {
+            return true;
+        }
+        if self
+            .dispatch_purpose
+            .as_ref()
+            .is_some_and(|dp| dp.kind == DispatchPurposeKind::WakeupRelay)
+        {
+            return true;
+        }
+        if self.creator_id.as_deref().is_some_and(|c| {
+            c.eq_ignore_ascii_case("framework-monitor")
+                || c.eq_ignore_ascii_case("system:boot")
+                || c.eq_ignore_ascii_case("system:reconcile")
+        }) {
+            return true;
+        }
+        let title = self.title.trim();
+        title.starts_with("[生命周期守护唤醒]")
+            || title.starts_with("[启动自检")
+            || title.starts_with("持票唤醒推进：")
+            || title.starts_with("重启自检")
+    }
+
+    pub fn is_memory_background(&self) -> bool {
+        self.task_category == TaskCategory::MemoryAudit
+            || self.agent_key.as_deref().is_some_and(|k| {
+                crate::ConsoleAgentRole::from_agent_key(k) == crate::ConsoleAgentRole::Memory
+            })
+            || self.dispatch_purpose.as_ref().is_some_and(|dp| {
+                matches!(
+                    dp.kind,
+                    DispatchPurposeKind::MemoryAudit | DispatchPurposeKind::MemoryReconcile
+                )
+            })
+    }
+
     pub fn skips_memory_curation(&self) -> bool {
         if self.task_category != TaskCategory::Standard {
             return true;
         }
-        if self.is_design_member() {
-            return true;
-        }
-        if self
-            .agent_key
-            .as_deref()
-            .is_some_and(|k| crate::ConsoleAgentRole::from_agent_key(k) == crate::ConsoleAgentRole::Memory)
-        {
+        if self.is_design_member() || self.is_memory_background() {
             return true;
         }
         false
@@ -674,4 +738,42 @@ pub trait JournalSink: Send + Sync {
         kind: &str,
         build_data: Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + '_>,
     ) -> Result<(JournalEntry, TaskSnapshot), KernelError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_wakeup_or_diagnostic_identifies_boot_and_watchdog_reminders_only() {
+        let mk = |title: &str, cat: TaskCategory, creator: Option<&str>| {
+            let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+                "taskId": "t-1",
+                "title": title,
+                "directive": "d",
+                "ownerEpoch": 1,
+                "status": "running",
+                "createdAt": "2026-12-14T00:00:00Z",
+                "updatedAt": "2026-12-14T00:00:00Z"
+            }))
+            .expect("valid test snapshot");
+            snap.task_category = cat;
+            snap.creator_id = creator.map(ToString::to_string);
+            snap
+        };
+
+        assert!(mk("normal", TaskCategory::SystemDiagnostic, None).is_system_wakeup_or_diagnostic());
+        assert!(mk("持票唤醒", TaskCategory::WakeupRelay, None).is_system_wakeup_or_diagnostic());
+        assert!(mk("[生命周期守护唤醒]", TaskCategory::Standard, Some("framework-monitor"))
+            .is_system_wakeup_or_diagnostic());
+        assert!(mk("[启动自检·唤醒当前责任人] 任务 A", TaskCategory::Standard, None)
+            .is_system_wakeup_or_diagnostic());
+        assert!(mk("持票唤醒推进：proj:explicit", TaskCategory::Standard, None)
+            .is_system_wakeup_or_diagnostic());
+
+        assert!(!mk("只读审计：交付状态与用户体验", TaskCategory::Standard, Some("user"))
+            .is_system_wakeup_or_diagnostic());
+        assert!(!mk("Ticket [tkt-1] 修复登录框", TaskCategory::Standard, Some("proj:explicit"))
+            .is_system_wakeup_or_diagnostic());
+    }
 }

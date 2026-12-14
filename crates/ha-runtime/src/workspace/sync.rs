@@ -835,6 +835,29 @@ impl KernelRuntime {
         Ok(true)
     }
 
+    pub(crate) fn clear_queued_prompts_for_agent(&self, agent_key: &str) -> Result<usize, KernelError> {
+        let removed = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let before = st.queued_prompts.len();
+            let next_prompts: Vec<_> = st
+                .queued_prompts
+                .iter()
+                .filter(|q| q.agent_key != agent_key)
+                .cloned()
+                .collect();
+            let diff = before.saturating_sub(next_prompts.len());
+            if diff > 0 {
+                try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
+                st.queued_prompts = next_prompts;
+            }
+            diff
+        };
+        if removed > 0 {
+            self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
+        }
+        Ok(removed)
+    }
+
 
 
     pub fn find_project_cwd(&self, project_id: &str) -> Option<String> {

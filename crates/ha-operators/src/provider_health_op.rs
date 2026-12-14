@@ -75,9 +75,83 @@ impl ProviderHealthState {
     }
 }
 
-/// Evaluates provider circuit state STRICTLY from real inference outcomes within the past 10 minutes
-/// (`LATENCY_WINDOW_MS`). Outcomes older than 10 minutes automatically expire back to `Unknown`.
-pub fn effective_circuit_state(st: &ProviderHealthState, now_ms: u64) -> CircuitState {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EffectiveCircuitAction {
+    Evaluate(crate::fsm::CircuitOp),
+    StaticUnknown,
+    KeepCurrent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EffectiveCircuitPolicyRule {
+    has_recent: bool,
+    has_tail_failures: Option<bool>,
+    has_last_probe: Option<bool>,
+    last_probe_expired: Option<bool>,
+    circuit_is_open: Option<bool>,
+    action: EffectiveCircuitAction,
+}
+
+// @table:decisions object=EffectiveCircuitPolicy module=provider-health
+const EFFECTIVE_CIRCUIT_POLICY_TABLE: &[EffectiveCircuitPolicyRule] = &[
+    EffectiveCircuitPolicyRule {
+        has_recent: true,
+        has_tail_failures: Some(false),
+        has_last_probe: None,
+        last_probe_expired: None,
+        circuit_is_open: None,
+        action: EffectiveCircuitAction::Evaluate(crate::fsm::CircuitOp::RecordSuccess),
+    },
+    EffectiveCircuitPolicyRule {
+        has_recent: true,
+        has_tail_failures: Some(true),
+        has_last_probe: None,
+        last_probe_expired: None,
+        circuit_is_open: None,
+        action: EffectiveCircuitAction::Evaluate(crate::fsm::CircuitOp::RecordFailure),
+    },
+    EffectiveCircuitPolicyRule {
+        has_recent: false,
+        has_tail_failures: None,
+        has_last_probe: Some(false),
+        last_probe_expired: None,
+        circuit_is_open: None,
+        action: EffectiveCircuitAction::StaticUnknown,
+    },
+    EffectiveCircuitPolicyRule {
+        has_recent: false,
+        has_tail_failures: None,
+        has_last_probe: Some(true),
+        last_probe_expired: Some(true),
+        circuit_is_open: None,
+        action: EffectiveCircuitAction::Evaluate(crate::fsm::CircuitOp::ResetToUnknown),
+    },
+    EffectiveCircuitPolicyRule {
+        has_recent: false,
+        has_tail_failures: None,
+        has_last_probe: Some(true),
+        last_probe_expired: Some(false),
+        circuit_is_open: Some(true),
+        action: EffectiveCircuitAction::Evaluate(crate::fsm::CircuitOp::ProbeCooldown),
+    },
+    EffectiveCircuitPolicyRule {
+        has_recent: false,
+        has_tail_failures: None,
+        has_last_probe: Some(true),
+        last_probe_expired: Some(false),
+        circuit_is_open: Some(false),
+        action: EffectiveCircuitAction::KeepCurrent,
+    },
+];
+
+/// Evaluates provider circuit state against explicit `rules` STRICTLY from real inference outcomes
+/// within the past 10 minutes (`LATENCY_WINDOW_MS`). Never collapses table conflicts or errors
+/// into `Unknown` or the original state.
+pub fn effective_circuit_state_with_rules(
+    st: &ProviderHealthState,
+    now_ms: u64,
+    rules: &[crate::fsm::circuit_fsm_op::CircuitTransitionRule],
+) -> Result<CircuitState, String> {
     let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
     let mut has_recent = false;
     let mut tail_failures: u32 = 0;
@@ -91,56 +165,68 @@ pub fn effective_circuit_state(st: &ProviderHealthState, now_ms: u64) -> Circuit
             }
         }
     }
-    if has_recent {
-        let op = if tail_failures == 0 {
-            crate::fsm::CircuitOp::RecordSuccess
-        } else {
-            crate::fsm::CircuitOp::RecordFailure
-        };
-        let cooldown_expired = st
-            .cooldown_until_ms
-            .map(|until| now_ms >= until)
-            .unwrap_or(false);
-        return crate::fsm::evaluate_circuit_transition(
-            st.circuit,
-            op,
-            tail_failures,
-            FAILURE_THRESHOLD_OPEN,
-            cooldown_expired,
-        )
-        .unwrap_or(CircuitState::Unknown);
-    }
-    // Backward-compat fallback when deserializing older snapshots without `recent_outcomes`:
-    // still enforce strict 10-minute expiry on `last_probe_at_ms`.
-    if let Some(last_ts) = st.last_probe_at_ms {
-        if last_ts < cutoff {
-            return crate::fsm::evaluate_circuit_transition(
+
+    let has_tail_failures = tail_failures > 0;
+    let has_last_probe = st.last_probe_at_ms.is_some();
+    let last_probe_expired = st.last_probe_at_ms.is_some_and(|last_ts| last_ts < cutoff);
+    let circuit_is_open = st.circuit == CircuitState::Open;
+    let cooldown_expired = st
+        .cooldown_until_ms
+        .is_some_and(|until| now_ms >= until);
+
+    let policy = appsdk_table_engine::find_rule(EFFECTIVE_CIRCUIT_POLICY_TABLE, |row| {
+        row.has_recent == has_recent
+            && row
+                .has_tail_failures
+                .is_none_or(|expected| expected == has_tail_failures)
+            && row
+                .has_last_probe
+                .is_none_or(|expected| expected == has_last_probe)
+            && row
+                .last_probe_expired
+                .is_none_or(|expected| expected == last_probe_expired)
+            && row
+                .circuit_is_open
+                .is_none_or(|expected| expected == circuit_is_open)
+    })
+    .map_err(str::to_owned)?
+    .ok_or_else(|| "TABLE_NO_MATCH".to_string())?;
+
+    match policy.action {
+        EffectiveCircuitAction::StaticUnknown => Ok(CircuitState::Unknown),
+        EffectiveCircuitAction::KeepCurrent => Ok(st.circuit),
+        EffectiveCircuitAction::Evaluate(op) => {
+            let failures_for_op = if has_recent {
+                tail_failures
+            } else {
+                st.consecutive_failures
+            };
+            let facts = crate::fsm::circuit_fsm_op::CircuitTransitionFacts {
+                threshold_reached: failures_for_op >= FAILURE_THRESHOLD_OPEN,
+                cooldown_expired,
+            };
+            crate::fsm::circuit_fsm_op::evaluate_circuit_transition_with_rules(
+                rules,
                 st.circuit,
-                crate::fsm::CircuitOp::ResetToUnknown,
-                0,
-                FAILURE_THRESHOLD_OPEN,
-                false,
+                op,
+                facts,
             )
-            .unwrap_or(CircuitState::Unknown);
         }
-    } else {
-        return CircuitState::Unknown;
     }
-    if st.circuit == CircuitState::Open {
-        let cooldown_expired = st
-            .cooldown_until_ms
-            .map(|until| now_ms >= until)
-            .unwrap_or(false);
-        return crate::fsm::evaluate_circuit_transition(
-            st.circuit,
-            crate::fsm::CircuitOp::ProbeCooldown,
-            st.consecutive_failures,
-            FAILURE_THRESHOLD_OPEN,
-            cooldown_expired,
-        )
-        .unwrap_or(st.circuit);
-    }
-    st.circuit
+}
+
+/// Evaluates provider circuit state STRICTLY from real inference outcomes within the past 10 minutes
+/// (`LATENCY_WINDOW_MS`). Outcomes older than 10 minutes automatically expire back to `Unknown`.
+/// Propagates explicit table errors/conflicts instead of collapsing to `Unknown` or original state.
+pub fn effective_circuit_state(
+    st: &ProviderHealthState,
+    now_ms: u64,
+) -> Result<CircuitState, String> {
+    effective_circuit_state_with_rules(
+        st,
+        now_ms,
+        crate::fsm::circuit_fsm_op::CIRCUIT_TRANSITIONS,
+    )
 }
 
 pub fn rolling_10m_outcome_count(st: &ProviderHealthState, now_ms: u64) -> usize {
@@ -158,11 +244,31 @@ pub fn rolling_10m_outcome_count(st: &ProviderHealthState, now_ms: u64) -> usize
     }
 }
 
+pub fn try_is_provider_routable_with_rules(
+    st: &ProviderHealthState,
+    now_ms: u64,
+    rules: &[crate::fsm::circuit_fsm_op::CircuitTransitionRule],
+) -> Result<bool, String> {
+    let eff = effective_circuit_state_with_rules(st, now_ms, rules)?;
+    crate::fsm::circuit_fsm_op::check_circuit_op_enabled_with_rules(
+        rules,
+        eff,
+        crate::fsm::CircuitOp::RouteRequest,
+    )
+    .map_err(str::to_owned)
+}
+
+pub fn try_is_provider_routable(st: &ProviderHealthState, now_ms: u64) -> Result<bool, String> {
+    try_is_provider_routable_with_rules(
+        st,
+        now_ms,
+        crate::fsm::circuit_fsm_op::CIRCUIT_TRANSITIONS,
+    )
+}
+
 pub fn is_provider_routable(st: &ProviderHealthState, now_ms: u64) -> bool {
-    let eff = effective_circuit_state(st, now_ms);
-    crate::fsm::enabled_circuit_operations(eff)
-        .into_iter()
-        .any(|o| o.op == crate::fsm::CircuitOp::RouteRequest && o.enabled)
+    try_is_provider_routable(st, now_ms)
+        .expect("validated CIRCUIT_TRANSITIONS table must not fail routability evaluation")
 }
 
 /// Computes `(avg_latency_ms, sample_count)` over the past 10 minutes (`LATENCY_WINDOW_MS`).
@@ -216,7 +322,9 @@ pub fn evaluate_pool_health_tier(
             continue;
         }
         probed_count += 1;
-        match effective_circuit_state(h, now_ms) {
+        match effective_circuit_state(h, now_ms)
+            .expect("validated CIRCUIT_TRANSITIONS table must not fail health tier evaluation")
+        {
             CircuitState::Open => open_count += 1,
             CircuitState::Degraded | CircuitState::HalfOpen => degraded_count += 1,
             CircuitState::Healthy => {
@@ -308,7 +416,9 @@ pub fn evaluate_role_health_tier(
             continue;
         }
         probed_count += 1;
-        match effective_circuit_state(h, now_ms) {
+        match effective_circuit_state(h, now_ms)
+            .expect("validated CIRCUIT_TRANSITIONS table must not fail health tier evaluation")
+        {
             CircuitState::Open => open_count += 1,
             CircuitState::Healthy => {
                 if !is_provider_latency_degraded(h, now_ms) {
@@ -328,13 +438,25 @@ pub fn evaluate_role_health_tier(
     }
 }
 
-pub fn record_probe_success(
+/// Evaluates `RecordSuccess` against `rules` first; on table error/conflict returns `Err`
+/// with zero writes to `st`.
+pub fn try_record_probe_success_with_rules(
     st: &mut ProviderHealthState,
     now_ms: u64,
     latency_ms: u64,
     model: Option<&str>,
-) {
-    st.circuit = CircuitState::Healthy;
+    rules: &[crate::fsm::circuit_fsm_op::CircuitTransitionRule],
+) -> Result<CircuitState, String> {
+    let next_circuit = crate::fsm::circuit_fsm_op::evaluate_circuit_transition_with_rules(
+        rules,
+        st.circuit,
+        crate::fsm::CircuitOp::RecordSuccess,
+        crate::fsm::circuit_fsm_op::CircuitTransitionFacts {
+            threshold_reached: false,
+            cooldown_expired: false,
+        },
+    )?;
+    st.circuit = next_circuit;
     st.consecutive_failures = 0;
     st.consecutive_successes = st.consecutive_successes.saturating_add(1);
     st.last_probe_at_ms = Some(now_ms);
@@ -359,16 +481,47 @@ pub fn record_probe_success(
     st.last_error = None;
     st.cooldown_until_ms = None;
     st.total_probes = st.total_probes.saturating_add(1);
+    Ok(next_circuit)
 }
 
-pub fn record_probe_failure(
+pub fn record_probe_success(
+    st: &mut ProviderHealthState,
+    now_ms: u64,
+    latency_ms: u64,
+    model: Option<&str>,
+) {
+    try_record_probe_success_with_rules(
+        st,
+        now_ms,
+        latency_ms,
+        model,
+        crate::fsm::circuit_fsm_op::CIRCUIT_TRANSITIONS,
+    )
+    .expect("validated CIRCUIT_TRANSITIONS table must authorize RecordSuccess");
+}
+
+/// Evaluates `RecordFailure` against `rules` first; on table error/conflict returns `Err`
+/// with zero writes to `st`.
+pub fn try_record_probe_failure_with_rules(
     st: &mut ProviderHealthState,
     now_ms: u64,
     latency_ms: u64,
     model: Option<&str>,
     error: &str,
-) {
-    st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+    rules: &[crate::fsm::circuit_fsm_op::CircuitTransitionRule],
+) -> Result<CircuitState, String> {
+    let next_consecutive_failures = st.consecutive_failures.saturating_add(1);
+    let next_circuit = crate::fsm::circuit_fsm_op::evaluate_circuit_transition_with_rules(
+        rules,
+        st.circuit,
+        crate::fsm::CircuitOp::RecordFailure,
+        crate::fsm::circuit_fsm_op::CircuitTransitionFacts {
+            threshold_reached: next_consecutive_failures >= FAILURE_THRESHOLD_OPEN,
+            cooldown_expired: false,
+        },
+    )?;
+
+    st.consecutive_failures = next_consecutive_failures;
     st.consecutive_successes = 0;
     st.last_probe_at_ms = Some(now_ms);
     st.last_failure_at_ms = Some(now_ms);
@@ -387,15 +540,141 @@ pub fn record_probe_failure(
         st.recent_outcomes.drain(0..drain_n);
     }
 
-    if st.consecutive_failures >= FAILURE_THRESHOLD_OPEN {
-        st.circuit = CircuitState::Open;
-        let shift = (st.consecutive_failures - FAILURE_THRESHOLD_OPEN).min(4);
-        let cooldown = BASE_COOLDOWN_MS.saturating_mul(1u64 << shift).min(MAX_COOLDOWN_MS);
+    st.circuit = next_circuit;
+    if next_circuit == CircuitState::Open {
+        let shift = next_consecutive_failures
+            .saturating_sub(FAILURE_THRESHOLD_OPEN)
+            .min(4);
+        let cooldown = BASE_COOLDOWN_MS
+            .saturating_mul(1u64 << shift)
+            .min(MAX_COOLDOWN_MS);
         st.cooldown_until_ms = Some(now_ms.saturating_add(cooldown));
     } else {
-        st.circuit = CircuitState::Degraded;
         st.cooldown_until_ms = None;
     }
+    Ok(next_circuit)
+}
+
+pub fn record_probe_failure(
+    st: &mut ProviderHealthState,
+    now_ms: u64,
+    latency_ms: u64,
+    model: Option<&str>,
+    error: &str,
+) {
+    try_record_probe_failure_with_rules(
+        st,
+        now_ms,
+        latency_ms,
+        model,
+        error,
+        crate::fsm::circuit_fsm_op::CIRCUIT_TRANSITIONS,
+    )
+    .expect("validated CIRCUIT_TRANSITIONS table must authorize RecordFailure");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultProviderSelectionSource {
+    ConfiguredDefault,
+    RccResponses,
+    HttpPool,
+    AnyRoutablePool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultProviderSelectionRule {
+    pub priority: u8,
+    pub source: DefaultProviderSelectionSource,
+    pub required_id: Option<&'static str>,
+    pub required_kind: Option<&'static str>,
+}
+
+/// Priority-ordered default provider selection table evaluated by `appsdk_table_engine`
+/// (`Mode::Ordered`). Occasional RCC timeouts leave `rcc-responses` in `Degraded` (routable),
+/// so RCC is never hard-banned and remains eligible under standard recovery.
+// @table:decisions object=DefaultProviderSelection module=provider-health
+pub const DEFAULT_PROVIDER_SELECTION_TABLE: &[DefaultProviderSelectionRule] = &[
+    DefaultProviderSelectionRule {
+        priority: 1,
+        source: DefaultProviderSelectionSource::ConfiguredDefault,
+        required_id: None,
+        required_kind: None,
+    },
+    DefaultProviderSelectionRule {
+        priority: 2,
+        source: DefaultProviderSelectionSource::RccResponses,
+        required_id: Some("rcc-responses"),
+        required_kind: None,
+    },
+    DefaultProviderSelectionRule {
+        priority: 3,
+        source: DefaultProviderSelectionSource::HttpPool,
+        required_id: None,
+        required_kind: Some("http"),
+    },
+    DefaultProviderSelectionRule {
+        priority: 4,
+        source: DefaultProviderSelectionSource::AnyRoutablePool,
+        required_id: None,
+        required_kind: None,
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultProviderCandidateFact {
+    pub provider_id: String,
+    pub kind: String,
+    pub is_configured_default: bool,
+    pub routable: bool,
+}
+
+fn candidate_matches_default_rule(
+    rule: &DefaultProviderSelectionRule,
+    candidate: &DefaultProviderCandidateFact,
+) -> bool {
+    if !candidate.routable {
+        return false;
+    }
+    match rule.source {
+        DefaultProviderSelectionSource::ConfiguredDefault => candidate.is_configured_default,
+        DefaultProviderSelectionSource::RccResponses => {
+            rule.required_id.is_some_and(|id| candidate.provider_id == id)
+        }
+        DefaultProviderSelectionSource::HttpPool => {
+            rule.required_kind.is_some_and(|kind| candidate.kind == kind)
+        }
+        DefaultProviderSelectionSource::AnyRoutablePool => true,
+    }
+}
+
+/// Evaluates `rules` in declared priority order through `appsdk_table_engine::decide(Mode::Ordered)`
+/// to choose the best currently routable default provider ID.
+pub fn select_default_provider_with_rules<'a>(
+    rules: &[DefaultProviderSelectionRule],
+    candidates: &'a [DefaultProviderCandidateFact],
+) -> Result<Option<&'a str>, &'static str> {
+    let pick_for_rule = |rule: &DefaultProviderSelectionRule| -> Option<&'a str> {
+        candidates
+            .iter()
+            .find(|cand| candidate_matches_default_rule(rule, cand))
+            .map(|cand| cand.provider_id.as_str())
+    };
+    match appsdk_table_engine::decide(
+        rules,
+        appsdk_table_engine::Mode::Ordered,
+        |rule| pick_for_rule(rule).is_some(),
+        |rule| pick_for_rule(rule).ok_or("TABLE_NO_MATCH"),
+    ) {
+        Ok(mut plans) => Ok(plans.pop()),
+        Err("TABLE_NO_MATCH") => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn select_default_provider<'a>(
+    candidates: &'a [DefaultProviderCandidateFact],
+) -> Result<Option<&'a str>, &'static str> {
+    select_default_provider_with_rules(DEFAULT_PROVIDER_SELECTION_TABLE, candidates)
 }
 
 pub fn parse_fallback_entry(raw: &str) -> Option<(String, Option<String>)> {
@@ -524,40 +803,167 @@ mod tests {
             prompt_mode: None,
             custom_system_prompt: None,
             timeout_ms: None,
+            first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
         }
     }
 
     #[test]
     fn circuit_breaker_opens_half_opens_and_recovers() {
         let mut h = ProviderHealthState::new("p1");
-        assert_eq!(effective_circuit_state(&h, 1000), CircuitState::Unknown);
+        assert_eq!(effective_circuit_state(&h, 1000).unwrap(), CircuitState::Unknown);
         assert!(is_provider_routable(&h, 1000));
 
         record_probe_failure(&mut h, 1000, 120, Some("m1"), "503");
-        assert_eq!(effective_circuit_state(&h, 1000), CircuitState::Degraded);
+        assert_eq!(effective_circuit_state(&h, 1000).unwrap(), CircuitState::Degraded);
         assert!(is_provider_routable(&h, 1000));
 
         record_probe_failure(&mut h, 2000, 120, Some("m1"), "503");
-        assert_eq!(effective_circuit_state(&h, 2000), CircuitState::Degraded);
+        assert_eq!(effective_circuit_state(&h, 2000).unwrap(), CircuitState::Degraded);
 
         record_probe_failure(&mut h, 3000, 120, Some("m1"), "503");
-        assert_eq!(effective_circuit_state(&h, 3000), CircuitState::Open);
+        assert_eq!(effective_circuit_state(&h, 3000).unwrap(), CircuitState::Open);
         assert!(!is_provider_routable(&h, 30_000));
 
         // After 60s cooldown, circuit enters HalfOpen and becomes routable for recovery probe
-        assert_eq!(effective_circuit_state(&h, 64_000), CircuitState::HalfOpen);
+        assert_eq!(effective_circuit_state(&h, 64_000).unwrap(), CircuitState::HalfOpen);
         assert!(is_provider_routable(&h, 64_000));
 
         // Successful inference closes circuit back to Healthy
         record_probe_success(&mut h, 64_500, 85, Some("m1"));
-        assert_eq!(effective_circuit_state(&h, 64_500), CircuitState::Healthy);
+        assert_eq!(effective_circuit_state(&h, 64_500).unwrap(), CircuitState::Healthy);
         assert_eq!(h.consecutive_failures, 0);
         assert!(h.last_error.is_none());
 
         // Outcomes older than 10 minutes (600_000ms) automatically expire back to Unknown
         assert_eq!(
-            effective_circuit_state(&h, 64_500 + LATENCY_WINDOW_MS + 1),
+            effective_circuit_state(&h, 64_500 + LATENCY_WINDOW_MS + 1).unwrap(),
             CircuitState::Unknown
+        );
+    }
+
+    #[test]
+    fn table_conflict_and_no_match_propagate_explicit_errors_with_zero_writes() {
+        use crate::fsm::circuit_fsm_op::{CircuitTransitionRule, CIRCUIT_TRANSITIONS};
+        use crate::fsm::CircuitOp;
+
+        let mut st = ProviderHealthState::new("rcc-responses");
+        record_probe_success(&mut st, 1_000, 100, Some("gpt-5.4"));
+        let snapshot_before = st.clone();
+
+        // Conflicting rule for Healthy + RecordFailure -> must return TABLE_RULE_AMBIGUOUS and NOT mutate st
+        let mut conflicting = CIRCUIT_TRANSITIONS.to_vec();
+        conflicting.push(CircuitTransitionRule::new(
+            CircuitState::Healthy,
+            CircuitOp::RecordFailure,
+            Some(false),
+            None,
+            CircuitState::Open,
+        ));
+        let conflict_err = try_record_probe_failure_with_rules(
+            &mut st,
+            2_000,
+            200,
+            Some("gpt-5.4"),
+            "timeout",
+            &conflicting,
+        )
+        .unwrap_err();
+        assert_eq!(conflict_err, "TABLE_RULE_AMBIGUOUS");
+        assert_eq!(st, snapshot_before, "table conflict must perform zero writes");
+
+        // No-match rules (removing Healthy + RecordFailure) -> must return distinct non-ambiguous error and zero writes
+        let missing_rules: Vec<CircuitTransitionRule> = CIRCUIT_TRANSITIONS
+            .iter()
+            .copied()
+            .filter(|r| !(r.from == CircuitState::Healthy && r.op == CircuitOp::RecordFailure))
+            .collect();
+        let no_match_err = try_record_probe_failure_with_rules(
+            &mut st,
+            2_000,
+            200,
+            Some("gpt-5.4"),
+            "timeout",
+            &missing_rules,
+        )
+        .unwrap_err();
+        assert_ne!(no_match_err, "TABLE_RULE_AMBIGUOUS");
+        assert_eq!(st, snapshot_before, "no-match denial must perform zero writes");
+
+        // Effective circuit state also propagates conflict instead of collapsing to Unknown/original state
+        let mut failed = ProviderHealthState::new("rcc-responses");
+        record_probe_failure(&mut failed, 1_000, 100, None, "timeout");
+        let mut eff_conflict = CIRCUIT_TRANSITIONS.to_vec();
+        eff_conflict.push(CircuitTransitionRule::new(
+            CircuitState::Degraded,
+            CircuitOp::RecordFailure,
+            Some(false),
+            None,
+            CircuitState::Healthy,
+        ));
+        assert_eq!(
+            effective_circuit_state_with_rules(&failed, 1_500, &eff_conflict).unwrap_err(),
+            "TABLE_RULE_AMBIGUOUS"
+        );
+    }
+
+    #[test]
+    fn occasional_rcc_timeout_remains_routable_and_recovers_normally() {
+        let mut rcc = ProviderHealthState::new("rcc-responses");
+        record_probe_success(&mut rcc, 1_000, 300, Some("gpt-5.4"));
+
+        // Single timeout -> Degraded (still routable, NO hard ban)
+        record_probe_failure(&mut rcc, 2_000, 30_000, Some("gpt-5.4"), "first response timeout");
+        assert_eq!(effective_circuit_state(&rcc, 2_000).unwrap(), CircuitState::Degraded);
+        assert!(is_provider_routable(&rcc, 2_000));
+
+        // Second timeout -> still Degraded and routable
+        record_probe_failure(&mut rcc, 3_000, 30_000, Some("gpt-5.4"), "first response timeout");
+        assert_eq!(effective_circuit_state(&rcc, 3_000).unwrap(), CircuitState::Degraded);
+        assert!(is_provider_routable(&rcc, 3_000));
+
+        // Immediate recovery on next successful call
+        record_probe_success(&mut rcc, 4_000, 420, Some("gpt-5.4"));
+        assert_eq!(effective_circuit_state(&rcc, 4_000).unwrap(), CircuitState::Healthy);
+        assert!(is_provider_routable(&rcc, 4_000));
+    }
+
+    #[test]
+    fn default_provider_selection_table_drives_priority_and_respects_row_mutation() {
+        let candidates = vec![
+            DefaultProviderCandidateFact {
+                provider_id: "codex-oauth".into(),
+                kind: "codex-oauth".into(),
+                is_configured_default: false,
+                routable: true,
+            },
+            DefaultProviderCandidateFact {
+                provider_id: "custom-http".into(),
+                kind: "http".into(),
+                is_configured_default: false,
+                routable: true,
+            },
+            DefaultProviderCandidateFact {
+                provider_id: "rcc-responses".into(),
+                kind: "http".into(),
+                is_configured_default: false,
+                routable: true,
+            },
+        ];
+
+        // Default table prefers rcc-responses over generic http when no configured default is set
+        assert_eq!(select_default_provider(&candidates), Ok(Some("rcc-responses")));
+
+        // Configured default wins when routable
+        let mut with_default = candidates.clone();
+        with_default[0].is_configured_default = true;
+        assert_eq!(select_default_provider(&with_default), Ok(Some("codex-oauth")));
+
+        // Mutating row order (HttpPool before RccResponses) directly changes chosen provider
+        let mut reordered = DEFAULT_PROVIDER_SELECTION_TABLE.to_vec();
+        reordered.swap(1, 2);
+        assert_eq!(
+            select_default_provider_with_rules(&reordered, &candidates),
+            Ok(Some("custom-http"))
         );
     }
 

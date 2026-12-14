@@ -79,55 +79,77 @@ function belongsToCeoScope(t) {
   return false;
 }
 
-export async function renderTaskHistoryView(containerEl, scopeInput) {
+export async function renderTaskHistoryView(containerEl, scopeInput, opts = {}) {
   const mySeq = ++historyRenderSeq;
   const scope = scopeInput?.scope || scopeInput || {};
   const isCeo = scope?.kind === 'ceo';
-  const scopeKey = isCeo ? 'ceo' : `project:${scope?.projId || state.projId || ''}`;
+  const projId = scope?.projId || state.projId;
+  const scopeKey = isCeo ? 'ceo' : `project:${projId || ''}`;
   const guard = captureNavGuard(state, { viewMode: 'history' });
+  const isLoadMore = Boolean(opts?.loadMore);
   if (containerEl.dataset.historyScopeKey !== scopeKey) {
     containerEl.dataset.historyScopeKey = scopeKey;
     containerEl.dataset.lastHtml = '';
+    containerEl._historySlice = { scopeKey, activeItems: [], doneItems: [], doneTotal: 0, doneHasMore: false };
     containerEl.innerHTML = '<div class="msg system">加载任务列表...</div>';
   }
+  const slice = containerEl._historySlice && containerEl._historySlice.scopeKey === scopeKey
+    ? containerEl._historySlice
+    : { scopeKey, activeItems: [], doneItems: [], doneTotal: 0, doneHasMore: false };
+  containerEl._historySlice = slice;
+
   const prevScroll = containerEl.scrollTop;
   const prevFolds = captureFoldState(containerEl);
 
-  let allPool = [];
+  const pageSize = 25;
+  const doneOffset = isLoadMore ? slice.doneItems.length : 0;
+  const taskFilterProj = isCeo ? {} : (projId ? { projectId: projId } : {});
+  const [activeRes, doneRes] = await Promise.all([
+    isLoadMore
+      ? Promise.resolve(null)
+      : apiClient.getTasks({ ...taskFilterProj, statusGroup: 'active', limit: 60 }).catch(() => null),
+    apiClient.getTasks({ ...taskFilterProj, statusGroup: 'completed', limit: pageSize, offset: doneOffset }).catch(() => null),
+  ]);
+  if (
+    mySeq !== historyRenderSeq
+    || activeRes?.aborted
+    || doneRes?.aborted
+    || !isNavGuardCurrent(state, guard, { checkViewMode: true })
+    || containerEl.dataset.historyScopeKey !== scopeKey
+  ) {
+    return;
+  }
+
   let titleText = 'CEO · 任务列表（进行中与历史）';
-  if (isCeo) {
-    const res = await apiClient.getTasks().catch(() => ({}));
-    if (
-      mySeq !== historyRenderSeq
-      || res?.aborted
-      || !isNavGuardCurrent(state, guard, { checkViewMode: true })
-      || containerEl.dataset.historyScopeKey !== scopeKey
-    ) {
-      return;
-    }
-    const rawPool = Array.isArray(res.tasks) ? res.tasks : (Array.isArray(state.allTasks) ? state.allTasks : state.tasks);
-    allPool = rawPool.filter((t) => belongsToCeoScope(t));
-  } else {
-    const projId = scope?.projId || state.projId;
-    const ov = projId ? await apiClient.getProjectOverview(projId).catch(() => ({})) : {};
-    if (
-      mySeq !== historyRenderSeq
-      || ov?.aborted
-      || !isNavGuardCurrent(state, guard, { checkViewMode: true })
-      || containerEl.dataset.historyScopeKey !== scopeKey
-    ) {
-      return;
-    }
-    allPool = Array.isArray(ov.tasks)
-      ? ov.tasks
-      : (Array.isArray(state.allTasks) ? state.allTasks.filter((t) => t.projectId === projId) : []);
-    const projName = resolveProjectName(projId, ov.project?.name);
+  if (!isCeo) {
+    const projName = resolveProjectName(projId);
     titleText = `${projName} · 任务列表（进行中与历史）`;
   }
 
+  const filterScope = (list) => (isCeo ? list.filter((t) => belongsToCeoScope(t)) : list);
+  if (!isLoadMore) {
+    const rawActive = Array.isArray(activeRes?.tasks)
+      ? activeRes.tasks
+      : (Array.isArray(state.allTasks) ? state.allTasks.filter((t) => !isTerminalTaskStatus(t) && (isCeo ? belongsToCeoScope(t) : t.projectId === projId)) : []);
+    slice.activeItems = filterScope(rawActive);
+    slice.doneItems = filterScope(Array.isArray(doneRes?.tasks) ? doneRes.tasks : []);
+  } else if (Array.isArray(doneRes?.tasks)) {
+    const existingIds = new Set(slice.doneItems.map((t) => t?.taskId).filter(Boolean));
+    for (const item of filterScope(doneRes.tasks)) {
+      if (item?.taskId && !existingIds.has(item.taskId)) {
+        existingIds.add(item.taskId);
+        slice.doneItems.push(item);
+      }
+    }
+  }
+  const doneTotal = Number.isFinite(Number(doneRes?.total)) ? Number(doneRes.total) : slice.doneItems.length;
+  const doneHasMore = Boolean(doneRes?.hasMore) && slice.doneItems.length < doneTotal;
+  slice.doneTotal = doneTotal;
+  slice.doneHasMore = doneHasMore;
+
   const sortByUpdatedDesc = (a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || '');
-  const activePool = allPool.filter((t) => !isTerminalTaskStatus(t)).sort(sortByUpdatedDesc);
-  const donePool = allPool.filter((t) => isTerminalTaskStatus(t)).sort(sortByUpdatedDesc);
+  const activePool = [...slice.activeItems].sort(sortByUpdatedDesc);
+  const donePool = [...slice.doneItems].sort(sortByUpdatedDesc);
 
   const activeTree = buildTaskHierarchy(activePool);
   const doneTree = buildTaskHierarchy(donePool);
@@ -136,7 +158,7 @@ export async function renderTaskHistoryView(containerEl, scopeInput) {
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">${esc(titleText)}</h3>
-        <div class="task-meta">进行中 ${activePool.length} · 已完结 ${donePool.length}</div>
+        <div class="task-meta">进行中 ${activePool.length} · 已完结 ${doneTotal > donePool.length ? `${donePool.length}/${doneTotal}` : donePool.length}</div>
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
     </div>
@@ -153,11 +175,16 @@ export async function renderTaskHistoryView(containerEl, scopeInput) {
 
   const doneSectionHtml = `
     <div class="history-section-head">
-      <span>已完结历史（${donePool.length}）</span>
+      <span>已完结历史（${doneTotal > donePool.length ? `已加载 ${donePool.length} / 共 ${doneTotal}` : donePool.length}）</span>
     </div>
     ${doneTree.roots.length === 0
       ? '<div class="msg system">暂无已完结任务</div>'
       : `<ul class="win-tree history-list">${doneTree.roots.map((t) => renderTaskHistoryTreeNode(t, doneTree.childrenByParent, 0)).join('')}</ul>`}
+    ${doneHasMore
+      ? `<div style="margin:10px 0 18px;display:flex;justify-content:center;">
+          <button type="button" class="subtle-btn" data-history-load-more="1">加载更多历史任务（已加载 ${donePool.length} / 共 ${doneTotal}）</button>
+        </div>`
+      : ''}
   `;
 
   const nextHtml = headerHtml + activeSectionHtml + doneSectionHtml;
@@ -166,4 +193,16 @@ export async function renderTaskHistoryView(containerEl, scopeInput) {
   containerEl.innerHTML = nextHtml;
   restoreFoldState(containerEl, prevFolds);
   containerEl.scrollTop = prevScroll;
+
+  containerEl._latestHistoryScope = scopeInput;
+  if (containerEl.dataset.historyLoadMoreBound !== '1') {
+    containerEl.dataset.historyLoadMoreBound = '1';
+    containerEl.addEventListener('click', (ev) => {
+      const btn = ev.target?.closest?.('[data-history-load-more]');
+      if (!btn) return;
+      btn.disabled = true;
+      btn.textContent = '加载更多历史任务中…';
+      void renderTaskHistoryView(containerEl, containerEl._latestHistoryScope || scopeInput, { loadMore: true });
+    });
+  }
 }

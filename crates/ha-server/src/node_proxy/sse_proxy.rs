@@ -656,9 +656,13 @@ pub async fn post_daemon_update_pull(
 }
 
 /// Fetches upstream catalog candidates matching local `(os, arch)`.
+/// Active CEO is the artifact publisher itself and NEVER auto-downloads from itself.
 async fn fetch_upstream_candidates(
     runtime: &std::sync::Arc<ha_runtime::KernelRuntime>,
 ) -> Vec<ha_operators::ota_op::ArtifactReleaseCandidate> {
+    if runtime.is_active_ceo_node() {
+        return Vec::new();
+    }
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     let cluster = runtime.cluster_status();
@@ -672,8 +676,7 @@ async fn fetch_upstream_candidates(
                 .values()
                 .find(|p| Some(p.node_id.as_str()) == cluster.active_ceo_node_id.as_deref())
                 .and_then(|p| p.endpoint_url.clone())
-        })
-        .or_else(|| runtime.config.advertise_url.clone());
+        });
 
     let Some(base) = upstream_base
         .as_deref()
@@ -683,6 +686,18 @@ async fn fetch_upstream_candidates(
     else {
         return Vec::new();
     };
+    if let Some(self_url) = runtime
+        .config
+        .advertise_url
+        .as_deref()
+        .map(str::trim)
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        if base.eq_ignore_ascii_case(self_url) {
+            return Vec::new();
+        }
+    }
     let catalog_url = format!("{base}/api/daemon/releases/artifacts");
     let Ok(resp) = proxy_http_client()
         .get(&catalog_url)
@@ -745,6 +760,12 @@ pub async fn run_wifi_ota_auto_download_once(
         return None;
     }
     let releases = crate::daemon::list_daemon_releases(runtime.data_root());
+    let cur_ver = releases
+        .get("currentVersion")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
     let cur_rel_id = releases
         .get("currentReleaseId")
         .and_then(|v| v.as_str())
@@ -755,7 +776,7 @@ pub async fn run_wifi_ota_auto_download_once(
         .and_then(|v| serde_json::from_value(v).ok());
     let best = ha_operators::ota_op::select_latest_artifact_candidate(
         &candidates,
-        env!("CARGO_PKG_VERSION"),
+        cur_ver,
         cur_rel_id.as_deref(),
         pending.as_ref(),
     )?
@@ -821,21 +842,23 @@ pub async fn get_daemon_update_status(State(st): State<AppState>) -> Json<Value>
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let pending_release = releases.get("pendingRelease").cloned().unwrap_or(Value::Null);
+    let current_version = releases
+        .get("currentVersion")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .to_string();
     let cur_rel_id = releases
         .get("currentReleaseId")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
-    let active_running_tasks = st
-        .runtime
-        .list_tasks(None)
-        .into_iter()
-        .filter(|t| ha_operators::status_projection_op::is_live_task_status(t.snapshot.status))
-        .count();
+    let active_running_tasks = st.runtime.live_task_count();
     Json(json!({
         "ok": true,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "currentVersion": env!("CARGO_PKG_VERSION"),
+        "currentVersion": current_version,
         "currentReleaseId": cur_rel_id,
         "pendingUpdateReady": pending_ready,
         "pendingRelease": pending_release,
@@ -1193,4 +1216,28 @@ pub async fn post_nodes_upgrade_all(
         },
         "results": results,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn active_ceo_node_does_not_fetch_upstream_ota_candidates_from_itself() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-sse-proxy-ota-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            advertise_url: Some("http://127.0.0.1:1".into()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = ha_runtime::KernelRuntime::new(cfg, false);
+        assert!(rt.is_active_ceo_node());
+        assert!(fetch_upstream_candidates(&rt).await.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

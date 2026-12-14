@@ -7,7 +7,10 @@
 //! - Explicit Fail-Closed recovery contract for every `Unknown` state + serde deserialization of unknown wire strings.
 
 use super::bug_fsm_op::{enabled_bug_operations, BugOp, ALL_BUG_OPS, BUG_TRANSITIONS};
-use super::circuit_fsm_op::{enabled_circuit_operations, ALL_CIRCUIT_OPS, CIRCUIT_TRANSITIONS};
+use super::circuit_fsm_op::{
+    check_circuit_op_enabled_with_rules, enabled_circuit_operations,
+    validate_circuit_transition_table, ALL_CIRCUIT_OPS, CIRCUIT_TRANSITIONS,
+};
 use super::error_fsm_op::{
     enabled_error_operations, ErrorHandlingState, ErrorOp, ALL_ERROR_OPS, ERROR_TRANSITIONS,
 };
@@ -48,6 +51,8 @@ fn stub_bug(status: BugStatus) -> BugRecord {
         severity: Some("p1".into()),
         source: "test".into(),
         reopen_count: 0,
+        reopened_at: None,
+        discarded: false,
         tags: vec![],
         evidence: vec![],
         linked_ticket_ids: vec![],
@@ -77,6 +82,10 @@ fn stub_ticket(status: TicketStatus) -> TicketRecord {
         remote_origin: None,
         summary: None,
         resolution: None,
+        remote_delivery_outcome: None,
+        remote_report_idempotency_key: None,
+        remote_report_summary: None,
+        remote_delivery_proof: None,
         created_at: "2026-12-09T00:00:00Z".into(),
         updated_at: "2026-12-09T00:00:00Z".into(),
     }
@@ -167,19 +176,34 @@ fn whitebox_exhaustive_fsm_table_matrix_all_core_domains() {
         |s| enabled_plan_step_operations(&s),
     );
 
-    verify_fsm_table_matrix(
-        "CircuitFSM",
-        &[
-            CircuitState::Unknown,
-            CircuitState::Healthy,
-            CircuitState::Degraded,
-            CircuitState::Open,
-            CircuitState::HalfOpen,
-        ],
-        ALL_CIRCUIT_OPS,
-        CIRCUIT_TRANSITIONS,
-        enabled_circuit_operations,
-    );
+    let circuit_states = [
+        CircuitState::Unknown,
+        CircuitState::Healthy,
+        CircuitState::Degraded,
+        CircuitState::Open,
+        CircuitState::HalfOpen,
+    ];
+    validate_circuit_transition_table(&circuit_states, ALL_CIRCUIT_OPS, CIRCUIT_TRANSITIONS)
+        .unwrap_or_else(|error| panic!("[CircuitFSM] table integrity failed: {error}"));
+    for &state in &circuit_states {
+        let ops = enabled_circuit_operations(state);
+        assert_eq!(ops.len(), ALL_CIRCUIT_OPS.len());
+        for &op in ALL_CIRCUIT_OPS {
+            let expected = check_circuit_op_enabled_with_rules(CIRCUIT_TRANSITIONS, state, op)
+                .expect("validated CircuitFSM table must not be ambiguous");
+            let entry = ops
+                .iter()
+                .find(|enabled| enabled.op == op)
+                .unwrap_or_else(|| panic!("[CircuitFSM] state {state:?} missing op {op:?}"));
+            assert_eq!(entry.enabled, expected, "[CircuitFSM] cell ({state:?}, {op:?})");
+            if !expected {
+                assert!(
+                    !entry.reason.as_deref().unwrap_or("").trim().is_empty(),
+                    "[CircuitFSM] denied cell ({state:?}, {op:?}) must have a reason"
+                );
+            }
+        }
+    }
 
     verify_fsm_table_matrix(
         "TurnFSM",

@@ -100,20 +100,41 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
 
-  // Formal default entry is Board (`activePanel = 'board'`), while `#agent-session` starts `.hidden`.
-  await page.waitForSelector('#agent-tab-panel:not(.hidden) .board-hero-bar', { timeout: 10000 });
-  const defaultEntry = await page.evaluate(() => ({
-    boardTabActive: Boolean(document.querySelector('button.tool-tab.active[data-panel="board"]')),
-    tabPanelVisible: Boolean(document.querySelector('#agent-tab-panel:not(.hidden)')),
-    sessionHidden: Boolean(document.querySelector('#agent-session.hidden')),
-  }));
-  assert.equal(defaultEntry.boardTabActive, true, 'Board tab must be active on formal default entry');
-  assert.equal(defaultEntry.tabPanelVisible, true, 'Board tab panel must be visible on formal default entry');
-  assert.equal(defaultEntry.sessionHidden, true, 'Session container must start hidden while Board is active');
+  // Project Center and Session share the main pane. Switching tabs must keep the session mounted.
+  await page.waitForSelector('#agent-tab-panel:not(.hidden) .pc-overview', { timeout: 10000 });
+  const defaultEntry = await page.evaluate(() => {
+    const sessionEl = document.getElementById('agent-session');
+    if (sessionEl) sessionEl.dataset.miaZeroReloadSentinel = 'alive';
+    return {
+      overviewTabActive: Boolean(document.querySelector('button.tool-tab.active[data-panel="overview"]')),
+      tabPanelVisible: Boolean(document.querySelector('#agent-tab-panel:not(.hidden)')),
+      sessionHidden: sessionEl?.classList.contains('hidden'),
+      allDesktopTabsVisible: ['overview', 'board', 'members', 'graph', 'design', 'bugs', 'tickets', 'patrol', 'browser']
+        .every((id) => Boolean(document.querySelector(`button.tool-tab[data-panel="${id}"]`))),
+    };
+  });
+  assert.equal(defaultEntry.overviewTabActive, true, 'Overview tab must be active on formal default entry');
+  assert.equal(defaultEntry.tabPanelVisible, true, 'Project Center tab panel must be visible on formal default entry');
+  assert.equal(defaultEntry.sessionHidden, true, 'Overview must occupy the main pane with Session hidden');
+  assert.equal(defaultEntry.allDesktopTabsVisible, true, 'all 9 Project Center tabs must be directly shown on desktop');
 
-  // Enter Session via real user interaction (clicking the Session tab in toolbar).
+  // Verify the project Board toolbar renders without reloading Session.
+  const boardToolbar = page.locator('#agent-tab-panel:not(.hidden) [data-board-toolbar][data-board-scope="project"] [data-board-ended-kpi]');
   await page.addLocatorHandler(page.locator('#ws-modal[data-active-settings-tab="permissions"] button[data-close-settings-modal]').first(), button => button.click());
+  await page.click('button.tool-tab[data-panel="board"]');
+  await boardToolbar.waitFor({ state: 'visible', timeout: 10000 });
+  const afterBoardSwitch = await page.evaluate(() => ({
+    sessionUntouched: document.getElementById('agent-session')?.dataset.miaZeroReloadSentinel === 'alive',
+    sessionHidden: document.getElementById('agent-session')?.classList.contains('hidden'),
+  }));
+  assert.equal(afterBoardSwitch.sessionUntouched, true, 'switching Project Center tabs must not reload #agent-session');
+  assert.equal(afterBoardSwitch.sessionHidden, true, 'Board must occupy the main pane with Session hidden');
+
+  // Collapse Project Center via Session tab to verify independent Session-only mode.
   await page.click('button.tool-tab[data-panel="session"]');
+  await page.locator('#agent-session:not(.hidden) #chat-input').waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.locator('#agent-session').getAttribute('data-mia-zero-reload-sentinel'), 'alive');
+  assert.equal(await page.locator('#agent-tab-panel').isHidden(), true);
   await page.locator('#global-proj-list [data-select-agent="global:ceo"]').click();
   await page.waitForSelector('#agent-session:not(.hidden) #chat-input', { state: 'visible', timeout: 10000 });
 
@@ -267,12 +288,15 @@ try {
   await page.click('#close-panel-btn');
   await page.waitForSelector('#side-panel.hidden', { state: 'attached', timeout: 5000 });
 
-  // Open Global Dashboard overview, then select the newly added workspace project (Board) and its Explicit Agent (Session).
+  // Open Global Dashboard, switch the new workspace from Overview to Board, then enter its agent session.
   await page.locator('[data-open-global-dashboard]').click();
   await page.waitForSelector('#project-overview:not(.hidden) .global-dashboard-root .dash-block', { timeout: 10000 });
 
   await page.locator('#workspace-tree [data-select-proj]').first().click();
-  await page.waitForSelector('#agent-tab-panel:not(.hidden) .board-hero-bar', { timeout: 10000 });
+  await page.waitForSelector('#agent-tab-panel:not(.hidden) .pc-overview', { timeout: 10000 });
+  await page.locator('#agent-session.hidden #chat-input').waitFor({ state: 'attached', timeout: 10000 });
+  await page.click('button.tool-tab[data-panel="board"]');
+  await boardToolbar.waitFor({ state: 'visible', timeout: 10000 });
   await page.locator('#workspace-tree [data-select-agent]').first().click();
   await page.waitForSelector('#agent-session:not(.hidden) #chat-input', { state: 'visible', timeout: 10000 });
 

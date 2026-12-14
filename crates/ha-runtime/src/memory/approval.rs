@@ -195,12 +195,16 @@ impl KernelRuntime {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(closed.output.as_str());
         let clipped_title: String = closed.title.chars().take(40).collect();
-        let user_signals = self.recent_user_conversation_signals(Some(&proj_id), 8);
+        let user_signals = self.recent_user_conversation_signals_since(
+            Some(&proj_id),
+            8,
+            Some(closed.created_at.as_str()),
+        );
         let user_signal_block = if user_signals.is_empty() {
             String::new()
         } else {
             format!(
-                "\n\n[本项目近期用户会话信号（观察用户关注点、不关注点与高频纠偏）]\n{}",
+                "\n\n[本任务期用户会话信号（观察用户关注点、不关注点与高频纠偏）]\n{}",
                 user_signals.join("\n")
             )
         };
@@ -213,22 +217,21 @@ impl KernelRuntime {
                 erp_friction_signals.join("\n")
             )
         };
-        let host_resource_block = self
-            .record_periodic_host_resource_summary("memory_agent_patrol")
-            .map(|summary_text| {
-                format!(
-                    "\n\n[本机资源状态与任务期 Agent 占用变化估算（已自动归档至 ~/.humanagent/memory/host-resource-summary.md）]\n{summary_text}"
-                )
-            })
-            .unwrap_or_default();
+        let readonly_scope_block = if closed.delivery_outcome
+            == Some(ha_types::DeliveryOutcome::InvestigatedOnly)
+        {
+            "\n\n[本次闭环范围] 原任务交付类型为只读调研（investigated_only），未修改源码或运行态服务；请跳过代码库漂移扫描与本地 daemon HTTP 探测，仅评估是否存在高价值长期记忆或工作流摩擦。"
+        } else {
+            ""
+        };
         let freshness_check_clause = if ha_types::is_global_project(&proj_id) {
             "2. 全局总控处理中心记忆更新核查：对照现有 `global_memory` 与 `user_preference`，逐项检查「全局总控处理中心节点」的定位与职责、跨项目协作规范、工作区/多机环境拓扑及用户长期偏好是否有新增、变更或过时条目需要更新；仅当确有真实增量或纠偏时调用 `memory.propose_approval`（并写明更新/替代点），无变化则不重复提交；"
         } else {
             "2. 项目记忆与全局总控记忆更新核查：对照现有 `project_memory`（本项目定位、唯一 owner、架构边界与核心流程）以及 `global_memory` / `user_preference`（跨项目通用原则、用户长期偏好与全局协作/拓扑变化），检查是否有需要新增、更新或替代过时条目的内容；仅当确有真实增量或纠偏时调用 `memory.propose_approval`，无变化则不重复提交；"
         };
         let audit_directive = format!(
-            "[任务结案触发 · 独立记忆与 ERP 流程演进审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 7 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n{freshness_check_clause}\n3. ERP 流程与 Skill 进化优化（让 Agent 执行不用猜、流程更顺）：结合上方「ERP 流程摩擦与执行错误信号」、任务执行轨迹与现有 Skill（`internal-collaboration-ticket`、`ceo-explicit-routing`、`concurrent-dag-scheduling`、`internal-tools` 及项目 `.agents/skills/`），检查各角色（CEO / 显式 / 隐式 / Worker / Reviewer）在本次执行中哪些环节做错了、猜错了、反复试错或因流程文档不清导致卡顿；若发现可消除猜测、理顺状态流转或补齐明确选项的具体流程改进，调用 `memory.propose_approval(scope=\"erp_skill\", targetSkill=\"<目标 Skill 名>\", title=\"...\", content=\"...\")` 提交至记忆审批中心（用户批准后，内核将自动更新该 Skill 文档并归档至 `memory/erp-improvements.md`，下次执行立即生效）；\n4. 第一宝贵资产优先筛选（Ontology + 用户记忆习惯画像 + 重点防复发规则）：对照现有记忆与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) 重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n5. 本机资源占用变化巡检：结合上方「本机资源状态与任务期 Agent 占用变化估算」，简明总结任务运行期间本机 CPU、GPU 与内存（Agent RSS / 整机内存）的占用变化与是否存在异常峰值/限流；常规数值仅写入巡检结论与 `host-resource-summary.md`，不要作为日常流水提交到 `memory.propose_approval`，仅当发现持续性资源瓶颈或需要调整低功耗/并发策略的长期规律时再提议；\n6. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则、ERP Skill 改进或真实记忆更新，不要调用 `memory.propose_approval`；\n7. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、ERP 执行摩擦与 Skill 优化提案、本机 CPU/GPU/内存占用变化估算以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
-            closed.title, closed.task_id, outcome, summary, erp_friction_block, user_signal_block, host_resource_block, memory_agent_key
+            "[任务结案触发 · 独立记忆与 ERP 流程演进审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 6 项扫描：\n1. 语义与架构审计：若本次任务修改了源码或交付契约，核对改动是否符合项目架构、唯一 owner 与语义不变量；若仅做只读调研则跳过代码漂移全量重扫；\n{freshness_check_clause}\n3. ERP 流程与 Skill 进化优化（让 Agent 执行不用猜、流程更顺）：结合上方「ERP 流程摩擦与执行错误信号」、任务执行轨迹与现有 Skill（`internal-collaboration-ticket`、`ceo-explicit-routing`、`concurrent-dag-scheduling`、`internal-tools` 及项目 `.agents/skills/`），检查各角色（CEO / 显式 / 隐式 / Worker / Reviewer）在本次执行中哪些环节做错了、猜错了、反复试错或因流程文档不清导致卡顿；若发现可消除猜测、理顺状态流转或补齐明确选项的具体流程改进，调用 `memory.propose_approval(scope=\"erp_skill\", targetSkill=\"<目标 Skill 名>\", title=\"...\", content=\"...\")` 提交至记忆审批中心（用户批准后，内核将自动更新该 Skill 文档并归档至 `memory/erp-improvements.md`，下次执行立即生效）；\n4. 第一宝贵资产优先筛选（Ontology + 用户记忆习惯画像 + 重点防复发规则）：对照现有记忆与上方本任务期用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) 重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n5. 零过程流水账与无关探测禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要、宿主机 CPU/GPU/内存/磁盘遥测或探测本机 daemon HTTP 接口。若无法抽象为长期可复用的共有行为规则、ERP Skill 改进或真实记忆更新，不要调用 `memory.propose_approval`；\n6. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、ERP 执行摩擦与 Skill 优化提案以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            closed.title, closed.task_id, outcome, summary, erp_friction_block, user_signal_block, readonly_scope_block, memory_agent_key
         );
         let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: memory_agent_key.clone(),
@@ -373,10 +376,9 @@ impl KernelRuntime {
             return None;
         }
         let soul = Self::read_capped_md(&self.soul_md_path(), 4000);
-        let mut user = Self::read_capped_md(&self.user_md_path(), 4000).or_else(|| {
-            let legacy = self.memory_target_file(&MemoryTargetScope::UserPreference, None);
-            Self::read_capped_md(&legacy, 4000)
-        });
+        // Never fall back to `user-preferences.md` (which stores Memory Agent screening rules);
+        // only explicit `USER.md` and `proactive-preferences.md` belong in Explicit/CEO prompts.
+        let mut user = Self::read_capped_md(&self.user_md_path(), 4000);
         let proactive_path = self
             .config
             .data_root
@@ -485,6 +487,38 @@ impl KernelRuntime {
             .map(|(group, entries)| json!({ "group": group, "items": entries }))
             .collect();
         json!({ "items": items_json, "grouped": grouped })
+    }
+
+    /// Lightweight count-only pending memory summary (`summaryOnly=true`) for sidebar badges (`<300 B`).
+    pub fn list_pending_memories_summary(&self, project_id: Option<&str>) -> Value {
+        let mut by_project: BTreeMap<String, usize> = BTreeMap::new();
+        let mut global_count = 0usize;
+        let mut total = 0usize;
+        for m in self.list_active_memories(project_id) {
+            if m.approved
+                || !ha_operators::fsm::is_memory_approval_op_enabled(
+                    m.status,
+                    ha_operators::fsm::MemoryApprovalOp::HumanApprove,
+                )
+            {
+                continue;
+            }
+            total += 1;
+            if m.scope == ha_types::MemoryTargetScope::ProjectMemory {
+                if let Some(pid) = m.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    *by_project.entry(pid.to_string()).or_insert(0) += 1;
+                    continue;
+                }
+            }
+            global_count += 1;
+        }
+        json!({
+            "ok": true,
+            "summaryOnly": true,
+            "total": total,
+            "globalTotal": global_count,
+            "byProject": by_project,
+        })
     }
 
     pub fn revise_pending_memory(

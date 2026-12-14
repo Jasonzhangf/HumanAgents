@@ -3,6 +3,8 @@
 /// Single source of truth shared between `build.rs` (compile-time `.md` compilation) and
 /// `ha-config` runtime queries.
 
+use routecodex_v3_fsm::try_select;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptBlock {
     Core,
@@ -54,17 +56,17 @@ pub const PROMPT_TOOL_CATEGORY_TABLE: &[ToolCategoryPromptLink] = &[
     },
     ToolCategoryPromptLink {
         category: PromptToolCategory::AgentEscalation,
-        tool_summary: "ask.agent, comm.send, comm.inbox, permission.request",
+        tool_summary: "ask.agent, swarm.send (comm.send), swarm.list (board.read), swarm.read (task.inspect), permission.request, turn.end",
         linked_items: &["user_relation_isolated", "problem_leaf"],
     },
     ToolCategoryPromptLink {
         category: PromptToolCategory::TicketBoardManage,
-        tool_summary: "ticket.*, bug.*, board.read, scope.status, task.inspect, task.close, approval.*, inbox.*",
+        tool_summary: "swarm.list (board.read, scope.status), swarm.read (task.inspect, checkpoint.read), ticket.*, bug.*, task.accept, task.reject, task.close, approval.*, inbox.*",
         linked_items: &["ticket_manage_issuer", "board_triage_issuer"],
     },
     ToolCategoryPromptLink {
         category: PromptToolCategory::SubagentOrchestration,
-        tool_summary: "task.create(subagentRole=...), task.inspect, task.update, task.resume, approval.approve, approval.reject",
+        tool_summary: "swarm.spawn (task.create), swarm.send (comm.send), swarm.list (board.read), swarm.read (task.inspect), plan.update, task.accept, task.reject, approval.approve, approval.reject",
         linked_items: &["ticket_execute_implicit", "board_monitor_implicit", "problem_implicit"],
     },
     ToolCategoryPromptLink {
@@ -79,7 +81,7 @@ pub const PROMPT_TOOL_CATEGORY_TABLE: &[ToolCategoryPromptLink] = &[
     },
     ToolCategoryPromptLink {
         category: PromptToolCategory::ReviewAuditOps,
-        tool_summary: "review.write_report, turn.end",
+        tool_summary: "review.write_report, swarm.list, swarm.read, turn.end",
         linked_items: &["role_reviewer"],
     },
 ];
@@ -99,7 +101,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "core_identity",
         block: PromptBlock::Core,
         rel_path: "prompts/items/core_identity.md",
-        summary: "精简系统身份、主线原则与技能路由入口",
+        summary: "精简系统身份、Project Center 混合看板协作、按需释放 Runtime 与技能路由入口",
     },
     PromptItemDef {
         id: "tools_intel_read",
@@ -129,31 +131,31 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "board_triage_issuer",
         block: PromptBlock::Board,
         rel_path: "prompts/items/board_triage_issuer.md",
-        summary: "显式/CEO 的 Board 巡检、Priority Inbox 与单次收口",
+        summary: "显式/CEO 的 Project Center Board 巡检、Priority Inbox 与零轮询单次收口",
     },
     PromptItemDef {
         id: "board_monitor_implicit",
         block: PromptBlock::Board,
         rel_path: "prompts/items/board_monitor_implicit.md",
-        summary: "隐式编排者的子任务监控、回收与 inbox 处理",
+        summary: "隐式 Leader 的事件唤醒、按 ID 引用看板证据与按需释放 Runtime",
     },
     PromptItemDef {
         id: "problem_explicit_ceo",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_explicit_ceo.md",
-        summary: "显式/CEO 遇障自主裁决、失败重派与禁止甩锅人类",
+        summary: "显式/CEO 遇障自主裁决、失败重派、禁伪造审批与交接释放 Runtime",
     },
     PromptItemDef {
         id: "problem_implicit",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_implicit.md",
-        summary: "隐式编排者遇障重试、2 轮打回熔断与禁止静默停等",
+        summary: "隐式 Leader 遇障重试、2 轮审查熔断接管与零等待释放 Runtime",
     },
     PromptItemDef {
         id: "problem_leaf",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_leaf.md",
-        summary: "子 Agent 遇阻停止并用 ask.agent 如实上报",
+        summary: "叶子角色遇阻停止、如实上报并立即释放 Runtime",
     },
     PromptItemDef {
         id: "user_relation_explicit_ceo",
@@ -177,13 +179,13 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_explicit",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_explicit.md",
-        summary: "项目显式 Agent 意图翻译、巡检归属与通道回复",
+        summary: "项目显式 Manager：用户接口、单次交接 Implicit、完整交付与通道回复",
     },
     PromptItemDef {
         id: "role_implicit",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_implicit.md",
-        summary: "隐式编排者 Plan->Parallel Execute->2-Gate Review 闭环",
+        summary: "隐式执行 Leader：增量构图、无冲突自包含派发、同侪直交与版本绑定终审",
     },
     PromptItemDef {
         id: "role_memory",
@@ -207,19 +209,19 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_planner",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_planner.md",
-        summary: "只读 Planner 机械级文件蓝图契约",
+        summary: "按需只读 Planner：无文件冲突机械蓝图与增量构图建议",
     },
     PromptItemDef {
         id: "role_worker",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_worker.md",
-        summary: "叶子 Worker 严格机械执行与交付回执",
+        summary: "叶子 Worker：严格机械执行、直交 Reviewer 与打回直修闭环",
     },
     PromptItemDef {
         id: "role_reviewer",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_reviewer.md",
-        summary: "独立只读 Reviewer 双门禁审查与 .md 报告",
+        summary: "独立只读 Reviewer：四维唯一性检查、.md 报告与 2 轮熔断直交闭环",
     },
 ];
 
@@ -287,7 +289,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     },
     PromptRoleSpec {
         role_id: "implicit",
-        title: "Implicit Orchestrator",
+        title: "Implicit Execution Leader",
         compiled_filename: "implicit.md",
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
@@ -471,8 +473,34 @@ pub const SKILL_ROLE_VARIANT_TABLE: &[SkillRoleVariantRule] = &[
 /// Pure table lookup returning the role-scoped `routed_skills` list declared in
 /// `PROMPT_ROLE_COMPOSITION_TABLE`.
 pub fn routed_skills_for_role(role_id: &str) -> Option<&'static [&'static str]> {
-    PROMPT_ROLE_COMPOSITION_TABLE
-        .iter()
-        .find(|r| r.role_id == role_id)
+    select_prompt_role(PROMPT_ROLE_COMPOSITION_TABLE, role_id)
+        .expect("PROMPT_ROLE_COMPOSITION_TABLE must not contain ambiguous role keys")
         .map(|r| r.routed_skills)
+}
+
+fn select_prompt_role<'a>(
+    rows: &'a [PromptRoleSpec],
+    role_id: &str,
+) -> Result<Option<&'a PromptRoleSpec>, &'static str> {
+    try_select(rows, |r| r.role_id == role_id)
+}
+
+#[cfg(test)]
+mod routecodex_selection_tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_prompt_role_match_is_rejected() {
+        let role = PROMPT_ROLE_COMPOSITION_TABLE[0];
+        let duplicate_roles = [role, role];
+
+        assert!(matches!(
+            select_prompt_role(&duplicate_roles, role.role_id),
+            Err("TABLE_RULE_AMBIGUOUS")
+        ));
+        assert!(matches!(
+            select_prompt_role(&[role], "__missing_role__"),
+            Ok(None)
+        ));
+    }
 }

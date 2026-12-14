@@ -9,6 +9,7 @@
  */
 
 import { hydrateShellGrammarFromSchema } from './shell-tool.js';
+import { hydrateProviderDefaultsFromBackend } from './provider-kind-table.js';
 
 export function findOpEntry(entity, opName) {
   const ops = entity?.availableOperations;
@@ -110,6 +111,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: false,
+    modelSwitchable: false,
   },
   queued: {
     dot: '<span class="step-dot"></span>',
@@ -131,6 +133,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: false,
+    modelSwitchable: false,
   },
   created: {
     dot: '<span class="step-dot"></span>',
@@ -152,6 +155,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: false,
+    modelSwitchable: true,
   },
   waiting: {
     dot: '<span class="step-dot"></span>',
@@ -175,6 +179,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: true,
     reopenable: false,
     terminal: false,
+    modelSwitchable: true,
   },
   blocked: {
     dot: '<span class="step-dot fail"></span>',
@@ -198,6 +203,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: true,
     reopenable: false,
     terminal: false,
+    modelSwitchable: true,
   },
   ready_for_review: {
     dot: '<span class="step-dot ok"></span>',
@@ -219,6 +225,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: false,
+    modelSwitchable: false,
   },
   succeeded: {
     dot: '<span class="step-dot ok"></span>',
@@ -240,6 +247,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: true,
+    modelSwitchable: true,
   },
   failed: {
     dot: '<span class="step-dot fail"></span>',
@@ -261,6 +269,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: true,
     terminal: true,
+    modelSwitchable: true,
   },
   stopped: {
     dot: '<span class="step-dot"></span>',
@@ -282,6 +291,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: true,
     terminal: true,
+    modelSwitchable: true,
   },
 });
 
@@ -344,16 +354,43 @@ export function classifyApprovalItemKind(item) {
 
 // @table:ui object=RoleScope kind=role_visibility_meta module=ui
 export const ROLE_VISIBILITY_META = Object.freeze({
-  ceo:      { canSeeForeignProjects: true,  canRouteCrossProject: true,  crossProjectCoordPolicy: 'unrestricted' },
-  explicit: { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'resource_conflict_or_explicit_user_request_only' },
-  implicit: { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
-  memory:   { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
-  patrol:   { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
-  auditor:  { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+  ceo:      { canSeeForeignProjects: true,  canRouteCrossProject: true,  canQueryForeignProjectScope: true,  crossProjectCoordPolicy: 'unrestricted' },
+  explicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'resource_conflict_or_explicit_user_request_only' },
+  implicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
+  memory:   { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
+  patrol:   { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
+  auditor:  { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
 });
 
 export function lookupRoleVisibilityMeta(role) {
-  return ROLE_VISIBILITY_META[String(role || '').toLowerCase()] || ROLE_VISIBILITY_META.implicit;
+  const key = String(role || '').toLowerCase();
+  return liveSchemaTables.roleVisibility[key] || ROLE_VISIBILITY_META[key] || ROLE_VISIBILITY_META.implicit;
+}
+
+export function isCrossProjectScopeAgent(agent) {
+  if (typeof agent?.canQueryForeignProjectScope === 'boolean') {
+    return agent.canQueryForeignProjectScope;
+  }
+  if (typeof agent?.canSeeForeignProjects === 'boolean') {
+    return agent.canSeeForeignProjects;
+  }
+  const meta = lookupRoleVisibilityMeta(agent?.role);
+  return Boolean(meta.canQueryForeignProjectScope ?? meta.canSeeForeignProjects);
+}
+
+/**
+ * Single authoritative Design query scope projection consumer.
+ * Consumes backend-projected `agent.designQueryProjectId` when present; otherwise
+ * falls back to backend-hydrated `roleVisibility` scope metadata.
+ */
+export function resolveDesignQueryScope(agent, fallbackProjectId = '') {
+  if (typeof agent?.designQueryProjectId === 'string') {
+    return agent.designQueryProjectId;
+  }
+  if (isCrossProjectScopeAgent(agent)) {
+    return '';
+  }
+  return String(fallbackProjectId || '');
 }
 
 export function isTaskActiveRun(taskOrStatus) {
@@ -378,6 +415,13 @@ export function isTaskWaitingOrBlocked(taskOrStatus) {
 
 export function isTaskReopenable(taskOrStatus) {
   return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.reopenable);
+}
+
+export function canSwitchTaskModel(task) {
+  if (!task || task.archived || task.stage === 'closed' || task.runtimeStatus === 'live') return false;
+  const op = findOpEntry(task, 'switch_model');
+  if (op) return Boolean(op.enabled);
+  return Boolean(TASK_STATUS_META[statusOf(task)]?.modelSwitchable);
 }
 
 export function resolveTaskCardStatusClass(taskOrStatus) {
@@ -461,6 +505,7 @@ const liveSchemaTables = {
   ticketStatuses: { ...TICKET_STATUS_META },
   designStatuses: { ...DESIGN_STATUS_META },
   memoryStatuses: { ...MEMORY_STATUS_META },
+  roleVisibility: { ...ROLE_VISIBILITY_META },
   sliceContracts: {},
 };
 
@@ -483,11 +528,15 @@ export function hydrateUiSchemaFromBackend(schema) {
   mergeMap(liveSchemaTables.ticketStatuses, schema.ticketStatuses);
   mergeMap(liveSchemaTables.designStatuses, schema.designStatuses);
   mergeMap(liveSchemaTables.memoryStatuses, schema.memoryStatuses);
+  mergeMap(liveSchemaTables.roleVisibility, schema.roleVisibility);
   if (schema.sliceContracts && typeof schema.sliceContracts === 'object') {
     liveSchemaTables.sliceContracts = { ...schema.sliceContracts };
   }
   if (schema.shellGrammar) {
     hydrateShellGrammarFromSchema(schema.shellGrammar);
+  }
+  if (schema.providerDefaults) {
+    hydrateProviderDefaultsFromBackend(schema.providerDefaults);
   }
   liveSchemaTables.hydrated = true;
   return true;

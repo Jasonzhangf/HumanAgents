@@ -118,7 +118,7 @@ export function createRuntimeSyncController({
       const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
       const [chatRes, queueRes] = await Promise.all([
         (needsChat && loadSpec.fetchChatHistory)
-          ? apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null)
+          ? apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null)
           : Promise.resolve(null),
         needsQueue
           ? apiClient.getChatQueue(guard.agentKey).catch(() => null)
@@ -126,6 +126,14 @@ export function createRuntimeSyncController({
       ]);
       if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
       if (chatRes && !chatRes.aborted && !chatRes.unchanged) {
+        if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
+        const prevMeta = state.chatHistoryMetaByAgent.get(guard.agentKey) || {};
+        state.chatHistoryMetaByAgent.set(guard.agentKey, {
+          ...prevMeta,
+          hasMoreBefore: Boolean(chatRes.hasMoreBefore),
+          oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
+          sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
+        });
         const res = commitUiStateDelta(state, 'chat_delta', {
           messages: chatRes.messages || [],
           tasks: chatRes.tasks || [],
@@ -253,6 +261,7 @@ export function createRuntimeSyncController({
         if (patched.length > 0 || (snapRes?.ok && !snapRes.unchanged)) {
           const res = commitUiStateDelta(state, 'task_patch', {
             tasks: patched,
+            ...(Array.isArray(snapRes?.activeIntakes) ? { activeIntakes: snapRes.activeIntakes } : {}),
             projection: snapRes?.projection || null,
             tasksVersion: Math.max(maxVer, Number(snapRes?.tasksVersion || 0)),
           });
@@ -264,6 +273,7 @@ export function createRuntimeSyncController({
         if (snapRes?.ok && !snapRes.unchanged) {
           const res = commitUiStateDelta(state, 'state_snapshot', {
             activeTasks: snapRes.activeTasks || [],
+            activeIntakes: Array.isArray(snapRes.activeIntakes) ? snapRes.activeIntakes : [],
             projection: snapRes.projection || null,
             tasksVersion: Number(snapRes.tasksVersion || 0),
           });
@@ -282,7 +292,7 @@ export function createRuntimeSyncController({
 
       const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
       if (loadSpec.fetchChatHistory && guard.agentKey) {
-        const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null);
+        const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null);
         if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
         if (chatRes && !chatRes.aborted) {
           if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
@@ -291,6 +301,7 @@ export function createRuntimeSyncController({
             ...prevMeta,
             hasMoreBefore: Boolean(chatRes.hasMoreBefore),
             oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
+            sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
           });
           if (!chatRes.unchanged) {
             const res = commitUiStateDelta(state, 'chat_delta', {
@@ -376,8 +387,9 @@ export function createRuntimeSyncController({
       backgroundShardsTimer = null;
       if (!isNavGuardCurrent(state, guard)) return;
 
+      const needInitialProviders = !Array.isArray(state.providers) || state.providers.length === 0;
       void Promise.all([
-        apiClient.getRuntimeStatus().catch(() => null),
+        needInitialProviders ? apiClient.getRuntimeStatus().catch(() => null) : Promise.resolve(null),
         apiClient.getProviders().catch(() => null),
       ]).then(([rtStatusRes, providersRes]) => {
         if (!isNavGuardCurrent(state, guard)) return;
@@ -416,20 +428,29 @@ export function createRuntimeSyncController({
       });
 
       void Promise.all([
-        apiClient.getMemoryPending().catch(() => null),
+        apiClient.getMemoryPending({ summaryOnly: true }).catch(() => null),
         nodePool.discoverNodes().catch(() => []),
       ]).then(([memPendingRes, clusterNodes]) => {
         if (!isNavGuardCurrent(state, guard)) return;
         if (memPendingRes?.aborted) return;
-        const memItems = Array.isArray(memPendingRes?.items)
-          ? memPendingRes.items
-          : (Array.isArray(memPendingRes?.grouped) ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
-        const defaultGlobalProjId = state.globalProjects?.[0]?.id || 'global';
         const memByProj = new Map();
         let globalMemCount = 0;
-        for (const item of memItems) {
-          if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
-          else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
+        if (memPendingRes?.summaryOnly) {
+          globalMemCount = Number(memPendingRes.globalTotal || 0);
+          const rawByProj = memPendingRes.byProject && typeof memPendingRes.byProject === 'object' ? memPendingRes.byProject : {};
+          for (const [pid, cnt] of Object.entries(rawByProj)) {
+            const n = Number(cnt || 0);
+            if (pid && n > 0) memByProj.set(pid, n);
+          }
+        } else {
+          const memItems = Array.isArray(memPendingRes?.items)
+            ? memPendingRes.items
+            : (Array.isArray(memPendingRes?.grouped) ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
+          const defaultGlobalProjId = state.globalProjects?.[0]?.id || 'global';
+          for (const item of memItems) {
+            if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
+            else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
+          }
         }
         commitUiStateDelta(state, 'background_meta', {
           clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [],
@@ -499,6 +520,14 @@ export function createRuntimeSyncController({
       },
       refresh_chat: ({ kind, parsed }) => {
         const evAgent = String(parsed?.data?.agentKey || '').trim();
+        if (
+          parsed?.data?.rollbackBeforeSeq
+          || parsed?.data?.cleared
+          || parsed?.data?.newSession
+          || parsed?.data?.isCompactionSummary
+        ) {
+          apiClient.invalidateChatCache?.(evAgent || state.agentKey || null);
+        }
         if (!evAgent || !state.agentKey || evAgent === state.agentKey) {
           pendingSseNeedsChat = true;
           scheduleFastChatFlush(100);
@@ -517,7 +546,16 @@ export function createRuntimeSyncController({
         pendingSseNeedsChatQueue = true;
         scheduleFastChatFlush(120);
       },
-      refresh_active_module: () => {
+      refresh_active_module: ({ parsed }) => {
+        const evProj = String(parsed?.data?.projectId || '').trim();
+        const activeProj = state.projId || 'global';
+        if (!(state.dirtyProjectCenterIds instanceof Set)) {
+          state.dirtyProjectCenterIds = new Set();
+        }
+        state.dirtyProjectCenterIds.add(evProj || activeProj);
+        if (evProj && evProj !== activeProj) {
+          return;
+        }
         pendingSseNeedsActiveSlice = true;
         pendingSseNeedsActiveModule = true;
         scheduleSseDeltaFlush(300);
@@ -573,7 +611,7 @@ export function createRuntimeSyncController({
       const now = Date.now();
       if (now - lastSseAuthProbeAt >= 10_000) {
         lastSseAuthProbeAt = now;
-        void apiClient.getRuntimeStatus().catch(() => {});
+        void apiClient.getHealth().catch(() => {});
       }
     };
   }
@@ -608,7 +646,7 @@ export function createRuntimeSyncController({
         [wsRes, chatRes, queueRes, liveRes, snapRes] = await Promise.all([
           apiClient.getWorkspaces(),
           loadSpec.fetchChatHistory
-            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null)
+            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null)
             : Promise.resolve(null),
           loadSpec.fetchChatHistory
             ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null)
@@ -630,7 +668,7 @@ export function createRuntimeSyncController({
         fetchedAgentKey = state.agentKey || null;
         [chatRes, queueRes, liveRes, snapRes] = await Promise.all([
           loadSpec.fetchChatHistory && fetchedAgentKey
-            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null)
+            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null)
             : Promise.resolve(null),
           loadSpec.fetchChatHistory && fetchedAgentKey
             ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null)
@@ -683,6 +721,7 @@ export function createRuntimeSyncController({
       commitUiStateDelta(state, 'liveness_sync', { liveness: liveRes, projection, tasksVersion });
       const snapCommit = commitUiStateDelta(state, 'state_snapshot', {
         activeTasks: Array.isArray(snapRes.activeTasks) ? snapRes.activeTasks : [],
+        activeIntakes: Array.isArray(snapRes.activeIntakes) ? snapRes.activeIntakes : [],
         projection,
         tasksVersion,
       });
@@ -695,6 +734,7 @@ export function createRuntimeSyncController({
             ...prevMeta,
             hasMoreBefore: Boolean(chatRes.hasMoreBefore),
             oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
+            sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
           });
         }
         commitUiStateDelta(state, 'chat_delta', { messages: chatRes.messages || [], tasks: chatRes.tasks || [] });

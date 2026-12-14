@@ -14,14 +14,56 @@ import { isLiveSessionStatus } from './status-selector.js';
 import { deriveScopedTasks } from './ui-state-dag.js';
 
 export const TAB_PANEL_KINDS = Object.freeze([
+  'overview',
   'board',
-  'tickets',
+  'members',
+  'graph',
   'design',
-  'inbox',
-  'patrol',
   'bugs',
+  'tickets',
+  'patrol',
   'browser',
+  'inbox',
 ]);
+
+/**
+ * @table:ui object=UiProjectCenterTab kind=project_center_tabs module=ui_route_table
+ * Authoritative ordered Project Center tabs; hydrated live from `/api/system/ui-schema` (`projectCenterTabs`).
+ * Space-aware layout shows every tab that fits in the available header width and only moves
+ * genuinely overflowing tabs into `More` (with `isMobile` fallback when unmeasured).
+ */
+export const PROJECT_CENTER_TAB_TABLE = Object.freeze([
+  Object.freeze({ id: 'overview', label: 'Overview', group: 'primary', mobilePrimary: true, default: true }),
+  Object.freeze({ id: 'board', label: 'Board', group: 'primary', mobilePrimary: true, default: false }),
+  Object.freeze({ id: 'members', label: 'Members', group: 'primary', mobilePrimary: true, default: false }),
+  Object.freeze({ id: 'graph', label: 'Graph', group: 'primary', mobilePrimary: true, default: false }),
+  Object.freeze({ id: 'design', label: 'Design', group: 'secondary', mobilePrimary: false, default: false }),
+  Object.freeze({ id: 'bugs', label: 'Bugs', group: 'secondary', mobilePrimary: false, default: false }),
+  Object.freeze({ id: 'tickets', label: 'Tickets', group: 'secondary', mobilePrimary: false, default: false }),
+  Object.freeze({ id: 'patrol', label: 'Patrol', group: 'secondary', mobilePrimary: false, default: false }),
+  Object.freeze({ id: 'browser', label: 'Browser', group: 'secondary', mobilePrimary: false, default: false }),
+]);
+
+export const PROJECT_CENTER_TAB_LAYOUT_TABLE = Object.freeze({
+  desktop_full: Object.freeze({
+    layout: 'desktop_full',
+    collapseSecondary: false,
+    measureOverflow: false,
+    showMoreMenu: false,
+  }),
+  overflow_more: Object.freeze({
+    layout: 'overflow_more',
+    collapseSecondary: false,
+    measureOverflow: true,
+    showMoreMenu: true,
+  }),
+  mobile_more: Object.freeze({
+    layout: 'mobile_more',
+    collapseSecondary: true,
+    measureOverflow: false,
+    showMoreMenu: true,
+  }),
+});
 
 export const OVERVIEW_VIEW_MODES = Object.freeze([
   'global-dashboard',
@@ -51,22 +93,26 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
   select_project: Object.freeze({
     viewMode: 'agent',
     clearPanel: false,
-    defaultPanel: 'board',
+    defaultPanel: 'overview',
     clearHistoryScope: true,
     keepSelectedTask: false,
     stickBottom: false,
     resetDebugSelection: true,
     clearRemoteNode: true,
+    resetCenterScope: true,
+    mobilePane: 'center',
   }),
   select_remote_project: Object.freeze({
     viewMode: 'agent',
     clearPanel: false,
-    defaultPanel: 'board',
+    defaultPanel: 'overview',
     clearHistoryScope: true,
     keepSelectedTask: false,
     stickBottom: false,
     resetDebugSelection: true,
     clearRemoteNode: false,
+    resetCenterScope: true,
+    mobilePane: 'center',
   }),
   select_remote_agent: Object.freeze({
     viewMode: 'agent',
@@ -127,6 +173,17 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     keepSelectedTask: false,
     stickBottom: false,
     resetDebugSelection: false,
+    mobilePane: 'center',
+  }),
+  switch_center_tab: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: false,
+    clearHistoryScope: false,
+    keepSelectedTask: true,
+    stickBottom: false,
+    resetDebugSelection: false,
+    preserveNavEpoch: true,
+    mobilePane: 'center',
   }),
   switch_overview: Object.freeze({
     viewMode: null,
@@ -157,7 +214,12 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
   const prevNodeId = stateObj.activeNodeId || null;
   const prevAgentKey = stateObj.agentKey || null;
   const prevProjId = stateObj.projId || null;
-  stateObj.navEpoch = Number(stateObj.navEpoch || 0) + 1;
+  if (rule.preserveNavEpoch) {
+    stateObj.panelEpoch = Number(stateObj.panelEpoch || 0) + 1;
+  } else {
+    stateObj.navEpoch = Number(stateObj.navEpoch || 0) + 1;
+    stateObj.panelEpoch = Number(stateObj.panelEpoch || 0) + 1;
+  }
 
   if (payload.nodeId !== undefined) {
     stateObj.activeNodeId = payload.nodeId || null;
@@ -176,10 +238,27 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
 
   if (rule.clearPanel) {
     stateObj.activePanel = null;
+    if ('projectCenterExpanded' in stateObj) stateObj.projectCenterExpanded = false;
+    if ('mobileActivePane' in stateObj) stateObj.mobileActivePane = 'session';
   } else if (payload.panelKind !== undefined) {
     stateObj.activePanel = payload.panelKind || null;
   } else if (rule.defaultPanel) {
     stateObj.activePanel = rule.defaultPanel;
+  }
+
+  if (payload.rootTaskId !== undefined) {
+    stateObj.projectCenterRootTaskId = payload.rootTaskId || null;
+  } else if (rule.resetCenterScope) {
+    stateObj.projectCenterRootTaskId = null;
+    if ('projectCenterExpanded' in stateObj) stateObj.projectCenterExpanded = false;
+  }
+  if (payload.mobilePane !== undefined) {
+    stateObj.mobileActivePane = payload.mobilePane;
+  } else if (rule.mobilePane && 'mobileActivePane' in stateObj) {
+    stateObj.mobileActivePane = rule.mobilePane;
+  }
+  if ('mobileMoreMenuOpen' in stateObj) {
+    stateObj.mobileMoreMenuOpen = false;
   }
 
   if (payload.historyScope !== undefined) {
@@ -234,12 +313,22 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     }
   }
 
+  if (nodeChanged || projChanged || agentChanged) {
+    stateObj.rerunFromSeq = null;
+    if ('rerunSeq' in stateObj) stateObj.rerunSeq = null;
+    stateObj.rerunAgentKey = '';
+    stateObj.rerunImages = [];
+    if ('pendingRerunSeq' in stateObj) stateObj.pendingRerunSeq = null;
+    if ('pendingRerunAgentKey' in stateObj) stateObj.pendingRerunAgentKey = '';
+  }
+
   // Isolate node-scoped & project/agent-scoped transient state immediately so slow-network latency
   // never leaves previous node/project data visible on screen.
   if (nodeChanged) {
     stateObj.messages = [];
     stateObj.tasks = [];
     stateObj.allTasks = [];
+    stateObj.activeIntakes = [];
     stateObj.queuedPrompts = [];
     stateObj.activeDesignId = null;
     stateObj.pendingIntakeStartedAt = null;
@@ -255,6 +344,9 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     }
     if (projChanged) {
       stateObj.activeDesignId = null;
+      if ('projectCenterRootTaskId' in stateObj && payload.rootTaskId === undefined) {
+        stateObj.projectCenterRootTaskId = null;
+      }
       if (stateObj.selectedBugIds instanceof Set) stateObj.selectedBugIds.clear();
       if (stateObj.activePanel === 'board') {
         stateObj.boardClearedOnSwitch = true;
@@ -279,39 +371,69 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
 export function captureNavGuard(stateObj, extra = {}) {
   return Object.freeze({
     navEpoch: Number(stateObj?.navEpoch || 0),
+    panelEpoch: Number(stateObj?.panelEpoch || 0),
     activeNodeId: stateObj?.activeNodeId || null,
     projId: extra.projId !== undefined ? (extra.projId || null) : (stateObj?.projId || null),
     agentKey: extra.agentKey !== undefined ? (extra.agentKey || null) : (stateObj?.agentKey || null),
     viewMode: extra.viewMode !== undefined ? (extra.viewMode || null) : (stateObj?.viewMode || null),
     activePanel: extra.activePanel !== undefined ? (extra.activePanel || null) : (stateObj?.activePanel || null),
+    rootTaskId: extra.rootTaskId !== undefined ? (extra.rootTaskId || null) : (stateObj?.projectCenterRootTaskId || null),
   });
 }
 
 /**
  * Pure generation fencing check after `await` completes: rejects any late slow-network response
- * whose navigation epoch, node, project, agent, viewMode, or panel has since moved on.
+ * whose navigation epoch, panel epoch, node, project, agent, viewMode, or panel has since moved on.
  */
 export function isNavGuardCurrent(stateObj, guard, {
   checkEpoch = true,
+  checkPanelEpoch = false,
   checkNode = true,
   checkProject = false,
   checkAgent = false,
   checkViewMode = false,
   checkPanel = false,
+  checkRootTask = false,
 } = {}) {
   if (!stateObj || !guard) return false;
   if (checkEpoch && Number(stateObj.navEpoch || 0) !== guard.navEpoch) return false;
+  if (checkPanelEpoch && Number(stateObj.panelEpoch || 0) !== guard.panelEpoch) return false;
   if (checkNode && (stateObj.activeNodeId || null) !== guard.activeNodeId) return false;
   if (checkProject && (stateObj.projId || null) !== guard.projId) return false;
   if (checkAgent && (stateObj.agentKey || null) !== guard.agentKey) return false;
   if (checkViewMode && (stateObj.viewMode || null) !== guard.viewMode) return false;
   if (checkPanel && (stateObj.activePanel || null) !== guard.activePanel) return false;
+  if (checkRootTask && (stateObj.projectCenterRootTaskId || null) !== guard.rootTaskId) return false;
   return true;
+}
+
+export const UI_AGENT_ROLE_SURFACE_TABLE = Object.freeze({
+  ceo: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
+  explicit: Object.freeze({ interactiveComposer: true, userFacingSession: true }),
+  auditor: Object.freeze({ interactiveComposer: true, userFacingSession: false }),
+  implicit: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
+  memory: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
+  patrol: Object.freeze({ interactiveComposer: false, userFacingSession: false }),
+});
+
+const OVERVIEW_VIEW_MODE_SET = new Set(OVERVIEW_VIEW_MODES);
+const TAB_PANEL_KIND_SET = new Set(TAB_PANEL_KINDS);
+
+function lookupAgentRoleSurface(agentRole) {
+  const key = String(agentRole || '').toLowerCase();
+  if (!key) return { hasRole: false, interactiveComposer: false, userFacingSession: false };
+  const row = UI_AGENT_ROLE_SURFACE_TABLE[key] || UI_AGENT_ROLE_SURFACE_TABLE.implicit;
+  return {
+    hasRole: true,
+    interactiveComposer: Boolean(row.interactiveComposer),
+    userFacingSession: Boolean(row.userFacingSession),
+  };
 }
 
 /**
  * @table:ui object=UiViewShell kind=ui_view_shell module=ui_route_table
- * Pure table resolving which top-level shell regions are visible for `(viewMode, activePanel, agentRole)`.
+ * Pure table resolving which top-level shell regions are visible for
+ * `(viewMode, activePanel, agentRole, isMobile, mobilePane, centerExpanded)`.
  */
 export const UI_VIEW_SHELL_TABLE = Object.freeze({
   overview: Object.freeze({
@@ -319,14 +441,79 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showOverview: true,
     showTabPanel: false,
     showAgentSession: false,
+    showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: false,
   }),
-  tab_panel: Object.freeze({
-    shell: 'tab_panel',
+  split_pane_interactive: Object.freeze({
+    shell: 'split_pane',
+    showOverview: false,
+    showTabPanel: true,
+    showAgentSession: true,
+    showSplitResizer: true,
+    showComposer: true,
+    showReadonlyBar: false,
+  }),
+  split_pane_readonly: Object.freeze({
+    shell: 'split_pane',
+    showOverview: false,
+    showTabPanel: true,
+    showAgentSession: true,
+    showSplitResizer: true,
+    showComposer: false,
+    showReadonlyBar: true,
+  }),
+  split_pane_unselected: Object.freeze({
+    shell: 'split_pane',
+    showOverview: false,
+    showTabPanel: true,
+    showAgentSession: true,
+    showSplitResizer: true,
+    showComposer: false,
+    showReadonlyBar: false,
+  }),
+  tab_panel_expanded: Object.freeze({
+    shell: 'tab_panel_expanded',
     showOverview: false,
     showTabPanel: true,
     showAgentSession: false,
+    showSplitResizer: false,
+    showComposer: false,
+    showReadonlyBar: false,
+  }),
+  mobile_center: Object.freeze({
+    shell: 'mobile_center',
+    showOverview: false,
+    showTabPanel: true,
+    showAgentSession: false,
+    showSplitResizer: false,
+    showComposer: false,
+    showReadonlyBar: false,
+  }),
+  mobile_session_interactive: Object.freeze({
+    shell: 'mobile_session',
+    showOverview: false,
+    showTabPanel: false,
+    showAgentSession: true,
+    showSplitResizer: false,
+    showComposer: true,
+    showReadonlyBar: false,
+  }),
+  mobile_session_readonly: Object.freeze({
+    shell: 'mobile_session',
+    showOverview: false,
+    showTabPanel: false,
+    showAgentSession: true,
+    showSplitResizer: false,
+    showComposer: false,
+    showReadonlyBar: true,
+  }),
+  mobile_session_unselected: Object.freeze({
+    shell: 'mobile_session',
+    showOverview: false,
+    showTabPanel: false,
+    showAgentSession: true,
+    showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: false,
   }),
@@ -335,6 +522,7 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showOverview: false,
     showTabPanel: false,
     showAgentSession: true,
+    showSplitResizer: false,
     showComposer: true,
     showReadonlyBar: false,
   }),
@@ -343,6 +531,7 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showOverview: false,
     showTabPanel: false,
     showAgentSession: true,
+    showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: true,
   }),
@@ -351,26 +540,29 @@ export const UI_VIEW_SHELL_TABLE = Object.freeze({
     showOverview: false,
     showTabPanel: false,
     showAgentSession: true,
+    showSplitResizer: false,
     showComposer: false,
     showReadonlyBar: false,
   }),
 });
 
-export function resolveUiViewShell({ viewMode = 'agent', activePanel = null, agentRole = '' } = {}) {
-  if (OVERVIEW_VIEW_MODES.includes(viewMode)) {
+export function resolveUiViewShell({
+  viewMode = 'agent',
+  activePanel = null,
+  agentRole = '',
+} = {}) {
+  if (OVERVIEW_VIEW_MODE_SET.has(viewMode)) {
     return { ...UI_VIEW_SHELL_TABLE.overview };
   }
-  if (activePanel && TAB_PANEL_KINDS.includes(activePanel)) {
-    return { ...UI_VIEW_SHELL_TABLE.tab_panel };
+  const roleSurface = lookupAgentRoleSurface(agentRole);
+  const suffix = !roleSurface.hasRole
+    ? 'unselected'
+    : (roleSurface.interactiveComposer ? 'interactive' : 'readonly');
+  const isTabPanel = Boolean(activePanel && activePanel !== 'session' && TAB_PANEL_KIND_SET.has(activePanel));
+  if (isTabPanel) {
+    return { ...UI_VIEW_SHELL_TABLE.tab_panel_expanded };
   }
-  const canInput = agentRole === 'ceo' || agentRole === 'explicit' || agentRole === 'auditor';
-  if (canInput) {
-    return { ...UI_VIEW_SHELL_TABLE.agent_session_interactive };
-  }
-  if (agentRole) {
-    return { ...UI_VIEW_SHELL_TABLE.agent_session_readonly };
-  }
-  return { ...UI_VIEW_SHELL_TABLE.agent_session_unselected };
+  return { ...UI_VIEW_SHELL_TABLE[`agent_session_${suffix}`] };
 }
 
 /**
@@ -445,7 +637,7 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: true,
-    showOnlyDelegatedInLiveZone: true,
+    showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: true,
     allowEnterOwnRootTask: false,
     showHumanApprovalCards: true,
@@ -484,10 +676,10 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
  */
 export function resolveSessionSurface({ agentRole = '', hasFocusedTask = false } = {}) {
   if (hasFocusedTask) return UI_SESSION_SURFACE_TABLE.focused_task_session;
-  if (agentRole === 'ceo' || agentRole === 'explicit') {
-    return UI_SESSION_SURFACE_TABLE.user_facing_session;
-  }
-  return UI_SESSION_SURFACE_TABLE.implicit_overview_session;
+  const roleSurface = lookupAgentRoleSurface(agentRole);
+  return roleSurface.userFacingSession
+    ? UI_SESSION_SURFACE_TABLE.user_facing_session
+    : UI_SESSION_SURFACE_TABLE.implicit_overview_session;
 }
 
 /**
@@ -519,14 +711,17 @@ export function shouldShowExplicitRootCrumb({ explicitKey = '', currentAgentKey 
  */
 export const LIVE_ZONE_FOLD_TABLE = Object.freeze({
   has_waiting_approval: Object.freeze({ defaultOpen: true }),
+  has_active_intake: Object.freeze({ defaultOpen: true }),
   narrow_running_only: Object.freeze({ defaultOpen: false }),
   wide_running_only: Object.freeze({ defaultOpen: true }),
 });
 
-export function resolveLiveZoneDefaultOpen({ waitingCount = 0, isNarrow = false } = {}) {
-  if (waitingCount > 0) return LIVE_ZONE_FOLD_TABLE.has_waiting_approval.defaultOpen;
-  if (isNarrow) return LIVE_ZONE_FOLD_TABLE.narrow_running_only.defaultOpen;
-  return LIVE_ZONE_FOLD_TABLE.wide_running_only.defaultOpen;
+export function resolveLiveZoneDefaultOpen({ waitingCount = 0, intakeCount = 0, isNarrow = false } = {}) {
+  if (Number(waitingCount || 0) > 0) return LIVE_ZONE_FOLD_TABLE.has_waiting_approval.defaultOpen;
+  if (Number(intakeCount || 0) > 0) return LIVE_ZONE_FOLD_TABLE.has_active_intake.defaultOpen;
+  return isNarrow
+    ? LIVE_ZONE_FOLD_TABLE.narrow_running_only.defaultOpen
+    : LIVE_ZONE_FOLD_TABLE.wide_running_only.defaultOpen;
 }
 
 /**
@@ -570,7 +765,7 @@ export const UI_MODULE_LOAD_TABLE = Object.freeze({
     includeCompletedSlice: false,
   }),
   board: Object.freeze({
-    fetchChatHistory: false,
+    fetchChatHistory: true,
     taskStatusGroup: 'active',
     taskLimit: 150,
     includeCompletedSlice: true,
@@ -583,7 +778,7 @@ export const UI_MODULE_LOAD_TABLE = Object.freeze({
     includeCompletedSlice: false,
   }),
   tab_panel: Object.freeze({
-    fetchChatHistory: false,
+    fetchChatHistory: true,
     taskStatusGroup: 'active',
     taskLimit: 120,
     includeCompletedSlice: false,
@@ -591,9 +786,9 @@ export const UI_MODULE_LOAD_TABLE = Object.freeze({
 });
 
 export function resolveActiveModuleLoadSpec({ viewMode = 'agent', activePanel = null } = {}) {
-  if (OVERVIEW_VIEW_MODES.includes(viewMode)) return UI_MODULE_LOAD_TABLE.overview;
+  if (OVERVIEW_VIEW_MODE_SET.has(viewMode)) return UI_MODULE_LOAD_TABLE.overview;
   if (activePanel === 'board') return UI_MODULE_LOAD_TABLE.board;
-  if (activePanel && TAB_PANEL_KINDS.includes(activePanel)) return UI_MODULE_LOAD_TABLE.tab_panel;
+  if (activePanel && TAB_PANEL_KIND_SET.has(activePanel)) return UI_MODULE_LOAD_TABLE.tab_panel;
   return UI_MODULE_LOAD_TABLE.session;
 }
 
@@ -612,6 +807,7 @@ export const SSE_DELTA_ACTION_TABLE = Object.freeze({
   'task.reopened': 'patch_task',
   'task.stopped': 'patch_task',
   'task.closed': 'patch_task',
+  'task.model_switched': 'patch_task',
   'task.retry': 'patch_task',
   'task.escalation': 'patch_task',
   'task.stalled': 'patch_task',
@@ -620,6 +816,7 @@ export const SSE_DELTA_ACTION_TABLE = Object.freeze({
   'task.child_abnormal': 'patch_task',
   'task.review_wakeup': 'patch_task',
   'timer.fired': 'patch_task',
+  'intake.updated': 'patch_task',
   'model.text': 'refresh_live_journal',
   'tool.started': 'refresh_live_journal',
   'tool.completed': 'refresh_live_journal',
@@ -627,6 +824,7 @@ export const SSE_DELTA_ACTION_TABLE = Object.freeze({
   'comm.message': 'refresh_chat',
   'qqbot.inbound': 'refresh_chat',
   'chat.queue.updated': 'refresh_chat_queue',
+  'swarm.board_message': 'refresh_active_module',
   'approval.audit.started': 'refresh_active_module',
   'approval.audit.completed': 'refresh_active_module',
   'dag.reevaluated': 'refresh_active_module',
@@ -673,25 +871,168 @@ const liveSseRouteTables = {
   hydrated: false,
   deltaActions: { ...SSE_DELTA_ACTION_TABLE },
   windowEvents: { ...SSE_WINDOW_EVENT_TABLE },
+  projectCenterTabs: [...PROJECT_CENTER_TAB_TABLE],
+  memberBusinessStatuses: null,
+  memberRuntimeStatuses: null,
 };
 
-export function hydrateUiRoutesFromBackend(schema) {
-  if (!schema || !Array.isArray(schema.runtimeEvents)) return false;
-  const nextDelta = { ...SSE_DELTA_ACTION_TABLE };
-  const nextWin = { ...SSE_WINDOW_EVENT_TABLE };
-  for (const row of schema.runtimeEvents) {
-    if (!row || typeof row.event !== 'string') continue;
-    if (typeof row.uiDeltaAction === 'string' && row.uiDeltaAction) {
-      nextDelta[row.event] = row.uiDeltaAction;
+export function getProjectCenterTabs() {
+  return liveSseRouteTables.projectCenterTabs;
+}
+
+export function getMemberStatusSchemas() {
+  return {
+    memberBusinessStatuses: liveSseRouteTables.memberBusinessStatuses,
+    memberRuntimeStatuses: liveSseRouteTables.memberRuntimeStatuses,
+  };
+}
+
+export function resolveProjectCenterTabBar({
+  isMobile = false,
+  activePanel = 'overview',
+  tabs = null,
+  availableWidth = null,
+  tabWidths = null,
+  moreBtnWidth = 68,
+  dividerWidth = 7,
+  tabGap = 3,
+} = {}) {
+  const orderedTabs = Array.isArray(tabs) && tabs.length > 0 ? tabs : getProjectCenterTabs();
+  const hasMeasurement = typeof availableWidth === 'number'
+    && Number.isFinite(availableWidth)
+    && availableWidth > 0
+    && Boolean(tabWidths && typeof tabWidths === 'object');
+
+  let allFit = false;
+  let totalWidth = 0;
+  if (hasMeasurement) {
+    let prevGroup = null;
+    for (let i = 0; i < orderedTabs.length; i++) {
+      const t = orderedTabs[i];
+      const w = Math.ceil(Number(tabWidths[t.id] || 64));
+      const grp = t.group === 'secondary' ? 'secondary' : 'primary';
+      if (i > 0) {
+        totalWidth += tabGap;
+        if (prevGroup === 'primary' && grp === 'secondary') {
+          totalWidth += dividerWidth + tabGap;
+        }
+      }
+      totalWidth += w;
+      prevGroup = grp;
     }
-    if (typeof row.uiWindowEvent === 'string' && row.uiWindowEvent) {
-      nextWin[row.event] = row.uiWindowEvent;
+    allFit = totalWidth <= availableWidth;
+  }
+
+  const planKey = hasMeasurement
+    ? (allFit ? 'desktop_full' : 'overflow_more')
+    : (isMobile ? 'mobile_more' : 'desktop_full');
+  const plan = PROJECT_CENTER_TAB_LAYOUT_TABLE[planKey];
+
+  if (plan.measureOverflow) {
+    const budget = Math.max(0, availableWidth - moreBtnWidth - tabGap);
+    const visibleTabs = [];
+    const moreTabs = [];
+    let used = 0;
+    let prevGroup = null;
+    let overflowed = false;
+    for (let i = 0; i < orderedTabs.length; i++) {
+      const t = orderedTabs[i];
+      const w = Math.ceil(Number(tabWidths[t.id] || 64));
+      const grp = t.group === 'secondary' ? 'secondary' : 'primary';
+      let extra = 0;
+      if (visibleTabs.length > 0) {
+        extra += tabGap;
+        if (prevGroup === 'primary' && grp === 'secondary') {
+          extra += dividerWidth + tabGap;
+        }
+      }
+      if (!overflowed && (visibleTabs.length === 0 || used + extra + w <= budget)) {
+        visibleTabs.push(t);
+        used += extra + w;
+        prevGroup = grp;
+      } else {
+        overflowed = true;
+        moreTabs.push(t);
+      }
+    }
+    const activeMore = moreTabs.find((t) => t.id === activePanel) || null;
+    return {
+      layout: plan.layout,
+      showMoreMenu: moreTabs.length > 0,
+      visibleTabs,
+      moreTabs,
+      activeInMore: Boolean(activeMore),
+      activeMoreLabel: activeMore?.label || '',
+    };
+  }
+
+  if (!plan.collapseSecondary) {
+    return {
+      layout: plan.layout,
+      showMoreMenu: false,
+      visibleTabs: orderedTabs,
+      moreTabs: [],
+      activeInMore: false,
+      activeMoreLabel: '',
+    };
+  }
+  const visibleTabs = orderedTabs.filter((t) => Boolean(t?.mobilePrimary || t?.group === 'primary'));
+  const moreTabs = orderedTabs.filter((t) => !(t?.mobilePrimary || t?.group === 'primary'));
+  const activeMore = moreTabs.find((t) => t.id === activePanel) || null;
+  return {
+    layout: plan.layout,
+    showMoreMenu: moreTabs.length > 0,
+    visibleTabs,
+    moreTabs,
+    activeInMore: Boolean(activeMore),
+    activeMoreLabel: activeMore?.label || '',
+  };
+}
+
+export function hydrateUiRoutesFromBackend(schema) {
+  if (!schema || typeof schema !== 'object') return false;
+  let hydratedAny = false;
+  if (Array.isArray(schema.runtimeEvents)) {
+    const nextDelta = { ...SSE_DELTA_ACTION_TABLE };
+    const nextWin = { ...SSE_WINDOW_EVENT_TABLE };
+    for (const row of schema.runtimeEvents) {
+      if (!row || typeof row.event !== 'string') continue;
+      if (typeof row.uiDeltaAction === 'string' && row.uiDeltaAction) {
+        nextDelta[row.event] = row.uiDeltaAction;
+      }
+      if (typeof row.uiWindowEvent === 'string' && row.uiWindowEvent) {
+        nextWin[row.event] = row.uiWindowEvent;
+      }
+    }
+    liveSseRouteTables.deltaActions = nextDelta;
+    liveSseRouteTables.windowEvents = nextWin;
+    hydratedAny = true;
+  }
+  if (Array.isArray(schema.projectCenterTabs) && schema.projectCenterTabs.length > 0) {
+    const normalized = schema.projectCenterTabs
+      .filter((t) => t && typeof t.id === 'string' && TAB_PANEL_KINDS.includes(t.id))
+      .map((t) => Object.freeze({
+        id: t.id,
+        label: String(t.label || t.id),
+        group: t.group === 'secondary' ? 'secondary' : 'primary',
+        mobilePrimary: t.mobilePrimary !== undefined ? Boolean(t.mobilePrimary) : (t.group !== 'secondary'),
+        default: Boolean(t.default),
+      }));
+    if (normalized.length > 0) {
+      liveSseRouteTables.projectCenterTabs = normalized;
+      hydratedAny = true;
     }
   }
-  liveSseRouteTables.deltaActions = nextDelta;
-  liveSseRouteTables.windowEvents = nextWin;
-  liveSseRouteTables.hydrated = true;
-  return true;
+  if (schema.memberBusinessStatuses && typeof schema.memberBusinessStatuses === 'object') {
+    liveSseRouteTables.memberBusinessStatuses = schema.memberBusinessStatuses;
+    hydratedAny = true;
+  }
+  if (schema.memberRuntimeStatuses && typeof schema.memberRuntimeStatuses === 'object') {
+    liveSseRouteTables.memberRuntimeStatuses = schema.memberRuntimeStatuses;
+    hydratedAny = true;
+  }
+  if (hydratedAny) liveSseRouteTables.hydrated = true;
+  return hydratedAny;
 }
 
 export function resolveSseDeltaAction(eventKind) {
@@ -706,29 +1047,26 @@ export function resolveSseWindowEvent(eventKind) {
  * @table:ui object=UiSessionScroll kind=ui_session_scroll_policy module=ui_route_table
  * Single declarative policy for Session scroll anchoring. First matching row wins.
  */
-export const SESSION_SCROLL_POLICY_TABLE = Object.freeze([
-  Object.freeze({
+export const SESSION_SCROLL_POLICY_TABLE = Object.freeze({
+  enter_session: Object.freeze({
     id: 'enter_session',
-    when: Object.freeze({ enteredNewSession: true }),
     setAnchor: false,
     clearAnchor: true,
     followBottom: true,
   }),
-  Object.freeze({
+  live_ended_following: Object.freeze({
     id: 'live_ended_following',
-    when: Object.freeze({ enteredNewSession: false, liveEnded: true, sticky: true }),
     setAnchor: true,
     clearAnchor: false,
     followBottom: false,
   }),
-  Object.freeze({
+  default: Object.freeze({
     id: 'default',
-    when: Object.freeze({}),
     setAnchor: false,
     clearAnchor: false,
     followBottom: false,
   }),
-]);
+});
 
 /** Ordered DOM lookup table for the summary start: spoken conclusion first, then task card. */
 export const SESSION_SUMMARY_ANCHOR_SELECTORS = Object.freeze([
@@ -740,10 +1078,9 @@ export const SESSION_SUMMARY_ANCHOR_SELECTORS = Object.freeze([
 export const SESSION_SUMMARY_ANCHOR_WAIT_MS = 8000;
 
 export function resolveSessionScrollIntent({ enteredNewSession = false, endedLiveCount = 0, sticky = true } = {}) {
-  const facts = { enteredNewSession: Boolean(enteredNewSession), liveEnded: endedLiveCount > 0, sticky: Boolean(sticky) };
-  return SESSION_SCROLL_POLICY_TABLE.find((row) =>
-    Object.entries(row.when).every(([k, v]) => facts[k] === v),
-  );
+  if (enteredNewSession) return SESSION_SCROLL_POLICY_TABLE.enter_session;
+  if (endedLiveCount > 0 && sticky) return SESSION_SCROLL_POLICY_TABLE.live_ended_following;
+  return SESSION_SCROLL_POLICY_TABLE.default;
 }
 
 const resolveWorkspaceLabel = (ws, proj) => ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');

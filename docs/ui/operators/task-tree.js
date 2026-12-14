@@ -31,7 +31,269 @@ const ROLE_SUFFIX_LABELS = {
   reviewer: '独立 Reviewer',
   auditor: '深度审计 Auditor',
   ceo: 'CEO',
+  worker: '执行 Worker',
+  planner: '规划 Planner',
+  patrol: '巡检 Patrol',
 };
+
+// @table:ui object=MemberRole kind=member_role_meta module=ui
+export const MEMBER_ROLE_META = Object.freeze({
+  ceo:      Object.freeze({ label: 'CEO 总控',      shortLabel: 'CEO',      group: 'management', badgeCls: 'pc-role-mgmt' }),
+  explicit: Object.freeze({ label: '项目经理 (Explicit)', shortLabel: 'Explicit', group: 'management', badgeCls: 'pc-role-mgmt' }),
+  implicit: Object.freeze({ label: '执行负责人 (Leader)', shortLabel: 'Leader',   group: 'management', badgeCls: 'pc-role-leader' }),
+  worker:   Object.freeze({ label: '执行成员 (Worker)',   shortLabel: 'Worker',   group: 'execution',  badgeCls: 'pc-role-exec' }),
+  planner:  Object.freeze({ label: '规划成员 (Planner)',  shortLabel: 'Planner',  group: 'execution',  badgeCls: 'pc-role-exec' }),
+  reviewer: Object.freeze({ label: '独立审查 (Reviewer)', shortLabel: 'Reviewer', group: 'execution',  badgeCls: 'pc-role-review' }),
+  patrol:   Object.freeze({ label: '巡检成员 (Patrol)',   shortLabel: 'Patrol',   group: 'execution',  badgeCls: 'pc-role-exec' }),
+  auditor:  Object.freeze({ label: '深度审计 (Auditor)',  shortLabel: 'Auditor',  group: 'execution',  badgeCls: 'pc-role-review' }),
+  memory:   Object.freeze({ label: '记忆整理 (Memory)',   shortLabel: 'Memory',   group: 'execution',  badgeCls: 'pc-role-exec' }),
+});
+
+// @table:ui object=MemberBusinessStatus kind=member_business_status_meta module=ui
+export const MEMBER_BUSINESS_STATUS_META = Object.freeze({
+  executing:          Object.freeze({ label: '执行中',   badgeCls: 'pc-biz-executing',  healthyWhenReleased: false, isBlocked: false, isDone: false, isError: false }),
+  waiting_dependency: Object.freeze({ label: '等待依赖', badgeCls: 'pc-biz-waiting',    healthyWhenReleased: true,  isBlocked: true,  isDone: false, isError: false }),
+  submitted:          Object.freeze({ label: '已提交',   badgeCls: 'pc-biz-submitted',  healthyWhenReleased: true,  isBlocked: false, isDone: false, isError: false }),
+  pending_review:     Object.freeze({ label: '待审查',   badgeCls: 'pc-biz-review',     healthyWhenReleased: true,  isBlocked: false, isDone: false, isError: false }),
+  completed:          Object.freeze({ label: '已完成',   badgeCls: 'pc-biz-completed',  healthyWhenReleased: true,  isBlocked: false, isDone: true,  isError: false }),
+  idle:               Object.freeze({ label: '空闲',     badgeCls: 'pc-biz-idle',       healthyWhenReleased: true,  isBlocked: false, isDone: false, isError: false }),
+  failed:             Object.freeze({ label: '异常',     badgeCls: 'pc-biz-failed',     healthyWhenReleased: false, isBlocked: true,  isDone: false, isError: true  }),
+});
+
+// @table:ui object=MemberRuntimeStatus kind=member_runtime_status_meta module=ui
+export const MEMBER_RUNTIME_STATUS_META = Object.freeze({
+  running:     Object.freeze({ label: '运行中', badgeCls: 'pc-rt-running',     isAlive: true,  isOnDemandRest: false, isOffline: false }),
+  not_started: Object.freeze({ label: '未启动', badgeCls: 'pc-rt-not-started', isAlive: false, isOnDemandRest: true,  isOffline: false }),
+  released:    Object.freeze({ label: '已释放', badgeCls: 'pc-rt-released',    isAlive: false, isOnDemandRest: true,  isOffline: false }),
+  offline:     Object.freeze({ label: '失联',   badgeCls: 'pc-rt-offline',     isAlive: false, isOnDemandRest: false, isOffline: true  }),
+});
+
+// @table:ui object=DeliveryOutcome kind=delivery_outcome_meta module=ui
+export const DELIVERY_OUTCOME_META = Object.freeze({
+  verified_delivered:      Object.freeze({ label: '已验收交付', badgeCls: 'pc-deliv-verified' }),
+  executed_pending_review: Object.freeze({ label: '已执行待审查', badgeCls: 'pc-deliv-review' }),
+  plan_proposed:           Object.freeze({ label: '已提交方案', badgeCls: 'pc-deliv-info' }),
+  investigated_only:       Object.freeze({ label: '已完成调研', badgeCls: 'pc-deliv-info' }),
+  handed_off:              Object.freeze({ label: '已移交',     badgeCls: 'pc-deliv-info' }),
+  rejected:                Object.freeze({ label: '审查打回',   badgeCls: 'pc-deliv-rejected' }),
+});
+
+// @table:ui object=ActivityKind kind=activity_kind_label_meta module=ui
+export const ACTIVITY_KIND_LABEL_META = Object.freeze({
+  'task.created':     '创建任务',
+  'task.queued':      '进入执行队列',
+  'task.started':     '开始执行',
+  'task.progress':    '更新进展',
+  'task.checkpoint':  '提交检查点',
+  'task.waiting':     '等待确认或依赖',
+  'task.blocked':     '任务受阻',
+  'task.handoff':     '交接协作',
+  'task.review':      '独立审查',
+  'task.completed':   '完成交付',
+  'task.succeeded':   '验收完成',
+  'task.failed':      '执行失败',
+  'task.stopped':     '任务已停止',
+  'review.report':    '提交审查报告',
+  'peer.handoff':     '成员直接交接',
+});
+
+export function formatRoleLabel(role, short = false) {
+  const key = String(role || '').trim().toLowerCase();
+  const row = MEMBER_ROLE_META[key];
+  if (row) return short ? row.shortLabel : row.label;
+  return key ? key : '成员';
+}
+
+export function resolveMemberBusinessStatusMeta(status, schemaOverride = null) {
+  const key = String(status || '').trim().toLowerCase();
+  const override = schemaOverride && typeof schemaOverride === 'object' ? schemaOverride[key] : null;
+  const base = MEMBER_BUSINESS_STATUS_META[key];
+  if (base || override) {
+    return {
+      label: override?.label || base?.label || key,
+      badgeCls: override?.badgeCls || base?.badgeCls || 'pc-biz-idle',
+      healthyWhenReleased: Boolean(base?.healthyWhenReleased),
+      isBlocked: Boolean(base?.isBlocked),
+      isDone: Boolean(base?.isDone),
+      isError: Boolean(base?.isError),
+      key,
+    };
+  }
+  return {
+    label: key ? `未知 (${key})` : '空闲',
+    badgeCls: 'pc-biz-idle',
+    healthyWhenReleased: true,
+    isBlocked: false,
+    isDone: false,
+    isError: false,
+    key: key || 'idle',
+  };
+}
+
+export function resolveMemberRuntimeStatusMeta(status, schemaOverride = null) {
+  const key = String(status || '').trim().toLowerCase();
+  const override = schemaOverride && typeof schemaOverride === 'object' ? schemaOverride[key] : null;
+  const base = MEMBER_RUNTIME_STATUS_META[key];
+  if (base || override) {
+    return {
+      label: override?.label || base?.label || key,
+      badgeCls: override?.badgeCls || base?.badgeCls || 'pc-rt-not-started',
+      isAlive: Boolean(base?.isAlive),
+      isOnDemandRest: Boolean(base?.isOnDemandRest),
+      isOffline: Boolean(base?.isOffline),
+      key,
+    };
+  }
+  return {
+    label: key ? `未知 (${key})` : '未启动',
+    badgeCls: 'pc-rt-not-started',
+    isAlive: false,
+    isOnDemandRest: true,
+    isOffline: false,
+    key: key || 'not_started',
+  };
+}
+
+export function resolveDeliveryOutcomeMeta(outcome) {
+  const key = String(outcome || '').trim().toLowerCase();
+  if (!key) return null;
+  const row = DELIVERY_OUTCOME_META[key];
+  if (row) return { ...row, key };
+  return { label: key, badgeCls: 'pc-deliv-info', key };
+}
+
+export function formatActivityKindLabel(entry) {
+  if (!entry || typeof entry !== 'object') return '动态更新';
+  const explicitLabel = String(entry.label || '').trim();
+  if (explicitLabel) return explicitLabel;
+  const kind = String(entry.kind || '').trim().toLowerCase();
+  return ACTIVITY_KIND_LABEL_META[kind] || '进展更新';
+}
+
+export function isHealthyOnDemandRuntime(businessStatus, runtimeStatus) {
+  const biz = resolveMemberBusinessStatusMeta(businessStatus);
+  const rt = resolveMemberRuntimeStatusMeta(runtimeStatus);
+  return Boolean(biz.healthyWhenReleased && rt.isOnDemandRest && !rt.isOffline && !biz.isError);
+}
+
+export function renderDualStatusBadgesHtml(businessStatus, runtimeStatus, opts = {}) {
+  const biz = resolveMemberBusinessStatusMeta(businessStatus, opts.businessSchema);
+  const rt = resolveMemberRuntimeStatusMeta(runtimeStatus, opts.runtimeSchema);
+  const healthyRest = isHealthyOnDemandRuntime(businessStatus, runtimeStatus);
+  const compact = Boolean(opts.compact);
+  const bizBadge = `<span class="pc-status-badge pc-biz-badge ${esc(biz.badgeCls)}" data-business-status="${esc(biz.key)}" title="业务状态：${esc(biz.label)}">${compact ? '' : '<span class="pc-badge-prefix">业务</span>'}${esc(biz.label)}</span>`;
+  const rtBadge = `<span class="pc-status-badge pc-rt-badge ${esc(rt.badgeCls)}" data-runtime-status="${esc(rt.key)}" title="运行态：${esc(rt.label)}${healthyRest ? '（按需释放，状态正常）' : ''}">${compact ? '' : '<span class="pc-badge-prefix">运行</span>'}${esc(rt.label)}</span>`;
+  const healthHint = (!compact && opts.showHealthHint && healthyRest)
+    ? '<span class="pc-status-badge pc-health-ok-badge" data-runtime-health="healthy_on_demand" title="等待依赖/已提交/已完成时释放运行实例属于正常节能状态">按需正常</span>'
+    : '';
+  return `<span class="pc-dual-status-group">${bizBadge}${rtBadge}${healthHint}</span>`;
+}
+
+export function ensureProjectCenterViewStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById('ha-project-center-views-style')) return;
+  const style = document.createElement('style');
+  style.id = 'ha-project-center-views-style';
+  style.textContent = `
+.pc-view-shell{display:flex;flex-direction:column;gap:12px;padding:2px 0 18px;}
+.pc-view-shell[data-pc-board-shell="1"]{flex:1 1 0;min-height:0;height:100%;padding:0;gap:8px;overflow:hidden;}
+.pc-board-leader-select{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.pc-scope-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 10px;border-radius:9px;background:var(--surface-2,#1c1c1f);border:1px solid var(--divider,rgba(255,255,255,0.08));}
+.pc-scope-title-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}
+.pc-scope-title{font-size:13.5px;font-weight:600;color:var(--text,#f2f2f3);}
+.pc-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 0;}
+.pc-filter-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.pc-pill-btn{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;border:1px solid var(--divider,rgba(255,255,255,0.12));background:var(--surface,#141416);color:var(--muted,#8e8e93);font-size:12px;cursor:pointer;}
+.pc-pill-btn:hover{color:var(--text,#f2f2f3);border-color:rgba(255,255,255,0.24);}
+.pc-pill-btn.active{background:rgba(255,255,255,0.12);color:var(--text,#f2f2f3);border-color:rgba(255,255,255,0.3);font-weight:600;}
+.pc-pill-count{font-size:11px;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,0.08);color:inherit;}
+.pc-mode-switch{display:inline-flex;align-items:center;border:1px solid var(--divider,rgba(255,255,255,0.12));border-radius:8px;overflow:hidden;background:var(--surface,#141416);flex-shrink:0;}
+.pc-mode-btn{padding:4px 10px;border:0;background:transparent;color:var(--muted,#8e8e93);font-size:12px;cursor:pointer;white-space:nowrap;}
+.pc-mode-btn.active{background:rgba(255,255,255,0.12);color:var(--text,#f2f2f3);font-weight:600;}
+.pc-kanban-grid{flex:1 1 0;min-height:0;display:grid;grid-template-columns:repeat(4,minmax(220px,1fr));gap:10px;align-items:stretch;overflow-x:auto;overflow-y:hidden;padding-bottom:4px;}
+.pc-kanban-col{display:flex;flex-direction:column;gap:8px;min-height:0;height:100%;max-height:100%;padding:9px 10px;border-radius:10px;background:var(--surface,#141416);border:1px solid var(--divider,rgba(255,255,255,0.08));overflow:hidden;}
+.pc-kanban-col-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--divider,rgba(255,255,255,0.08));font-size:12.5px;font-weight:600;flex-shrink:0;}
+.pc-kanban-col-body{flex:1 1 0;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px;}
+.pc-view-shell[data-pc-board-shell="1"] .pc-table-wrap,
+.pc-view-shell[data-pc-board-shell="1"] .swarm-board-panel{flex:1 1 0;min-height:0;overflow:auto;}
+@media (max-width:680px){
+  .pc-view-shell[data-pc-board-shell="1"]{height:auto;overflow:visible;}
+  .pc-kanban-grid{grid-template-columns:1fr;overflow:visible;flex:0 0 auto;}
+  .pc-kanban-col{height:auto;max-height:none;min-height:110px;}
+  .pc-kanban-col-body{flex:0 0 auto;overflow-y:visible;}
+}
+.pc-kanban-card{display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:8px;background:var(--surface-2,#1c1c1f);border:1px solid var(--divider,rgba(255,255,255,0.09));cursor:pointer;transition:border-color 120ms ease;}
+.pc-kanban-card:hover{border-color:rgba(255,255,255,0.28);}
+.pc-kanban-card.is-dead-producer{border-color:rgba(239,68,68,0.55);}
+.pc-kanban-card-title{font-size:12.5px;font-weight:600;color:var(--text,#f2f2f3);line-height:1.35;word-break:break-word;}
+.pc-kanban-card-meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px;color:var(--muted,#8e8e93);}
+.pc-kanban-card-progress{font-size:11.5px;color:#d4d4d8;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+.pc-kanban-card-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px solid rgba(255,255,255,0.05);}
+.pc-table-wrap{overflow-x:auto;border-radius:10px;border:1px solid var(--divider,rgba(255,255,255,0.08));background:var(--surface,#141416);}
+.pc-list-table{width:100%;border-collapse:collapse;font-size:12px;}
+.pc-list-table th{text-align:left;padding:9px 10px;font-size:11.5px;font-weight:600;color:var(--muted,#8e8e93);border-bottom:1px solid var(--divider,rgba(255,255,255,0.1));white-space:nowrap;}
+.pc-list-table td{padding:9px 10px;border-bottom:1px solid rgba(255,255,255,0.05);vertical-align:top;color:var(--text,#f2f2f3);}
+.pc-list-row{cursor:pointer;}
+.pc-list-row:hover td{background:rgba(255,255,255,0.04);}
+.pc-dual-status-group{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;}
+.pc-status-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;font-size:11px;line-height:1.35;border:1px solid transparent;white-space:nowrap;}
+.pc-badge-prefix{opacity:0.72;font-size:10px;}
+.pc-biz-executing{background:rgba(34,197,94,0.15);color:#86efac;border-color:rgba(34,197,94,0.38);}
+.pc-biz-waiting{background:rgba(245,158,11,0.14);color:#fcd34d;border-color:rgba(245,158,11,0.38);}
+.pc-biz-submitted,.pc-biz-review{background:rgba(168,85,247,0.15);color:#d8b4fe;border-color:rgba(168,85,247,0.38);}
+.pc-biz-completed{background:rgba(16,185,129,0.14);color:#6ee7b7;border-color:rgba(16,185,129,0.35);}
+.pc-biz-idle{background:rgba(148,163,184,0.12);color:#cbd5e1;border-color:rgba(148,163,184,0.28);}
+.pc-biz-failed{background:rgba(239,68,68,0.16);color:#fca5a5;border-color:rgba(239,68,68,0.45);}
+.pc-rt-running{background:rgba(34,197,94,0.12);color:#4ade80;border-color:rgba(34,197,94,0.32);}
+.pc-rt-not-started,.pc-rt-released{background:rgba(148,163,184,0.1);color:#a1a1aa;border-color:rgba(148,163,184,0.26);}
+.pc-rt-offline{background:rgba(239,68,68,0.16);color:#f87171;border-color:rgba(239,68,68,0.45);}
+.pc-health-ok-badge{background:rgba(16,185,129,0.1);color:#6ee7b7;border-color:rgba(16,185,129,0.28);}
+.pc-deliv-verified{background:rgba(34,197,94,0.14);color:#86efac;border-color:rgba(34,197,94,0.35);}
+.pc-deliv-review{background:rgba(168,85,247,0.15);color:#d8b4fe;border-color:rgba(168,85,247,0.38);}
+.pc-deliv-info{background:rgba(148,163,184,0.12);color:#cbd5e1;border-color:rgba(148,163,184,0.28);}
+.pc-deliv-rejected{background:rgba(239,68,68,0.16);color:#fca5a5;border-color:rgba(239,68,68,0.45);}
+.pc-members-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;}
+.pc-member-card{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;background:var(--surface,#141416);border:1px solid var(--divider,rgba(255,255,255,0.09));}
+.pc-member-card.is-offline,.pc-member-card.is-failed{border-color:rgba(239,68,68,0.45);}
+.pc-member-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;}
+.pc-member-metrics{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--muted,#8e8e93);}
+.pc-member-metric{padding:3px 8px;border-radius:6px;background:var(--surface-2,#1c1c1f);color:var(--text,#f2f2f3);}
+.pc-scope-chips{display:flex;align-items:center;gap:4px;flex-wrap:wrap;}
+.pc-scope-chip{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;padding:1px 6px;border-radius:5px;background:rgba(255,255,255,0.06);color:#d4d4d8;border:1px solid rgba(255,255,255,0.09);}
+.pc-graph-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:var(--surface,#141416);border:1px solid var(--divider,rgba(255,255,255,0.08));}
+.pc-graph-legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--muted,#8e8e93);}
+.pc-legend-item{display:inline-flex;align-items:center;gap:6px;}
+.pc-legend-line{display:inline-block;width:22px;height:0;border-top:2px solid #94a3b8;}
+.pc-legend-line.is-decomp{border-top-style:dashed;border-top-width:1.5px;border-top-color:#71717a;}
+.pc-legend-line.is-dep-ok{border-top-color:#22c55e;}
+.pc-legend-line.is-dep-wait{border-top-color:#f59e0b;}
+.pc-graph-viewport{position:relative;overflow:auto;min-height:360px;max-height:70vh;border-radius:10px;background:var(--bg,#0b0b0c);border:1px solid var(--divider,rgba(255,255,255,0.1));padding:16px;}
+.pc-graph-canvas{position:relative;min-width:100%;}
+.pc-graph-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visible;}
+.pc-graph-nodes-layer{position:relative;z-index:2;}
+.pc-graph-node{position:absolute;display:flex;flex-direction:column;gap:5px;padding:10px;border-radius:10px;background:var(--surface,#141416);border:1px solid var(--divider,rgba(255,255,255,0.14));cursor:pointer;text-align:left;color:var(--text,#f2f2f3);box-shadow:0 2px 10px rgba(0,0,0,0.3);}
+.pc-graph-node:hover{border-color:rgba(255,255,255,0.35);}
+.pc-graph-node.is-waiting{border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.06);}
+.pc-graph-node.is-dead-producer{border:1.5px dashed rgba(239,68,68,0.85);background:rgba(239,68,68,0.09);box-shadow:0 0 0 2px rgba(239,68,68,0.18);}
+.pc-graph-node.is-done{border-color:rgba(34,197,94,0.42);}
+.pc-graph-wait-box{font-size:11px;line-height:1.35;padding:4px 6px;border-radius:6px;background:rgba(245,158,11,0.12);color:#fcd34d;border:1px solid rgba(245,158,11,0.3);}
+.pc-graph-dead-box{font-size:11px;line-height:1.35;padding:5px 7px;border-radius:6px;background:rgba(239,68,68,0.16);color:#fca5a5;border:1px solid rgba(239,68,68,0.45);font-weight:600;}
+.pc-drawer-backdrop{position:fixed;inset:0;z-index:1200;background:rgba(0,0,0,0.56);display:flex;justify-content:flex-end;}
+.pc-drawer-panel{width:min(560px,94vw);height:100%;background:var(--surface,#141416);border-left:1px solid var(--divider,rgba(255,255,255,0.12));display:flex;flex-direction:column;overflow:hidden;box-shadow:-12px 0 36px rgba(0,0,0,0.45);}
+.pc-drawer-header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--divider,rgba(255,255,255,0.1));}
+.pc-drawer-tabs{display:flex;align-items:center;gap:4px;padding:8px 16px;border-bottom:1px solid var(--divider,rgba(255,255,255,0.08));overflow-x:auto;}
+.pc-drawer-body{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px;}
+.pc-drawer-section{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:8px;background:var(--surface-2,#1c1c1f);border:1px solid var(--divider,rgba(255,255,255,0.07));}
+.pc-drawer-section-title{font-size:12px;font-weight:600;color:var(--muted,#8e8e93);}
+.pc-kv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:12px;}
+.pc-dep-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:6px;border:1px solid var(--divider,rgba(255,255,255,0.12));background:var(--surface,#141416);color:var(--text,#f2f2f3);font-size:11.5px;cursor:pointer;text-align:left;}
+.pc-dep-btn:hover{border-color:rgba(255,255,255,0.3);}
+.pc-activity-list{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none;}
+.pc-activity-item{padding:8px 10px;border-radius:7px;background:var(--surface,#141416);border:1px solid rgba(255,255,255,0.06);font-size:12px;}
+.pc-deliverable-full{max-height:48vh;overflow:auto;padding:10px 12px;border-radius:8px;background:var(--bg,#0b0b0c);border:1px solid var(--divider,rgba(255,255,255,0.08));font-size:12.5px;line-height:1.55;}
+`;
+  document.head.appendChild(style);
+}
 
 export function formatOwnerLabel(owner, explicitDisplayName = null) {
   if (explicitDisplayName) return explicitDisplayName;

@@ -84,6 +84,47 @@ fn resolve_provider_transport_mode(kind: &str) -> ProviderTransportMode {
         .unwrap_or(ProviderTransportMode::HttpEndpoint)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FallbackResolutionErrorAction {
+    SkipCandidateAndContinue,
+    ReturnError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FallbackProbePolicyRule {
+    is_ceo: bool,
+    max_probes: usize,
+    on_resolve_error: FallbackResolutionErrorAction,
+}
+
+// @table:decisions object=FallbackProbePolicy module=provider-router
+const FALLBACK_PROBE_POLICY_TABLE: &[FallbackProbePolicyRule] = &[
+    FallbackProbePolicyRule {
+        is_ceo: true,
+        max_probes: 16,
+        on_resolve_error: FallbackResolutionErrorAction::SkipCandidateAndContinue,
+    },
+    FallbackProbePolicyRule {
+        is_ceo: false,
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+];
+
+fn resolve_fallback_probe_policy_with_rules(
+    rules: &[FallbackProbePolicyRule],
+    role_key: &str,
+) -> Result<FallbackProbePolicyRule, &'static str> {
+    let is_ceo = role_key == "ceo";
+    appsdk_table_engine::find_rule(rules, |r| r.is_ceo == is_ceo)?
+        .copied()
+        .ok_or("TABLE_NO_MATCH")
+}
+
+fn resolve_fallback_probe_policy(role_key: &str) -> Result<FallbackProbePolicyRule, &'static str> {
+    resolve_fallback_probe_policy_with_rules(FALLBACK_PROBE_POLICY_TABLE, role_key)
+}
+
 impl KernelRuntime {
     pub fn get_provider_pool_config(&self) -> Value {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -110,6 +151,7 @@ impl KernelRuntime {
                     "effort": e.effort,
                     "promptMode": e.prompt_mode,
                     "timeoutMs": e.timeout_ms,
+                    "firstResponseTimeoutMs": e.first_response_timeout_ms,
                     "oauthStatus": oauth_status,
                 })
             })
@@ -133,6 +175,7 @@ impl KernelRuntime {
             "configPath": self.config.data_root.join("config.toml").display().to_string(),
             "defaultProvider": default_provider,
             "defaultModel": default_model,
+            "defaultFirstResponseTimeoutMs": ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
             "hasLocalCodexAuth": codex_oauth::has_local_codex_auth_file(),
             "pool": pool,
             "subagentDefaults": st.subagent_defaults,
@@ -195,6 +238,7 @@ impl KernelRuntime {
             for (role, cfg) in subagent_defaults {
                 if cfg.provider.as_deref().map(str::trim).unwrap_or("").is_empty()
                     && cfg.model.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    && cfg.effort.as_deref().map(str::trim).unwrap_or("").is_empty()
                     && cfg.fallback_provider.as_deref().map(str::trim).unwrap_or("").is_empty()
                     && cfg.fallback_model.as_deref().map(str::trim).unwrap_or("").is_empty()
                 {
@@ -225,8 +269,9 @@ impl KernelRuntime {
             return Ok(None);
         }
         let role_key = Self::role_routing_key_for_task(snap);
-        let max_probes = if role_key == "ceo" { 16 } else { 1 };
-        for _ in 0..max_probes {
+        let probe_policy = resolve_fallback_probe_policy(role_key)
+            .map_err(|code| format!("fallback probe policy table error: {code}"))?;
+        for _ in 0..probe_policy.max_probes {
             let fallback_spec = {
                 let st = self.state.read().unwrap_or_else(|e| e.into_inner());
                 ha_operators::provider_routing_op::resolve_next_fallback_provider_spec(
@@ -247,11 +292,13 @@ impl KernelRuntime {
             alt_snap.model_override = fb_model;
             match self.resolve_live_endpoint_with_meta_for_task(&alt_snap).await {
                 Ok((ep, pid, key_id)) => return Ok(Some((ep, pid, key_id))),
-                Err(_) if role_key == "ceo" => {
-                    tried_providers.insert(fb_provider);
-                    continue;
-                }
-                Err(e) => return Err(e),
+                Err(e) => match probe_policy.on_resolve_error {
+                    FallbackResolutionErrorAction::SkipCandidateAndContinue => {
+                        tried_providers.insert(fb_provider);
+                        continue;
+                    }
+                    FallbackResolutionErrorAction::ReturnError => return Err(e),
+                },
             }
         }
         Ok(None)
@@ -260,7 +307,7 @@ impl KernelRuntime {
     /// Shared table-driven endpoint compiler for any `ProviderPoolEntry` (`codex-oauth`, `agy`, `http`).
     /// Single point of construction for `ModelEndpointConfig` + `(provider_id, redacted_key_id)` across
     /// Two-Tier Intake and Task Execution.
-    async fn build_endpoint_from_pool_entry(
+    pub(crate) async fn build_endpoint_from_pool_entry(
         &self,
         entry: &ha_config::ProviderPoolEntry,
         chosen_model: Option<String>,
@@ -304,6 +351,7 @@ impl KernelRuntime {
                         api_key: Some(token.access_token),
                         model,
                         timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                        first_response_timeout_ms: entry.first_response_timeout_ms,
                         extra_headers,
                         reasoning_effort: effective_effort,
                     },
@@ -339,6 +387,7 @@ impl KernelRuntime {
                         api_key: None,
                         model,
                         timeout_ms: entry.timeout_ms,
+                        first_response_timeout_ms: entry.first_response_timeout_ms,
                         extra_headers: BTreeMap::new(),
                         reasoning_effort: agy_eff.map(ToString::to_string),
                     },
@@ -376,6 +425,7 @@ impl KernelRuntime {
                         api_key: entry.api_key.clone(),
                         model,
                         timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                        first_response_timeout_ms: entry.first_response_timeout_ms,
                         extra_headers: entry.headers.clone(),
                         reasoning_effort: effective_effort,
                     },
@@ -492,7 +542,75 @@ impl KernelRuntime {
             ));
         }
 
-        Err("未配置全局默认 Provider（或当前配置未通过 Probe 检测），请在系统设置中配置全局默认 Provider 并完成 Probe 验证。".to_string())
+        Err("未配置全局默认 Provider，请在系统设置中配置全局默认 Provider。".to_string())
+    }
+
+    /// Resolves the next healthy fallback endpoint for Two-Tier Intake from the ordered
+    /// fallback chain, skipping any provider already in `exclude_providers`.
+    pub async fn resolve_next_healthy_intake_fallback_endpoint(
+        &self,
+        agent_key: &str,
+        exclude_providers: &[String],
+    ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
+        let role_key = if ha_types::ConsoleAgentRole::from_agent_key(agent_key)
+            == ha_types::ConsoleAgentRole::Ceo
+        {
+            "ceo"
+        } else {
+            "explicit"
+        };
+        let now = crate::cluster::now_epoch_ms();
+        let (chain, role_cfg_cloned) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let chain = ha_operators::provider_health_op::resolve_ordered_fallback_chain(
+                role_key,
+                exclude_providers,
+                &st.subagent_defaults,
+                &st.provider_pool,
+                &self.config.global_fallback_providers,
+                st.default_provider_id.as_deref(),
+                st.default_model_id.as_deref(),
+                &st.provider_health,
+                now,
+            );
+            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
+                role_key,
+                &st.subagent_defaults,
+            )
+            .cloned();
+            (chain, role_cfg)
+        };
+        for (fb_provider, fb_model) in chain {
+            if !self.is_provider_auth_and_probe_routable(&fb_provider) {
+                continue;
+            }
+            let entry_opt = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                st.provider_pool
+                    .get(&fb_provider)
+                    .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(&fb_provider)))
+                    .cloned()
+            };
+            let Some(entry) = entry_opt else {
+                continue;
+            };
+            let effective_effort =
+                ha_operators::provider_routing_op::resolve_effective_thinking_effort(
+                    role_key,
+                    role_cfg_cloned.as_ref(),
+                    &entry,
+                );
+            match self
+                .build_endpoint_from_pool_entry(&entry, fb_model, effective_effort)
+                .await
+            {
+                Ok(resolved) => return Ok(Some(resolved)),
+                Err(error) => {
+                    eprintln!("intake fallback endpoint {fb_provider} could not resolve: {error}");
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`.
@@ -686,9 +804,7 @@ impl KernelRuntime {
             &ha_operators::fsm::TerminalEscalationInput {
                 task_id,
                 holder,
-                creator_id: snap.creator_id.as_deref(),
                 dispatch_purpose: snap.dispatch_purpose.as_ref().map(|dp| dp.kind),
-                subagent_role: snap.subagent_role,
                 parent_task_id: snap.parent_task_id.as_deref(),
                 parent_is_live,
                 err_summary,
@@ -772,9 +888,9 @@ impl KernelRuntime {
             return;
         }
 
-        // Report ALL terminal provider errors to the cluster's Active CEO (`global:ceo`)
-        // so CEO can diagnose and remediate (never bounce onto the same broken local/remote node
-        // or synthesize a fake human permission approval).
+        // If no live parent owns recovery, report terminal provider errors to the cluster's
+        // Active CEO (`global:ceo`). A live parent receives the durable error and chooses whether
+        // to escalate further; do not start a parallel CEO recovery task for the same failure.
         if esc_plan.report_to_active_ceo {
             let report = crate::cluster::ProviderErrorReport {
                 source_node_id: self.local_node_id(),
@@ -794,14 +910,12 @@ impl KernelRuntime {
         }
 
         if esc_plan.wake_live_parent {
-            if let (Some(ref parent_tid), Some(role_hint), Some(escalate_msg)) = (
+            if let (Some(ref parent_tid), Some(escalate_msg)) = (
                 &snap.parent_task_id,
-                esc_plan.parent_role_hint,
                 esc_plan.parent_escalation_message,
             ) {
                 let mut pinp = BTreeMap::new();
                 pinp.insert("childTaskId".into(), Value::String(task_id.to_string()));
-                pinp.insert("role".into(), Value::String(role_hint.to_string()));
                 pinp.insert("text".into(), Value::String(escalate_msg));
                 if let Some(ref sp) = sample_path {
                     pinp.insert("errorSamplePath".into(), Value::String(sp.clone()));
@@ -845,4 +959,77 @@ impl KernelRuntime {
         self.return_failed_turn(task_id, holder, err_summary);
     }
 
+}
+
+#[cfg(test)]
+mod provider_router_table_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn fallback_probe_policy_table_drives_ceo_vs_non_ceo_and_rejects_conflicts() {
+        let ceo = resolve_fallback_probe_policy("ceo").expect("ceo policy");
+        assert_eq!(ceo.max_probes, 16);
+        assert_eq!(
+            ceo.on_resolve_error,
+            FallbackResolutionErrorAction::SkipCandidateAndContinue
+        );
+
+        let worker = resolve_fallback_probe_policy("worker").expect("worker policy");
+        assert_eq!(worker.max_probes, 1);
+        assert_eq!(
+            worker.on_resolve_error,
+            FallbackResolutionErrorAction::ReturnError
+        );
+
+        // Mutating a table row directly changes runtime policy
+        let mut mutated = FALLBACK_PROBE_POLICY_TABLE.to_vec();
+        mutated[1].max_probes = 4;
+        mutated[1].on_resolve_error = FallbackResolutionErrorAction::SkipCandidateAndContinue;
+        let updated_worker =
+            resolve_fallback_probe_policy_with_rules(&mutated, "worker").expect("mutated worker");
+        assert_eq!(updated_worker.max_probes, 4);
+        assert_eq!(
+            updated_worker.on_resolve_error,
+            FallbackResolutionErrorAction::SkipCandidateAndContinue
+        );
+
+        // Conflicting rows return explicit TABLE_RULE_AMBIGUOUS, distinct from TABLE_NO_MATCH
+        let mut conflicting = FALLBACK_PROBE_POLICY_TABLE.to_vec();
+        conflicting.push(FallbackProbePolicyRule {
+            is_ceo: true,
+            max_probes: 2,
+            on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+        });
+        assert_eq!(
+            resolve_fallback_probe_policy_with_rules(&conflicting, "ceo"),
+            Err("TABLE_RULE_AMBIGUOUS")
+        );
+        assert_eq!(
+            resolve_fallback_probe_policy_with_rules(&[], "ceo"),
+            Err("TABLE_NO_MATCH")
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_pool_config_exposes_authoritative_first_response_timeout_default() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-provider-config-timeout-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let view = rt.get_provider_pool_config();
+        assert_eq!(
+            view["defaultFirstResponseTimeoutMs"].as_u64(),
+            Some(ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS)
+        );
+        assert_eq!(view["defaultFirstResponseTimeoutMs"].as_u64(), Some(60_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

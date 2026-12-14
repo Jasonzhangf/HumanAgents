@@ -22,11 +22,13 @@ import { isTaskTerminal } from './op-table.js';
 export const UI_STATE_DELTA_DAG_TABLE = Object.freeze({
   state_snapshot: Object.freeze({
     replacesActiveTasks: true,
+    updatesActiveIntakes: true,
     updatesProjection: true,
     dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
   }),
   task_patch: Object.freeze({
     upsertsTasks: true,
+    updatesActiveIntakes: true,
     updatesProjection: true,
     dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
   }),
@@ -52,7 +54,36 @@ export const UI_STATE_DELTA_DAG_TABLE = Object.freeze({
     recomputesDerivedTasks: true,
     dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
   }),
+  panel_tab_switch: Object.freeze({
+    recomputesDerivedTasks: false,
+    dirtyRegions: Object.freeze(['panel']),
+  }),
+  project_center_sync: Object.freeze({
+    updatesProjectCenter: true,
+    dirtyRegions: Object.freeze(['panel']),
+  }),
 });
+
+function resolveTaskProjectId(t) {
+  if (!t || typeof t !== 'object') return '';
+  if (t.projectId) return String(t.projectId);
+  const ak = String(t.agentKey || t.currentOwner || '');
+  const idx = ak.indexOf(':');
+  return idx > 0 ? ak.slice(0, idx) : '';
+}
+
+function hasTaskSnapshotChanged(prev, next) {
+  if (!prev) return true;
+  return prev.updatedAt !== next.updatedAt
+    || prev.status !== next.status
+    || prev.stage !== next.stage
+    || Number(prev.turnCount || 0) !== Number(next.turnCount || 0)
+    || Number(prev.ownerEpoch || 0) !== Number(next.ownerEpoch || 0)
+    || String(prev.currentOwner || '') !== String(next.currentOwner || '')
+    || String(prev.progressNote || '') !== String(next.progressNote || '')
+    || String(prev.checkpoint?.checkpointId || '') !== String(next.checkpoint?.checkpointId || '')
+    || String(prev.pendingApproval?.approvalId || '') !== String(next.pendingApproval?.approvalId || '');
+}
 
 function ensureTasksById(stateObj) {
   if (!(stateObj.tasksById instanceof Map)) {
@@ -132,11 +163,16 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
     stateObj.tasksVersion = Number(payload.tasksVersion);
   }
 
+  const mutatedProjectIds = new Set();
   if (rule.replacesActiveTasks && Array.isArray(payload.activeTasks)) {
     const freshIds = new Set();
     for (const t of payload.activeTasks) {
       if (!t?.taskId) continue;
       freshIds.add(t.taskId);
+      if (hasTaskSnapshotChanged(byId.get(t.taskId), t)) {
+        const pid = resolveTaskProjectId(t);
+        if (pid) mutatedProjectIds.add(pid);
+      }
       byId.set(t.taskId, t);
     }
     // Remove stale non-terminal entries that left the active slice, while recording their IDs so
@@ -145,6 +181,8 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
     for (const [tid, prev] of Array.from(byId.entries())) {
       if (freshIds.has(tid)) continue;
       if (!prev?.archived && !isTaskTerminal(prev)) {
+        const pid = resolveTaskProjectId(prev);
+        if (pid) mutatedProjectIds.add(pid);
         byId.delete(tid);
         evictedTaskIds.push(tid);
       }
@@ -152,9 +190,17 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
     tasksMutated = true;
   }
 
+  if (rule.updatesActiveIntakes && Array.isArray(payload.activeIntakes)) {
+    stateObj.activeIntakes = payload.activeIntakes;
+  }
+
   if (rule.upsertsTasks && Array.isArray(payload.tasks)) {
     for (const t of payload.tasks) {
       if (t?.taskId) {
+        if (hasTaskSnapshotChanged(byId.get(t.taskId), t)) {
+          const pid = resolveTaskProjectId(t) || resolveTaskProjectId(byId.get(t.taskId));
+          if (pid) mutatedProjectIds.add(pid);
+        }
         byId.set(t.taskId, t);
         tasksMutated = true;
       }
@@ -169,13 +215,40 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
     Object.assign(stateObj, payload);
   }
 
+  if (rule.updatesProjectCenter && payload && payload.cacheKey) {
+    if (!(stateObj.projectCenterCache instanceof Map)) {
+      stateObj.projectCenterCache = new Map();
+    }
+    stateObj.projectCenterCache.set(payload.cacheKey, payload.entry || null);
+  }
+
   if (tasksMutated || rule.recomputesDerivedTasks) {
     syncDerivedTaskLists(stateObj);
+    if (tasksMutated && mutatedProjectIds.size > 0) {
+      if (!(stateObj.dirtyProjectCenterIds instanceof Set)) {
+        stateObj.dirtyProjectCenterIds = new Set();
+      }
+      for (const pid of mutatedProjectIds) {
+        stateObj.dirtyProjectCenterIds.add(pid);
+      }
+    }
+  }
+
+  const dirtyRegions = new Set(rule.dirtyRegions);
+  const activeProjId = stateObj.projId || 'global';
+  if (
+    tasksMutated
+    && dirtyRegions.has('panel')
+    && mutatedProjectIds.size > 0
+    && !mutatedProjectIds.has(activeProjId)
+    && ['overview', 'board', 'members', 'graph'].includes(String(stateObj.activePanel || ''))
+  ) {
+    dirtyRegions.delete('panel');
   }
 
   return {
     applied: true,
-    dirtyRegions: new Set(rule.dirtyRegions),
+    dirtyRegions,
     evictedTaskIds,
   };
 }

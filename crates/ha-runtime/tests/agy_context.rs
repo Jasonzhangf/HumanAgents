@@ -66,6 +66,7 @@ echo '{"event":"result","conversation_id":"fixture","result":{"status":"SUCCESS"
             prompt_mode: Some("humanagent".into()),
             custom_system_prompt: None,
             timeout_ms: None,
+            first_response_timeout_ms: 30_000,
         })
         .unwrap();
         let created = rt

@@ -6,6 +6,37 @@ pub(crate) enum TurnFailureAuthority<'a> {
 }
 
 impl KernelRuntime {
+    pub(crate) fn ticket_delivery_outcome(
+        &self,
+        rec: &ha_types::TicketRecord,
+        explicit: Option<ha_types::DeliveryOutcome>,
+    ) -> Result<ha_types::DeliveryOutcome, String> {
+        // Ticket acceptance is bound to its current execution Task. Historical Tasks can
+        // remain attached to the same Ticket after rebinding or reopening; they cannot
+        // contribute an outcome to the current delivery.
+        let recorded = rec.remote_delivery_outcome.or_else(|| rec.linked_task_id.as_deref()
+            .and_then(|task_id| self.read_state().tasks.get(task_id).cloned())
+            .filter(|task| !task.archived)
+            .and_then(|task| task.delivery_outcome));
+        if let (Some(requested), Some(current)) = (explicit, recorded) {
+            if requested != current {
+                return Err(format!(
+                    "Ticket {} deliveryOutcome 与当前绑定 Task 的结构化结果不一致",
+                    rec.ticket_id
+                ));
+            }
+        }
+        if let Some(outcome) = explicit.or(recorded) {
+            return Ok(outcome);
+        }
+        let exempt = ha_operators::fsm::lookup_admission_by_wire_kind(&rec.kind)
+            .is_some_and(|row| row.review_policy == ha_operators::fsm::DispatchReviewPolicy::Exempt);
+        if exempt {
+            return Ok(ha_types::DeliveryOutcome::VerifiedDelivered);
+        }
+        Err(format!("Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销", rec.ticket_id))
+    }
+
     pub(crate) fn is_registered_agent(&self, agent_key: &str) -> bool {
         let key = agent_key.trim();
         if key.is_empty() {
@@ -52,11 +83,131 @@ impl KernelRuntime {
         )
     }
 
+    pub(crate) fn build_task_conclusion_meta(
+        &self,
+        snap: &TaskSnapshot,
+        outcome: &str,
+        summary: Option<&str>,
+    ) -> crate::projection::TaskConclusionMeta {
+        let mut children: Vec<TaskSnapshot> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|c| {
+                    c.parent_task_id.as_deref() == Some(snap.task_id.as_str())
+                        && !c.is_memory_background()
+                        && !c.is_design_member()
+                        && !c.is_system_diagnostic()
+                })
+                .cloned()
+                .collect()
+        };
+        children.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.task_id.cmp(&b.task_id)));
+        let delegated_steps = children
+            .into_iter()
+            .map(|c| {
+                let agent_key = c
+                    .agent_key
+                    .as_deref()
+                    .or(c.current_owner.as_deref())
+                    .unwrap_or("");
+                let role_label = match c.subagent_role {
+                    Some(ha_types::SubagentRole::Planner) => "Planner",
+                    Some(ha_types::SubagentRole::Worker) => "Worker",
+                    Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
+                    Some(ha_types::SubagentRole::Auditor) => "Auditor",
+                    None => match ha_types::ConsoleAgentRole::from_agent_key(agent_key) {
+                        ha_types::ConsoleAgentRole::Implicit => "隐式执行",
+                        ha_types::ConsoleAgentRole::Explicit => "显式协调",
+                        ha_types::ConsoleAgentRole::Ceo => "CEO",
+                        ha_types::ConsoleAgentRole::Patrol => "巡检",
+                        ha_types::ConsoleAgentRole::Auditor => "审计",
+                        ha_types::ConsoleAgentRole::Memory => "记忆",
+                    },
+                };
+                let step_outcome = c
+                    .checkpoint
+                    .as_ref()
+                    .map(|ck| ck.outcome.as_str())
+                    .unwrap_or_else(|| match c.status {
+                        ha_types::TaskStatus::Succeeded => "succeeded",
+                        ha_types::TaskStatus::Failed => "failed",
+                        ha_types::TaskStatus::Blocked => "blocked",
+                        ha_types::TaskStatus::Stopped => "stopped",
+                        _ => "running",
+                    });
+                let step_summary: String = c
+                    .checkpoint
+                    .as_ref()
+                    .map(|ck| ck.summary.trim())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| c.progress_note.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect();
+                json!({
+                    "taskId": c.task_id,
+                    "role": role_label,
+                    "agentKey": agent_key,
+                    "title": c.title,
+                    "status": c.status,
+                    "outcome": step_outcome,
+                    "summary": step_summary,
+                })
+            })
+            .collect();
+        let conclusion_summary = summary
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                snap.checkpoint
+                    .as_ref()
+                    .map(|ck| ck.summary.trim())
+                    .filter(|s| !s.is_empty())
+            })
+            .map(ToString::to_string);
+        let delivery_outcome = snap.delivery_outcome.and_then(|d| {
+            serde_json::to_value(d)
+                .ok()
+                .and_then(|v| v.as_str().map(ToString::to_string))
+        });
+        crate::projection::TaskConclusionMeta {
+            task_title: snap.title.clone(),
+            task_outcome: outcome.trim().to_string(),
+            delivery_outcome,
+            conclusion_summary,
+            delegated_steps,
+        }
+    }
+
     /// Emits a formal conclusion summary into the Explicit/CEO session when a top-level task
     /// (or a task whose parent is already closed/absent) terminates, advancing the session
     /// forward as the Live Zone clears.
     pub(crate) fn emit_explicit_session_summary_if_top_level(&self, task_id: &str, summary: &str) {
-        let trimmed = summary.trim();
+        let outcome = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .get(task_id)
+                .map(|s| match s.status {
+                    ha_types::TaskStatus::Failed => "failed",
+                    ha_types::TaskStatus::Blocked => "blocked",
+                    ha_types::TaskStatus::Stopped => "stopped",
+                    _ => "succeeded",
+                })
+                .unwrap_or("succeeded")
+        };
+        self.emit_explicit_session_conclusion_if_top_level(task_id, outcome, summary, summary);
+    }
+
+    pub(crate) fn emit_explicit_session_conclusion_if_top_level(
+        &self,
+        task_id: &str,
+        outcome: &str,
+        summary: &str,
+        user_delivery: &str,
+    ) {
+        let trimmed = user_delivery.trim();
         if trimmed.is_empty() {
             return;
         }
@@ -103,7 +254,8 @@ impl KernelRuntime {
             return;
         }
         let hub = self.resolve_registered_explicit_hub(&snap);
-        self.append_task_conclusion_chat(trimmed, &hub, task_id);
+        let meta = self.build_task_conclusion_meta(&snap, outcome, Some(summary));
+        self.append_task_conclusion_chat_with_meta(trimmed, &hub, task_id, Some(&meta));
     }
 
     /// Non-returning callback used by the archive path.
@@ -137,6 +289,31 @@ impl KernelRuntime {
         process_label: &str,
         file_changes: &[ha_types::FileChangeRecord],
     ) -> Result<ha_types::CheckpointData, KernelError> {
+        Self::commit_terminal_summary_with_detail(
+            journal,
+            snap,
+            outcome,
+            summary,
+            summary,
+            process_label,
+            file_changes,
+        )
+    }
+
+    pub(crate) fn commit_terminal_summary_with_detail(
+        journal: &dyn ha_types::JournalSink,
+        snap: &TaskSnapshot,
+        outcome: &str,
+        summary: &str,
+        detail: &str,
+        process_label: &str,
+        file_changes: &[ha_types::FileChangeRecord],
+    ) -> Result<ha_types::CheckpointData, KernelError> {
+        let effective_detail = if detail.trim().is_empty() {
+            summary
+        } else {
+            detail
+        };
         commit_checkpoint(
             journal,
             &snap.task_id,
@@ -148,7 +325,7 @@ impl KernelRuntime {
                     summary: summary.into(),
                     purpose: Some(snap.title.clone()),
                     process: Some(process_label.into()),
-                    result: Some(summary.into()),
+                    result: Some(effective_detail.into()),
                     key_facts: Vec::new(),
                     artifacts: Vec::new(),
                     file_changes: file_changes.to_vec(),
@@ -315,9 +492,9 @@ impl KernelRuntime {
     /// genuinely requires an independent Reviewer `.md` report receipt before acceptance/close.
     /// Pure read-only / search / simple / fast tasks and Explicit/CEO roots whose children are
     /// exempt (`fast`/`simple`/`search`) return `false`.
-    pub fn task_requires_plan_and_review(&self, tid: &str) -> bool {
+    pub fn task_requires_plan_and_review(&self, tid: &str) -> Result<bool, String> {
         let task = self.read_state().tasks.get(tid).cloned();
-        task.is_some_and(|task| self.requires_review_for(&task, false))
+        task.map(|task| self.requires_review_for(&task, false)).unwrap_or(Ok(false))
     }
 
     fn has_own_edits(task: &TaskSnapshot) -> bool {
@@ -325,7 +502,7 @@ impl KernelRuntime {
             .is_some_and(|cm| !cm.file_changes.is_empty()))
     }
 
-    fn requires_review_for(&self, task: &TaskSnapshot, pending_edits: bool) -> bool {
+    fn requires_review_for(&self, task: &TaskSnapshot, pending_edits: bool) -> Result<bool, String> {
         let role = task
             .agent_key
             .as_deref()
@@ -343,13 +520,14 @@ impl KernelRuntime {
             .unwrap_or(false);
         let has_own_write_scope_or_file_changes =
             pending_edits || !task.write_scope.is_empty() || Self::has_own_edits(task);
-        let has_non_exempt_engineering_child = self.read_state().tasks.values().any(|child| {
-            ha_operators::review_op::classify_non_exempt_engineering_child(
+        let has_non_exempt_engineering_child = self.read_state().tasks.values().try_fold(false, |found, child| {
+            let classified = ha_operators::review_op::classify_non_exempt_engineering_child(
                 child,
                 &task.task_id,
                 Self::has_own_edits(child),
-            )
-        });
+            )?;
+            Ok::<bool, String>(found || classified)
+        })?;
 
         ha_operators::review_op::evaluate_review_gate_requirement(
             ha_operators::review_op::ReviewGateFacts {
@@ -359,7 +537,10 @@ impl KernelRuntime {
                 has_own_write_scope_or_file_changes,
                 has_non_exempt_engineering_child,
             },
-        ) == ha_operators::review_op::ReviewGateRequirement::RequireStandaloneMdReview
+        )
+        .map(|requirement| {
+            requirement == ha_operators::review_op::ReviewGateRequirement::RequireStandaloneMdReview
+        })
     }
 
     fn snapshot_has_file_changes(snap: &TaskSnapshot) -> bool {
@@ -392,13 +573,20 @@ impl KernelRuntime {
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         use ha_operators::review_op::{
             adjudicate_engineering_delivery_acceptance, evaluate_review_receipt_gate_scope,
-            probe_review_report_file, resolve_dispatch_review_policy,
-            EngineeringDeliveryAcceptanceFacts, EngineeringDeliveryAcceptanceVerdict,
-            ReceiptVerificationFact, ReviewReceiptGateScope, ReviewReceiptGateScopeFacts,
+            probe_review_report_file, resolve_dispatch_review_policy, summarize_valid_review_round,
+            DelegatedChildrenAcceptanceFact, EngineeringDeliveryAcceptanceFacts,
+            EngineeringDeliveryAcceptanceVerdict, ReceiptVerificationFact, ReviewReceiptGateScope,
+            ReviewReceiptGateScopeFacts,
         };
 
         let tid = task.task_id.as_str();
-        let requires_plan_and_review = self.requires_review_for(task, pending_edits);
+        let requires_plan_and_review = match self.requires_review_for(task, pending_edits) {
+            Ok(required) => required,
+            Err(reason) => return EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+                reason,
+            },
+        };
         let (
             has_live_kids,
             parent_is_implicit,
@@ -417,7 +605,7 @@ impl KernelRuntime {
                 .and_then(|pid| st.tasks.get(pid))
                 .and_then(|p| p.agent_key.as_deref())
                 .is_some_and(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit);
-            let eng_kids: Vec<String> = st
+            let eng_kids: Vec<(String, Option<ha_types::DeliveryOutcome>)> = st
                 .tasks
                 .values()
                 .filter(|c| {
@@ -429,7 +617,7 @@ impl KernelRuntime {
                             .is_some_and(|k| k.requires_plan_and_review())
                             || Self::snapshot_has_file_changes(c))
                 })
-                .map(|c| c.task_id.clone())
+                .map(|c| (c.task_id.clone(), c.delivery_outcome))
                 .collect();
             let child_fc = st.tasks.values().any(|c| {
                 !c.archived
@@ -438,69 +626,85 @@ impl KernelRuntime {
             });
             (live_kids, p_imp, eng_kids, child_fc)
         };
-        let has_live_outgoing_tickets = if consumer
-            == ha_operators::review_op::AcceptanceConsumer::AvailableOperations
-        {
-            false
-        } else {
-            !self.live_outgoing_ticket_ids(tid).is_empty()
-        };
+        let has_live_outgoing_tickets = !self.live_outgoing_ticket_ids(tid).is_empty();
         let has_live_children_or_delegations = has_live_kids || has_live_outgoing_tickets;
 
-        let scope = evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
+        let scope = match evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
             requires_plan_and_review,
             is_leaf_subagent: task.subagent_role.is_some(),
             parent_is_implicit_orchestrator: parent_is_implicit,
-        });
-        if scope == ReviewReceiptGateScope::Exempt && !has_live_children_or_delegations {
-            return EngineeringDeliveryAcceptanceVerdict::Allow {
-                verified_receipt: None,
-            };
-        }
-
-        let Some(delivery_outcome) = delivery_outcome else {
-            return EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
-                reason: format!("任务 {tid} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 验收"),
-            };
+        }) {
+            Ok(scope) => scope,
+            Err(reason) => {
+                return EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+                    reason,
+                };
+            }
         };
-        // Orchestrator parent (e.g. Explicit/CEO) without own receipts delegates acceptance
-        // verification to each of its direct engineering child tasks (`Implicit`).
-        if !pending_edits && !Self::has_own_edits(task) && task.review_receipts.is_empty()
-            && !direct_eng_children.is_empty() && !has_live_children_or_delegations {
+        // Collect delegated engineering child acceptance facts without bypassing the single
+        // `adjudicate_engineering_delivery_acceptance` operator.
+        let delegated_children = if scope != ReviewReceiptGateScope::Exempt
+            && !has_live_children_or_delegations
+            && !pending_edits
+            && !Self::has_own_edits(task)
+            && task.review_receipts.is_empty()
+            && !direct_eng_children.is_empty()
+        {
             let mut last_verified = None;
-            for child_id in &direct_eng_children {
-                match self.evaluate_task_delivery_acceptance(child_id, consumer, Some(delivery_outcome)) {
+            let mut failed: Option<(
+                ha_operators::review_op::EngineeringAcceptanceFailureKind,
+                String,
+            )> = None;
+            for (child_id, child_delivery_outcome) in &direct_eng_children {
+                match self.evaluate_task_delivery_acceptance(
+                    child_id,
+                    consumer,
+                    *child_delivery_outcome,
+                ) {
                     EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } => {
                         if verified_receipt.is_some() {
                             last_verified = verified_receipt;
                         }
                     }
-                    deny @ EngineeringDeliveryAcceptanceVerdict::Deny { .. } => return deny,
+                    EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason } => {
+                        failed = Some((kind, reason));
+                        break;
+                    }
                 }
             }
-            return EngineeringDeliveryAcceptanceVerdict::Allow {
-                verified_receipt: last_verified,
-            };
-        }
+            match failed {
+                Some((kind, reason)) => DelegatedChildrenAcceptanceFact::Failed { kind, reason },
+                None => DelegatedChildrenAcceptanceFact::AllPassed {
+                    verified_receipt: last_verified,
+                },
+            }
+        } else {
+            DelegatedChildrenAcceptanceFact::NotApplicable
+        };
 
         let task_tkt_kind = task
             .ticket_id
             .as_deref()
             .and_then(|tid_ref| self.get_structured_ticket(tid_ref))
             .map(|t| t.kind);
-        let dispatch_review_policy = resolve_dispatch_review_policy(
+        let dispatch_review_policy = match resolve_dispatch_review_policy(
             task.canonical_dispatch_kind.as_deref(),
             task.task_kind,
             task_tkt_kind.as_deref(),
-        );
+        ) {
+            Ok(policy) => policy,
+            Err(reason) => {
+                return EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+                    reason,
+                };
+            }
+        };
         let has_code_or_file_changes =
             pending_edits || Self::snapshot_has_file_changes(task) || any_child_file_changes;
-        let rejected_rounds = task
-            .review_receipts
-            .iter()
-            .filter(|r| r.verdict != "ok")
-            .count();
+        let round_summary =
+            summarize_valid_review_round(&task.review_receipts, Some(task.task_id.as_str()));
         // An uncommitted edit cannot have a receipt for its future checkpoint.
         // Only Journal replay assigns the actual delivery version.
         let latest_receipt = task.review_receipts.last().filter(|_| !pending_edits).cloned().map(|r| {
@@ -521,8 +725,9 @@ impl KernelRuntime {
             has_code_or_file_changes,
             has_live_children_or_delegations,
             current_delivery_version: task.delivery_version,
-            rejected_rounds,
-            latest_receipt,
+            rejected_rounds: round_summary.valid_rejection_count,
+            latest_receipt: latest_receipt.clone(),
+            delegated_children,
         })
     }
 
@@ -537,6 +742,7 @@ impl KernelRuntime {
         use ha_operators::fsm::{lookup_admission_by_wire_kind, DispatchReviewPolicy};
         use ha_operators::review_op::{
             adjudicate_engineering_delivery_acceptance, probe_review_report_file,
+            summarize_valid_review_round, DelegatedChildrenAcceptanceFact,
             EngineeringDeliveryAcceptanceFacts, ReceiptVerificationFact,
         };
 
@@ -551,11 +757,24 @@ impl KernelRuntime {
             });
         let requires_engineering_review =
             !matches!(dispatch_review_policy, DispatchReviewPolicy::Exempt);
+        let remote_receipt = rec.remote_report_idempotency_key.is_some()
+            && rec.assignee_agent_key.starts_with("remote:");
+        let remote_receipt_project_id = remote_receipt.then(|| {
+            self.read_cluster()
+                .remote_tickets
+                .get(&rec.ticket_id)
+                .map(|ticket| ticket.project_id.clone())
+        }).flatten();
 
         let (linked_snap, has_live_children_or_delegations) = if !requires_engineering_review
             && explicit_outcome.is_none()
             && consumer == ha_operators::review_op::AcceptanceConsumer::SystemReconcile
         {
+            (None, false)
+        } else if remote_receipt {
+            // `linked_task_id` carries the executor's task identity for remote proof. It belongs
+            // to the peer's Journal and may collide with a local Task ID, so never resolve it in
+            // the issuer's task graph.
             (None, false)
         } else {
             let st = self.read_state();
@@ -565,48 +784,32 @@ impl KernelRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .and_then(|ltid| st.tasks.get(ltid).cloned())
-                .or_else(|| {
-                    st.tasks
-                        .values()
-                        .filter(|t| {
-                            !t.archived
-                                && !Self::is_shared_main_session_task(t)
-                                && t.subagent_role.is_none()
-                                && t.ticket_id.as_deref() == Some(rec.ticket_id.as_str())
-                        })
-                        .max_by_key(|t| t.updated_at.clone())
-                        .cloned()
-                });
+                .filter(|task| !task.archived);
             let live_kids = snap.as_ref().is_some_and(|s| {
                 st.tasks.values().any(|c| {
                     !c.archived
                         && c.stage != Some(TaskStage::Closed)
                         && c.parent_task_id.as_deref() == Some(s.task_id.as_str())
                         && Self::effective_task_status_in_state(&st, c).is_in_flight()
-                        && Self::effective_task_status_in_state(&st, c) != TaskStatus::ReadyForReview
+                        && Self::effective_task_status_in_state(&st, c)
+                            != TaskStatus::ReadyForReview
                 })
             });
             (snap, live_kids)
         };
 
-        let recorded = linked_snap.as_ref().and_then(|s| s.delivery_outcome);
-        let effective_outcome = match (explicit_outcome, recorded) {
-            (Some(outcome), _) | (None, Some(outcome)) => outcome,
-            (None, None) if !requires_engineering_review => ha_types::DeliveryOutcome::VerifiedDelivered,
-            (None, None) => {
+        let effective_outcome = match self.ticket_delivery_outcome(rec, explicit_outcome) {
+            Ok(outcome) => outcome,
+            Err(reason) => {
                 return ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
                     kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
-                    reason: format!("Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销", rec.ticket_id),
+                    reason,
                 };
             }
         };
         let has_code_or_file_changes = linked_snap
             .as_ref()
             .is_some_and(Self::snapshot_has_file_changes);
-        let current_delivery_version = linked_snap
-            .as_ref()
-            .map(|s| s.delivery_version)
-            .unwrap_or(0);
 
         // A Ticket may already contain a staged copy when a subsequent write
         // failed. Only a receipt present on its reviewed task is authoritative.
@@ -614,23 +817,92 @@ impl KernelRuntime {
         let receipts_source: &[ha_types::ReviewReceipt] = match linked_snap.as_ref() {
             Some(s) if !s.review_receipts.is_empty() => &s.review_receipts,
             _ => {
-                confirmed = rec.review_receipts.iter().filter(|r| {
-                    r.reviewed_task_id.as_deref()
-                        .and_then(|id| self.store.rebuild_task_snapshot(id))
-                        .is_some_and(|parent| parent.review_receipts.contains(r))
-                }).cloned().collect::<Vec<_>>();
+                confirmed = if remote_receipt {
+                    rec.review_receipts.iter().filter(|receipt| {
+                        remote_receipt_project_id.as_deref().is_some_and(|project_id| {
+                            ha_operators::review_op::adjudicate_remote_engineering_delivery(
+                                &rec.kind,
+                                project_id,
+                                rec.remote_delivery_outcome,
+                                rec.remote_delivery_proof.as_ref(),
+                                Some(receipt),
+                            )
+                            .is_ok()
+                        })
+                    }).cloned().collect::<Vec<_>>()
+                } else {
+                    rec.review_receipts.iter().filter(|r| {
+                        r.reviewed_task_id.as_deref()
+                            .and_then(|id| self.store.rebuild_task_snapshot(id))
+                            .is_some_and(|parent| parent.review_receipts.contains(r))
+                    }).cloned().collect::<Vec<_>>()
+                };
                 &confirmed
             }
         };
-        let rejected_rounds = receipts_source.iter().filter(|r| r.verdict != "ok").count();
+        let remote_task_id = remote_receipt
+            .then(|| {
+                rec.remote_delivery_proof
+                    .as_ref()
+                    .map(|proof| proof.task_id.clone())
+            })
+            .flatten();
+        let target_tid = linked_snap
+            .as_ref()
+            .map(|s| s.task_id.as_str())
+            .or(remote_task_id.as_deref());
+        let rejected_rounds =
+            summarize_valid_review_round(receipts_source, target_tid).valid_rejection_count;
         let latest_receipt = receipts_source.last().cloned().map(|r| {
-            let report_fact = probe_review_report_file(r.report_path.as_deref());
+            // The executor node creates this receipt only after its local turn.end validates the
+            // standalone report file. The authenticated cluster report is the proof boundary; the
+            // remote path is not readable from this node, so probe it on the sender and preserve
+            // the validated fact in the durable remote-report event.
+            let report_fact = if remote_receipt {
+                rec.remote_delivery_proof
+                    .as_ref()
+                    .map(|proof| {
+                        if r.report_path.as_deref() != Some(proof.review_report_path.as_str()) {
+                            ha_operators::review_op::ReviewReportFileFact::PathMismatch {
+                                path: proof.review_report_path.clone(),
+                                receipt_path: r.report_path.clone().unwrap_or_default(),
+                            }
+                        } else if proof.review_report_bytes
+                            < ha_operators::review_op::MIN_REVIEW_REPORT_BYTES
+                        {
+                            ha_operators::review_op::ReviewReportFileFact::TooShort {
+                                path: proof.review_report_path.clone(),
+                                bytes: proof.review_report_bytes,
+                            }
+                        } else {
+                            ha_operators::review_op::ReviewReportFileFact::Valid {
+                                path: proof.review_report_path.clone(),
+                                bytes: proof.review_report_bytes,
+                            }
+                        }
+                    })
+                    .unwrap_or(ha_operators::review_op::ReviewReportFileFact::MissingPath)
+            } else {
+                probe_review_report_file(r.report_path.as_deref())
+            };
             ReceiptVerificationFact {
                 receipt: r,
                 report_fact,
             }
         });
-        let target_tid = linked_snap.as_ref().map(|s| s.task_id.as_str());
+        let current_delivery_version = linked_snap
+            .as_ref()
+            .map(|s| s.delivery_version)
+            .or_else(|| {
+                remote_receipt
+                    .then(|| {
+                        rec.remote_delivery_proof
+                            .as_ref()
+                            .map(|proof| proof.delivery_version)
+                    })
+                    .flatten()
+            })
+            .unwrap_or(0);
         let label = format!("Ticket `{}`（类型 `{}`）", rec.ticket_id, rec.kind);
 
         adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
@@ -639,12 +911,13 @@ impl KernelRuntime {
             target_task_id: target_tid,
             requires_engineering_review,
             dispatch_review_policy,
-            delivery_outcome: effective_outcome,
-            has_code_or_file_changes,
+            delivery_outcome: Some(effective_outcome),
+            has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
             has_live_children_or_delegations,
             current_delivery_version,
             rejected_rounds,
-            latest_receipt,
+            latest_receipt: latest_receipt.clone(),
+            delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
         })
     }
 
@@ -849,9 +1122,12 @@ impl KernelRuntime {
             || receipt.reviewed_task_id != current.parent_task_id
             || receipt.reviewed_delivery_version != version
             || receipt.report_path.as_deref() != report_path
-            || receipt.verdict != ha_operators::review_op::resolve_review_verdict(verdict, outcome)
+            || Some(receipt.verdict.as_str())
+                != ha_operators::review_op::resolve_review_verdict(verdict, outcome)
+                    .map_err(KernelError::Invalid)?
             || event.data.get("reason").and_then(Value::as_str) != Some(
-                ha_operators::review_op::evaluate_ownership_return_disposition(outcome, current.subagent_role).handoff_reason
+                ha_operators::review_op::evaluate_ownership_return_disposition(outcome, current.subagent_role)
+                    .map_err(KernelError::Invalid)?.handoff_reason
             )
         {
             return Err(KernelError::Invalid(format!("conflicting review return for {id}")));
@@ -996,11 +1272,15 @@ impl KernelRuntime {
             .map(|parent| ha_operators::review_op::build_review_receipt_versioned(
                 effective_snap, holder, Some(parent), reviewed_delivery_version,
                 outcome, explicit_verdict, summary_note, report_path,
-            ));
+            ))
+            .transpose()
+            .map_err(KernelError::Invalid)?
+            .flatten();
         let disposition = ha_operators::review_op::evaluate_ownership_return_disposition(
             outcome,
             effective_snap.subagent_role,
-        );
+        )
+        .map_err(KernelError::Invalid)?;
         let target_stage = disposition.target_stage;
         let reason = disposition.handoff_reason;
         self.commit_turn_transition(task_id, |journal| {
@@ -1051,19 +1331,26 @@ impl KernelRuntime {
                 .unwrap_or(false);
             let target_role = ConsoleAgentRole::from_agent_key(&target);
             if !has_open_parent_to_wake
-                && matches!(target_role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
+                && matches!(
+                    target_role,
+                    ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                )
             {
                 let card_status = disposition.delivery_card_status;
-                let project_has_other_live = snap.project_id.as_deref().map(|pid| {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.tasks.values().any(|t| {
-                        t.task_id != task_id
-                            && !t.archived
-                            && t.project_id.as_deref() == Some(pid)
-                            && t.stage != Some(TaskStage::Closed)
-                            && !t.status.is_terminal()
+                let project_has_other_live = snap
+                    .project_id
+                    .as_deref()
+                    .map(|pid| {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks.values().any(|t| {
+                            t.task_id != task_id
+                                && !t.archived
+                                && t.project_id.as_deref() == Some(pid)
+                                && t.stage != Some(TaskStage::Closed)
+                                && !t.status.is_terminal()
+                        })
                     })
-                }).unwrap_or(false);
+                    .unwrap_or(false);
                 let event_card = json!({
                     "kind": "task_delivery",
                     "status": card_status,
@@ -1075,12 +1362,7 @@ impl KernelRuntime {
                     "projectDone": !project_has_other_live,
                     "summary": clean_summary,
                 });
-                self.append_human_event_chat(
-                    &target,
-                    Some(task_id),
-                    event_card,
-                    clean_summary,
-                );
+                self.append_human_event_chat(&target, Some(task_id), event_card, clean_summary);
             }
         }
 
@@ -1127,7 +1409,10 @@ impl KernelRuntime {
                 if let Some(ref ltid) = t.linked_task_id {
                     if let Some(child) = st.tasks.get(ltid) {
                         let still_live = !child.archived
-                            && !matches!(child.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
+                            && !matches!(
+                                child.stage,
+                                Some(TaskStage::Closed | TaskStage::ReadyForReview)
+                            )
                             && (st.active.contains(ltid)
                                 || st.queue.iter().any(|q| q == ltid)
                                 || ha_operators::status_projection_op::classify_task_status(
@@ -1147,8 +1432,44 @@ impl KernelRuntime {
         ids
     }
 
+    pub(crate) fn live_delegated_peer_ids(&self, session_task_id: &str) -> Vec<String> {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let Some(session) = st.tasks.get(session_task_id) else {
+            return Vec::new();
+        };
+        if !Self::is_shared_main_session_task(session) {
+            return Vec::new();
+        }
+        let session_owner = ha_operators::fsm::effective_runtime_slot(session);
+        let session_proj = session
+            .project_id
+            .as_deref()
+            .map(ha_types::canonical_project_id);
+        let mut ids: Vec<String> = st
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.task_id != session_task_id
+                    && t.parent_task_id.is_none()
+                    && t.task_category.is_standard()
+                    && t.creator_id.as_deref() == Some(session_owner)
+                    && t.project_id.as_deref().map(ha_types::canonical_project_id) == session_proj
+                    && !matches!(t.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
+                    && (st.active.contains(&t.task_id)
+                        || st.queue.iter().any(|q| q == &t.task_id)
+                        || ha_operators::status_projection_op::classify_task_status(t.status)
+                            .is_non_terminal_live_child)
+            })
+            .map(|t| t.task_id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
         self.has_live_children(task_id)
+            || !self.live_delegated_peer_ids(task_id).is_empty()
             || !self.live_outgoing_ticket_ids(task_id).is_empty()
             || self.has_pending_timer(task_id)
     }
@@ -1230,11 +1551,7 @@ impl KernelRuntime {
                     .get("fromOwner")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let b = e
-                    .data
-                    .get("toOwner")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let b = e.data.get("toOwner").and_then(|v| v.as_str()).unwrap_or("");
                 if !a.is_empty() && !b.is_empty() && norm_pair(a, b) == target_pair {
                     pair_bounces += 1;
                 }
@@ -1255,7 +1572,12 @@ impl KernelRuntime {
         st.workspaces
             .global_projects
             .iter()
-            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+            .chain(
+                st.workspaces
+                    .workspaces
+                    .iter()
+                    .flat_map(|w| w.projects.iter()),
+            )
             .any(|p| p.id == project_id)
     }
 
@@ -1271,7 +1593,7 @@ impl KernelRuntime {
                 return;
             }
         }
-        let (summary, parent_owner, task_title, task_status) = {
+        let summary = {
             let st = self.read_state();
             let snap = st.tasks.get(trigger_task_id);
             let proj_id = snap.and_then(|s| s.project_id.clone());
@@ -1282,23 +1604,7 @@ impl KernelRuntime {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let summary = ha_operators::dag_sched_op::summarize_dag_state(&scoped, &st.active);
-            let parent_owner = snap
-                .and_then(|s| s.parent_task_id.as_deref())
-                .and_then(|pid| st.tasks.get(pid))
-                .and_then(|p| p.current_owner.clone().or_else(|| p.creator_id.clone()));
-            let implicit_target = parent_owner
-                .filter(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit)
-                .or_else(|| {
-                    snap.and_then(|s| s.agent_key.clone())
-                        .filter(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit)
-                })
-                .or_else(|| proj_id.as_deref().map(ha_types::default_implicit_agent_for_project));
-            (
-                summary,
-                implicit_target,
-                snap.map(|s| s.title.clone()).unwrap_or_default(),
-                snap.map(|s| s.status),
-            )
+            summary
         };
         self.broadcast_update(
             "dag.reevaluated",
@@ -1308,31 +1614,14 @@ impl KernelRuntime {
                 "dagSummary": summary,
             }),
         );
-        if let Some(parent_key) = parent_owner {
-            if !summary.blocked_by_failure.is_empty()
-                || matches!(task_status, Some(TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Blocked))
-            {
-                let body = format!(
-                    "任务 {}（{}）触发 DAG 重评（{}）：就绪 {} 个、运行中 {} 个、受上游失败阻塞 {} 个。",
-                    task_title,
-                    trigger_task_id,
-                    trigger_kind,
-                    summary.ready_ids.len(),
-                    summary.active_ids.len(),
-                    summary.blocked_by_failure.len()
-                );
-                let _ = self.send_agent_comm("dag-scheduler", &parent_key, "DAG 重评通知", &body);
-            }
-        }
     }
-
 }
 
 #[cfg(test)]
 mod contract_gate_tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
-    use ha_types::{BugKind, BugStatus, ToolCall};
+    use ha_types::{BugKind, ToolCall};
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
 
@@ -1341,6 +1630,64 @@ mod contract_gate_tests {
             .cloned()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default()
+    }
+
+    // Receive a real cross-project commitment, then let its local Explicit dispatch execution.
+    async fn received_ticket(
+        rt: &Arc<KernelRuntime>,
+        project: &str,
+        kind: &str,
+        title: &str,
+        bugs: &[String],
+    ) -> ha_types::TicketRecord {
+        let explicit = ha_types::default_explicit_agent_for_project(project);
+        let ticket = rt
+            .create_structured_ticket_with_wakeup_opt(
+                project,
+                kind,
+                title,
+                title,
+                Some(&explicit),
+                ha_types::DEFAULT_CEO_AGENT_KEY,
+                None,
+                bugs,
+                None,
+                true,
+            )
+            .unwrap();
+        let host = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "接收跨项目委托".into(),
+                    directive: title.into(),
+                    project_id: Some(project.into()),
+                    agent_key: Some(explicit.clone()),
+                    creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let dispatched = rt
+            .handle_kernel_tool(
+                &host.snapshot.task_id,
+                &host.snapshot,
+                &explicit,
+                &ToolCall {
+                    call_id: format!("dispatch-{}", ticket.ticket_id),
+                    name: "task.create".into(),
+                    arguments: mk_args(
+                        json!({"title": title, "directive": title, "taskKind": kind,
+                    "ticketId": ticket.ticket_id, "bugIds": bugs}),
+                    ),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(dispatched.ok, "{}", dispatched.output);
+        rt.get_structured_ticket(&ticket.ticket_id).unwrap()
     }
 
     #[tokio::test]
@@ -1416,26 +1763,69 @@ mod contract_gate_tests {
             .unwrap();
         let exp_tid = exp_task.snapshot.task_id.clone();
         let exp_snap = exp_task.snapshot.clone();
+        let origin = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "CEO 跨项目委托会话".into(),
+                    directive: "验证派发准入".into(),
+                    project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+                    agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
 
         let open_bug = rt
-            .create_bug(Some(&proj_id), BugKind::Bug, "空指针崩溃", "复现路径", Some("P1"), None, vec![], vec![], &explicit_key)
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "空指针崩溃",
+                "复现路径",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                &explicit_key,
+            )
             .unwrap();
         let open_feat = rt
-            .create_bug(Some(&proj_id), BugKind::Feature, "新增导出按钮", "需求说明", Some("P2"), None, vec![], vec![], &explicit_key)
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Feature,
+                "新增导出按钮",
+                "需求说明",
+                Some("P2"),
+                None,
+                vec![],
+                vec![],
+                &explicit_key,
+            )
             .unwrap();
         let closed_bug = rt
-            .create_bug(Some(&proj_id), BugKind::Bug, "旧历史问题", "已关闭", Some("P2"), None, vec![], vec![], &explicit_key)
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "旧历史问题",
+                "已关闭",
+                Some("P2"),
+                None,
+                vec![],
+                vec![],
+                &explicit_key,
+            )
             .unwrap();
-        rt.update_bug(&closed_bug.bug_id, Some(BugStatus::Closed), None, None, Some("obsolete: duplicate"), None, &explicit_key)
+        rt.discard_bug(&closed_bug.bug_id, Some("duplicate"), None, &explicit_key)
             .unwrap();
 
-        // 1) ticket.create: simple / fast succeed WITHOUT bugIds
+        // 1) Cross-project ticket.create: lightweight kinds succeed WITHOUT bugIds.
         for kind in ["simple", "fast", "search"] {
             let res = rt
                 .handle_kernel_tool(
-                    &exp_tid,
-                    &exp_snap,
-                    &explicit_key,
+                    &origin.snapshot.task_id,
+                    &origin.snapshot,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
                     &ToolCall {
                         call_id: format!("tkt-{kind}"),
                         name: "ticket.create".into(),
@@ -1444,28 +1834,34 @@ mod contract_gate_tests {
                             "kind": kind,
                             "title": format!("{kind} inquiry"),
                             "description": "no bug needed",
-                            "assigneeAgentKey": implicit_key,
+                            "assigneeAgentKey": explicit_key,
                         })),
                     },
                     &[],
                 )
                 .await
                 .unwrap();
-            assert!(res.ok, "ticket.create(kind={kind}) should succeed without bugIds: {}", res.output);
+            assert!(
+                res.ok,
+                "ticket.create(kind={kind}) should succeed without bugIds: {}",
+                res.output
+            );
         }
 
         // 2) ticket.create: omitted kind, legacy kind="task", or engineering kind without bugIds MUST fail closed
         for bad_args in [
-            json!({ "projectId": proj_id, "title": "missing kind", "description": "auto work", "assigneeAgentKey": implicit_key }),
-            json!({ "projectId": proj_id, "kind": "task", "title": "task kind", "description": "lightweight task", "assigneeAgentKey": implicit_key }),
-            json!({ "projectId": proj_id, "kind": "debug", "title": "debug without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": implicit_key }),
-            json!({ "projectId": proj_id, "kind": "dev", "title": "dev without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": implicit_key }),
+            json!({ "projectId": proj_id, "title": "missing kind", "description": "auto work", "assigneeAgentKey": explicit_key }),
+            json!({ "projectId": proj_id, "kind": "task", "title": "task kind", "description": "lightweight task", "assigneeAgentKey": explicit_key }),
+            json!({ "projectId": proj_id, "kind": "debug", "title": "debug without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": explicit_key }),
+            json!({ "projectId": proj_id, "kind": "dev", "title": "dev without upfront bugIds", "description": "missing bugIds", "assigneeAgentKey": explicit_key }),
         ] {
+            let tickets_before = rt.list_structured_tickets(None);
+            let tasks_before = rt.read_state().tasks.len();
             let res = rt
                 .handle_kernel_tool(
-                    &exp_tid,
-                    &exp_snap,
-                    &explicit_key,
+                    &origin.snapshot.task_id,
+                    &origin.snapshot,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
                     &ToolCall {
                         call_id: "tkt-bad-preflight".into(),
                         name: "ticket.create".into(),
@@ -1475,23 +1871,44 @@ mod contract_gate_tests {
                 )
                 .await
                 .unwrap();
-            assert!(!res.ok, "unclassified/fuzzy/unlinked engineering ticket.create MUST fail: {}", res.output);
+            assert!(
+                !res.ok,
+                "unclassified/fuzzy/unlinked engineering ticket.create MUST fail: {}",
+                res.output
+            );
+            assert!(res.output.contains("派发"), "{}", res.output);
+            assert_eq!(rt.list_structured_tickets(None), tickets_before);
+            assert_eq!(rt.read_state().tasks.len(), tasks_before);
         }
 
         // 3) ticket.create: explicitly passed nonexistent, closed, or mismatched bugIds STILL fail validation
         let invalid_cases = [
             ("bug", json!(["BUG-nonexistent-9999"]), "nonexistent bugId"),
-            ("debug", json!([open_feat.bug_id]), "feature ID on debug ticket"),
-            ("feature", json!([open_bug.bug_id]), "bug ID on feature ticket"),
+            (
+                "debug",
+                json!([open_feat.bug_id]),
+                "feature ID on debug ticket",
+            ),
+            (
+                "feature",
+                json!([open_bug.bug_id]),
+                "bug ID on feature ticket",
+            ),
             ("bug", json!([closed_bug.bug_id]), "closed bug ID"),
-            ("work", json!(["BUG-missing-0001"]), "work with missing bugId"),
+            (
+                "work",
+                json!(["BUG-missing-0001"]),
+                "work with missing bugId",
+            ),
         ];
         for (kind, bugs, label) in invalid_cases {
+            let tickets_before = rt.list_structured_tickets(None);
+            let tasks_before = rt.read_state().tasks.len();
             let res = rt
                 .handle_kernel_tool(
-                    &exp_tid,
-                    &exp_snap,
-                    &explicit_key,
+                    &origin.snapshot.task_id,
+                    &origin.snapshot,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
                     &ToolCall {
                         call_id: format!("tkt-invalid-{kind}"),
                         name: "ticket.create".into(),
@@ -1501,14 +1918,21 @@ mod contract_gate_tests {
                             "title": format!("invalid {label}"),
                             "description": "should fail",
                             "bugIds": bugs,
-                            "assigneeAgentKey": implicit_key,
+                            "assigneeAgentKey": explicit_key,
                         })),
                     },
                     &[],
                 )
                 .await
                 .unwrap();
-            assert!(!res.ok, "ticket.create({label}) MUST fail explicitly, got: {}", res.output);
+            assert!(
+                !res.ok,
+                "ticket.create({label}) MUST fail explicitly, got: {}",
+                res.output
+            );
+            assert!(res.output.contains("派发"), "{}", res.output);
+            assert_eq!(rt.list_structured_tickets(None), tickets_before);
+            assert_eq!(rt.read_state().tasks.len(), tasks_before);
         }
 
         // 4) ticket.create: valid matching bugIds succeed
@@ -1520,9 +1944,9 @@ mod contract_gate_tests {
         ] {
             let res = rt
                 .handle_kernel_tool(
-                    &exp_tid,
-                    &exp_snap,
-                    &explicit_key,
+                    &origin.snapshot.task_id,
+                    &origin.snapshot,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
                     &ToolCall {
                         call_id: format!("tkt-ok-{kind}"),
                         name: "ticket.create".into(),
@@ -1532,14 +1956,18 @@ mod contract_gate_tests {
                             "title": format!("valid {kind} dispatch"),
                             "description": "has valid open bugId",
                             "bugIds": [bid],
-                            "assigneeAgentKey": implicit_key,
+                            "assigneeAgentKey": explicit_key,
                         })),
                     },
                     &[],
                 )
                 .await
                 .unwrap();
-            assert!(res.ok, "ticket.create(kind={kind}, bug={bid}) must succeed: {}", res.output);
+            assert!(
+                res.ok,
+                "ticket.create(kind={kind}, bug={bid}) must succeed: {}",
+                res.output
+            );
         }
 
         // 5) top-level task.create / swarm.spawn: omitted taskKind MUST fail; fast succeeds without bugIds; dev without bugIds MUST fail
@@ -1560,7 +1988,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!no_kind.ok, "top-level swarm.spawn without taskKind MUST fail: {}", no_kind.output);
+        assert!(
+            !no_kind.ok,
+            "top-level swarm.spawn without taskKind MUST fail: {}",
+            no_kind.output
+        );
 
         let fast_ok = rt
             .handle_kernel_tool(
@@ -1581,7 +2013,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(fast_ok.ok, "task.create(taskKind=fast) should succeed without bugIds: {}", fast_ok.output);
+        assert!(
+            fast_ok.ok,
+            "task.create(taskKind=fast) should succeed without bugIds: {}",
+            fast_ok.output
+        );
 
         let dev_no_bug = rt
             .handle_kernel_tool(
@@ -1602,8 +2038,30 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!dev_no_bug.ok, "top-level swarm.spawn(taskKind=dev) without bugIds MUST fail: {}", dev_no_bug.output);
+        assert!(
+            !dev_no_bug.ok,
+            "top-level swarm.spawn(taskKind=dev) without bugIds MUST fail: {}",
+            dev_no_bug.output
+        );
 
+        // Keep the first leader deferred so fake-provider completion cannot race the duplicate check.
+        let first_leader = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "既有唯一执行负责人".into(),
+                    directive: "实现导出".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Work),
+                    bug_ids: vec![open_feat.bug_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        assert!(!first_leader.snapshot.status.is_terminal());
         let dup_work = rt
             .handle_kernel_tool(
                 &exp_tid,
@@ -1624,10 +2082,24 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!dup_work.ok, "duplicate active Implicit Leader on same FEAT must fail closed: {}", dup_work.output);
+        assert!(
+            !dup_work.ok,
+            "duplicate active Implicit Leader on same FEAT must fail closed: {}",
+            dup_work.output
+        );
 
         let open_feat2 = rt
-            .create_bug(Some(&proj_id), BugKind::Feature, "新增导入按钮", "独立需求档案", Some("P2"), None, vec![], vec![], &explicit_key)
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Feature,
+                "新增导入按钮",
+                "独立需求档案",
+                Some("P2"),
+                None,
+                vec![],
+                vec![],
+                &explicit_key,
+            )
             .unwrap();
         let work_ok = rt
             .handle_kernel_tool(
@@ -1649,7 +2121,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(work_ok.ok, "task.create(taskKind=work) with valid open FEAT must succeed: {}", work_ok.output);
+        assert!(
+            work_ok.ok,
+            "task.create(taskKind=work) with valid open FEAT must succeed: {}",
+            work_ok.output
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1689,35 +2165,29 @@ mod contract_gate_tests {
             )
             .unwrap();
         let bug = rt
-            .create_bug(Some(&proj_id), BugKind::Bug, "状态未同步", "复现", Some("P1"), None, vec![], vec![], &explicit_key)
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "状态未同步",
+                "复现",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                &explicit_key,
+            )
             .unwrap();
 
-        // Dispatch a `debug` ticket bound to the Bug -> automatically creates linked `:implicit` task
-        let tkt_res = rt
-            .handle_kernel_tool(
-                &exp_task.snapshot.task_id,
-                &exp_task.snapshot,
-                &explicit_key,
-                &ToolCall {
-                    call_id: "tkt-debug".into(),
-                    name: "ticket.create".into(),
-                    arguments: mk_args(json!({
-                        "projectId": proj_id,
-                        "kind": "debug",
-                        "title": "修复状态同步 Bug",
-                        "description": "根因修复并验证",
-                        "bugIds": [bug.bug_id],
-                        "assigneeAgentKey": implicit_key,
-                    })),
-                },
-                &[],
-            )
-            .await
-            .unwrap();
-        assert!(tkt_res.ok, "debug ticket.create must succeed: {}", tkt_res.output);
-        let tkt_json: Value = serde_json::from_str(&tkt_res.output).unwrap();
-        let root_ticket_id = tkt_json["ticket"]["ticketId"].as_str().unwrap().to_string();
-        let imp_tid = tkt_json["ticket"]["linkedTaskId"].as_str().unwrap().to_string();
+        let ticket = received_ticket(
+            &rt,
+            &proj_id,
+            "debug",
+            "修复状态同步 Bug",
+            &[bug.bug_id.clone()],
+        )
+        .await;
+        let root_ticket_id = ticket.ticket_id;
+        let imp_tid = ticket.linked_task_id.unwrap();
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
 
         // 1) Non-reviewer (executor) attempting to forge `review.write_report` MUST FAIL
@@ -1737,7 +2207,10 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!forged_rep.ok, "non-reviewer MUST NOT be allowed to call review.write_report");
+        assert!(
+            !forged_rep.ok,
+            "non-reviewer MUST NOT be allowed to call review.write_report"
+        );
 
         // 2) Attempting `ticket.resolve` or `turn.end(succeeded)` BEFORE any ReviewReceipt MUST FAIL
         let early_resolve = rt
@@ -1757,7 +2230,10 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!early_resolve.ok, "ticket.resolve before review MUST be rejected");
+        assert!(
+            !early_resolve.ok,
+            "ticket.resolve before review MUST be rejected"
+        );
 
         let early_resolve = rt
             .handle_kernel_tool(
@@ -1776,7 +2252,10 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!early_resolve.ok, "ticket.resolve on debug ticket before review MUST be rejected at exit gate");
+        assert!(
+            !early_resolve.ok,
+            "ticket.resolve on debug ticket before review MUST be rejected at exit gate"
+        );
 
         // 3) Spawn independent Reviewer #1 (gets review sub-ticket `<root>.1`)
         let rev1_create = rt
@@ -1797,7 +2276,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(rev1_create.ok, "spawning reviewer #1 must succeed: {}", rev1_create.output);
+        assert!(
+            rev1_create.ok,
+            "spawning reviewer #1 must succeed: {}",
+            rev1_create.output
+        );
         let rev1_json: Value = serde_json::from_str(&rev1_create.output).unwrap();
         let rev1_tid = rev1_json["taskId"].as_str().unwrap().to_string();
         let rev1_snap = rt.get_task(&rev1_tid).unwrap().snapshot;
@@ -1825,7 +2308,10 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!inline_fail.ok, "inline-only reviewer turn.end MUST be rejected");
+        assert!(
+            !inline_fail.ok,
+            "inline-only reviewer turn.end MUST be rejected"
+        );
 
         // 3b) Reviewer #1 writes standalone `.md` report and submits `verdict="rejected"`
         let rev1_md = rt
@@ -1845,8 +2331,13 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(rev1_md.ok, "reviewer #1 review.write_report must succeed: {}", rev1_md.output);
-        let rev1_report_path = serde_json::from_str::<Value>(&rev1_md.output).unwrap()["reportPath"]
+        assert!(
+            rev1_md.ok,
+            "reviewer #1 review.write_report must succeed: {}",
+            rev1_md.output
+        );
+        let rev1_report_path = serde_json::from_str::<Value>(&rev1_md.output).unwrap()
+            ["reportPath"]
             .as_str()
             .unwrap()
             .to_string();
@@ -1854,7 +2345,11 @@ mod contract_gate_tests {
 
         // Passing a spoofed/mismatched path MUST fail
         let fake_file = proj_dir.join("README.md");
-        std::fs::write(&fake_file, "# Not a real review report content exceeding 30 bytes\n").unwrap();
+        std::fs::write(
+            &fake_file,
+            "# Not a real review report content exceeding 30 bytes\n",
+        )
+        .unwrap();
         let spoof_fail = rt
             .handle_kernel_tool(
                 &rev1_tid,
@@ -1874,7 +2369,10 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!spoof_fail.ok, "spoofing reportPath with unrelated workspace .md MUST fail");
+        assert!(
+            !spoof_fail.ok,
+            "spoofing reportPath with unrelated workspace .md MUST fail"
+        );
 
         let rev1_end = rt
             .handle_kernel_tool(
@@ -1895,7 +2393,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(rev1_end.ok, "reviewer #1 turn.end(rejected) must succeed: {}", rev1_end.output);
+        assert!(
+            rev1_end.ok,
+            "reviewer #1 turn.end(rejected) must succeed: {}",
+            rev1_end.output
+        );
         let _ = rt.close_task_by_actor(&rev1_tid, &implicit_key, Some("已收到打回意见"));
 
         // Verify root Ticket now carries Reviewer #1's unforgeable rejected receipt!
@@ -1907,7 +2409,9 @@ mod contract_gate_tests {
         assert_eq!(root_tkt_after_rev1.review_receipts.len(), 1);
         assert_eq!(root_tkt_after_rev1.review_receipts[0].verdict, "rejected");
         assert!(
-            root_tkt_after_rev1.review_receipts[0].review_ticket_id.is_none(),
+            root_tkt_after_rev1.review_receipts[0]
+                .review_ticket_id
+                .is_none(),
             "new intra-project ReviewReceipt must not depend on reviewTicketId"
         );
         assert_eq!(
@@ -1915,7 +2419,9 @@ mod contract_gate_tests {
             rev1_tid
         );
         assert_eq!(
-            root_tkt_after_rev1.review_receipts[0].report_path.as_deref(),
+            root_tkt_after_rev1.review_receipts[0]
+                .report_path
+                .as_deref(),
             Some(rev1_report_path.as_str())
         );
 
@@ -1938,7 +2444,10 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!still_blocked.ok, "ticket.resolve MUST fail when latest review verdict is rejected");
+        assert!(
+            !still_blocked.ok,
+            "ticket.resolve MUST fail when latest review verdict is rejected"
+        );
 
         // 4) Spawn independent Reviewer #2 -> writes standalone `.md` report -> `verdict="ok"`
         let rev2_create = rt
@@ -1959,7 +2468,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(rev2_create.ok, "spawning reviewer #2 must succeed: {}", rev2_create.output);
+        assert!(
+            rev2_create.ok,
+            "spawning reviewer #2 must succeed: {}",
+            rev2_create.output
+        );
         let rev2_tid = serde_json::from_str::<Value>(&rev2_create.output).unwrap()["taskId"]
             .as_str()
             .unwrap()
@@ -1988,7 +2501,8 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(rev2_md.ok);
-        let rev2_report_path = serde_json::from_str::<Value>(&rev2_md.output).unwrap()["reportPath"]
+        let rev2_report_path = serde_json::from_str::<Value>(&rev2_md.output).unwrap()
+            ["reportPath"]
             .as_str()
             .unwrap()
             .to_string();
@@ -2012,7 +2526,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(rev2_end.ok, "reviewer #2 turn.end(ok) must succeed: {}", rev2_end.output);
+        assert!(
+            rev2_end.ok,
+            "reviewer #2 turn.end(ok) must succeed: {}",
+            rev2_end.output
+        );
         let _ = rt.close_task_by_actor(&rev2_tid, &implicit_key, Some("二审通过"));
 
         // Verify root Ticket now carries BOTH receipts (rejected -> ok) with review ticket IDs and `.md` paths
@@ -2024,13 +2542,8 @@ mod contract_gate_tests {
         assert_eq!(root_tkt_final.review_receipts.len(), 2);
         assert_eq!(root_tkt_final.review_receipts[0].verdict, "rejected");
         assert_eq!(root_tkt_final.review_receipts[1].verdict, "ok");
-        assert!(
-            root_tkt_final.review_receipts[1].review_ticket_id.is_none()
-        );
-        assert_eq!(
-            root_tkt_final.review_receipts[1].reviewer_task_id,
-            rev2_tid
-        );
+        assert!(root_tkt_final.review_receipts[1].review_ticket_id.is_none());
+        assert_eq!(root_tkt_final.review_receipts[1].reviewer_task_id, rev2_tid);
         assert_eq!(
             root_tkt_final.review_receipts[1].report_path.as_deref(),
             Some(rev2_report_path.as_str())
@@ -2090,7 +2603,8 @@ mod contract_gate_tests {
     }
 
     #[tokio::test]
-    async fn contract_gate_migration_grandfathers_legacy_ticket_dispatch_and_guides_delivery_review() {
+    async fn contract_gate_migration_grandfathers_legacy_ticket_dispatch_and_guides_delivery_review(
+    ) {
         let dir = std::env::temp_dir().join(format!(
             "ha-contract-migration-{}",
             uuid::Uuid::new_v4().simple()
@@ -2112,7 +2626,7 @@ mod contract_gate_tests {
         let legacy_tkt = rt
             .create_structured_ticket(
                 &proj_id,
-                "task",
+                "simple",
                 "迁移前遗留工单",
                 "升级前已建单但无 bugIds",
                 Some(&explicit_key),
@@ -2120,6 +2634,8 @@ mod contract_gate_tests {
                 None,
             )
             .unwrap();
+        rt.seed_legacy_ticket_kind_for_test(&legacy_tkt.ticket_id, "task");
+        let legacy_tkt = rt.get_structured_ticket(&legacy_tkt.ticket_id).unwrap();
         assert_eq!(legacy_tkt.kind, "task");
         assert!(legacy_tkt.bug_ids.is_empty());
 
@@ -2217,25 +2733,38 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!fresh_fail.ok, "brand-new debug dispatch without upfront bugIds MUST fail: {}", fresh_fail.output);
+        assert!(
+            !fresh_fail.ok,
+            "brand-new debug dispatch without upfront bugIds MUST fail: {}",
+            fresh_fail.output
+        );
 
         // 3) At formal delivery exit (`ticket.resolve`), a debug Ticket hits the ERP gate with actionable guidance
         let mig_bug = rt
-            .create_bug(Some(&proj_id), BugKind::Bug, "迁移门禁回归", "复现", Some("P1"), None, vec![], vec![], &explicit_key)
-            .unwrap();
-        let bug_tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "bug",
-                "迁移门禁回归工单",
-                "修复并验证",
-                Some(&implicit_key),
-                &explicit_key,
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "迁移门禁回归",
+                "复现",
+                Some("P1"),
                 None,
-                &[mig_bug.bug_id.clone()],
+                vec![],
+                vec![],
+                &explicit_key,
             )
             .unwrap();
-        let imp_tid = bug_tkt.linked_task_id.clone().expect("bug ticket must bind implicit task");
+        let bug_tkt = received_ticket(
+            &rt,
+            &proj_id,
+            "bug",
+            "迁移门禁回归工单",
+            &[mig_bug.bug_id.clone()],
+        )
+        .await;
+        let imp_tid = bug_tkt
+            .linked_task_id
+            .clone()
+            .expect("bug ticket must bind implicit task");
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
         let early_resolve = rt
             .handle_kernel_tool(
@@ -2255,11 +2784,16 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!early_resolve.ok, "ticket.resolve without independent .md review must be rejected");
+        assert!(
+            !early_resolve.ok,
+            "ticket.resolve without independent .md review must be rejected"
+        );
         assert!(
             early_resolve.output.contains("[ERP 验收门禁拒绝]")
                 && early_resolve.output.contains("review.write_report")
-                && early_resolve.output.contains("internal-collaboration-ticket"),
+                && early_resolve
+                    .output
+                    .contains("internal-collaboration-ticket"),
             "ERP rejection must clearly guide the agent to next steps, got: {}",
             early_resolve.output
         );
@@ -2283,7 +2817,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(rev_create.ok, "spawning reviewer must succeed: {}", rev_create.output);
+        assert!(
+            rev_create.ok,
+            "spawning reviewer must succeed: {}",
+            rev_create.output
+        );
         let rev_tid = serde_json::from_str::<Value>(&rev_create.output).unwrap()["taskId"]
             .as_str()
             .unwrap()
@@ -2332,7 +2870,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(rev_end.ok, "reviewer turn.end must succeed: {}", rev_end.output);
+        assert!(
+            rev_end.ok,
+            "reviewer turn.end must succeed: {}",
+            rev_end.output
+        );
         let _ = rt.close_task_by_actor(&rev_tid, &implicit_key, Some("审查通过"));
 
         let imp_snap_final = rt.get_task(&imp_tid).unwrap().snapshot;
@@ -2353,7 +2895,11 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(final_end.ok, "delivery after proactive review must succeed: {}", final_end.output);
+        assert!(
+            final_end.ok,
+            "delivery after proactive review must succeed: {}",
+            final_end.output
+        );
 
         // Verify bug Ticket now carries the unforgeable ReviewReceipt trace
         let updated_bug_tkt = rt
@@ -2414,18 +2960,14 @@ mod contract_gate_tests {
                 &explicit_key,
             )
             .unwrap();
-        let eng_tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "bug",
-                "工程缺陷工单 0024",
-                "修复两处缺陷",
-                Some(&implicit_key),
-                &explicit_key,
-                None,
-                &[b1.bug_id.clone(), b2.bug_id.clone()],
-            )
-            .unwrap();
+        let eng_tkt = received_ticket(
+            &rt,
+            &proj_id,
+            "bug",
+            "工程缺陷工单 0024",
+            &[b1.bug_id.clone(), b2.bug_id.clone()],
+        )
+        .await;
         let imp_tid = eng_tkt
             .linked_task_id
             .clone()
@@ -2491,17 +3033,7 @@ mod contract_gate_tests {
 
         // 2) Fail-closed on lightweight ticket: engineering `taskKind="debug"` under a `fast` ticket
         //    MUST be rejected BEFORE minting any subticket.
-        let fast_tkt = rt
-            .create_structured_ticket(
-                &proj_id,
-                "fast",
-                "轻量工单",
-                "轻量核查",
-                Some(&implicit_key),
-                &explicit_key,
-                None,
-            )
-            .unwrap();
+        let fast_tkt = received_ticket(&rt, &proj_id, "fast", "轻量工单", &[]).await;
         let fast_tid = fast_tkt.linked_task_id.clone().unwrap();
         let fast_snap = rt.get_task(&fast_tid).unwrap().snapshot;
         let tickets_before_reject = rt.list_structured_tickets(Some(&proj_id)).len();
@@ -2622,10 +3154,18 @@ mod contract_gate_tests {
         )
         .unwrap();
         let handed_snap = rt.store.rebuild_task_snapshot(&tid).unwrap();
-        assert_eq!(handed_snap.agent_key.as_deref(), Some(implicit_key.as_str()));
-        assert_eq!(handed_snap.current_owner.as_deref(), Some(explicit_key.as_str()));
+        assert_eq!(
+            handed_snap.agent_key.as_deref(),
+            Some(implicit_key.as_str())
+        );
+        assert_eq!(
+            handed_snap.current_owner.as_deref(),
+            Some(explicit_key.as_str())
+        );
         {
-            rt.write_state().tasks.insert(tid.clone(), handed_snap.clone());
+            rt.write_state()
+                .tasks
+                .insert(tid.clone(), handed_snap.clone());
         }
 
         let auth = ha_operators::fsm::resolve_and_validate_execution_lease(&handed_snap)
@@ -2657,7 +3197,8 @@ mod contract_gate_tests {
     }
 
     #[tokio::test]
-    async fn sese_gates_prevent_empty_target_perm007_readonly_perm003_multibug_gate002_and_2round_review_deadlock() {
+    async fn sese_gates_prevent_empty_target_perm007_readonly_perm003_multibug_gate002_and_2round_review_deadlock(
+    ) {
         let dir = std::env::temp_dir().join(format!(
             "ha-sese-dispatch-gates-{}",
             uuid::Uuid::new_v4().simple()
@@ -2765,7 +3306,10 @@ mod contract_gate_tests {
             .unwrap()
             .to_string();
         let ticketless_imp_snap = rt.get_task(&ticketless_imp_tid).unwrap().snapshot;
-        assert_eq!(ticketless_imp_snap.agent_key.as_deref(), Some(implicit_key.as_str()));
+        assert_eq!(
+            ticketless_imp_snap.agent_key.as_deref(),
+            Some(implicit_key.as_str())
+        );
         assert!(
             ticketless_imp_snap.ticket_id.is_none(),
             "same-project internal task.create must NOT auto-mint a Ticket under Contract 1"
@@ -2775,25 +3319,40 @@ mod contract_gate_tests {
             vec![b1.bug_id.clone(), b2.bug_id.clone()]
         );
 
-        let minted_tkt = rt
-            .create_structured_ticket_with_bugs(
-                &proj_id,
-                "debug",
-                "修复派发与熔断死锁",
-                "完成两项缺陷根因修复",
-                Some(&implicit_key),
+        let closed = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
                 &explicit_key,
-                None,
-                &[b1.bug_id.clone(), b2.bug_id.clone()],
+                &ToolCall {
+                    call_id: "finish-ticketless-probe".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({"taskId":ticketless_imp_tid, "outcome":"failed",
+                    "summary":"结束独立的同项目准入样本"})),
+                },
+                &[],
             )
+            .await
             .unwrap();
+        assert!(closed.ok, "{}", closed.output);
+        let minted_tkt = received_ticket(
+            &rt,
+            &proj_id,
+            "debug",
+            "修复派发与熔断死锁",
+            &[b1.bug_id.clone(), b2.bug_id.clone()],
+        )
+        .await;
         let minted_tkt_id = minted_tkt.ticket_id.clone();
         assert!(
             ha_operators::fsm::ticket_kind_requires_review(&minted_tkt.kind),
             "minted ticket kind `{}` must be an engineering kind requiring review",
             minted_tkt.kind
         );
-        let imp_tid = minted_tkt.linked_task_id.clone().expect("must bind implicit task");
+        let imp_tid = minted_tkt
+            .linked_task_id
+            .clone()
+            .expect("must bind implicit task");
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
 
         // Trap 1 & Trap 5 regression: Implicit spawns `Planner` with `toAgentKey: ""` and `.ha-scratch/...` writeScope,
@@ -2824,13 +3383,21 @@ mod contract_gate_tests {
             planner_res.output
         );
         let planner_val: Value = serde_json::from_str(&planner_res.output).unwrap();
-        assert_eq!(planner_val["writeScopeStrippedForReadonlyRole"], json!(true));
+        assert_eq!(
+            planner_val["writeScopeStrippedForReadonlyRole"],
+            json!(true)
+        );
         let planner_tid = planner_val["snapshot"]["taskId"]
             .as_str()
             .or_else(|| planner_val["taskId"].as_str())
             .unwrap()
             .to_string();
-        assert!(rt.get_task(&planner_tid).unwrap().snapshot.write_scope.is_empty());
+        assert!(rt
+            .get_task(&planner_tid)
+            .unwrap()
+            .snapshot
+            .write_scope
+            .is_empty());
         let _ = rt.close_task_by_actor(&planner_tid, &implicit_key, Some("规划完成"));
 
         let worker_res = rt
@@ -2890,7 +3457,11 @@ mod contract_gate_tests {
                 )
                 .await
                 .unwrap();
-            assert!(rev_create.ok, "round {round} reviewer create failed: {}", rev_create.output);
+            assert!(
+                rev_create.ok,
+                "round {round} reviewer create failed: {}",
+                rev_create.output
+            );
             let rev_val: Value = serde_json::from_str(&rev_create.output).unwrap();
             let rev_tid = rev_val["snapshot"]["taskId"]
                 .as_str()
@@ -3085,6 +3656,308 @@ mod contract_gate_tests {
         assert_eq!(
             rt.get_structured_ticket(&minted_tkt_id).unwrap().status,
             ha_types::TicketStatus::Open
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ticket_resolution_uses_current_execution_and_persists_that_delivery_outcome() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-ticket-current-delivery-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("DeliveryWS", dir.to_str().unwrap());
+        let project = ws.projects[0].id.clone();
+        let ticket = received_ticket(&rt, &project, "simple", "Current delivery", &[]).await;
+        let current_task_id = ticket.linked_task_id.clone().unwrap();
+        let historical = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Archived previous execution".into(),
+                    directive: "Historical attempt".into(),
+                    project_id: Some(project.clone()),
+                    ticket_id: Some(ticket.ticket_id.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        {
+            let mut state = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            state
+                .tasks
+                .get_mut(&current_task_id)
+                .unwrap()
+                .delivery_outcome = Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+            let archived = state.tasks.get_mut(&historical.task_id).unwrap();
+            archived.archived = true;
+            archived.delivery_outcome = Some(ha_types::DeliveryOutcome::Rejected);
+            archived.updated_at = "9999-12-31T23:59:59Z".into();
+        }
+
+        assert_eq!(
+            rt.ticket_delivery_outcome(&ticket, None).unwrap(),
+            ha_types::DeliveryOutcome::VerifiedDelivered,
+            "Ticket delivery must come from the current linked execution, not the newer archived attempt"
+        );
+        assert!(
+            rt.ticket_delivery_outcome(&ticket, Some(ha_types::DeliveryOutcome::Rejected))
+                .is_err(),
+            "an explicit outcome that conflicts with the current linked execution must fail"
+        );
+
+        let host_id = rt
+            .list_tasks(Some(&project))
+            .into_iter()
+            .find(|task| {
+                task.snapshot.agent_key.as_deref() == Some(ticket.assignee_agent_key.as_str())
+            })
+            .map(|task| task.snapshot.task_id)
+            .unwrap();
+        let host = rt.get_task(&host_id).unwrap().snapshot;
+        let resolved = rt
+            .handle_kernel_tool(
+                &host_id,
+                &host,
+                &ticket.assignee_agent_key,
+                &ToolCall {
+                    call_id: "resolve-current-delivery".into(),
+                    name: "ticket.resolve".into(),
+                    arguments: mk_args(json!({
+                        "ticketId": ticket.ticket_id,
+                        "resolution": "Current linked execution verified",
+                        "deliveryOutcome": "verified_delivered",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(resolved.ok, "{}", resolved.output);
+        let persisted = rt
+            .list_structured_tickets(Some(&project))
+            .into_iter()
+            .find(|item| item.ticket_id == ticket.ticket_id)
+            .unwrap();
+        assert_eq!(persisted.status, ha_types::TicketStatus::Resolved);
+        let journal = std::fs::read_to_string(rt.tickets_journal_path_for_test()).unwrap();
+        let resolution_event = journal
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|event| {
+                event["kind"] == "ticket.resolved" && event["data"]["ticketId"] == ticket.ticket_id
+            })
+            .unwrap();
+        assert_eq!(
+            resolution_event["data"]["deliveryOutcome"], "verified_delivered",
+            "the selected delivery fact must persist with the resolved Ticket"
+        );
+
+        drop(rt);
+        let resumed_cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let resumed = KernelRuntime::new(resumed_cfg, false);
+        let recovered = resumed
+            .list_structured_tickets(Some(&project))
+            .into_iter()
+            .find(|item| item.ticket_id == ticket.ticket_id)
+            .unwrap();
+        assert_eq!(recovered.status, ha_types::TicketStatus::Resolved);
+        assert_eq!(
+            recovered.resolution.as_deref(),
+            Some("Current linked execution verified")
+        );
+        drop(resumed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unified_acceptance_parent_only_children_and_two_rejections_then_pass_and_version_bump() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-review-unify-gate-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("review-unify", ws_dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "Review unification bug",
+                "desc",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+
+        // 1) Parent task (Explicit) with NO own edits/receipts and ticketless engineering child (Implicit).
+        let parent = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Parent orchestrator".into(),
+                    directive: "Coordinate child delivery".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit_key.clone()),
+                    bug_ids: vec![bug.bug_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let child = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Ticketless engineering child".into(),
+                    directive: "Implement fix".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Debug),
+                    bug_ids: vec![bug.bug_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        let report_path = dir.join("child-review-ok.md");
+        std::fs::write(
+            &report_path,
+            "# Independent Review Report\n\n- Verified diff and ran focused blackbox tests.\n- Verdict: ok.\n",
+        )
+        .unwrap();
+
+        // Seed 2 rejected rounds followed by a human-coordinated PASS at delivery_version = 2!
+        {
+            let mut st = rt.write_state();
+            let c = st.tasks.get_mut(&child.snapshot.task_id).unwrap();
+            c.status = ha_types::TaskStatus::ReadyForReview;
+            c.stage = Some(ha_types::TaskStage::ReadyForReview);
+            c.delivery_version = 2;
+            c.delivery_outcome = Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+            for idx in 1..=2u64 {
+                c.review_receipts.push(ha_types::ReviewReceipt {
+                    receipt_id: format!("rev-rej-{idx}"),
+                    review_ticket_id: None,
+                    reviewer_task_id: format!("task-rev-{idx}"),
+                    reviewed_task_id: Some(child.snapshot.task_id.clone()),
+                    reviewed_delivery_version: Some(idx),
+                    reviewer_agent_key: implicit_key.clone(),
+                    reviewer_provider: None,
+                    reviewer_model: None,
+                    verdict: "rejected".into(),
+                    summary: "needs rework".into(),
+                    report_path: Some(report_path.display().to_string()),
+                    issued_at: "2026-12-13T00:00:00Z".into(),
+                });
+            }
+            c.review_receipts.push(ha_types::ReviewReceipt {
+                receipt_id: "rev-ok-3".into(),
+                review_ticket_id: None,
+                reviewer_task_id: "task-rev-3".into(),
+                reviewed_task_id: Some(child.snapshot.task_id.clone()),
+                reviewed_delivery_version: Some(2),
+                reviewer_agent_key: implicit_key.clone(),
+                reviewer_provider: None,
+                reviewer_model: None,
+                verdict: "ok".into(),
+                summary: "coordinated pass".into(),
+                report_path: Some(report_path.display().to_string()),
+                issued_at: "2026-12-13T00:01:00Z".into(),
+            });
+        }
+
+        // Child passes acceptance (2 rejections then PASS does NOT stay tripped).
+        let child_ok = rt.evaluate_task_delivery_acceptance(
+            &child.snapshot.task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+        );
+        assert!(child_ok.is_allowed(), "2 rejections then PASS must allow acceptance: {child_ok:?}");
+
+        // Parent with `InvestigatedOnly` MUST BE DENIED even though child passed!
+        let parent_inv = rt.evaluate_task_delivery_acceptance(
+            &parent.snapshot.task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            Some(ha_types::DeliveryOutcome::InvestigatedOnly),
+        );
+        assert!(
+            matches!(
+                parent_inv,
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
+                    ..
+                }
+            ),
+            "parent with InvestigatedOnly must not bypass unified table via child pass: {parent_inv:?}"
+        );
+
+        // Parent with `VerifiedDelivered` passes via unified operator (carrying child's verified receipt).
+        let parent_ok = rt.evaluate_task_delivery_acceptance(
+            &parent.snapshot.task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+        );
+        assert!(
+            matches!(
+                parent_ok,
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow {
+                    verified_receipt: Some(_),
+                }
+            ),
+            "parent-only-children verified delivery must pass via unified table: {parent_ok:?}"
+        );
+
+        // Bumping child's `delivery_version` invalidates the old v2 receipt for BOTH child and parent!
+        {
+            let mut st = rt.write_state();
+            st.tasks.get_mut(&child.snapshot.task_id).unwrap().delivery_version = 3;
+        }
+        let parent_stale = rt.evaluate_task_delivery_acceptance(
+            &parent.snapshot.task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+        );
+        assert!(
+            matches!(
+                parent_stale,
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::StaleDeliveryVersion,
+                    ..
+                }
+            ),
+            "version bump on child must invalidate parent-only-children delivery: {parent_stale:?}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

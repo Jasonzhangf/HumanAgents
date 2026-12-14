@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use super::api::compact_projected_task;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::stream::Stream;
-use ha_operators::projection_op::{compact_checkpoint, compact_debug_request, truncate_json_strings};
+use ha_operators::projection_op::{compact_checkpoint, compact_debug_request, truncate_chars, truncate_json_strings};
 use ha_types::{ImageAttachment, KernelError};
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
@@ -147,19 +147,10 @@ pub async fn list_tasks(
     let status_group = q.status_group;
     let limit = q.limit;
     let (tasks, total, has_more): (Vec<Value>, usize, bool) = tokio::task::spawn_blocking(move || {
-        let filtered: Vec<ha_runtime::ProjectedTask> = rt
-            .list_tasks(pid.as_deref())
-            .into_iter()
-            .filter(|pt| task_matches_status_group(&pt.snapshot, status_group.as_deref()))
-            .collect();
-        let total = filtered.len();
-        let iter = filtered.into_iter().skip(offset);
-        let sliced: Vec<Value> = match limit {
-            Some(lim) => iter.take(lim).map(compact_projected_task).collect(),
-            None => iter.map(compact_projected_task).collect(),
-        };
-        let has_more = offset.saturating_add(sliced.len()) < total;
-        (sliced, total, has_more)
+        let (sliced, total, has_more) =
+            rt.list_tasks_sliced(pid.as_deref(), status_group.as_deref(), offset, limit);
+        let compact = sliced.into_iter().map(compact_projected_task).collect();
+        (compact, total, has_more)
     })
     .await
     .unwrap_or_default();
@@ -274,6 +265,21 @@ pub async fn get_task(
 pub struct AgentStateQuery {
     #[serde(rename = "completedLimit")]
     completed_limit: Option<usize>,
+    #[serde(rename = "sinceVersion")]
+    since_version: Option<u64>,
+    #[serde(rename = "ticketsLimit")]
+    tickets_limit: Option<usize>,
+    #[serde(rename = "ticketsOffset")]
+    tickets_offset: Option<usize>,
+    #[serde(rename = "includeClosedTickets")]
+    include_closed_tickets: Option<bool>,
+}
+
+fn is_closed_ticket_json(v: &Value) -> bool {
+    matches!(
+        v.get("status").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("resolved" | "rejected" | "closed")
+    )
 }
 
 pub async fn get_agent_state(
@@ -281,61 +287,106 @@ pub async fn get_agent_state(
     AxumPath(key): AxumPath<String>,
     Query(q): Query<AgentStateQuery>,
 ) -> Json<Value> {
-    let proj_id = ha_types::project_id_from_agent_key(&key);
-    let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
-    let unified = st.runtime.unified_state_snapshot(&key, pid_opt);
-    let all_agent_tasks = st.runtime.list_tasks_for_agent(Some(&key));
-    let mut active_tasks = Vec::new();
-    let mut completed_tasks = Vec::new();
-    for pt in all_agent_tasks {
-        if task_matches_status_group(&pt.snapshot, Some("completed")) {
-            completed_tasks.push(pt);
-        } else {
-            active_tasks.push(pt);
-        }
+    let tasks_version = st.runtime.tasks_version();
+    let tickets_offset = q.tickets_offset.unwrap_or(0);
+    if q.since_version == Some(tasks_version) && tickets_offset == 0 {
+        return Json(json!({
+            "ok": true,
+            "unchanged": true,
+            "agentKey": key,
+            "tasksVersion": tasks_version,
+        }));
     }
-    let completed_total = completed_tasks.len();
-    let sliced_completed: Vec<_> = match q.completed_limit {
-        Some(lim) => completed_tasks.into_iter().take(lim).collect(),
-        None => completed_tasks,
-    };
-    let has_more_completed = sliced_completed.len() < completed_total;
-    let tasks: Vec<Value> = active_tasks
-        .into_iter()
-        .chain(sliced_completed)
-        .map(compact_projected_task)
-        .collect();
-    let approvals: Vec<Value> = st
-        .runtime
-        .list_pending_approvals_for_agent(Some(&key))
-        .into_iter()
-        .map(compact_projected_task)
-        .collect();
-    let perm_view = st.runtime.resolve_effective_permission_view(
-        Some(&key),
-        None,
-        None,
-        None,
-        false,
-        &[],
-        &[],
-    );
-    Json(json!({
-        "agentKey": key,
-        "board": unified.get("board").cloned().unwrap_or_else(|| json!({})),
-        "tickets": unified.get("tickets").cloned().unwrap_or_else(|| json!([])),
-        "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
-        "inbox": st.runtime.list_agent_inbox(&key),
-        "allowedPaths": perm_view.registered_allowed_paths,
-        "linkedGitWorktrees": perm_view.linked_git_worktrees,
-        "effectiveAllowedPaths": perm_view.effective_allowed_paths,
-        "sandboxMode": perm_view.sandbox_mode,
-        "tasks": tasks,
-        "completedTotal": completed_total,
-        "hasMoreCompleted": has_more_completed,
-        "tasksVersion": st.runtime.tasks_version(),
-        "approvals": approvals,
-    }))
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let completed_limit = q.completed_limit;
+    let tickets_limit = q.tickets_limit;
+    let include_closed_tickets = q.include_closed_tickets;
+    let payload = tokio::task::spawn_blocking(move || {
+        let proj_id = ha_types::project_id_from_agent_key(&key);
+        let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
+        let unified = rt.unified_state_snapshot(&key, pid_opt);
+        let (sliced_tasks, completed_total, has_more_completed) =
+            rt.list_tasks_for_agent_sliced(Some(&key), false, completed_limit, None);
+        let tasks: Vec<Value> = sliced_tasks.into_iter().map(compact_projected_task).collect();
+        let approvals: Vec<Value> = rt
+            .list_pending_approvals_for_agent(Some(&key))
+            .into_iter()
+            .map(compact_projected_task)
+            .collect();
+        let perm_view = rt.resolve_effective_permission_view(
+            Some(&key),
+            None,
+            None,
+            None,
+            false,
+            &[],
+            &[],
+        );
+
+        let all_tickets = unified
+            .get("tickets")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut active_tickets = Vec::new();
+        let mut closed_tickets = Vec::new();
+        for tkt in all_tickets {
+            if is_closed_ticket_json(&tkt) {
+                closed_tickets.push(tkt);
+            } else {
+                active_tickets.push(tkt);
+            }
+        }
+        closed_tickets.sort_by(|a, b| {
+            let b_ts = b.get("updatedAt").or_else(|| b.get("createdAt")).and_then(Value::as_str).unwrap_or("");
+            let a_ts = a.get("updatedAt").or_else(|| a.get("createdAt")).and_then(Value::as_str).unwrap_or("");
+            b_ts.cmp(a_ts)
+        });
+        let closed_total = closed_tickets.len();
+        let total_tickets = active_tickets.len() + closed_total;
+        let (tickets_out, tickets_has_more): (Vec<Value>, bool) = if include_closed_tickets == Some(false) {
+            (active_tickets, closed_total > 0)
+        } else if let Some(tlim) = tickets_limit {
+            let iter = closed_tickets.into_iter().skip(tickets_offset);
+            let page: Vec<Value> = iter.take(tlim).collect();
+            let more = tickets_offset.saturating_add(page.len()) < closed_total;
+            if tickets_offset > 0 {
+                (page, more)
+            } else {
+                active_tickets.extend(page);
+                (active_tickets, more)
+            }
+        } else {
+            active_tickets.extend(closed_tickets);
+            (active_tickets, false)
+        };
+
+        json!({
+            "ok": true,
+            "unchanged": false,
+            "agentKey": key,
+            "board": unified.get("board").cloned().unwrap_or_else(|| json!({})),
+            "tickets": tickets_out,
+            "ticketsTotal": total_tickets,
+            "closedTicketsTotal": closed_total,
+            "ticketsOffset": tickets_offset,
+            "ticketsHasMore": tickets_has_more,
+            "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
+            "inbox": rt.list_agent_inbox(&key),
+            "allowedPaths": perm_view.registered_allowed_paths,
+            "linkedGitWorktrees": perm_view.linked_git_worktrees,
+            "effectiveAllowedPaths": perm_view.effective_allowed_paths,
+            "sandboxMode": perm_view.sandbox_mode,
+            "tasks": tasks,
+            "completedTotal": completed_total,
+            "hasMoreCompleted": has_more_completed,
+            "tasksVersion": rt.tasks_version(),
+            "approvals": approvals,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "agent state snapshot failed" }));
+    Json(payload)
 }
 
 #[derive(Deserialize, Default)]
@@ -547,6 +598,21 @@ pub struct ChatHistoryQuery {
     task_limit: Option<usize>,
 }
 
+fn serialize_chat_entry_preserving_content(entry: &ha_types::JournalEntry) -> Value {
+    let original_content = entry
+        .data
+        .get("content")
+        .and_then(Value::as_str)
+        .map(|s| truncate_chars(s, 200_000));
+    let mut val = truncate_json_strings(&json!(entry), 4_000);
+    if let Some(content) = original_content {
+        if let Some(data_obj) = val.get_mut("data").and_then(Value::as_object_mut) {
+            data_obj.insert("content".into(), Value::String(content));
+        }
+    }
+    val
+}
+
 pub async fn get_chat_history(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -554,12 +620,22 @@ pub async fn get_chat_history(
 ) -> Response {
     let raw_msgs = st.runtime.read_chat_history(q.agent_key.as_deref());
     let limit = q.limit.unwrap_or(60).clamp(1, 200);
+    let active_only = q.active_tasks_only.unwrap_or(false);
     let mut raw_tasks = if q.before_seq.is_some() {
         Vec::new()
+    } else if active_only {
+        st.runtime
+            .list_tasks_for_agent_sliced(q.agent_key.as_deref(), true, Some(0), None)
+            .0
     } else {
-        st.runtime.list_tasks_for_agent(q.agent_key.as_deref())
+        st.runtime
+            .list_tasks_for_agent_sliced(q.agent_key.as_deref(), false, q.task_limit, None)
+            .0
     };
-    if q.active_tasks_only.unwrap_or(false) {
+    let timeline_cutoff_ts = st
+        .runtime
+        .retain_tasks_for_chat_timeline(q.agent_key.as_deref(), &mut raw_tasks);
+    if active_only {
         raw_tasks.retain(|pt| task_matches_status_group(&pt.snapshot, Some("active")));
     }
     if let Some(lim) = q.task_limit {
@@ -567,6 +643,7 @@ pub async fn get_chat_history(
     }
     let latest_seq = raw_msgs.last().map(|m| m.seq).unwrap_or(0);
     let first_seq = raw_msgs.first().map(|m| m.seq).unwrap_or(0);
+    let latest_rollback_seq = st.runtime.latest_chat_rollback_seq(q.agent_key.as_deref());
     let mut hasher = DefaultHasher::new();
     q.agent_key.hash(&mut hasher);
     q.before_seq.hash(&mut hasher);
@@ -574,8 +651,11 @@ pub async fn get_chat_history(
     raw_msgs.len().hash(&mut hasher);
     first_seq.hash(&mut hasher);
     latest_seq.hash(&mut hasher);
-    if let Some(last) = raw_msgs.last() {
-        last.ts.hash(&mut hasher);
+    latest_rollback_seq.hash(&mut hasher);
+    timeline_cutoff_ts.hash(&mut hasher);
+    for m in &raw_msgs {
+        m.seq.hash(&mut hasher);
+        m.ts.hash(&mut hasher);
     }
     hash_tasks_fingerprint(&raw_tasks, &mut hasher);
     let etag = format!("\"chat-{:016x}\"", hasher.finish());
@@ -585,7 +665,12 @@ pub async fn get_chat_history(
 
     let can_incremental = q.before_seq.is_none()
         && q.since_seq
-            .map(|since| since > 0 && latest_seq >= since && (raw_msgs.is_empty() || first_seq <= since + 1))
+            .map(|since| {
+                since > 0
+                    && !st.runtime.chat_has_rollback_after(q.agent_key.as_deref(), since)
+                    && latest_seq >= since
+                    && (raw_msgs.is_empty() || first_seq <= since + 1)
+            })
             .unwrap_or(false);
 
     let (incremental, messages, has_more_before, oldest_seq): (bool, Vec<Value>, bool, u64) =
@@ -596,7 +681,7 @@ pub async fn get_chat_history(
             let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
             let msgs = slice
                 .iter()
-                .map(|m| truncate_json_strings(&json!(m), 4_000))
+                .map(|m| serialize_chat_entry_preserving_content(m))
                 .collect();
             (false, msgs, start > 0, oldest)
         } else if can_incremental {
@@ -604,7 +689,7 @@ pub async fn get_chat_history(
             let delta: Vec<Value> = raw_msgs
                 .iter()
                 .filter(|m| m.seq > since)
-                .map(|m| truncate_json_strings(&json!(m), 4_000))
+                .map(serialize_chat_entry_preserving_content)
                 .collect();
             (true, delta, false, first_seq)
         } else {
@@ -613,7 +698,7 @@ pub async fn get_chat_history(
             let oldest = slice.first().map(|m| m.seq).unwrap_or(0);
             let full = slice
                 .iter()
-                .map(|m| truncate_json_strings(&json!(m), 4_000))
+                .map(serialize_chat_entry_preserving_content)
                 .collect();
             (false, full, start > 0, oldest)
         };
@@ -633,6 +718,7 @@ pub async fn get_chat_history(
             "oldestSeq": oldest_seq,
             "hasMoreBefore": has_more_before,
             "totalMessages": raw_msgs.len(),
+            "sessionBoundaryTs": timeline_cutoff_ts,
             "messages": messages,
             "tasks": tasks,
         }),
@@ -673,8 +759,20 @@ pub struct ChatBody {
     task_id: Option<String>,
     provider_id: Option<String>,
     mode: Option<String>,
+    request_id: Option<String>,
+    delivery_event_id: Option<String>,
     #[serde(default)]
     images: Vec<ImageAttachment>,
+}
+
+pub(crate) async fn run_detached_kernel_call<F>(fut: F) -> Result<Value, String>
+where
+    F: std::future::Future<Output = Result<Value, ha_types::KernelError>> + Send + 'static,
+{
+    match tokio::spawn(fut).await {
+        Ok(res) => res.map_err(|err| err.to_string()),
+        Err(join_err) => Err(format!("request task failed: {join_err}")),
+    }
 }
 
 pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -> Response {
@@ -687,23 +785,186 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     if text.is_empty() {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "input or images is required" }))).into_response();
     }
-    match st
-        .runtime
-        .receive_chat_with_provider(
-            &text,
-            body.agent_key.as_deref(),
-            body.task_id.as_deref(),
-            body.images,
-            body.provider_id.as_deref(),
-            body.mode.as_deref(),
-        )
-        .await
-    {
-        Ok(val) => {
-            let _ = st.runtime.record_successful_request();
-            Json(val).into_response()
+    let delivery_id = body
+        .request_id
+        .or(body.delivery_event_id);
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let agent_key = body.agent_key;
+    let task_id = body.task_id;
+    let images = body.images;
+    let provider_id = body.provider_id;
+    let mode = body.mode;
+    match run_detached_kernel_call(async move {
+        let res = rt
+            .receive_chat_with_provider_and_delivery_id(
+                &text,
+                agent_key.as_deref(),
+                task_id.as_deref(),
+                images,
+                provider_id.as_deref(),
+                mode.as_deref(),
+                delivery_id.as_deref(),
+            )
+            .await;
+        if res.is_ok() {
+            let _ = rt.record_successful_request();
         }
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+        res
+    })
+    .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_runtime::KernelRuntime;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn get_chat_history_preserves_long_content_and_disables_incremental_after_rollback() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-tasks-chat-hist-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let agent = "proj-hist:explicit";
+        let long_content = "Z".repeat(12_000);
+        let noisy_extra = "N".repeat(6_000);
+        let mut entry_map = BTreeMap::new();
+        entry_map.insert("role".into(), Value::String("assistant".into()));
+        entry_map.insert("content".into(), Value::String(long_content.clone()));
+        entry_map.insert("noisyField".into(), Value::String(noisy_extra));
+        let chat_file = dir.join("chat").join("proj-hist_explicit.jsonl");
+        rt.store.append(&chat_file, "chat.message", entry_map.clone()).unwrap();
+        rt.store.append(&chat_file, "chat.message", entry_map).unwrap();
+
+        let st = AppState {
+            runtime: Arc::clone(&rt),
+            ui_root: None,
+            auth: Arc::new(crate::auth::AllowAllPolicy),
+        };
+        let resp = get_chat_history(
+            State(st.clone()),
+            HeaderMap::new(),
+            Query(ChatHistoryQuery {
+                agent_key: Some(agent.into()),
+                since_seq: None,
+                before_seq: None,
+                limit: Some(50),
+                active_tasks_only: None,
+                task_limit: None,
+            }),
+        )
+        .await;
+        let etag_before = resp
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let body: Value = serde_json::from_slice(
+            &to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let msg0 = &body["messages"][0];
+        assert_eq!(msg0["data"]["content"].as_str(), Some(long_content.as_str()));
+        assert!(
+            msg0["data"]["noisyField"].as_str().unwrap().len() < 4_100,
+            "non-content noisy fields must still be capped around 4,000 chars"
+        );
+
+        // Append non-destructive rollback before seq 2, then append a new message
+        rt.store
+            .append(
+                &chat_file,
+                "chat.rollback",
+                BTreeMap::from([("beforeSeq".into(), Value::from(2u64))]),
+            )
+            .unwrap();
+        rt.append_chat("user", "after-rb", Some(agent), None, &[]);
+
+        let resp_after = get_chat_history(
+            State(st),
+            HeaderMap::new(),
+            Query(ChatHistoryQuery {
+                agent_key: Some(agent.into()),
+                since_seq: Some(2),
+                before_seq: None,
+                limit: Some(50),
+                active_tasks_only: None,
+                task_limit: None,
+            }),
+        )
+        .await;
+        let etag_after = resp_after
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(etag_before, etag_after, "rollback seq must change ETag");
+        let body_after: Value = serde_json::from_slice(
+            &to_bytes(resp_after.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body_after["incremental"], false,
+            "incremental must be disabled when chat_has_rollback_after(since) is true"
+        );
+        assert_eq!(body_after["messages"].as_array().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_detached_kernel_call_completes_even_when_caller_future_is_dropped() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let started_c = Arc::clone(&started);
+        let gate_c = Arc::clone(&gate);
+        let finished_c = Arc::clone(&finished);
+
+        let outer = tokio::spawn(async move {
+            run_detached_kernel_call(async move {
+                started_c.notify_one();
+                gate_c.notified().await;
+                finished_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(json!({ "ok": true }))
+            })
+            .await
+        });
+
+        started.notified().await;
+        // Simulate HTTP client disconnecting before completion.
+        outer.abort();
+        let _ = outer.await;
+        assert!(
+            !finished.load(std::sync::atomic::Ordering::SeqCst),
+            "background work should still be gated before release"
+        );
+
+        gate.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        assert!(
+            finished.load(std::sync::atomic::Ordering::SeqCst),
+            "detached spawned kernel call must finish even if HTTP future was aborted"
+        );
     }
 }
 

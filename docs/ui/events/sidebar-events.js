@@ -69,7 +69,7 @@ export function registerSidebarEvents(ctx) {
     handleEl.dataset.resizerBound = '1';
     const effectiveMaxW = () => Math.max(minW, Math.min(maxW, Math.floor((window.innerWidth || 1440) * maxViewportRatio)));
     const applyResponsiveSavedWidth = () => {
-      if (window.innerWidth <= 759 || targetEl.classList.contains('collapsed')) {
+      if (window.innerWidth <= 960 || targetEl.classList.contains('collapsed') || targetEl.classList.contains('is-expanded')) {
         targetEl.style.width = '';
         return;
       }
@@ -502,6 +502,9 @@ export function registerSidebarEvents(ctx) {
       els.sidePanelEl?.classList.add('hidden');
       if (switchedProject && els.tabPanelContentEl) {
         delete els.tabPanelContentEl.dataset.lastBoardHtml;
+        delete els.tabPanelContentEl.dataset.lastOverviewHtml;
+        delete els.tabPanelContentEl.dataset.lastMembersHtml;
+        delete els.tabPanelContentEl.dataset.lastGraphHtml;
         delete els.tabPanelContentEl.dataset.renderedPanelKind;
         delete els.tabPanelContentEl.dataset.renderedScopeKey;
       }
@@ -632,7 +635,11 @@ export function registerSidebarEvents(ctx) {
       if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
       if (els.tabPanelContentEl) {
         delete els.tabPanelContentEl.dataset.lastBoardHtml;
+        delete els.tabPanelContentEl.dataset.lastOverviewHtml;
+        delete els.tabPanelContentEl.dataset.lastMembersHtml;
+        delete els.tabPanelContentEl.dataset.lastGraphHtml;
         delete els.tabPanelContentEl.dataset.renderedPanelKind;
+        delete els.tabPanelContentEl.dataset.renderedScopeKey;
       }
       setSidebarOpen(false);
       els.sidePanelEl?.classList.add('hidden');

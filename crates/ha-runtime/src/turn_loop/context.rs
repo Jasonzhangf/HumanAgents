@@ -39,6 +39,79 @@ pub struct AgentDebugContextProjection {
     pub effective_cwd: Option<String>,
 }
 
+#[cfg(test)]
+mod manager_rejection_context_tests {
+    use super::*;
+    use crate::CreateTrustLevel;
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::{TaskKind, TaskStage, TaskStatus};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn rejected_delivery_context_contains_the_submitted_result_and_exact_reason() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-rejection-context-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = KernelRuntime::new(
+            ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let worker = "reject-context:worker";
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Rejected worker delivery".into(),
+                    directive: "Repair the requested behavior".into(),
+                    project_id: Some("reject-context".into()),
+                    manager_id: Some("reject-context:manager".into()),
+                    agent_key: Some(worker.into()),
+                    initial_owner: Some(worker.into()),
+                    task_kind: Some(TaskKind::Fast),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let journal = rt.store.journal_path(&task.task_id);
+        let mut submitted = BTreeMap::new();
+        submitted.insert("checkpointId".into(), Value::String("worker-result-1".into()));
+        submitted.insert("outcome".into(), Value::String("succeeded".into()));
+        submitted.insert("title".into(), Value::String("Submitted result".into()));
+        submitted.insert("summary".into(), Value::String("result summary".into()));
+        submitted.insert("detail".into(), Value::String("delivered implementation details".into()));
+        submitted.insert("taskStatus".into(), serde_json::to_value(TaskStatus::ReadyForReview).unwrap());
+        submitted.insert("taskStage".into(), serde_json::to_value(TaskStage::Executing).unwrap());
+        rt.store.append(&journal, "checkpoint", submitted).unwrap();
+        let mut rejected = BTreeMap::new();
+        rejected.insert("deliveryEventId".into(), Value::String("worker-result-1".into()));
+        rejected.insert("deliveryVersion".into(), Value::from(1));
+        rejected.insert("nextDeliveryVersion".into(), Value::from(2));
+        rejected.insert("reason".into(), Value::String("Keep the API shape and fix the null case.".into()));
+        rt.store.append(&journal, "task.rejected", rejected).unwrap();
+        let snapshot = rt.store.rebuild_task_snapshot(&task.task_id).unwrap();
+        let (messages, _) = rt.assemble_turn_context(
+            &task.task_id,
+            &snapshot,
+            &worker.to_string(),
+            ConsoleAgentRole::Implicit,
+        ).unwrap();
+        let context = messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(context.contains("Keep the API shape and fix the null case."), "exact rejection feedback missing: {context}");
+        assert!(context.contains("delivered implementation details"), "submitted result missing: {context}");
+        assert!(context.contains("Repair the requested behavior"), "original task directive missing: {context}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 impl KernelRuntime {
     /// Role-only catalogue for clients without a task or node context.
     pub fn resolve_tools_for_role(
@@ -322,6 +395,29 @@ impl KernelRuntime {
             .filter(|t| !t.is_empty() && *t != snap.directive.trim())
             .map(|t| vec![format!("[运行时阻断通知]\n{t}")])
             .unwrap_or_default();
+        if let Some(reason) = snap.manager_rejection_reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            let submitted_result = snap.checkpoint.as_ref().map(|checkpoint| {
+                format!(
+                    "提交事件：{}\n结果标题：{}\n结果摘要：{}\n结果详情：{}",
+                    checkpoint.checkpoint_id,
+                    checkpoint.title,
+                    checkpoint.summary,
+                    checkpoint.detail
+                )
+            }).unwrap_or_default();
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: format!(
+                    "<manager-delivery-rejection delivery-version=\"{}\">\nManager 驳回了你最近提交的结果。以下是原始提交内容和 Manager 提供的修订要求。请基于该提交继续修订；不得猜测或补写未提供的要求。\n\n<submitted-result>\n{}\n</submitted-result>\n\n<manager-reason>\n{}\n</manager-reason>\n</manager-delivery-rejection>",
+                    snap.delivery_version,
+                    submitted_result,
+                    reason
+                ),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
         if !followup_inputs.is_empty() {
             let start = followup_inputs.len().saturating_sub(RECENT_INPUTS);
             let mut images = Vec::new();

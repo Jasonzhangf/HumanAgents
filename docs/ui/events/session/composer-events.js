@@ -11,9 +11,72 @@ import { openImageLightbox } from './task-action-events.js';
 import { isTaskLive } from '../../operators/op-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 
+const SESSION_SLASH_COMMANDS = Object.freeze([
+  Object.freeze({ cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true }),
+  Object.freeze({ cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false }),
+  Object.freeze({ cmd: '/new', desc: '开启全新会话（归档旧主会话上下文，可附新标题）', acceptsArgs: true }),
+]);
+
 export function createComposerEvents(ctx) {
   const { els, renderChat } = ctx;
   const { chatForm, chatInput } = els;
+  const slashMenuEl = document.getElementById('composer-slash-menu');
+  let slashMatches = [];
+  let slashActiveIndex = 0;
+
+  function hideSlashMenu() {
+    slashMatches = [];
+    slashActiveIndex = 0;
+    if (slashMenuEl) {
+      slashMenuEl.classList.add('hidden');
+      slashMenuEl.innerHTML = '';
+    }
+  }
+
+  function renderSlashMenu() {
+    if (!slashMenuEl || !chatInput) return;
+    const raw = String(chatInput.value || '').trimStart();
+    if (!raw.startsWith('/') || /\s/.test(raw) || raw.slice(1).includes('/')) {
+      hideSlashMenu();
+      return;
+    }
+    const q = raw.toLowerCase();
+    slashMatches = SESSION_SLASH_COMMANDS.filter((item) => item.cmd.startsWith(q));
+    if (slashMatches.length === 0) {
+      hideSlashMenu();
+      return;
+    }
+    if (slashActiveIndex >= slashMatches.length) slashActiveIndex = 0;
+    slashMenuEl.innerHTML = slashMatches.map((item, idx) => `
+      <button type="button" class="composer-slash-item${idx === slashActiveIndex ? ' is-active' : ''}" role="option" aria-selected="${idx === slashActiveIndex ? 'true' : 'false'}" data-slash-cmd="${esc(item.cmd)}">
+        <span class="composer-slash-cmd">${esc(item.cmd)}</span>
+        <span class="composer-slash-desc">${esc(item.desc)}</span>
+      </button>
+    `).join('');
+    slashMenuEl.classList.remove('hidden');
+  }
+
+  function applySlashSelection(item, submitDirect = false) {
+    if (!item || !chatInput) return;
+    chatInput.value = item.acceptsArgs && !submitDirect ? `${item.cmd} ` : item.cmd;
+    autoGrowChatInput();
+    hideSlashMenu();
+    chatInput.focus();
+    if (!item.acceptsArgs || submitDirect) {
+      chatForm?.requestSubmit();
+    }
+  }
+
+  slashMenuEl?.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+  });
+  slashMenuEl?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-slash-cmd]');
+    if (!btn) return;
+    const cmd = btn.getAttribute('data-slash-cmd');
+    const item = SESSION_SLASH_COMMANDS.find((entry) => entry.cmd === cmd);
+    if (item) applySlashSelection(item, false);
+  });
 
   function autoGrowChatInput() {
     if (!chatInput) return;
@@ -22,8 +85,46 @@ export function createComposerEvents(ctx) {
     chatInput.style.height = `${next}px`;
     chatInput.style.overflowY = chatInput.scrollHeight > 160 ? 'auto' : 'hidden';
   }
-  chatInput?.addEventListener('input', autoGrowChatInput);
+  chatInput?.addEventListener('input', () => {
+    autoGrowChatInput();
+    renderSlashMenu();
+  });
+  chatInput?.addEventListener('blur', () => {
+    setTimeout(hideSlashMenu, 120);
+  });
   chatInput?.addEventListener('keydown', (e) => {
+    if (slashMatches.length > 0 && slashMenuEl && !slashMenuEl.classList.contains('hidden')) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        slashActiveIndex = (slashActiveIndex + 1) % slashMatches.length;
+        renderSlashMenu();
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        slashActiveIndex = (slashActiveIndex - 1 + slashMatches.length) % slashMatches.length;
+        renderSlashMenu();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        hideSlashMenu();
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        applySlashSelection(slashMatches[slashActiveIndex] || slashMatches[0], false);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        const picked = slashMatches[slashActiveIndex] || slashMatches[0];
+        if (picked) {
+          e.preventDefault();
+          applySlashSelection(picked, String(chatInput.value || '').trim().toLowerCase() === picked.cmd);
+          return;
+        }
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       chatForm?.requestSubmit();
@@ -338,29 +439,86 @@ export function createComposerEvents(ctx) {
     if (e.dataTransfer?.files?.length) { e.preventDefault(); await addImageFiles(e.dataTransfer.files); }
   });
 
+  const composerErrorBannerEl = document.getElementById('composer-error-banner');
+  const composerErrorTextEl = document.getElementById('composer-error-text');
+  const dismissComposerErrorBtn = document.getElementById('dismiss-composer-error-btn');
+
+  function showComposerError(msg) {
+    if (!composerErrorBannerEl || !composerErrorTextEl) return;
+    composerErrorTextEl.textContent = String(msg || '请求失败：未知错误');
+    composerErrorBannerEl.classList.remove('hidden');
+  }
+
+  function hideComposerError() {
+    if (composerErrorBannerEl) composerErrorBannerEl.classList.add('hidden');
+    if (composerErrorTextEl) composerErrorTextEl.textContent = '';
+  }
+
+  dismissComposerErrorBtn?.addEventListener('click', hideComposerError);
+
   chatForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = chatInput.value.trim();
     const imagesToSend = pendingImages.slice();
-    if (!input && imagesToSend.length === 0) return;
+    const hasRerunSeq = state.rerunFromSeq !== null && state.rerunFromSeq !== undefined;
+    const { agent } = findCurrentSelection();
+    if (!isUserFacingAgent(agent)) return;
+    const isRerun = Boolean(hasRerunSeq && (!state.rerunAgentKey || state.rerunAgentKey === agent.key));
+    const rerunSeq = isRerun ? state.rerunFromSeq : null;
+    const rerunImagesSnapshot = isRerun && Array.isArray(state.rerunImages) ? state.rerunImages.slice() : [];
+    const effectiveRerunImages = imagesToSend.length > 0 ? imagesToSend : rerunImagesSnapshot;
+    if (!input && imagesToSend.length === 0 && effectiveRerunImages.length === 0) return;
+    hideComposerError();
     chatInput.value = '';
+    hideSlashMenu();
     pendingImages = [];
     renderPendingImages();
     autoGrowChatInput();
-    const { agent } = findCurrentSelection();
-    if (!isUserFacingAgent(agent)) return;
-    state.pendingIntakeStartedAt = Date.now();
-    state.pendingText = input || `（已附 ${imagesToSend.length} 张图片）`;
+    const selectedProvider = agent?.role === 'auditor' ? '' : (state.selectedProviderId || '');
+    const isSlashCmd = !isRerun && /^\/(compact|clear|new)(\s|$)/i.test(input);
+    if (!isSlashCmd) {
+      state.pendingIntakeStartedAt = Date.now();
+      state.pendingText = input || `（已附 ${effectiveRerunImages.length || imagesToSend.length} 张图片）`;
+    } else {
+      state.pendingIntakeStartedAt = null;
+      state.pendingText = null;
+    }
+    if (isRerun) {
+      state.pendingRerunSeq = rerunSeq;
+      state.pendingRerunAgentKey = agent.key;
+      const bannerText = document.getElementById('rerun-banner-text');
+      if (bannerText) {
+        bannerText.textContent = `正在从 #${rerunSeq} 回退上下文并重跑…`;
+      }
+    } else {
+      state.pendingRerunSeq = null;
+      state.pendingRerunAgentKey = '';
+    }
     renderChat(agent);
     try {
-      if (state.rerunFromSeq !== null) {
-        const seq = state.rerunFromSeq;
-        state.rerunFromSeq = null;
-        document.getElementById('rerun-banner')?.classList.add('hidden');
-        await runUiEffect('session.rerun', { agentKey: agent.key, seq, input }, ctx);
+      if (isRerun) {
+        await runUiEffect('session.rerun', {
+          agentKey: agent.key,
+          seq: rerunSeq,
+          input,
+          ...(selectedProvider ? { providerId: selectedProvider } : {}),
+          ...(effectiveRerunImages.length > 0 ? { images: effectiveRerunImages } : {}),
+        }, {
+          ...ctx,
+          refreshAll: async (...args) => {
+            state.rerunFromSeq = null;
+            state.rerunAgentKey = '';
+            state.rerunImages = [];
+            state.pendingRerunSeq = null;
+            state.pendingRerunAgentKey = '';
+            document.getElementById('rerun-banner')?.classList.add('hidden');
+            state.focusedJournalHtmlByTask?.clear?.();
+            apiClient.invalidateChatCache?.(agent.key);
+            if (typeof ctx?.refreshAll === 'function') await ctx.refreshAll(...args);
+          },
+        });
         return;
       }
-      const selectedProvider = agent?.role === 'auditor' ? '' : (state.selectedProviderId || '');
       const focusedLiveTask = state.selectedTaskId
         ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
         : null;
@@ -373,6 +531,19 @@ export function createComposerEvents(ctx) {
         ...(isFocusedLive ? { taskId: focusedLiveTask.taskId } : {}),
         ...(selectedProvider ? { providerId: selectedProvider } : {}),
       }, ctx);
+      if (sendRes?.decision?.kind === 'slash_command') {
+        apiClient.invalidateChatCache?.(agent.key);
+        const cmd = sendRes.decision.command;
+        if (cmd === 'clear' || cmd === 'new') {
+          state.selectedTaskId = null;
+          state.rerunFromSeq = null;
+          state.rerunAgentKey = '';
+          state.rerunImages = [];
+          document.getElementById('rerun-banner')?.classList.add('hidden');
+          state.focusedJournalHtmlByTask?.clear?.();
+        }
+        if (typeof ctx?.refreshAll === 'function') await ctx.refreshAll();
+      }
       if (sendRes?.queuedItem?.id) {
         const list = Array.isArray(state.queuedPrompts) ? state.queuedPrompts.slice() : [];
         if (!list.some((q) => q.id === sendRes.queuedItem.id)) {
@@ -382,12 +553,26 @@ export function createComposerEvents(ctx) {
         renderChat(agent);
       }
     } catch (err) {
+      if (!chatInput.value && input) {
+        chatInput.value = input;
+        autoGrowChatInput();
+      }
       if (imagesToSend.length > 0) { pendingImages = imagesToSend; renderPendingImages(); }
-      state.messages.push({ data: { role: 'system', content: `请求失败：${err?.message || '未知错误'}` } });
-      renderChat(agent);
+      if (isRerun) {
+        const bannerText = document.getElementById('rerun-banner-text');
+        if (bannerText) {
+          bannerText.textContent = `重跑自 #${rerunSeq}（失败已恢复原历史，可重新发送）`;
+        }
+      }
+      const errMsg = `请求发送失败（已保留原输入，可修改后重试）：${err?.message || '未知错误'}`;
+      showComposerError(errMsg);
+      state.messages.push({ data: { role: 'system', content: errMsg } });
     } finally {
       state.pendingIntakeStartedAt = null;
       state.pendingText = null;
+      state.pendingRerunSeq = null;
+      state.pendingRerunAgentKey = '';
+      renderChat(agent);
     }
   });
 
@@ -403,6 +588,8 @@ export function registerTurboControl({ els: { turboModeBtn }, refreshAll }) {
 export function registerRerunControl() {
   document.getElementById('cancel-rerun-btn')?.addEventListener('click', () => {
     state.rerunFromSeq = null;
+    state.rerunAgentKey = '';
+    state.rerunImages = [];
     document.getElementById('rerun-banner')?.classList.add('hidden');
   });
 }

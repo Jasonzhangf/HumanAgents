@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { decide } from '../../scripts/table-engine.mjs';
+import { FILE_RULES, planAffectedCi } from '../../scripts/run-ci.mjs';
+
+// Failure basis: the old CI selector hard-coded path policy in JavaScript, so a
+// declared rule could not change the selected actions. Impact: affected checks
+// could drift from the shared table engine. Cost: one small public-entry test.
+test('changing a CI declaration changes the real selector plan', () => {
+  const runtimeRule = FILE_RULES.find((rule) => rule.when.module === 'ha-runtime');
+  const originalPlan = runtimeRule.plan;
+  const opts = { projectRoot: process.cwd() };
+
+  try {
+    assert.deepEqual(
+      planAffectedCi(['crates/ha-runtime/src/lib.rs'], opts).map((step) => step.name),
+      ['test:rust(ha-runtime,ha-server)', 'test:gates'],
+    );
+    runtimeRule.plan = ['ha-runtime'];
+    assert.deepEqual(
+      planAffectedCi(['crates/ha-runtime/src/lib.rs'], opts).map((step) => step.name),
+      ['test:rust(ha-runtime)'],
+    );
+  } finally {
+    runtimeRule.plan = originalPlan;
+  }
+});
+
+// Failure basis: Cargo.toml had two workspace names for the same pinned package.
+// Impact: cargo and the installer could resolve different dependency entries.
+// Cost: inspect the three source declarations used by Cargo and CI installation.
+test('Rust consumers and CI installation use the single pinned workspace dependency', () => {
+  const rootManifest = execFileSync('cat', ['Cargo.toml'], { encoding: 'utf8' });
+  const localManifest = execFileSync('cat', ['crates/routecodex-v3-fsm/Cargo.toml'], { encoding: 'utf8' });
+  const installer = execFileSync('cat', ['scripts/install-appsdk-table-engine.py'], { encoding: 'utf8' });
+
+  assert.equal((rootManifest.match(/^appsdk-table-engine\s*=/gm) || []).length, 1);
+  assert.doesNotMatch(rootManifest, /^appsdk_table_engine\s*=/m);
+  assert.match(localManifest, /^appsdk-table-engine\.workspace\s*=\s*true$/m);
+  assert.match(installer, /\["dependencies"\]\["appsdk-table-engine"\]/);
+});
+
+test('a conflicting CI rule declaration rejects without returning a plan', () => {
+  assert.throws(
+    () => decide({
+      mode: 'unique',
+      facts: { crate: 'ha-runtime' },
+      rules: [
+        { when: { crate: 'ha-runtime' }, plan: { checks: ['runtime'] } },
+        { when: { crate: 'ha-runtime' }, plan: { checks: ['server'] } },
+      ],
+    }),
+    /TABLE_RULE_AMBIGUOUS/,
+  );
+});
+
+test('the public CI selector keeps the runtime reverse-dependency checks', () => {
+  const output = execFileSync('node', [
+    'scripts/run-ci.mjs', '--dry-run', '--files', 'crates/ha-runtime/src/lib.rs',
+  ], { encoding: 'utf8' });
+
+  assert.match(output, /test:rust\(ha-runtime,ha-server\)/);
+  assert.match(output, /test:gates/);
+});
+
+// Failure basis: tests/ui/*, scripts/table-engine.mjs, scripts/install-appsdk-table-engine.py were skipped
+// by affected CI, and docs/ui/views/design-view.js did not schedule Design / UI behavior regressions.
+// Impact: CI rule/engine and UI view regressions could pass affected CI unchecked.
+// Cost: one fast dry-run matrix against the real public CLI entry.
+test('the public CI selector never skips UI tests, table-engine scripts, or UI view regressions', () => {
+  const runDry = (file) => execFileSync('node', [
+    'scripts/run-ci.mjs', '--dry-run', '--files', file,
+  ], { encoding: 'utf8' });
+
+  const designTestOut = runDry('tests/ui/design-navigation-blackbox.mjs');
+  assert.doesNotMatch(designTestOut, /skipping\./);
+  assert.match(designTestOut, /test:ui:syntax/);
+  assert.match(designTestOut, /test:ui:behavior/);
+  assert.match(designTestOut, /test:ui:design/);
+
+  const uiBlackboxOut = runDry('tests/ui/fsm-op-table-blackbox.mjs');
+  assert.doesNotMatch(uiBlackboxOut, /skipping\./);
+  assert.match(uiBlackboxOut, /test:ui:syntax/);
+  assert.match(uiBlackboxOut, /test:ui:behavior/);
+
+  const engineAdapterOut = runDry('scripts/table-engine.mjs');
+  assert.doesNotMatch(engineAdapterOut, /skipping\./);
+  assert.match(engineAdapterOut, /test:gates/);
+
+  const engineInstallerOut = runDry('scripts/install-appsdk-table-engine.py');
+  assert.doesNotMatch(engineInstallerOut, /skipping\./);
+  assert.match(engineInstallerOut, /test:gates/);
+
+  const designViewOut = runDry('docs/ui/views/design-view.js');
+  assert.doesNotMatch(designViewOut, /skipping\./);
+  assert.match(designViewOut, /test:gates/);
+  assert.match(designViewOut, /test:ui:syntax/);
+  assert.match(designViewOut, /test:ui:behavior/);
+  assert.match(designViewOut, /test:ui:design/);
+
+  const uiOperatorOut = runDry('docs/ui/operators/op-table.js');
+  assert.doesNotMatch(uiOperatorOut, /skipping\./);
+  assert.match(uiOperatorOut, /test:gates/);
+  assert.match(uiOperatorOut, /test:ui:syntax/);
+  assert.match(uiOperatorOut, /test:ui:behavior/);
+
+  const docsOnlyOut = runDry('README.md');
+  assert.match(docsOnlyOut, /no affected CI modules detected; skipping\./);
+});
+
+test('changing a UI view rule in FILE_RULES changes the real selector plan', () => {
+  const uiViewRule = FILE_RULES.find((rule) => rule.when.subdir === 'docs/ui/views');
+  assert.ok(uiViewRule, 'FILE_RULES must declare a docs/ui/views rule');
+  const originalPlan = uiViewRule.plan;
+  const opts = { projectRoot: process.cwd() };
+
+  try {
+    assert.deepEqual(
+      planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name),
+      ['test:gates', 'test:ui:syntax', 'test:ui:behavior', 'test:ui:design'],
+    );
+    uiViewRule.plan = ['ui', 'gates'];
+    assert.deepEqual(
+      planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name),
+      ['test:gates', 'test:ui:syntax'],
+    );
+  } finally {
+    uiViewRule.plan = originalPlan;
+  }
+});
+
+test('an AppSDK Table Engine failure stops the selector before any check is planned', () => {
+  const result = spawnSync('node', [
+    'scripts/run-ci.mjs', '--dry-run', '--files', 'crates/ha-runtime/src/lib.rs',
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, TABLE_ENGINE_BIN: '/definitely/missing/appsdk-table-engine' },
+  });
+
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stdout, /\[ci\] >/);
+  assert.match(result.stderr, /ENOENT/);
+});

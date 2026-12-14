@@ -10,7 +10,6 @@ enum AnthropicBasePath {
     Versioned,
     Api,
 }
-
 const ANTHROPIC_BASE_PATH: &[(fn(&str) -> bool, AnthropicBasePath)] = &[
     (|base| base.ends_with("/messages"), AnthropicBasePath::Keep),
     (|base| base.ends_with("/v1"), AnthropicBasePath::Versioned),
@@ -46,9 +45,10 @@ fn anthropic_http_error_message(
 
 /// Independent Anthropic Messages API (`/v1/messages`) codec with ephemeral cache breakpoints,
 /// alternating tool_result merging, and base64 vision image support.
-pub async fn anthropic_codec_op(
+pub(crate) async fn anthropic_codec_op(
     client: &Client,
     req: &ModelRequest,
+    first_response: crate::first_response_timeout_op::FirstResponseSignal,
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let base = req.endpoint.base_url.trim_end_matches('/');
@@ -264,6 +264,9 @@ pub async fn anthropic_codec_op(
         .post(&url)
         .header("content-type", "application/json")
         .header("anthropic-version", "2023-06-01");
+    if req.stream {
+        builder = builder.header("accept", "text/event-stream");
+    }
     // Do not set reqwest total-request `.timeout(...)` on SSE streams; guard headers + per-chunk idle separately.
     if !req.stream {
         builder = builder.timeout(header_timeout);
@@ -337,10 +340,23 @@ pub async fn anthropic_codec_op(
     let result = crate::read_sse(
         resp,
         req,
+        &first_response,
         |raw| {
-            let evt = serde_json::from_str(raw)
+            let evt: Value = serde_json::from_str(raw)
                 .map_err(|e| crate::stream_fold_op::invalid(e.to_string()))?;
-            acc.fold_sse_event(&evt, &wire_to_internal)
+            if evt.get("type").and_then(Value::as_str) == Some("ping") {
+                first_response.heartbeat();
+            } else if raw_anthropic_event_is_first_response(&evt) {
+                first_response.notify();
+            }
+            let events = acc.fold_sse_event(&evt, &wire_to_internal)?;
+            if events
+                .iter()
+                .any(crate::first_response_timeout_op::is_valid_first_response)
+            {
+                first_response.notify();
+            }
+            Ok(events)
         },
         &mut on_event,
     )
@@ -351,6 +367,36 @@ pub async fn anthropic_codec_op(
             on_event(completed);
         }
         Err(err) => crate::emit_error(err, on_event),
+    }
+}
+
+fn raw_anthropic_event_is_first_response(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("content_block_start") => event
+            .get("content_block")
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+            .is_some_and(|block| {
+                block.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                    && block.get("name").and_then(Value::as_str).is_some_and(|name| !name.is_empty())
+            }),
+        Some("content_block_delta") => event
+            .get("delta")
+            .is_some_and(|delta| match delta.get("type").and_then(Value::as_str) {
+                Some("text_delta") => delta
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                Some("thinking_delta") => delta
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                Some("input_json_delta") => delta
+                    .get("partial_json")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                _ => false,
+            }),
+        _ => false,
     }
 }
 
@@ -393,6 +439,7 @@ mod codec_anthropic_http_error_tests {
                 api_key: None,
                 model: "fixture".into(),
                 timeout_ms: Some(5_000),
+                first_response_timeout_ms: 5_000,
                 extra_headers: Default::default(),
                 reasoning_effort: None,
             },

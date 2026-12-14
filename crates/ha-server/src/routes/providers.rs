@@ -29,7 +29,7 @@ pub async fn post_provider_defaults(
     State(st): State<AppState>,
     Json(req): Json<ProviderDefaultsReq>,
 ) -> Response {
-    if let Err(e) = st
+    let warnings = match st
         .runtime
         .validate_provider_routing_with_probe(
             req.default_provider.as_deref(),
@@ -37,13 +37,25 @@ pub async fn post_provider_defaults(
         )
         .await
     {
-        return super::json_ok_or_bad_request::<String>(Err(e.to_string()));
-    }
-    super::json_ok_or_bad_request(st.runtime.update_provider_defaults(
+        Ok(w) => w,
+        Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+    };
+    let res = st.runtime.update_provider_defaults(
         req.default_provider,
         req.default_model,
         req.subagent_defaults,
-    ))
+    );
+    match res {
+        Ok(mut view) => {
+            if !warnings.is_empty() {
+                if let Some(obj) = view.as_object_mut() {
+                    obj.insert("warnings".into(), serde_json::json!(warnings));
+                }
+            }
+            super::json_ok_or_bad_request::<String>(Ok(view))
+        }
+        Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+    }
 }
 
 pub async fn get_providers_health(State(st): State<AppState>) -> Json<Value> {

@@ -23,6 +23,58 @@ function stripRustTests(src) {
   return idx >= 0 ? src.slice(0, idx) : src;
 }
 
+function stripCfgTestItems(src) {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const marker = src.indexOf('#[cfg(test)]', i);
+    if (marker < 0) {
+      out += src.slice(i);
+      break;
+    }
+    out += src.slice(i, marker);
+    let j = marker + '#[cfg(test)]'.length;
+    let depth = 0;
+    let sawBrace = false;
+    while (j < src.length) {
+      const ch = src[j];
+      if (ch === '/' && src[j + 1] === '/') {
+        const nl = src.indexOf('\n', j);
+        j = nl < 0 ? src.length : nl + 1;
+        continue;
+      }
+      if (ch === '"') {
+        j += 1;
+        while (j < src.length && src[j] !== '"') {
+          j += src[j] === '\\' ? 2 : 1;
+        }
+        j += 1;
+        continue;
+      }
+      if (ch === '{') {
+        depth += 1;
+        sawBrace = true;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (sawBrace && depth === 0) {
+          j += 1;
+          break;
+        }
+      } else if (ch === ';' && !sawBrace) {
+        j += 1;
+        break;
+      }
+      j += 1;
+    }
+    i = j;
+  }
+  return out;
+}
+
+function stripLineComments(src) {
+  return src.split('\n').filter((line) => !line.trimStart().startsWith('//')).join('\n');
+}
+
 test('gate_no_hardcoded_identities: crates/ business code, prompts, and UI have no raw gp-mvp, 全局 MVP 总控, or :role suffix literals outside ha-types', () => {
   const rsFiles = walkFiles(path.join(ROOT, 'crates'), ['.rs']);
   const violations = [];
@@ -395,6 +447,8 @@ test('gate_ci_single_truth: legacy TS dual-write packages are ablated and packag
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.ok(pkg.scripts?.test?.includes('test:rust'), 'pnpm test must run Rust workspace tests');
   assert.ok(pkg.scripts?.test?.includes('test:gates'), 'pnpm test must run arch gates');
+  assert.ok(pkg.scripts?.test?.includes('test:ui:behavior'), 'pnpm test must run UI behavior tests');
+  assert.ok(pkg.scripts?.['test:ui:design']?.includes('design-navigation-blackbox.mjs'), 'package.json must expose test:ui:design');
   assert.equal(pkg.scripts?.ci, 'node scripts/run-ci.mjs');
 });
 
@@ -413,6 +467,7 @@ test('gate_ci_plan_is_engine_owned_on_help_affected_and_release_entries', () => 
     const entry = path.join(tempDir, 'run-ci.mjs');
     const runEntry = (source, args) => {
       fs.writeFileSync(entry, source);
+      fs.copyFileSync(path.join(ROOT, 'scripts/table-engine.mjs'), path.join(tempDir, 'table-engine.mjs'));
       return spawnSync('node', [entry, ...args, '--project-root', ROOT], {
         cwd: ROOT,
         encoding: 'utf8',
@@ -421,20 +476,22 @@ test('gate_ci_plan_is_engine_owned_on_help_affected_and_release_entries', () => 
 
     const linux = runEntry(runCi, ['--mode', 'full', '--platform', 'linux', '--dry-run']);
     assert.equal(linux.status, 0, linux.stderr);
-    for (const step of ['test:rust', 'test:gates', 'dagpipe:validate', 'test:ui:syntax', 'e2e:mia:rust']) {
+    for (const step of ['test:rust', 'test:gates', 'dagpipe:validate', 'test:ui:syntax', 'test:ui:behavior', 'test:ui:design', 'e2e:mia:rust']) {
       assert.ok(linux.stdout.includes(step), `Linux release plan must include ${step}: ${linux.stdout}`);
     }
     assert.doesNotMatch(linux.stdout, /swift build|assembleDebug/, 'Linux release plan must not run platform-only clients');
-    const changedRelease = runEntry(runCi.replace("'dagpipe', 'ui', 'mia'", "'dagpipe', 'ui'"),
+    const changedRelease = runEntry(runCi.replace("'uiBehavior', 'uiDesign', 'mia'", "'uiBehavior', 'uiDesign'"),
       ['--full', '--platform', 'linux', '--dry-run']);
     assert.equal(changedRelease.status, 0, changedRelease.stderr);
     assert.doesNotMatch(changedRelease.stdout, /e2e:mia:rust/);
     assert.match(changedRelease.stdout, /test:gates/);
+    assert.match(changedRelease.stdout, /test:ui:behavior/);
+    assert.match(changedRelease.stdout, /test:ui:design/);
 
     const macos = runEntry(runCi, ['--mode', 'full', '--platform', 'macos', '--dry-run']);
     assert.equal(macos.status, 0, macos.stderr);
     assert.match(macos.stdout, /swift build -c release/);
-    assert.doesNotMatch(macos.stdout, /test:rust|test:gates|dagpipe:validate|e2e:mia:rust/);
+    assert.doesNotMatch(macos.stdout, /test:rust|test:gates|dagpipe:validate|test:ui:behavior|test:ui:design|e2e:mia:rust/);
 
     const affected = runEntry(runCi, [
       '--dry-run', '--files', 'crates/ha-operators/src/context_op/budget.rs',
@@ -455,7 +512,10 @@ test('gate_ci_plan_is_engine_owned_on_help_affected_and_release_entries', () => 
     assert.match(changedPlan.stdout, /test:rust: pnpm run test:rust/);
     assert.doesNotMatch(changedPlan.stdout, /test:gates|test:rust\(ha-operators/);
 
-    const ambiguousRule = runCi.replace("decide('ordered', facts, FILE_RULES)", "decide('unique', facts, FILE_RULES)");
+    const ambiguousRule = runCi.replace(
+      "decide({ mode: 'ordered', facts, rules: FILE_RULES })",
+      "decide({ mode: 'unique', facts, rules: FILE_RULES })",
+    );
     assert.notEqual(ambiguousRule, runCi, 'test fixture must switch the real entry to unique matching');
     const rejected = runEntry(ambiguousRule, ['--dry-run', '--files', 'crates/ha-runtime/src/lib.rs']);
     assert.notEqual(rejected.status, 0, 'ambiguous rules must fail closed');
@@ -514,8 +574,8 @@ function checkPureFoldNoIo(foldSrc) {
 function checkTicketLedgerUniqueOwner(fileMap) {
   const leaks = [];
   for (const [rel, src] of Object.entries(fileMap)) {
-    if (rel === 'crates/ha-runtime/src/tickets.rs') continue;
-    if (/tickets\.jsonl/.test(src)) leaks.push(rel);
+    if (rel === 'crates/ha-runtime/src/tickets.rs' || rel === 'crates/ha-runtime/src/storage.rs') continue;
+    if (/tickets\.jsonl/.test(stripLineComments(src))) leaks.push(rel);
   }
   return leaks;
 }
@@ -552,15 +612,33 @@ test('gate_stage1_and_stage2a_approval_inbox_narrow_port_and_negative_proofs', (
     'ApprovalInboxQueryHandle must not expose a public runtime field',
   );
 
-  const ticketsRs = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-runtime/src/tickets.rs'), 'utf8'));
-  assert.ok(
-    ticketsRs.includes('apply_ticket_journal_entry') && ticketsRs.includes('fold_ticket_journal'),
-    'tickets.rs must re-export apply_ticket_journal_entry and fold_ticket_journal',
+  // Pure FSM crate/module zero-IO boundary: no direct filesystem, process, network, or wall-clock IO
+  // anywhere in ha-operators/src/fsm production code (ticket fold behavioral equivalence & public API
+  // are locked directly by ha-runtime Rust behavioral tests).
+  const fsmIoViolations = [];
+  for (const file of walkFiles(path.join(ROOT, 'crates/ha-operators/src/fsm'), ['.rs'])) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+    if (rel.endsWith('_tests.rs')) continue;
+    const prod = stripLineComments(stripCfgTestItems(fs.readFileSync(file, 'utf8')));
+    const bad = checkPureFoldNoIo(prod);
+    if (bad.length > 0) fsmIoViolations.push(`${rel}: ${bad.join(', ')}`);
+  }
+  assert.deepEqual(fsmIoViolations, [], `ha-operators/src/fsm production modules must stay IO-free: ${fsmIoViolations.join('; ')}`);
+
+  // Ticket ledger unique owner boundary: only tickets.rs (and storage.rs backup manifest) may reference tickets.jsonl
+  const runtimeAndServerProd = {};
+  for (const dir of ['crates/ha-runtime/src', 'crates/ha-server/src']) {
+    for (const file of walkFiles(path.join(ROOT, dir), ['.rs'])) {
+      const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+      if (rel.endsWith('_tests.rs')) continue;
+      runtimeAndServerProd[rel] = stripCfgTestItems(fs.readFileSync(file, 'utf8'));
+    }
+  }
+  assert.deepEqual(
+    checkTicketLedgerUniqueOwner(runtimeAndServerProd),
+    [],
+    'tickets.jsonl must be owned exclusively by crates/ha-runtime/src/tickets.rs',
   );
-  const ticketFsmRs = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-operators/src/fsm/ticket_fsm_op.rs'), 'utf8'));
-  const foldBlockMatch = ticketFsmRs.match(/pub\s+fn\s+apply_ticket_journal_entry[\s\S]*?pub\s+fn\s+fold_ticket_journal[\s\S]*?\n\}/);
-  assert.ok(foldBlockMatch, 'ticket_fsm_op.rs must define pure apply_ticket_journal_entry and fold_ticket_journal');
-  assert.deepEqual(checkPureFoldNoIo(foldBlockMatch[0]), []);
 
   // 2. Stage 1 CI trigger & fail-closed checks
   const dryRules = execFileSync(
@@ -842,7 +920,7 @@ test('gate_ui_status_meta_single_source_parity: status_projection_op.rs *_UI_STA
   assert.deepEqual(taskMap, { ...opTable.TASK_STATUS_META });
 });
 
-test('gate_ui_store_single_schema_and_sse_tables: UI_STORE_SCHEMA_TABLE is sole owner of UI store fields and runtime-sync SSE dispatch is table-driven', async () => {
+test('gate_ui_store_single_schema_and_sse_tables: UI_STORE_SCHEMA_TABLE owns store fields and SSE keeps static boundaries', async () => {
   const storeMod = await import(new URL('../../docs/ui/state/store.js', import.meta.url).href);
   assert.ok(Array.isArray(storeMod.UI_STORE_SCHEMA_TABLE) && storeMod.UI_STORE_SCHEMA_TABLE.length >= 60);
   const seenKeys = new Set();
@@ -861,10 +939,6 @@ test('gate_ui_store_single_schema_and_sse_tables: UI_STORE_SCHEMA_TABLE is sole 
   );
 
   const syncSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/operators/runtime-sync.js'), 'utf8');
-  assert.ok(
-    syncSrc.includes('SSE_DELTA_ACTION_HANDLER_TABLE') && syncSrc.includes('SSE_SPECIAL_EVENT_HANDLER_TABLE'),
-    'runtime-sync.js must dispatch SSE delta actions and special events via declarative tables',
-  );
   assert.ok(
     !syncSrc.includes("deltaAction === 'patch_task'"),
     'runtime-sync.js must not branch on procedural if/else deltaAction chains',
@@ -926,6 +1000,81 @@ test('gate_ui_store_single_schema_and_sse_tables: UI_STORE_SCHEMA_TABLE is sole 
     }
   }
   assert.deepEqual(dupBase64, [], `Base64 codec must exist solely in ha-types::codec, found duplicates: ${dupBase64.join(', ')}`);
+});
+
+test('gate_sse_consumption: real controller consumes task and credential events and fences obsolete streams', { timeout: 3000 }, async (t) => {
+  const { createRuntimeSyncController } = await import('../../docs/ui/operators/runtime-sync.js');
+  const { createInitialUiStoreState } = await import('../../docs/ui/state/store.js');
+  const globals = ['document', 'window', 'EventSource'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  const streams = [];
+  const calls = [];
+  const windows = [];
+  const modals = [];
+  let url = 'http://node-a/api/events';
+  let rendered;
+  const renderDone = new Promise((resolve) => { rendered = resolve; });
+  class Stream extends EventTarget {
+    closed = false;
+    close() { this.closed = true; }
+    emit(kind, data) {
+      const ev = new Event('update');
+      ev.data = JSON.stringify({ kind, data });
+      this.dispatchEvent(ev);
+    }
+  }
+  try {
+    globalThis.document = { hidden: false, getElementById: () => null, querySelector: () => null };
+    globalThis.window = { dispatchEvent: (ev) => { windows.push(ev); } };
+    globalThis.EventSource = Stream;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const state = createInitialUiStoreState();
+    state.viewMode = 'task';
+    state.projId = 'sse-project';
+    const task = { taskId: 'sse-task', projectId: 'sse-project', title: 'SSE updated task', status: 'running' };
+    const controller = createRuntimeSyncController({
+      state, buildDaemonUrl: () => url, els: {},
+      apiClient: {
+        openEventStream: (route) => { assert.equal(route, '/api/events'); const stream = new Stream(); streams.push(stream); return stream; },
+        getTaskCompact: async (id) => { calls.push(id); return { task, tasksVersion: 7 }; },
+        getStateSnapshot: async () => ({ unchanged: true }),
+      },
+      appRenderer: { schedule: async () => { rendered(); } },
+      openVaultModal: (args) => { modals.push(args); },
+    });
+    controller.syncEventStreamTarget();
+    streams[0].emit('unregistered.event', { taskId: 'ignored' });
+    t.mock.timers.tick(1000);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(modals, []);
+    assert.deepEqual(windows, []);
+
+    streams[0].emit('task.updated', { taskId: task.taskId });
+    t.mock.timers.tick(1000);
+    await renderDone;
+    assert.deepEqual(calls, [task.taskId]);
+    assert.deepEqual(state.tasks.find((item) => item.taskId === task.taskId), task);
+    assert.equal(state.tasksVersion, 7);
+
+    streams[0].emit('vault.credential_required', { deviceKey: 'node-a', machineName: 'Host A', username: 'user', credentialKind: 'sudo', reason: 'install' });
+    assert.equal(modals.length, 1);
+    assert.equal(modals[0].deviceKey, 'node-a');
+    assert.equal(modals[0].reason, 'install');
+    url = 'http://node-b/api/events';
+    controller.syncEventStreamTarget();
+    assert.equal(streams[0].closed, true);
+    streams[0].emit('task.updated', { taskId: 'obsolete' });
+    streams[0].emit('vault.credential_required', { deviceKey: 'obsolete' });
+    t.mock.timers.tick(1000);
+    assert.deepEqual(calls, [task.taskId]);
+    assert.equal(modals.length, 1);
+  } finally {
+    streams.forEach((stream) => stream.close());
+    t.mock.timers.reset();
+    for (const [key, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
 });
 
 test('gate_b6_build_rerun_and_single_design_dedup: build.rs self-watch, single JsonOpArgs/path-lock, single UI op mutation table, and single esc/timestamp helpers', async () => {

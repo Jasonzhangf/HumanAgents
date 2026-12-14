@@ -4,12 +4,13 @@
  */
 
 import { abortInFlightNavigationReads, setActiveRouteBaseUrl } from '../../api/client.js';
-import { state, findCurrentSelection } from '../../state/store.js';
+import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../../state/store.js';
 import {
   computeStatusSnapshot,
   isActiveRunningStatus,
   isAttentionTaskStatus,
   isDesignMemberTask,
+  isMemoryBackgroundTask,
   isHumanApprovalRequired,
   isLiveSessionStatus,
   selectTaskTreeStatus,
@@ -33,7 +34,14 @@ import {
   isTaskFailed,
   resolveTaskStatusMeta,
 } from '../../operators/op-table.js';
-import { applyUiNavTransition, resolveSessionSurface, shouldShowExplicitRootCrumb, TOP_DOCK_TAB_TABLE } from '../../operators/ui-route-table.js';
+import {
+  applyUiNavTransition,
+  resolveProjectCenterTabBar,
+  resolveSessionSurface,
+  resolveUiViewShell,
+  shouldShowExplicitRootCrumb,
+  TOP_DOCK_TAB_TABLE,
+} from '../../operators/ui-route-table.js';
 
 export function currentNavLabel() {
   if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
@@ -41,11 +49,12 @@ export function currentNavLabel() {
   if (state.viewMode === 'memory-approvals') return '记忆中心';
   if (state.viewMode === 'history') return '任务历史';
   const { ws, proj, agent } = findCurrentSelection();
-  if (state.viewMode === 'agent' && state.activePanel === 'board') {
+  if (state.viewMode === 'agent' && (state.activePanel === 'overview' || state.activePanel === 'board' || state.activePanel === 'members' || state.activePanel === 'graph')) {
     const scopeLabel = state.scopeType === 'global'
       ? (proj?.name || '全局总控')
       : (ws?.name || String(proj?.name || '项目').replace(/\s*项目$/, ''));
-    return `${scopeLabel} · Board`;
+    const tabLabels = { overview: 'Overview', board: 'Board', members: 'Members', graph: 'Graph' };
+    return `${scopeLabel} · ${tabLabels[state.activePanel] || state.activePanel}`;
   }
   if (state.selectedTaskId) {
     const t = state.tasks.find((x) => x.taskId === state.selectedTaskId)
@@ -506,7 +515,7 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
   const seenDelegated = new Set();
   const pushDelegated = (t) => {
     if (!t || t.archived) return;
-    if (isDesignMemberTask(t)) return;
+    if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return;
     if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
     if (!isActiveRunningStatus(t.status)) return;
     seenDelegated.add(t.taskId);
@@ -882,4 +891,164 @@ export function renderTaskPills(taskPillBarEl) {
       state.pillStickToBottom = (newPopover.scrollHeight - newPopover.scrollTop - newPopover.clientHeight) < 40;
     });
   }
+}
+
+export function isMobileSplitViewport() {
+  return typeof window !== 'undefined' && window.innerWidth <= 960;
+}
+
+let _pcTabsResizeObserver = null;
+let _pcTabsResizeRaf = 0;
+let _lastObservedTabsWidth = -1;
+
+function ensureProjectCenterTabsObserved(tabsRowEl) {
+  if (!tabsRowEl || typeof ResizeObserver !== 'function') return;
+  if (tabsRowEl.dataset.resizeObserved === '1') return;
+  tabsRowEl.dataset.resizeObserved = '1';
+  if (!_pcTabsResizeObserver) {
+    _pcTabsResizeObserver = new ResizeObserver(() => {
+      if (_pcTabsResizeRaf) cancelAnimationFrame(_pcTabsResizeRaf);
+      _pcTabsResizeRaf = requestAnimationFrame(() => {
+        _pcTabsResizeRaf = 0;
+        const row = document.getElementById('pc-tabs-row');
+        const curW = row ? Math.floor(row.clientWidth || 0) : 0;
+        if (curW > 0 && curW !== _lastObservedTabsWidth) {
+          syncProjectCenterTabBar(state.activePanel);
+        } else if (curW === 0) {
+          _lastObservedTabsWidth = 0;
+        }
+      });
+    });
+  }
+  const headerEl = document.getElementById('toolbar-row-2');
+  if (headerEl) _pcTabsResizeObserver.observe(headerEl);
+  _pcTabsResizeObserver.observe(tabsRowEl);
+}
+
+function measureProjectCenterTabsLayout(tabsRowEl) {
+  if (!tabsRowEl || tabsRowEl.clientWidth <= 0) return null;
+  const availableWidth = Math.floor(tabsRowEl.clientWidth);
+  _lastObservedTabsWidth = availableWidth;
+  tabsRowEl.dataset.measuring = '1';
+  const tabWidths = {};
+  for (const tabEl of tabsRowEl.querySelectorAll('button.tool-tab[data-panel]')) {
+    const id = tabEl.dataset.panel;
+    if (!id || id === 'session') continue;
+    const w = Math.ceil(tabEl.getBoundingClientRect().width);
+    if (w > 0) tabWidths[id] = w;
+  }
+  const moreBtn = document.getElementById('pc-more-btn');
+  const moreRectW = moreBtn ? Math.ceil(moreBtn.getBoundingClientRect().width) : 0;
+  const moreBtnWidth = moreRectW > 0 ? moreRectW : 68;
+  const dividerEl = tabsRowEl.querySelector('.pc-tabs-divider');
+  const dividerRectW = dividerEl ? Math.ceil(dividerEl.getBoundingClientRect().width) : 0;
+  const dividerWidth = dividerRectW > 0 ? dividerRectW + 8 : 9;
+  delete tabsRowEl.dataset.measuring;
+  return { availableWidth, tabWidths, moreBtnWidth, dividerWidth };
+}
+
+export function syncProjectCenterTabBar(activePanel = state.activePanel) {
+  if (typeof document === 'undefined') return;
+  const isMobile = isMobileSplitViewport();
+  const tabsRowEl = document.getElementById('pc-tabs-row');
+  ensureProjectCenterTabsObserved(tabsRowEl);
+  const measured = measureProjectCenterTabsLayout(tabsRowEl);
+  const layout = resolveProjectCenterTabBar({
+    isMobile,
+    activePanel,
+    ...(measured || {}),
+  });
+  const effectivePanel = activePanel || 'session';
+  for (const b of document.querySelectorAll('.tool-tab')) {
+    const isAct = b.dataset.panel === effectivePanel;
+    b.classList.toggle('active', isAct);
+    if (b.getAttribute('role') === 'tab') {
+      b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    } else if (b.dataset.panel === 'session') {
+      b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    }
+  }
+  const visibleSet = new Set((layout.visibleTabs || []).map((t) => t.id));
+  const moreSet = new Set((layout.moreTabs || []).map((t) => t.id));
+  let hasPrimaryVisible = false;
+  let hasSecondaryVisible = false;
+  if (tabsRowEl) {
+    for (const b of tabsRowEl.querySelectorAll('button.tool-tab[data-panel]')) {
+      const panelId = b.dataset.panel;
+      if (panelId === 'session') continue;
+      const isVisible = visibleSet.has(panelId);
+      b.classList.toggle('pc-tab-overflowed', !isVisible);
+      if (isVisible) {
+        if (b.getAttribute('data-tab-group') === 'secondary') hasSecondaryVisible = true;
+        else hasPrimaryVisible = true;
+      }
+    }
+    const secondaryWrap = document.getElementById('pc-secondary-tabs');
+    if (secondaryWrap) secondaryWrap.classList.toggle('hidden', !hasSecondaryVisible);
+    const dividerEl = tabsRowEl.querySelector('.pc-tabs-divider');
+    if (dividerEl) dividerEl.classList.toggle('hidden', !(hasPrimaryVisible && hasSecondaryVisible));
+  }
+  const showMore = Boolean(layout.showMoreMenu && moreSet.size > 0);
+  if (!showMore) state.mobileMoreMenuOpen = false;
+  const moreWrap = document.getElementById('pc-more-wrap');
+  if (moreWrap) moreWrap.classList.toggle('hidden', !showMore);
+  const moreBtn = document.getElementById('pc-more-btn');
+  const moreMenu = document.getElementById('pc-more-menu');
+  if (moreBtn) {
+    moreBtn.classList.toggle('active', layout.activeInMore);
+    moreBtn.textContent = layout.activeInMore ? `${layout.activeMoreLabel} ▾` : 'More ▾';
+    moreBtn.setAttribute('aria-expanded', state.mobileMoreMenuOpen ? 'true' : 'false');
+  }
+  if (moreMenu) {
+    moreMenu.classList.toggle('hidden', !state.mobileMoreMenuOpen || !showMore);
+    for (const item of moreMenu.querySelectorAll('[data-panel-more]')) {
+      const pid = item.getAttribute('data-panel-more');
+      item.classList.toggle('hidden', !moreSet.has(pid));
+      item.classList.toggle('active', pid === effectivePanel);
+    }
+  }
+}
+
+export function syncSplitShellVisibility(els) {
+  if (!els) return null;
+  const { agent } = findCurrentSelection();
+  const shell = resolveUiViewShell({
+    viewMode: state.viewMode,
+    activePanel: state.activePanel,
+    agentRole: agent?.role || '',
+    isMobile: isMobileSplitViewport(),
+    mobilePane: state.mobileActivePane || 'center',
+    centerExpanded: true,
+  });
+  const workspaceSplitEl = document.getElementById('workspace-split');
+  workspaceSplitEl?.classList.toggle('hidden', shell.showOverview);
+  els.projectOverviewEl?.classList.toggle('hidden', !shell.showOverview);
+  els.agentTabPanelEl?.classList.toggle('hidden', !shell.showTabPanel);
+  els.agentTabPanelEl?.classList.toggle('is-expanded', Boolean(shell.showTabPanel));
+  els.agentSessionEl?.classList.toggle('hidden', !shell.showAgentSession);
+  els.chatForm?.classList.toggle('hidden', !shell.showComposer);
+  document.getElementById('non-explicit-readonly-bar')?.classList.toggle('hidden', !shell.showReadonlyBar);
+  const subheadEl = document.getElementById('pc-subhead');
+  if (subheadEl) {
+    subheadEl.classList.toggle('hidden', Boolean(state.activePanel && MAIN_TAB_PANELS.has(state.activePanel)));
+  }
+  const showSessionChrome = Boolean(shell.showAgentSession);
+  document.getElementById('task-pill-bar')?.classList.toggle('hidden', !showSessionChrome);
+  document.getElementById('header-cwd')?.classList.toggle('hidden', !showSessionChrome);
+  document.getElementById('debug-bar')?.classList.toggle('hidden', !state.debug || !showSessionChrome);
+  for (const el of document.querySelectorAll('.corner-bottom')) {
+    el.classList.toggle('hidden', !showSessionChrome);
+  }
+  const hideDebugForTab = Boolean(shell.showTabPanel);
+  const hideDebugForSideOverlay = Boolean(els.sidePanelEl && !els.sidePanelEl.classList.contains('hidden'));
+  els.debugPaneEl?.classList.toggle(
+    'hidden',
+    shell.showOverview || !state.debug || hideDebugForTab || hideDebugForSideOverlay || state.activePanel === 'trace' || state.activePanel === 'context' || state.activePanel === 'comm',
+  );
+  document.getElementById('debug-resizer')?.classList.toggle(
+    'hidden',
+    Boolean(els.debugPaneEl?.classList.contains('hidden')),
+  );
+  syncProjectCenterTabBar(state.activePanel);
+  return shell;
 }

@@ -481,7 +481,7 @@ mod tests {
         let _ = rt
             .create_structured_ticket(
                 &proj_id,
-                "task",
+                "discussion",
                 "U2-A 封口收敛",
                 "仅单层封口",
                 None,
@@ -831,6 +831,111 @@ mod tests {
         assert!(
             !cleaned_skill.contains(&format!("<!-- mem:{entry_id} -->")),
             "revoking erp_skill must cleanly remove its block from SKILL.md"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_audit_directive_omits_host_resource_telemetry_and_old_chat_and_explicit_never_reads_user_preferences_md() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-isolation-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(dir.join("memory")).unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let ws = rt.create_workspace("mem-iso", &dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+
+        // 1. Writing memory/user-preferences.md alone must NEVER leak into Explicit/CEO persona prompt
+        std::fs::write(
+            dir.join("memory").join("user-preferences.md"),
+            "<!-- mem:mem-test -->\n- [已审批] 用户对记忆 Agent 的筛选习惯：SECRET_SCREENING_RULE",
+        )
+        .unwrap();
+        assert!(
+            rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Explicit)
+                .is_none(),
+            "Explicit agent prompt must NOT fall back to user-preferences.md"
+        );
+        assert!(
+            rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Ceo)
+                .is_none(),
+            "CEO agent prompt must NOT fall back to user-preferences.md"
+        );
+
+        // 2. Old user message before task creation must NOT be stuffed into Memory Audit directive
+        rt.append_chat(
+            "user",
+            "OLD_PRE_TASK_RANT_DO_NOT_LEAK",
+            Some(&explicit),
+            None,
+            &[],
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let root_task = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Read-only Audit Task".into(),
+                    directive: "audit repository cleanly".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        crate::KernelRuntime::commit_terminal_summary(
+            &rt.store,
+            &root_task,
+            "succeeded",
+            "completed readonly audit",
+            "readonly audit check",
+            &[],
+        )
+        .unwrap();
+        let closed = ha_operators::task_ops::task_close_with_delivery_op(
+            &rt.store,
+            &root_task.task_id,
+            &explicit,
+            &[],
+            "succeeded",
+            Some("completed readonly audit"),
+            Some(ha_types::DeliveryOutcome::InvestigatedOnly),
+        )
+        .unwrap();
+
+        let mem_tid = rt
+            .activate_memory_agent_for_closed_task(&closed, "succeeded")
+            .expect("closed top-level task should schedule memory audit");
+        let mem_task = rt.get_task(&mem_tid).unwrap().snapshot;
+        assert!(mem_task.is_memory_background());
+        assert!(
+            !mem_task.directive.contains("host-resource-summary")
+                && !mem_task.directive.contains("本机资源状态")
+                && !mem_task.directive.contains("Agent RSS"),
+            "memory audit directive must never inject host CPU/GPU/RAM telemetry: {}",
+            mem_task.directive
+        );
+        assert!(
+            !mem_task.directive.contains("OLD_PRE_TASK_RANT_DO_NOT_LEAK"),
+            "memory audit directive must not pull old chat from before closed.created_at"
+        );
+        assert!(
+            mem_task.directive.contains("investigated_only"),
+            "readonly delivery outcome scope hint should guide memory audit"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

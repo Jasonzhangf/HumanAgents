@@ -101,74 +101,92 @@ impl KernelRuntime {
         }
     }
 
-    /// Walk up the Ticket lineage (`ticket_id` -> `parent_ticket_id` -> root `from_agent_key`)
-    /// and `parent_task_id` chain to find the true root user-facing Explicit/CEO Agent.
-    pub fn resolve_origin_initiator(&self, snap: &TaskSnapshot) -> String {
-        if let Some(start_tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            let tickets = self.list_structured_tickets(None);
-            let by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> =
-                tickets.iter().map(|t| (t.ticket_id.as_str(), t)).collect();
-            let mut cur_id = start_tkt_id;
-            let mut root_from: Option<&str> = None;
-            let mut seen = HashSet::new();
-            while seen.insert(cur_id.to_string()) {
-                if let Some(rec) = by_id.get(cur_id) {
-                    root_from = Some(rec.from_agent_key.as_str());
-                    if let Some(parent_tkt) = rec.parent_ticket_id.as_deref() {
-                        cur_id = parent_tkt;
-                        continue;
+    /// Walk up the persisted Ticket lineage (`ticket_id` -> `parent_ticket_id` -> root `from_agent_key`)
+    /// and `parent_task_id` chain, then resolve the root initiator strictly via
+    /// `ORIGIN_INITIATOR_RESOLUTION_TABLE` (`appsdk_table_engine`). Returns `Err` when persisted
+    /// responsibility facts are missing; never guesses from `tkt-ceo-` prefixes and never fabricates
+    /// human approval.
+    pub fn try_resolve_origin_initiator(&self, snap: &TaskSnapshot) -> Result<String, KernelError> {
+        let root_ticket_issuer: Option<String> = snap
+            .ticket_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|start_tkt_id| {
+                let tickets = self.list_structured_tickets(None);
+                let by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> =
+                    tickets.iter().map(|t| (t.ticket_id.as_str(), t)).collect();
+                let mut cur_id = start_tkt_id;
+                let mut root_from: Option<String> = None;
+                let mut seen = HashSet::new();
+                while seen.insert(cur_id.to_string()) {
+                    if let Some(rec) = by_id.get(cur_id) {
+                        root_from = Some(rec.from_agent_key.clone());
+                        if let Some(parent_tkt) = rec.parent_ticket_id.as_deref() {
+                            cur_id = parent_tkt;
+                            continue;
+                        }
                     }
+                    break;
                 }
-                break;
-            }
-            if let Some(from_k) = root_from {
-                if !from_k.trim().is_empty() && from_k != "user" {
-                    return ha_operators::escalation_op::normalize_origin_to_explicit_hub(from_k);
-                }
-            }
-            if start_tkt_id.starts_with("tkt-ceo-") {
-                return DEFAULT_CEO_AGENT_KEY.to_string();
-            }
-        }
+                root_from
+            });
 
-        let st = self.read_state();
-        let mut cur = snap;
-        let mut visited = HashSet::new();
-        visited.insert(cur.task_id.clone());
-        while let Some(pid) = cur.parent_task_id.as_deref() {
-            if !visited.insert(pid.to_string()) {
-                break;
-            }
-            if let Some(parent) = st.tasks.get(pid) {
-                cur = parent;
-            } else {
-                break;
-            }
-        }
-        for candidate in [
-            cur.creator_id.as_deref(),
-            cur.manager_id.as_deref(),
-            cur.agent_key.as_deref(),
-            cur.current_owner.as_deref(),
-        ] {
-            if let Some(c) = candidate {
-                let c = c.trim();
-                if !c.is_empty()
-                    && c != "user"
-                    && c != "auto-dispatch"
-                    && !c.starts_with("framework-")
-                {
-                    let normalized = normalize_manager_approver(c, cur.project_id.as_deref());
-                    if normalized != "human" {
-                        return normalized;
-                    }
+        let root_task: TaskSnapshot = {
+            let st = self.read_state();
+            let mut cur = snap;
+            let mut visited = HashSet::new();
+            visited.insert(cur.task_id.clone());
+            while let Some(pid) = cur.parent_task_id.as_deref() {
+                if !visited.insert(pid.to_string()) {
+                    break;
+                }
+                if let Some(parent) = st.tasks.get(pid) {
+                    cur = parent;
+                } else {
+                    break;
                 }
             }
-        }
-        if let Some(proj) = cur.project_id.as_deref() {
-            return default_explicit_agent_for_project(proj);
-        }
-        DEFAULT_CEO_AGENT_KEY.to_string()
+            cur.clone()
+        };
+
+        ha_operators::escalation_op::resolve_origin_initiator_from_facts(
+            ha_operators::escalation_op::OriginInitiatorFacts {
+                root_ticket_issuer: root_ticket_issuer.as_deref(),
+                root_task_creator: root_task.creator_id.as_deref(),
+                root_task_manager: root_task.manager_id.as_deref(),
+                root_task_agent_key: root_task.agent_key.as_deref(),
+                root_task_current_owner: root_task.current_owner.as_deref(),
+                root_task_project_id: root_task.project_id.as_deref(),
+            },
+        )
+        .map(|(_, agent)| agent)
+        .map_err(KernelError::Invalid)
+    }
+
+    /// Backwards-compatible projection wrapper over `try_resolve_origin_initiator`.
+    /// Callers performing authoritative escalation MUST call `try_resolve_origin_initiator` /
+    /// `try_build_escalation_chain` directly so missing responsibility facts fail explicitly.
+    pub fn resolve_origin_initiator(&self, snap: &TaskSnapshot) -> String {
+        self.try_resolve_origin_initiator(snap).unwrap_or_default()
+    }
+
+    /// Build layered upward escalation chain strictly from persisted responsibility facts.
+    /// Fails explicitly when origin responsibility facts are missing (never fabricates human approval).
+    pub fn try_build_escalation_chain(
+        &self,
+        snap: &TaskSnapshot,
+        requested_by: &str,
+        kind: &ApprovalKind,
+    ) -> Result<(Vec<String>, String, String, bool), KernelError> {
+        let origin = self.try_resolve_origin_initiator(snap)?;
+        let (chain, current_approver, requires_human) = build_escalation_chain_for_origin(
+            requested_by,
+            snap.project_id.as_deref(),
+            &origin,
+            kind,
+        );
+        Ok((chain, origin, current_approver, requires_human))
     }
 
     /// Build layered upward escalation chain from requester -> parent layer(s) -> origin initiator -> human.
@@ -178,14 +196,10 @@ impl KernelRuntime {
         requested_by: &str,
         kind: &ApprovalKind,
     ) -> (Vec<String>, String, String, bool) {
-        let origin = self.resolve_origin_initiator(snap);
-        let (chain, current_approver, requires_human) = build_escalation_chain_for_origin(
-            requested_by,
-            snap.project_id.as_deref(),
-            &origin,
-            kind,
-        );
-        (chain, origin, current_approver, requires_human)
+        match self.try_build_escalation_chain(snap, requested_by, kind) {
+            Ok(res) => res,
+            Err(_) => (Vec::new(), String::new(), String::new(), false),
+        }
     }
 
     pub fn escalate_task_blocked(
@@ -345,7 +359,13 @@ impl KernelRuntime {
                 EscalationTriageNode::ResolveApproverAndChain => {
                     let snap = ctx.snap.as_ref().expect("snap set in ValidateEscalationTransition");
                     let (chain, origin_initiator, raw_approver, _raw_requires_human) =
-                        self.build_escalation_chain(snap, requested_by, &kind);
+                        match self.try_build_escalation_chain(snap, requested_by, &kind) {
+                            Ok(resolved) => resolved,
+                            Err(err) => {
+                                ctx.outcome = Some(Err(err));
+                                return Ok(Some(EscalationTriageBranch::Rejected));
+                            }
+                        };
                     let (current_approver, requires_human) =
                         ha_operators::escalation_op::resolve_escalation_approver_decision(
                             requested_by,
@@ -585,56 +605,121 @@ impl KernelRuntime {
         Ok(())
     }
 
-    pub(crate) fn waive_failed_depends_on(&self, task_id: &str, reason: &str) -> Vec<String> {
-        let (failed_deps, remaining_deps) = {
-            let st = self.read_state();
-            let Some(snap) = st.tasks.get(task_id) else {
-                return Vec::new();
-            };
-            if snap.depends_on.is_empty() {
-                return Vec::new();
-            }
-            let mut failed = Vec::new();
-            let mut remaining = Vec::new();
-            for dep_id in &snap.depends_on {
-                let is_failed = st
-                    .tasks
-                    .get(dep_id)
-                    .map(|d| {
-                        ha_operators::status_projection_op::classify_task_status(d.status)
-                            .is_abnormal_child_alert
-                    })
-                    .unwrap_or(false);
-                if is_failed {
-                    failed.push(dep_id.clone());
-                } else {
-                    remaining.push(dep_id.clone());
-                }
-            }
-            (failed, remaining)
-        };
-        if failed_deps.is_empty() {
-            return Vec::new();
-        }
-        let mut upd = BTreeMap::new();
-        upd.insert(
-            "dependsOn".into(),
-            Value::Array(remaining_deps.into_iter().map(Value::String).collect()),
+    pub(crate) fn waive_failed_depends_on(&self, _task_id: &str, _reason: &str) -> Vec<String> {
+        // A correction or approval does not change the upstream task's persisted outcome.
+        // Failed dependencies remain attached and are handled by queue admission as failures.
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[tokio::test]
+    async fn non_prefix_escalation_resolves_from_persisted_facts_and_rejects_missing_facts() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-escalation-non-prefix-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("esc-proj", ws_dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+        let base_snap = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Base snapshot template".into(),
+                    directive: "test".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        // 1) Unpersisted `tkt-ceo-fake` with NO persisted responsibility facts MUST FAIL explicitly
+        //    (never guess `global:ceo` from `tkt-ceo-` prefix and never fabricate human approval!).
+        let mut orphan_snap = base_snap.clone();
+        orphan_snap.task_id = "task-orphan-prefix".into();
+        orphan_snap.ticket_id = Some("tkt-ceo-fake-9999".into());
+        orphan_snap.creator_id = Some("user".into());
+        orphan_snap.manager_id = None;
+        orphan_snap.agent_key = None;
+        orphan_snap.current_owner = None;
+        let err = rt
+            .try_resolve_origin_initiator(&orphan_snap)
+            .expect_err("unpersisted tkt-ceo- prefix must NOT guess global:ceo");
+        assert!(err.to_string().contains("缺少持久化责任归属事实"), "{err}");
+        assert!(
+            rt.try_build_escalation_chain(&orphan_snap, &explicit_key, &ApprovalKind::Feedback)
+                .is_err(),
+            "missing responsibility facts must fail escalation explicitly without fabricating human approval"
         );
-        upd.insert(
-            "progressNote".into(),
-            Value::String(format!(
-                "已豁免失败/停止的上游依赖（{}）：{}",
-                failed_deps.join(", "),
-                reason.chars().take(100).collect::<String>()
-            )),
+
+        // 2) Persisted Ticket with non-`tkt-ceo-` ID (`tkt-custom-0001`) whose `from_agent_key` is
+        //    `global:ceo` MUST resolve to `global:ceo` from persisted facts!
+        let tickets_path = dir.join("tickets.jsonl");
+        let mut tkt_ceo_data = BTreeMap::new();
+        tkt_ceo_data.insert("ticketId".into(), json!("tkt-custom-0001"));
+        tkt_ceo_data.insert("projectId".into(), json!(proj_id));
+        tkt_ceo_data.insert("kind".into(), json!("simple"));
+        tkt_ceo_data.insert("title".into(), json!("CEO non-prefix ticket"));
+        tkt_ceo_data.insert("description".into(), json!("desc"));
+        tkt_ceo_data.insert("status".into(), json!("open"));
+        tkt_ceo_data.insert("fromAgentKey".into(), json!(DEFAULT_CEO_AGENT_KEY));
+        tkt_ceo_data.insert("assigneeAgentKey".into(), json!(explicit_key));
+        tkt_ceo_data.insert("createdAt".into(), json!("2026-12-13T00:00:00Z"));
+        tkt_ceo_data.insert("updatedAt".into(), json!("2026-12-13T00:00:00Z"));
+        rt.store
+            .append(&tickets_path, "ticket.created", tkt_ceo_data)
+            .unwrap();
+
+        let mut snap_custom_ceo = base_snap.clone();
+        snap_custom_ceo.task_id = "task-custom-ceo".into();
+        snap_custom_ceo.ticket_id = Some("tkt-custom-0001".into());
+        assert_eq!(
+            rt.try_resolve_origin_initiator(&snap_custom_ceo).unwrap(),
+            DEFAULT_CEO_AGENT_KEY
         );
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "task.updated", upd);
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-        }
-        failed_deps
+
+        // 3) Persisted Ticket with `tkt-ceo-` prefix whose persisted `from_agent_key` is `alpha:explicit`
+        //    MUST resolve to `alpha:explicit` (never overridden by prefix guessing!).
+        let mut tkt_alpha_data = BTreeMap::new();
+        tkt_alpha_data.insert("ticketId".into(), json!("tkt-ceo-override-0002"));
+        tkt_alpha_data.insert("projectId".into(), json!(proj_id));
+        tkt_alpha_data.insert("kind".into(), json!("simple"));
+        tkt_alpha_data.insert("title".into(), json!("Alpha ticket with misleading prefix"));
+        tkt_alpha_data.insert("description".into(), json!("desc"));
+        tkt_alpha_data.insert("status".into(), json!("open"));
+        tkt_alpha_data.insert("fromAgentKey".into(), json!("alpha:explicit"));
+        tkt_alpha_data.insert("assigneeAgentKey".into(), json!(explicit_key));
+        tkt_alpha_data.insert("createdAt".into(), json!("2026-12-13T00:00:00Z"));
+        tkt_alpha_data.insert("updatedAt".into(), json!("2026-12-13T00:00:00Z"));
+        rt.store
+            .append(&tickets_path, "ticket.created", tkt_alpha_data)
+            .unwrap();
+
+        let mut snap_misleading = base_snap;
+        snap_misleading.task_id = "task-misleading-prefix".into();
+        snap_misleading.ticket_id = Some("tkt-ceo-override-0002".into());
+        assert_eq!(
+            rt.try_resolve_origin_initiator(&snap_misleading).unwrap(),
+            "alpha:explicit"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

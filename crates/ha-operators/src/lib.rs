@@ -17,6 +17,7 @@ pub mod design_op;
 pub mod dispatch_log_op;
 pub mod error_sample_op;
 pub mod escalation_op;
+mod first_response_timeout_op;
 pub mod fsm;
 pub mod inbox_op;
 pub mod intake_op;
@@ -25,6 +26,7 @@ pub mod model_sample_op;
 pub mod ota_op;
 pub mod patrol_op;
 pub mod patrol_pool_op;
+pub mod project_center_op;
 pub mod projection_op;
 pub mod provider_health_op;
 pub mod provider_routing_op;
@@ -57,6 +59,7 @@ pub mod pure {
     pub use crate::ota_op;
     pub use crate::patrol_op;
     pub use crate::patrol_pool_op;
+    pub use crate::project_center_op;
     pub use crate::projection_op;
     pub use crate::provider_health_op;
     pub use crate::provider_routing_op;
@@ -95,15 +98,61 @@ impl ModelCodecSession {
         req: &ModelRequest,
         on_event: impl FnMut(ModelEvent),
     ) {
-        match req.endpoint.protocol {
-            ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
-                codec_responses::invoke(self, client, req, on_event).await
+        if req.endpoint.first_response_timeout_ms == 0 {
+            invoke_model_codec_inner(self, client, req, crate::first_response_timeout_op::first_response_signal().0, on_event).await;
+            return;
+        }
+        let (signal, receiver) = crate::first_response_timeout_op::first_response_signal();
+        let mut on_event = on_event;
+        let request = invoke_model_codec_inner(self, client, req, signal.clone(), |event| {
+            if crate::first_response_timeout_op::is_valid_first_response(&event) {
+                signal.notify();
             }
-            ProviderProtocol::Anthropic => {
-                codec_anthropic::anthropic_codec_op(client, req, on_event).await
-            }
+            on_event(event);
+        });
+        let timed_out = crate::first_response_timeout_op::wait_until_first_response(
+            std::time::Duration::from_millis(req.endpoint.first_response_timeout_ms),
+            receiver,
+            request,
+        ).await;
+        if timed_out {
+            on_event(ModelEvent::Error {
+                code: "provider.first_response_timeout".into(),
+                message: format!("model produced no valid response within {}ms", req.endpoint.first_response_timeout_ms),
+                retryable: true,
+            });
         }
     }
+}
+
+async fn invoke_model_codec_inner(
+    session: &mut ModelCodecSession,
+    client: &Client,
+    req: &ModelRequest,
+    first_response: crate::first_response_timeout_op::FirstResponseSignal,
+    on_event: impl FnMut(ModelEvent),
+) {
+    match req.endpoint.protocol {
+            ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
+                codec_responses::invoke(
+                    session,
+                    client,
+                    req,
+                    first_response,
+                    on_event,
+                )
+                .await
+            }
+            ProviderProtocol::Anthropic => {
+                codec_anthropic::anthropic_codec_op(
+                    client,
+                    req,
+                    first_response,
+                    on_event,
+                )
+                .await
+            }
+        }
 }
 
 /// One-shot dispatcher. Use ModelCodecSession::invoke for a multi-step turn.
@@ -129,13 +178,11 @@ fn emit_error(err: RetryError, mut on_event: impl FnMut(ModelEvent)) {
 /// and terminal validation. Only TTFT can be observed on a rejected attempt.
 async fn read_sse(
     response: reqwest::Response,
-    req: &ModelRequest,
+    _req: &ModelRequest,
+    first_response: &crate::first_response_timeout_op::FirstResponseSignal,
     mut fold: impl FnMut(&str) -> Result<Vec<ModelEvent>, RetryError>,
     mut on_event: impl FnMut(ModelEvent),
 ) -> Result<Vec<ModelEvent>, RetryError> {
-    let idle = std::time::Duration::from_millis(
-        req.endpoint.timeout_ms.unwrap_or(90_000).clamp(50, 120_000),
-    );
     let mut stream = response.bytes_stream();
     let mut events = Vec::new();
     let mut line = Vec::new();
@@ -154,14 +201,7 @@ async fn read_sse(
         data.clear();
         Ok(())
     };
-    while let Some(chunk) = tokio::time::timeout(idle, stream.next())
-        .await
-        .map_err(|_| RetryError {
-            code: "provider.stream_idle_timeout".into(),
-            message: format!("SSE stream idle timeout after {}ms", idle.as_millis()),
-            retryable: true,
-        })?
-    {
+    while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|err| RetryError {
             code: "provider.stream_error".into(),
             message: format!("SSE stream read error: {err}"),
@@ -177,15 +217,32 @@ async fn read_sse(
                 .trim_end_matches(['\r', '\n']);
             if text.is_empty() {
                 dispatch(&mut data)?;
+            } else if text.starts_with(':') {
+                first_response.heartbeat();
             } else if let Some(raw) = text.strip_prefix("data:") {
-                data.push_str(raw);
+                data.push_str(raw.strip_prefix(' ').unwrap_or(raw));
                 data.push('\n');
             }
             line.clear();
         }
     }
     if !line.is_empty() {
-        return Err(stream_fold_op::invalid("unterminated SSE line"));
+        let tail = std::str::from_utf8(&line)
+            .map_err(|e| stream_fold_op::invalid(e.to_string()))?
+            .trim_end_matches('\r');
+        if tail.starts_with(':') {
+            first_response.heartbeat();
+        } else if let Some(raw) = tail.strip_prefix("data:") {
+            let trimmed = raw.strip_prefix(' ').unwrap_or(raw).trim();
+            if trimmed == "[DONE]" {
+                data.push_str(trimmed);
+                data.push('\n');
+            } else {
+                return Err(stream_fold_op::invalid("unterminated SSE line"));
+            }
+        } else {
+            return Err(stream_fold_op::invalid("unterminated SSE line"));
+        }
     }
     dispatch(&mut data)?;
     Ok(events)
@@ -240,6 +297,7 @@ mod tests {
                     api_key: None,
                     model: "gpt-5.4".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers: std::collections::BTreeMap::new(),
                     reasoning_effort: None,
                 },
@@ -282,6 +340,7 @@ mod tests {
                     api_key: Some("sk-test".into()),
                     model: "claude-sonnet-4-6".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers: std::collections::BTreeMap::new(),
                     reasoning_effort: None,
                 },
@@ -352,6 +411,7 @@ mod tests {
                     api_key: Some("oauth-jwt-token".into()),
                     model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers,
                     reasoning_effort: Some("medium".into()),
                 },
@@ -412,6 +472,7 @@ mod tests {
                     api_key: Some("oauth-jwt-token".into()),
                     model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers: std::collections::BTreeMap::new(),
                     reasoning_effort: None,
                 },
@@ -462,6 +523,7 @@ mod tests {
                     api_key: Some("oauth-jwt-token".into()),
                     model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
+                    first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
                     extra_headers: std::collections::BTreeMap::new(),
                     reasoning_effort: None,
                 },

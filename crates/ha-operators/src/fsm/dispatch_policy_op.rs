@@ -187,116 +187,209 @@ pub enum DispatchReviewPolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwarmDispatchAdmissionRow {
-    canonical_for_task: bool,
     pub canonical_kind: CanonicalDispatchKind,
     pub wire_name: &'static str,
     pub task_kind: TaskKind,
+    pub default_for_task_kind: bool,
     pub archive_requirement: ArchiveRequirement,
     pub review_policy: DispatchReviewPolicy,
 }
 
-// @table:decisions object=SwarmDispatchAdmission module=task_dispatch
+// Nonstandard field mapping: scripts/generate-dispatch-mapping.py -> .tables/modules/swarm-dispatch-admission.md
 pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Simple,
-        canonical_for_task: true,
         wire_name: "simple",
         task_kind: TaskKind::Simple,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::Exempt,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Fast,
-        canonical_for_task: true,
         wire_name: "fast",
         task_kind: TaskKind::Fast,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::Exempt,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Search,
-        canonical_for_task: true,
         wire_name: "search",
         task_kind: TaskKind::Search,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::Exempt,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Discussion,
-        canonical_for_task: false,
         wire_name: "discussion",
         task_kind: TaskKind::Simple,
+        default_for_task_kind: false,
         archive_requirement: ArchiveRequirement::None,
         review_policy: DispatchReviewPolicy::Exempt,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Bug,
-        canonical_for_task: false,
         wire_name: "bug",
         task_kind: TaskKind::Debug,
+        default_for_task_kind: false,
         archive_requirement: ArchiveRequirement::ActiveBug,
         review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Debug,
-        canonical_for_task: true,
         wire_name: "debug",
         task_kind: TaskKind::Debug,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::ActiveBug,
         review_policy: DispatchReviewPolicy::RequiredAlways,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Feature,
-        canonical_for_task: false,
         wire_name: "feature",
         task_kind: TaskKind::Coding,
+        default_for_task_kind: false,
         archive_requirement: ArchiveRequirement::ActiveFeature,
         review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Dev,
-        canonical_for_task: true,
         wire_name: "dev",
         task_kind: TaskKind::Coding,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::ActiveBugOrFeature,
         review_policy: DispatchReviewPolicy::RequiredAlways,
     },
     SwarmDispatchAdmissionRow {
         canonical_kind: CanonicalDispatchKind::Work,
-        canonical_for_task: true,
         wire_name: "work",
         task_kind: TaskKind::Work,
+        default_for_task_kind: true,
         archive_requirement: ArchiveRequirement::ActiveBugOrFeature,
         review_policy: DispatchReviewPolicy::RequiredAlways,
     },
 ];
 
-pub fn lookup_admission_by_wire_kind(raw: &str) -> Option<&'static SwarmDispatchAdmissionRow> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchWireKindAliasRow {
+    pub raw_alias: &'static str,
+    pub canonical_wire_name: &'static str,
+}
+
+// @table:protocols protocol=dispatch_wire_kind_alias module=task_dispatch
+pub const DISPATCH_WIRE_KIND_ALIAS_TABLE: &[DispatchWireKindAliasRow] = &[
+    DispatchWireKindAliasRow {
+        raw_alias: "simple",
+        canonical_wire_name: "simple",
+    },
+    DispatchWireKindAliasRow {
+        raw_alias: "fast",
+        canonical_wire_name: "fast",
+    },
+    DispatchWireKindAliasRow {
+        raw_alias: "search",
+        canonical_wire_name: "search",
+    },
+    DispatchWireKindAliasRow {
+        raw_alias: "discussion",
+        canonical_wire_name: "discussion",
+    },
+    DispatchWireKindAliasRow {
+        raw_alias: "bug",
+        canonical_wire_name: "bug",
+    },
+    DispatchWireKindAliasRow {
+        raw_alias: "debug",
+        canonical_wire_name: "debug",
+    },
+    DispatchWireKindAliasRow {
+        raw_alias: "feature",
+        canonical_wire_name: "feature",
+    },
+    DispatchWireKindAliasRow {
+        raw_alias: "dev",
+        canonical_wire_name: "dev",
+    },
+    DispatchWireKindAliasRow {
+        raw_alias: "coding",
+        canonical_wire_name: "dev",
+    },
+    DispatchWireKindAliasRow {
+        raw_alias: "work",
+        canonical_wire_name: "work",
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GateTierRow {
+    pub wire_tier: &'static str,
+    pub task_kind: TaskKind,
+}
+
+// @table:protocols protocol=dispatch_gate_tier module=task_dispatch
+pub const GATE_TIER_TABLE: &[GateTierRow] = &[
+    GateTierRow {
+        wire_tier: "fast",
+        task_kind: TaskKind::Fast,
+    },
+    GateTierRow {
+        wire_tier: "simple",
+        task_kind: TaskKind::Simple,
+    },
+];
+
+pub fn try_lookup_admission_by_wire_kind_with_tables<'a>(
+    raw: &str,
+    aliases: &[DispatchWireKindAliasRow],
+    admissions: &'a [SwarmDispatchAdmissionRow],
+) -> Result<Option<&'a SwarmDispatchAdmissionRow>, &'static str> {
     let norm = raw.trim().to_ascii_lowercase();
-    // Note: `TaskKind::Coding` serializes as `"coding"` in `ha-types`, so `"coding"` is the
-    // exact serde representation of `Dev` (`TaskKind::Coding`), while fuzzy `"task"` and
-    // legacy gate-tier synonyms (`"small"`, `"minor"`, `"light"`) are strictly rejected.
-    select(SWARM_DISPATCH_ADMISSION_TABLE, |row| row.wire_name == norm
-        || (norm == "coding" && row.canonical_kind == CanonicalDispatchKind::Dev))
+    let Some(alias) = appsdk_table_engine::find_rule(aliases, |row| row.raw_alias == norm)? else {
+        return Ok(None);
+    };
+    appsdk_table_engine::find_rule(admissions, |row| row.wire_name == alias.canonical_wire_name)
+}
+
+pub fn try_lookup_admission_by_wire_kind(
+    raw: &str,
+) -> Result<Option<&'static SwarmDispatchAdmissionRow>, &'static str> {
+    try_lookup_admission_by_wire_kind_with_tables(
+        raw,
+        DISPATCH_WIRE_KIND_ALIAS_TABLE,
+        SWARM_DISPATCH_ADMISSION_TABLE,
+    )
+}
+
+pub fn lookup_admission_by_wire_kind(raw: &str) -> Option<&'static SwarmDispatchAdmissionRow> {
+    try_lookup_admission_by_wire_kind(raw).ok().flatten()
+}
+
+pub fn try_lookup_admission_by_task_kind(
+    task_kind: TaskKind,
+) -> Result<Option<&'static SwarmDispatchAdmissionRow>, &'static str> {
+    appsdk_table_engine::find_rule(SWARM_DISPATCH_ADMISSION_TABLE, |row| {
+        row.task_kind == task_kind && row.default_for_task_kind
+    })
 }
 
 pub fn lookup_admission_by_task_kind(task_kind: TaskKind) -> &'static SwarmDispatchAdmissionRow {
-    // The persisted TaskKind has no archive subtype. Only canonical rows own the inverse lookup.
-    select(SWARM_DISPATCH_ADMISSION_TABLE, |row| row.task_kind == task_kind && row.canonical_for_task)
+    try_lookup_admission_by_task_kind(task_kind)
+        .expect("SWARM_DISPATCH_ADMISSION_TABLE must have unique defaults")
         .expect("SWARM_DISPATCH_ADMISSION_TABLE must cover all TaskKind variants")
 }
 
-/// Canonical fast/simple gate-tier lookup (legacy `"small" | "minor" | "light"` synonym fallbacks ablated).
+/// Canonical fast/simple gate-tier lookup via `GATE_TIER_TABLE` (legacy synonyms ablated).
 pub fn resolve_gate_tier_task_kind(raw_gate_tier: Option<&str>) -> Option<TaskKind> {
     let key = raw_gate_tier?.trim();
     if key.is_empty() {
         return None;
     }
-    match key.to_ascii_lowercase().as_str() {
-        "fast" => Some(TaskKind::Fast),
-        "simple" => Some(TaskKind::Simple),
-        _ => None,
-    }
+    let norm = key.to_ascii_lowercase();
+    appsdk_table_engine::find_rule(GATE_TIER_TABLE, |row| row.wire_tier == norm)
+        .ok()
+        .flatten()
+        .map(|row| row.task_kind)
 }
 
 #[derive(Debug, Clone)]
@@ -318,12 +411,464 @@ pub fn lookup_task_kind_dispatch(task_kind: TaskKind) -> TaskKindDispatchRow {
     }
 }
 
-/// Evaluates dispatch kind classification strictly per Contract 3:
-/// - Explicit fuzzy `"task"` or any unknown `kind` / `taskKind` string is ALWAYS rejected fail-closed.
-/// - Top-level dispatch (`subagent_role == None`) MUST specify an explicit `taskKind` / `kind`
-///   (unless reusing an already-validated active Ticket whose `kind` is an explicit non-fuzzy kind).
-/// - Internal subtasks (`Planner`, `Worker`, `Reviewer`, `Auditor`) inherit parent's `TaskKind`
-///   (or read-only specialist `TaskKind::Search`) when `taskKind` is omitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchScopeKind {
+    CrossProjectToExplicit,
+    SameProjectToImplicitLeader,
+    SameProjectReadonlySubagent,
+    SameProjectWorkerSubagent,
+}
+
+impl DispatchScopeKind {
+    pub fn from_route(route: &SwarmTopologyRoute) -> Result<Self, String> {
+        match route {
+            SwarmTopologyRoute::CrossProjectToTargetExplicit { .. } => {
+                Ok(Self::CrossProjectToExplicit)
+            }
+            SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. } => {
+                Ok(Self::SameProjectToImplicitLeader)
+            }
+            SwarmTopologyRoute::SameProjectSpawnSubagent { subagent_role, .. } => {
+                let row = appsdk_table_engine::find_rule(SUBAGENT_ROLE_DISPATCH_TABLE, |r| {
+                    r.role == *subagent_role
+                })
+                .map_err(|code| {
+                    format_agent_error(
+                        AgentErrorCode::OperationFailed,
+                        &format!("SUBAGENT_ROLE_DISPATCH_TABLE 规则冲突：{code}"),
+                    )
+                })?
+                .ok_or_else(|| {
+                    format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!("未声明的子任务角色：{subagent_role:?}"),
+                    )
+                })?;
+                if row.default_task_kind.is_some() {
+                    Ok(Self::SameProjectReadonlySubagent)
+                } else {
+                    Ok(Self::SameProjectWorkerSubagent)
+                }
+            }
+        }
+    }
+
+    pub const fn to_kind_scope(self) -> DispatchKindScope {
+        match self {
+            Self::CrossProjectToExplicit | Self::SameProjectToImplicitLeader => {
+                DispatchKindScope::TopLevel
+            }
+            Self::SameProjectReadonlySubagent => DispatchKindScope::ReadonlySubagent,
+            Self::SameProjectWorkerSubagent => DispatchKindScope::WorkerSubagent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchKindScope {
+    TopLevel,
+    ReadonlySubagent,
+    WorkerSubagent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExplicitKindMatch {
+    Absent,
+    Consistent,
+    ConflictsWithGateTier,
+    ConflictsWithParentOrRole,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKindSource {
+    ExplicitTaskKind,
+    ExplicitGateTier,
+    SubagentRoleDefault,
+    ParentTaskKind,
+    BoundTicketKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKindRejectReason {
+    ExplicitAndGateTierConflict,
+    ExplicitConflictsWithParentOrRole,
+    TopLevelMissingKind,
+    WorkerMissingParentAndKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKindSourceVerdict {
+    Use(TaskKindSource),
+    Reject(TaskKindRejectReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskKindSourceRule {
+    pub scope: Option<DispatchKindScope>,
+    pub explicit_match: ExplicitKindMatch,
+    pub explicit_via_gate_tier: Option<bool>,
+    pub has_parent_kind: Option<bool>,
+    pub has_bound_ticket_kind: Option<bool>,
+    pub verdict: TaskKindSourceVerdict,
+}
+
+// @table:decisions object=TaskKindSource module=task_dispatch
+pub const TASK_KIND_SOURCE_TABLE: &[TaskKindSourceRule] = &[
+    TaskKindSourceRule {
+        scope: None,
+        explicit_match: ExplicitKindMatch::ConflictsWithGateTier,
+        explicit_via_gate_tier: None,
+        has_parent_kind: None,
+        has_bound_ticket_kind: None,
+        verdict: TaskKindSourceVerdict::Reject(TaskKindRejectReason::ExplicitAndGateTierConflict),
+    },
+    TaskKindSourceRule {
+        scope: None,
+        explicit_match: ExplicitKindMatch::ConflictsWithParentOrRole,
+        explicit_via_gate_tier: None,
+        has_parent_kind: None,
+        has_bound_ticket_kind: None,
+        verdict: TaskKindSourceVerdict::Reject(
+            TaskKindRejectReason::ExplicitConflictsWithParentOrRole,
+        ),
+    },
+    TaskKindSourceRule {
+        scope: None,
+        explicit_match: ExplicitKindMatch::Consistent,
+        explicit_via_gate_tier: Some(false),
+        has_parent_kind: None,
+        has_bound_ticket_kind: None,
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::ExplicitTaskKind),
+    },
+    TaskKindSourceRule {
+        scope: None,
+        explicit_match: ExplicitKindMatch::Consistent,
+        explicit_via_gate_tier: Some(true),
+        has_parent_kind: None,
+        has_bound_ticket_kind: None,
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::ExplicitGateTier),
+    },
+    TaskKindSourceRule {
+        scope: Some(DispatchKindScope::TopLevel),
+        explicit_match: ExplicitKindMatch::Absent,
+        explicit_via_gate_tier: None,
+        has_parent_kind: None,
+        has_bound_ticket_kind: Some(true),
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::BoundTicketKind),
+    },
+    TaskKindSourceRule {
+        scope: Some(DispatchKindScope::TopLevel),
+        explicit_match: ExplicitKindMatch::Absent,
+        explicit_via_gate_tier: None,
+        has_parent_kind: None,
+        has_bound_ticket_kind: Some(false),
+        verdict: TaskKindSourceVerdict::Reject(TaskKindRejectReason::TopLevelMissingKind),
+    },
+    TaskKindSourceRule {
+        scope: Some(DispatchKindScope::ReadonlySubagent),
+        explicit_match: ExplicitKindMatch::Absent,
+        explicit_via_gate_tier: None,
+        has_parent_kind: None,
+        has_bound_ticket_kind: None,
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::SubagentRoleDefault),
+    },
+    TaskKindSourceRule {
+        scope: Some(DispatchKindScope::WorkerSubagent),
+        explicit_match: ExplicitKindMatch::Absent,
+        explicit_via_gate_tier: None,
+        has_parent_kind: Some(true),
+        has_bound_ticket_kind: None,
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::ParentTaskKind),
+    },
+    TaskKindSourceRule {
+        scope: Some(DispatchKindScope::WorkerSubagent),
+        explicit_match: ExplicitKindMatch::Absent,
+        explicit_via_gate_tier: None,
+        has_parent_kind: Some(false),
+        has_bound_ticket_kind: Some(true),
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::BoundTicketKind),
+    },
+    TaskKindSourceRule {
+        scope: Some(DispatchKindScope::WorkerSubagent),
+        explicit_match: ExplicitKindMatch::Absent,
+        explicit_via_gate_tier: None,
+        has_parent_kind: Some(false),
+        has_bound_ticket_kind: Some(false),
+        verdict: TaskKindSourceVerdict::Reject(TaskKindRejectReason::WorkerMissingParentAndKind),
+    },
+];
+
+fn opt_eq<T: Copy + Eq>(rule: Option<T>, actual: T) -> bool {
+    rule.map_or(true, |expected| expected == actual)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedDispatchKindAdmission {
+    pub admission: &'static SwarmDispatchAdmissionRow,
+    pub source: TaskKindSource,
+}
+
+/// Table-driven task-kind source & admission evaluation via `appsdk_table_engine::find_rule`.
+/// Rejects fuzzy `"task"`, unknown kinds/tiers, explicit-vs-gateTier conflicts,
+/// explicit-vs-parent/role conflicts, and rule-table conflicts fail-closed with zero side effects.
+pub fn evaluate_dispatch_kind_admission_with_source_using_table(
+    raw_task_kind: Option<&str>,
+    raw_gate_tier: Option<&str>,
+    subagent_role: Option<SubagentRole>,
+    inherited_parent_kind: Option<TaskKind>,
+    bound_active_ticket_kind: Option<&str>,
+    source_rules: &[TaskKindSourceRule],
+) -> Result<ResolvedDispatchKindAdmission, String> {
+    let norm_task_kind = raw_task_kind.map(str::trim).filter(|s| !s.is_empty());
+    let norm_gate_tier = raw_gate_tier.map(str::trim).filter(|s| !s.is_empty());
+
+    let parsed_task_kind = match norm_task_kind {
+        Some(raw) if raw.eq_ignore_ascii_case("task") => {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                "派发准入拒绝：严禁使用模糊类型 `task`；请明确指定 `simple` / `fast` / `search` / `discussion`（轻量免挂单）或 `bug` / `debug` / `feature` / `dev` / `work`（工程类须关联有效业务档案）。",
+            ));
+        }
+        Some(raw) => {
+            let row = try_lookup_admission_by_wire_kind(raw)
+                .map_err(|code| {
+                    format_agent_error(
+                        AgentErrorCode::OperationFailed,
+                        &format!("派发准入表规则冲突：{code}"),
+                    )
+                })?
+                .ok_or_else(|| {
+                    format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!(
+                            "派发准入拒绝：未知的任务类型 `{raw}`；仅支持 `simple` / `fast` / `search` / `discussion` / `bug` / `debug` / `feature` / `dev` / `work`。"
+                        ),
+                    )
+                })?;
+            Some(row)
+        }
+        None => None,
+    };
+
+    let parsed_gate_tier = match norm_gate_tier {
+        Some(gt) if gt.eq_ignore_ascii_case("task") => {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                "派发准入拒绝：严禁使用模糊类型 `task`；请明确指定 `simple` / `fast` / `search` / `discussion`（轻量免挂单）或 `bug` / `debug` / `feature` / `dev` / `work`（工程类须关联有效业务档案）。",
+            ));
+        }
+        Some(gt) => {
+            let row = if let Some(tk) = resolve_gate_tier_task_kind(Some(gt)) {
+                Some(lookup_admission_by_task_kind(tk))
+            } else {
+                try_lookup_admission_by_wire_kind(gt).map_err(|code| {
+                    format_agent_error(
+                        AgentErrorCode::OperationFailed,
+                        &format!("派发准入表规则冲突：{code}"),
+                    )
+                })?
+            };
+            Some(row.ok_or_else(|| {
+                format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!(
+                        "派发准入拒绝：未知的 gateTier `{gt}`（仅支持标准类型 simple / fast / search / discussion / bug / debug / feature / dev / work）。"
+                    ),
+                )
+            })?)
+        }
+        None => None,
+    };
+
+    let role_default_kind = match subagent_role {
+        Some(sr) => appsdk_table_engine::find_rule(SUBAGENT_ROLE_DISPATCH_TABLE, |r| r.role == sr)
+            .map_err(|code| {
+                format_agent_error(
+                    AgentErrorCode::OperationFailed,
+                    &format!("SUBAGENT_ROLE_DISPATCH_TABLE 规则冲突：{code}"),
+                )
+            })?
+            .and_then(|r| r.default_task_kind),
+        None => None,
+    };
+    let scope = match (subagent_role, role_default_kind) {
+        (None, _) => DispatchKindScope::TopLevel,
+        (Some(_), Some(_)) => DispatchKindScope::ReadonlySubagent,
+        (Some(_), None) => DispatchKindScope::WorkerSubagent,
+    };
+
+    let parsed_bound_ticket = match bound_active_ticket_kind
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("task"))
+    {
+        Some(tkt_kind) => try_lookup_admission_by_wire_kind(tkt_kind).map_err(|code| {
+            format_agent_error(
+                AgentErrorCode::OperationFailed,
+                &format!("派发准入表规则冲突：{code}"),
+            )
+        })?,
+        None => None,
+    };
+
+    let explicit_row = parsed_task_kind.or(parsed_gate_tier);
+    let explicit_via_gate_tier = parsed_task_kind.is_none() && parsed_gate_tier.is_some();
+    let explicit_match = match (parsed_task_kind, parsed_gate_tier) {
+        (Some(tk), Some(gt)) if tk.task_kind != gt.task_kind => {
+            ExplicitKindMatch::ConflictsWithGateTier
+        }
+        (None, None) => ExplicitKindMatch::Absent,
+        _ => {
+            let chosen = explicit_row.expect("explicit row present");
+            let conflicts_parent_or_role = match scope {
+                DispatchKindScope::TopLevel => false,
+                DispatchKindScope::ReadonlySubagent => {
+                    role_default_kind.is_some_and(|rk| chosen.task_kind != rk)
+                }
+                DispatchKindScope::WorkerSubagent => {
+                    inherited_parent_kind.is_some_and(|pk| chosen.task_kind != pk)
+                }
+            };
+            if conflicts_parent_or_role {
+                ExplicitKindMatch::ConflictsWithParentOrRole
+            } else {
+                ExplicitKindMatch::Consistent
+            }
+        }
+    };
+
+    let rule = appsdk_table_engine::find_rule(source_rules, |r| {
+        opt_eq(r.scope, scope)
+            && r.explicit_match == explicit_match
+            && opt_eq(r.explicit_via_gate_tier, explicit_via_gate_tier)
+            && opt_eq(r.has_parent_kind, inherited_parent_kind.is_some())
+            && opt_eq(r.has_bound_ticket_kind, parsed_bound_ticket.is_some())
+    })
+    .map_err(|code| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!("TASK_KIND_SOURCE_TABLE 规则冲突：{code}"),
+        )
+    })?
+    .ok_or_else(|| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            "TASK_KIND_SOURCE_TABLE 无匹配规则（TABLE_NO_MATCH），拒绝静默兜底。",
+        )
+    })?;
+
+    match rule.verdict {
+        TaskKindSourceVerdict::Use(source) => {
+            let admission = match source {
+                TaskKindSource::ExplicitTaskKind => {
+                    parsed_task_kind.expect("ExplicitTaskKind requires parsed_task_kind")
+                }
+                TaskKindSource::ExplicitGateTier => {
+                    parsed_gate_tier.expect("ExplicitGateTier requires parsed_gate_tier")
+                }
+                TaskKindSource::SubagentRoleDefault => lookup_admission_by_task_kind(
+                    role_default_kind.expect("SubagentRoleDefault requires role_default_kind"),
+                ),
+                TaskKindSource::ParentTaskKind => lookup_admission_by_task_kind(
+                    inherited_parent_kind.expect("ParentTaskKind requires inherited_parent_kind"),
+                ),
+                TaskKindSource::BoundTicketKind => {
+                    parsed_bound_ticket.expect("BoundTicketKind requires parsed_bound_ticket")
+                }
+            };
+            Ok(ResolvedDispatchKindAdmission { admission, source })
+        }
+        TaskKindSourceVerdict::Reject(TaskKindRejectReason::ExplicitAndGateTierConflict) => {
+            Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "派发类型冲突：显式 taskKind `{}` 与 gateTier `{}` 解析结果不一致，拒绝静默覆盖。",
+                    norm_task_kind.unwrap_or(""),
+                    norm_gate_tier.unwrap_or("")
+                ),
+            ))
+        }
+        TaskKindSourceVerdict::Reject(TaskKindRejectReason::ExplicitConflictsWithParentOrRole) => {
+            let chosen = explicit_row.expect("conflict implies explicit row");
+            match scope {
+                DispatchKindScope::ReadonlySubagent => {
+                    if chosen.task_kind.requires_plan_and_review()
+                        && role_default_kind.is_some_and(|pk| !pk.requires_plan_and_review())
+                    {
+                        return Err(format_agent_error(
+                            AgentErrorCode::SubticketRequiresEngineeringTicket,
+                            &format!(
+                                "[三层类别耦合拒绝] 派发类型冲突：只读子角色（planner/reviewer/auditor）固定为只读 Search 类别，严禁传入工程类 taskKind `{}`（{:?}）；请省略 taskKind（自动按只读角色默认 Search）或显式传 `search`（此拒绝来自只读子角色本身，而非继承自父任务）。",
+                                chosen.wire_name, chosen.task_kind
+                            ),
+                        ));
+                    }
+                    Err(format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!(
+                            "只读子角色类型冲突：显式 taskKind `{}`（{:?}）与只读子角色默认类型 `{:?}` 冲突，请省略 taskKind 或显式传 `search`。",
+                            chosen.wire_name, chosen.task_kind, role_default_kind
+                        ),
+                    ))
+                }
+                DispatchKindScope::WorkerSubagent => {
+                    if chosen.task_kind.requires_plan_and_review()
+                        && inherited_parent_kind.is_some_and(|pk| !pk.requires_plan_and_review())
+                    {
+                        return Err(format_agent_error(
+                            AgentErrorCode::SubticketRequiresEngineeringTicket,
+                            &format!(
+                                "[三层类别耦合拒绝] 派发类型冲突：显式 taskKind `{}`（{:?}）与父任务类型 `{:?}` 冲突，禁止在轻量父任务下静默覆盖为工程类型。",
+                                chosen.wire_name, chosen.task_kind, inherited_parent_kind
+                            ),
+                        ));
+                    }
+                    Err(format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!(
+                            "派发类型冲突：显式 taskKind `{}`（{:?}）与父任务继承类型 `{:?}` 冲突，请省略 taskKind 继承或保持一致。",
+                            chosen.wire_name, chosen.task_kind, inherited_parent_kind
+                        ),
+                    ))
+                }
+                DispatchKindScope::TopLevel => {
+                    unreachable!("top-level scope has no parent/role kind conflict");
+                }
+            }
+        }
+        TaskKindSourceVerdict::Reject(TaskKindRejectReason::WorkerMissingParentAndKind) => {
+            Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                "派发准入拒绝：Worker 子任务未指定 `taskKind` 且父任务不存在有效类型关联，拒绝无类型裸派发。",
+            ))
+        }
+        TaskKindSourceVerdict::Reject(TaskKindRejectReason::TopLevelMissingKind) => {
+            Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                "派发准入拒绝：顶层派发严禁省略 `taskKind`；请明确指定 `simple` / `fast` / `search` / `discussion` 或工程类型 `bug` / `debug` / `feature` / `dev` / `work`。",
+            ))
+        }
+    }
+}
+
+pub fn evaluate_dispatch_kind_admission_with_source(
+    raw_task_kind: Option<&str>,
+    raw_gate_tier: Option<&str>,
+    subagent_role: Option<SubagentRole>,
+    inherited_parent_kind: Option<TaskKind>,
+    bound_active_ticket_kind: Option<&str>,
+) -> Result<ResolvedDispatchKindAdmission, String> {
+    evaluate_dispatch_kind_admission_with_source_using_table(
+        raw_task_kind,
+        raw_gate_tier,
+        subagent_role,
+        inherited_parent_kind,
+        bound_active_ticket_kind,
+        TASK_KIND_SOURCE_TABLE,
+    )
+}
+
+/// Evaluates dispatch kind classification strictly per Contract 3 using `TASK_KIND_SOURCE_TABLE`
+/// and `SWARM_DISPATCH_ADMISSION_TABLE` via `appsdk_table_engine`.
 pub fn evaluate_dispatch_kind_admission(
     raw_task_kind: Option<&str>,
     raw_gate_tier: Option<&str>,
@@ -331,76 +876,933 @@ pub fn evaluate_dispatch_kind_admission(
     inherited_parent_kind: Option<TaskKind>,
     bound_active_ticket_kind: Option<&str>,
 ) -> Result<&'static SwarmDispatchAdmissionRow, String> {
-    if let Some(gt) = raw_gate_tier.map(str::trim).filter(|s| !s.is_empty()) {
-        if resolve_gate_tier_task_kind(Some(gt)).is_none() && lookup_admission_by_wire_kind(gt).is_none() {
-            return Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "派发准入拒绝：未知的 gateTier `{gt}`（仅支持标准类型 simple / fast / search / discussion / bug / debug / feature / dev / work）。"
-                ),
-            ));
-        }
-    }
-    let effective_raw = raw_task_kind
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| raw_gate_tier.map(str::trim).filter(|s| !s.is_empty()));
+    evaluate_dispatch_kind_admission_with_source(
+        raw_task_kind,
+        raw_gate_tier,
+        subagent_role,
+        inherited_parent_kind,
+        bound_active_ticket_kind,
+    )
+    .map(|resolved| resolved.admission)
+}
 
-    if let Some(raw) = effective_raw {
-        if raw.eq_ignore_ascii_case("task") {
-            return Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                "派发准入拒绝：严禁使用模糊类型 `task`；请明确指定 `simple` / `fast` / `search` / `discussion`（轻量免挂单）或 `bug` / `debug` / `feature` / `dev` / `work`（工程类须关联有效业务档案）。",
-            ));
-        }
-        return lookup_admission_by_wire_kind(raw).ok_or_else(|| {
-            format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "派发准入拒绝：未知的任务类型 `{raw}`；仅支持 `simple` / `fast` / `search` / `discussion` / `bug` / `debug` / `feature` / `dev` / `work`。"
-                ),
-            )
-        });
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchDeliveryMode {
+    Parallel,
+    Queue,
+    Steer,
+}
 
-    // `taskKind` omitted:
-    if let Some(sub_role) = subagent_role {
-        if let Some(default_ro_kind) = lookup_subagent_role_dispatch(sub_role)
-            .and_then(|r| r.default_task_kind)
-        {
-            return Ok(lookup_admission_by_task_kind(default_ro_kind));
-        }
-        if let Some(parent_kind) = inherited_parent_kind {
-            return Ok(lookup_admission_by_task_kind(parent_kind));
-        }
-        if let Some(tkt_kind) = bound_active_ticket_kind
-            .map(str::trim)
-            .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("task"))
-        {
-            if let Some(row) = lookup_admission_by_wire_kind(tkt_kind) {
-                return Ok(row);
-            }
-        }
-        return Err(format_agent_error(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchDeliveryModeRow {
+    pub wire_mode: &'static str,
+    pub mode: DispatchDeliveryMode,
+}
+
+// @table:protocols protocol=dispatch_delivery_mode module=task_dispatch
+pub const DISPATCH_DELIVERY_MODE_TABLE: &[DispatchDeliveryModeRow] = &[
+    DispatchDeliveryModeRow {
+        wire_mode: "parallel",
+        mode: DispatchDeliveryMode::Parallel,
+    },
+    DispatchDeliveryModeRow {
+        wire_mode: "queue",
+        mode: DispatchDeliveryMode::Queue,
+    },
+    DispatchDeliveryModeRow {
+        wire_mode: "steer",
+        mode: DispatchDeliveryMode::Steer,
+    },
+];
+
+pub fn parse_dispatch_delivery_mode(raw: Option<&str>) -> Result<DispatchDeliveryMode, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(DispatchDeliveryMode::Parallel);
+    };
+    let norm = trimmed.to_ascii_lowercase();
+    let row = appsdk_table_engine::find_rule(DISPATCH_DELIVERY_MODE_TABLE, |r| {
+        r.wire_mode == norm
+    })
+    .map_err(|code| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!("DISPATCH_DELIVERY_MODE_TABLE 规则冲突：{code}"),
+        )
+    })?
+    .ok_or_else(|| {
+        format_agent_error(
             AgentErrorCode::InvalidInput,
-            "派发准入拒绝：Worker 子任务未指定 `taskKind` 且父任务不存在有效类型关联，拒绝无类型裸派发。",
-        ));
-    }
+            &format!("未知的 deliveryMode `{trimmed}`（仅支持 parallel / queue / steer）。"),
+        )
+    })?;
+    Ok(row.mode)
+}
 
-    // Top-level dispatch (`subagent_role == None`) with omitted `taskKind`:
-    if let Some(tkt_kind) = bound_active_ticket_kind
-        .map(str::trim)
-        .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("task"))
-    {
-        if let Some(row) = lookup_admission_by_wire_kind(tkt_kind) {
-            return Ok(row);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveSource {
+    ExplicitBugIds,
+    ExplicitTicketBugs,
+    ParentTaskLineage,
+    NoneRequiredOrEmpty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveSourceRule {
+    pub scope: DispatchScopeKind,
+    pub has_explicit_bug_ids: bool,
+    pub has_explicit_ticket: Option<bool>,
+    pub archive_source: ArchiveSource,
+    pub persist_bug_ids_on_task: bool,
+}
+
+// @table:decisions object=DispatchArchiveSource module=task_dispatch
+pub const ARCHIVE_SOURCE_TABLE: &[ArchiveSourceRule] = &[
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::CrossProjectToExplicit,
+        has_explicit_bug_ids: true,
+        has_explicit_ticket: None,
+        archive_source: ArchiveSource::ExplicitBugIds,
+        persist_bug_ids_on_task: false,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::CrossProjectToExplicit,
+        has_explicit_bug_ids: false,
+        has_explicit_ticket: Some(true),
+        archive_source: ArchiveSource::ExplicitTicketBugs,
+        persist_bug_ids_on_task: false,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::CrossProjectToExplicit,
+        has_explicit_bug_ids: false,
+        has_explicit_ticket: Some(false),
+        archive_source: ArchiveSource::NoneRequiredOrEmpty,
+        persist_bug_ids_on_task: false,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        has_explicit_bug_ids: true,
+        has_explicit_ticket: None,
+        archive_source: ArchiveSource::ExplicitBugIds,
+        persist_bug_ids_on_task: true,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        has_explicit_bug_ids: false,
+        has_explicit_ticket: Some(true),
+        archive_source: ArchiveSource::ExplicitTicketBugs,
+        persist_bug_ids_on_task: true,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        has_explicit_bug_ids: false,
+        has_explicit_ticket: Some(false),
+        archive_source: ArchiveSource::NoneRequiredOrEmpty,
+        persist_bug_ids_on_task: true,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        has_explicit_bug_ids: true,
+        has_explicit_ticket: None,
+        archive_source: ArchiveSource::ExplicitBugIds,
+        persist_bug_ids_on_task: true,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        has_explicit_bug_ids: false,
+        has_explicit_ticket: Some(true),
+        archive_source: ArchiveSource::ExplicitTicketBugs,
+        persist_bug_ids_on_task: true,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        has_explicit_bug_ids: false,
+        has_explicit_ticket: Some(false),
+        archive_source: ArchiveSource::ParentTaskLineage,
+        persist_bug_ids_on_task: true,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::SameProjectWorkerSubagent,
+        has_explicit_bug_ids: true,
+        has_explicit_ticket: None,
+        archive_source: ArchiveSource::ExplicitBugIds,
+        persist_bug_ids_on_task: true,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::SameProjectWorkerSubagent,
+        has_explicit_bug_ids: false,
+        has_explicit_ticket: Some(true),
+        archive_source: ArchiveSource::ExplicitTicketBugs,
+        persist_bug_ids_on_task: true,
+    },
+    ArchiveSourceRule {
+        scope: DispatchScopeKind::SameProjectWorkerSubagent,
+        has_explicit_bug_ids: false,
+        has_explicit_ticket: Some(false),
+        archive_source: ArchiveSource::ParentTaskLineage,
+        persist_bug_ids_on_task: true,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceSource {
+    TargetProjectDefault,
+    ExplicitWorktreeCwd,
+    InheritParentWorktree,
+    FallbackProjectCwd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteScopePolicy {
+    KeepSoftHint,
+    ClearForControlPlaneHandoff,
+    StripForReadonlyRoleAndFlag,
+    KeepEmpty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceSourceRule {
+    pub scope: DispatchScopeKind,
+    pub has_explicit_worktree_cwd: Option<bool>,
+    pub has_parent_worktree_cwd: Option<bool>,
+    pub has_requested_write_scope: Option<bool>,
+    pub workspace_source: WorkspaceSource,
+    pub write_scope_policy: WriteScopePolicy,
+}
+
+// @table:decisions object=DispatchWorkspaceSource module=task_dispatch
+pub const WORKSPACE_SOURCE_TABLE: &[WorkspaceSourceRule] = &[
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::CrossProjectToExplicit,
+        has_explicit_worktree_cwd: None,
+        has_parent_worktree_cwd: None,
+        has_requested_write_scope: None,
+        workspace_source: WorkspaceSource::TargetProjectDefault,
+        write_scope_policy: WriteScopePolicy::ClearForControlPlaneHandoff,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        has_explicit_worktree_cwd: Some(true),
+        has_parent_worktree_cwd: None,
+        has_requested_write_scope: None,
+        workspace_source: WorkspaceSource::ExplicitWorktreeCwd,
+        write_scope_policy: WriteScopePolicy::ClearForControlPlaneHandoff,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        has_explicit_worktree_cwd: Some(false),
+        has_parent_worktree_cwd: Some(true),
+        has_requested_write_scope: None,
+        workspace_source: WorkspaceSource::InheritParentWorktree,
+        write_scope_policy: WriteScopePolicy::ClearForControlPlaneHandoff,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        has_explicit_worktree_cwd: Some(false),
+        has_parent_worktree_cwd: Some(false),
+        has_requested_write_scope: None,
+        workspace_source: WorkspaceSource::FallbackProjectCwd,
+        write_scope_policy: WriteScopePolicy::ClearForControlPlaneHandoff,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        has_explicit_worktree_cwd: Some(true),
+        has_parent_worktree_cwd: None,
+        has_requested_write_scope: Some(true),
+        workspace_source: WorkspaceSource::ExplicitWorktreeCwd,
+        write_scope_policy: WriteScopePolicy::StripForReadonlyRoleAndFlag,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        has_explicit_worktree_cwd: Some(true),
+        has_parent_worktree_cwd: None,
+        has_requested_write_scope: Some(false),
+        workspace_source: WorkspaceSource::ExplicitWorktreeCwd,
+        write_scope_policy: WriteScopePolicy::KeepEmpty,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        has_explicit_worktree_cwd: Some(false),
+        has_parent_worktree_cwd: Some(true),
+        has_requested_write_scope: Some(true),
+        workspace_source: WorkspaceSource::InheritParentWorktree,
+        write_scope_policy: WriteScopePolicy::StripForReadonlyRoleAndFlag,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        has_explicit_worktree_cwd: Some(false),
+        has_parent_worktree_cwd: Some(true),
+        has_requested_write_scope: Some(false),
+        workspace_source: WorkspaceSource::InheritParentWorktree,
+        write_scope_policy: WriteScopePolicy::KeepEmpty,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        has_explicit_worktree_cwd: Some(false),
+        has_parent_worktree_cwd: Some(false),
+        has_requested_write_scope: Some(true),
+        workspace_source: WorkspaceSource::FallbackProjectCwd,
+        write_scope_policy: WriteScopePolicy::StripForReadonlyRoleAndFlag,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        has_explicit_worktree_cwd: Some(false),
+        has_parent_worktree_cwd: Some(false),
+        has_requested_write_scope: Some(false),
+        workspace_source: WorkspaceSource::FallbackProjectCwd,
+        write_scope_policy: WriteScopePolicy::KeepEmpty,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectWorkerSubagent,
+        has_explicit_worktree_cwd: Some(true),
+        has_parent_worktree_cwd: None,
+        has_requested_write_scope: None,
+        workspace_source: WorkspaceSource::ExplicitWorktreeCwd,
+        write_scope_policy: WriteScopePolicy::KeepSoftHint,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectWorkerSubagent,
+        has_explicit_worktree_cwd: Some(false),
+        has_parent_worktree_cwd: Some(true),
+        has_requested_write_scope: None,
+        workspace_source: WorkspaceSource::InheritParentWorktree,
+        write_scope_policy: WriteScopePolicy::KeepSoftHint,
+    },
+    WorkspaceSourceRule {
+        scope: DispatchScopeKind::SameProjectWorkerSubagent,
+        has_explicit_worktree_cwd: Some(false),
+        has_parent_worktree_cwd: Some(false),
+        has_requested_write_scope: None,
+        workspace_source: WorkspaceSource::FallbackProjectCwd,
+        write_scope_policy: WriteScopePolicy::KeepSoftHint,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyPolicy {
+    /// Preserve explicit `dependsOn` and `dependencyRequirements` across all scopes (never drop on cross-project).
+    PreserveExplicit,
+    /// Preserve explicit dependencies and append queue-order predecessor (`afterTaskId` or active peer).
+    PreserveAndAppendQueueOrder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DependencyPolicyRule {
+    pub scope: Option<DispatchScopeKind>,
+    pub delivery_mode: DispatchDeliveryMode,
+    pub policy: DependencyPolicy,
+}
+
+// @table:decisions object=DispatchDependencyPolicy module=task_dispatch
+pub const DEPENDENCY_POLICY_TABLE: &[DependencyPolicyRule] = &[
+    DependencyPolicyRule {
+        scope: None,
+        delivery_mode: DispatchDeliveryMode::Parallel,
+        policy: DependencyPolicy::PreserveExplicit,
+    },
+    DependencyPolicyRule {
+        scope: None,
+        delivery_mode: DispatchDeliveryMode::Steer,
+        policy: DependencyPolicy::PreserveExplicit,
+    },
+    DependencyPolicyRule {
+        scope: None,
+        delivery_mode: DispatchDeliveryMode::Queue,
+        policy: DependencyPolicy::PreserveAndAppendQueueOrder,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderSource {
+    SubagentRoleConfiguredDefault,
+    ExplicitProviderArg,
+    RuntimeRoleDefault,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderSourceRule {
+    pub role_has_configured_provider: bool,
+    pub has_explicit_provider_id: Option<bool>,
+    pub source: ProviderSource,
+}
+
+// @table:decisions object=DispatchProviderSource module=task_dispatch
+pub const PROVIDER_SOURCE_TABLE: &[ProviderSourceRule] = &[
+    ProviderSourceRule {
+        role_has_configured_provider: true,
+        has_explicit_provider_id: None,
+        source: ProviderSource::SubagentRoleConfiguredDefault,
+    },
+    ProviderSourceRule {
+        role_has_configured_provider: false,
+        has_explicit_provider_id: Some(true),
+        source: ProviderSource::ExplicitProviderArg,
+    },
+    ProviderSourceRule {
+        role_has_configured_provider: false,
+        has_explicit_provider_id: Some(false),
+        source: ProviderSource::RuntimeRoleDefault,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionOwnerPolicy {
+    TargetExplicitViaCrossTicket,
+    SameProjectImplicitLeader,
+    SameProjectSubagentUnderParent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchTicketBindingPolicy {
+    ReuseExplicitCrossTicket,
+    MintCrossProjectTicket,
+    BindExistingInboundTicket,
+    InheritActiveParentTicket,
+    NoTicket,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParentBindingPolicy {
+    ForbiddenOnCrossProject,
+    DetachedPeerFromSharedSession,
+    BindSameProjectParent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionOwnerRule {
+    pub scope: DispatchScopeKind,
+    pub caller_is_shared_main_session: Option<bool>,
+    pub has_explicit_ticket: Option<bool>,
+    pub has_explicit_bug_ids: Option<bool>,
+    pub has_inheritable_parent_ticket: Option<bool>,
+    pub execution_owner: ExecutionOwnerPolicy,
+    pub ticket_binding: DispatchTicketBindingPolicy,
+    pub parent_binding: ParentBindingPolicy,
+}
+
+// @table:decisions object=DispatchExecutionOwner module=task_dispatch
+pub const EXECUTION_OWNER_TABLE: &[ExecutionOwnerRule] = &[
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::CrossProjectToExplicit,
+        caller_is_shared_main_session: None,
+        has_explicit_ticket: Some(true),
+        has_explicit_bug_ids: None,
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::TargetExplicitViaCrossTicket,
+        ticket_binding: DispatchTicketBindingPolicy::ReuseExplicitCrossTicket,
+        parent_binding: ParentBindingPolicy::ForbiddenOnCrossProject,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::CrossProjectToExplicit,
+        caller_is_shared_main_session: None,
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: None,
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::TargetExplicitViaCrossTicket,
+        ticket_binding: DispatchTicketBindingPolicy::MintCrossProjectTicket,
+        parent_binding: ParentBindingPolicy::ForbiddenOnCrossProject,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(true),
+        has_explicit_ticket: Some(true),
+        has_explicit_bug_ids: None,
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::BindExistingInboundTicket,
+        parent_binding: ParentBindingPolicy::DetachedPeerFromSharedSession,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(false),
+        has_explicit_ticket: Some(true),
+        has_explicit_bug_ids: None,
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::BindExistingInboundTicket,
+        parent_binding: ParentBindingPolicy::BindSameProjectParent,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(true),
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: Some(false),
+        has_inheritable_parent_ticket: Some(true),
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::InheritActiveParentTicket,
+        parent_binding: ParentBindingPolicy::DetachedPeerFromSharedSession,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(false),
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: Some(false),
+        has_inheritable_parent_ticket: Some(true),
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::InheritActiveParentTicket,
+        parent_binding: ParentBindingPolicy::BindSameProjectParent,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(true),
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: Some(false),
+        has_inheritable_parent_ticket: Some(false),
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::NoTicket,
+        parent_binding: ParentBindingPolicy::DetachedPeerFromSharedSession,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(false),
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: Some(false),
+        has_inheritable_parent_ticket: Some(false),
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::NoTicket,
+        parent_binding: ParentBindingPolicy::BindSameProjectParent,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(true),
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: Some(true),
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::NoTicket,
+        parent_binding: ParentBindingPolicy::DetachedPeerFromSharedSession,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectToImplicitLeader,
+        caller_is_shared_main_session: Some(false),
+        has_explicit_ticket: Some(false),
+        has_explicit_bug_ids: Some(true),
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::SameProjectImplicitLeader,
+        ticket_binding: DispatchTicketBindingPolicy::NoTicket,
+        parent_binding: ParentBindingPolicy::BindSameProjectParent,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectReadonlySubagent,
+        caller_is_shared_main_session: None,
+        has_explicit_ticket: None,
+        has_explicit_bug_ids: None,
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::SameProjectSubagentUnderParent,
+        ticket_binding: DispatchTicketBindingPolicy::NoTicket,
+        parent_binding: ParentBindingPolicy::BindSameProjectParent,
+    },
+    ExecutionOwnerRule {
+        scope: DispatchScopeKind::SameProjectWorkerSubagent,
+        caller_is_shared_main_session: None,
+        has_explicit_ticket: None,
+        has_explicit_bug_ids: None,
+        has_inheritable_parent_ticket: None,
+        execution_owner: ExecutionOwnerPolicy::SameProjectSubagentUnderParent,
+        ticket_binding: DispatchTicketBindingPolicy::NoTicket,
+        parent_binding: ParentBindingPolicy::BindSameProjectParent,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartConditionPolicy {
+    SteerExistingLiveTask,
+    DeferredToInbox,
+    HoldEnqueueUntilInboundTicketBound,
+    EnqueueWaitingDependencies,
+    EnqueueImmediate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartConditionRule {
+    pub delivery_mode: Option<DispatchDeliveryMode>,
+    pub has_live_steer_target: Option<bool>,
+    pub deferred: Option<bool>,
+    pub requires_inbound_ticket_bind: Option<bool>,
+    pub has_reusable_implicit_for_ticket: Option<bool>,
+    pub has_dependencies: Option<bool>,
+    pub policy: StartConditionPolicy,
+}
+
+// @table:decisions object=DispatchStartCondition module=task_dispatch
+pub const START_CONDITION_TABLE: &[StartConditionRule] = &[
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Steer),
+        has_live_steer_target: Some(true),
+        deferred: None,
+        requires_inbound_ticket_bind: None,
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: None,
+        policy: StartConditionPolicy::SteerExistingLiveTask,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Steer),
+        has_live_steer_target: Some(false),
+        deferred: Some(true),
+        requires_inbound_ticket_bind: None,
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: None,
+        policy: StartConditionPolicy::DeferredToInbox,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Parallel),
+        has_live_steer_target: None,
+        deferred: Some(true),
+        requires_inbound_ticket_bind: None,
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: None,
+        policy: StartConditionPolicy::DeferredToInbox,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Queue),
+        has_live_steer_target: None,
+        deferred: Some(true),
+        requires_inbound_ticket_bind: None,
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: None,
+        policy: StartConditionPolicy::DeferredToInbox,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Steer),
+        has_live_steer_target: Some(false),
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(true),
+        has_reusable_implicit_for_ticket: Some(false),
+        has_dependencies: None,
+        policy: StartConditionPolicy::HoldEnqueueUntilInboundTicketBound,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Parallel),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(true),
+        has_reusable_implicit_for_ticket: Some(false),
+        has_dependencies: None,
+        policy: StartConditionPolicy::HoldEnqueueUntilInboundTicketBound,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Queue),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(true),
+        has_reusable_implicit_for_ticket: Some(false),
+        has_dependencies: None,
+        policy: StartConditionPolicy::HoldEnqueueUntilInboundTicketBound,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Steer),
+        has_live_steer_target: Some(false),
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(true),
+        has_reusable_implicit_for_ticket: Some(true),
+        has_dependencies: Some(true),
+        policy: StartConditionPolicy::EnqueueWaitingDependencies,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Steer),
+        has_live_steer_target: Some(false),
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(true),
+        has_reusable_implicit_for_ticket: Some(true),
+        has_dependencies: Some(false),
+        policy: StartConditionPolicy::EnqueueImmediate,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Steer),
+        has_live_steer_target: Some(false),
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(false),
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: Some(true),
+        policy: StartConditionPolicy::EnqueueWaitingDependencies,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Steer),
+        has_live_steer_target: Some(false),
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(false),
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: Some(false),
+        policy: StartConditionPolicy::EnqueueImmediate,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Parallel),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(true),
+        has_reusable_implicit_for_ticket: Some(true),
+        has_dependencies: Some(true),
+        policy: StartConditionPolicy::EnqueueWaitingDependencies,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Parallel),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(true),
+        has_reusable_implicit_for_ticket: Some(true),
+        has_dependencies: Some(false),
+        policy: StartConditionPolicy::EnqueueImmediate,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Parallel),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(false),
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: Some(true),
+        policy: StartConditionPolicy::EnqueueWaitingDependencies,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Parallel),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(false),
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: Some(false),
+        policy: StartConditionPolicy::EnqueueImmediate,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Queue),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(true),
+        has_reusable_implicit_for_ticket: Some(true),
+        has_dependencies: Some(true),
+        policy: StartConditionPolicy::EnqueueWaitingDependencies,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Queue),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(true),
+        has_reusable_implicit_for_ticket: Some(true),
+        has_dependencies: Some(false),
+        policy: StartConditionPolicy::EnqueueImmediate,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Queue),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(false),
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: Some(true),
+        policy: StartConditionPolicy::EnqueueWaitingDependencies,
+    },
+    StartConditionRule {
+        delivery_mode: Some(DispatchDeliveryMode::Queue),
+        has_live_steer_target: None,
+        deferred: Some(false),
+        requires_inbound_ticket_bind: Some(false),
+        has_reusable_implicit_for_ticket: None,
+        has_dependencies: Some(false),
+        policy: StartConditionPolicy::EnqueueImmediate,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCreateDispatchFacts {
+    pub scope: DispatchScopeKind,
+    pub caller_is_shared_main_session: bool,
+    pub task_kind_source: TaskKindSource,
+    pub delivery_mode: DispatchDeliveryMode,
+    pub has_explicit_bug_ids: bool,
+    pub has_explicit_ticket: bool,
+    pub has_inheritable_parent_ticket: bool,
+    pub has_explicit_worktree_cwd: bool,
+    pub has_parent_worktree_cwd: bool,
+    pub has_requested_write_scope: bool,
+    pub role_has_configured_provider: bool,
+    pub has_explicit_provider_id: bool,
+    pub has_live_steer_target: bool,
+    pub deferred: bool,
+    pub has_reusable_implicit_for_ticket: bool,
+    pub has_dependencies: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCreateDispatchPlan {
+    pub task_kind_source: TaskKindSource,
+    pub archive_source: ArchiveSource,
+    pub persist_bug_ids_on_task: bool,
+    pub workspace_source: WorkspaceSource,
+    pub write_scope_policy: WriteScopePolicy,
+    pub dependency_policy: DependencyPolicy,
+    pub provider_source: ProviderSource,
+    pub execution_owner: ExecutionOwnerPolicy,
+    pub ticket_binding: DispatchTicketBindingPolicy,
+    pub parent_binding: ParentBindingPolicy,
+    pub start_condition: StartConditionPolicy,
+}
+
+pub struct TaskCreateDispatchTables<'a> {
+    pub archive_rules: &'a [ArchiveSourceRule],
+    pub workspace_rules: &'a [WorkspaceSourceRule],
+    pub dependency_rules: &'a [DependencyPolicyRule],
+    pub provider_rules: &'a [ProviderSourceRule],
+    pub execution_owner_rules: &'a [ExecutionOwnerRule],
+    pub start_condition_rules: &'a [StartConditionRule],
+}
+
+impl Default for TaskCreateDispatchTables<'static> {
+    fn default() -> Self {
+        Self {
+            archive_rules: ARCHIVE_SOURCE_TABLE,
+            workspace_rules: WORKSPACE_SOURCE_TABLE,
+            dependency_rules: DEPENDENCY_POLICY_TABLE,
+            provider_rules: PROVIDER_SOURCE_TABLE,
+            execution_owner_rules: EXECUTION_OWNER_TABLE,
+            start_condition_rules: START_CONDITION_TABLE,
         }
     }
+}
 
-    Err(format_agent_error(
-        AgentErrorCode::InvalidInput,
-        "派发准入拒绝：顶层派发严禁省略 `taskKind`；请明确指定 `simple` / `fast` / `search` / `discussion` 或工程类型 `bug` / `debug` / `feature` / `dev` / `work`。",
-    ))
+pub fn evaluate_task_create_dispatch_plan_with_tables(
+    facts: TaskCreateDispatchFacts,
+    tables: &TaskCreateDispatchTables<'_>,
+) -> Result<TaskCreateDispatchPlan, String> {
+    let archive_row = appsdk_table_engine::find_rule(tables.archive_rules, |r| {
+        r.scope == facts.scope
+            && r.has_explicit_bug_ids == facts.has_explicit_bug_ids
+            && opt_eq(r.has_explicit_ticket, facts.has_explicit_ticket)
+    })
+    .map_err(|code| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!("ARCHIVE_SOURCE_TABLE 规则冲突：{code}"),
+        )
+    })?
+    .ok_or_else(|| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            "ARCHIVE_SOURCE_TABLE 无匹配规则（TABLE_NO_MATCH）。",
+        )
+    })?;
+
+    let workspace_row = appsdk_table_engine::find_rule(tables.workspace_rules, |r| {
+        r.scope == facts.scope
+            && opt_eq(r.has_explicit_worktree_cwd, facts.has_explicit_worktree_cwd)
+            && opt_eq(r.has_parent_worktree_cwd, facts.has_parent_worktree_cwd)
+            && opt_eq(r.has_requested_write_scope, facts.has_requested_write_scope)
+    })
+    .map_err(|code| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!("WORKSPACE_SOURCE_TABLE 规则冲突：{code}"),
+        )
+    })?
+    .ok_or_else(|| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            "WORKSPACE_SOURCE_TABLE 无匹配规则（TABLE_NO_MATCH）。",
+        )
+    })?;
+
+    let dependency_row = appsdk_table_engine::find_rule(tables.dependency_rules, |r| {
+        opt_eq(r.scope, facts.scope) && r.delivery_mode == facts.delivery_mode
+    })
+    .map_err(|code| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!("DEPENDENCY_POLICY_TABLE 规则冲突：{code}"),
+        )
+    })?
+    .ok_or_else(|| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            "DEPENDENCY_POLICY_TABLE 无匹配规则（TABLE_NO_MATCH）。",
+        )
+    })?;
+
+    let provider_row = appsdk_table_engine::find_rule(tables.provider_rules, |r| {
+        r.role_has_configured_provider == facts.role_has_configured_provider
+            && opt_eq(r.has_explicit_provider_id, facts.has_explicit_provider_id)
+    })
+    .map_err(|code| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!("PROVIDER_SOURCE_TABLE 规则冲突：{code}"),
+        )
+    })?
+    .ok_or_else(|| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            "PROVIDER_SOURCE_TABLE 无匹配规则（TABLE_NO_MATCH）。",
+        )
+    })?;
+
+    let owner_row = appsdk_table_engine::find_rule(tables.execution_owner_rules, |r| {
+        r.scope == facts.scope
+            && opt_eq(
+                r.caller_is_shared_main_session,
+                facts.caller_is_shared_main_session,
+            )
+            && opt_eq(r.has_explicit_ticket, facts.has_explicit_ticket)
+            && opt_eq(r.has_explicit_bug_ids, facts.has_explicit_bug_ids)
+            && opt_eq(
+                r.has_inheritable_parent_ticket,
+                facts.has_inheritable_parent_ticket,
+            )
+    })
+    .map_err(|code| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!("EXECUTION_OWNER_TABLE 规则冲突：{code}"),
+        )
+    })?
+    .ok_or_else(|| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            "EXECUTION_OWNER_TABLE 无匹配规则（TABLE_NO_MATCH）。",
+        )
+    })?;
+
+    let requires_inbound_ticket_bind = matches!(
+        owner_row.ticket_binding,
+        DispatchTicketBindingPolicy::BindExistingInboundTicket
+            | DispatchTicketBindingPolicy::InheritActiveParentTicket
+    );
+    let start_row = appsdk_table_engine::find_rule(tables.start_condition_rules, |r| {
+        opt_eq(r.delivery_mode, facts.delivery_mode)
+            && opt_eq(r.has_live_steer_target, facts.has_live_steer_target)
+            && opt_eq(r.deferred, facts.deferred)
+            && opt_eq(r.requires_inbound_ticket_bind, requires_inbound_ticket_bind)
+            && opt_eq(
+                r.has_reusable_implicit_for_ticket,
+                facts.has_reusable_implicit_for_ticket,
+            )
+            && opt_eq(r.has_dependencies, facts.has_dependencies)
+    })
+    .map_err(|code| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!("START_CONDITION_TABLE 规则冲突：{code}"),
+        )
+    })?
+    .ok_or_else(|| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            "START_CONDITION_TABLE 无匹配规则（TABLE_NO_MATCH）。",
+        )
+    })?;
+
+    Ok(TaskCreateDispatchPlan {
+        task_kind_source: facts.task_kind_source,
+        archive_source: archive_row.archive_source,
+        persist_bug_ids_on_task: archive_row.persist_bug_ids_on_task,
+        workspace_source: workspace_row.workspace_source,
+        write_scope_policy: workspace_row.write_scope_policy,
+        dependency_policy: dependency_row.policy,
+        provider_source: provider_row.source,
+        execution_owner: owner_row.execution_owner,
+        ticket_binding: owner_row.ticket_binding,
+        parent_binding: owner_row.parent_binding,
+        start_condition: start_row.policy,
+    })
+}
+
+pub fn evaluate_task_create_dispatch_plan(
+    facts: TaskCreateDispatchFacts,
+) -> Result<TaskCreateDispatchPlan, String> {
+    evaluate_task_create_dispatch_plan_with_tables(facts, &TaskCreateDispatchTables::default())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1008,6 +2410,25 @@ mod tests {
 
     #[test]
     fn admission_table_enforces_contract_3_and_ablates_fuzzy_or_synonym_fallbacks() {
+        for task_kind in [
+            TaskKind::Simple,
+            TaskKind::Fast,
+            TaskKind::Search,
+            TaskKind::Debug,
+            TaskKind::Coding,
+            TaskKind::Work,
+        ] {
+            let defaults = crate::table_rows::matching(SWARM_DISPATCH_ADMISSION_TABLE, |row| {
+                row.task_kind == task_kind && row.default_for_task_kind
+            });
+            assert_eq!(
+                defaults.count(),
+                1,
+                "{task_kind:?} must have one default admission row"
+            );
+            assert_eq!(lookup_admission_by_task_kind(task_kind).task_kind, task_kind);
+        }
+
         // Lightweight kinds require zero archive
         for k in ["simple", "fast", "search", "discussion"] {
             let row = evaluate_dispatch_kind_admission(Some(k), None, None, None, None)
@@ -1155,6 +2576,220 @@ mod tests {
         assert_ne!(
             resolve_collab_delivery_event_id(Some(&ev1), "ticket_wakeup", Some(&dp)),
             resolve_collab_delivery_event_id(Some(&ev2), "ticket_wakeup", Some(&dp))
+        );
+    }
+
+    #[test]
+    fn dispatch_plan_tables_are_exhaustive_and_unique_via_appsdk_table_engine() {
+        let scopes = [
+            DispatchScopeKind::CrossProjectToExplicit,
+            DispatchScopeKind::SameProjectToImplicitLeader,
+            DispatchScopeKind::SameProjectReadonlySubagent,
+            DispatchScopeKind::SameProjectWorkerSubagent,
+        ];
+        let modes = [
+            DispatchDeliveryMode::Parallel,
+            DispatchDeliveryMode::Queue,
+            DispatchDeliveryMode::Steer,
+        ];
+        for scope in scopes {
+            for mode in modes {
+                for has_explicit_bug_ids in [false, true] {
+                    for has_explicit_ticket in [false, true] {
+                        for has_inheritable_parent_ticket in [false, true] {
+                            for has_explicit_worktree_cwd in [false, true] {
+                                for has_parent_worktree_cwd in [false, true] {
+                                    for has_requested_write_scope in [false, true] {
+                                        for role_has_configured_provider in [false, true] {
+                                            for has_explicit_provider_id in [false, true] {
+                                                for has_live_steer_target in [false, true] {
+                                                    for deferred in [false, true] {
+                                                        for has_reusable_implicit_for_ticket in [false, true] {
+                                                            for has_dependencies in [false, true] {
+                                                                for caller_is_shared_main_session in [false, true] {
+                                                                    let facts = TaskCreateDispatchFacts {
+                                                                        scope,
+                                                                        caller_is_shared_main_session,
+                                                                        task_kind_source: TaskKindSource::ExplicitTaskKind,
+                                                                        delivery_mode: mode,
+                                                                        has_explicit_bug_ids,
+                                                                        has_explicit_ticket,
+                                                                        has_inheritable_parent_ticket,
+                                                                        has_explicit_worktree_cwd,
+                                                                        has_parent_worktree_cwd,
+                                                                        has_requested_write_scope,
+                                                                        role_has_configured_provider,
+                                                                        has_explicit_provider_id,
+                                                                        has_live_steer_target,
+                                                                        deferred,
+                                                                        has_reusable_implicit_for_ticket,
+                                                                        has_dependencies,
+                                                                    };
+                                                                    let plan = evaluate_task_create_dispatch_plan(facts)
+                                                                        .unwrap_or_else(|e| panic!("facts {facts:?} failed: {e}"));
+                                                                    if scope == DispatchScopeKind::SameProjectToImplicitLeader {
+                                                                        let expected_parent = if caller_is_shared_main_session {
+                                                                            ParentBindingPolicy::DetachedPeerFromSharedSession
+                                                                        } else {
+                                                                            ParentBindingPolicy::BindSameProjectParent
+                                                                        };
+                                                                        assert_eq!(plan.parent_binding, expected_parent);
+                                                                    }
+                                                                    if scope == DispatchScopeKind::CrossProjectToExplicit {
+                                                                        assert!(
+                                                                            matches!(
+                                                                                plan.dependency_policy,
+                                                                                DependencyPolicy::PreserveExplicit
+                                                                                    | DependencyPolicy::PreserveAndAppendQueueOrder
+                                                                            ),
+                                                                            "cross-project delegation must preserve dependencies"
+                                                                        );
+                                                                    }
+                                                                    if scope == DispatchScopeKind::SameProjectWorkerSubagent
+                                                                        && !has_explicit_worktree_cwd
+                                                                        && has_parent_worktree_cwd
+                                                                    {
+                                                                        assert_eq!(plan.workspace_source, WorkspaceSource::InheritParentWorktree);
+                                                                        assert_eq!(plan.write_scope_policy, WriteScopePolicy::KeepSoftHint);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn task_kind_source_table_rejects_parent_vs_explicit_and_gate_tier_conflicts() {
+        // Worker under Debug parent with explicit conflicting "simple" or "feature" -> rejected
+        let worker_conflict = evaluate_dispatch_kind_admission_with_source(
+            Some("feature"),
+            None,
+            Some(SubagentRole::Worker),
+            Some(TaskKind::Debug),
+            None,
+        );
+        assert!(worker_conflict.is_err());
+        assert!(worker_conflict.unwrap_err().contains("派发类型冲突"));
+
+        // Worker under Fast parent with explicit "debug" -> rejected with coupling message
+        let coupling_conflict = evaluate_dispatch_kind_admission_with_source(
+            Some("debug"),
+            None,
+            Some(SubagentRole::Worker),
+            Some(TaskKind::Fast),
+            None,
+        );
+        assert!(coupling_conflict.is_err());
+        assert!(coupling_conflict.unwrap_err().contains("三层类别耦合拒绝"));
+
+        // Read-only Reviewer with explicit "debug" -> rejected
+        let reviewer_conflict = evaluate_dispatch_kind_admission_with_source(
+            Some("debug"),
+            None,
+            Some(SubagentRole::Reviewer),
+            Some(TaskKind::Debug),
+            None,
+        );
+        assert!(reviewer_conflict.is_err());
+
+        // Read-only Planner under Coding parent with explicit "feature" -> rejected cleanly as readonly role conflict
+        let planner_feature_err = evaluate_dispatch_kind_admission_with_source(
+            Some("feature"),
+            None,
+            Some(SubagentRole::Planner),
+            Some(TaskKind::Coding),
+            None,
+        )
+        .unwrap_err();
+        assert!(planner_feature_err.contains("HA-ERR-GATE-002"));
+        assert!(planner_feature_err.contains("只读子角色"));
+        assert!(planner_feature_err.contains("而非继承自父任务"));
+
+        // Matching explicit kind on Worker ("bug" -> TaskKind::Debug matches parent Debug) -> allowed
+        let matching = evaluate_dispatch_kind_admission_with_source(
+            Some("bug"),
+            None,
+            Some(SubagentRole::Worker),
+            Some(TaskKind::Debug),
+            None,
+        )
+        .expect("matching explicit taskKind must succeed");
+        assert_eq!(matching.source, TaskKindSource::ExplicitTaskKind);
+        assert_eq!(matching.admission.task_kind, TaskKind::Debug);
+
+        // Explicit taskKind vs gateTier conflict -> rejected
+        let gt_conflict = evaluate_dispatch_kind_admission_with_source(
+            Some("debug"),
+            Some("fast"),
+            None,
+            None,
+            None,
+        );
+        assert!(gt_conflict.is_err());
+        assert!(gt_conflict.unwrap_err().contains("派发类型冲突"));
+    }
+
+    #[test]
+    fn dispatch_plan_tables_explicitly_reject_ambiguous_rule_conflicts() {
+        let mut conflicting_kind_rules = TASK_KIND_SOURCE_TABLE.to_vec();
+        conflicting_kind_rules.push(TASK_KIND_SOURCE_TABLE[2]);
+        let kind_err = evaluate_dispatch_kind_admission_with_source_using_table(
+            Some("fast"),
+            None,
+            None,
+            None,
+            None,
+            &conflicting_kind_rules,
+        )
+        .unwrap_err();
+        assert!(
+            kind_err.contains("TABLE_RULE_AMBIGUOUS"),
+            "conflicting TASK_KIND_SOURCE_TABLE rows must return explicit ambiguity error: {kind_err}"
+        );
+
+        let mut conflicting_dep_rules = DEPENDENCY_POLICY_TABLE.to_vec();
+        conflicting_dep_rules.push(DependencyPolicyRule {
+            scope: Some(DispatchScopeKind::CrossProjectToExplicit),
+            delivery_mode: DispatchDeliveryMode::Parallel,
+            policy: DependencyPolicy::PreserveAndAppendQueueOrder,
+        });
+        let tables = TaskCreateDispatchTables {
+            dependency_rules: &conflicting_dep_rules,
+            ..Default::default()
+        };
+        let facts = TaskCreateDispatchFacts {
+            scope: DispatchScopeKind::CrossProjectToExplicit,
+            caller_is_shared_main_session: false,
+            task_kind_source: TaskKindSource::ExplicitTaskKind,
+            delivery_mode: DispatchDeliveryMode::Parallel,
+            has_explicit_bug_ids: false,
+            has_explicit_ticket: false,
+            has_inheritable_parent_ticket: false,
+            has_explicit_worktree_cwd: false,
+            has_parent_worktree_cwd: false,
+            has_requested_write_scope: false,
+            role_has_configured_provider: false,
+            has_explicit_provider_id: false,
+            has_live_steer_target: false,
+            deferred: false,
+            has_reusable_implicit_for_ticket: false,
+            has_dependencies: true,
+        };
+        let plan_err = evaluate_task_create_dispatch_plan_with_tables(facts, &tables).unwrap_err();
+        assert!(
+            plan_err.contains("TABLE_RULE_AMBIGUOUS"),
+            "conflicting DEPENDENCY_POLICY_TABLE rows must be explicitly rejected: {plan_err}"
         );
     }
 }

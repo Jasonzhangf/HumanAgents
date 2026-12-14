@@ -57,7 +57,24 @@ pub fn commit_checkpoint(
     task_id: &str,
     input: CommitCheckpointInput,
 ) -> Result<CheckpointData, KernelError> {
-    commit_with_outcomes(store, task_id, input, crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE)
+    commit_checkpoint_with_task_status(store, task_id, input, None)
+}
+
+/// Persist the turn result and an explicit nonterminal Task lifecycle effect in
+/// the same event, so a crash cannot expose an intermediate successful Task.
+pub fn commit_checkpoint_with_task_status(
+    store: &dyn JournalSink,
+    task_id: &str,
+    input: CommitCheckpointInput,
+    task_status: Option<ha_types::TaskStatus>,
+) -> Result<CheckpointData, KernelError> {
+    commit_with_outcomes(
+        store,
+        task_id,
+        input,
+        crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE,
+        task_status,
+    )
 }
 
 fn commit_with_outcomes(
@@ -65,6 +82,7 @@ fn commit_with_outcomes(
     task_id: &str,
     input: CommitCheckpointInput,
     outcomes: &[crate::status_projection_op::TaskOutcomeClassificationRow],
+    task_status: Option<ha_types::TaskStatus>,
 ) -> Result<CheckpointData, KernelError> {
     if input.summary.trim().is_empty() {
         return Err(KernelError::Invalid(
@@ -146,7 +164,15 @@ fn commit_with_outcomes(
         ));
     };
     let mut btree: BTreeMap<String, Value> = map.into_iter().collect();
-    btree.insert(ha_types::DeliveryPolicyVersion::KEY.into(), Value::from(ha_types::DeliveryPolicyVersion::CURRENT));
+    if let Some(status) = task_status {
+        btree.insert("taskStatus".into(), serde_json::to_value(status)?);
+    }
+    // Delivery source policy version travels with the checkpoint that produced the bytes,
+    // so replay never has to guess which verification rule applied.
+    btree.insert(
+        ha_types::DeliveryPolicyVersion::KEY.into(),
+        serde_json::to_value(ha_types::DeliveryPolicyVersion::CURRENT)?,
+    );
     store.append(&store.journal_path(task_id), "checkpoint", btree)?;
     Ok(ckpt)
 }
@@ -177,7 +203,7 @@ mod tests {
         let result = commit_with_outcomes(&store, "conflict", CommitCheckpointInput {
             outcome: "failed".into(), summary: "cannot replace success".into(),
             turn_count: 0, compressed: None, recovery_state: None,
-        }, &[*failed, *failed]);
+        }, &[*failed, *failed], None);
         let after = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         use crate::context_op::layers::boundary_from;

@@ -445,6 +445,7 @@ mod tests {
             models: models.iter().map(|s| s.to_string()).collect(),
             headers: BTreeMap::new(),
             timeout_ms: None,
+            first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
             prompt_mode: None,
             custom_system_prompt: None,
             effort: None,

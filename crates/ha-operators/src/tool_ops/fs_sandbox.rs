@@ -601,7 +601,7 @@ fn normalize_lexical_path(path: &Path) -> PathBuf {
     out
 }
 
-fn canonicalize_or_normalize(path: &Path) -> PathBuf {
+pub(super) fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     if let Ok(canon) = fs::canonicalize(path) {
         return canon;
     }
@@ -649,7 +649,7 @@ fn user_home_dir() -> Option<PathBuf> {
     None
 }
 
-fn path_starts_with_root(target_canon: &Path, root_canon: &Path) -> bool {
+pub(super) fn path_starts_with_root(target_canon: &Path, root_canon: &Path) -> bool {
     #[cfg(windows)]
     {
         let t = target_canon.to_string_lossy().replace('/', "\\").to_ascii_lowercase();

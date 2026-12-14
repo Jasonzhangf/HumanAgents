@@ -1,6 +1,17 @@
 use serde::{Deserialize, Serialize};
 use crate::RemoteTicketOrigin;
 
+/// Sender-attested facts that bind a cross-machine engineering return to the
+/// sender's current execution and the report file it actually validated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDeliveryProof {
+    pub task_id: String,
+    pub delivery_version: u64,
+    pub review_report_path: String,
+    pub review_report_bytes: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TicketStatus {
@@ -88,6 +99,10 @@ pub struct BugRecord {
     pub source: String,
     #[serde(default)]
     pub reopen_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened_at: Option<String>,
+    #[serde(default)]
+    pub discarded: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -131,6 +146,14 @@ pub struct TicketRecord {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_delivery_outcome: Option<crate::DeliveryOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_report_idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_report_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_delivery_proof: Option<RemoteDeliveryProof>,
     pub created_at: String,
     pub updated_at: String,
 }

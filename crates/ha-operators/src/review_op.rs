@@ -2,13 +2,14 @@ use crate::fsm::{
     format_agent_error, lookup_admission_by_task_kind, lookup_admission_by_wire_kind,
     AgentErrorCode, DispatchReviewPolicy,
 };
+use appsdk_table_engine::{decide, find_rule, Mode};
 use ha_types::{
     DeliveryOutcome, ReviewReceipt, SubagentRole, TaskKind, TaskSnapshot, TaskStage,
     MAX_REVIEW_REJECT_ROUNDS,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use crate::table_rows::ordered;
+use crate::table_rows::{ordered, try_select};
 
 /// Minimum byte length of a real standalone Markdown review report file (rejects empty/stub files).
 pub const MIN_REVIEW_REPORT_BYTES: usize = 30;
@@ -44,6 +45,7 @@ pub struct ReviewGatePolicyRule {
 /// @table:decisions object=ReviewGatePolicy module=review_op
 /// Single authoritative table deciding whether a task requires an independent Reviewer
 /// `ReviewReceipt(verdict="ok")` + standalone `.md` report before acceptance/close.
+/// Rows use explicit precedence: exempt kind, required kind, engineering child, changed executor, then exemption.
 pub const REVIEW_GATE_POLICY_TABLE: &[ReviewGatePolicyRule] = &[
     ReviewGatePolicyRule {
         skips_gate_by_kind: Some(true),
@@ -92,41 +94,117 @@ pub const REVIEW_GATE_POLICY_TABLE: &[ReviewGatePolicyRule] = &[
     },
 ];
 
-pub fn evaluate_review_gate_requirement(facts: ReviewGateFacts) -> ReviewGateRequirement {
+pub fn evaluate_review_gate_requirement(
+    facts: ReviewGateFacts,
+) -> Result<ReviewGateRequirement, String> {
     let matches_opt = |rule_val: Option<bool>, actual: bool| rule_val.map_or(true, |v| v == actual);
     ordered(REVIEW_GATE_POLICY_TABLE, |r| {
-            matches_opt(r.skips_gate_by_kind, facts.skips_gate_by_kind)
-                && matches_opt(r.requires_gate_by_kind, facts.requires_gate_by_kind)
-                && matches_opt(r.is_explicit_or_ceo_root, facts.is_explicit_or_ceo_root)
-                && matches_opt(
-                    r.has_own_write_scope_or_file_changes,
-                    facts.has_own_write_scope_or_file_changes,
-                )
-                && matches_opt(
-                    r.has_non_exempt_engineering_child,
-                    facts.has_non_exempt_engineering_child,
-                )
-        })
-        .map(|r| r.requirement)
-        .unwrap_or(ReviewGateRequirement::Exempt)
+        matches_opt(r.skips_gate_by_kind, facts.skips_gate_by_kind)
+            && matches_opt(r.requires_gate_by_kind, facts.requires_gate_by_kind)
+            && matches_opt(r.is_explicit_or_ceo_root, facts.is_explicit_or_ceo_root)
+            && matches_opt(
+                r.has_own_write_scope_or_file_changes,
+                facts.has_own_write_scope_or_file_changes,
+            )
+            && matches_opt(
+                r.has_non_exempt_engineering_child,
+                facts.has_non_exempt_engineering_child,
+            )
+    })
+    .map(|r| r.requirement)
+    .ok_or_else(|| "REVIEW_GATE_POLICY_TABLE decision rejected: no matching row".to_string())
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DispatchReviewPolicySource {
+    CanonicalKind,
+    TicketKind,
+    TaskKind,
+    Exempt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DispatchReviewPolicySourceRule {
+    has_canonical_kind: Option<bool>,
+    has_ticket_kind: Option<bool>,
+    has_task_kind: Option<bool>,
+    source: DispatchReviewPolicySource,
+}
+
+// @table:decisions object=DispatchReviewPolicySource module=review_op
+// Source precedence is explicit: canonical dispatch kind, then Ticket kind, then Task kind.
+const DISPATCH_REVIEW_POLICY_SOURCE_TABLE: &[DispatchReviewPolicySourceRule] = &[
+    DispatchReviewPolicySourceRule {
+        has_canonical_kind: Some(true),
+        has_ticket_kind: None,
+        has_task_kind: None,
+        source: DispatchReviewPolicySource::CanonicalKind,
+    },
+    DispatchReviewPolicySourceRule {
+        has_canonical_kind: Some(false),
+        has_ticket_kind: Some(true),
+        has_task_kind: None,
+        source: DispatchReviewPolicySource::TicketKind,
+    },
+    DispatchReviewPolicySourceRule {
+        has_canonical_kind: Some(false),
+        has_ticket_kind: Some(false),
+        has_task_kind: Some(true),
+        source: DispatchReviewPolicySource::TaskKind,
+    },
+    DispatchReviewPolicySourceRule {
+        has_canonical_kind: Some(false),
+        has_ticket_kind: Some(false),
+        has_task_kind: Some(false),
+        source: DispatchReviewPolicySource::Exempt,
+    },
+];
 
 /// Evaluates dispatch review policy from Direction A's `SWARM_DISPATCH_ADMISSION_TABLE`.
 pub fn resolve_dispatch_review_policy(
     canonical_dispatch_kind: Option<&str>,
     task_kind: Option<TaskKind>,
     ticket_kind: Option<&str>,
-) -> DispatchReviewPolicy {
-    if let Some(ck) = canonical_dispatch_kind.and_then(lookup_admission_by_wire_kind) {
-        return ck.review_policy;
+) -> Result<DispatchReviewPolicy, String> {
+    let canonical = canonical_dispatch_kind
+        .map(|kind| {
+            lookup_admission_by_wire_kind(kind).ok_or_else(|| {
+                format!("dispatch review policy rejected: unknown canonical kind `{kind}`")
+            })
+        })
+        .transpose()?;
+    let ticket = ticket_kind
+        .map(|kind| {
+            lookup_admission_by_wire_kind(kind).ok_or_else(|| {
+                format!("dispatch review policy rejected: unknown Ticket kind `{kind}`")
+            })
+        })
+        .transpose()?;
+    let task = task_kind.map(lookup_admission_by_task_kind);
+    let has_canonical_kind = canonical.is_some();
+    let has_ticket_kind = ticket.is_some();
+    let has_task_kind = task.is_some();
+    let matches_opt = |expected: Option<bool>, actual: bool| expected.map_or(true, |v| v == actual);
+    let source = ordered(DISPATCH_REVIEW_POLICY_SOURCE_TABLE, |rule| {
+        matches_opt(rule.has_canonical_kind, has_canonical_kind)
+            && matches_opt(rule.has_ticket_kind, has_ticket_kind)
+            && matches_opt(rule.has_task_kind, has_task_kind)
+    })
+    .ok_or_else(|| {
+        "DISPATCH_REVIEW_POLICY_SOURCE_TABLE decision rejected: no matching row".to_string()
+    })?;
+    match source.source {
+        DispatchReviewPolicySource::CanonicalKind => canonical
+            .map(|row| row.review_policy)
+            .ok_or_else(|| "canonical dispatch review policy fact disappeared".to_string()),
+        DispatchReviewPolicySource::TicketKind => ticket
+            .map(|row| row.review_policy)
+            .ok_or_else(|| "Ticket review policy fact disappeared".to_string()),
+        DispatchReviewPolicySource::TaskKind => task
+            .map(|row| row.review_policy)
+            .ok_or_else(|| "Task review policy fact disappeared".to_string()),
+        DispatchReviewPolicySource::Exempt => Ok(DispatchReviewPolicy::Exempt),
     }
-    if let Some(tk_str) = ticket_kind.and_then(lookup_admission_by_wire_kind) {
-        return tk_str.review_policy;
-    }
-    if let Some(tk) = task_kind {
-        return lookup_admission_by_task_kind(tk).review_policy;
-    }
-    DispatchReviewPolicy::Exempt
 }
 
 // ---------------------------------------------------------------------------
@@ -154,6 +232,7 @@ pub struct EngineeringChildRule {
 }
 
 // @table:decisions object=EngineeringChildGate module=review_op
+// Rows use explicit precedence: unrelated child, write-scoped Worker, dispatch kind, file-changing executor, then exemption.
 pub const ENGINEERING_CHILD_CLASSIFICATION_TABLE: &[EngineeringChildRule] = &[
     EngineeringChildRule {
         is_archived_or_unrelated: Some(true),
@@ -209,9 +288,10 @@ pub fn classify_non_exempt_engineering_child(
     child: &TaskSnapshot,
     parent_tid: &str,
     child_has_file_changes: bool,
-) -> bool {
+) -> Result<bool, String> {
     let facts = EngineeringChildFacts {
-        is_archived_or_unrelated: child.archived || child.parent_task_id.as_deref() != Some(parent_tid),
+        is_archived_or_unrelated: child.archived
+            || child.parent_task_id.as_deref() != Some(parent_tid),
         is_write_scoped_worker: child.subagent_role == Some(SubagentRole::Worker)
             && !child.write_scope.is_empty(),
         skips_gate_by_kind: child
@@ -226,17 +306,19 @@ pub fn classify_non_exempt_engineering_child(
     };
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
     ordered(ENGINEERING_CHILD_CLASSIFICATION_TABLE, |r| {
-            m(r.is_archived_or_unrelated, facts.is_archived_or_unrelated)
-                && m(r.is_write_scoped_worker, facts.is_write_scoped_worker)
-                && m(r.skips_gate_by_kind, facts.skips_gate_by_kind)
-                && m(r.requires_gate_by_kind, facts.requires_gate_by_kind)
-                && m(
-                    r.is_non_subagent_with_file_changes,
-                    facts.is_non_subagent_with_file_changes,
-                )
-        })
-        .map(|r| r.is_engineering_child)
-        .unwrap_or(false)
+        m(r.is_archived_or_unrelated, facts.is_archived_or_unrelated)
+            && m(r.is_write_scoped_worker, facts.is_write_scoped_worker)
+            && m(r.skips_gate_by_kind, facts.skips_gate_by_kind)
+            && m(r.requires_gate_by_kind, facts.requires_gate_by_kind)
+            && m(
+                r.is_non_subagent_with_file_changes,
+                facts.is_non_subagent_with_file_changes,
+            )
+    })
+    .map(|r| r.is_engineering_child)
+    .ok_or_else(|| {
+        "ENGINEERING_CHILD_CLASSIFICATION_TABLE decision rejected: no matching row".to_string()
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,7 +377,7 @@ pub const REVIEW_RECEIPT_GATE_SCOPE_TABLE: &[ReviewReceiptGateScopeRule] = &[
 
 pub fn evaluate_review_receipt_gate_scope(
     facts: ReviewReceiptGateScopeFacts,
-) -> ReviewReceiptGateScope {
+) -> Result<ReviewReceiptGateScope, String> {
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
     ordered(REVIEW_RECEIPT_GATE_SCOPE_TABLE, |r| {
             m(r.requires_plan_and_review, facts.requires_plan_and_review)
@@ -305,8 +387,10 @@ pub fn evaluate_review_receipt_gate_scope(
                     facts.parent_is_implicit_orchestrator,
                 )
         })
-        .map(|r| r.scope)
-        .unwrap_or(ReviewReceiptGateScope::Exempt)
+    .map(|r| r.scope)
+    .ok_or_else(|| {
+        "REVIEW_RECEIPT_GATE_SCOPE_TABLE decision rejected: no unique matching row".to_string()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -321,6 +405,7 @@ pub enum ReviewReportFileFact {
     Valid { path: String, bytes: usize },
     MissingPath,
     NotMarkdown { path: String },
+    PathMismatch { path: String, receipt_path: String },
     FileMissing { path: String },
     TooShort { path: String, bytes: usize },
     ReadError { path: String, error: String },
@@ -340,6 +425,9 @@ impl ReviewReportFileFact {
             }
             Self::NotMarkdown { path } => format!(
                 "审查报告必须是独立 .md 文件（收到 `{path}`），严禁内联正文或非 Markdown 路径。"
+            ),
+            Self::PathMismatch { path, receipt_path } => format!(
+                "发送端验证的审查报告路径与 ReviewReceipt 不一致：proof=`{path}`，receipt=`{receipt_path}`。"
             ),
             Self::FileMissing { path } => format!(
                 "审查报告文件不存在：`{path}`。请先调用 review.write_report 落盘独立 .md 审查报告。"
@@ -407,6 +495,364 @@ pub struct ReceiptVerificationFact {
     pub report_fact: ReviewReportFileFact,
 }
 
+/// Consumer surface querying the unified 2-round review circuit-breaker table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewCircuitBreakerSurface {
+    TaskCreateSubtask,
+    TurnEnd,
+    DeliveryAcceptance,
+}
+
+/// Canonical latest valid review verdict for the task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LatestReviewVerdict {
+    None,
+    Ok,
+    Rejected,
+}
+
+/// Folded review-round summary shared across `task.create`, `turn.end`, and `delivery_acceptance`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewRoundSummary {
+    pub latest_valid_verdict: LatestReviewVerdict,
+    pub latest_reviewed_delivery_version: Option<u64>,
+    pub valid_rejection_count: usize,
+}
+
+/// Pre-collected review circuit-breaker facts for a target task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewCircuitBreakerFacts {
+    pub surface: ReviewCircuitBreakerSurface,
+    pub current_delivery_version: u64,
+    pub latest_reviewed_delivery_version: Option<u64>,
+    pub latest_valid_verdict: LatestReviewVerdict,
+    pub valid_rejection_count: usize,
+    pub requires_engineering_review: bool,
+    pub subject_to_breaker: bool,
+    pub has_valid_escalation_recipient: bool,
+}
+
+/// Action plan emitted directly by `REVIEW_CIRCUIT_BREAKER_TABLE` via `appsdk_table_engine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewCircuitBreakerAction {
+    Allow,
+    BlockSubtaskAndEscalate,
+    BlockSubtaskNoRecipient,
+    EscalateTurnEndAsFailed,
+    DenyTurnEndNoRecipient,
+    DenyDeliveryAcceptance,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewCircuitBreakerRule {
+    pub surface: Option<ReviewCircuitBreakerSurface>,
+    pub requires_engineering_review: Option<bool>,
+    pub subject_to_breaker: Option<bool>,
+    pub latest_verdict: Option<LatestReviewVerdict>,
+    pub rejection_limit_reached: Option<bool>,
+    pub has_valid_escalation_recipient: Option<bool>,
+    pub action: ReviewCircuitBreakerAction,
+}
+
+// @table:decisions object=ReviewCircuitBreaker module=review_op
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+pub const REVIEW_CIRCUIT_BREAKER_TABLE: &[ReviewCircuitBreakerRule] = &[
+    ReviewCircuitBreakerRule {
+        surface: None,
+        requires_engineering_review: Some(false),
+        subject_to_breaker: None,
+        latest_verdict: None,
+        rejection_limit_reached: None,
+        has_valid_escalation_recipient: None,
+        action: ReviewCircuitBreakerAction::Allow,
+    },
+    ReviewCircuitBreakerRule {
+        surface: None,
+        requires_engineering_review: Some(true),
+        subject_to_breaker: Some(false),
+        latest_verdict: None,
+        rejection_limit_reached: None,
+        has_valid_escalation_recipient: None,
+        action: ReviewCircuitBreakerAction::Allow,
+    },
+    ReviewCircuitBreakerRule {
+        surface: None,
+        requires_engineering_review: Some(true),
+        subject_to_breaker: Some(true),
+        latest_verdict: Some(LatestReviewVerdict::None),
+        rejection_limit_reached: None,
+        has_valid_escalation_recipient: None,
+        action: ReviewCircuitBreakerAction::Allow,
+    },
+    ReviewCircuitBreakerRule {
+        surface: None,
+        requires_engineering_review: Some(true),
+        subject_to_breaker: Some(true),
+        latest_verdict: Some(LatestReviewVerdict::Ok),
+        rejection_limit_reached: None,
+        has_valid_escalation_recipient: None,
+        action: ReviewCircuitBreakerAction::Allow,
+    },
+    ReviewCircuitBreakerRule {
+        surface: None,
+        requires_engineering_review: Some(true),
+        subject_to_breaker: Some(true),
+        latest_verdict: Some(LatestReviewVerdict::Rejected),
+        rejection_limit_reached: Some(false),
+        has_valid_escalation_recipient: None,
+        action: ReviewCircuitBreakerAction::Allow,
+    },
+    ReviewCircuitBreakerRule {
+        surface: Some(ReviewCircuitBreakerSurface::TaskCreateSubtask),
+        requires_engineering_review: Some(true),
+        subject_to_breaker: Some(true),
+        latest_verdict: Some(LatestReviewVerdict::Rejected),
+        rejection_limit_reached: Some(true),
+        has_valid_escalation_recipient: Some(true),
+        action: ReviewCircuitBreakerAction::BlockSubtaskAndEscalate,
+    },
+    ReviewCircuitBreakerRule {
+        surface: Some(ReviewCircuitBreakerSurface::TaskCreateSubtask),
+        requires_engineering_review: Some(true),
+        subject_to_breaker: Some(true),
+        latest_verdict: Some(LatestReviewVerdict::Rejected),
+        rejection_limit_reached: Some(true),
+        has_valid_escalation_recipient: Some(false),
+        action: ReviewCircuitBreakerAction::BlockSubtaskNoRecipient,
+    },
+    ReviewCircuitBreakerRule {
+        surface: Some(ReviewCircuitBreakerSurface::TurnEnd),
+        requires_engineering_review: Some(true),
+        subject_to_breaker: Some(true),
+        latest_verdict: Some(LatestReviewVerdict::Rejected),
+        rejection_limit_reached: Some(true),
+        has_valid_escalation_recipient: Some(true),
+        action: ReviewCircuitBreakerAction::EscalateTurnEndAsFailed,
+    },
+    ReviewCircuitBreakerRule {
+        surface: Some(ReviewCircuitBreakerSurface::TurnEnd),
+        requires_engineering_review: Some(true),
+        subject_to_breaker: Some(true),
+        latest_verdict: Some(LatestReviewVerdict::Rejected),
+        rejection_limit_reached: Some(true),
+        has_valid_escalation_recipient: Some(false),
+        action: ReviewCircuitBreakerAction::DenyTurnEndNoRecipient,
+    },
+    ReviewCircuitBreakerRule {
+        surface: Some(ReviewCircuitBreakerSurface::DeliveryAcceptance),
+        requires_engineering_review: Some(true),
+        subject_to_breaker: Some(true),
+        latest_verdict: Some(LatestReviewVerdict::Rejected),
+        rejection_limit_reached: Some(true),
+        has_valid_escalation_recipient: None,
+        action: ReviewCircuitBreakerAction::DenyDeliveryAcceptance,
+    },
+];
+
+/// Pure helper that folds persisted `ReviewReceipt` history into the current review round summary.
+///
+/// - Ignores self-signed receipts (`reviewer_task_id == target_task_id`) and receipts bound to a
+///   different `reviewed_task_id`.
+/// - Counts consecutive valid rejections since the most recent valid `"ok"` verdict whose
+///   `reviewed_delivery_version` is not older than the latest rejected version.
+pub fn summarize_valid_review_round(
+    receipts: &[ReviewReceipt],
+    target_task_id: Option<&str>,
+) -> ReviewRoundSummary {
+    let target = target_task_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut latest_valid_verdict = LatestReviewVerdict::None;
+    let mut latest_reviewed_delivery_version: Option<u64> = None;
+    let mut valid_rejection_count: usize = 0;
+    let mut max_rejected_version: Option<u64> = None;
+
+    for rec in receipts {
+        if target.is_some_and(|tid| rec.reviewer_task_id.trim() == tid) {
+            continue;
+        }
+        if let (Some(tid), Some(rec_target)) = (
+            target,
+            rec.reviewed_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            if rec_target != tid {
+                continue;
+            }
+        }
+        if rec.verdict == "ok" {
+            let supersedes_rejections = match (rec.reviewed_delivery_version, max_rejected_version)
+            {
+                (Some(ok_ver), Some(rej_ver)) => ok_ver >= rej_ver,
+                _ => true,
+            };
+            if supersedes_rejections {
+                latest_valid_verdict = LatestReviewVerdict::Ok;
+                latest_reviewed_delivery_version = rec.reviewed_delivery_version;
+                valid_rejection_count = 0;
+                max_rejected_version = None;
+            }
+        } else {
+            latest_valid_verdict = LatestReviewVerdict::Rejected;
+            latest_reviewed_delivery_version = rec.reviewed_delivery_version;
+            valid_rejection_count = valid_rejection_count.saturating_add(1);
+            if let Some(v) = rec.reviewed_delivery_version {
+                max_rejected_version = Some(max_rejected_version.map_or(v, |cur| cur.max(v)));
+            }
+        }
+    }
+
+    ReviewRoundSummary {
+        latest_valid_verdict,
+        latest_reviewed_delivery_version,
+        valid_rejection_count,
+    }
+}
+
+/// Pure helper determining whether a task has a concrete valid escalation recipient distinct from
+/// its current holder (never fabricating human approval when absent).
+pub fn has_valid_review_escalation_recipient(
+    snap: &TaskSnapshot,
+    holder: &str,
+    ticket_issuer: Option<&str>,
+    parent_agent: Option<&str>,
+) -> bool {
+    let holder = holder.trim();
+    let is_valid = |cand: Option<&str>| {
+        cand.map(str::trim).is_some_and(|c| {
+            !c.is_empty()
+                && c != holder
+                && c != "user"
+                && c != "human"
+                && c != "auto-dispatch"
+                && !c.starts_with("framework-")
+        })
+    };
+    is_valid(parent_agent)
+        || is_valid(ticket_issuer)
+        || is_valid(snap.creator_id.as_deref())
+        || is_valid(snap.manager_id.as_deref())
+}
+
+/// Evaluates `REVIEW_CIRCUIT_BREAKER_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
+/// Table conflicts and missing rows return explicit `Err(...)` with zero fallback.
+pub fn evaluate_review_circuit_breaker(
+    facts: ReviewCircuitBreakerFacts,
+) -> Result<ReviewCircuitBreakerAction, String> {
+    let rejection_limit_reached = facts.valid_rejection_count >= MAX_REVIEW_REJECT_ROUNDS;
+    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m_surface = |opt: Option<ReviewCircuitBreakerSurface>,
+                     actual: ReviewCircuitBreakerSurface| {
+        opt.map_or(true, |v| v == actual)
+    };
+    let m_verdict =
+        |opt: Option<LatestReviewVerdict>, actual: LatestReviewVerdict| opt.map_or(true, |v| v == actual);
+    let _ = (facts.current_delivery_version, facts.latest_reviewed_delivery_version);
+
+    let row = find_rule(REVIEW_CIRCUIT_BREAKER_TABLE, |r| {
+        m_surface(r.surface, facts.surface)
+            && m_bool(r.requires_engineering_review, facts.requires_engineering_review)
+            && m_bool(r.subject_to_breaker, facts.subject_to_breaker)
+            && m_verdict(r.latest_verdict, facts.latest_valid_verdict)
+            && m_bool(r.rejection_limit_reached, rejection_limit_reached)
+            && m_bool(
+                r.has_valid_escalation_recipient,
+                facts.has_valid_escalation_recipient,
+            )
+    })
+    .map_err(|code| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!("REVIEW_CIRCUIT_BREAKER_TABLE 规则冲突（{code}），拒绝静默兜底。"),
+        )
+    })?
+    .ok_or_else(|| {
+        format_agent_error(
+            AgentErrorCode::OperationFailed,
+            "REVIEW_CIRCUIT_BREAKER_TABLE 无匹配行（TABLE_NO_MATCH），拒绝静默兜底。",
+        )
+    })?;
+    Ok(row.action)
+}
+
+/// Formats the canonical agent error message for blocking review circuit-breaker actions.
+pub fn format_review_circuit_breaker_error(
+    action: ReviewCircuitBreakerAction,
+    valid_rejection_count: usize,
+) -> String {
+    match action {
+        ReviewCircuitBreakerAction::BlockSubtaskAndEscalate => format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!(
+                "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限）：禁止继续自动重派子任务自旋。请立即调用 turn.end(outcome=\"failed\", summary=\"...\") 或 ask.agent(question=\"...\") 交回上级裁决。",
+                MAX_REVIEW_REJECT_ROUNDS
+            ),
+        ),
+        ReviewCircuitBreakerAction::BlockSubtaskNoRecipient => format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!(
+                "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限）且当前任务缺少有效上级交回接收方：禁止继续自动重派子任务自旋，亦不得伪造人类审批；请显式处理失败或由具备权限的入口发起人工确认。",
+                MAX_REVIEW_REJECT_ROUNDS
+            ),
+        ),
+        ReviewCircuitBreakerAction::DenyTurnEndNoRecipient => format_agent_error(
+            AgentErrorCode::OperationFailed,
+            &format!(
+                "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限），但当前任务缺少有效上级交回接收方，无法通过 turn.end 自动上交；请显式关闭失败或联系有效上级处理。",
+                MAX_REVIEW_REJECT_ROUNDS
+            ),
+        ),
+        ReviewCircuitBreakerAction::DenyDeliveryAcceptance => format_agent_error(
+            AgentErrorCode::ErpReviewReceiptMissing,
+            &format!(
+                "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限），拒绝通过交付验收。",
+                MAX_REVIEW_REJECT_ROUNDS
+            ),
+        ),
+        ReviewCircuitBreakerAction::Allow | ReviewCircuitBreakerAction::EscalateTurnEndAsFailed => {
+            String::new()
+        }
+    }
+}
+
+/// Pre-collected acceptance summary of direct engineering child tasks when an orchestrator parent
+/// has no own edits and no own review receipts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DelegatedChildrenAcceptanceFact {
+    NotApplicable,
+    AllPassed { verified_receipt: Option<ReviewReceipt> },
+    Failed {
+        kind: EngineeringAcceptanceFailureKind,
+        reason: String,
+    },
+}
+
+impl Default for DelegatedChildrenAcceptanceFact {
+    fn default() -> Self {
+        Self::NotApplicable
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DelegatedChildrenState {
+    NotApplicable,
+    AllPassed,
+    Failed,
+}
+
+impl DelegatedChildrenAcceptanceFact {
+    fn state(&self) -> DelegatedChildrenState {
+        match self {
+            Self::NotApplicable => DelegatedChildrenState::NotApplicable,
+            Self::AllPassed { .. } => DelegatedChildrenState::AllPassed,
+            Self::Failed { .. } => DelegatedChildrenState::Failed,
+        }
+    }
+}
+
 /// Consumer surface invoking the single engineering delivery acceptance operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -428,22 +874,26 @@ pub struct EngineeringDeliveryAcceptanceFacts<'a> {
     /// Review policy from Direction A's `SWARM_DISPATCH_ADMISSION_TABLE`.
     pub dispatch_review_policy: DispatchReviewPolicy,
     /// Structured delivery outcome supplied by the caller or recorded on the task.
-    pub delivery_outcome: DeliveryOutcome,
+    pub delivery_outcome: Option<DeliveryOutcome>,
     /// True when the task or its engineering children modified files / hold non-empty `write_scope`.
     pub has_code_or_file_changes: bool,
     /// True when live child tasks or active outgoing tickets remain unsettled.
     pub has_live_children_or_delegations: bool,
     /// Current `delivery_version` of the target engineering task (`0` if untouched).
     pub current_delivery_version: u64,
-    /// Count of rejected `ReviewReceipt` rounds accumulated on the target task/ticket.
+    /// Count of valid consecutive rejected `ReviewReceipt` rounds in the current round.
     pub rejected_rounds: usize,
     /// Latest pre-probed `ReviewReceipt` (zero IO inside the operator).
     pub latest_receipt: Option<ReceiptVerificationFact>,
+    /// Pre-collected direct engineering child acceptance summary (for orchestrator parents with no own edits/receipts).
+    pub delegated_children: DelegatedChildrenAcceptanceFact,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineeringAcceptanceFailureKind {
+    MissingReviewGateFacts,
+    DecisionTableMismatch,
     LiveChildrenInFlight,
     NonDeliveryOutcomeCannotResolve,
     MissingReceipt,
@@ -480,11 +930,22 @@ impl EngineeringDeliveryAcceptanceVerdict {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcceptancePlan {
+    AllowOwnOrExempt,
+    AllowDelegatedChildren,
+    DenyDelegatedChildren,
+    Deny(EngineeringAcceptanceFailureKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AcceptanceDecisionRow {
     has_live_children: Option<bool>,
+    has_delivery_outcome: Option<bool>,
     outcome_resolves_delivery: Option<bool>,
     allow_non_delivery_task_close: Option<bool>,
+    allow_exempt_task_close: Option<bool>,
     requires_review_now: Option<bool>,
+    delegated_children: Option<DelegatedChildrenState>,
     has_receipt: Option<bool>,
     is_self_signed: Option<bool>,
     target_matches: Option<bool>,
@@ -492,17 +953,22 @@ struct AcceptanceDecisionRow {
     breaker_tripped: Option<bool>,
     version_fresh: Option<bool>,
     report_valid: Option<bool>,
-    failure: Option<EngineeringAcceptanceFailureKind>,
+    plan: AcceptancePlan,
 }
 
 // @table:decisions object=EngineeringDeliveryAcceptance module=review_op
+// Explicit priority: unsettled children, exempt task close, missing/non-delivery outcome refusal,
+// allowed read-only close, exempt delivery, delegated engineering children, then own receipt checks.
 const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
     // 1. Live children / active delegations always block formal succeeded settlement.
     AcceptanceDecisionRow {
         has_live_children: Some(true),
+        has_delivery_outcome: None,
         outcome_resolves_delivery: None,
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: None,
+        delegated_children: None,
         has_receipt: None,
         is_self_signed: None,
         target_matches: None,
@@ -510,16 +976,55 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: None,
         report_valid: None,
-        failure: Some(EngineeringAcceptanceFailureKind::LiveChildrenInFlight),
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::LiveChildrenInFlight),
     },
-    // 2. Non-delivery structured outcomes (`InvestigatedOnly`, `PlanProposed`, `ExecutedPendingReview`,
-    //    `HandedOff`, `Rejected`) can NEVER resolve a Ticket or auto-reconcile as Resolved, and can
-    //    only close a Task when `RequiredOnEngineeringDelivery` had zero code changes.
+    // 2. Review-exempt task close / availableOperations without live children passes cleanly.
     AcceptanceDecisionRow {
         has_live_children: Some(false),
+        has_delivery_outcome: None,
+        outcome_resolves_delivery: None,
+        allow_non_delivery_task_close: None,
+        allow_exempt_task_close: Some(true),
+        requires_review_now: Some(false),
+        delegated_children: None,
+        has_receipt: None,
+        is_self_signed: None,
+        target_matches: None,
+        verdict_is_ok: None,
+        breaker_tripped: None,
+        version_fresh: None,
+        report_valid: None,
+        plan: AcceptancePlan::AllowOwnOrExempt,
+    },
+    // 3. Missing structured deliveryOutcome on any non-exempt task/ticket is explicitly rejected.
+    AcceptanceDecisionRow {
+        has_live_children: Some(false),
+        has_delivery_outcome: Some(false),
+        outcome_resolves_delivery: None,
+        allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
+        requires_review_now: None,
+        delegated_children: None,
+        has_receipt: None,
+        is_self_signed: None,
+        target_matches: None,
+        verdict_is_ok: None,
+        breaker_tripped: None,
+        version_fresh: None,
+        report_valid: None,
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve),
+    },
+    // 4. Non-delivery structured outcomes (`InvestigatedOnly`, `PlanProposed`, `ExecutedPendingReview`,
+    //    `HandedOff`, `Rejected`) can NEVER resolve a Ticket or auto-reconcile as Resolved, and can
+    //    only close a pure read-only Task with zero file changes and no delegated engineering children.
+    AcceptanceDecisionRow {
+        has_live_children: Some(false),
+        has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(false),
         allow_non_delivery_task_close: Some(false),
+        allow_exempt_task_close: None,
         requires_review_now: None,
+        delegated_children: None,
         has_receipt: None,
         is_self_signed: None,
         target_matches: None,
@@ -527,14 +1032,17 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: None,
         report_valid: None,
-        failure: Some(EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve),
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve),
     },
-    // Read-only process closure does not settle a business delivery.
+    // 5. Permitted pure read-only process closure (zero file changes, no delegated engineering children).
     AcceptanceDecisionRow {
         has_live_children: Some(false),
+        has_delivery_outcome: Some(true),
         outcome_resolves_delivery: Some(false),
         allow_non_delivery_task_close: Some(true),
+        allow_exempt_task_close: None,
         requires_review_now: None,
+        delegated_children: None,
         has_receipt: None,
         is_self_signed: None,
         target_matches: None,
@@ -542,14 +1050,17 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: None,
         report_valid: None,
-        failure: None,
+        plan: AcceptancePlan::AllowOwnOrExempt,
     },
-    // 3. Exempt tasks pass.
+    // 6. Exempt completed delivery (e.g. search/simple Ticket with `verified_delivered`).
     AcceptanceDecisionRow {
         has_live_children: Some(false),
-        outcome_resolves_delivery: None,
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: Some(false),
+        delegated_children: None,
         has_receipt: None,
         is_self_signed: None,
         target_matches: None,
@@ -557,14 +1068,54 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: None,
         report_valid: None,
-        failure: None,
+        plan: AcceptancePlan::AllowOwnOrExempt,
     },
-    // 4. Engineering review required, but zero receipt exists.
+    // 7. Orchestrator parent with no own edits/receipts whose direct engineering child failed acceptance.
     AcceptanceDecisionRow {
         has_live_children: Some(false),
-        outcome_resolves_delivery: None,
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::Failed),
+        has_receipt: None,
+        is_self_signed: None,
+        target_matches: None,
+        verdict_is_ok: None,
+        breaker_tripped: None,
+        version_fresh: None,
+        report_valid: None,
+        plan: AcceptancePlan::DenyDelegatedChildren,
+    },
+    // 8. Orchestrator parent with own `verified_delivered` outcome and no own edits/receipts whose
+    //    direct engineering children all passed acceptance.
+    AcceptanceDecisionRow {
+        has_live_children: Some(false),
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
+        allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
+        requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::AllPassed),
+        has_receipt: None,
+        is_self_signed: None,
+        target_matches: None,
+        verdict_is_ok: None,
+        breaker_tripped: None,
+        version_fresh: None,
+        report_valid: None,
+        plan: AcceptancePlan::AllowDelegatedChildren,
+    },
+    // 9. Engineering review required, but zero receipt exists.
+    AcceptanceDecisionRow {
+        has_live_children: Some(false),
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
+        allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
+        requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::NotApplicable),
         has_receipt: Some(false),
         is_self_signed: None,
         target_matches: None,
@@ -572,14 +1123,17 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: None,
         report_valid: None,
-        failure: Some(EngineeringAcceptanceFailureKind::MissingReceipt),
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::MissingReceipt),
     },
-    // 5. Executor self-sign forbidden (`reviewer_task_id == target_task_id`).
+    // 10. Executor self-sign forbidden (`reviewer_task_id == target_task_id`).
     AcceptanceDecisionRow {
         has_live_children: Some(false),
-        outcome_resolves_delivery: None,
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::NotApplicable),
         has_receipt: Some(true),
         is_self_signed: Some(true),
         target_matches: None,
@@ -587,14 +1141,17 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: None,
         report_valid: None,
-        failure: Some(EngineeringAcceptanceFailureKind::SelfSignedReceipt),
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::SelfSignedReceipt),
     },
-    // 6. Receipt belongs to a different reviewed task.
+    // 11. Receipt belongs to a different reviewed task.
     AcceptanceDecisionRow {
         has_live_children: Some(false),
-        outcome_resolves_delivery: None,
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::NotApplicable),
         has_receipt: Some(true),
         is_self_signed: Some(false),
         target_matches: Some(false),
@@ -602,14 +1159,17 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: None,
         report_valid: None,
-        failure: Some(EngineeringAcceptanceFailureKind::MismatchedReviewedTask),
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::MismatchedReviewedTask),
     },
-    // 7. Latest receipt rejected AND 2-round circuit breaker tripped.
+    // 12. Latest receipt rejected AND unified 2-round circuit breaker tripped.
     AcceptanceDecisionRow {
         has_live_children: Some(false),
-        outcome_resolves_delivery: None,
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::NotApplicable),
         has_receipt: Some(true),
         is_self_signed: Some(false),
         target_matches: Some(true),
@@ -617,14 +1177,17 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: Some(true),
         version_fresh: None,
         report_valid: None,
-        failure: Some(EngineeringAcceptanceFailureKind::CircuitBreakerTripped),
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::CircuitBreakerTripped),
     },
-    // 8. Latest receipt rejected (< 2 rounds, rework required).
+    // 13. Latest receipt rejected (< 2 rounds, rework required).
     AcceptanceDecisionRow {
         has_live_children: Some(false),
-        outcome_resolves_delivery: None,
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::NotApplicable),
         has_receipt: Some(true),
         is_self_signed: Some(false),
         target_matches: Some(true),
@@ -632,14 +1195,17 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: Some(false),
         version_fresh: None,
         report_valid: None,
-        failure: Some(EngineeringAcceptanceFailureKind::LatestVerdictRejected),
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::LatestVerdictRejected),
     },
-    // 9. Verdict is "ok", but subsequent file changes incremented `delivery_version` past `reviewed_delivery_version`.
+    // 14. Verdict is "ok", but subsequent file changes incremented `delivery_version` past `reviewed_delivery_version`.
     AcceptanceDecisionRow {
         has_live_children: Some(false),
-        outcome_resolves_delivery: None,
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::NotApplicable),
         has_receipt: Some(true),
         is_self_signed: Some(false),
         target_matches: Some(true),
@@ -647,14 +1213,17 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: Some(false),
         report_valid: None,
-        failure: Some(EngineeringAcceptanceFailureKind::StaleDeliveryVersion),
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::StaleDeliveryVersion),
     },
-    // 10. Verdict is "ok" and version is fresh, but standalone `.md` report file is missing/invalid.
+    // 15. Verdict is "ok" and version is fresh, but standalone `.md` report file is missing/invalid.
     AcceptanceDecisionRow {
         has_live_children: Some(false),
-        outcome_resolves_delivery: None,
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::NotApplicable),
         has_receipt: Some(true),
         is_self_signed: Some(false),
         target_matches: Some(true),
@@ -662,14 +1231,17 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: Some(true),
         report_valid: Some(false),
-        failure: Some(EngineeringAcceptanceFailureKind::InvalidReportFile),
+        plan: AcceptancePlan::Deny(EngineeringAcceptanceFailureKind::InvalidReportFile),
     },
-    // 11. All checks passed -> verified engineering delivery!
+    // 16. All checks passed -> verified engineering delivery!
     AcceptanceDecisionRow {
         has_live_children: Some(false),
-        outcome_resolves_delivery: None,
+        has_delivery_outcome: Some(true),
+        outcome_resolves_delivery: Some(true),
         allow_non_delivery_task_close: None,
+        allow_exempt_task_close: None,
         requires_review_now: Some(true),
+        delegated_children: Some(DelegatedChildrenState::NotApplicable),
         has_receipt: Some(true),
         is_self_signed: Some(false),
         target_matches: Some(true),
@@ -677,7 +1249,7 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
         breaker_tripped: None,
         version_fresh: Some(true),
         report_valid: Some(true),
-        failure: None,
+        plan: AcceptancePlan::AllowOwnOrExempt,
     },
 ];
 
@@ -691,9 +1263,19 @@ const ENGINEERING_DELIVERY_ACCEPTANCE_TABLE: &[AcceptanceDecisionRow] = &[
 pub fn adjudicate_engineering_delivery_acceptance(
     facts: &EngineeringDeliveryAcceptanceFacts<'_>,
 ) -> EngineeringDeliveryAcceptanceVerdict {
-    let outcome_resolves_delivery = facts.delivery_outcome.resolves_business_archive();
-    // Only `TaskCloseSucceeded` on a pure read-only investigation/plan task (`RequiredOnEngineeringDelivery`
-    // or `Exempt`, with ZERO file changes) may close a process Task with `InvestigatedOnly` / `PlanProposed`
+    let has_delivery_outcome = facts.delivery_outcome.is_some();
+    let outcome_resolves_delivery = facts
+        .delivery_outcome
+        .is_some_and(DeliveryOutcome::resolves_business_archive);
+    let requires_review_now = facts.requires_engineering_review;
+    let delegated_state = facts.delegated_children.state();
+    let allow_exempt_task_close = matches!(
+        facts.consumer,
+        AcceptanceConsumer::TaskCloseSucceeded | AcceptanceConsumer::AvailableOperations
+    );
+    // Only `TaskCloseSucceeded` / `AvailableOperations` on a pure read-only investigation/plan task
+    // (`RequiredOnEngineeringDelivery` or `Exempt`, with ZERO file changes and no delegated
+    // engineering children) may close a process Task with `InvestigatedOnly` / `PlanProposed` / `HandedOff`
     // (while leaving the business Bug/Feature and Ticket unresolved). `TicketResolve` and `SystemReconcile`
     // NEVER resolve a ticket on a non-delivery outcome.
     let allow_non_delivery_task_close = matches!(
@@ -701,8 +1283,13 @@ pub fn adjudicate_engineering_delivery_acceptance(
         AcceptanceConsumer::TaskCloseSucceeded | AcceptanceConsumer::AvailableOperations
     ) && matches!(
         facts.delivery_outcome,
-        DeliveryOutcome::InvestigatedOnly | DeliveryOutcome::PlanProposed | DeliveryOutcome::HandedOff
+        Some(
+            DeliveryOutcome::InvestigatedOnly
+                | DeliveryOutcome::PlanProposed
+                | DeliveryOutcome::HandedOff
+        )
     ) && !facts.has_code_or_file_changes
+        && delegated_state == DelegatedChildrenState::NotApplicable
         && facts.dispatch_review_policy != DispatchReviewPolicy::RequiredAlways;
 
     let has_receipt = facts.latest_receipt.is_some();
@@ -721,33 +1308,200 @@ pub fn adjudicate_engineering_delivery_acceptance(
         } else {
             (false, true, false, false, false)
         };
-    let breaker_tripped = facts.rejected_rounds >= MAX_REVIEW_REJECT_ROUNDS;
-
-    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    let matched = ordered(ENGINEERING_DELIVERY_ACCEPTANCE_TABLE, |r| {
-        m(r.has_live_children, facts.has_live_children_or_delegations)
-            && m(r.outcome_resolves_delivery, outcome_resolves_delivery)
-            && m(r.allow_non_delivery_task_close, allow_non_delivery_task_close)
-            && m(r.requires_review_now, facts.requires_engineering_review)
-            && m(r.has_receipt, has_receipt)
-            && m(r.is_self_signed, is_self_signed)
-            && m(r.target_matches, target_matches)
-            && m(r.verdict_is_ok, verdict_is_ok)
-            && m(r.breaker_tripped, breaker_tripped)
-            && m(r.version_fresh, version_fresh)
-            && m(r.report_valid, report_valid)
-    });
-
-    let failure = matched.expect("complete engineering acceptance policy").failure;
-
-    let Some(kind) = failure else {
-        return EngineeringDeliveryAcceptanceVerdict::Allow {
-            verified_receipt: facts.latest_receipt.as_ref().map(|rf| rf.receipt.clone()),
-        };
+    let latest_valid_verdict = match &facts.latest_receipt {
+        Some(rf) if !is_self_signed && target_matches => {
+            if rf.receipt.verdict == "ok" {
+                LatestReviewVerdict::Ok
+            } else {
+                LatestReviewVerdict::Rejected
+            }
+        }
+        _ => LatestReviewVerdict::None,
+    };
+    let breaker_tripped = match evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+        surface: ReviewCircuitBreakerSurface::DeliveryAcceptance,
+        current_delivery_version: facts.current_delivery_version,
+        latest_reviewed_delivery_version: facts
+            .latest_receipt
+            .as_ref()
+            .and_then(|rf| rf.receipt.reviewed_delivery_version),
+        latest_valid_verdict,
+        valid_rejection_count: facts.rejected_rounds,
+        requires_engineering_review: requires_review_now,
+        subject_to_breaker: true,
+        has_valid_escalation_recipient: false,
+    }) {
+        Ok(ReviewCircuitBreakerAction::DenyDeliveryAcceptance) => true,
+        Ok(_) => false,
+        Err(reason) => {
+            return EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+                reason,
+            };
+        }
     };
 
-    let reason = format_acceptance_denial_message(kind, facts);
-    EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason }
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let m_del =
+        |opt: Option<DelegatedChildrenState>, actual: DelegatedChildrenState| {
+            opt.map_or(true, |v| v == actual)
+        };
+    let matched = match decide(
+        ENGINEERING_DELIVERY_ACCEPTANCE_TABLE,
+        Mode::Ordered,
+        |r| {
+            m(r.has_live_children, facts.has_live_children_or_delegations)
+                && m(r.has_delivery_outcome, has_delivery_outcome)
+                && m(r.outcome_resolves_delivery, outcome_resolves_delivery)
+                && m(
+                    r.allow_non_delivery_task_close,
+                    allow_non_delivery_task_close,
+                )
+                && m(r.allow_exempt_task_close, allow_exempt_task_close)
+                && m(r.requires_review_now, requires_review_now)
+                && m_del(r.delegated_children, delegated_state)
+                && m(r.has_receipt, has_receipt)
+                && m(r.is_self_signed, is_self_signed)
+                && m(r.target_matches, target_matches)
+                && m(r.verdict_is_ok, verdict_is_ok)
+                && m(r.breaker_tripped, breaker_tripped)
+                && m(r.version_fresh, version_fresh)
+                && m(r.report_valid, report_valid)
+        },
+        |r| Ok(r.plan),
+    ) {
+        Ok(mut plans) => match plans.pop() {
+            Some(plan) => plan,
+            None => {
+                return EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+                    reason: "[ERP 决策表拒绝] ENGINEERING_DELIVERY_ACCEPTANCE_TABLE returned empty plan; settlement was refused.".to_string(),
+                };
+            }
+        },
+        Err(code) => {
+            return EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+                reason: format!("[ERP 决策表拒绝] ENGINEERING_DELIVERY_ACCEPTANCE_TABLE 决策失败（{code}）；拒绝结算。"),
+            };
+        }
+    };
+
+    match matched {
+        AcceptancePlan::AllowOwnOrExempt => EngineeringDeliveryAcceptanceVerdict::Allow {
+            verified_receipt: if requires_review_now {
+                facts.latest_receipt.as_ref().map(|rf| rf.receipt.clone())
+            } else {
+                None
+            },
+        },
+        AcceptancePlan::AllowDelegatedChildren => match &facts.delegated_children {
+            DelegatedChildrenAcceptanceFact::AllPassed { verified_receipt } => {
+                EngineeringDeliveryAcceptanceVerdict::Allow {
+                    verified_receipt: verified_receipt.clone(),
+                }
+            }
+            _ => EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+                reason: "[ERP 决策表拒绝] delegated children acceptance fact disappeared.".to_string(),
+            },
+        },
+        AcceptancePlan::DenyDelegatedChildren => match &facts.delegated_children {
+            DelegatedChildrenAcceptanceFact::Failed { kind, reason } => {
+                EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: *kind,
+                    reason: reason.clone(),
+                }
+            }
+            _ => EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+                reason: "[ERP 决策表拒绝] delegated children failure fact disappeared.".to_string(),
+            },
+        },
+        AcceptancePlan::Deny(kind) => {
+            let reason = format_acceptance_denial_message(kind, facts);
+            EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason }
+        }
+    }
+}
+
+/// Validates the evidence carried by a completed cross-machine engineering return.
+/// The sender supplies the current task version and a report-file fact collected from disk;
+/// both are independent of the ReviewReceipt that is checked by the shared acceptance table.
+pub fn adjudicate_remote_engineering_delivery(
+    kind: &str,
+    project_id: &str,
+    delivery_outcome: Option<DeliveryOutcome>,
+    proof: Option<&ha_types::RemoteDeliveryProof>,
+    receipt: Option<&ReviewReceipt>,
+) -> Result<ReviewReceipt, String> {
+    let admission = crate::fsm::classify_ticket_dispatch_kind(kind)?;
+    if !admission.requires_review {
+        return Err(format!(
+            "remote engineering proof is not valid for lightweight Ticket kind `{kind}`"
+        ));
+    }
+    let outcome = delivery_outcome
+        .ok_or_else(|| "engineering return is missing its delivery outcome".to_string())?;
+    let proof = proof.ok_or_else(|| {
+        "engineering return is missing sender-validated delivery proof".to_string()
+    })?;
+    let receipt =
+        receipt.ok_or_else(|| "engineering return is missing ReviewReceipt".to_string())?;
+    if receipt.reviewer_agent_key.trim().is_empty()
+        || ha_types::project_id_from_agent_key(&receipt.reviewer_agent_key) != project_id
+    {
+        return Err("remote ReviewReceipt reviewer is outside the delegated project".into());
+    }
+    let report_fact = if proof.review_report_path.trim().is_empty()
+        || !proof
+            .review_report_path
+            .to_ascii_lowercase()
+            .ends_with(".md")
+    {
+        ReviewReportFileFact::MissingPath
+    } else if receipt.report_path.as_deref() != Some(proof.review_report_path.as_str()) {
+        ReviewReportFileFact::PathMismatch {
+            path: proof.review_report_path.clone(),
+            receipt_path: receipt.report_path.clone().unwrap_or_default(),
+        }
+    } else if proof.review_report_bytes < MIN_REVIEW_REPORT_BYTES {
+        ReviewReportFileFact::TooShort {
+            path: proof.review_report_path.clone(),
+            bytes: proof.review_report_bytes,
+        }
+    } else {
+        ReviewReportFileFact::Valid {
+            path: proof.review_report_path.clone(),
+            bytes: proof.review_report_bytes,
+        }
+    };
+    let verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+        consumer: AcceptanceConsumer::TicketResolve,
+        subject_label: "跨机器工程 Ticket",
+        target_task_id: Some(proof.task_id.as_str()),
+        requires_engineering_review: true,
+        dispatch_review_policy: admission.admission.review_policy,
+        delivery_outcome: Some(outcome),
+        has_code_or_file_changes: true,
+        has_live_children_or_delegations: false,
+        current_delivery_version: proof.delivery_version,
+        rejected_rounds: 0,
+        latest_receipt: Some(ReceiptVerificationFact {
+            receipt: receipt.clone(),
+            report_fact,
+        }),
+        delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+    });
+    match verdict {
+        EngineeringDeliveryAcceptanceVerdict::Allow {
+            verified_receipt: Some(receipt),
+        } => Ok(receipt),
+        EngineeringDeliveryAcceptanceVerdict::Allow {
+            verified_receipt: None,
+        } => Err("engineering return acceptance produced no verified ReviewReceipt".into()),
+        EngineeringDeliveryAcceptanceVerdict::Deny { reason, .. } => Err(reason),
+    }
 }
 
 fn format_acceptance_denial_message(
@@ -756,6 +1510,12 @@ fn format_acceptance_denial_message(
 ) -> String {
     let subj = facts.subject_label;
     match kind {
+        EngineeringAcceptanceFailureKind::MissingReviewGateFacts => format!(
+            "[ERP 验收门禁拒绝] `{subj}` 的审查事实不可用；拒绝结算。"
+        ),
+        EngineeringAcceptanceFailureKind::DecisionTableMismatch => format!(
+            "[ERP 决策表拒绝] `{subj}` 的验收规则存在缺失或重叠匹配；拒绝结算。"
+        ),
         EngineeringAcceptanceFailureKind::LiveChildrenInFlight => format_agent_error(
             AgentErrorCode::LiveChildrenBlockClose,
             &format!(
@@ -764,10 +1524,15 @@ fn format_acceptance_denial_message(
         ),
         EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => format_agent_error(
             AgentErrorCode::BugTicketConservationBlocksTurnEnd,
-            &format!(
-                "[ERP 结构化交付结果拒绝] `{subj}` 当前结构化交付结果为 `{}`（非 `verified_delivered`）。仅调查（investigated_only）、仅规划（plan_proposed）、待审查（executed_pending_review）、仅移交（handed_off）或已驳回（rejected）严禁把工程工单/任务标记为已解决交付。",
-                facts.delivery_outcome.as_str()
-            ),
+            &match facts.delivery_outcome {
+                Some(outcome) => format!(
+                    "[ERP 结构化交付结果拒绝] `{subj}` 当前结构化交付结果为 `{}`（非 `verified_delivered`）。仅调查（investigated_only）、仅规划（plan_proposed）、待审查（executed_pending_review）、仅移交（handed_off）或已驳回（rejected）严禁把工程工单/任务标记为已解决交付。",
+                    outcome.as_str()
+                ),
+                None => format!(
+                    "[ERP 结构化交付结果拒绝] `{subj}` 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 验收。"
+                ),
+            },
         ),
         EngineeringAcceptanceFailureKind::MissingReceipt => format_agent_error(
             AgentErrorCode::ErpReviewReceiptMissing,
@@ -873,7 +1638,7 @@ pub fn verify_review_receipt_against_table(
         target_task_id: rec.reviewed_task_id.as_deref(),
         requires_engineering_review: true,
         dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
-        delivery_outcome: DeliveryOutcome::VerifiedDelivered,
+        delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
         has_code_or_file_changes: true,
         has_live_children_or_delegations: false,
         current_delivery_version: cur_ver,
@@ -882,6 +1647,7 @@ pub fn verify_review_receipt_against_table(
             receipt: rec.clone(),
             report_fact,
         }),
+        delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
     })
     .into_result()?
     .ok_or_else(|| "missing verified receipt".to_string())
@@ -908,6 +1674,7 @@ struct OwnershipReturnRule {
 }
 
 // @table:decisions object=OwnershipReturnDisposition module=review_op
+// Rows use explicit precedence: Reviewer rejection, leaf rejection, orchestrator failure, stop, leaf success, then orchestrator success.
 const OWNERSHIP_RETURN_DISPOSITION_TABLE: &[OwnershipReturnRule] = &[
     OwnershipReturnRule {
         outcome_is_failed: Some(true),
@@ -980,20 +1747,22 @@ const OWNERSHIP_RETURN_DISPOSITION_TABLE: &[OwnershipReturnRule] = &[
 pub fn evaluate_ownership_return_disposition(
     outcome: &str,
     subagent_role: Option<SubagentRole>,
-) -> OwnershipReturnDisposition {
+) -> Result<OwnershipReturnDisposition, String> {
     let outcome_is_failed = outcome == "failed";
     let outcome_is_stopped = outcome == "stopped";
     let is_leaf_subagent = subagent_role.is_some();
     let is_reviewer_subagent = subagent_role == Some(SubagentRole::Reviewer);
     let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-    ordered(OWNERSHIP_RETURN_DISPOSITION_TABLE, |r| {
-            m(r.outcome_is_failed, outcome_is_failed)
-                && m(r.outcome_is_stopped, outcome_is_stopped)
-                && m(r.is_leaf_subagent, is_leaf_subagent)
-                && m(r.is_reviewer_subagent, is_reviewer_subagent)
-        })
-        .map(|r| r.disposition)
-        .unwrap_or(OWNERSHIP_RETURN_DISPOSITION_TABLE[5].disposition)
+    ordered(&OWNERSHIP_RETURN_DISPOSITION_TABLE, |r| {
+        m(r.outcome_is_failed, outcome_is_failed)
+            && m(r.outcome_is_stopped, outcome_is_stopped)
+            && m(r.is_leaf_subagent, is_leaf_subagent)
+            && m(r.is_reviewer_subagent, is_reviewer_subagent)
+    })
+    .map(|r| r.disposition)
+    .ok_or_else(|| {
+        "OWNERSHIP_RETURN_DISPOSITION_TABLE decision rejected: no matching row".to_string()
+    })
 }
 
 const REVIEW_VERDICT_SYNONYM_TABLE: &[(&[&str], &str)] = &[
@@ -1004,21 +1773,34 @@ const REVIEW_VERDICT_SYNONYM_TABLE: &[(&[&str], &str)] = &[
     (&["ok", "pass", "passed", "approved", "approve"], "ok"),
 ];
 
-/// Resolves a structured review verdict strictly via `REVIEW_VERDICT_SYNONYM_TABLE`.
-pub fn resolve_review_verdict(explicit_verdict: Option<&str>, outcome: &str) -> &'static str {
-    if let Some(raw) = explicit_verdict.map(str::trim).filter(|s| !s.is_empty()) {
-        let lower = raw.to_ascii_lowercase();
-        for &(synonyms, canonical) in REVIEW_VERDICT_SYNONYM_TABLE {
-            if synonyms.contains(&lower.as_str()) {
-                return canonical;
-            }
-        }
+const REVIEW_RECEIPT_OUTCOME_TABLE: &[(&str, bool)] =
+    &[("succeeded", true), ("failed", false), ("stopped", false)];
+
+fn review_receipt_outcome_is_issuable(outcome: &str) -> Result<Option<bool>, String> {
+    try_select(REVIEW_RECEIPT_OUTCOME_TABLE, |(candidate, _)| {
+        *candidate == outcome
+    })
+    .map(|row| row.map(|(_, issuable)| *issuable))
+    .map_err(str::to_owned)
+}
+
+/// Resolves a structured verdict only for outcomes allowed by the receipt issuance table.
+pub fn resolve_review_verdict(
+    explicit_verdict: Option<&str>,
+    outcome: &str,
+) -> Result<Option<&'static str>, String> {
+    if !review_receipt_outcome_is_issuable(outcome)?.unwrap_or(false) {
+        return Ok(None);
     }
-    if outcome != "succeeded" {
-        "rejected"
-    } else {
-        "ok"
-    }
+    let Some(raw) = explicit_verdict.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = raw.to_ascii_lowercase();
+    try_select(REVIEW_VERDICT_SYNONYM_TABLE, |(synonyms, _)| {
+        synonyms.contains(&lower.as_str())
+    })
+    .map(|row| row.map(|(_, canonical)| *canonical))
+    .map_err(str::to_owned)
 }
 
 /// Pure operator that builds an unforgeable runtime `ReviewReceipt` from a completed reviewer task,
@@ -1032,9 +1814,24 @@ pub fn build_review_receipt_versioned(
     explicit_verdict: Option<&str>,
     summary_note: &str,
     report_path: Option<&str>,
-) -> ReviewReceipt {
-    let verdict = resolve_review_verdict(explicit_verdict, outcome);
-    ReviewReceipt {
+) -> Result<Option<ReviewReceipt>, String> {
+    let Some(report_path) = report_path.map(str::trim).filter(|path| !path.is_empty()) else {
+        return Ok(None);
+    };
+    let reviewed_task_id = reviewed_task_id
+        .or(reviewer_snap.parent_task_id.as_deref())
+        .map(str::trim)
+        .filter(|task_id| !task_id.is_empty());
+    let Some(reviewed_task_id) = reviewed_task_id else {
+        return Ok(None);
+    };
+    let Some(reviewed_delivery_version) = reviewed_delivery_version else {
+        return Ok(None);
+    };
+    let Some(verdict) = resolve_review_verdict(explicit_verdict, outcome)? else {
+        return Ok(None);
+    };
+    Ok(Some(ReviewReceipt {
         receipt_id: format!("rev-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
         review_ticket_id: reviewer_snap
             .ticket_id
@@ -1043,23 +1840,16 @@ pub fn build_review_receipt_versioned(
             .filter(|s| !s.is_empty())
             .map(ToString::to_string),
         reviewer_task_id: reviewer_snap.task_id.clone(),
-        reviewed_task_id: reviewed_task_id
-            .or(reviewer_snap.parent_task_id.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-        reviewed_delivery_version,
+        reviewed_task_id: Some(reviewed_task_id.to_string()),
+        reviewed_delivery_version: Some(reviewed_delivery_version),
         reviewer_agent_key: reviewer_holder.to_string(),
         reviewer_provider: reviewer_snap.provider_id.clone(),
         reviewer_model: reviewer_snap.model_override.clone(),
         verdict: verdict.to_string(),
         summary: summary_note.chars().take(400).collect(),
-        report_path: report_path
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
+        report_path: Some(report_path.to_string()),
         issued_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-    }
+    }))
 }
 
 pub fn build_review_receipt(
@@ -1069,7 +1859,7 @@ pub fn build_review_receipt(
     explicit_verdict: Option<&str>,
     summary_note: &str,
     report_path: Option<&str>,
-) -> ReviewReceipt {
+) -> Result<Option<ReviewReceipt>, String> {
     build_review_receipt_versioned(
         reviewer_snap,
         reviewer_holder,
@@ -1085,13 +1875,60 @@ pub fn build_review_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::table_rows::select;
+
+    #[test]
+    fn shared_select_rejects_missing_and_ambiguous_policy_rows() {
+        let rows = [("same", 1), ("same", 2)];
+        assert_eq!(try_select(&rows, |row| row.0 == "absent"), Ok(None));
+        assert_eq!(select(&rows, |row| row.0 == "same"), None);
+        assert_eq!(
+            try_select(&rows, |row| row.0 == "same").unwrap_err(),
+            "TABLE_RULE_AMBIGUOUS"
+        );
+    }
+
+    #[test]
+    fn dispatch_review_policy_source_uses_declared_precedence() {
+        let canonical = lookup_admission_by_wire_kind("feature")
+            .unwrap()
+            .review_policy;
+        assert_eq!(
+            resolve_dispatch_review_policy(Some("feature"), Some(TaskKind::Simple), Some("simple"))
+                .unwrap(),
+            canonical
+        );
+
+        let ticket = lookup_admission_by_wire_kind("feature")
+            .unwrap()
+            .review_policy;
+        assert_eq!(
+            resolve_dispatch_review_policy(None, Some(TaskKind::Simple), Some("feature")).unwrap(),
+            ticket
+        );
+    }
 
     #[test]
     fn typed_verdict_takes_precedence_over_prose_and_outcome() {
-        assert_eq!(resolve_review_verdict(Some("rejected"), "succeeded"), "rejected");
-        assert_eq!(resolve_review_verdict(Some("ok"), "failed"), "ok");
-        assert_eq!(resolve_review_verdict(None, "failed"), "rejected");
-        assert_eq!(resolve_review_verdict(None, "succeeded"), "ok");
+        assert_eq!(
+            resolve_review_verdict(Some("rejected"), "succeeded").unwrap(),
+            Some("rejected")
+        );
+        assert_eq!(
+            resolve_review_verdict(Some("ok"), "succeeded").unwrap(),
+            Some("ok")
+        );
+        assert_eq!(resolve_review_verdict(Some(""), "succeeded").unwrap(), None);
+        assert_eq!(
+            resolve_review_verdict(Some("unclear"), "succeeded").unwrap(),
+            None
+        );
+        assert_eq!(resolve_review_verdict(None, "succeeded").unwrap(), None);
+        assert_eq!(
+            resolve_review_verdict(Some("rejected"), "failed").unwrap(),
+            None
+        );
+        assert_eq!(resolve_review_verdict(None, "failed").unwrap(), None);
     }
 
     #[test]
@@ -1100,60 +1937,65 @@ mod tests {
             path: "/tmp/rev-ok.md".into(),
             bytes: 120,
         };
-        let mk_rec = |reviewer_tid: &str, reviewed_tid: Option<&str>, ver: Option<u64>, verdict: &str| {
-            ReviewReceipt {
-                receipt_id: "rev-0001".into(),
-                review_ticket_id: None, // Ticketless intra-project review!
-                reviewer_task_id: reviewer_tid.into(),
-                reviewed_task_id: reviewed_tid.map(ToString::to_string),
-                reviewed_delivery_version: ver,
-                reviewer_agent_key: "p1:implicit".into(),
-                reviewer_provider: None,
-                reviewer_model: Some("gpt-5".into()),
-                verdict: verdict.into(),
-                summary: "Gate 1 & Gate 2 passed".into(),
-                report_path: Some("/tmp/rev-ok.md".into()),
-                issued_at: "2026-12-12T00:00:00Z".into(),
-            }
-        };
+        let mk_rec =
+            |reviewer_tid: &str, reviewed_tid: Option<&str>, ver: Option<u64>, verdict: &str| {
+                ReviewReceipt {
+                    receipt_id: "rev-0001".into(),
+                    review_ticket_id: None, // Ticketless intra-project review!
+                    reviewer_task_id: reviewer_tid.into(),
+                    reviewed_task_id: reviewed_tid.map(ToString::to_string),
+                    reviewed_delivery_version: ver,
+                    reviewer_agent_key: "p1:implicit".into(),
+                    reviewer_provider: None,
+                    reviewer_model: Some("gpt-5".into()),
+                    verdict: verdict.into(),
+                    summary: "Gate 1 & Gate 2 passed".into(),
+                    report_path: Some("/tmp/rev-ok.md".into()),
+                    issued_at: "2026-12-12T00:00:00Z".into(),
+                }
+            };
 
         // 1) Ticketless independent Reviewer receipt (review_ticket_id == None) with matching version PASSES!
-        let ok_verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-            consumer: AcceptanceConsumer::TaskCloseSucceeded,
-            subject_label: "task-eng-1",
-            target_task_id: Some("task-eng-1"),
-            requires_engineering_review: true,
-            dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
-            delivery_outcome: DeliveryOutcome::VerifiedDelivered,
-            has_code_or_file_changes: true,
-            has_live_children_or_delegations: false,
-            current_delivery_version: 2,
-            rejected_rounds: 0,
-            latest_receipt: Some(ReceiptVerificationFact {
-                receipt: mk_rec("task-rev-1", Some("task-eng-1"), Some(2), "ok"),
-                report_fact: valid_report.clone(),
-            }),
-        });
+        let ok_verdict =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                subject_label: "task-eng-1",
+                target_task_id: Some("task-eng-1"),
+                requires_engineering_review: true,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 2,
+                rejected_rounds: 0,
+                latest_receipt: Some(ReceiptVerificationFact {
+                    receipt: mk_rec("task-rev-1", Some("task-eng-1"), Some(2), "ok"),
+                    report_fact: valid_report.clone(),
+                }),
+                delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            });
         assert!(ok_verdict.is_allowed(), "{ok_verdict:?}");
 
         // A past, missing or future version cannot attest the current delivery.
         for version in [Some(2), None, Some(4)] {
-            let stale_verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-                consumer: AcceptanceConsumer::TicketResolve,
-                subject_label: "tkt-p1-0001",
-                target_task_id: Some("task-eng-1"),
-                requires_engineering_review: true,
-                dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
-                delivery_outcome: DeliveryOutcome::VerifiedDelivered,
-                has_code_or_file_changes: true,
-                has_live_children_or_delegations: false,
-                current_delivery_version: 3,
-                rejected_rounds: 0,
-                latest_receipt: Some(ReceiptVerificationFact {
-                    receipt: mk_rec("task-rev-1", Some("task-eng-1"), version, "ok"),
-                    report_fact: valid_report.clone(),
-                }),
-            });
+            let stale_verdict =
+                adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                    consumer: AcceptanceConsumer::TicketResolve,
+                    subject_label: "tkt-p1-0001",
+                    target_task_id: Some("task-eng-1"),
+                    requires_engineering_review: true,
+                    dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                    delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                    has_code_or_file_changes: true,
+                    has_live_children_or_delegations: false,
+                    current_delivery_version: 3,
+                    rejected_rounds: 0,
+                    latest_receipt: Some(ReceiptVerificationFact {
+                        receipt: mk_rec("task-rev-1", Some("task-eng-1"), version, "ok"),
+                        report_fact: valid_report.clone(),
+                    }),
+                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                });
             assert!(matches!(
                 stale_verdict,
                 EngineeringDeliveryAcceptanceVerdict::Deny {
@@ -1163,22 +2005,24 @@ mod tests {
             ));
         }
         // 3) Executor self-sign (`reviewer_task_id == target_task_id`) -> REJECTED!
-        let self_signed = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-            consumer: AcceptanceConsumer::TaskCloseSucceeded,
-            subject_label: "task-eng-1",
-            target_task_id: Some("task-eng-1"),
-            requires_engineering_review: true,
-            dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
-            delivery_outcome: DeliveryOutcome::VerifiedDelivered,
-            has_code_or_file_changes: true,
-            has_live_children_or_delegations: false,
-            current_delivery_version: 1,
-            rejected_rounds: 0,
-            latest_receipt: Some(ReceiptVerificationFact {
-                receipt: mk_rec("task-eng-1", Some("task-eng-1"), Some(1), "ok"),
-                report_fact: valid_report.clone(),
-            }),
-        });
+        let self_signed =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                subject_label: "task-eng-1",
+                target_task_id: Some("task-eng-1"),
+                requires_engineering_review: true,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 1,
+                rejected_rounds: 0,
+                latest_receipt: Some(ReceiptVerificationFact {
+                    receipt: mk_rec("task-eng-1", Some("task-eng-1"), Some(1), "ok"),
+                    report_fact: valid_report.clone(),
+                }),
+                delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            });
         assert!(matches!(
             self_signed,
             EngineeringDeliveryAcceptanceVerdict::Deny {
@@ -1196,42 +2040,50 @@ mod tests {
             DeliveryOutcome::HandedOff,
             DeliveryOutcome::Rejected,
         ] {
-            let denied = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-                consumer: AcceptanceConsumer::TicketResolve,
-                subject_label: "tkt-p1-0001",
-                target_task_id: Some("task-eng-1"),
-                requires_engineering_review: true,
-                dispatch_review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
-                delivery_outcome: non_deliv,
-                has_code_or_file_changes: false,
-                has_live_children_or_delegations: false,
-                current_delivery_version: 0,
-                rejected_rounds: 0,
-                latest_receipt: None,
-            });
+            let denied =
+                adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                    consumer: AcceptanceConsumer::TicketResolve,
+                    subject_label: "tkt-p1-0001",
+                    target_task_id: Some("task-eng-1"),
+                    requires_engineering_review: true,
+                    dispatch_review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
+                    delivery_outcome: Some(non_deliv),
+                    has_code_or_file_changes: false,
+                    has_live_children_or_delegations: false,
+                    current_delivery_version: 0,
+                    rejected_rounds: 0,
+                    latest_receipt: None,
+                    delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+                });
             assert!(matches!(
-                denied,
+                &denied,
                 EngineeringDeliveryAcceptanceVerdict::Deny {
                     kind: EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
                     ..
                 }
             ));
+            let EngineeringDeliveryAcceptanceVerdict::Deny { reason, .. } = &denied else {
+                unreachable!("non-delivery outcome must be denied")
+            };
+            assert!(reason.contains("非 `verified_delivered`"), "{reason}");
         }
 
         // 5) `system:reconcile` on an unreviewed engineering ticket -> REJECTED (never bypasses review)!
-        let reconcile_unreviewed = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-            consumer: AcceptanceConsumer::SystemReconcile,
-            subject_label: "tkt-p1-0002",
-            target_task_id: Some("task-eng-2"),
-            requires_engineering_review: true,
-            dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
-            delivery_outcome: DeliveryOutcome::VerifiedDelivered,
-            has_code_or_file_changes: true,
-            has_live_children_or_delegations: false,
-            current_delivery_version: 1,
-            rejected_rounds: 0,
-            latest_receipt: None,
-        });
+        let reconcile_unreviewed =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::SystemReconcile,
+                subject_label: "tkt-p1-0002",
+                target_task_id: Some("task-eng-2"),
+                requires_engineering_review: true,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 1,
+                rejected_rounds: 0,
+                latest_receipt: None,
+                delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            });
         assert!(matches!(
             reconcile_unreviewed,
             EngineeringDeliveryAcceptanceVerdict::Deny {
@@ -1243,15 +2095,22 @@ mod tests {
 
     #[test]
     fn ownership_return_and_gate_scope_tables_cover_leaf_and_orchestrator_cases() {
-        let rev_fail = evaluate_ownership_return_disposition("failed", Some(SubagentRole::Reviewer));
+        let rev_fail =
+            evaluate_ownership_return_disposition("failed", Some(SubagentRole::Reviewer)).unwrap();
         assert_eq!(rev_fail.target_stage, TaskStage::Closed);
-        assert_eq!(rev_fail.handoff_reason, "reviewer_rejected_return_to_parent");
+        assert_eq!(
+            rev_fail.handoff_reason,
+            "reviewer_rejected_return_to_parent"
+        );
 
-        let imp_ok = evaluate_ownership_return_disposition("succeeded", None);
+        let imp_ok = evaluate_ownership_return_disposition("succeeded", None).unwrap();
         assert_eq!(imp_ok.target_stage, TaskStage::ReadyForReview);
-        assert_eq!(imp_ok.handoff_reason, "execution_completed_return_to_creator");
+        assert_eq!(
+            imp_ok.handoff_reason,
+            "execution_completed_return_to_creator"
+        );
 
-        let stopped = evaluate_ownership_return_disposition("stopped", None);
+        let stopped = evaluate_ownership_return_disposition("stopped", None).unwrap();
         assert_eq!(stopped.target_stage, TaskStage::Closed);
         assert_eq!(stopped.delivery_card_status, "stopped");
 
@@ -1261,7 +2120,7 @@ mod tests {
                 is_leaf_subagent: false,
                 parent_is_implicit_orchestrator: false,
             }),
-            ReviewReceiptGateScope::EnforceReceiptCheck
+            Ok(ReviewReceiptGateScope::EnforceReceiptCheck)
         );
         assert_eq!(
             evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
@@ -1269,7 +2128,7 @@ mod tests {
                 is_leaf_subagent: false,
                 parent_is_implicit_orchestrator: true,
             }),
-            ReviewReceiptGateScope::Exempt
+            Ok(ReviewReceiptGateScope::Exempt)
         );
     }
 
@@ -1291,5 +2150,270 @@ mod tests {
         .unwrap();
         assert!(validate_review_report_file(&tmp.display().to_string()).is_ok());
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn unified_review_circuit_breaker_covers_all_surfaces_two_rejections_then_pass_and_version_bump() {
+        let mk_rec =
+            |id: &str, reviewer: &str, reviewed: &str, ver: u64, verdict: &str| ReviewReceipt {
+                receipt_id: id.into(),
+                review_ticket_id: None,
+                reviewer_task_id: reviewer.into(),
+                reviewed_task_id: Some(reviewed.into()),
+                reviewed_delivery_version: Some(ver),
+                reviewer_agent_key: "p1:implicit".into(),
+                reviewer_provider: None,
+                reviewer_model: Some("gpt-5".into()),
+                verdict: verdict.into(),
+                summary: verdict.into(),
+                report_path: Some("/tmp/rev.md".into()),
+                issued_at: "2026-12-13T00:00:00Z".into(),
+            };
+
+        // Exhaustive Cartesian check proves REVIEW_CIRCUIT_BREAKER_TABLE has unique match for every input.
+        for surface in [
+            ReviewCircuitBreakerSurface::TaskCreateSubtask,
+            ReviewCircuitBreakerSurface::TurnEnd,
+            ReviewCircuitBreakerSurface::DeliveryAcceptance,
+        ] {
+            for requires_engineering_review in [false, true] {
+                for subject_to_breaker in [false, true] {
+                    for latest_valid_verdict in [
+                        LatestReviewVerdict::None,
+                        LatestReviewVerdict::Ok,
+                        LatestReviewVerdict::Rejected,
+                    ] {
+                        for valid_rejection_count in [0usize, 1, 2, 3] {
+                            for has_valid_escalation_recipient in [false, true] {
+                                let res = evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+                                    surface,
+                                    current_delivery_version: 2,
+                                    latest_reviewed_delivery_version: Some(2),
+                                    latest_valid_verdict,
+                                    valid_rejection_count,
+                                    requires_engineering_review,
+                                    subject_to_breaker,
+                                    has_valid_escalation_recipient,
+                                });
+                                assert!(res.is_ok(), "unique match required: {res:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1) Two consecutive valid rejections trip all 3 surfaces consistently (no create->end->create loop).
+        let two_rejs = vec![
+            mk_rec("r1", "rev-1", "task-1", 1, "rejected"),
+            mk_rec("r2", "rev-2", "task-1", 2, "rejected"),
+        ];
+        let sum2 = summarize_valid_review_round(&two_rejs, Some("task-1"));
+        assert_eq!(sum2.latest_valid_verdict, LatestReviewVerdict::Rejected);
+        assert_eq!(sum2.valid_rejection_count, 2);
+        assert_eq!(
+            evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+                surface: ReviewCircuitBreakerSurface::TaskCreateSubtask,
+                current_delivery_version: 2,
+                latest_reviewed_delivery_version: sum2.latest_reviewed_delivery_version,
+                latest_valid_verdict: sum2.latest_valid_verdict,
+                valid_rejection_count: sum2.valid_rejection_count,
+                requires_engineering_review: true,
+                subject_to_breaker: true,
+                has_valid_escalation_recipient: true,
+            })
+            .unwrap(),
+            ReviewCircuitBreakerAction::BlockSubtaskAndEscalate
+        );
+        assert_eq!(
+            evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+                surface: ReviewCircuitBreakerSurface::TurnEnd,
+                current_delivery_version: 2,
+                latest_reviewed_delivery_version: sum2.latest_reviewed_delivery_version,
+                latest_valid_verdict: sum2.latest_valid_verdict,
+                valid_rejection_count: sum2.valid_rejection_count,
+                requires_engineering_review: true,
+                subject_to_breaker: true,
+                has_valid_escalation_recipient: true,
+            })
+            .unwrap(),
+            ReviewCircuitBreakerAction::EscalateTurnEndAsFailed
+        );
+        // Without a valid escalation recipient, TurnEnd fails explicitly (never fakes human approval).
+        assert_eq!(
+            evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+                surface: ReviewCircuitBreakerSurface::TurnEnd,
+                current_delivery_version: 2,
+                latest_reviewed_delivery_version: sum2.latest_reviewed_delivery_version,
+                latest_valid_verdict: sum2.latest_valid_verdict,
+                valid_rejection_count: sum2.valid_rejection_count,
+                requires_engineering_review: true,
+                subject_to_breaker: true,
+                has_valid_escalation_recipient: false,
+            })
+            .unwrap(),
+            ReviewCircuitBreakerAction::DenyTurnEndNoRecipient
+        );
+        assert_eq!(
+            evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+                surface: ReviewCircuitBreakerSurface::DeliveryAcceptance,
+                current_delivery_version: 2,
+                latest_reviewed_delivery_version: sum2.latest_reviewed_delivery_version,
+                latest_valid_verdict: sum2.latest_valid_verdict,
+                valid_rejection_count: sum2.valid_rejection_count,
+                requires_engineering_review: true,
+                subject_to_breaker: true,
+                has_valid_escalation_recipient: false,
+            })
+            .unwrap(),
+            ReviewCircuitBreakerAction::DenyDeliveryAcceptance
+        );
+
+        // 2) Two rejections followed by a human-coordinated PASS MUST NOT stay tripped!
+        let mut rejs_then_pass = two_rejs.clone();
+        rejs_then_pass.push(mk_rec("r3", "rev-3", "task-1", 2, "ok"));
+        let sum_pass = summarize_valid_review_round(&rejs_then_pass, Some("task-1"));
+        assert_eq!(sum_pass.latest_valid_verdict, LatestReviewVerdict::Ok);
+        assert_eq!(sum_pass.valid_rejection_count, 0);
+        for surface in [
+            ReviewCircuitBreakerSurface::TaskCreateSubtask,
+            ReviewCircuitBreakerSurface::TurnEnd,
+            ReviewCircuitBreakerSurface::DeliveryAcceptance,
+        ] {
+            assert_eq!(
+                evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+                    surface,
+                    current_delivery_version: 2,
+                    latest_reviewed_delivery_version: sum_pass.latest_reviewed_delivery_version,
+                    latest_valid_verdict: sum_pass.latest_valid_verdict,
+                    valid_rejection_count: sum_pass.valid_rejection_count,
+                    requires_engineering_review: true,
+                    subject_to_breaker: true,
+                    has_valid_escalation_recipient: true,
+                })
+                .unwrap(),
+                ReviewCircuitBreakerAction::Allow,
+                "2 rejections then PASS must clear breaker on {surface:?}"
+            );
+        }
+
+        // 3) Delivery version bump after PASS invalidates old receipt (StaleDeliveryVersion)
+        //    while keeping TaskCreateSubtask open so a fresh Reviewer can review v3!
+        let valid_report = ReviewReportFileFact::Valid {
+            path: "/tmp/rev.md".into(),
+            bytes: 120,
+        };
+        let stale_after_pass =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                subject_label: "task-1",
+                target_task_id: Some("task-1"),
+                requires_engineering_review: true,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 3,
+                rejected_rounds: sum_pass.valid_rejection_count,
+                latest_receipt: Some(ReceiptVerificationFact {
+                    receipt: rejs_then_pass.last().unwrap().clone(),
+                    report_fact: valid_report,
+                }),
+                delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            });
+        assert!(matches!(
+            stale_after_pass,
+            EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::StaleDeliveryVersion,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn unified_acceptance_handles_parent_only_children_and_exempt_without_runtime_bypass() {
+        let child_rec = ReviewReceipt {
+            receipt_id: "rev-child-1".into(),
+            review_ticket_id: None,
+            reviewer_task_id: "task-rev-child".into(),
+            reviewed_task_id: Some("task-child-1".into()),
+            reviewed_delivery_version: Some(1),
+            reviewer_agent_key: "p1:implicit".into(),
+            reviewer_provider: None,
+            reviewer_model: None,
+            verdict: "ok".into(),
+            summary: "verified".into(),
+            report_path: Some("/tmp/child-rev.md".into()),
+            issued_at: "2026-12-13T00:00:00Z".into(),
+        };
+
+        // 1) Parent with `InvestigatedOnly` cannot pass even when its engineering child passed!
+        let parent_inv_only =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                subject_label: "task-parent",
+                target_task_id: Some("task-parent"),
+                requires_engineering_review: true,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredOnEngineeringDelivery,
+                delivery_outcome: Some(DeliveryOutcome::InvestigatedOnly),
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 0,
+                rejected_rounds: 0,
+                latest_receipt: None,
+                delegated_children: DelegatedChildrenAcceptanceFact::AllPassed {
+                    verified_receipt: Some(child_rec.clone()),
+                },
+            });
+        assert!(matches!(
+            parent_inv_only,
+            EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
+                ..
+            }
+        ));
+
+        // 2) Parent with `VerifiedDelivered` and no own edits/receipt passes via delegated child fact.
+        let parent_verified =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                subject_label: "task-parent",
+                target_task_id: Some("task-parent"),
+                requires_engineering_review: true,
+                dispatch_review_policy: DispatchReviewPolicy::RequiredAlways,
+                delivery_outcome: Some(DeliveryOutcome::VerifiedDelivered),
+                has_code_or_file_changes: true,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 0,
+                rejected_rounds: 0,
+                latest_receipt: None,
+                delegated_children: DelegatedChildrenAcceptanceFact::AllPassed {
+                    verified_receipt: Some(child_rec.clone()),
+                },
+            });
+        assert_eq!(
+            parent_verified,
+            EngineeringDeliveryAcceptanceVerdict::Allow {
+                verified_receipt: Some(child_rec),
+            }
+        );
+
+        // 3) Exempt task without deliveryOutcome passes on TaskCloseSucceeded via table row (no runtime bypass).
+        let exempt_close =
+            adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
+                consumer: AcceptanceConsumer::TaskCloseSucceeded,
+                subject_label: "task-simple",
+                target_task_id: Some("task-simple"),
+                requires_engineering_review: false,
+                dispatch_review_policy: DispatchReviewPolicy::Exempt,
+                delivery_outcome: None,
+                has_code_or_file_changes: false,
+                has_live_children_or_delegations: false,
+                current_delivery_version: 0,
+                rejected_rounds: 0,
+                latest_receipt: None,
+                delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            });
+        assert!(exempt_close.is_allowed());
     }
 }

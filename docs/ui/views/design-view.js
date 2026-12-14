@@ -5,7 +5,7 @@
  */
 
 import { apiClient } from '../api/client.js';
-import { state } from '../state/store.js';
+import { state, resolveProjectName } from '../state/store.js';
 import { esc, formatTimelineTime } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { createStickyScrollController } from '../operators/chat-scroll.js';
@@ -13,8 +13,10 @@ import { bindActionTable } from '../operators/dom-action-table.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
 import {
+  isOpEnabled,
   renderOpButtons,
   isDesignRunning,
+  isDesignWaitingHuman,
   isDesignStatus,
   isTaskStatus,
 } from '../operators/op-table.js';
@@ -438,57 +440,175 @@ function renderApprovedResultView(session, expandedKeys) {
     </section>`;
 }
 
-const DESIGN_CONTROL_BAR_TABLE = Object.freeze([
-  {
-    match: (s) => isDesignStatus(s, 'ready'),
+const DESIGN_CONTROL_BAR_META = Object.freeze({
+  ready: Object.freeze({
     cls: 'design-ready-bar',
     info: () => '群聊已建好，当前无成员在推理。确认成员与模型后点击启动，将推理权交给首位成员开始第 1 轮。',
-    controls: ({ session }) => `
-      <label class="design-inline-field"><span>讨论轮数</span><input type="number" id="design-continue-rounds" min="1" max="50" value="${session.roundBudget || 6}" /></label>
-      <button type="button" class="subtle-btn" id="design-toggle-edit-models-bar-btn">换模型</button>
-      <button type="button" class="send-btn" id="design-continue-btn">▶ 开始第 1 轮</button>`,
-  },
-  {
-    match: (s) => isDesignRunning(s),
+    roundsLabel: '讨论轮数',
+    defaultRounds: (session) => session?.controlProjection?.defaultContinueRounds || session?.roundBudget || 6,
+    continueOp: 'start',
+    continueLabel: '▶ 开始第 1 轮',
+    showEditModels: true,
+    showApprove: false,
+    showDelete: false,
+    showStop: false,
+  }),
+  running: Object.freeze({
     cls: 'design-running-bar',
     info: () => '单步串行执行中：仅当前持有推理权的成员在推理，点击任意成员头像可随时查看其推理过程。',
-    controls: () => '<button type="button" class="design-danger-btn" id="design-stop-bar-btn">⏹ 立即停止会话</button>',
-  },
-  {
-    match: (s) => isDesignStatus(s, 'failed'),
+    roundsLabel: '',
+    defaultRounds: () => null,
+    continueOp: null,
+    continueLabel: '',
+    showEditModels: false,
+    showApprove: false,
+    showDelete: false,
+    showStop: true,
+  }),
+  failed: Object.freeze({
     cls: 'design-failed-bar',
     info: ({ completedRounds }) => `已触发失败保护自动停机（已完成 ${completedRounds} 轮）。可切换模型后重试当前轮，或删除会话。`,
-    controls: ({ hasAnyDraft }) => `
-      <button type="button" class="subtle-btn" id="design-toggle-edit-models-bar-btn">换模型</button>
-      <button type="button" class="send-btn" id="design-continue-btn">↻ 重试当前轮</button>
-      ${hasAnyDraft ? '<button type="button" class="subtle-btn" id="design-finalize-btn">定稿已有方案</button>' : ''}
-      <button type="button" class="subtle-btn" id="design-delete-bar-btn">删除会话</button>`,
-  },
-  {
-    match: (s) => isDesignStatus(s, 'paused_for_human') || isDesignStatus(s, 'stopped'),
+    roundsLabel: '',
+    defaultRounds: () => null,
+    continueOp: 'resume',
+    continueLabel: '↻ 重试当前轮',
+    approveLabel: '定稿已有方案',
+    showEditModels: true,
+    showApprove: true,
+    showDelete: true,
+    showStop: false,
+  }),
+  paused: Object.freeze({
     cls: 'design-pause-bar',
     info: ({ completedRounds }) => `会话已暂停（已完成 ${completedRounds} 轮）。可更换成员模型或补充指导后再继续讨论。`,
-    controls: ({ hasAnyDraft }) => `
-      <label class="design-inline-field"><span>续跑轮数</span><input type="number" id="design-continue-rounds" min="1" max="50" value="3" /></label>
-      <button type="button" class="subtle-btn" id="design-toggle-edit-models-bar-btn">换模型</button>
-      <button type="button" class="send-btn" id="design-continue-btn">▶ 继续讨论</button>
-      ${hasAnyDraft ? '<button type="button" class="subtle-btn" id="design-finalize-btn">直接定稿交付</button>' : ''}`,
-  },
-]);
+    roundsLabel: '续跑轮数',
+    defaultRounds: (session) => session?.controlProjection?.defaultContinueRounds || 3,
+    continueOp: 'resume',
+    continueLabel: '▶ 继续讨论',
+    approveLabel: '直接定稿交付',
+    showEditModels: true,
+    showApprove: true,
+    showDelete: false,
+    showStop: false,
+  }),
+});
 
-function renderDesignControlBarHtml(session, completedRounds, hasAnyDraft) {
-  const row = DESIGN_CONTROL_BAR_TABLE.find((r) => r.match(session));
-  if (!row) return '';
-  const ctx = { session, completedRounds, hasAnyDraft };
-  return `<div class="${row.cls}"><div class="design-pause-info">${row.info(ctx)}</div><div class="design-pause-controls">${row.controls(ctx)}</div></div>`;
+const DESIGN_MESSAGE_SUBMIT_META = Object.freeze({
+  revise: Object.freeze({
+    action: 'revise',
+    disabled: false,
+    placeholder: '对定稿不满意或有新补充？输入修改意见，将立即重新开启新一轮多模型评审并同步更新方案…',
+    buttonLabel: '继续修改并评审',
+  }),
+  interject: Object.freeze({
+    action: 'interject',
+    disabled: false,
+    placeholder: '随时在群聊中插话指导：补充约束、否定方向或拍板细节（将在下一轮立即生效）…',
+    buttonLabel: '发送指导',
+  }),
+  unavailable: Object.freeze({
+    action: null,
+    disabled: true,
+    placeholder: '当前会话暂无可用的后端提交操作…',
+    buttonLabel: '不可用',
+  }),
+});
+
+export function canEditDesignModels(session) {
+  const canContinue = isOpEnabled(session, 'start') || isOpEnabled(session, 'resume');
+  if (!canContinue) return false;
+  if (typeof session?.controlProjection?.canEditModels === 'boolean') {
+    return session.controlProjection.canEditModels;
+  }
+  return true;
+}
+
+export function resolveDesignMessageSubmitPlan(session) {
+  const canRevise = isOpEnabled(session, 'revise');
+  const canInterject = isOpEnabled(session, 'start') || isOpEnabled(session, 'resume') || isOpEnabled(session, 'stop');
+  const projectedTarget = session?.controlProjection?.messageSubmitTarget;
+  if (projectedTarget === 'revise') {
+    if (!canRevise) return DESIGN_MESSAGE_SUBMIT_META.unavailable;
+    return {
+      ...DESIGN_MESSAGE_SUBMIT_META.revise,
+      rounds: Number(session?.controlProjection?.defaultContinueRounds || 6),
+    };
+  }
+  if (projectedTarget === 'interject') {
+    if (!canInterject) return DESIGN_MESSAGE_SUBMIT_META.unavailable;
+    return DESIGN_MESSAGE_SUBMIT_META.interject;
+  }
+  if (canRevise && !isOpEnabled(session, 'resume')) {
+    return { ...DESIGN_MESSAGE_SUBMIT_META.revise, rounds: 6 };
+  }
+  if (canInterject) {
+    return DESIGN_MESSAGE_SUBMIT_META.interject;
+  }
+  return DESIGN_MESSAGE_SUBMIT_META.unavailable;
+}
+
+function resolveDesignControlBarMode(session) {
+  const hasStart = isOpEnabled(session, 'start');
+  const hasResume = isOpEnabled(session, 'resume');
+  const hasStop = isOpEnabled(session, 'stop');
+  const hasApprove = isOpEnabled(session, 'approve');
+  const hasDelete = isOpEnabled(session, 'delete');
+  if (!hasStart && !hasResume && !hasStop && !hasApprove && !hasDelete) {
+    return null;
+  }
+  const projected = session?.controlProjection?.barMode;
+  if (projected === 'none') return null;
+  if (projected && Object.prototype.hasOwnProperty.call(DESIGN_CONTROL_BAR_META, projected)) {
+    return projected;
+  }
+  if (hasStart) return 'ready';
+  if (hasResume) return 'paused';
+  if (hasStop) return 'running';
+  return null;
+}
+
+export function renderDesignControlBarHtml(session, completedRounds = 0) {
+  const mode = resolveDesignControlBarMode(session);
+  if (!mode) return '';
+  const spec = DESIGN_CONTROL_BAR_META[mode];
+  if (!spec) return '';
+  const controls = [];
+  const continueEnabled = spec.continueOp ? isOpEnabled(session, spec.continueOp) : false;
+  if (continueEnabled && spec.roundsLabel) {
+    const roundsVal = spec.defaultRounds(session);
+    if (Number.isFinite(Number(roundsVal)) && Number(roundsVal) > 0) {
+      controls.push(`<label class="design-inline-field"><span>${esc(spec.roundsLabel)}</span><input type="number" id="design-continue-rounds" min="1" max="50" value="${esc(roundsVal)}" /></label>`);
+    }
+  }
+  if (spec.showEditModels && canEditDesignModels(session)) {
+    controls.push('<button type="button" class="subtle-btn" id="design-toggle-edit-models-bar-btn">换模型</button>');
+  }
+  if (spec.continueOp) {
+    const btn = renderOpButtons(session, [{ op: spec.continueOp, label: spec.continueLabel, cls: 'send-btn', id: 'design-continue-btn' }]);
+    if (btn) controls.push(btn);
+  }
+  if (spec.showStop) {
+    const btn = renderOpButtons(session, [{ op: 'stop', label: '⏹ 立即停止会话', cls: 'design-danger-btn', id: 'design-stop-bar-btn' }]);
+    if (btn) controls.push(btn);
+  }
+  if (spec.showApprove) {
+    const btn = renderOpButtons(session, [{ op: 'approve', label: spec.approveLabel || '直接定稿交付', cls: 'subtle-btn', id: 'design-finalize-btn' }]);
+    if (btn) controls.push(btn);
+  }
+  if (spec.showDelete) {
+    const btn = renderOpButtons(session, [{ op: 'delete', label: '删除会话', cls: 'subtle-btn', id: 'design-delete-bar-btn' }]);
+    if (btn) controls.push(btn);
+  }
+  if (controls.length === 0) return '';
+  return `<div class="${spec.cls}"><div class="design-pause-info">${spec.info({ session, completedRounds })}</div><div class="design-pause-controls">${controls.join('')}</div></div>`;
 }
 
 function renderSessionDetail(session, providers, editingModels, expandedKeys) {
   const activeHolder = session.activeTicketHolderId || null;
   const rounds = session.rounds || [];
-  const hasAnyDraft = rounds.some((r) => r.draftMarkdown?.trim());
   const completedRounds = rounds.filter((r) => isTaskStatus(r, 'completed')).length;
-  const canEditModels = !isDesignRunning(session) && !isDesignStatus(session, 'approved');
+  const canEditModels = canEditDesignModels(session);
+  const submitPlan = resolveDesignMessageSubmitPlan(session);
   const convMap = session.participantConversations || {};
   const latestRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
   const currentAuthorId = latestRound ? latestRound.authorId : (session.participants?.[0]?.id || null);
@@ -553,7 +673,7 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
           ${renderOpButtons(session, [{ op: 'stop', label: '⏹ 停止会话', cls: 'design-danger-btn', id: 'design-stop-btn' }])}
           ${canEditModels ? `<button type="button" class="subtle-btn" id="design-toggle-edit-models-btn">${editingModels ? '收起换模型' : '⚙ 换模型'}</button>` : ''}
           ${renderOpButtons(session, [{ op: 'approve', label: '提前定稿', cls: 'subtle-btn', id: 'design-finalize-top-btn' }])}
-          <button type="button" class="subtle-btn" id="design-delete-btn" title="停止并删除此设计群聊">删除</button>
+          ${renderOpButtons(session, [{ op: 'delete', label: '删除', cls: 'subtle-btn', id: 'design-delete-btn', title: '删除此设计群聊' }])}
         </div>
       </div>
       <div class="design-members-bar">${membersHtml}</div>
@@ -565,12 +685,10 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
       </details>
       ${isApproved
         ? renderApprovedResultView(session, expandedKeys)
-        : `<div class="design-chat-feed">${renderGroupChatFeed(session, expandedKeys)}</div>${renderDesignControlBarHtml(session, completedRounds, hasAnyDraft)}`}
+        : `<div class="design-chat-feed">${renderGroupChatFeed(session, expandedKeys)}</div>${renderDesignControlBarHtml(session, completedRounds)}`}
       <form class="design-interject-form" id="design-interject-form">
-        <textarea id="design-interject-input" rows="2" placeholder="${isApproved
-          ? '对定稿不满意或有新补充？输入修改意见，将立即重新开启新一轮多模型评审并同步更新方案…'
-          : '随时在群聊中插话指导：补充约束、否定方向或拍板细节（将在下一轮立即生效）…'}"></textarea>
-        <button type="submit" class="send-btn">${isApproved ? '继续修改并评审' : '发送指导'}</button>
+        <textarea id="design-interject-input" rows="2" placeholder="${esc(submitPlan.placeholder)}"${submitPlan.disabled ? ' disabled' : ''}></textarea>
+        <button type="submit" class="send-btn"${submitPlan.disabled ? ' disabled' : ''}>${esc(submitPlan.buttonLabel)}</button>
       </form>
     </div>`;
 }
@@ -658,7 +776,10 @@ export async function refreshDesignView() {
 }
 
 export async function renderDesignView(container, proj, navHooks = {}) {
-  const projectId = proj?.id || state.projId || 'global';
+  const scopeProjectId = proj?.id || state.projId || 'global';
+  const projectId = navHooks.listProjectId ?? scopeProjectId;
+  const projectKey = projectId || 'global';
+  const createProjectId = scopeProjectId;
   const projectCwd = proj?.cwd || '';
   let showCreator = false;
   let editingModels = false;
@@ -666,6 +787,10 @@ export async function renderDesignView(container, proj, navHooks = {}) {
   let selectedSeedDocs = [];
   let refBrowser = { open: false, currentDir: projectCwd || '~/.humanagent/designs/seeds', parentDir: '', dirs: [], files: [], loading: false, error: '' };
   let designs = [];
+  let designsError = '';
+  let designTargetError = '';
+  let pendingDesignId = navHooks.designId || '';
+  let statusFilter = navHooks.filter || '';
   let draftParticipants = [];
   let lastRenderedSig = '';
   let inFlightRefresh = false;
@@ -696,26 +821,53 @@ export async function renderDesignView(container, proj, navHooks = {}) {
   const isDesignScopeCurrent = () => (
     container.isConnected
     && state.activePanel === 'design'
-    && (state.projId || 'global') === projectId
+    && (state.projId || 'global') === scopeProjectId
   );
 
   async function loadData(includeProviders = false) {
     const guard = captureNavGuard(state, { activePanel: 'design' });
-    const [listRes, provRes] = await Promise.all([
-      apiClient.listDesigns(projectId).catch(() => ({ designs: [] })),
-      (includeProviders || providers.length === 0) ? apiClient.getProviders().catch(() => ({ pool: [] })) : null,
-    ]);
+    let listRes;
+    let provRes;
+    try {
+      [listRes, provRes] = await Promise.all([
+        apiClient.listDesigns(projectId),
+        (includeProviders || providers.length === 0) ? apiClient.getProviders().catch(() => ({ pool: [] })) : null,
+      ]);
+    } catch (err) {
+      if (!isNavGuardCurrent(state, guard, { checkPanel: true }) || (state.projId || 'global') !== scopeProjectId) return false;
+      designsError = err?.message || String(err);
+      showCreator = false;
+      return true;
+    }
     if (provRes && !provRes.aborted) providers = extractEnabledProviders(provRes);
-    if (listRes?.aborted || !isNavGuardCurrent(state, guard, { checkPanel: true }) || (state.projId || 'global') !== projectId) {
+    if (listRes?.aborted || !isNavGuardCurrent(state, guard, { checkPanel: true }) || (state.projId || 'global') !== scopeProjectId) {
       return false;
     }
+    designsError = '';
     designs = Array.isArray(listRes?.designs) ? listRes.designs : [];
     if (draftParticipants.length < 3) draftParticipants = buildDefaultParticipants(providers);
-    if (!state.activeDesignId && designs.length > 0) state.activeDesignId = designs[0].designId;
-    if (state.activeDesignId && !designs.some((d) => d.designId === state.activeDesignId)) {
-      state.activeDesignId = designs[0]?.designId || null;
+    const visibleDesigns = getVisibleDesigns();
+    if (pendingDesignId) {
+      const requestedDesignId = pendingDesignId;
+      pendingDesignId = '';
+      const requestedDesign = designs.find((d) => (
+        d.designId === requestedDesignId
+        && (!navHooks.projectId || d.projectId === navHooks.projectId)
+      ));
+      state.activeDesignId = requestedDesign?.designId || null;
+      designTargetError = requestedDesign
+        ? ''
+        : `指定设计已不存在${navHooks.projectId ? `：${resolveProjectName(navHooks.projectId)}` : ''}`;
+    } else if (state.activeDesignId && !designs.some((d) => d.designId === state.activeDesignId)) {
+      state.activeDesignId = null;
+      designTargetError = '当前设计已不存在';
+    } else if (statusFilter && !visibleDesigns.some((d) => d.designId === state.activeDesignId)) {
+      state.activeDesignId = visibleDesigns[0]?.designId || null;
+    } else if (!state.activeDesignId && visibleDesigns.length > 0 && !designTargetError) {
+      state.activeDesignId = visibleDesigns[0].designId;
+      designTargetError = '';
     }
-    if (designs.length === 0) showCreator = true;
+    if (designs.length === 0 && !statusFilter && !pendingDesignId && !designTargetError) showCreator = true;
     return true;
   }
 
@@ -724,6 +876,9 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     showCreator,
     editingModels,
     activeDesignId: state.activeDesignId,
+    designsError,
+    designTargetError,
+    statusFilter,
     expandedClamps: Array.from(expandedClampKeys).sort(),
     designs,
     draftParticipants: showCreator ? draftParticipants : null,
@@ -744,32 +899,48 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     const activeSession = designs.find((d) => d.designId === state.activeDesignId) || null;
     const prevMainScroll = designScrollCtrl.bind()?.scrollTop || 0;
     const prevSideScroll = container.querySelector('.design-sidebar')?.scrollTop || 0;
-    const preservedInputs = ['#design-interject-input', '#design-create-title', '#design-create-goal', '#design-create-budget']
-      .map((sel) => [sel, container.querySelector(sel)?.value || '']);
+    const previousShell = container.querySelector('.design-shell');
+    const activeProjectId = activeSession?.projectId || createProjectId;
+    const sameScope = previousShell?.dataset.projectId === projectKey
+      && previousShell?.dataset.scopeProjectId === scopeProjectId;
+    const preserveDetailDraft = sameScope && !showCreator
+      && previousShell?.dataset.activeDesignId === (state.activeDesignId || '')
+      && previousShell?.dataset.activeProjectId === activeProjectId;
+    const preserveCreatorDraft = sameScope && showCreator && previousShell?.dataset.showCreator === 'true';
+    const preservedInputs = [
+      ...(preserveDetailDraft ? ['#design-interject-input'] : []),
+      ...(preserveCreatorDraft ? ['#design-create-title', '#design-create-goal', '#design-create-budget'] : []),
+    ].map((sel) => [sel, container.querySelector(sel)?.value || '']);
     lastRenderedSig = sig;
 
-    const listHtml = designs.map((d) => `
-      <button type="button" class="design-session-item${!showCreator && d.designId === state.activeDesignId ? ' active' : ''}" data-design-id="${esc(d.designId)}">
+    const visibleDesigns = getVisibleDesigns();
+    const listHtml = visibleDesigns.map((d) => `
+      <button type="button" class="design-session-item${!showCreator && d.designId === state.activeDesignId ? ' active' : ''}" data-design-id="${esc(d.designId)}" data-project-id="${esc(d.projectId || '')}">
         <div class="design-session-item-title">${esc(d.title)}</div>
         <div class="design-session-item-meta">
+          ${projectId === '' && d.projectId ? `<span class="board-count-pill">${esc(resolveProjectName(d.projectId))}</span>` : ''}
           ${renderStatusBadge(d.status)}
           <span>${(d.participants || []).length} 模型 · ${(d.rounds || []).length}/${d.roundBudget || 6} 轮</span>
         </div>
       </button>`).join('');
 
     container.innerHTML = `
-      <div class="design-shell" data-project-id="${esc(projectId)}">
+      <div class="design-shell" data-project-id="${esc(projectKey)}" data-scope-project-id="${esc(scopeProjectId)}" data-active-project-id="${esc(activeProjectId)}" data-active-design-id="${esc(state.activeDesignId || '')}" data-show-creator="${showCreator ? 'true' : 'false'}">
         <aside class="design-sidebar">
           <div class="design-sidebar-head">
-            <span>设计群聊 (${designs.length})</span>
+            <span>设计群聊 (${visibleDesigns.length})</span>
+            ${statusFilter ? '<button type="button" class="subtle-btn" data-design-filter-all="1">返回全部</button>' : ''}
             <button type="button" class="send-btn design-new-btn" id="design-new-btn">+ 新建</button>
           </div>
-          <div class="design-session-list">${listHtml || '<div class="muted" style="padding:10px;font-size:12px;">暂无设计会话，点击右上角新建</div>'}</div>
+          ${designsError ? `<div class="sub-card" role="alert">读取 Design 失败：${esc(designsError)} <button type="button" class="subtle-btn" data-retry-design-list="1">重试</button></div>` : ''}
+          <div class="design-session-list">${listHtml || (designsError ? '' : `<div class="muted" style="padding:10px;font-size:12px;">${statusFilter ? '暂无待介入设计' : '暂无设计会话，点击右上角新建'}</div>`)}</div>
         </aside>
         <section class="design-main">
-          ${showCreator || !activeSession
+          ${designsError || designTargetError
+            ? `<div class="sub-card" role="alert">${esc(designsError || designTargetError)}</div>`
+            : showCreator
             ? renderCreatorForm(providers, draftParticipants, selectedSeedDocs, refBrowser, projectCwd)
-            : renderSessionDetail(activeSession, providers, editingModels, expandedClampKeys)}
+            : activeSession ? renderSessionDetail(activeSession, providers, editingModels, expandedClampKeys) : ''}
         </section>
       </div>`;
 
@@ -784,6 +955,10 @@ export async function renderDesignView(container, proj, navHooks = {}) {
 
     const boundScrollEl = designScrollCtrl.bind();
     if (!showCreator && activeSession && boundScrollEl && prevMainScroll > 0) boundScrollEl.scrollTop = prevMainScroll;
+  }
+
+  function getVisibleDesigns() {
+    return statusFilter === 'waiting' ? designs.filter(isDesignWaitingHuman) : designs;
   }
 
   async function submitCreate(autoStart) {
@@ -806,7 +981,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     if (submitBtn) submitBtn.disabled = true;
     if (startBtn) startBtn.disabled = true;
     try {
-      const res = await apiClient.createDesign({ projectId, title: title || null, goal, participants, roundBudget, autoStart, seedDocs: [...selectedSeedDocs] });
+      const res = await apiClient.createDesign({ projectId: createProjectId, title: title || null, goal, participants, roundBudget, autoStart, seedDocs: [...selectedSeedDocs] });
       if (res?.design) {
         state.activeDesignId = res.design.designId;
         showCreator = false;
@@ -836,6 +1011,10 @@ export async function renderDesignView(container, proj, navHooks = {}) {
   function wireEvents(activeSession) {
     bindActionTable(container.querySelector('.design-sidebar'), [
       ['#design-new-btn', async () => {
+        statusFilter = '';
+        designTargetError = '';
+        pendingDesignId = '';
+        state.activeDesignId = null;
         showCreator = true;
         editingModels = false;
         await loadData(true);
@@ -844,8 +1023,18 @@ export async function renderDesignView(container, proj, navHooks = {}) {
       }],
       ['.design-session-item', (btn) => {
         state.activeDesignId = btn.dataset.designId;
+        designTargetError = '';
         showCreator = false;
         editingModels = false;
+        paint(true);
+      }],
+      ['[data-design-filter-all]', () => {
+        statusFilter = '';
+        showCreator = false;
+        paint(true);
+      }],
+      ['[data-retry-design-list]', async () => {
+        await loadData(false);
         paint(true);
       }],
     ]);
@@ -933,7 +1122,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         clampBtn.textContent = isExp ? '收起 ▴' : '展开全文 ▾';
       }],
       ['[data-open-tab]', (el, ev) => { ev.stopPropagation(); void navHooks.openTab?.(el.dataset.openTab); }],
-      ['[data-open-doc]', (el, ev) => { ev.stopPropagation(); void navHooks.openDoc?.(el.dataset.openDoc); }],
+      ['[data-open-doc]', (el, ev) => { ev.stopPropagation(); void navHooks.openDoc?.(el.dataset.openDoc, activeSession); }],
       ['[data-open-trace]', (el, ev) => {
         if (!el.dataset.openTrace) return false;
         ev.stopPropagation();
@@ -970,6 +1159,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
       }],
       ['#design-finalize-btn, #design-finalize-top-btn', async () => { await apiClient.finalizeDesign(activeSession.designId); await reloadAndPaint(); }],
       ['#design-continue-btn', async () => {
+        if (!isOpEnabled(activeSession, 'start') && !isOpEnabled(activeSession, 'resume')) return;
         const roundsInput = container.querySelector('#design-continue-rounds');
         const inputEl = container.querySelector('#design-interject-input');
         editingModels = false;
@@ -1031,10 +1221,12 @@ export async function renderDesignView(container, proj, navHooks = {}) {
 
     container.querySelector('#design-interject-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
+      const submitPlan = resolveDesignMessageSubmitPlan(activeSession);
+      if (submitPlan.disabled || !submitPlan.action) return;
       const inputEl = container.querySelector('#design-interject-input');
       const text = inputEl?.value?.trim() || '';
       if (!text) return;
-      if (isDesignStatus(activeSession, 'approved')) await apiClient.continueDesign(activeSession.designId, 6, text);
+      if (submitPlan.action === 'revise') await apiClient.continueDesign(activeSession.designId, submitPlan.rounds || 6, text);
       else await apiClient.interjectDesign(activeSession.designId, text);
       inputEl.value = '';
       designScrollCtrl.setStick(true);
@@ -1075,7 +1267,13 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     if (isDesignScopeCurrent()) syncElapsedTimers(container);
   }, 1000);
 
-  if (!container.querySelector('.design-shell') || container.querySelector('.design-shell')?.dataset?.projectId !== projectId) {
+  if (
+    navHooks.designId
+    || navHooks.filter
+    || !container.querySelector('.design-shell')
+    || container.querySelector('.design-shell')?.dataset?.projectId !== projectKey
+    || container.querySelector('.design-shell')?.dataset?.scopeProjectId !== scopeProjectId
+  ) {
     container.innerHTML = '<div class="muted" style="padding:16px;">正在加载 Design 会话…</div>';
   }
   const loaded = await loadData(true);

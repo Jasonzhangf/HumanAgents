@@ -52,7 +52,7 @@ function getPinnedWorkspaceSet() {
 }
 
 export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
-  const isProjSel = (state.viewMode === 'project' || (state.viewMode === 'agent' && state.activePanel === 'board')) && state.projId === p.id;
+  const isProjSel = (state.viewMode === 'project' || (state.viewMode === 'agent' && Boolean(state.activePanel))) && state.projId === p.id;
   const isGlobal = scopeType === 'global';
   if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
   const pinnedSet = getPinnedWorkspaceSet();
@@ -145,7 +145,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
             : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
           const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
-          const isAct = state.viewMode === 'agent' && state.activePanel !== 'board' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
+          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
           // Strict Inference-Only Busy Law: consume authoritative status directly from status-selector
           // without local role-specific busy overrides.
           const rtStatus = agentStatus.runtimeStatus;
@@ -544,7 +544,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
               </div>
               <div class="ws-cwd" style="font-size:10px;">${esc(w.cwd)}</div>
               ${(w.projects || []).map((p) => `
-                <div class="proj-node ${isActiveNode && state.projId === p.id && state.activePanel === 'board' ? 'selected-proj' : ''}" style="margin-top:4px;padding:4px 6px;">
+                <div class="proj-node ${isActiveNode && state.projId === p.id && Boolean(state.activePanel) ? 'selected-proj' : ''}" style="margin-top:4px;padding:4px 6px;">
                   <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc((p.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')?.key || p.agents?.[0]?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
                   ${(p.agents || []).map((a) => renderRemoteAgentWithTasks(a, p.id, 'workspace')).join('')}
                 </div>

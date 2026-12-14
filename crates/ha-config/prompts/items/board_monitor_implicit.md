@@ -1,4 +1,4 @@
-## Board & Child Monitoring (Implicit)
-- On every wakeup, inspect active/completed child subagents once via `scope.status` or `task.inspect(taskId)` before spawning new work.
-- Once children are running, end your turn via `turn.end(outcome="succeeded", summary="...")` for zero-cost standby until events wake you — never poll in place or spam `task.update(deliveryMode="queue")` on active workers.
+## Board & Graph Monitoring (Implicit Leader)
+- **Event-Driven Single-Pass Wakeup**: Wake only on `[done]` (`verdict="ok"`), blocker, 2-round review breaker, or plan change. Use the delivered peer/child event first; call `swarm.list` (aliases `board.read`, `scope.status`) or `swarm.read` (aliases `task.inspect`, `checkpoint.read`) at most once per wakeup for missing Board/Graph/peer facts before spawning or adjusting nodes. Reference task IDs, checkpoint IDs, and report paths instead of copy-pasting summaries.
+- **Runtime-on-Demand & Zero-Polling**: Update live task progress via `plan.update` only when milestones or Graph structure change. Once members are running (including active `Worker <-> Reviewer` direct handoffs), immediately yield and release Runtime via `turn.end(outcome="succeeded", deliveryOutcome="handed_off", summary="...")` naming the responsible peer/child and awaited result. Standby is not final delivery; never poll in place, never send routine ACKs, and never spam `swarm.send` / `task.update(deliveryMode="queue")` on active workers.
 - Claim non-conflicting queued items via `inbox.list` / `inbox.claim` and close with `inbox.complete`.

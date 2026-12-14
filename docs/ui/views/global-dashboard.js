@@ -19,6 +19,9 @@ import {
   renderStallBadgeHtml,
 } from '../operators/task-activity.js';
 
+let lastDashboardTasksVersion = null;
+let lastDashboardTasks = null;
+
 export async function renderGlobalDashboardView(containerEl) {
   const alreadyMounted = Boolean(containerEl.querySelector('.global-dashboard-root'));
   if (!alreadyMounted) {
@@ -27,7 +30,11 @@ export async function renderGlobalDashboardView(containerEl) {
   const prevScrollTop = alreadyMounted ? containerEl.scrollTop : 0;
 
   const [dashRes, inboxRes, clusterRes] = await Promise.all([
-    apiClient.getTasks(),
+    apiClient.getTasks({
+      statusGroup: 'active',
+      limit: 60,
+      ...(Number.isFinite(lastDashboardTasksVersion) ? { sinceVersion: lastDashboardTasksVersion } : {}),
+    }),
     apiClient.getApprovalInbox(),
     apiClient.getClusterStatus(),
   ]);
@@ -35,7 +42,15 @@ export async function renderGlobalDashboardView(containerEl) {
 
   if (clusterRes) state.clusterStatus = clusterRes;
   const cluster = clusterRes || state.clusterStatus || null;
-  const allTasks = Array.isArray(dashRes.tasks) ? dashRes.tasks : state.allTasks;
+  if (Array.isArray(dashRes?.tasks)) {
+    lastDashboardTasks = dashRes.tasks;
+  }
+  if (Number.isFinite(Number(dashRes?.tasksVersion))) {
+    lastDashboardTasksVersion = Number(dashRes.tasksVersion);
+  }
+  const allTasks = Array.isArray(dashRes?.tasks)
+    ? dashRes.tasks
+    : (Array.isArray(lastDashboardTasks) ? lastDashboardTasks : state.allTasks);
 
   // Single authoritative status projection (100% consistent with sidebar and backend)
   const snap = computeStatusSnapshot(

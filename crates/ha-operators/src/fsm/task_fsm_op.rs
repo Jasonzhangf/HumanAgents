@@ -16,6 +16,91 @@ use ha_types::{
 use crate::table_rows::{ordered, select};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnEndStandbyRule {
+    outcome: &'static str,
+    has_inflight: bool,
+    requires_manager_acceptance: bool,
+    status: Option<TaskStatus>,
+}
+
+// A successful turn may delegate execution without completing the Task.
+// @table:decisions object=Task module=task-turn-settlement
+const TURN_END_STANDBY_STATUS: &[TurnEndStandbyRule] = &[
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: true, requires_manager_acceptance: false, status: Some(TaskStatus::Waiting) },
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: true, requires_manager_acceptance: true, status: Some(TaskStatus::Waiting) },
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: false, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "succeeded", has_inflight: false, requires_manager_acceptance: true, status: Some(TaskStatus::ReadyForReview) },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: false, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: false, requires_manager_acceptance: true, status: None },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: true, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "failed", has_inflight: true, requires_manager_acceptance: true, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: false, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: false, requires_manager_acceptance: true, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: true, requires_manager_acceptance: false, status: None },
+    TurnEndStandbyRule { outcome: "stopped", has_inflight: true, requires_manager_acceptance: true, status: None },
+];
+
+fn select_turn_end_standby_status(
+    rules: &[TurnEndStandbyRule],
+    outcome: &str,
+    has_inflight: bool,
+    requires_manager_acceptance: bool,
+) -> Result<Option<TaskStatus>, String> {
+    appsdk_table_engine::find_rule(rules, |row| {
+        row.outcome == outcome
+            && row.has_inflight == has_inflight
+            && row.requires_manager_acceptance == requires_manager_acceptance
+    })
+    .map(|rule| rule.and_then(|row| row.status))
+    .map_err(|error| error.to_string())
+}
+
+pub fn evaluate_turn_end_standby(
+    outcome: &str,
+    has_inflight: bool,
+    requires_manager_acceptance: bool,
+) -> Option<TaskStatus> {
+    select_turn_end_standby_status(
+        TURN_END_STANDBY_STATUS,
+        outcome,
+        has_inflight,
+        requires_manager_acceptance,
+    )
+    .expect("turn-end standby decision table must have unique keys")
+}
+
+pub fn task_waits_for_approval(snap: &TaskSnapshot) -> bool {
+    snap.status == TaskStatus::Blocked
+        || (snap.status == TaskStatus::Waiting && snap.pending_approval.is_some())
+}
+
+#[cfg(test)]
+#[test]
+fn turn_settlement_only_successful_delegation_enters_standby() {
+    for outcome in ["succeeded", "failed", "stopped", "rollback"] {
+        for inflight in [false, true] {
+            assert_eq!(evaluate_turn_end_standby(outcome, inflight, false),
+                (outcome == "succeeded" && inflight).then_some(TaskStatus::Waiting));
+            assert_eq!(evaluate_turn_end_standby(outcome, inflight, true),
+                if outcome == "succeeded" && inflight {
+                    Some(TaskStatus::Waiting)
+                } else if outcome == "succeeded" {
+                    Some(TaskStatus::ReadyForReview)
+                } else {
+                    None
+                });
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn turn_end_standby_selector_rejects_ambiguous_rules() {
+    let duplicated = [TURN_END_STANDBY_STATUS[0], TURN_END_STANDBY_STATUS[0]];
+    assert!(select_turn_end_standby_status(&duplicated, "succeeded", true, false).is_err());
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskLifecycleState {
@@ -72,6 +157,117 @@ pub struct TaskOpContext {
     pub engineering_delivery_blocked_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskOperationCondition {
+    EngineeringDeliveryBlocked,
+    CallerIsManager,
+    AgentIssuedToNonManager,
+    HasLiveSubtasks,
+    WaitingOnTimer,
+    AuditorSubtask,
+    Paused,
+    WaitingForHumanApproval,
+    AskUserForbidden,
+    AskUserSystemDiagnostic,
+    ApprovalResolutionForbidden,
+    MissingPendingApproval,
+    NotWaitingForHumanReply,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TaskOperationOutcome {
+    Allow,
+    Deny(&'static str),
+    DenySystemDiagnostic,
+    DenyEngineeringDelivery,
+    DenyApprovalResolution,
+}
+
+struct TaskOperationGuardRow {
+    op: TaskOp,
+    condition: TaskOperationCondition,
+    outcome: TaskOperationOutcome,
+}
+
+// @table:decisions object=TaskOperationContext module=task-lifecycle
+const TASK_OPERATION_GUARDS: &[TaskOperationGuardRow] = &[
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::EngineeringDeliveryBlocked,
+        outcome: TaskOperationOutcome::DenyEngineeringDelivery,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::CallerIsManager,
+        outcome: TaskOperationOutcome::Allow,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::AgentIssuedToNonManager,
+        outcome: TaskOperationOutcome::Deny("由上级 Agent 派发的任务应交回派发者验收关闭"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Close,
+        condition: TaskOperationCondition::HasLiveSubtasks,
+        outcome: TaskOperationOutcome::Deny("仍有运行中的子任务尚未收口"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::InspectStall,
+        condition: TaskOperationCondition::WaitingOnTimer,
+        outcome: TaskOperationOutcome::Deny("任务正在等待定时唤醒，非卡滞"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Audit,
+        condition: TaskOperationCondition::AuditorSubtask,
+        outcome: TaskOperationOutcome::Deny("审计子任务自身不重复发起独立 Review"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Enqueue,
+        condition: TaskOperationCondition::Paused,
+        outcome: TaskOperationOutcome::Deny("所属项目或 Agent 已暂停推理，禁止入队"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::Enqueue,
+        condition: TaskOperationCondition::WaitingForHumanApproval,
+        outcome: TaskOperationOutcome::Deny("任务正在等待人类确认，禁止自动入队"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::StartExecution,
+        condition: TaskOperationCondition::Paused,
+        outcome: TaskOperationOutcome::Deny("所属项目或 Agent 已暂停推理，禁止启动执行"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::AskUser,
+        condition: TaskOperationCondition::AskUserForbidden,
+        outcome: TaskOperationOutcome::Deny("角色边界红线：非显式 Agent（隐式/记忆/审计 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::AskUser,
+        condition: TaskOperationCondition::AskUserSystemDiagnostic,
+        outcome: TaskOperationOutcome::DenySystemDiagnostic,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::ApproveApproval,
+        condition: TaskOperationCondition::ApprovalResolutionForbidden,
+        outcome: TaskOperationOutcome::DenyApprovalResolution,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::RejectApproval,
+        condition: TaskOperationCondition::ApprovalResolutionForbidden,
+        outcome: TaskOperationOutcome::DenyApprovalResolution,
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::EscalateApproval,
+        condition: TaskOperationCondition::MissingPendingApproval,
+        outcome: TaskOperationOutcome::Deny("当前任务不存在待处理的审批请求，框架拒绝凭空补造审批"),
+    },
+    TaskOperationGuardRow {
+        op: TaskOp::AcceptHumanReply,
+        condition: TaskOperationCondition::NotWaitingForHumanReply,
+        outcome: TaskOperationOutcome::Deny("当前任务未在等待人类回复"),
+    },
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskTransitionPlan {
     pub op: TaskOp,
@@ -114,7 +310,7 @@ const AUTOMATIC_WAKE: &[WakeRule] = &[
     // This edge is private to a pending wake with evidence, never to manual Reopen.
     WakeRule {
         from: TaskLifecycleState::ClosedSucceeded,
-        accepts: |w| matches!(w, AutomaticWake::Pending { shared, unread } if shared || unread),
+        accepts: |w| matches!(w, AutomaticWake::Pending { unread: true, .. }),
         op: TaskOp::Reopen,
         transitions: &[TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Reopen, TaskLifecycleState::Queued)],
     },
@@ -684,6 +880,254 @@ pub fn evaluate_task_stage_update(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagerHandoffOp {
+    Accept,
+    Reject,
+}
+
+impl ManagerHandoffOp {
+    pub const fn decision_event_kind(self) -> &'static str {
+        match self {
+            Self::Accept => "task.accepted",
+            Self::Reject => "task.rejected",
+        }
+    }
+
+    pub const fn opposite_event_kind(self) -> &'static str {
+        match self {
+            Self::Accept => "task.rejected",
+            Self::Reject => "task.accepted",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Accept => "accepted",
+            Self::Reject => "rejected",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorManagerDecisionState {
+    None,
+    SameDecision,
+    OppositeDecision,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagerHandoffDenyReason {
+    NotPersistedManager,
+    OppositeDecisionRecorded,
+    StaleOrNotReadyForReview,
+    MissingRejectionReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagerHandoffVerdict {
+    /// Persist `task.accepted` via ownerEpoch CAS and release eligible dependents once.
+    AcceptAndWakeDependents,
+    /// Persist `task.rejected` via ownerEpoch CAS with `nextDeliveryVersion = version + 1` and enqueue for repair.
+    RejectAndRequeueWithVersionBump,
+    /// Idempotent replay with zero journal writes and zero duplicate wakes.
+    ReplayIdempotentNoop,
+    /// Crash-gap recovery replay for `task.accepted`: zero task-journal writes, wake unreleased dependents once.
+    ReplayWakeDependents,
+    /// Crash-gap recovery replay for `task.rejected`: enqueue task when no `task.queued`/`task.started` followed the rejection.
+    ReplayRequeueRejected,
+    /// Explicit refusal with zero writes.
+    Deny(ManagerHandoffDenyReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagerHandoffFacts {
+    pub op: ManagerHandoffOp,
+    pub is_persisted_manager: bool,
+    pub prior_decision: PriorManagerDecisionState,
+    pub current_delivery_matches: bool,
+    pub has_non_empty_reason: bool,
+    pub accept_replay_has_unreleased_dependents: bool,
+    pub reject_replay_needs_crash_gap_requeue: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagerHandoffRule {
+    pub op: Option<ManagerHandoffOp>,
+    pub is_persisted_manager: bool,
+    pub prior_decision: Option<PriorManagerDecisionState>,
+    pub current_delivery_matches: Option<bool>,
+    pub has_non_empty_reason: Option<bool>,
+    pub accept_replay_has_unreleased_dependents: Option<bool>,
+    pub reject_replay_needs_crash_gap_requeue: Option<bool>,
+    pub verdict: ManagerHandoffVerdict,
+}
+
+// @table:decisions object=ManagerHandoffDecision module=task_fsm_op
+pub const MANAGER_HANDOFF_DECISION_TABLE: &[ManagerHandoffRule] = &[
+    ManagerHandoffRule {
+        op: None,
+        is_persisted_manager: false,
+        prior_decision: None,
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::Deny(ManagerHandoffDenyReason::NotPersistedManager),
+    },
+    ManagerHandoffRule {
+        op: None,
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::OppositeDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::Deny(ManagerHandoffDenyReason::OppositeDecisionRecorded),
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Accept),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::SameDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: Some(true),
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::ReplayWakeDependents,
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Accept),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::SameDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: Some(false),
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::ReplayIdempotentNoop,
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Reject),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::SameDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: Some(true),
+        verdict: ManagerHandoffVerdict::ReplayRequeueRejected,
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Reject),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::SameDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: Some(false),
+        verdict: ManagerHandoffVerdict::ReplayIdempotentNoop,
+    },
+    ManagerHandoffRule {
+        op: None,
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::None),
+        current_delivery_matches: Some(false),
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::Deny(ManagerHandoffDenyReason::StaleOrNotReadyForReview),
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Accept),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::None),
+        current_delivery_matches: Some(true),
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::AcceptAndWakeDependents,
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Reject),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::None),
+        current_delivery_matches: Some(true),
+        has_non_empty_reason: Some(false),
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::Deny(ManagerHandoffDenyReason::MissingRejectionReason),
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Reject),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::None),
+        current_delivery_matches: Some(true),
+        has_non_empty_reason: Some(true),
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::RejectAndRequeueWithVersionBump,
+    },
+];
+
+fn opt_matches<T: Copy + Eq>(rule: Option<T>, actual: T) -> bool {
+    rule.map_or(true, |expected| expected == actual)
+}
+
+/// Evaluates Manager `task.accept` / `task.reject` handoff facts strictly through
+/// `appsdk_table_engine::find_rule` (unique mode). Rule ambiguity or missing rules fail closed
+/// explicitly without falling back to a default verdict.
+pub fn evaluate_manager_handoff_decision_with_rules(
+    facts: ManagerHandoffFacts,
+    rules: &[ManagerHandoffRule],
+) -> Result<ManagerHandoffVerdict, String> {
+    let row = appsdk_table_engine::find_rule(rules, |rule| {
+        opt_matches(rule.op, facts.op)
+            && rule.is_persisted_manager == facts.is_persisted_manager
+            && opt_matches(rule.prior_decision, facts.prior_decision)
+            && opt_matches(
+                rule.current_delivery_matches,
+                facts.current_delivery_matches,
+            )
+            && opt_matches(rule.has_non_empty_reason, facts.has_non_empty_reason)
+            && opt_matches(
+                rule.accept_replay_has_unreleased_dependents,
+                facts.accept_replay_has_unreleased_dependents,
+            )
+            && opt_matches(
+                rule.reject_replay_needs_crash_gap_requeue,
+                facts.reject_replay_needs_crash_gap_requeue,
+            )
+    })
+    .map_err(|code| format!("MANAGER_HANDOFF_DECISION_TABLE rule conflict: {code}"))?
+    .ok_or_else(|| "MANAGER_HANDOFF_DECISION_TABLE has no matching rule (TABLE_NO_MATCH)".to_string())?;
+    Ok(row.verdict)
+}
+
+pub fn evaluate_manager_handoff_decision(
+    facts: ManagerHandoffFacts,
+) -> Result<ManagerHandoffVerdict, String> {
+    evaluate_manager_handoff_decision_with_rules(facts, MANAGER_HANDOFF_DECISION_TABLE)
+}
+
+pub fn format_manager_handoff_deny_message(
+    reason: ManagerHandoffDenyReason,
+    task_id: &str,
+) -> String {
+    match reason {
+        ManagerHandoffDenyReason::NotPersistedManager => {
+            format!("only the persisted task manager may decide task {task_id}")
+        }
+        ManagerHandoffDenyReason::OppositeDecisionRecorded => {
+            "the submitted delivery already has the opposite Manager decision".into()
+        }
+        ManagerHandoffDenyReason::StaleOrNotReadyForReview => {
+            "deliveryEventId or deliveryVersion is stale, or the task has no submitted delivery"
+                .into()
+        }
+        ManagerHandoffDenyReason::MissingRejectionReason => {
+            "reason is required for task.reject".into()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,6 +1280,57 @@ mod tests {
             &enabled_task_operations(&rfr, &unreviewed_ctx),
             TaskOp::Close
         ));
+        assert_eq!(
+            enabled_task_operations(&rfr, &unreviewed_ctx)
+                .into_iter()
+                .find(|op| op.op == TaskOp::Close)
+                .and_then(|op| op.reason),
+            Some("缺失独立 .md ReviewReceipt".into())
+        );
+
+        let delegated = TaskOpContext {
+            is_agent_issued: true,
+            has_live_subtasks: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            enabled_task_operations(&rfr, &delegated)
+                .into_iter()
+                .find(|op| op.op == TaskOp::Close)
+                .and_then(|op| op.reason),
+            Some("由上级 Agent 派发的任务应交回派发者验收关闭".into())
+        );
+        let manager = TaskOpContext {
+            caller_role: Some(ConsoleAgentRole::Explicit),
+            has_live_subtasks: true,
+            ..Default::default()
+        };
+        assert!(is_task_op_enabled(
+            &enabled_task_operations(&rfr, &manager),
+            TaskOp::Close
+        ));
+    }
+
+    #[test]
+    fn pending_wake_reopens_closed_success_only_for_unread_input_and_keeps_idle_yielded() {
+        let closed = mk_snap(TaskStatus::Succeeded, Some(TaskStage::Closed));
+        assert_eq!(classify_task_lifecycle_state(&closed), TaskLifecycleState::ClosedSucceeded);
+        assert!(pending_wake_plan(&closed, true, false, false).unwrap().is_none());
+
+        let with_unread_input = pending_wake_plan(&closed, true, true, false)
+            .unwrap()
+            .expect("unread input must reopen a closed shared main session");
+        assert_eq!(with_unread_input.op, TaskOp::Reopen);
+        assert_eq!(with_unread_input.next_status, TaskStatus::Queued);
+        assert!(pending_wake_plan(&closed, false, true, false).unwrap().is_some());
+
+        let yielded = mk_snap(TaskStatus::Succeeded, Some(TaskStage::Executing));
+        assert_eq!(classify_task_lifecycle_state(&yielded), TaskLifecycleState::IdleYielded);
+        let yielded_wake = pending_wake_plan(&yielded, false, false, false)
+            .unwrap()
+            .expect("IdleYielded keeps its existing pending-wake reopen behavior");
+        assert_eq!(yielded_wake.op, TaskOp::Reopen);
+        assert_eq!(yielded_wake.next_status, TaskStatus::Queued);
     }
 
     #[test]
@@ -926,5 +1421,98 @@ mod tests {
             let err = resolve_and_validate_execution_lease(&denied).unwrap_err();
             assert!(err.contains("租约写域一致性拒绝"), "unexpected error: {err}");
         }
+    }
+
+    #[test]
+    fn manager_handoff_decision_table_covers_every_fact_combination_uniquely() {
+        for op in [ManagerHandoffOp::Accept, ManagerHandoffOp::Reject] {
+            for is_persisted_manager in [false, true] {
+                for prior_decision in [
+                    PriorManagerDecisionState::None,
+                    PriorManagerDecisionState::SameDecision,
+                    PriorManagerDecisionState::OppositeDecision,
+                ] {
+                    for current_delivery_matches in [false, true] {
+                        for has_non_empty_reason in [false, true] {
+                            for accept_replay_has_unreleased_dependents in [false, true] {
+                                for reject_replay_needs_crash_gap_requeue in [false, true] {
+                                    let facts = ManagerHandoffFacts {
+                                        op,
+                                        is_persisted_manager,
+                                        prior_decision,
+                                        current_delivery_matches,
+                                        has_non_empty_reason,
+                                        accept_replay_has_unreleased_dependents,
+                                        reject_replay_needs_crash_gap_requeue,
+                                    };
+                                    let verdict = evaluate_manager_handoff_decision(facts)
+                                        .unwrap_or_else(|e| {
+                                            panic!("facts {facts:?} failed table lookup: {e}")
+                                        });
+                                    if !is_persisted_manager {
+                                        assert_eq!(
+                                            verdict,
+                                            ManagerHandoffVerdict::Deny(
+                                                ManagerHandoffDenyReason::NotPersistedManager
+                                            )
+                                        );
+                                    } else if prior_decision
+                                        == PriorManagerDecisionState::OppositeDecision
+                                    {
+                                        assert_eq!(
+                                            verdict,
+                                            ManagerHandoffVerdict::Deny(
+                                                ManagerHandoffDenyReason::OppositeDecisionRecorded
+                                            )
+                                        );
+                                    } else if prior_decision == PriorManagerDecisionState::None
+                                        && !current_delivery_matches
+                                    {
+                                        assert_eq!(
+                                            verdict,
+                                            ManagerHandoffVerdict::Deny(
+                                                ManagerHandoffDenyReason::StaleOrNotReadyForReview
+                                            )
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn manager_handoff_decision_table_rejects_conflicting_rules_explicitly() {
+        let mut conflicting = MANAGER_HANDOFF_DECISION_TABLE.to_vec();
+        conflicting.push(ManagerHandoffRule {
+            op: Some(ManagerHandoffOp::Accept),
+            is_persisted_manager: true,
+            prior_decision: Some(PriorManagerDecisionState::None),
+            current_delivery_matches: Some(true),
+            has_non_empty_reason: None,
+            accept_replay_has_unreleased_dependents: None,
+            reject_replay_needs_crash_gap_requeue: None,
+            verdict: ManagerHandoffVerdict::ReplayIdempotentNoop,
+        });
+        let err = evaluate_manager_handoff_decision_with_rules(
+            ManagerHandoffFacts {
+                op: ManagerHandoffOp::Accept,
+                is_persisted_manager: true,
+                prior_decision: PriorManagerDecisionState::None,
+                current_delivery_matches: true,
+                has_non_empty_reason: false,
+                accept_replay_has_unreleased_dependents: false,
+                reject_replay_needs_crash_gap_requeue: false,
+            },
+            &conflicting,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("TABLE_RULE_AMBIGUOUS"),
+            "conflicting Manager handoff rules must fail closed with TABLE_RULE_AMBIGUOUS: {err}"
+        );
     }
 }

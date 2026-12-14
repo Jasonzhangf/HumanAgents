@@ -50,36 +50,45 @@ impl KernelRuntime {
     /// List all blocked/waiting tasks awaiting approval or feedback visible to `agent_key`
     /// (including tasks initiated by `agent_key` even if delegated to a child agent/project).
     pub fn list_pending_approvals_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
-        let all = self.list_tasks(None);
         let key = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
         let is_ceo = ha_types::is_ceo_agent(key);
         let proj_prefix = ha_types::project_id_from_agent_key(key);
-        all.into_iter()
-            .filter(|t| t.snapshot.subagent_role != Some(ha_types::SubagentRole::Reviewer))
-            .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
-            .filter(|t| {
-                if is_ceo {
-                    return true;
-                }
-                if let Some(ap) = t.snapshot.pending_approval.as_ref() {
-                    if ap.origin_initiator == key
-                        || ap.current_approver == key
-                        || ap.escalation_chain.iter().any(|layer| layer == key)
-                    {
+        let is_explicit = ha_types::ConsoleAgentRole::from_agent_key(key)
+            == ha_types::ConsoleAgentRole::Explicit
+            && !proj_prefix.is_empty();
+        let snaps: Vec<TaskSnapshot> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && t.subagent_role != Some(ha_types::SubagentRole::Reviewer))
+                .filter(|t| matches!(Self::effective_task_status_in_state(&st, t), TaskStatus::Blocked | TaskStatus::Waiting))
+                .filter(|t| {
+                    if is_ceo {
                         return true;
                     }
-                }
-                if ha_types::ConsoleAgentRole::from_agent_key(key)
-                    == ha_types::ConsoleAgentRole::Explicit
-                    && !proj_prefix.is_empty()
-                {
-                    return self.task_belongs_to_project(&t.snapshot, proj_prefix);
-                }
-                t.snapshot.agent_key.as_deref() == Some(key)
-                    || t.snapshot.current_owner.as_deref() == Some(key)
-                    || t.snapshot.creator_id.as_deref() == Some(key)
-            })
-            .collect()
+                    if let Some(ap) = t.pending_approval.as_ref() {
+                        if ap.origin_initiator == key
+                            || ap.current_approver == key
+                            || ap.escalation_chain.iter().any(|layer| layer == key)
+                        {
+                            return true;
+                        }
+                    }
+                    if is_explicit {
+                        return t.project_id.as_deref() == Some(proj_prefix)
+                            || t.agent_key.as_deref().is_some_and(|k| k.starts_with(proj_prefix))
+                            || t.current_owner.as_deref().is_some_and(|k| k.starts_with(proj_prefix));
+                    }
+                    t.agent_key.as_deref() == Some(key)
+                        || t.current_owner.as_deref() == Some(key)
+                        || t.creator_id.as_deref() == Some(key)
+                })
+                .cloned()
+                .collect()
+        };
+        let mut out = self.project_tasks_batch(snaps);
+        out.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
+        out
     }
 
     /// Single canonical predicate: whether a task genuinely requires HUMAN approval/decision.
@@ -125,11 +134,26 @@ impl KernelRuntime {
     /// canonical root Ticket (deduplicating cross-project CEO + project restart escalations
     /// for the same Ticket) and clearly shows who issued the Ticket (`issuedBy`).
     pub(crate) fn list_approval_inbox(&self) -> Value {
-        let pending_tasks: Vec<ProjectedTask> = self
-            .list_tasks(None)
-            .into_iter()
-            .filter(|t| Self::is_human_approval_required(&t.snapshot))
-            .collect();
+        let pending_snaps: Vec<TaskSnapshot> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter_map(|t| {
+                    if t.archived {
+                        return None;
+                    }
+                    let eff = Self::effective_task_status_in_state(&st, t);
+                    if !matches!(eff, TaskStatus::Blocked | TaskStatus::Waiting) {
+                        return None;
+                    }
+                    let mut cloned = t.clone();
+                    cloned.status = eff;
+                    Self::is_human_approval_required(&cloned).then_some(cloned)
+                })
+                .collect()
+        };
+        let mut pending_tasks = self.project_tasks_batch(pending_snaps);
+        pending_tasks.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
 
         // Prefer human-readable Workspace name (e.g. `routecodex`, `humanagent`, `全局总控处理中心`)
         // over truncated auto-generated project titles or raw `proj--...` IDs.

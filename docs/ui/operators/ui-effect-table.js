@@ -30,7 +30,13 @@ export const UI_EFFECT_TABLE = Object.freeze({
   'chat.send': Object.freeze({
     post: 'refresh_all',
     swallowError: false,
-    run: (p) => apiClient.sendChat(p),
+    run: async (p) => {
+      const res = await apiClient.sendChat(p);
+      if (res?.decision?.kind === 'slash_command') {
+        apiClient.invalidateChatCache?.(p.agentKey);
+      }
+      return res;
+    },
   }),
   'chat.queue_delete': Object.freeze({
     post: 'refresh_all',
@@ -55,17 +61,31 @@ export const UI_EFFECT_TABLE = Object.freeze({
   'session.rerun': Object.freeze({
     post: 'refresh_all',
     swallowError: false,
-    run: (p) => apiClient.rerunSession(p.agentKey, p.seq, p.input),
+    run: async (p) => {
+      const res = await apiClient.rerunSession(p.agentKey, p.seq, p.input, p.providerId || '', p.images || []);
+      apiClient.invalidateChatCache(p.agentKey);
+      return res;
+    },
   }),
   'session.remove_seq': Object.freeze({
     post: 'refresh_all',
     swallowError: false,
-    run: (p) => apiClient.removeSessionSeq(p.agentKey, p.seq),
+    run: async (p) => {
+      apiClient.invalidateChatCache(p.agentKey);
+      const res = await apiClient.removeSessionSeq(p.agentKey, p.seq);
+      apiClient.invalidateChatCache(p.agentKey);
+      return res;
+    },
   }),
   'session.fork_seq': Object.freeze({
     post: 'refresh_all',
     swallowError: false,
-    run: (p) => apiClient.forkSessionSeq(p.agentKey, p.seq),
+    run: async (p) => {
+      apiClient.invalidateChatCache(p.agentKey);
+      const res = await apiClient.forkSessionSeq(p.agentKey, p.seq);
+      apiClient.invalidateChatCache(p.agentKey);
+      return res;
+    },
   }),
   'runtime.set_mode': Object.freeze({
     post: 'refresh_all',
@@ -100,6 +120,25 @@ export const UI_EFFECT_TABLE = Object.freeze({
     post: 'refresh_all',
     swallowError: false,
     run: (p) => apiClient.removeCheckpoint(p.taskId, p.checkpointId),
+  }),
+  'task.switch_model': Object.freeze({
+    post: 'refresh_all',
+    swallowError: false,
+    run: (p) => apiClient.switchTaskModel(p.taskId, {
+      ...(p.providerId ? { providerId: p.providerId } : {}),
+      ...(p.model ? { model: p.model } : {}),
+      ...(p.reason ? { reason: p.reason } : {}),
+      ...(p.resume !== undefined ? { resume: Boolean(p.resume) } : {}),
+    }),
+  }),
+  'project.swarm_post': Object.freeze({
+    post: 'refresh_all',
+    swallowError: false,
+    run: (p) => apiClient.postProjectSwarmBoard(p.projectId, {
+      ...(p.rootTaskId ? { rootTaskId: p.rootTaskId } : {}),
+      text: p.text,
+      ...(Array.isArray(p.mentions) && p.mentions.length > 0 ? { mentions: p.mentions } : {}),
+    }),
   }),
   'system.open_file': Object.freeze({
     post: 'none',

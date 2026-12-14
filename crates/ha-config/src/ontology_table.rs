@@ -4,6 +4,7 @@
 //! introspection, and deterministic zero-drift generation of `.tables/{objects,relations,events,resources}.md`.
 
 use serde_json::{json, Value};
+use routecodex_v3_fsm::{select, try_select};
 
 #[derive(Debug, Clone, Copy)]
 pub struct OntologyObjectRow {
@@ -192,6 +193,8 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("system.boot_recovery", "boot", "KernelRuntime", "BootRecoveryPlanner", "ResumeOrWake", "once_per_boot", "mark_stopped", false, None, "crates/ha-runtime/src/lib.rs"),
     ev("task.created", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/create.rs"),
     ev("task.updated", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
+    ev("task.model_switched", "sse", "SwarmBoard", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/swarm_board.rs"),
+    ev("swarm.board_message", "sse", "SwarmBoard", "WebUI", "RefreshSwarmBoard", "seq", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/swarm_board.rs"),
     ev("task.started", "sse", "TurnLoop", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/turn_loop/mod.rs"),
     ev("task.resumed", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
     ev("task.reopened", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
@@ -223,6 +226,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("memory.reconcile.completed", "sse", "MemoryReconciler", "WebUI", "RefreshMemory", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/memory/reconcile.rs"),
     ev("memory.reconcile.resolved", "sse", "MemoryReconciler", "WebUI", "RefreshMemory", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/memory/reconcile.rs"),
     ev("chat.message", "sse", "ChatProjection", "WebUI", "AppendChat", "seq", "sse_reconnect", false, Some("refresh_chat"), "crates/ha-runtime/src/projection.rs"),
+    ev("intake.updated", "sse", "IntakeRouter", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/intake.rs"),
     ev("chat.queue.updated", "sse", "WorkspaceSync", "WebUI", "RefreshChatQueue", "none", "sse_reconnect", false, Some("refresh_chat_queue"), "crates/ha-runtime/src/workspace/sync.rs"),
     ev("comm.message", "sse", "WorkspaceSync", "WebUI", "AppendComm", "none", "sse_reconnect", false, Some("refresh_chat"), "crates/ha-runtime/src/workspace/sync.rs"),
     ev("workspace.updated", "sse", "WorkspaceSync", "WebUI", "RefreshWorkspaces", "none", "sse_reconnect", false, Some("refresh_workspaces"), "crates/ha-runtime/src/workspace/sync.rs"),
@@ -339,7 +343,15 @@ pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
 
 #[inline]
 pub fn lookup_runtime_event(wire_name: &str) -> Option<&'static RuntimeEventRow> {
-    RUNTIME_EVENTS_TABLE.iter().find(|r| r.event == wire_name)
+    select_runtime_event(RUNTIME_EVENTS_TABLE, wire_name)
+        .expect("RUNTIME_EVENTS_TABLE must not contain ambiguous event keys")
+}
+
+fn select_runtime_event<'a>(
+    rows: &'a [RuntimeEventRow],
+    wire_name: &str,
+) -> Result<Option<&'a RuntimeEventRow>, &'static str> {
+    try_select(rows, |r| r.event == wire_name)
 }
 
 #[inline]
@@ -360,9 +372,7 @@ pub static RUNTIME_WINDOW_EVENTS_TABLE: &[(&str, &str)] = &[
 
 #[inline]
 pub fn lookup_runtime_window_event(wire_name: &str) -> Option<&'static str> {
-    RUNTIME_WINDOW_EVENTS_TABLE
-        .iter()
-        .find(|(ev_name, _)| *ev_name == wire_name)
+    select(RUNTIME_WINDOW_EVENTS_TABLE, |(ev_name, _)| *ev_name == wire_name)
         .map(|(_, win_ev)| *win_ev)
 }
 
@@ -388,6 +398,21 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn ambiguous_runtime_event_match_is_rejected() {
+        let row = RUNTIME_EVENTS_TABLE[0];
+        let duplicate_rows = [row, row];
+
+        assert!(matches!(
+            select_runtime_event(&duplicate_rows, row.event),
+            Err("TABLE_RULE_AMBIGUOUS")
+        ));
+        assert!(matches!(
+            select_runtime_event(&[row], "__missing_event__"),
+            Ok(None)
+        ));
+    }
 
     fn render_objects_markdown() -> String {
         let mut out = String::from(

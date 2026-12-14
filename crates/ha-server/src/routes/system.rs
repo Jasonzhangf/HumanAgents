@@ -11,10 +11,11 @@ use super::api::compact_projected_task;
 pub async fn health(State(st): State<AppState>) -> Json<Value> {
     let cluster = st.runtime.cluster_status();
     let node = crate::daemon::read_node_identity(st.runtime.data_root());
+    let task_count = st.runtime.non_archived_task_count();
     Json(json!({
         "ok": true,
         "engine": "rust",
-        "tasks": st.runtime.list_tasks(None).len(),
+        "tasks": task_count,
         "nodeId": node.as_ref().map(|n| n.node_id.clone()).unwrap_or(cluster.local_node_id),
         "role": cluster.role,
         "leaseEpoch": cluster.lease_epoch,
@@ -134,14 +135,19 @@ pub async fn get_usage_stats(
 }
 
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
-    let mut v = st.runtime.runtime_status();
-    let projection = st.runtime.authoritative_status_projection();
-    if let Some(obj) = v.as_object_mut() {
-        obj.remove("tasks");
-        obj.insert("tasksVersion".into(), json!(projection.tasks_version));
-        obj.insert("projection".into(), json!(projection));
-    }
-    Json(v)
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let body = tokio::task::spawn_blocking(move || {
+        let mut v = rt.runtime_status_without_tasks();
+        let projection = rt.authoritative_status_projection();
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("tasksVersion".into(), json!(projection.tasks_version));
+            obj.insert("projection".into(), json!(projection));
+        }
+        v
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "liveness projection failed" }));
+    Json(body)
 }
 
 #[derive(Deserialize, Default)]
@@ -171,26 +177,17 @@ pub async fn get_state_snapshot(
     let rt = std::sync::Arc::clone(&st.runtime);
     let active_limit = q.active_limit.unwrap_or(150).clamp(1, 500);
     let body = tokio::task::spawn_blocking(move || {
-        use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
         let projection = rt.authoritative_status_projection();
-        let active_tasks: Vec<Value> = rt
-            .list_tasks(None)
-            .into_iter()
-            .filter(|pt| {
-                !matches!(
-                    classify_board_lane(&pt.snapshot),
-                    BoardLane::Completed | BoardLane::Archived
-                )
-            })
-            .take(active_limit)
-            .map(compact_projected_task)
-            .collect();
+        let (sliced, _, _) = rt.list_tasks_sliced(None, Some("active"), 0, Some(active_limit));
+        let active_tasks: Vec<Value> = sliced.into_iter().map(compact_projected_task).collect();
+        let active_intakes = rt.active_intakes_list();
         json!({
             "ok": true,
             "unchanged": false,
             "tasksVersion": projection.tasks_version,
             "projection": projection,
             "activeTasks": active_tasks,
+            "activeIntakes": active_intakes,
         })
     })
     .await
@@ -212,45 +209,103 @@ pub async fn runtime_status(
     State(st): State<AppState>,
     Query(q): Query<RuntimeStatusQuery>,
 ) -> Json<Value> {
-    use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
-    let mut v = st.runtime.runtime_status();
     let include_tasks = q.include_tasks.unwrap_or(true);
-    let tasks_version = st.runtime.tasks_version();
-    if let Some(obj) = v.as_object_mut() {
-        obj.insert("tasksVersion".into(), json!(tasks_version));
-        if include_tasks {
-            let group = q.status_group.as_deref().map(|s| s.trim().to_ascii_lowercase());
-            let offset = q.offset.unwrap_or(0);
-            let filtered: Vec<_> = st
-                .runtime
-                .list_tasks(None)
-                .into_iter()
-                .filter(|pt| match group.as_deref() {
-                    Some("active") => !matches!(
-                        classify_board_lane(&pt.snapshot),
-                        BoardLane::Completed | BoardLane::Archived
-                    ),
-                    Some("completed") => {
-                        matches!(classify_board_lane(&pt.snapshot), BoardLane::Completed)
-                    }
-                    _ => true,
-                })
-                .collect();
-            let total = filtered.len();
-            let iter = filtered.into_iter().skip(offset);
-            let compact: Vec<Value> = match q.limit {
-                Some(lim) => iter.take(lim).map(compact_projected_task).collect(),
-                None => iter.map(compact_projected_task).collect(),
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let status_group = q.status_group;
+    let offset = q.offset.unwrap_or(0);
+    let limit = q.limit;
+    let body = tokio::task::spawn_blocking(move || {
+        let mut v = rt.runtime_status_without_tasks();
+        let tasks_version = rt.tasks_version();
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("tasksVersion".into(), json!(tasks_version));
+            if include_tasks {
+                let (sliced, total, has_more) =
+                    rt.list_tasks_sliced(None, status_group.as_deref(), offset, limit);
+                let compact: Vec<Value> = sliced.into_iter().map(compact_projected_task).collect();
+                obj.insert("tasks".into(), Value::Array(compact));
+                obj.insert("tasksTotal".into(), json!(total));
+                obj.insert("tasksHasMore".into(), json!(has_more));
+            } else {
+                obj.remove("tasks");
+            }
+        }
+        v
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "runtime status failed" }));
+    Json(body)
+}
+
+fn export_role_visibility_schema_json() -> Value {
+    use ha_types::ConsoleAgentRole;
+    let roles = [
+        ("ceo", ConsoleAgentRole::Ceo),
+        ("explicit", ConsoleAgentRole::Explicit),
+        ("implicit", ConsoleAgentRole::Implicit),
+        ("memory", ConsoleAgentRole::Memory),
+        ("patrol", ConsoleAgentRole::Patrol),
+        ("auditor", ConsoleAgentRole::Auditor),
+    ];
+    let mut map = serde_json::Map::new();
+    for (name, role) in roles {
+        let vis = ha_operators::fsm::lookup_scope_visibility(role);
+        map.insert(
+            name.to_string(),
+            json!({
+                "canSeeForeignProjects": vis.can_see_foreign_projects,
+                "canRouteCrossProject": vis.can_route_cross_project,
+                "canQueryForeignProjectScope": vis.can_query_foreign_project_scope,
+                "crossProjectCoordPolicy": vis.cross_project_coord_policy,
+            }),
+        );
+    }
+    Value::Object(map)
+}
+
+fn enrich_workspace_agent_scopes(reg: &mut Value) {
+    fn enrich_projects(projects: Option<&mut Vec<Value>>) {
+        let Some(projects) = projects else { return };
+        for proj in projects {
+            let proj_id = proj
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let Some(agents) = proj.get_mut("agents").and_then(Value::as_array_mut) else {
+                continue;
             };
-            let has_more = offset.saturating_add(compact.len()) < total;
-            obj.insert("tasks".into(), Value::Array(compact));
-            obj.insert("tasksTotal".into(), json!(total));
-            obj.insert("tasksHasMore".into(), json!(has_more));
-        } else {
-            obj.remove("tasks");
+            for agent in agents {
+                let key_str = agent.get("key").and_then(Value::as_str).unwrap_or("");
+                let role = agent
+                    .get("role")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<ha_types::ConsoleAgentRole>(v).ok())
+                    .unwrap_or_else(|| ha_types::ConsoleAgentRole::from_agent_key(key_str));
+                let vis = ha_operators::fsm::lookup_scope_visibility(role);
+                let design_query_project_id = if vis.can_query_foreign_project_scope {
+                    String::new()
+                } else {
+                    proj_id.clone()
+                };
+                if let Some(obj) = agent.as_object_mut() {
+                    obj.insert("canSeeForeignProjects".into(), json!(vis.can_see_foreign_projects));
+                    obj.insert(
+                        "canQueryForeignProjectScope".into(),
+                        json!(vis.can_query_foreign_project_scope),
+                    );
+                    obj.insert("designQueryProjectId".into(), json!(design_query_project_id));
+                }
+            }
         }
     }
-    Json(v)
+
+    enrich_projects(reg.get_mut("globalProjects").and_then(Value::as_array_mut));
+    if let Some(workspaces) = reg.get_mut("workspaces").and_then(Value::as_array_mut) {
+        for ws in workspaces {
+            enrich_projects(ws.get_mut("projects").and_then(Value::as_array_mut));
+        }
+    }
 }
 
 pub fn build_system_ui_schema_value() -> Value {
@@ -262,11 +317,23 @@ pub fn build_system_ui_schema_value() -> Value {
         "resourceQueries": super::query_table::export_resource_query_routes_json(),
         "runtimeEvents": ha_config::export_runtime_events_json(),
         "shellGrammar": ha_operators::tool_ops::export_shell_grammar_schema_json(),
+        "roleVisibility": export_role_visibility_schema_json(),
+        "providerDefaults": {
+            "firstResponseTimeoutMs": ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+        },
     });
     let status_schema = ha_operators::status_projection_op::export_ui_status_schema_json();
-    if let (Some(dst), Some(src)) = (base.as_object_mut(), status_schema.as_object()) {
-        for (k, v) in src {
-            dst.insert(k.clone(), v.clone());
+    let pc_schema = ha_operators::project_center_op::export_project_center_ui_schema_json();
+    if let Some(dst) = base.as_object_mut() {
+        if let Some(src) = status_schema.as_object() {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(src) = pc_schema.as_object() {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
         }
     }
     base
@@ -280,7 +347,9 @@ pub async fn get_system_ui_schema() -> Json<Value> {
 }
 
 pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
-    Json(json!(st.runtime.list_workspaces()))
+    let mut payload = json!(st.runtime.list_workspaces());
+    enrich_workspace_agent_scopes(&mut payload);
+    Json(payload)
 }
 
 #[derive(Deserialize)]
@@ -617,6 +686,10 @@ mod tests {
         assert!(v["resourceOperations"].is_array());
         assert!(v["resourceQueries"].is_array());
         assert!(v["sliceContracts"]["tasks"]["endpoint"].is_string());
+        assert_eq!(v["projectCenterTabs"].as_array().map(|a| a.len()), Some(9));
+        assert_eq!(v["projectCenterTabs"][0]["id"], "overview");
+        assert!(v["memberBusinessStatuses"]["waiting_dependency"].is_object());
+        assert!(v["memberRuntimeStatuses"]["released"].is_object());
     }
 }
 

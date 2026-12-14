@@ -158,16 +158,24 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     .iter()
                     .any(|x| x == eid)
                 {
-                    use ha_operators::fsm::dispatch_policy_op::{resolve_swarm_redelivery, SwarmRedelivery};
+                    use ha_operators::fsm::dispatch_policy_op::{
+                        resolve_swarm_redelivery, SwarmRedelivery,
+                    };
                     let events = ctx.rt.store.replay(&ctx.rt.store.journal_path(target_tid));
                     match resolve_swarm_redelivery(&events, eid, existing.snapshot.status)? {
                         SwarmRedelivery::Received => {}
-                        SwarmRedelivery::FinishSteer { directive, handed_off } => {
-                            ctx.rt.finish_steer(target_tid, directive, handed_off)
+                        SwarmRedelivery::FinishSteer {
+                            directive,
+                            handed_off,
+                        } => {
+                            ctx.rt
+                                .finish_steer(target_tid, directive, handed_off)
                                 .map_err(|e| e.to_string())?;
                         }
                         SwarmRedelivery::EnsureQueued => {
-                            ctx.rt.ensure_delivery_queued(target_tid).map_err(|e| e.to_string())?;
+                            ctx.rt
+                                .ensure_delivery_queued(target_tid)
+                                .map_err(|e| e.to_string())?;
                         }
                     }
                     return ok_json(json!({
@@ -179,7 +187,9 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 }
             }
             match action {
-                ha_operators::fsm::SwarmSendTaskAction::SteerRunning if target_tid != ctx.task_id => {
+                ha_operators::fsm::SwarmSendTaskAction::SteerRunning
+                    if target_tid != ctx.task_id =>
+                {
                     let steered = ctx
                         .rt
                         .steer_task_with_delivery_id_from_source(
@@ -212,12 +222,17 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             ev_id.as_deref(),
                         )
                         .map_err(|e| e.to_string())?;
-                    let _ = ctx.rt.defer_requeue_if_active(target_tid);
+                    let deferred = ctx.rt.defer_requeue_if_active(target_tid);
                     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
                         ctx.rt
                             .write_state()
                             .tasks
                             .insert(target_tid.to_string(), rebuilt);
+                    }
+                    if !deferred {
+                        ctx.rt
+                            .ensure_delivery_queued(target_tid)
+                            .map_err(|e| e.to_string())?;
                     }
                     return ok_json(json!({
                         "sent": true,
@@ -245,7 +260,9 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             .insert(target_tid.to_string(), rebuilt);
                     }
                     if existing.snapshot.status == ha_types::TaskStatus::Created {
-                        ctx.rt.ensure_delivery_queued(target_tid).map_err(|e| e.to_string())?;
+                        ctx.rt
+                            .ensure_delivery_queued(target_tid)
+                            .map_err(|e| e.to_string())?;
                     }
                     return ok_json(json!({
                         "sent": true,
@@ -436,7 +453,9 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             } else {
                 ctx.snap.project_id.clone()
             };
-            let target_cwd = target_proj.as_deref().and_then(|pid| ctx.rt.find_project_cwd(pid));
+            let target_cwd = target_proj
+                .as_deref()
+                .and_then(|pid| ctx.rt.find_project_cwd(pid));
             let eff_owner = match route_rule.disposition {
                 ha_operators::fsm::CommSendTargetDisposition::RouteToTargetExplicit => {
                     ha_types::agent_key_for_project(
@@ -524,11 +543,13 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 && (t.current_owner.as_deref() == Some(eff_owner.as_str())
                                     || t.agent_key.as_deref() == Some(eff_owner.as_str()))
                         })
-                        .map(|t| (t.task_id.clone(), t.status))
+                        .map(|t| (t.task_id.clone(), t.status, t.pending_approval.is_some()))
                 } else {
                     None
                 };
-                if let Some((existing_tid, existing_status)) = existing_single_rt {
+                if let Some((existing_tid, existing_status, has_pending_approval)) =
+                    existing_single_rt
+                {
                     let already_consumed = resolved_delivery_id.as_deref().is_some_and(|eid| {
                         ctx.rt
                             .read_state()
@@ -536,12 +557,10 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             .get(&existing_tid)
                             .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == eid))
                     });
-                    if !already_consumed
-                        && !matches!(
-                            existing_status,
-                            ha_types::TaskStatus::Waiting | ha_types::TaskStatus::Blocked
-                        )
-                    {
+                    let approval_pending = existing_status == ha_types::TaskStatus::Blocked
+                        || (existing_status == ha_types::TaskStatus::Waiting
+                            && has_pending_approval);
+                    if !already_consumed && !approval_pending {
                         ctx.rt
                             .record_task_input_with_event_id(
                                 &existing_tid,
@@ -554,7 +573,10 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             )
                             .map_err(|e| format!("消息写入目标会话失败：{e}"))?;
                         if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&existing_tid) {
-                            ctx.rt.write_state().tasks.insert(existing_tid.clone(), rebuilt);
+                            ctx.rt
+                                .write_state()
+                                .tasks
+                                .insert(existing_tid.clone(), rebuilt);
                         }
                         if matches!(
                             existing_status,
@@ -574,15 +596,17 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .then(|| ctx.task_id.to_string());
                     let eff_creator = match policy.creator_mode {
                         ha_operators::fsm::CommSendCreatorMode::Sender => ctx.holder.to_string(),
-                        ha_operators::fsm::CommSendCreatorMode::TargetProjectExplicit => target_proj
-                            .as_deref()
-                            .map(|pid| {
-                                ha_types::agent_key_for_project(
-                                    pid,
-                                    ha_types::ConsoleAgentRole::Explicit,
-                                )
-                            })
-                            .unwrap_or_else(|| ctx.holder.to_string()),
+                        ha_operators::fsm::CommSendCreatorMode::TargetProjectExplicit => {
+                            target_proj
+                                .as_deref()
+                                .map(|pid| {
+                                    ha_types::agent_key_for_project(
+                                        pid,
+                                        ha_types::ConsoleAgentRole::Explicit,
+                                    )
+                                })
+                                .unwrap_or_else(|| ctx.holder.to_string())
+                        }
                     };
                     let t = ctx
                         .rt
@@ -640,8 +664,13 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     if let Some(f) = focus {
         ctx.rt.set_task_live_focus(ctx.task_id, f);
     }
-    ctx.rt
-        .append_chat("assistant", message, Some(ctx.holder), Some(ctx.task_id), &[]);
+    ctx.rt.append_chat(
+        "assistant",
+        message,
+        Some(ctx.holder),
+        Some(ctx.task_id),
+        &[],
+    );
     ok_json(json!({
         "replied": true,
         "kind": kind,
@@ -661,8 +690,13 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.rt
             .escalate_task_agent_ask(ctx.task_id, q, &options, ctx.holder)
             .map_err(|e| e.to_string())?;
-        ctx.rt
-            .forward_remote_ask_to_active_ceo(ctx.task_id, &ctx.snap.title, ctx.holder, q, &options);
+        ctx.rt.forward_remote_ask_to_active_ceo(
+            ctx.task_id,
+            &ctx.snap.title,
+            ctx.holder,
+            q,
+            &options,
+        );
         return ok_json(json!({
             "waiting": true,
             "routedVia": "ask.agent",
@@ -729,8 +763,13 @@ pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .escalate_task_agent_ask(ctx.task_id, q, &options, ctx.holder)
         .map_err(|e| e.to_string())?;
     if is_remote_node && caller_policy.is_control_plane_slot {
-        ctx.rt
-            .forward_remote_ask_to_active_ceo(ctx.task_id, &ctx.snap.title, ctx.holder, q, &options);
+        ctx.rt.forward_remote_ask_to_active_ceo(
+            ctx.task_id,
+            &ctx.snap.title,
+            ctx.holder,
+            q,
+            &options,
+        );
     }
     ctx.rt
         .send_agent_comm(
@@ -765,8 +804,10 @@ mod tests {
 
     #[tokio::test]
     async fn approve_receipt_reports_refusal_for_human_only_capability() {
-        let dir = std::env::temp_dir()
-            .join(format!("ha-approve-receipt-{}", uuid::Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!(
+            "ha-approve-receipt-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -813,16 +854,44 @@ mod tests {
         let receipt: serde_json::Value = serde_json::from_str(&res.output).unwrap();
         let decision = receipt["decision"].as_str().unwrap();
         assert_eq!(decision, "approve_refused_capability", "{}", res.output);
-        assert_eq!(receipt["approver"].as_str(), Some("human"), "{}", res.output);
-        assert_eq!(receipt["capability"].as_str(), Some("bulk_delete"), "{}", res.output);
-        assert_eq!(receipt["requestedDecision"].as_str(), Some("approve"), "{}", res.output);
-        assert!(receipt["reason"].as_str().unwrap_or_default().contains("不会授予删除能力"));
+        assert_eq!(
+            receipt["approver"].as_str(),
+            Some("human"),
+            "{}",
+            res.output
+        );
+        assert_eq!(
+            receipt["capability"].as_str(),
+            Some("bulk_delete"),
+            "{}",
+            res.output
+        );
+        assert_eq!(
+            receipt["requestedDecision"].as_str(),
+            Some("approve"),
+            "{}",
+            res.output
+        );
+        assert!(receipt["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("不会授予删除能力"));
 
         let journal = rt.store.replay(&rt.store.journal_path(&tid));
-        let last_blocked = journal.iter().rev().find(|e| e.kind == "task.blocked").unwrap();
-        assert_eq!(last_blocked.data["approval"]["currentApprover"].as_str(), Some("human"));
+        let last_blocked = journal
+            .iter()
+            .rev()
+            .find(|e| e.kind == "task.blocked")
+            .unwrap();
+        assert_eq!(
+            last_blocked.data["approval"]["currentApprover"].as_str(),
+            Some("human")
+        );
         assert!(!journal.iter().any(|e| e.kind == "task.approval_resolved"));
-        assert_eq!(rt.get_task(&tid).unwrap().snapshot.status, ha_types::TaskStatus::Blocked);
+        assert_eq!(
+            rt.get_task(&tid).unwrap().snapshot.status,
+            ha_types::TaskStatus::Blocked
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -914,7 +983,10 @@ mod tests {
                 it.dedupe_key.as_deref() == Some("comm:p1:memory:p1:explicit:巡检异常修复")
             })
             .count();
-        assert_eq!(matching_inbox, 1, "Priority Inbox item must be deduplicated");
+        assert_eq!(
+            matching_inbox, 1,
+            "Priority Inbox item must be deduplicated"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

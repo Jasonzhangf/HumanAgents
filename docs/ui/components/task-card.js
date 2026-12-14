@@ -9,7 +9,11 @@ import {
   esc,
   normalizeText,
   formatOwnerLabel,
+  formatRoleLabel,
+  formatTimelineTime,
   resolveRootTaskId,
+  resolveDeliveryOutcomeMeta,
+  renderDualStatusBadgesHtml,
 } from '../operators/task-tree.js';
 import {
   formatElapsed,
@@ -27,6 +31,7 @@ import { renderDiffLines } from './changes-modal.js';
 import {
   TASK_STATUS_META,
   resolveStatusMeta,
+  renderOpButtons,
   isTaskActiveRun,
   isTaskLive,
   isTaskReopenable,
@@ -36,7 +41,6 @@ import {
   isTaskBlocked,
   isTaskWaitingOrBlocked,
   isTaskReadyForReview,
-  isTaskSucceeded,
   isTaskFailed,
   isTaskStatus,
 } from '../operators/op-table.js';
@@ -402,14 +406,12 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : '';
   const isLiveTask = isTaskLive(t);
   const subtasks = getSubtasksForRoot(t.taskId, opts.taskPool);
-  const hasLiveSubtasks = subtasks.some((s) => isTaskLive(s));
-  const isAgentIssued = Boolean(t.parentTaskId) || Boolean(t.creatorId && t.creatorId !== 'user');
-  // Consume backend FSM `availableOperations` as the single source of truth for action buttons.
-  const canStop = allowUserAction && isTaskOpEnabled(t, 'stop', isTaskLive(t));
-  const canResume = allowUserAction && !isRunning && isTaskOpEnabled(t, 'resume', isTaskBlocked(t));
-  const canReopen = allowUserAction && isTaskOpEnabled(t, 'reopen', isTaskReopenable(t)) && !isTaskSucceeded(t);
-  const canUserClose = allowUserAction && isTaskOpEnabled(t, 'close', isTaskReadyForReview(t) && !isAgentIssued && !hasLiveSubtasks);
-  const canArchive = allowUserAction && isTaskOpEnabled(t, 'archive', !isLiveTask);
+  // Consume backend FSM `availableOperations` strictly (Fail-Closed; zero local status inference or override).
+  const canStop = allowUserAction && isTaskOpEnabled(t, 'stop');
+  const canResume = allowUserAction && isTaskOpEnabled(t, 'resume');
+  const canReopen = allowUserAction && isTaskOpEnabled(t, 'reopen');
+  const canUserClose = allowUserAction && isTaskOpEnabled(t, 'close');
+  const canArchive = allowUserAction && isTaskOpEnabled(t, 'archive');
   const stageDot = isRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(subtasks, { readOnly });
@@ -639,4 +641,129 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       </div>`}
     </article>
   `;
+}
+
+export const BOARD_CARD_OP_TABLE = Object.freeze([
+  Object.freeze({ op: 'close',   label: '验收关闭', cls: 'send-btn',            attrName: 'data-close-task' }),
+  Object.freeze({ op: 'resume',  label: '继续',     cls: 'subtle-btn',          attrName: 'data-resume-task' }),
+  Object.freeze({ op: 'reopen',  label: '重开',     cls: 'subtle-btn',          attrName: 'data-reopen-task' }),
+  Object.freeze({ op: 'stop',    label: '停止',     cls: 'subtle-btn danger-btn', attrName: 'data-stop-task' }),
+  Object.freeze({ op: 'audit',   label: 'Review',   cls: 'subtle-btn',          attrName: 'data-audit-task' }),
+  Object.freeze({ op: 'archive', label: '归档',     cls: 'subtle-btn',          attrName: 'data-archive-task' }),
+]);
+
+function renderBoardTaskOpButtons(task, readOnly = false) {
+  if (readOnly) return '';
+  const specs = BOARD_CARD_OP_TABLE.map((spec) => ({
+    op: spec.op,
+    label: spec.label,
+    cls: spec.cls,
+    attrs: `${spec.attrName}="${esc(task.taskId)}" data-board-card-action="1"`,
+  }));
+  return renderOpButtons(task, specs);
+}
+
+/**
+ * Render a Project Center Board Kanban card strictly from backend projection + `availableOperations`.
+ */
+export function renderBoardKanbanCardHtml(task, opts = {}) {
+  const readOnly = Boolean(opts.readOnly);
+  const ownerLabel = formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName);
+  const roleLabel = formatRoleLabel(task.role || task.subagentRole, true);
+  const progress = String(task.currentProgress || task.checkpoint?.title || task.checkpoint?.summary || task.progressNote || '').replace(/\s+/g, ' ').trim();
+  const depCount = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0;
+  const revCount = Array.isArray(task.dependents) ? task.dependents.length : 0;
+  const scopeCount = Array.isArray(task.writeScope) ? task.writeScope.length : 0;
+  const delivMeta = resolveDeliveryOutcomeMeta(task.deliveryOutcome);
+  const updatedLabel = formatTimelineTime(task.updatedAt || task.createdAt);
+  const statusHtml = (task.businessStatus || task.runtimeStatus)
+    ? renderDualStatusBadgesHtml(task.businessStatus || 'idle', task.runtimeStatus || 'not_started', {
+        compact: true,
+        businessSchema: opts.memberBusinessStatuses,
+        runtimeSchema: opts.memberRuntimeStatuses,
+      })
+    : formatTaskTrackingBadge(task);
+  const opBtnsHtml = renderBoardTaskOpButtons(task, readOnly);
+  const focusBtnHtml = (!readOnly && opts.canFocusScope)
+    ? `<button type="button" class="subtle-btn" data-board-focus-root="${esc(task.taskId)}" data-board-card-action="1" style="font-size:11px;padding:2px 7px;">聚焦目标</button>`
+    : '';
+  const hasActions = Boolean(opBtnsHtml || focusBtnHtml);
+
+  return `
+    <article class="pc-kanban-card${task.deadProducer ? ' is-dead-producer' : ''}" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}" tabindex="0" role="button" aria-label="查看任务详情：${esc(task.title)}">
+      <div class="pc-kanban-card-meta">
+        <span class="board-role-pill">${esc(roleLabel)}</span>
+        <span>${esc(ownerLabel)}</span>
+        ${updatedLabel ? `<span class="timeline-time-pill" style="margin-left:auto;">${esc(updatedLabel)}</span>` : ''}
+      </div>
+      <div class="pc-kanban-card-title">${esc(task.title)}</div>
+      <div>${statusHtml}</div>
+      ${task.deadProducer ? `<div class="pc-graph-dead-box" style="font-size:10.5px;">⚠ 上游已终止${task.recoveryOwner ? ` · ${esc(formatOwnerLabel(task.recoveryOwner))}` : ''}</div>` : ''}
+      ${progress ? `<div class="pc-kanban-card-progress">${esc(progress)}</div>` : ''}
+      <div class="pc-kanban-card-meta">
+        ${depCount > 0 ? `<span class="pc-scope-chip" title="前置依赖数">依赖 ${depCount}</span>` : ''}
+        ${revCount > 0 ? `<span class="pc-scope-chip" title="下游任务数">下游 ${revCount}</span>` : ''}
+        ${scopeCount > 0 ? `<span class="pc-scope-chip" title="${esc(task.writeScope.join(', '))}">范围 ${scopeCount}</span>` : ''}
+        ${delivMeta ? `<span class="pc-status-badge ${esc(delivMeta.badgeCls)}">${esc(delivMeta.label)}</span>` : ''}
+        ${task.reportPath ? '<span class="pc-scope-chip">📄 交付报告</span>' : ''}
+      </div>
+      ${hasActions ? `<div class="pc-kanban-card-actions">${opBtnsHtml}${focusBtnHtml}</div>` : ''}
+    </article>`;
+}
+
+/**
+ * Render a Project Center Board List table row (`工作内容 | 负责人 | 状态 | 当前进展 | 依赖 | 交付`).
+ */
+export function renderBoardListRowHtml(task, opts = {}) {
+  const readOnly = Boolean(opts.readOnly);
+  const ownerLabel = formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName);
+  const issuerLabel = task.issuer ? formatOwnerLabel(task.issuer) : '';
+  const roleLabel = formatRoleLabel(task.role || task.subagentRole, true);
+  const progress = String(task.currentProgress || task.checkpoint?.title || task.checkpoint?.summary || task.progressNote || '—').replace(/\s+/g, ' ').trim();
+  const depCount = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0;
+  const revCount = Array.isArray(task.dependents) ? task.dependents.length : 0;
+  const delivMeta = resolveDeliveryOutcomeMeta(task.deliveryOutcome);
+  const updatedLabel = formatTimelineTime(task.updatedAt || task.createdAt);
+  const statusHtml = (task.businessStatus || task.runtimeStatus)
+    ? renderDualStatusBadgesHtml(task.businessStatus || 'idle', task.runtimeStatus || 'not_started', {
+        compact: true,
+        businessSchema: opts.memberBusinessStatuses,
+        runtimeSchema: opts.memberRuntimeStatuses,
+      })
+    : formatTaskTrackingBadge(task);
+  const depText = depCount > 0 || revCount > 0
+    ? `${depCount > 0 ? `前置 ${depCount}` : ''}${depCount > 0 && revCount > 0 ? ' / ' : ''}${revCount > 0 ? `下游 ${revCount}` : ''}`
+    : '无';
+  const delivHtml = delivMeta
+    ? `<span class="pc-status-badge ${esc(delivMeta.badgeCls)}">${esc(delivMeta.label)}</span>${task.reportPath ? '<div class="muted" style="font-size:10.5px;margin-top:2px;">📄 含完整报告</div>' : ''}`
+    : (task.reportPath ? '<span class="pc-scope-chip">📄 交付报告</span>' : '<span class="muted">—</span>');
+  const opBtnsHtml = renderBoardTaskOpButtons(task, readOnly);
+
+  return `
+    <tr class="pc-list-row" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}">
+      <td>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="board-role-pill">${esc(roleLabel)}</span>
+          <strong>${esc(task.title)}</strong>
+        </div>
+        ${Array.isArray(task.writeScope) && task.writeScope.length > 0 ? `<div class="muted" style="font-size:10.5px;margin-top:3px;">${esc(task.writeScope.slice(0, 2).join(', '))}${task.writeScope.length > 2 ? ` +${task.writeScope.length - 2}` : ''}</div>` : ''}
+      </td>
+      <td>
+        <div>${esc(ownerLabel)}</div>
+        ${issuerLabel ? `<div class="muted" style="font-size:10.5px;">派发：${esc(issuerLabel)}</div>` : ''}
+      </td>
+      <td>${statusHtml}</td>
+      <td>
+        <div style="max-width:260px;line-height:1.4;">${esc(progress.length > 96 ? `${progress.slice(0, 96)}…` : progress)}</div>
+        ${updatedLabel ? `<div class="muted" style="font-size:10.5px;margin-top:2px;">${esc(updatedLabel)}</div>` : ''}
+      </td>
+      <td>
+        <div>${esc(depText)}</div>
+        ${task.waitingReason ? `<div style="font-size:10.5px;color:#fcd34d;margin-top:2px;">${esc(task.waitingReason)}</div>` : ''}
+      </td>
+      <td>
+        <div>${delivHtml}</div>
+        ${opBtnsHtml ? `<div class="pc-kanban-card-actions" style="border-top:0;padding-top:4px;">${opBtnsHtml}</div>` : ''}
+      </td>
+    </tr>`;
 }

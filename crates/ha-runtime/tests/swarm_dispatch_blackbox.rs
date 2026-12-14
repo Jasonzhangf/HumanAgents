@@ -8,7 +8,8 @@
 //!   before any side effect (zero tasks, zero tickets, zero inbox items, zero `task.input` on existing sessions).
 //! - Internal Subtasks Zero Subtickets: Same-project handoff and `Implicit` spawning `planner` / `worker` / `reviewer`
 //!   inherit validated parent archive association and mint ZERO synthetic tickets or review subtickets.
-//! - Sample 5 & Sample 7: Parallel `Worker`s isolate `writeScope` (overlapping scope defers until active holder hands back),
+//! - Sample 5 & Sample 7: Parallel `Worker`s share a worktree; `writeScope` is advisory and explicit `dependsOn`
+//!   controls conflicting handoffs,
 //!   and `Worker` handoff (`turn.end`) delivers checkpointed results to parent while releasing execution resources.
 //! - Sample 6: Child reverse-waiting on parent/ancestor (`dependsOn` or `deliveryMode="queue"` order edge vs parent-waits-on-child)
 //!   is rejected before task creation.
@@ -239,16 +240,8 @@ async fn sample_04_invalid_role_kind_or_archive_rejected_with_zero_residue_and_z
             "user",
         )
         .unwrap();
-    rt.update_bug(
-        &closed_bug_a.bug_id,
-        Some(BugStatus::Closed),
-        Some("已验证关闭"),
-        Some("fixed"),
-        None,
-        None,
-        "user",
-    )
-    .unwrap();
+    rt.discard_bug(&closed_bug_a.bug_id, Some("已验证关闭"), Some("fixed"), "user")
+        .unwrap();
     let foreign_bug_b = rt
         .create_bug(
             Some(&proj_b),
@@ -550,16 +543,8 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
 
     // 3) Once the parent Feature archive is closed, spawning a new engineering Worker under the
     //    same Implicit task MUST verify archive validity and fail closed!
-    rt.update_bug(
-        &feat.bug_id,
-        Some(BugStatus::Closed),
-        Some("提前关闭档案"),
-        Some("closed"),
-        None,
-        None,
-        "user",
-    )
-    .unwrap();
+    rt.discard_bug(&feat.bug_id, Some("提前关闭档案"), Some("closed"), "user")
+        .unwrap();
     let stale_worker = rt
         .handle_kernel_tool(
             &imp_tid,
@@ -588,11 +573,10 @@ async fn extra_internal_subtasks_and_reviewer_mint_zero_subtickets_and_inherit_a
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Sample 5 & Sample 7: Parallel `Worker`s isolate `writeScope`; overlapping `writeScope` defers
-/// while active Worker holds its slot, and Worker `turn.end` delivers results to parent and
-/// releases execution resources so the deferred sibling becomes runnable.
+/// Sample 5 & Sample 7: Parallel `Worker`s share a worktree; overlapping `writeScope` stays advisory,
+/// and Worker `turn.end` delivers results to parent and releases execution resources.
 #[tokio::test]
-async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_releases_slot() {
+async fn sample_05_and_07_parallel_workers_keep_write_scope_advisory_and_handoff_releases_slot() {
     let (rt, dir) = boot_isolated_runtime("s05-07");
     let ws_dir = dir.join("ws-s05");
     std::fs::create_dir_all(&ws_dir).unwrap();
@@ -600,6 +584,9 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = default_explicit_agent_for_project(&proj_id);
     let implicit_key = default_implicit_agent_for_project(&proj_id);
+
+    let root_worktree = dir.join("root-worktree-s05");
+    std::fs::create_dir_all(&root_worktree).unwrap();
 
     let bug = rt
         .create_bug(
@@ -624,6 +611,7 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
                 initial_owner: Some(implicit_key.clone()),
                 creator_id: Some(explicit_key.clone()),
                 task_kind: Some(TaskKind::Debug),
+                workspace_cwd: Some(root_worktree.to_string_lossy().into_owned()),
                 ..Default::default()
             },
             false,
@@ -631,8 +619,16 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         )
         .unwrap();
     let imp_tid = imp_leader.snapshot.task_id.clone();
+    assert_eq!(
+        imp_leader.snapshot.workspace_cwd.as_deref(),
+        Some(root_worktree.to_string_lossy().as_ref()),
+        "root task must retain the assigned engineering worktree"
+    );
 
-    let spawn_worker = |cid: &'static str, title: &'static str, scope: Vec<&'static str>| {
+    let spawn_worker = |cid: &'static str,
+                        title: &'static str,
+                        scope: Vec<&'static str>,
+                        explicit_root_cwd: bool| {
         let rt_ref = Arc::clone(&rt);
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
         let imp_tid_c = imp_tid.clone();
@@ -640,6 +636,7 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         let bug_id_c = bug.bug_id.clone();
         let cid_s = cid.to_string();
         let title_s = title.to_string();
+        let root_cwd = root_worktree.to_string_lossy().into_owned();
         async move {
             let res = rt_ref
                 .handle_kernel_tool(
@@ -656,6 +653,7 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
                             "taskKind": "debug",
                             "bugIds": [bug_id_c],
                             "writeScope": scope,
+                            "workspaceCwd": explicit_root_cwd.then_some(root_cwd),
                             "deferred": true,
                         })),
                     },
@@ -673,17 +671,27 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         }
     };
 
-    let w1 = spawn_worker("w1", "Worker ModA-1", vec!["crates/mod_a"]).await;
-    let w2 = spawn_worker("w2", "Worker ModB", vec!["crates/mod_b"]).await;
-    let w3_conflict = spawn_worker("w3", "Worker ModA-Sub", vec!["crates/mod_a/sub.rs"]).await;
+    let w1 = spawn_worker("w1", "Worker ModA-1", vec!["crates/mod_a"], false).await;
+    let w2 = spawn_worker("w2", "Worker ModB", vec!["crates/mod_b"], true).await;
+    let w3_conflict = spawn_worker("w3", "Worker ModA-Sub", vec!["crates/mod_a/sub.rs"], false).await;
+    assert_eq!(
+        rt.get_task(&w1).unwrap().snapshot.workspace_cwd.as_deref(),
+        Some(root_worktree.to_string_lossy().as_ref()),
+        "same-project Worker must inherit the root task worktree instead of the project default"
+    );
+    assert_eq!(
+        rt.get_task(&w2).unwrap().snapshot.write_scope,
+        vec!["crates/mod_b"],
+        "writeScope must remain responsibility metadata and must not absorb workspaceCwd"
+    );
     assert_eq!(
         rt.list_structured_tickets(Some(&proj_id)).len(),
         0,
         "parallel Workers under Implicit Swarm Leader MUST mint ZERO synthetic subtickets"
     );
 
-    // Simulate `w1` currently active: `w2` (disjoint `crates/mod_b`) is ready concurrently,
-    // while `w3_conflict` (`crates/mod_a/sub.rs` inside `crates/mod_a`) MUST be deferred!
+    // Simulate `w1` currently active: path overlap is only a suggested work-scope relation.
+    // All workers with satisfied explicit dependencies remain runnable.
     let mut task_map = std::collections::HashMap::new();
     for t in rt.list_tasks(Some(&proj_id)) {
         task_map.insert(t.snapshot.task_id.clone(), t.snapshot);
@@ -696,10 +704,8 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         "disjoint writeScope Worker w2 must be runnable concurrently with w1"
     );
     assert!(
-        dag_while_w1_running
-            .write_conflict_deferred_ids
-            .contains(&w3_conflict),
-        "overlapping writeScope Worker w3 must be deferred while w1 is active"
+        dag_while_w1_running.ready_ids.contains(&w3_conflict),
+        "overlapping writeScope Worker w3 remains runnable without an explicit dependency"
     );
 
     // Sample 7: Worker `w1` finishes turn (`turn.end`), delivering checkpoint summary to parent
@@ -735,7 +741,8 @@ async fn sample_05_and_07_parallel_workers_isolate_write_scopes_and_handoff_rele
         Some("已完成 crates/mod_a 无锁重构并通过单测")
     );
 
-    // Parent reads Worker result via `swarm.read` and `w3_conflict` is now unblocked in DAG!
+    // Parent reads Worker result via `swarm.read`; explicit dependencies, when present, are
+    // released by the upstream completion event rather than path comparison.
     let read_res = rt
         .handle_kernel_tool(
             &imp_tid,
@@ -1087,7 +1094,8 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
     );
     let ceo_main = rt.get_task(&ceo_main.snapshot.task_id).unwrap();
     let b_yielded = rt.get_task(&b_main_tid).unwrap().snapshot;
-    assert_eq!(b_yielded.status, TaskStatus::Succeeded);
+    assert_eq!(b_yielded.status, TaskStatus::Waiting,
+        "a session with an in-flight cross-project delegation waits without reporting success");
     assert_ne!(b_yielded.stage, Some(TaskStage::Closed));
 
     // 1) Cross-project targeting `<proj_b>:implicit` MUST be rejected fail-closed.
@@ -1592,16 +1600,8 @@ async fn remediation_1_long_horizon_ticketless_dispatch_preserves_archive_beyond
     assert_eq!(w2_v["inheritedBugIds"], json!([feat.bug_id]));
 
     // 3) Once the Feature archive closes, spawning wave-3 Worker without explicit `bugIds` MUST fail closed
-    rt.update_bug(
-        &feat.bug_id,
-        Some(BugStatus::Resolved),
-        Some("交付完成"),
-        Some("e2e passed"),
-        Some("feature resolved"),
-        None,
-        "framework-reconcile",
-    )
-    .unwrap();
+    rt.discard_bug(&feat.bug_id, Some("旧档案不再用于派发"), Some("超过 150 条事件后继续验证档案校验"), "framework-reconcile")
+        .unwrap();
     let w3_res = rt
         .handle_kernel_tool(
             &imp_tid,
@@ -2398,6 +2398,7 @@ async fn remediation_5_dispatch_write_or_compensation_failure_never_reports_fals
                 arguments: mk_args(json!({
                     "outcome": "succeeded",
                     "summary": "initial turn settled",
+                    "userReply": "【结论摘要】初始轮次已完成收口。",
                 })),
             },
             &[],
@@ -3363,5 +3364,289 @@ async fn round3_4_wakeup_relay_allows_multi_round_reopen_handoffs_via_producer_e
         "WakeupRelay MUST deduplicate same producer event ID (1) while consuming distinct reopen rounds on same (source_task_id, target_id) (1 + 1 + 2 = 4), got {total_inputs}"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Persistent Explicit main session stays flat across turns:
+/// 1) Reopening a closed shared Explicit session for a new human turn refreshes its title/directive;
+/// 2) Dispatching to same-project Implicit Lead from shared Explicit creates a detached parallel peer
+///    root (`parent_task_id == None`, independent Swarm Board root) instead of nesting under Turn 1;
+/// 3) Planner/Reviewer/Auditor rejecting `taskKind="feature"` reports readonly-role rule cleanly;
+/// 4) `has_inflight_delegations` tracks live detached peers so `turn.end` yields cleanly;
+/// 5) Detached peer outcome wakes Explicit cleanly both when Explicit is closed and when active.
+#[tokio::test]
+async fn explicit_shared_session_dispatches_detached_parallel_peers_and_clarifies_readonly_gate() {
+    let (rt, dir) = boot_isolated_runtime("explicit-detached-peer");
+    let ws_dir = dir.join("ws-detached-peer");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("DetachedPeer", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let implicit_key = default_implicit_agent_for_project(&proj_id);
+    rt.pause_project(&proj_id).await;
+
+    let feat_1 = rt
+        .create_bug(
+            Some(&proj_id),
+            BugKind::Feature,
+            "工作台第一批六项修复与隔离验收",
+            "第一批独立并行需求",
+            Some("P1"),
+            Some("user"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+    let feat_2 = rt
+        .create_bug(
+            Some(&proj_id),
+            BugKind::Feature,
+            "第二批并行任务需求",
+            "第二个独立并行需求",
+            Some("P2"),
+            Some("user"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    // Turn 1: persistent Explicit main session handles a read-only search audit and closes cleanly.
+    let turn1_exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "只读审计：交付状态·table driven合规·用户体验".into(),
+                directive: "先做只读审计，不改代码".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Search),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let exp_tid = turn1_exp.snapshot.task_id.clone();
+    let close1 = rt
+        .handle_kernel_tool(
+            &exp_tid,
+            &turn1_exp.snapshot,
+            &explicit_key,
+            &ToolCall {
+                call_id: "close-turn1".into(),
+                name: "task.close".into(),
+                arguments: mk_args(json!({
+                    "outcome": "succeeded",
+                    "summary": "只读审计完成",
+                    "userReply": "【结论摘要】只读审计已完成。",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(close1.ok, "turn 1 task.close failed: {}", close1.output);
+
+    // Turn 2: new human input reopens the persistent Explicit session -> title/directive MUST refresh!
+    let turn2_exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "工作台第一批六项修复与隔离验收".into(),
+                directive: "可以开始第一批修复".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Coding),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::External,
+        )
+        .unwrap();
+    assert_eq!(turn2_exp.snapshot.task_id, exp_tid);
+    assert_eq!(
+        turn2_exp.snapshot.title,
+        "工作台第一批六项修复与隔离验收",
+        "reopening persistent Explicit main session on a new human turn MUST refresh stale Turn-1 title"
+    );
+
+    // Explicit dispatches Feature #1 to Implicit Swarm Lead -> MUST be detached root (`parent_task_id == None`)!
+    let spawn_lead_1 = rt
+        .handle_kernel_tool(
+            &exp_tid,
+            &turn2_exp.snapshot,
+            &explicit_key,
+            &ToolCall {
+                call_id: "spawn-lead-1".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "工作台第一批六项修复与隔离验收",
+                    "directive": "实施第一批六项修复并隔离验收",
+                    "taskKind": "feature",
+                    "bugIds": [feat_1.bug_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(spawn_lead_1.ok, "swarm.spawn lead 1 failed: {}", spawn_lead_1.output);
+    let lead_1_id = serde_json::from_str::<Value>(&spawn_lead_1.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let lead_1 = rt.get_task(&lead_1_id).unwrap().snapshot;
+    assert!(
+        lead_1.parent_task_id.is_none(),
+        "Implicit Lead dispatched from shared Explicit main session MUST be a parallel peer root (parent_task_id == None), got {:?}",
+        lead_1.parent_task_id
+    );
+    assert_eq!(lead_1.creator_id.as_deref(), Some(explicit_key.as_str()));
+    assert_eq!(
+        rt.resolve_swarm_root_task_id(&lead_1_id),
+        lead_1_id,
+        "detached Implicit Lead MUST own its own Swarm Board root"
+    );
+
+    // Explicit must see the detached peer in `has_inflight_delegations` and yield cleanly via `turn.end`.
+    let turn2_snap = rt.get_task(&exp_tid).unwrap().snapshot;
+    let yield_exp = rt
+        .handle_kernel_tool(
+            &exp_tid,
+            &turn2_snap,
+            &explicit_key,
+            &ToolCall {
+                call_id: "yield-exp-t2".into(),
+                name: "turn.end".into(),
+                arguments: mk_args(json!({
+                    "outcome": "succeeded",
+                    "summary": "已将第一批修复并行派发给隐式编排负责人",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(yield_exp.ok, "Explicit turn.end should succeed: {}", yield_exp.output);
+    assert_eq!(
+        serde_json::from_str::<Value>(&yield_exp.output).unwrap()["standbyWaitingChildren"],
+        json!(true)
+    );
+
+    // Implicit Lead erroneously passes `taskKind="feature"` for readonly Planner -> clear readonly-role error!
+    let planner_bad = rt
+        .handle_kernel_tool(
+            &lead_1_id,
+            &lead_1,
+            &implicit_key,
+            &ToolCall {
+                call_id: "spawn-planner-bad".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "role": "planner",
+                    "title": "错误传参测试",
+                    "directive": "只读规划",
+                    "taskKind": "feature",
+                    "bugIds": [feat_1.bug_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!planner_bad.ok);
+    assert!(planner_bad.output.contains("HA-ERR-GATE-002"));
+    assert!(
+        planner_bad.output.contains("只读子角色") && planner_bad.output.contains("而非继承自父任务"),
+        "readonly subagent error must clarify role rule instead of blaming parent: {}",
+        planner_bad.output
+    );
+
+    // Implicit Lead spawns Planner omitting `taskKind` -> succeeds as child of Lead 1 (`Search`).
+    let planner_ok = rt
+        .handle_kernel_tool(
+            &lead_1_id,
+            &lead_1,
+            &implicit_key,
+            &ToolCall {
+                call_id: "spawn-planner-ok".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "role": "planner",
+                    "title": "只读规划第一批修复",
+                    "directive": "制定只读规划",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(planner_ok.ok, "planner omitting taskKind should succeed: {}", planner_ok.output);
+    let planner_id = serde_json::from_str::<Value>(&planner_ok.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let planner = rt.get_task(&planner_id).unwrap().snapshot;
+    assert_eq!(planner.parent_task_id.as_deref(), Some(lead_1_id.as_str()));
+    assert_eq!(planner.task_kind, Some(TaskKind::Search));
+    assert_eq!(rt.resolve_swarm_root_task_id(&planner_id), lead_1_id);
+
+    // Second parallel dispatch from Explicit -> distinct peer root, NOT nested under Turn 1 or Lead 1!
+    let exp_after_yield = rt.get_task(&exp_tid).unwrap().snapshot;
+    let spawn_lead_2 = rt
+        .handle_kernel_tool(
+            &exp_tid,
+            &exp_after_yield,
+            &explicit_key,
+            &ToolCall {
+                call_id: "spawn-lead-2".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "第二批并行任务需求",
+                    "directive": "独立执行第二批需求",
+                    "taskKind": "feature",
+                    "bugIds": [feat_2.bug_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(spawn_lead_2.ok, "swarm.spawn lead 2 failed: {}", spawn_lead_2.output);
+    let lead_2_id = serde_json::from_str::<Value>(&spawn_lead_2.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let lead_2 = rt.get_task(&lead_2_id).unwrap().snapshot;
+    assert_ne!(lead_2_id, lead_1_id);
+    assert!(lead_2.parent_task_id.is_none());
+    assert_eq!(rt.resolve_swarm_root_task_id(&lead_2_id), lead_2_id);
+
+    // Public blackbox verification of `turn.end` + outcome notification on detached peer failure:
+    // Mark Lead 2 failed via `turn.end(outcome="failed", ...)` while Explicit is yielded,
+    // verify `delivery` notice wakes Explicit with neutral parallel-peer wording.
+    let lead_2_fail_end = rt
+        .handle_kernel_tool(
+            &lead_2_id,
+            &lead_2,
+            &implicit_key,
+            &ToolCall {
+                call_id: "lead-2-fail".into(),
+                name: "turn.end".into(),
+                arguments: mk_args(json!({
+                    "outcome": "failed",
+                    "summary": "模拟并行任务执行失败",
+                    "deliveryOutcome": "rejected",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(lead_2_fail_end.ok, "lead 2 turn.end(failed) failed: {}", lead_2_fail_end.output);
     let _ = std::fs::remove_dir_all(&dir);
 }

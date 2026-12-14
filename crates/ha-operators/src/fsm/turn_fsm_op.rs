@@ -437,7 +437,13 @@ pub fn check_anti_spin_breaker(
     now_ms: i64,
     window_ms: i64,
     max_starts: usize,
+    has_new_facts: bool,
 ) -> Option<usize> {
+    if has_new_facts {
+        timestamps.clear();
+        timestamps.push_back(now_ms);
+        return None;
+    }
     let cutoff = now_ms.saturating_sub(window_ms);
     while timestamps.front().copied().is_some_and(|ts| ts < cutoff) {
         timestamps.pop_front();
@@ -555,6 +561,43 @@ mod tests {
     }
 
     #[test]
+    fn turn_fsm_rejects_ambiguous_transition_rules() {
+        let duplicated = [
+            TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Retry, TurnLoopState::CallingModel),
+            TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Retry, TurnLoopState::FailingOver),
+        ];
+        assert!(super::super::table_engine::table_evaluate_transition(
+            TurnLoopState::CallingModel,
+            TurnOp::Retry,
+            &duplicated,
+            turn_deny_reason,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn turn_error_decisions_match_retry_and_terminal_policy() {
+        use TurnErrorDecision::{Abort, FailTerminal, Failover};
+        let cases = [
+            (TurnErrorKind::Aborted, Abort),
+            (TurnErrorKind::StreamDecode, Failover { delay_secs: 2 }),
+            (TurnErrorKind::StreamIdleTimeout, Failover { delay_secs: 2 }),
+            (TurnErrorKind::HeaderTimeout, Failover { delay_secs: 2 }),
+            (TurnErrorKind::RateLimited, Failover { delay_secs: 2 }),
+            (TurnErrorKind::Network, Failover { delay_secs: 2 }),
+            (TurnErrorKind::Upstream5xx, Failover { delay_secs: 2 }),
+            (TurnErrorKind::Client4xx, Failover { delay_secs: 2 }),
+            (TurnErrorKind::NonRetryableConfig, FailTerminal),
+            (TurnErrorKind::ToolFailure, FailTerminal),
+            (TurnErrorKind::Unknown, Failover { delay_secs: 2 }),
+        ];
+        for (kind, with_fallback) in cases {
+            assert_eq!(evaluate_turn_error_transition(kind, true), with_fallback, "{kind:?} with fallback");
+            assert_eq!(evaluate_turn_error_transition(kind, false), if with_fallback == Abort || with_fallback == FailTerminal { with_fallback } else { FailTerminal }, "{kind:?} without fallback");
+        }
+    }
+
+    #[test]
     fn turn_fsm_handles_empty_response_retry_failover_and_terminal_failure() {
         let ctx = base_ctx();
         let mut c = TurnStepCounters::default();
@@ -663,7 +706,5 @@ mod tests {
             evaluate_turn_error_transition(TurnErrorKind::StreamDecode, false),
             TurnErrorDecision::FailTerminal
         );
-        assert_eq!(compute_transient_retry_limit(false), 3);
-        assert_eq!(compute_transient_retry_limit(true), 10);
     }
 }

@@ -59,6 +59,7 @@ function loadPersistedChatCache(cacheKey) {
       latestSeq: Number(parsed.latestSeq || 0),
       oldestSeq: Number(parsed.oldestSeq || 0),
       hasMoreBefore: Boolean(parsed.hasMoreBefore),
+      sessionBoundaryTs: parsed.sessionBoundaryTs || null,
       msgMap,
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
     };
@@ -67,6 +68,35 @@ function loadPersistedChatCache(cacheKey) {
   } catch {
     return null;
   }
+}
+
+function clearPersistedChatCache(agentKey = null) {
+  const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
+  if (agentKey) {
+    const cacheKey = `${baseKey}::${agentKey}`;
+    chatHistoryCache.delete(cacheKey);
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      try {
+        window.sessionStorage.removeItem(`${CHAT_CACHE_STORAGE_PREFIX}${cacheKey}`);
+      } catch {}
+    }
+    return;
+  }
+  chatHistoryCache.clear();
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      const keysToDrop = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const k = window.sessionStorage.key(i);
+        if (k && k.startsWith(CHAT_CACHE_STORAGE_PREFIX)) keysToDrop.push(k);
+      }
+      for (const k of keysToDrop) window.sessionStorage.removeItem(k);
+    } catch {}
+  }
+}
+
+export function invalidateChatCache(agentKey = null) {
+  clearPersistedChatCache(agentKey);
 }
 
 function savePersistedChatCache(cacheKey, entry) {
@@ -83,6 +113,7 @@ function savePersistedChatCache(cacheKey, entry) {
         latestSeq: entry.latestSeq || 0,
         oldestSeq: entry.oldestSeq || 0,
         hasMoreBefore: Boolean(entry.hasMoreBefore),
+        sessionBoundaryTs: entry.sessionBoundaryTs || null,
         messages: ordered,
         tasks: entry.tasks || [],
       }),
@@ -315,6 +346,7 @@ export const API_OP_METHOD_TABLE = [
   ['createProject', 'workspace', idArg, 'create_project', (_wsId, name) => ({ name })],
   ['updateProject', 'project', idArg, 'update', (_projId, payload) => payload || {}],
   ['deleteProject', 'project', idArg, 'delete'],
+  ['postProjectSwarmBoard', 'project', idArg, 'swarm_post', (_projectId, payload) => payload || {}],
   ['setProjectConcurrency', 'project', idArg, 'concurrency', (_id, payload) => payload || {}],
   ['setProjectPaused', 'project', idArg, 'pause', (_id, paused) => ({ paused: Boolean(paused) })],
   ['auditApprovalTask', 'task', idArg, 'approval_audit'],
@@ -324,7 +356,12 @@ export const API_OP_METHOD_TABLE = [
   ['removeAgentPath', 'agent', idArg, 'remove_path', (_k, path) => ({ path })],
   ['setAgentPaused', 'agent', idArg, 'pause', (_k, paused) => ({ paused: Boolean(paused) })],
   ['setAgentRuntime', 'agent', idArg, 'runtime', (_k, live) => ({ live })],
-  ['rerunSession', 'agent', idArg, 'session_rerun', (_k, seq, input) => ({ seq, input })],
+  ['rerunSession', 'agent', idArg, 'session_rerun', (_k, seq, input, providerId = '', images = []) => ({
+    seq,
+    input,
+    ...(providerId ? { providerId } : {}),
+    ...(Array.isArray(images) && images.length > 0 ? { images } : {}),
+  })],
   ['removeSessionSeq', 'agent', idArg, 'session_remove', (_k, seq) => ({ seq })],
   ['forkSessionSeq', 'agent', idArg, 'session_fork', (_k, seq) => ({ seq })],
   ['addBoardTodo', 'agent', idArg, 'add_board', (_k, item) => ({ item })],
@@ -357,6 +394,7 @@ export const API_OP_METHOD_TABLE = [
   ['reopenTask', 'task', idArg, 'reopen'],
   ['approveTask', 'task', idArg, 'approve', (_tid, decision, note) => ({ decision, note })],
   ['auditTask', 'task', idArg, 'audit', (_tid, focus = '') => (focus ? { focus } : {})],
+  ['switchTaskModel', 'task', idArg, 'switch_model', (_tid, payload) => payload || {}],
   ['reworkFromAudit', 'task', idArg, 'audit_rework', (_tid, note = '') => (note ? { note } : {})],
   ['batchReviewTasks', 'task', 'batch', 'batch_review', (taskIds, focus = '') => ({ taskIds: Array.isArray(taskIds) ? taskIds : [taskIds], ...(focus ? { focus } : {}) })],
   ['auditTicket', 'ticket', idArg, 'audit', (_id, focus = '') => (focus ? { focus } : {})],
@@ -441,6 +479,22 @@ export const API_REST_METHOD_TABLE = [
   ['getProviders', 'GET', '/api/providers', null, () => ({ pool: [], subagentDefaults: {} }), { fetchOpts: { persistentRead: true } }],
   ['getUsageStats', 'GET', '/api/stats/usage', (params = {}) => params],
   ['getWorkspaces', 'GET', '/api/workspaces'],
+  ['getProjectCenter', 'GET', (projectId) => `/api/projects/${encodeURIComponent(projectId)}/center`, (_projectId, opts = {}) => ({
+    ...(opts?.rootTaskId ? { rootTaskId: opts.rootTaskId } : {}),
+    ...(opts?.viewerAgentKey ? { viewerAgentKey: opts.viewerAgentKey } : {}),
+    ...(opts?.section ? { section: opts.section } : {}),
+    ...(opts?.sinceVersion ? { sinceVersion: opts.sinceVersion } : {}),
+    ...(Number.isFinite(Number(opts?.historyLimit)) ? { historyLimit: Number(opts.historyLimit) } : {}),
+    ...(Number.isFinite(Number(opts?.historyOffset)) && Number(opts.historyOffset) > 0 ? { historyOffset: Number(opts.historyOffset) } : {}),
+    ...(Number.isFinite(Number(opts?.doneLimit)) ? { doneLimit: Number(opts.doneLimit) } : {}),
+    ...(Number.isFinite(Number(opts?.doneOffset)) && Number(opts.doneOffset) > 0 ? { doneOffset: Number(opts.doneOffset) } : {}),
+    ...(Number.isFinite(Number(opts?.deliverablesLimit)) ? { deliverablesLimit: Number(opts.deliverablesLimit) } : {}),
+  })],
+  ['getProjectSwarmBoard', 'GET', (projectId) => `/api/projects/${encodeURIComponent(projectId)}/swarm-board`, (_projectId, opts = {}) => ({
+    ...(opts?.rootTaskId ? { rootTaskId: opts.rootTaskId } : {}),
+    ...(opts?.since ? { since: opts.since } : {}),
+    ...(opts?.limit ? { limit: opts.limit } : {}),
+  })],
   ['getLiveness', 'GET', '/api/liveness', null, NO_FALLBACK, { ota: true }],
   ['getStateSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion = null, activeLimit = 150 } = {}) => ({
     ...(Number(sinceVersion) > 0 ? { sinceVersion: Number(sinceVersion) } : {}),
@@ -448,9 +502,13 @@ export const API_REST_METHOD_TABLE = [
   }), null],
   ['getTaskCompact', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}?view=compact`],
   ['getApprovalInbox', 'GET', '/api/approvals/inbox', null, () => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })],
-  ['getAgentState', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/state`, (_k, opts = {}) => (
-    Number.isFinite(Number(opts.completedLimit)) ? { completedLimit: Number(opts.completedLimit) } : {}
-  )],
+  ['getAgentState', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/state`, (_k, opts = {}) => ({
+    ...(Number.isFinite(Number(opts?.completedLimit)) ? { completedLimit: Number(opts.completedLimit) } : {}),
+    ...(opts?.sinceVersion ? { sinceVersion: opts.sinceVersion } : {}),
+    ...(Number.isFinite(Number(opts?.ticketsLimit)) ? { ticketsLimit: Number(opts.ticketsLimit) } : {}),
+    ...(Number.isFinite(Number(opts?.ticketsOffset)) && Number(opts.ticketsOffset) > 0 ? { ticketsOffset: Number(opts.ticketsOffset) } : {}),
+    ...(opts?.includeClosedTickets !== undefined ? { includeClosedTickets: opts.includeClosedTickets ? 'true' : 'false' } : {}),
+  })],
   ['getAgentDebugContext', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/debug-context`, (_k, taskId, reqIndex = null) => ({
     ...(taskId ? { taskId } : {}),
     ...(reqIndex !== null && reqIndex !== undefined && Number.isInteger(Number(reqIndex)) ? { reqIndex: Number(reqIndex) } : {}),
@@ -458,7 +516,15 @@ export const API_REST_METHOD_TABLE = [
   ['getTask', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}`],
   ['getTaskJournal', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}/journal`],
   ['getAgentPaths', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/paths`, null, () => ({ ok: false, primaryPath: null, allowedPaths: [] })],
-  ['getMemoryPending', 'GET', '/api/memory/pending', (projectId) => (projectId ? { projectId } : {}), () => ({ items: [], grouped: [] })],
+  ['getMemoryPending', 'GET', '/api/memory/pending', (projOrOpts) => {
+    if (projOrOpts && typeof projOrOpts === 'object') {
+      return {
+        ...(projOrOpts.projectId ? { projectId: projOrOpts.projectId } : {}),
+        ...(projOrOpts.summaryOnly ? { summaryOnly: 'true' } : {}),
+      };
+    }
+    return projOrOpts ? { projectId: projOrOpts } : {};
+  }, () => ({ items: [], grouped: [] })],
   ['listBugs', 'GET', '/api/bugs', ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => ({
     ...(projectId ? { projectId } : {}),
     ...(q ? { q } : {}),
@@ -481,7 +547,7 @@ export const API_ETAG_QUERY_TABLE = [
     prepare: (agentKey, opts = {}) => {
       const activeTasksOnly = opts.activeTasksOnly !== false;
       const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
-      const tailLimit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : 12;
+      const tailLimit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : 30;
       const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
       const cacheKey = `${baseKey}::${agentKey || '_default'}`;
       const cached = loadPersistedChatCache(cacheKey);
@@ -502,6 +568,7 @@ export const API_ETAG_QUERY_TABLE = [
         unchanged: true,
         hasMoreBefore: Boolean(cached.hasMoreBefore),
         oldestSeq: Number(cached.oldestSeq || ordered[0]?.seq || 0),
+        sessionBoundaryTs: cached.sessionBoundaryTs || null,
       };
     },
     onFresh: ({ cacheKey, cached, etag, data }) => {
@@ -516,14 +583,18 @@ export const API_ETAG_QUERY_TABLE = [
       const hasMoreBefore = data?.incremental
         ? Boolean(cached?.hasMoreBefore ?? (oldestSeq > 1))
         : Boolean(data?.hasMoreBefore);
+      const sessionBoundaryTs = data?.incremental
+        ? (cached?.sessionBoundaryTs || data?.sessionBoundaryTs || null)
+        : (data?.sessionBoundaryTs || null);
       const nextTasks = Array.isArray(data?.tasks) ? data.tasks : [];
-      savePersistedChatCache(cacheKey, { etag, latestSeq, oldestSeq, hasMoreBefore, msgMap: trimmedMap, tasks: nextTasks });
+      savePersistedChatCache(cacheKey, { etag, latestSeq, oldestSeq, hasMoreBefore, sessionBoundaryTs, msgMap: trimmedMap, tasks: nextTasks });
       return {
         messages: ordered,
         tasks: nextTasks,
         incremental: Boolean(data?.incremental),
         hasMoreBefore,
         oldestSeq,
+        sessionBoundaryTs,
         totalMessages: Number(data?.totalMessages || ordered.length),
       };
     },
@@ -735,6 +806,7 @@ function compileDeclarativeApiMethods() {
 export const apiClient = {
   execOp,
   execQuery,
+  invalidateChatCache,
   ...compileDeclarativeApiMethods(),
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
   requestRawJson: async (url, opts) => {

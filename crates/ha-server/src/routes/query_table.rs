@@ -197,6 +197,170 @@ fn q_project_overview(st: AppState, q: BTreeMap<String, String>) -> QueryFuture 
     })
 }
 
+fn q_project_center(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let id = opt_q(&q, "id").unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let root_task_id = opt_q(&q, "rootTaskId");
+        let viewer = opt_q(&q, "viewerAgentKey");
+        let section = opt_q(&q, "section");
+        let since_version = opt_q(&q, "sinceVersion");
+        let parse_usize = |k: &str| opt_q(&q, k).and_then(|s| s.parse::<usize>().ok());
+        st.runtime.project_center_projection_with_options(
+            id,
+            ha_runtime::ProjectCenterOptions {
+                root_task_id,
+                viewer_agent_key: viewer,
+                section,
+                since_version,
+                history_limit: parse_usize("historyLimit"),
+                history_offset: parse_usize("historyOffset").unwrap_or(0),
+                done_limit: parse_usize("doneLimit"),
+                done_offset: parse_usize("doneOffset").unwrap_or(0),
+                deliverables_limit: parse_usize("deliverablesLimit"),
+            },
+        )
+    })
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct ProjectCenterQuery {
+    #[serde(rename = "rootTaskId")]
+    pub root_task_id: Option<String>,
+    #[serde(rename = "viewerAgentKey")]
+    pub viewer_agent_key: Option<String>,
+    pub section: Option<String>,
+    #[serde(rename = "sinceVersion")]
+    pub since_version: Option<String>,
+    #[serde(rename = "historyLimit")]
+    pub history_limit: Option<usize>,
+    #[serde(rename = "historyOffset")]
+    pub history_offset: Option<usize>,
+    #[serde(rename = "doneLimit")]
+    pub done_limit: Option<usize>,
+    #[serde(rename = "doneOffset")]
+    pub done_offset: Option<usize>,
+    #[serde(rename = "deliverablesLimit")]
+    pub deliverables_limit: Option<usize>,
+}
+
+/// Unified Project Center Projection API (`GET /api/projects/{project_id}/center`).
+pub async fn get_project_center(
+    State(st): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(q): Query<ProjectCenterQuery>,
+) -> Json<Value> {
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let payload = tokio::task::spawn_blocking(move || {
+        rt.project_center_projection_with_options(
+            &project_id,
+            ha_runtime::ProjectCenterOptions {
+                root_task_id: q.root_task_id.as_deref(),
+                viewer_agent_key: q.viewer_agent_key.as_deref(),
+                section: q.section.as_deref(),
+                since_version: q.since_version.as_deref(),
+                history_limit: q.history_limit,
+                history_offset: q.history_offset.unwrap_or(0),
+                done_limit: q.done_limit,
+                done_offset: q.done_offset.unwrap_or(0),
+                deliverables_limit: q.deliverables_limit,
+            },
+        )
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "project center projection failed" }));
+    Json(payload)
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct SwarmBoardQuery {
+    #[serde(rename = "rootTaskId")]
+    pub root_task_id: Option<String>,
+    pub since: Option<u64>,
+    pub seqs: Option<String>,
+    pub limit: Option<usize>,
+    #[serde(rename = "includeRoster")]
+    pub include_roster: Option<bool>,
+}
+
+/// Shared Swarm Board read API (`GET /api/projects/{project_id}/swarm-board`).
+pub async fn get_project_swarm_board(
+    State(st): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(q): Query<SwarmBoardQuery>,
+) -> Json<Value> {
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let root_tid = q
+        .root_task_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let since = q.since;
+    let parsed_seqs: Option<Vec<u64>> = q.seqs.as_deref().map(|raw| {
+        raw.split(',')
+            .filter_map(|p| p.trim().parse::<u64>().ok())
+            .collect()
+    });
+    let limit = q.limit.unwrap_or(100);
+    let include_roster = q.include_roster.unwrap_or(true);
+    let payload = tokio::task::spawn_blocking(move || {
+        let resolved_root = root_tid.or_else(|| rt.resolve_project_swarm_root_task_id(&project_id));
+        match resolved_root.as_deref() {
+            Some(rid) => rt.read_swarm_board(
+                rid,
+                since,
+                parsed_seqs.as_deref(),
+                limit,
+                include_roster,
+            ),
+            None => json!({
+                "ok": true,
+                "rootTaskId": Value::Null,
+                "headSeq": 0,
+                "totalMessages": 0,
+                "messages": [],
+                "screenshots": [],
+                "roster": [],
+            }),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "swarm board read failed" }));
+    Json(payload)
+}
+
+/// Shared Swarm Board post API (`POST /api/projects/{project_id}/swarm-board`).
+pub async fn post_project_swarm_board(
+    State(st): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let root_tid = body
+        .get("rootTaskId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let text = body
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    let mentions: Vec<String> = body
+        .get("mentions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let res = st
+        .runtime
+        .post_project_swarm_board_message(&project_id, root_tid, text, &mentions);
+    super::json_ok_or_bad_request(res)
+}
+
 fn q_memory_stored(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     Box::pin(async move {
         let rt = st.runtime.clone();
@@ -324,6 +488,7 @@ pub static RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("fs.dirs", "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
     q_row("fs.read", "workspace_doc_scope", &["path", "cwd"], q_fs_read),
     q_row("project.overview", "readonly_query", &["id"], q_project_overview),
+    q_row("project.center", "readonly_query", &["id", "rootTaskId", "viewerAgentKey"], q_project_center),
     q_row("memory.stored", "readonly_query", &["projectId"], q_memory_stored),
     q_row("memory.reconcile", "readonly_query", &["projectId"], q_memory_reconcile),
     q_row("design.list", "readonly_query", &["projectId"], q_design_list),

@@ -140,15 +140,27 @@ pub fn derive_auto_project_name(
         .or_else(|| pick(fallback_input))
 }
 
-/// Consume exactly one decision. A complete Markdown fence is allowed by the replay contract.
+fn extract_single_fenced_block(raw: &str) -> Option<&str> {
+    let mut blocks = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("```") {
+        let after_ticks = &rest[start + 3..];
+        let body_start = after_ticks.find('\n').map(|i| i + 1).unwrap_or(0);
+        let body_and_tail = &after_ticks[body_start..];
+        let end = body_and_tail.find("```")?;
+        let block = body_and_tail[..end].trim();
+        if !block.is_empty() {
+            blocks.push(block);
+        }
+        rest = &body_and_tail[end + 3..];
+    }
+    (blocks.len() == 1).then(|| blocks[0])
+}
+
+/// Consume exactly one decision. A single Markdown fence is allowed by the replay contract.
 pub fn parse_intake_result(raw: &str, _original: &str) -> IntakeParseResult {
     let raw = raw.trim();
-    let candidate = raw
-        .strip_prefix("```json")
-        .or_else(|| raw.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(raw)
-        .trim();
+    let candidate = extract_single_fenced_block(raw).unwrap_or(raw).trim();
     let rejected = IntakeParseResult {
         decision: ExplicitIntakeDecision::Rejected(IntakeFailure::InvalidDecision),
         session_title: None,
@@ -288,6 +300,193 @@ pub fn chat_route(mode: Option<&str>, busy: bool) -> Result<ChatRoute, IntakeFai
         .map_err(|_| IntakeFailure::InvalidMode)?.map(|row| row.op).ok_or(IntakeFailure::InvalidMode)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserFifoAckPhase {
+    PreDispatchCheck,
+    PostDispatchVerify,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserFifoAckFacts {
+    pub phase: UserFifoAckPhase,
+    /// True when a matching target task journal recorded `deliveryEventId` in `consumed_delivery_ids`.
+    pub has_task_journal_receipt: bool,
+    /// True when that matched target task still has an unresolved `pending_approval`.
+    pub target_task_has_pending_approval: bool,
+    /// True when the agent's chat journal recorded `deliveryEventId`.
+    pub has_chat_receipt: bool,
+    /// True when that chat journal entry carries a non-empty `taskId`.
+    pub chat_receipt_bound_to_task: bool,
+    /// True when the queued FIFO prompt targets a specific `task_id`.
+    pub queued_targets_specific_task: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserFifoAckAction {
+    /// Pre-dispatch: item was already durably delivered (e.g. before crash/restart); ACK without re-sending.
+    AckAlreadyDelivered,
+    /// Pre-dispatch: item is not yet durably settled; dispatch now (including idempotent replay of unfinished approval).
+    DispatchNow,
+    /// Post-dispatch: durable target receipt confirmed and approval lifecycle settled; ACK atomically.
+    AckCommitted,
+    /// Post-dispatch: target receipt missing, approval still pending, or chat-only projection for a task; retain un-acked.
+    RetainUnacked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserFifoAckRule {
+    pub phase: Option<UserFifoAckPhase>,
+    pub has_task_journal_receipt: Option<bool>,
+    pub target_task_has_pending_approval: Option<bool>,
+    pub has_chat_receipt: Option<bool>,
+    pub chat_receipt_bound_to_task: Option<bool>,
+    pub queued_targets_specific_task: Option<bool>,
+    pub action: UserFifoAckAction,
+}
+
+// @table:decisions object=UserFifoAck module=intake_op
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+// Shared across `PreDispatchCheck` (restart replay / dedup) and `PostDispatchVerify` (atomic ACK gate).
+pub const USER_FIFO_ACK_TABLE: &[UserFifoAckRule] = &[
+    // --- PreDispatchCheck ---
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(true),
+        target_task_has_pending_approval: Some(false),
+        has_chat_receipt: None,
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::AckAlreadyDelivered,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(true),
+        target_task_has_pending_approval: Some(true),
+        has_chat_receipt: None,
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::DispatchNow,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: Some(false),
+        queued_targets_specific_task: Some(false),
+        action: UserFifoAckAction::AckAlreadyDelivered,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: Some(true),
+        action: UserFifoAckAction::DispatchNow,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: Some(true),
+        queued_targets_specific_task: Some(false),
+        action: UserFifoAckAction::DispatchNow,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PreDispatchCheck),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(false),
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::DispatchNow,
+    },
+    // --- PostDispatchVerify ---
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(true),
+        target_task_has_pending_approval: Some(false),
+        has_chat_receipt: None,
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::AckCommitted,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(true),
+        target_task_has_pending_approval: Some(true),
+        has_chat_receipt: None,
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::RetainUnacked,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: Some(false),
+        queued_targets_specific_task: Some(false),
+        action: UserFifoAckAction::AckCommitted,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: Some(true),
+        action: UserFifoAckAction::RetainUnacked,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(true),
+        chat_receipt_bound_to_task: Some(true),
+        queued_targets_specific_task: Some(false),
+        action: UserFifoAckAction::RetainUnacked,
+    },
+    UserFifoAckRule {
+        phase: Some(UserFifoAckPhase::PostDispatchVerify),
+        has_task_journal_receipt: Some(false),
+        target_task_has_pending_approval: None,
+        has_chat_receipt: Some(false),
+        chat_receipt_bound_to_task: None,
+        queued_targets_specific_task: None,
+        action: UserFifoAckAction::RetainUnacked,
+    },
+];
+
+/// Evaluates `USER_FIFO_ACK_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
+pub fn evaluate_user_fifo_ack(facts: UserFifoAckFacts) -> Result<UserFifoAckAction, String> {
+    let m_phase = |opt: Option<UserFifoAckPhase>, actual: UserFifoAckPhase| {
+        opt.map_or(true, |v| v == actual)
+    };
+    let m_bool = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let row = appsdk_table_engine::find_rule(USER_FIFO_ACK_TABLE, |r| {
+        m_phase(r.phase, facts.phase)
+            && m_bool(r.has_task_journal_receipt, facts.has_task_journal_receipt)
+            && m_bool(
+                r.target_task_has_pending_approval,
+                facts.target_task_has_pending_approval,
+            )
+            && m_bool(r.has_chat_receipt, facts.has_chat_receipt)
+            && m_bool(r.chat_receipt_bound_to_task, facts.chat_receipt_bound_to_task)
+            && m_bool(
+                r.queued_targets_specific_task,
+                facts.queued_targets_specific_task,
+            )
+    })
+    .map_err(|code| format!("USER_FIFO_ACK_TABLE conflict ({code})"))?
+    .ok_or_else(|| "USER_FIFO_ACK_TABLE no matching row".to_string())?;
+    Ok(row.action)
+}
+
 pub fn can_steer(agent: &CanonicalAgentKey, task: &TaskSnapshot) -> bool {
     task.agent_key.as_deref() == Some(agent.canonical.as_str())
         && fsm::evaluate_task_transition(task, TaskOp::Steer, &TaskOpContext::default()).is_ok()
@@ -354,6 +553,13 @@ mod tests {
                 directive: "审计算子化进度".into(),
             }
         );
+
+        let wrapped = "好的，马上处理\n```json\n{\"kind\":\"dispatch\",\"title\":\"无头测试修正\",\"directive\":\"强制改为无头模式\",\"sessionTitle\":\"无头测试修正\"}\n```";
+        let wrapped_res = parse_intake_result(wrapped, "fallback");
+        assert!(matches!(
+            wrapped_res.decision,
+            ExplicitIntakeDecision::Dispatch { .. }
+        ));
     }
 
     #[test]
@@ -421,4 +627,147 @@ mod tests {
             Err(IntakeFailure::Forbidden)
         );
     }
+
+    #[test]
+    fn user_fifo_ack_table_covers_all_combinations_uniquely() {
+        for phase in [
+            UserFifoAckPhase::PreDispatchCheck,
+            UserFifoAckPhase::PostDispatchVerify,
+        ] {
+            for has_task_journal_receipt in [false, true] {
+                for target_task_has_pending_approval in [false, true] {
+                    for has_chat_receipt in [false, true] {
+                        for chat_receipt_bound_to_task in [false, true] {
+                            for queued_targets_specific_task in [false, true] {
+                                let action = evaluate_user_fifo_ack(UserFifoAckFacts {
+                                    phase,
+                                    has_task_journal_receipt,
+                                    target_task_has_pending_approval,
+                                    has_chat_receipt,
+                                    chat_receipt_bound_to_task,
+                                    queued_targets_specific_task,
+                                })
+                                .expect("USER_FIFO_ACK_TABLE must match every combination uniquely");
+                                let settled = (has_task_journal_receipt
+                                    && !target_task_has_pending_approval)
+                                    || (!has_task_journal_receipt
+                                        && has_chat_receipt
+                                        && !queued_targets_specific_task
+                                        && !chat_receipt_bound_to_task);
+                                match (phase, settled) {
+                                    (UserFifoAckPhase::PreDispatchCheck, true) => {
+                                        assert_eq!(action, UserFifoAckAction::AckAlreadyDelivered);
+                                    }
+                                    (UserFifoAckPhase::PreDispatchCheck, false) => {
+                                        assert_eq!(action, UserFifoAckAction::DispatchNow);
+                                    }
+                                    (UserFifoAckPhase::PostDispatchVerify, true) => {
+                                        assert_eq!(action, UserFifoAckAction::AckCommitted);
+                                    }
+                                    (UserFifoAckPhase::PostDispatchVerify, false) => {
+                                        assert_eq!(action, UserFifoAckAction::RetainUnacked);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn session_slash_command_table_parses_only_declared_commands() {
+        let compact = parse_session_slash_command("/compact").unwrap();
+        assert_eq!(compact.kind, SessionSlashCommandKind::Compact);
+        assert_eq!(compact.command, "compact");
+        assert!(compact.args.is_empty());
+
+        let compact_focus = parse_session_slash_command("  /compact   聚焦表化审计结论 ").unwrap();
+        assert_eq!(compact_focus.kind, SessionSlashCommandKind::Compact);
+        assert_eq!(compact_focus.args, "聚焦表化审计结论");
+
+        let clear = parse_session_slash_command("/CLEAR").unwrap();
+        assert_eq!(clear.kind, SessionSlashCommandKind::Clear);
+        assert_eq!(clear.command, "clear");
+
+        let new_cmd = parse_session_slash_command("/new   重跑验收 ").unwrap();
+        assert_eq!(new_cmd.kind, SessionSlashCommandKind::New);
+        assert_eq!(new_cmd.command, "new");
+        assert_eq!(new_cmd.args, "重跑验收");
+
+        assert!(parse_session_slash_command("/Volumes/extension/code/humanagent").is_none());
+        assert!(parse_session_slash_command("/Users/fanzhang/.humanagent").is_none());
+        assert!(parse_session_slash_command("请帮我执行 /clear").is_none());
+        assert!(parse_session_slash_command("/unknown arg").is_none());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionSlashCommandKind {
+    Compact,
+    Clear,
+    New,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSessionSlashCommand {
+    pub kind: SessionSlashCommandKind,
+    pub command: &'static str,
+    pub args: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSlashCommandRule {
+    pub literal: &'static str,
+    pub command: &'static str,
+    pub kind: SessionSlashCommandKind,
+    pub description: &'static str,
+}
+
+/// @table:decisions module=intake object=SessionSlashCommand
+pub const SESSION_SLASH_COMMAND_TABLE: &[SessionSlashCommandRule] = &[
+    SessionSlashCommandRule {
+        literal: "/compact",
+        command: "compact",
+        kind: SessionSlashCommandKind::Compact,
+        description: "手动压缩当前会话记忆与上下文窗口",
+    },
+    SessionSlashCommandRule {
+        literal: "/clear",
+        command: "clear",
+        kind: SessionSlashCommandKind::Clear,
+        description: "清空当前会话显示与活跃上下文",
+    },
+    SessionSlashCommandRule {
+        literal: "/new",
+        command: "new",
+        kind: SessionSlashCommandKind::New,
+        description: "开启一个新的会话轮次边界",
+    },
+];
+
+pub fn parse_session_slash_command(input: &str) -> Option<ParsedSessionSlashCommand> {
+    let trimmed = input.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let split_idx = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let token = &trimmed[..split_idx];
+    // Never mistake multi-segment Unix filesystem paths (`/Volumes/...`) for slash commands.
+    if token[1..].contains('/') {
+        return None;
+    }
+    let token_lower = token.to_ascii_lowercase();
+    let rule = crate::table_rows::select(SESSION_SLASH_COMMAND_TABLE, |r| {
+        r.literal == token_lower
+    })?;
+    let args = trimmed[split_idx..].trim().to_string();
+    Some(ParsedSessionSlashCommand {
+        kind: rule.kind,
+        command: rule.command,
+        args,
+    })
 }
