@@ -4,7 +4,7 @@
  */
 
 import { abortInFlightNavigationReads, setActiveRouteBaseUrl } from '../../api/client.js';
-import { state, findCurrentSelection } from '../../state/store.js';
+import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../../state/store.js';
 import {
   computeStatusSnapshot,
   isActiveRunningStatus,
@@ -33,7 +33,14 @@ import {
   isTaskFailed,
   resolveTaskStatusMeta,
 } from '../../operators/op-table.js';
-import { applyUiNavTransition, resolveSessionSurface, shouldShowExplicitRootCrumb, TOP_DOCK_TAB_TABLE } from '../../operators/ui-route-table.js';
+import {
+  applyUiNavTransition,
+  resolveProjectCenterTabBar,
+  resolveSessionSurface,
+  resolveUiViewShell,
+  shouldShowExplicitRootCrumb,
+  TOP_DOCK_TAB_TABLE,
+} from '../../operators/ui-route-table.js';
 
 export function currentNavLabel() {
   if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
@@ -41,11 +48,12 @@ export function currentNavLabel() {
   if (state.viewMode === 'memory-approvals') return '记忆中心';
   if (state.viewMode === 'history') return '任务历史';
   const { ws, proj, agent } = findCurrentSelection();
-  if (state.viewMode === 'agent' && state.activePanel === 'board') {
+  if (state.viewMode === 'agent' && (state.activePanel === 'overview' || state.activePanel === 'board' || state.activePanel === 'members' || state.activePanel === 'graph')) {
     const scopeLabel = state.scopeType === 'global'
       ? (proj?.name || '全局总控')
       : (ws?.name || String(proj?.name || '项目').replace(/\s*项目$/, ''));
-    return `${scopeLabel} · Board`;
+    const tabLabels = { overview: 'Overview', board: 'Board', members: 'Members', graph: 'Graph' };
+    return `${scopeLabel} · ${tabLabels[state.activePanel] || state.activePanel}`;
   }
   if (state.selectedTaskId) {
     const t = state.tasks.find((x) => x.taskId === state.selectedTaskId)
@@ -882,4 +890,85 @@ export function renderTaskPills(taskPillBarEl) {
       state.pillStickToBottom = (newPopover.scrollHeight - newPopover.scrollTop - newPopover.clientHeight) < 40;
     });
   }
+}
+
+export function isMobileSplitViewport() {
+  return typeof window !== 'undefined' && window.innerWidth <= 960;
+}
+
+export function syncProjectCenterTabBar(activePanel = state.activePanel) {
+  if (typeof document === 'undefined') return;
+  const isMobile = isMobileSplitViewport();
+  const layout = resolveProjectCenterTabBar({ isMobile, activePanel });
+  const effectivePanel = activePanel || 'session';
+  for (const b of document.querySelectorAll('.tool-tab')) {
+    const isAct = b.dataset.panel === effectivePanel;
+    b.classList.toggle('active', isAct);
+    if (b.getAttribute('role') === 'tab') {
+      b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    }
+  }
+  const moreBtn = document.getElementById('pc-more-btn');
+  const moreMenu = document.getElementById('pc-more-menu');
+  if (moreBtn) {
+    moreBtn.classList.toggle('active', layout.activeInMore);
+    moreBtn.textContent = layout.activeInMore ? `${layout.activeMoreLabel} ▾` : 'More ▾';
+    moreBtn.setAttribute('aria-expanded', state.mobileMoreMenuOpen ? 'true' : 'false');
+  }
+  if (moreMenu) {
+    moreMenu.classList.toggle('hidden', !state.mobileMoreMenuOpen);
+    for (const item of moreMenu.querySelectorAll('[data-panel-more]')) {
+      item.classList.toggle('active', item.getAttribute('data-panel-more') === effectivePanel);
+    }
+  }
+  const expandBtn = document.getElementById('pc-expand-btn');
+  if (expandBtn) {
+    const exp = Boolean(state.projectCenterExpanded);
+    expandBtn.textContent = exp ? '⤡ 分栏' : '⤢ 全屏';
+    expandBtn.classList.toggle('active', exp);
+  }
+  const openCenterBtn = document.getElementById('open-project-center-btn');
+  if (openCenterBtn) {
+    openCenterBtn.classList.toggle('hidden', Boolean(activePanel && MAIN_TAB_PANELS.has(activePanel)));
+  }
+  for (const btn of document.querySelectorAll('#mobile-pane-switcher [data-mobile-pane]')) {
+    const isPaneActive = btn.getAttribute('data-mobile-pane') === (state.mobileActivePane || 'center');
+    btn.classList.toggle('active', isPaneActive);
+    btn.setAttribute('aria-selected', isPaneActive ? 'true' : 'false');
+  }
+}
+
+export function syncSplitShellVisibility(els) {
+  if (!els) return null;
+  const { agent } = findCurrentSelection();
+  const shell = resolveUiViewShell({
+    viewMode: state.viewMode,
+    activePanel: state.activePanel,
+    agentRole: agent?.role || '',
+    isMobile: isMobileSplitViewport(),
+    mobilePane: state.mobileActivePane || 'center',
+    centerExpanded: Boolean(state.projectCenterExpanded),
+  });
+  const workspaceSplitEl = document.getElementById('workspace-split');
+  const splitResizerEl = document.getElementById('pc-split-resizer');
+  workspaceSplitEl?.classList.toggle('hidden', shell.showOverview);
+  els.projectOverviewEl?.classList.toggle('hidden', !shell.showOverview);
+  els.agentTabPanelEl?.classList.toggle('hidden', !shell.showTabPanel);
+  els.agentTabPanelEl?.classList.toggle('is-expanded', Boolean(state.projectCenterExpanded) && shell.showTabPanel && !shell.showAgentSession);
+  els.agentSessionEl?.classList.toggle('hidden', !shell.showAgentSession);
+  splitResizerEl?.classList.toggle('hidden', !shell.showSplitResizer);
+  els.chatForm?.classList.toggle('hidden', !shell.showComposer);
+  document.getElementById('non-explicit-readonly-bar')?.classList.toggle('hidden', !shell.showReadonlyBar);
+  const hideDebugForSplit = shell.showTabPanel && (typeof window === 'undefined' || window.innerWidth < 1680);
+  const hideDebugForSideOverlay = Boolean(els.sidePanelEl && !els.sidePanelEl.classList.contains('hidden'));
+  els.debugPaneEl?.classList.toggle(
+    'hidden',
+    shell.showOverview || !state.debug || hideDebugForSplit || hideDebugForSideOverlay || state.activePanel === 'trace' || state.activePanel === 'context' || state.activePanel === 'comm',
+  );
+  document.getElementById('debug-resizer')?.classList.toggle(
+    'hidden',
+    Boolean(els.debugPaneEl?.classList.contains('hidden')),
+  );
+  syncProjectCenterTabBar(state.activePanel);
+  return shell;
 }

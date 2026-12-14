@@ -57,15 +57,13 @@
         </div>
       </div>
       <div class="toolbar-row" id="toolbar-row-2">
-        <div class="group">
-          <button type="button" class="tool-tab" data-panel="session">Session</button>
-          <button type="button" class="tool-tab active" data-panel="board">Board</button>
-          <button type="button" class="tool-tab" data-panel="tickets">Ticket</button>
-          <button type="button" class="tool-tab" data-panel="design">Design</button>
-          <button type="button" class="tool-tab" data-panel="bugs">Bug / 需求</button>
-          <button type="button" class="tool-tab" data-panel="inbox">收件箱</button>
-          <button type="button" class="tool-tab" data-panel="patrol">巡检</button>
-          <button type="button" class="tool-tab" data-panel="browser">浏览器</button>
+        <div class="group toolbar-nav-group">
+          <div class="mobile-pane-switcher" id="mobile-pane-switcher" role="tablist" aria-label="移动端视图切换">
+            <button type="button" class="mobile-pane-btn" data-mobile-pane="session" role="tab" aria-selected="false">对话 Session</button>
+            <button type="button" class="mobile-pane-btn active" data-mobile-pane="center" role="tab" aria-selected="true">项目中心</button>
+          </div>
+          <button type="button" class="tool-tab session-nav-tab" data-panel="session" title="仅显示对话区（收起右侧项目中心）">Session</button>
+          <button type="button" class="subtle-btn hidden" id="open-project-center-btn" data-open-project-center="overview" title="展开右侧项目中心">项目中心 ▸</button>
         </div>
         <div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div>
         <div class="status-line" id="header-cwd"></div>
@@ -81,72 +79,108 @@
 
         <div class="overview-wrap hidden" id="project-overview"></div>
 
-        <div class="tab-panel-wrap hidden" id="agent-tab-panel">
-          <div class="tab-panel-head">
-            <h3 id="tab-panel-title" style="margin:0;font-size:15px;"></h3>
-            <button type="button" class="subtle-btn" id="back-to-session-tab-btn">返回 Session</button>
-          </div>
-          <div class="tab-panel-body" id="tab-panel-content"></div>
-        </div>
-
-        <div class="session-wrap" id="agent-session">
-          <div class="session-scroll-host">
-            <div class="session-scroll" id="session-scroll">
-              <div class="chat-feed" id="chat-feed" aria-label="对话流"></div>
-              <div class="active-tasks" id="active-tasks" aria-label="任务进度"></div>
+        <div class="workspace-split" id="workspace-split">
+          <div class="session-wrap" id="agent-session">
+            <div class="session-scroll-host">
+              <div class="session-scroll" id="session-scroll">
+                <div class="chat-feed" id="chat-feed" aria-label="对话流"></div>
+                <div class="active-tasks" id="active-tasks" aria-label="任务进度"></div>
+              </div>
+              <button type="button" class="scroll-to-bottom-btn hidden" id="session-scroll-bottom-btn" title="回到最新消息" aria-label="回到底部">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5"/></svg>
+              </button>
             </div>
-            <button type="button" class="scroll-to-bottom-btn hidden" id="session-scroll-bottom-btn" title="回到最新消息" aria-label="回到底部">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5"/></svg>
-            </button>
+
+            <div class="debug-bar hidden" id="rerun-banner">
+              <span id="rerun-banner-text"></span>
+              <button type="button" class="subtle-btn" id="cancel-rerun-btn">取消重跑</button>
+            </div>
+            <div id="composer-queue-bar" class="composer-queue-bar hidden" aria-label="待派发排队队列"></div>
+            <form class="composer" id="chat-form">
+              <input type="file" id="image-file-input" accept="image/*" multiple hidden />
+              <div class="composer-attachments hidden" id="composer-attachments" aria-label="待发送图片"></div>
+              <textarea id="chat-input" rows="2" placeholder="输入消息...（Enter 发送，Shift+Enter 换行）"></textarea>
+              <div class="composer-toolbar">
+                <div class="composer-toolbar-left">
+                  <div class="composer-plus-wrap" id="composer-plus-wrap">
+                    <button type="button" class="composer-icon-btn" id="attach-image-btn" title="添加图片或项目授权目录" aria-label="添加附件或目录">
+                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+                    </button>
+                    <div class="composer-plus-menu hidden" id="composer-plus-menu" role="menu">
+                      <button type="button" class="composer-plus-item" id="plus-menu-image" role="menuitem">添加图片</button>
+                      <button type="button" class="composer-plus-item" id="plus-menu-paths" role="menuitem">授权目录（免审批访问）</button>
+                    </div>
+                  </div>
+                  <label class="composer-select-wrap" title="选择执行 Provider / 模型">
+                    <select id="provider-select" class="composer-select" aria-label="选择 Provider 与模型">
+                      <option value="">默认 Provider</option>
+                    </select>
+                  </label>
+                  <button type="button" id="provider-quota-pill" class="composer-ctx-pill hidden" title="当前选中订阅模型额度（点击刷新）" style="cursor:pointer;font-size:11px;padding:3px 9px;"></button>
+                </div>
+                <div class="composer-toolbar-right">
+                  <span class="composer-ctx-pill" id="composer-context-indicator" title="当前上下文窗口占用">
+                    <svg class="ctx-ring" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
+                      <circle class="ctx-ring-bg" cx="9" cy="9" r="7" fill="none" stroke-width="2.2"/>
+                      <circle class="ctx-ring-fg" id="composer-ctx-ring" cx="9" cy="9" r="7" fill="none" stroke-width="2.2" stroke-dasharray="43.98" stroke-dashoffset="43.98" transform="rotate(-90 9 9)"/>
+                    </svg>
+                    <span id="composer-ctx-text">0% · 262K</span>
+                  </span>
+                  <button type="button" class="turbo-pill active" id="turbo-mode-btn" title="Turbo 模式">Turbo</button>
+                  <button type="button" class="subtle-btn hidden" id="steer-btn" title="打断当前运行任务并转向">Steer 转向</button>
+                  <button type="submit" class="send-btn composer-send-btn" id="send-btn" title="发送（Enter 发送，Shift+Enter 换行）" aria-label="发送">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>
+                  </button>
+                </div>
+              </div>
+            </form>
+            <div id="composer-paths-bar" class="composer-paths-bar hidden" aria-label="项目预授权目录"></div>
+            <div class="non-explicit-readonly-bar hidden" id="non-explicit-readonly-bar">
+              <span class="muted" id="non-explicit-readonly-text">只读观测视图 · 所有对话入口统一由显式 Agent 承接</span>
+              <button type="button" class="subtle-btn" id="jump-back-explicit-btn">前往显式 Agent 对话</button>
+            </div>
           </div>
 
-          <div class="debug-bar hidden" id="rerun-banner">
-            <span id="rerun-banner-text"></span>
-            <button type="button" class="subtle-btn" id="cancel-rerun-btn">取消重跑</button>
-          </div>
-          <div id="composer-queue-bar" class="composer-queue-bar hidden" aria-label="待派发排队队列"></div>
-          <form class="composer" id="chat-form">
-            <input type="file" id="image-file-input" accept="image/*" multiple hidden />
-            <div class="composer-attachments hidden" id="composer-attachments" aria-label="待发送图片"></div>
-            <textarea id="chat-input" rows="2" placeholder="输入消息...（Enter 发送，Shift+Enter 换行）"></textarea>
-            <div class="composer-toolbar">
-              <div class="composer-toolbar-left">
-                <div class="composer-plus-wrap" id="composer-plus-wrap">
-                  <button type="button" class="composer-icon-btn" id="attach-image-btn" title="添加图片或项目授权目录" aria-label="添加附件或目录">
-                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
-                  </button>
-                  <div class="composer-plus-menu hidden" id="composer-plus-menu" role="menu">
-                    <button type="button" class="composer-plus-item" id="plus-menu-image" role="menuitem">添加图片</button>
-                    <button type="button" class="composer-plus-item" id="plus-menu-paths" role="menuitem">授权目录（免审批访问）</button>
+          <div class="pane-resizer pc-split-resizer" id="pc-split-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整对话区与项目中心宽度" title="拖动调整对话区与项目中心宽度（双击恢复默认）"></div>
+
+          <div class="tab-panel-wrap project-center-pane" id="agent-tab-panel" aria-label="项目中心">
+            <div class="pc-header" id="project-center-header">
+              <div class="pc-tabs-row" id="pc-tabs-row" role="tablist" aria-label="项目中心视图">
+                <div class="pc-primary-tabs" id="pc-primary-tabs">
+                  <button type="button" class="tool-tab active" data-panel="overview" data-tab-group="primary" role="tab" aria-selected="true">Overview</button>
+                  <button type="button" class="tool-tab" data-panel="board" data-tab-group="primary" role="tab" aria-selected="false">Board</button>
+                  <button type="button" class="tool-tab" data-panel="members" data-tab-group="primary" role="tab" aria-selected="false">Members</button>
+                  <button type="button" class="tool-tab" data-panel="graph" data-tab-group="primary" role="tab" aria-selected="false">Graph</button>
+                </div>
+                <span class="pc-tabs-divider" aria-hidden="true"></span>
+                <div class="pc-secondary-tabs" id="pc-secondary-tabs">
+                  <button type="button" class="tool-tab" data-panel="design" data-tab-group="secondary" role="tab" aria-selected="false">Design</button>
+                  <button type="button" class="tool-tab" data-panel="bugs" data-tab-group="secondary" role="tab" aria-selected="false">Bugs</button>
+                  <button type="button" class="tool-tab" data-panel="tickets" data-tab-group="secondary" role="tab" aria-selected="false">Tickets</button>
+                  <button type="button" class="tool-tab" data-panel="patrol" data-tab-group="secondary" role="tab" aria-selected="false">Patrol</button>
+                  <button type="button" class="tool-tab" data-panel="browser" data-tab-group="secondary" role="tab" aria-selected="false">Browser</button>
+                </div>
+                <div class="pc-more-wrap" id="pc-more-wrap">
+                  <button type="button" class="tool-tab pc-more-btn" id="pc-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="pc-more-menu">More ▾</button>
+                  <div class="pc-more-menu hidden" id="pc-more-menu" role="menu" aria-label="更多项目中心视图">
+                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="design">Design</button>
+                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="bugs">Bugs</button>
+                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="tickets">Tickets</button>
+                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="patrol">Patrol</button>
+                    <button type="button" class="pc-more-item" role="menuitem" data-panel-more="browser">Browser</button>
                   </div>
                 </div>
-                <label class="composer-select-wrap" title="选择执行 Provider / 模型">
-                  <select id="provider-select" class="composer-select" aria-label="选择 Provider 与模型">
-                    <option value="">默认 Provider</option>
-                  </select>
-                </label>
-                <button type="button" id="provider-quota-pill" class="composer-ctx-pill hidden" title="当前选中订阅模型额度（点击刷新）" style="cursor:pointer;font-size:11px;padding:3px 9px;"></button>
               </div>
-              <div class="composer-toolbar-right">
-                <span class="composer-ctx-pill" id="composer-context-indicator" title="当前上下文窗口占用">
-                  <svg class="ctx-ring" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
-                    <circle class="ctx-ring-bg" cx="9" cy="9" r="7" fill="none" stroke-width="2.2"/>
-                    <circle class="ctx-ring-fg" id="composer-ctx-ring" cx="9" cy="9" r="7" fill="none" stroke-width="2.2" stroke-dasharray="43.98" stroke-dashoffset="43.98" transform="rotate(-90 9 9)"/>
-                  </svg>
-                  <span id="composer-ctx-text">0% · 262K</span>
-                </span>
-                <button type="button" class="turbo-pill active" id="turbo-mode-btn" title="Turbo 模式">Turbo</button>
-                <button type="button" class="subtle-btn hidden" id="steer-btn" title="打断当前运行任务并转向">Steer 转向</button>
-                <button type="submit" class="send-btn composer-send-btn" id="send-btn" title="发送（Enter 发送，Shift+Enter 换行）" aria-label="发送">
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>
-                </button>
+              <div class="pc-header-actions">
+                <button type="button" class="subtle-btn pc-action-btn" id="pc-expand-btn" title="展开项目中心至全屏或恢复分栏" aria-label="展开项目中心至全屏或恢复分栏">⤢ 全屏</button>
+                <button type="button" class="subtle-btn pc-action-btn" id="back-to-session-tab-btn" title="收起项目中心，仅保留对话区">收起</button>
               </div>
             </div>
-          </form>
-          <div id="composer-paths-bar" class="composer-paths-bar hidden" aria-label="项目预授权目录"></div>
-          <div class="non-explicit-readonly-bar hidden" id="non-explicit-readonly-bar">
-            <span class="muted" id="non-explicit-readonly-text">只读观测视图 · 所有对话入口统一由显式 Agent 承接</span>
-            <button type="button" class="subtle-btn" id="jump-back-explicit-btn">前往显式 Agent 对话</button>
+            <div class="tab-panel-head pc-subhead">
+              <h3 id="tab-panel-title" style="margin:0;font-size:14px;">Overview</h3>
+              <div class="pc-subhead-actions" id="pc-subhead-actions"></div>
+            </div>
+            <div class="tab-panel-body" id="tab-panel-content"></div>
           </div>
         </div>
       </section>
