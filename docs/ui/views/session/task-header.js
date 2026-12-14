@@ -1032,6 +1032,13 @@ export function syncSplitShellVisibility(els) {
   if (subheadEl) {
     subheadEl.classList.toggle('hidden', Boolean(state.activePanel && MAIN_TAB_PANELS.has(state.activePanel)));
   }
+  const showSessionChrome = Boolean(shell.showAgentSession);
+  document.getElementById('task-pill-bar')?.classList.toggle('hidden', !showSessionChrome);
+  document.getElementById('header-cwd')?.classList.toggle('hidden', !showSessionChrome);
+  document.getElementById('debug-bar')?.classList.toggle('hidden', !state.debug || !showSessionChrome);
+  for (const el of document.querySelectorAll('.corner-bottom')) {
+    el.classList.toggle('hidden', !showSessionChrome);
+  }
   const hideDebugForTab = Boolean(shell.showTabPanel);
   const hideDebugForSideOverlay = Boolean(els.sidePanelEl && !els.sidePanelEl.classList.contains('hidden'));
   els.debugPaneEl?.classList.toggle(

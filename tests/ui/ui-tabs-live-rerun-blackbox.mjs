@@ -719,24 +719,72 @@ try {
   const execIds = overviewCheck.membersExecution.map((m) => `${m.agentKey}::${m.role}`);
   assert.equal(new Set(execIds).size, execIds.length, 'Members execution list must be deduplicated by canonical member identity');
 
-  // Board tab: labeled `已结束` with separated `成功 / 失败 / 已停止` counts, and peer Swarm mode without vertical clutter
+  // Board tab: labeled `已结束` with separated `成功 / 失败 / 已停止` counts, clean single-row 4-column Kanban, no session chrome clutter
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.locator('#pc-tabs-row button.tool-tab[data-panel="board"]').click();
   await page.locator('.pc-kanban-grid').waitFor({ timeout: 8000 });
+  await page.waitForTimeout(120);
   const boardCheck = await page.evaluate(() => {
     const endedKpi = document.querySelector('[data-board-ended-kpi]')?.textContent || '';
     const colTitles = [...document.querySelectorAll('.pc-kanban-col-head > span:first-child')].map((el) => el.textContent?.trim() || '');
     const colBreakdown = document.querySelector('[data-board-col-breakdown]')?.textContent || '';
     const hasStackedSwarm = Boolean(document.querySelector('.swarm-board-panel'));
     const sessionHidden = document.getElementById('agent-session')?.classList.contains('hidden');
-    return { endedKpi, colTitles, colBreakdown, hasStackedSwarm, sessionHidden };
+    const row1Rect = document.querySelector('.toolbar-wrap > .toolbar-row:first-child')?.getBoundingClientRect();
+    const taskPillHidden = document.getElementById('task-pill-bar')?.classList.contains('hidden');
+    const debugBarHidden = document.getElementById('debug-bar')?.classList.contains('hidden');
+    const cornersHidden = [...document.querySelectorAll('.corner-bottom')].every((el) => el.classList.contains('hidden'));
+    const panelRect = document.getElementById('agent-tab-panel')?.getBoundingClientRect();
+    const topBarRect = document.querySelector('.pc-board-top-bar')?.getBoundingClientRect();
+    const colRects = [...document.querySelectorAll('.pc-kanban-col')].map((el) => el.getBoundingClientRect());
+    return {
+      endedKpi,
+      colTitles,
+      colBreakdown,
+      hasStackedSwarm,
+      sessionHidden,
+      row1Height: row1Rect ? row1Rect.height : 999,
+      taskPillHidden,
+      debugBarHidden,
+      cornersHidden,
+      panelTop: panelRect ? panelRect.top : 0,
+      topBarTop: topBarRect ? topBarRect.top : -1,
+      colTops: colRects.map((r) => r.top),
+      colCount: colRects.length,
+    };
   });
   assert.equal(boardCheck.sessionHidden, true, 'Board tab must stay full-width without showing Session side-by-side');
   assert.equal(boardCheck.hasStackedSwarm, false, 'Kanban Board view must NOT stack Swarm board panel underneath');
+  assert.ok(boardCheck.row1Height <= 48, `Header Row 1 must stay single-line (got height=${boardCheck.row1Height})`);
+  assert.equal(boardCheck.taskPillHidden, true, '#task-pill-bar must be hidden on Board tab');
+  assert.equal(boardCheck.debugBarHidden, true, '#debug-bar must be hidden on Board tab');
+  assert.equal(boardCheck.cornersHidden, true, '.corner-bottom buttons must be hidden on Board tab');
+  assert.ok(boardCheck.topBarTop >= boardCheck.panelTop - 1, `Board top bar must not be clipped above panel (topBar=${boardCheck.topBarTop}, panel=${boardCheck.panelTop})`);
+  assert.equal(boardCheck.colCount, 4, 'Kanban must have 4 columns');
+  assert.ok(Math.abs(boardCheck.colTops[0] - boardCheck.colTops[3]) <= 2, `All 4 Kanban columns must align in 1 horizontal row (tops=${JSON.stringify(boardCheck.colTops)})`);
+  assert.ok(boardCheck.colTops[0] < 260, `Kanban columns must start high in first viewport (top=${boardCheck.colTops[0]})`);
   assert.match(boardCheck.endedKpi, /已结束\s*3/, 'Board KPI must show 已结束 3');
   assert.match(boardCheck.endedKpi, /成功\s*1\s*\/\s*失败\s*1\s*\/\s*已停止\s*1/, 'Board KPI must show separated 成功 1 / 失败 1 / 已停止 1');
   assert.ok(boardCheck.colTitles.some((t) => t.startsWith('已结束')), 'Board terminal column must be labeled 已结束');
   assert.match(boardCheck.colBreakdown, /成功\s*1\s*\/\s*失败\s*1\s*\/\s*已停止\s*1/, 'Board terminal column header must show separated counts');
   await saveShot(page, 'e2e-05-pc-board-ended.png');
+
+  await page.setViewportSize({ width: 960, height: 800 });
+  await page.waitForTimeout(160);
+  const board960Check = await page.evaluate(() => {
+    const row1Rect = document.querySelector('.toolbar-wrap > .toolbar-row:first-child')?.getBoundingClientRect();
+    const colRects = [...document.querySelectorAll('.pc-kanban-col')].map((el) => el.getBoundingClientRect());
+    return {
+      row1Height: row1Rect ? row1Rect.height : 999,
+      colTops: colRects.map((r) => r.top),
+      colCount: colRects.length,
+    };
+  });
+  assert.ok(board960Check.row1Height <= 48, `Header Row 1 must stay single-line at 960px (got ${board960Check.row1Height})`);
+  assert.equal(board960Check.colCount, 4);
+  assert.ok(Math.abs(board960Check.colTops[0] - board960Check.colTops[3]) <= 2, `960px Kanban must keep all 4 columns in 1 horizontal row (no 2x2 wrap, tops=${JSON.stringify(board960Check.colTops)})`);
+  await saveShot(page, 'e2e-05b-pc-board-960.png');
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   await page.locator('button[data-board-mode="swarm"]').click();
   await page.locator('.swarm-board-panel').waitFor({ timeout: 5000 });

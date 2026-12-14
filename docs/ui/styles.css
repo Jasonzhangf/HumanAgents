@@ -216,8 +216,23 @@ body {
 .history-row { border-top: 1px dashed var(--divider); margin-top: 2px; padding-top: 5px; color: var(--text); }
 
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; position: relative; }
-.toolbar-wrap { background: var(--surface); border-bottom: 1px solid var(--divider); padding: 8px 16px; display: flex; flex-direction: column; gap: 6px; }
-.toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.toolbar-wrap { background: var(--surface); border-bottom: 1px solid var(--divider); padding: 6px 14px; display: flex; flex-direction: column; gap: 5px; }
+.toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.toolbar-wrap > .toolbar-row:first-child { flex-wrap: nowrap; }
+.toolbar-wrap > .toolbar-row:first-child > .group:first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+#header-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#header-status { flex-shrink: 0; white-space: nowrap; }
+#header-right-actions { flex-shrink: 0; flex-wrap: nowrap; gap: 4px; }
 .group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .status-line { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text); display: inline-block; }
@@ -5352,8 +5367,13 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 
 /* ===== Project Center Split-Pane Layout, Tab Bar, Mobile More Menu & Overview ===== */
 .center-shell:has(.workspace-split) {
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: hidden;
   padding: 8px 12px calc(54px + env(safe-area-inset-bottom));
+}
+.center-shell:has(#agent-tab-panel:not(.hidden)) {
+  max-width: none;
+  padding: 8px 12px 10px;
 }
 .center-shell:has(#project-overview:not(.hidden)) {
   overflow-y: auto;
@@ -5367,6 +5387,17 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   align-items: stretch;
   gap: 0;
   overflow: hidden;
+}
+@media (min-width: 681px) {
+  .tab-panel-body:has(> [data-pc-board-shell="1"]) {
+    overflow: hidden;
+    padding-bottom: 0;
+  }
+  .tab-panel-body:has(> [data-pc-board-shell="1"]) > * {
+    flex: 1 1 0;
+    flex-shrink: 1;
+    min-height: 0;
+  }
 }
 .workspace-split.hidden {
   display: none !important;

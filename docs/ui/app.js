@@ -92,6 +92,8 @@ function showOverviewShell(hideAgentControls = true, toggleBtnLabel = null) {
   document.getElementById('task-pill-bar')?.classList.toggle('hidden', hideAgentControls);
   els.debugBarEl.classList.add('hidden');
   els.debugPaneEl?.classList.add('hidden');
+  els.headerCwdEl?.classList.add('hidden');
+  for (const el of document.querySelectorAll('.corner-bottom')) el.classList.add('hidden');
   els.workspaceSplitEl?.classList.add('hidden');
   els.agentSessionEl.classList.add('hidden');
   els.agentTabPanelEl?.classList.add('hidden');
@@ -137,7 +139,6 @@ function renderView() {
   }
 
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.remove('hidden');
-  document.getElementById('task-pill-bar')?.classList.remove('hidden');
   els.toggleRuntimeBtn.classList.add('hidden');
   const shell = syncSplitShellVisibility(els);
   const isUserInputAllowed = Boolean(shell?.showComposer);
@@ -159,7 +160,8 @@ function renderView() {
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces, state.authoritativeProjection);
     const agentStatus = selectAgentStatus(statusSnap, agent);
-    els.livenessBadgeEl.textContent = `Runtime：${agentStatus.headerLabel} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
+    els.livenessBadgeEl.textContent = agentStatus.headerLabel;
+    els.livenessBadgeEl.title = `Runtime：${agentStatus.headerLabel} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
     if (roBar && !isUserInputAllowed) {
       const roText = document.getElementById('non-explicit-readonly-text');
       const jumpBtn = document.getElementById('jump-back-explicit-btn');
@@ -180,7 +182,7 @@ function renderView() {
       }
     }
   }
-  els.debugBarEl.classList.toggle('hidden', !state.debug);
+  els.debugBarEl.classList.toggle('hidden', !state.debug || !shell?.showAgentSession);
   const hideDebugForSplit = shell.showTabPanel && window.innerWidth < 1680;
   const hideDebugForOverlay = Boolean(els.sidePanelEl && !els.sidePanelEl.classList.contains('hidden'));
   els.debugPaneEl?.classList.toggle(
