@@ -23,6 +23,58 @@ function stripRustTests(src) {
   return idx >= 0 ? src.slice(0, idx) : src;
 }
 
+function stripCfgTestItems(src) {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const marker = src.indexOf('#[cfg(test)]', i);
+    if (marker < 0) {
+      out += src.slice(i);
+      break;
+    }
+    out += src.slice(i, marker);
+    let j = marker + '#[cfg(test)]'.length;
+    let depth = 0;
+    let sawBrace = false;
+    while (j < src.length) {
+      const ch = src[j];
+      if (ch === '/' && src[j + 1] === '/') {
+        const nl = src.indexOf('\n', j);
+        j = nl < 0 ? src.length : nl + 1;
+        continue;
+      }
+      if (ch === '"') {
+        j += 1;
+        while (j < src.length && src[j] !== '"') {
+          j += src[j] === '\\' ? 2 : 1;
+        }
+        j += 1;
+        continue;
+      }
+      if (ch === '{') {
+        depth += 1;
+        sawBrace = true;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (sawBrace && depth === 0) {
+          j += 1;
+          break;
+        }
+      } else if (ch === ';' && !sawBrace) {
+        j += 1;
+        break;
+      }
+      j += 1;
+    }
+    i = j;
+  }
+  return out;
+}
+
+function stripLineComments(src) {
+  return src.split('\n').filter((line) => !line.trimStart().startsWith('//')).join('\n');
+}
+
 test('gate_no_hardcoded_identities: crates/ business code, prompts, and UI have no raw gp-mvp, 全局 MVP 总控, or :role suffix literals outside ha-types', () => {
   const rsFiles = walkFiles(path.join(ROOT, 'crates'), ['.rs']);
   const violations = [];
@@ -395,6 +447,8 @@ test('gate_ci_single_truth: legacy TS dual-write packages are ablated and packag
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.ok(pkg.scripts?.test?.includes('test:rust'), 'pnpm test must run Rust workspace tests');
   assert.ok(pkg.scripts?.test?.includes('test:gates'), 'pnpm test must run arch gates');
+  assert.ok(pkg.scripts?.test?.includes('test:ui:behavior'), 'pnpm test must run UI behavior tests');
+  assert.ok(pkg.scripts?.['test:ui:design']?.includes('design-navigation-blackbox.mjs'), 'package.json must expose test:ui:design');
   assert.equal(pkg.scripts?.ci, 'node scripts/run-ci.mjs');
 });
 
@@ -422,20 +476,22 @@ test('gate_ci_plan_is_engine_owned_on_help_affected_and_release_entries', () => 
 
     const linux = runEntry(runCi, ['--mode', 'full', '--platform', 'linux', '--dry-run']);
     assert.equal(linux.status, 0, linux.stderr);
-    for (const step of ['test:rust', 'test:gates', 'dagpipe:validate', 'test:ui:syntax', 'e2e:mia:rust']) {
+    for (const step of ['test:rust', 'test:gates', 'dagpipe:validate', 'test:ui:syntax', 'test:ui:behavior', 'test:ui:design', 'e2e:mia:rust']) {
       assert.ok(linux.stdout.includes(step), `Linux release plan must include ${step}: ${linux.stdout}`);
     }
     assert.doesNotMatch(linux.stdout, /swift build|assembleDebug/, 'Linux release plan must not run platform-only clients');
-    const changedRelease = runEntry(runCi.replace("'dagpipe', 'ui', 'mia'", "'dagpipe', 'ui'"),
+    const changedRelease = runEntry(runCi.replace("'uiBehavior', 'uiDesign', 'mia'", "'uiBehavior', 'uiDesign'"),
       ['--full', '--platform', 'linux', '--dry-run']);
     assert.equal(changedRelease.status, 0, changedRelease.stderr);
     assert.doesNotMatch(changedRelease.stdout, /e2e:mia:rust/);
     assert.match(changedRelease.stdout, /test:gates/);
+    assert.match(changedRelease.stdout, /test:ui:behavior/);
+    assert.match(changedRelease.stdout, /test:ui:design/);
 
     const macos = runEntry(runCi, ['--mode', 'full', '--platform', 'macos', '--dry-run']);
     assert.equal(macos.status, 0, macos.stderr);
     assert.match(macos.stdout, /swift build -c release/);
-    assert.doesNotMatch(macos.stdout, /test:rust|test:gates|dagpipe:validate|e2e:mia:rust/);
+    assert.doesNotMatch(macos.stdout, /test:rust|test:gates|dagpipe:validate|test:ui:behavior|test:ui:design|e2e:mia:rust/);
 
     const affected = runEntry(runCi, [
       '--dry-run', '--files', 'crates/ha-operators/src/context_op/budget.rs',
@@ -518,8 +574,8 @@ function checkPureFoldNoIo(foldSrc) {
 function checkTicketLedgerUniqueOwner(fileMap) {
   const leaks = [];
   for (const [rel, src] of Object.entries(fileMap)) {
-    if (rel === 'crates/ha-runtime/src/tickets.rs') continue;
-    if (/tickets\.jsonl/.test(src)) leaks.push(rel);
+    if (rel === 'crates/ha-runtime/src/tickets.rs' || rel === 'crates/ha-runtime/src/storage.rs') continue;
+    if (/tickets\.jsonl/.test(stripLineComments(src))) leaks.push(rel);
   }
   return leaks;
 }
@@ -556,15 +612,33 @@ test('gate_stage1_and_stage2a_approval_inbox_narrow_port_and_negative_proofs', (
     'ApprovalInboxQueryHandle must not expose a public runtime field',
   );
 
-  const ticketsRs = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-runtime/src/tickets.rs'), 'utf8'));
-  assert.ok(
-    ticketsRs.includes('apply_ticket_journal_entry') && ticketsRs.includes('fold_ticket_journal'),
-    'tickets.rs must re-export apply_ticket_journal_entry and fold_ticket_journal',
+  // Pure FSM crate/module zero-IO boundary: no direct filesystem, process, network, or wall-clock IO
+  // anywhere in ha-operators/src/fsm production code (ticket fold behavioral equivalence & public API
+  // are locked directly by ha-runtime Rust behavioral tests).
+  const fsmIoViolations = [];
+  for (const file of walkFiles(path.join(ROOT, 'crates/ha-operators/src/fsm'), ['.rs'])) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+    if (rel.endsWith('_tests.rs')) continue;
+    const prod = stripLineComments(stripCfgTestItems(fs.readFileSync(file, 'utf8')));
+    const bad = checkPureFoldNoIo(prod);
+    if (bad.length > 0) fsmIoViolations.push(`${rel}: ${bad.join(', ')}`);
+  }
+  assert.deepEqual(fsmIoViolations, [], `ha-operators/src/fsm production modules must stay IO-free: ${fsmIoViolations.join('; ')}`);
+
+  // Ticket ledger unique owner boundary: only tickets.rs (and storage.rs backup manifest) may reference tickets.jsonl
+  const runtimeAndServerProd = {};
+  for (const dir of ['crates/ha-runtime/src', 'crates/ha-server/src']) {
+    for (const file of walkFiles(path.join(ROOT, dir), ['.rs'])) {
+      const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+      if (rel.endsWith('_tests.rs')) continue;
+      runtimeAndServerProd[rel] = stripCfgTestItems(fs.readFileSync(file, 'utf8'));
+    }
+  }
+  assert.deepEqual(
+    checkTicketLedgerUniqueOwner(runtimeAndServerProd),
+    [],
+    'tickets.jsonl must be owned exclusively by crates/ha-runtime/src/tickets.rs',
   );
-  const ticketFsmRs = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-operators/src/fsm/ticket_fsm_op.rs'), 'utf8'));
-  const foldBlockMatch = ticketFsmRs.match(/pub\s+fn\s+apply_ticket_journal_entry[\s\S]*?pub\s+fn\s+fold_ticket_journal[\s\S]*?\n\}/);
-  assert.ok(foldBlockMatch, 'ticket_fsm_op.rs must define pure apply_ticket_journal_entry and fold_ticket_journal');
-  assert.deepEqual(checkPureFoldNoIo(foldBlockMatch[0]), []);
 
   // 2. Stage 1 CI trigger & fail-closed checks
   const dryRules = execFileSync(

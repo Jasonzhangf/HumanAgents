@@ -11,9 +11,11 @@
     "test:rust": "cargo test --workspace",
     "test:gates": "node --test tests/release/*.test.mjs",
     "test:ui:syntax": "sh -c 'for f in $(find docs/ui -name \"*.js\"); do node --check \"$f\" || exit 1; done' && node --test tests/ui/button-style.test.mjs",
+    "test:ui:behavior": "node tests/ui/fsm-op-table-blackbox.mjs && node tests/ui/ui-route-table-blackbox.mjs && node tests/ui/remote-auth-guard-blackbox.mjs && node --test tests/ui/button-style.test.mjs tests/ui/ota-updater-blackbox.mjs tests/ui/harmony-client-contract.mjs",
+    "test:ui:design": "cargo build --release --bin humanagent-rs && HUMANAGENT_BIN=$PWD/target/release/humanagent-rs HUMANAGENT_UI_ROOT=$PWD/docs/ui node tests/ui/design-navigation-blackbox.mjs",
     "e2e:mia:rust": "cargo build --release --bin humanagent-rs && HUMANAGENT_BIN=$PWD/target/release/humanagent-rs HUMANAGENT_UI_ROOT=$PWD/docs/ui node tests/e2e/mia-mvp-5-gates.mjs",
     "serve:rust": "cargo run --release --bin humanagent-rs -- serve",
-    "test": "pnpm run test:rust && pnpm run test:gates && pnpm run test:ui:syntax",
+    "test": "pnpm run test:rust && pnpm run test:gates && pnpm run test:ui:syntax && pnpm run test:ui:behavior",
     "ci": "node scripts/run-ci.mjs",
     "ci:full": "node scripts/run-ci.mjs --full"
   }

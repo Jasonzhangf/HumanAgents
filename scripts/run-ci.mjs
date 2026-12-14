@@ -146,8 +146,11 @@ export const FILE_RULES = [
     when: { root: 'crates', module: name }, plan: ['gates', ...crates],
   })),
   { when: { root: 'crates' }, plan: ['rust', 'gates'] },
-  { when: { directory: 'docs/ui' }, plan: ['ui', 'gates'] },
-  { when: { directory: 'clients/shared-bridge' }, plan: ['ui', 'gates'] },
+  { when: { subdir: 'docs/ui/views' }, plan: ['ui', 'uiBehavior', 'uiDesign', 'gates'] },
+  { when: { directory: 'docs/ui' }, plan: ['ui', 'uiBehavior', 'gates'] },
+  { when: { directory: 'clients/shared-bridge' }, plan: ['ui', 'uiBehavior', 'gates'] },
+  { when: { file: 'tests/ui/design-navigation-blackbox.mjs' }, plan: ['ui', 'uiBehavior', 'uiDesign'] },
+  { when: { directory: 'tests/ui' }, plan: ['ui', 'uiBehavior'] },
   { when: { directory: 'tests/release' }, plan: ['gates'] },
   { when: { root: '.appsdk' }, plan: ['gates'] },
   { when: { directory: 'docs/dagpipe' }, plan: ['dagpipe', 'gates'] },
@@ -155,15 +158,18 @@ export const FILE_RULES = [
   { when: { directory: 'clients/macos' }, plan: ['macos'] },
   { when: { directory: 'clients/android' }, plan: ['android'] },
   { when: { file: 'tests/e2e/mia-mvp-5-gates.mjs' }, plan: ['mia'] },
-  { when: { file: 'package.json' }, plan: ['gates', 'ui', 'dagpipe'] },
-  { when: { file: 'scripts/run-ci.mjs' }, plan: ['gates', 'ui', 'dagpipe'] },
+  { when: { file: 'package.json' }, plan: ['gates', 'ui', 'uiBehavior', 'dagpipe'] },
+  { when: { file: 'scripts/run-ci.mjs' }, plan: ['gates', 'ui', 'uiBehavior', 'dagpipe'] },
+  { when: { file: 'scripts/table-engine.mjs' }, plan: ['gates'] },
+  { when: { file: 'scripts/install-appsdk-table-engine.py' }, plan: ['gates'] },
   { when: { file: 'scripts/install-table-engine.sh' }, plan: ['gates'] },
   { when: { file: 'scripts/install-ci-tools.sh' }, plan: ['gates'] },
+  { when: { file: 'scripts/generate-dispatch-mapping.py' }, plan: ['gates'] },
   { when: { directory: '.github/workflows' }, plan: ['gates'] },
   { when: {}, plan: [] },
 ];
 
-const LINUX = ['rust', 'gates', 'dagpipe', 'ui', 'mia'];
+const LINUX = ['rust', 'gates', 'dagpipe', 'ui', 'uiBehavior', 'uiDesign', 'mia'];
 const STEPS = [
   { when: { full: true, platform: 'linux' }, plan: LINUX },
   { when: { full: true, platform: 'macos' }, plan: ['macos'] },
@@ -171,7 +177,7 @@ const STEPS = [
   ...['linux', 'all'].map(platform => ({ when: { full: true, platform, withRcc: true }, plan: ['rcc'] })),
   { when: { full: false, rust: true }, plan: ['rust'] },
   { when: { full: false, rust: false, packages: true }, plan: ['packages'] },
-  ...['gates', 'dagpipe', 'ui', 'macos', 'android', 'mia'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
+  ...['gates', 'dagpipe', 'ui', 'uiBehavior', 'uiDesign', 'macos', 'android', 'mia'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
   // An empty plan is a valid result for documentation-only changes.
   { when: { full: false }, plan: [] },
 ];
@@ -180,14 +186,25 @@ function planCi(changedFiles, opts) {
   const full = opts.mode === 'full';
   const flags = new Set();
   for (const file of changedFiles) {
-    const [root, module = ''] = file.split('/');
-    const facts = { file, root, module, directory: [root, module].join('/'), scriptPrefix: file.slice(0, file.indexOf('-') + 1) };
+    const [root, module = '', sub = ''] = file.split('/');
+    const facts = {
+      file,
+      root,
+      module,
+      directory: [root, module].join('/'),
+      subdir: sub ? [root, module, sub].join('/') : '',
+      scriptPrefix: file.slice(0, file.indexOf('-') + 1),
+    };
     for (const flag of decide({ mode: 'ordered', facts, rules: FILE_RULES })) flags.add(flag);
   }
   const crates = [...flags].filter(flag => flag.startsWith('ha-')).sort();
-  const facts = { full, platform: opts.platform, withRcc: opts.withRcc, rust: flags.has('rust'), packages: crates.length > 0,
-    gates: flags.has('gates'), dagpipe: flags.has('dagpipe'), ui: flags.has('ui'),
-    macos: flags.has('macos'), android: flags.has('android'), mia: flags.has('mia') };
+  const facts = {
+    full, platform: opts.platform, withRcc: opts.withRcc,
+    rust: flags.has('rust'), packages: crates.length > 0,
+    gates: flags.has('gates'), dagpipe: flags.has('dagpipe'),
+    ui: flags.has('ui'), uiBehavior: flags.has('uiBehavior'), uiDesign: flags.has('uiDesign'),
+    macos: flags.has('macos'), android: flags.has('android'), mia: flags.has('mia'),
+  };
   const pnpm = name => ({ name, cmd: 'pnpm', args: ['run', name] });
   const operators = {
     rust: () => pnpm('test:rust'),
@@ -195,6 +212,8 @@ function planCi(changedFiles, opts) {
     gates: () => pnpm('test:gates'),
     dagpipe: () => pnpm('dagpipe:validate'),
     ui: () => pnpm('test:ui:syntax'),
+    uiBehavior: () => pnpm('test:ui:behavior'),
+    uiDesign: () => pnpm('test:ui:design'),
     macos: () => buildMacosStep(opts.projectRoot, full),
     android: () => buildAndroidStep(opts.projectRoot),
     mia: () => pnpm('e2e:mia:rust'),
