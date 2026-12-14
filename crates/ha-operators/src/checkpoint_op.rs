@@ -145,7 +145,8 @@ fn commit_with_outcomes(
             "failed to serialize checkpoint".into(),
         ));
     };
-    let btree: BTreeMap<String, Value> = map.into_iter().collect();
+    let mut btree: BTreeMap<String, Value> = map.into_iter().collect();
+    btree.insert("deliverySourcePolicyVersion".into(), Value::from(1));
     store.append(&store.journal_path(task_id), "checkpoint", btree)?;
     Ok(ckpt)
 }

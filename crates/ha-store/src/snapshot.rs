@@ -660,6 +660,14 @@ fn checkpoint_effect(s: &TaskSnapshot, result: Option<TaskStatus>) -> Checkpoint
     if result == TaskStatus::Stopped { *stop } else { *other }
 }
 
+#[derive(Clone, Copy)]
+enum DeliverySourcePolicy { Legacy, Verified, Unknown }
+// @table:decisions object=DeliverySourcePolicy module=ha_store
+const DELIVERY_SOURCE_POLICIES: &[(Option<u64>, DeliverySourcePolicy)] = &[
+    (None, DeliverySourcePolicy::Legacy),
+    (Some(1), DeliverySourcePolicy::Verified),
+];
+
 fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
@@ -724,16 +732,28 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .unwrap_or(&ckpt.summary)
             .to_string();
     }
-    // A checkpoint accounts a delivery source only when it carries a real, non-excluded change.
-    // Zero-delta records (path hints without proven edits) never move `delivery_version`.
-    if ckpt.compressed.as_ref().is_some_and(|c| {
-        c.file_changes.iter().any(|fc| {
-            (fc.added > 0 || fc.removed > 0)
-                && ha_types::delivery_path_included(std::path::Path::new(&fc.path))
-        })
-    }) {
-        record_accounted_delivery_source(s, &format!("self:{}", ckpt.checkpoint_id));
-    }
+    // Missing version denotes an old journal; it must keep the original rule.
+    let policy = match d.get("deliverySourcePolicyVersion") {
+        None => DeliverySourcePolicy::Legacy,
+        Some(value) => {
+            let version = value.as_u64();
+            let rows = appsdk_table_engine::decide(
+                DELIVERY_SOURCE_POLICIES, appsdk_table_engine::Mode::Unique,
+                |(key, _)| key.is_some() && *key == version,
+                |(_, policy)| Ok(*policy),
+            ).expect("delivery source policy table must be unambiguous");
+            rows.first().copied().unwrap_or(DeliverySourcePolicy::Unknown)
+        }
+    };
+    let has_source = ckpt.compressed.as_ref().is_some_and(|c| match policy {
+        DeliverySourcePolicy::Legacy => !c.file_changes.is_empty(),
+        DeliverySourcePolicy::Verified => c.file_changes.iter().any(|fc| {
+            ha_types::delivery_path_included(std::path::Path::new(&fc.path)) &&
+            fc.byte_evidence.as_ref().is_some_and(|e| e.proves_change())
+        }),
+        DeliverySourcePolicy::Unknown => false,
+    });
+    if has_source { record_accounted_delivery_source(s, &format!("self:{}", ckpt.checkpoint_id)); }
     s.resume_checkpoint_id = Some(ckpt.checkpoint_id.clone());
     s.checkpoints.push(ckpt.clone());
     s.checkpoint = Some(ckpt);
@@ -904,6 +924,52 @@ mod reducer_tests {
     use super::*;
     use std::collections::BTreeSet;
     use uuid::Uuid;
+
+    #[test]
+    fn legacy_checkpoint_with_zero_delta_replays_original_version() {
+        let dir = std::env::temp_dir().join(format!("ha-legacy-journal-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let tid = "task-legacy";
+        store.append(&store.journal_path(tid), "task.created", BTreeMap::new()).unwrap();
+        let mut ckpt = BTreeMap::new();
+        ckpt.insert("checkpointId".into(), serde_json::json!("legacy-1"));
+        ckpt.insert("outcome".into(), serde_json::json!("succeeded"));
+        ckpt.insert("summary".into(), serde_json::json!("old"));
+        ckpt.insert("compressed".into(), serde_json::json!({"summary":"old", "fileChanges":[{"path":"target/old", "added":0, "removed":0}]}));
+        store.append(&store.journal_path(tid), "checkpoint", ckpt).unwrap();
+        drop(store);
+        let replay = JsonlStore::new(&dir).rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(replay.delivery_version, 1);
+        assert_eq!(replay.accounted_delivery_sources, ["self:legacy-1"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn versioned_sources_require_byte_evidence_and_deduplicate_on_replay() {
+        let dir = std::env::temp_dir().join(format!("ha-versioned-journal-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let tid = "task-versioned";
+        let path = store.journal_path(tid);
+        store.append(&path, "task.created", BTreeMap::new()).unwrap();
+        let checkpoint = |id: &str, change: Value| BTreeMap::from([
+            ("checkpointId".into(), serde_json::json!(id)),
+            ("outcome".into(), serde_json::json!("progress")),
+            ("summary".into(), serde_json::json!("check")),
+            ("deliverySourcePolicyVersion".into(), serde_json::json!(1)),
+            ("compressed".into(), serde_json::json!({"summary":"check", "fileChanges":[change]})),
+        ]);
+        let hint = checkpoint("hint", serde_json::json!({"path":"src/file", "added":0,"removed":0}));
+        let changed = checkpoint("changed", serde_json::json!({"path":"src/file", "added":0,"removed":0,
+            "byteEvidence":{"beforeSha256":"a".repeat(64), "afterSha256":"b".repeat(64)}}));
+        store.append(&path, "checkpoint", hint).unwrap();
+        store.append(&path, "checkpoint", changed.clone()).unwrap();
+        store.append(&path, "checkpoint", changed).unwrap();
+        drop(store);
+        let replay = JsonlStore::new(&dir).rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(replay.delivery_version, 1);
+        assert_eq!(replay.accounted_delivery_sources, ["self:changed"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn task_journal_reducer_table_kinds_are_unique_and_complete() {

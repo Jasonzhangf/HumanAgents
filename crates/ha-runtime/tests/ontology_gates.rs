@@ -4434,6 +4434,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         added: 4,
         removed: 1,
         diff: None,
+        byte_evidence: Some(ha_types::ByteChangeEvidence { before_sha256: Some("a".repeat(64)), after_sha256: Some("b".repeat(64)) }),
     }];
     let worker = rt
         .create_task(
@@ -5726,6 +5727,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
         added: 2,
         removed: 0,
         diff: None,
+        byte_evidence: Some(ha_types::ByteChangeEvidence { before_sha256: Some("a".repeat(64)), after_sha256: Some("b".repeat(64)) }),
     }];
     std::fs::set_permissions(&imp_jpath, std::fs::Permissions::from_mode(0o444)).unwrap();
     let w_ver_fail = rt2

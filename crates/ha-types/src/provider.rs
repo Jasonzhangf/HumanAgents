@@ -289,6 +289,24 @@ pub struct FileChangeRecord {
     pub removed: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_evidence: Option<ByteChangeEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ByteChangeEvidence {
+    pub before_sha256: Option<String>,
+    pub after_sha256: Option<String>,
+}
+
+impl ByteChangeEvidence {
+    pub fn proves_change(&self) -> bool {
+        let valid = |hash: &str| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        self.before_sha256 != self.after_sha256
+            && self.before_sha256.as_deref().map_or(true, valid)
+            && self.after_sha256.as_deref().map_or(true, valid)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

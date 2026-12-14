@@ -1059,7 +1059,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    async fn shell_delivery_case(command: &str, path: &str) {
+    async fn shell_delivery_case(command: &str, path: &str, before: Option<&str>, expected_bytes: &[u8]) {
         use ha_operators::task_ops::TaskCreateInput;
         struct Fixture(PathBuf);
         impl Drop for Fixture {
@@ -1072,6 +1072,7 @@ mod tests {
             .args(["clone", "--shared", "--quiet", "--sparse", concat!(env!("CARGO_MANIFEST_DIR"), "/../..")])
             .arg(&ws).status().unwrap().success());
         assert_eq!(ws.join(path).exists(), path == "README.md");
+        if let Some(text) = before { fs::write(ws.join(path), text).unwrap(); }
         let boot = || KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(root.0.join("data")), provider: Some("fake".into()), ..Default::default()
         })), false);
@@ -1107,7 +1108,7 @@ mod tests {
             TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
                 progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0 }
         ).await;
-        assert_eq!(fs::read(ws.join(path)).unwrap(), b"changed\n", "{path} {:?}", outcome.state.messages);
+        assert_eq!(fs::read(ws.join(path)).unwrap(), expected_bytes, "{path} {:?}", outcome.state.messages);
         assert!(outcome.turn_ended, "{:?}", outcome.state.messages);
         let child = rt.store.rebuild_task_snapshot(id).unwrap();
         let cp = child.checkpoint.as_ref().expect("turn.end checkpoint");
@@ -1213,13 +1214,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shell_delivery_newline_bytes() {
+        for (before, cmd, after) in [
+            ("alpha\nbeta", "printf 'alpha\\nbeta\\n' > README.md", &b"alpha\nbeta\n"[..]),
+            ("alpha\nbeta\n", "printf 'alpha\\nbeta' > README.md", &b"alpha\nbeta"[..]),
+            ("alpha\r\nbeta\r\n", "printf 'alpha\\nbeta\\n' > README.md", &b"alpha\nbeta\n"[..]),
+        ] { shell_delivery_case(cmd, "README.md", Some(before), after).await; }
+    }
+
+    #[tokio::test]
     async fn shell_delivery_tracked() {
-        shell_delivery_case("printf 'changed\\n' > README.md", "README.md").await;
+        shell_delivery_case("printf 'changed\\n' > README.md", "README.md", None, b"changed\n").await;
     }
 
     #[tokio::test]
     async fn shell_delivery_untracked() {
-        shell_delivery_case("printf 'changed\\n' > fresh.rs", "fresh.rs").await;
+        shell_delivery_case("printf 'changed\\n' > fresh.rs", "fresh.rs", None, b"changed\n").await;
     }
 
     fn test_tool_policy(allowed_names: &'static [&'static str]) -> TurnToolPolicy {

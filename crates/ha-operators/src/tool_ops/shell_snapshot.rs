@@ -7,7 +7,7 @@ use ha_types::{FileChangeRecord, SandboxConfig};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 pub type WorkspaceSnapshot = BTreeMap<PathBuf, Vec<u8>>;
@@ -20,29 +20,35 @@ pub fn snapshot_workspace(
 ) -> Result<WorkspaceSnapshot, String> {
     let root = fs::canonicalize(root)
         .map_err(|e| format!("snapshot workspace {}: {e}", root.display()))?;
-    // A declared scope entry that does not exist yet is still part of the scope: resolving it
-    // lexically keeps collection working instead of blocking every shell call in that workspace.
-    let resolve = |s: &str| -> PathBuf {
-        let p = Path::new(s);
-        let p = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            root.join(p)
-        };
-        fs::canonicalize(&p).unwrap_or(p)
+    // Reject ambiguous scope paths and symlinks. Missing suffixes are safe only after
+    // every existing ancestor has been checked without following symlinks.
+    let resolve = |s: &str| -> Result<PathBuf, String> {
+        let input = Path::new(s);
+        if input.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(format!("snapshot scope traversal: {s}"));
+        }
+        let path = if input.is_absolute() { input.to_path_buf() } else { root.join(input) };
+        if !path.starts_with(&root) { return Err(format!("snapshot scope outside workspace: {}", path.display())); }
+        let mut current = root.clone();
+        for component in path.strip_prefix(&root).map_err(|e| e.to_string())?.components() {
+            match component {
+                Component::CurDir => continue,
+                Component::Normal(name) => current.push(name),
+                _ => return Err(format!("invalid snapshot scope: {}", path.display())),
+            }
+            match fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_symlink() => return Err(format!("snapshot scope symlink: {}", current.display())),
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(format!("snapshot scope {}: {e}", current.display())),
+            }
+        }
+        Ok(current)
     };
-    let restricted: Vec<PathBuf> = sandbox
-        .restricted_write_dirs
-        .iter()
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| resolve(s))
-        .collect();
-    let protected: Vec<PathBuf> = sandbox
-        .readonly_protected_dirs
-        .iter()
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| resolve(s))
-        .collect();
+    let restricted: Vec<PathBuf> = sandbox.restricted_write_dirs.iter()
+        .filter(|s| !s.trim().is_empty()).map(|s| resolve(s)).collect::<Result<_, _>>()?;
+    let protected: Vec<PathBuf> = sandbox.readonly_protected_dirs.iter()
+        .filter(|s| !s.trim().is_empty()).map(|s| resolve(s)).collect::<Result<_, _>>()?;
     let mut out = WorkspaceSnapshot::new();
     visit(&root, &root, &restricted, &protected, &mut out)?;
     Ok(out)
@@ -91,6 +97,12 @@ fn visit(
     Ok(())
 }
 
+pub fn byte_change_evidence(before: Option<&[u8]>, after: Option<&[u8]>) -> ha_types::ByteChangeEvidence {
+    use sha2::{Digest, Sha256};
+    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    ha_types::ByteChangeEvidence { before_sha256: before.map(hash), after_sha256: after.map(hash) }
+}
+
 /// Real differences between two snapshots of the same scope.
 /// Text pairs keep the identical `build_line_diff` semantics used by the file tools;
 /// binary pairs record the observed byte change without fabricating a text diff.
@@ -112,7 +124,7 @@ pub fn diff_snapshots(
         let empty: &Vec<u8> = &Vec::new();
         let old_bytes = old.unwrap_or(empty);
         let new_bytes = new.unwrap_or(empty);
-        let record = match (
+        let mut record = match (
             std::str::from_utf8(old_bytes),
             std::str::from_utf8(new_bytes),
         ) {
@@ -122,11 +134,11 @@ pub fn diff_snapshots(
                 added: if new_bytes.is_empty() { 0 } else { 1 },
                 removed: if old_bytes.is_empty() { 0 } else { 1 },
                 diff: None,
+                byte_evidence: None,
             },
         };
-        if record.added > 0 || record.removed > 0 {
-            records.push(record);
-        }
+        record.byte_evidence = Some(byte_change_evidence(old.map(Vec::as_slice), new.map(Vec::as_slice)));
+        records.push(record);
     }
     Ok(records)
 }
@@ -143,6 +155,40 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn newline_bytes_are_real_changes() {
+        for (old, new) in [("alpha\nbeta", "alpha\nbeta\n"), ("alpha\nbeta\n", "alpha\nbeta"), ("alpha\r\nbeta\r\n", "alpha\nbeta\n")] {
+            let before = [(PathBuf::from("a.txt"), old.as_bytes().to_vec())].into_iter().collect();
+            let after = [(PathBuf::from("a.txt"), new.as_bytes().to_vec())].into_iter().collect();
+            assert_eq!(diff_snapshots(&before, &after).unwrap().len(), 1, "{old:?} -> {new:?}");
+        }
+    }
+
+    #[test]
+    fn unsafe_scope_resolution_fails_closed() {
+        let dir = fixture("scope-traversal");
+        fs::create_dir_all(dir.join("private")).unwrap();
+        fs::write(dir.join("private/secret"), "secret").unwrap();
+        let sandbox = SandboxConfig { mode: SandboxMode::WorkspaceWrite,
+            readonly_protected_dirs: vec!["missing/../private".into()], ..SandboxConfig::default() };
+        assert!(snapshot_workspace(&dir, &sandbox).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scope_symlinks_are_rejected_even_for_missing_descendants() {
+        let dir = fixture("scope-link");
+        fs::create_dir(dir.join("private")).unwrap();
+        std::os::unix::fs::symlink(dir.join("private"), dir.join("alias")).unwrap();
+        for scope in ["alias", "alias/missing"] {
+            let sandbox = SandboxConfig { mode: SandboxMode::WorkspaceWrite,
+                readonly_protected_dirs: vec![scope.into()], ..SandboxConfig::default() };
+            assert!(snapshot_workspace(&dir, &sandbox).is_err(), "{scope}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

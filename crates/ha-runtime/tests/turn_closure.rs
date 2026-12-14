@@ -446,7 +446,7 @@ async fn approved_version_cannot_cover_new_self_edits() {
         call_id: "close".into(), name: "task.close".into(),
         arguments: [("summary".into(), json!("done")), ("deliveryOutcome".into(), json!("verified_delivered"))].into(),
     };
-    let changes = [ha_types::FileChangeRecord {path: "src/lib.rs".into(), added: 1, removed: 0, diff: None}];
+    let changes = [ha_types::FileChangeRecord {path: "src/lib.rs".into(), added: 1, removed: 0, diff: None, byte_evidence: Some(ha_types::ByteChangeEvidence { before_sha256: Some("a".repeat(64)), after_sha256: Some("b".repeat(64)) })}];
     let result = rt.handle_kernel_tool(id, &approved, "test:explicit", &close, &changes).await.unwrap();
     assert!(!result.ok, "{}", result.output);
     let current = rt.store.rebuild_task_snapshot(id).unwrap();

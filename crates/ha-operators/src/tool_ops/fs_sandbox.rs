@@ -1706,6 +1706,7 @@ pub fn build_line_diff(path: &str, before: &str, after: &str) -> FileChangeRecor
         added,
         removed,
         diff: Some(diff_lines.join("\n")),
+        byte_evidence: (before != after).then(|| super::shell_snapshot::byte_change_evidence(Some(before.as_bytes()), Some(after.as_bytes()))),
     }
 }
 

@@ -129,13 +129,20 @@ pub async fn run_tool_operator_with_cancel(
                     if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
                         return denied_result(call, &format!("safety guard blocked file write: {reason}"));
                     }
-                    let before = fs::read_to_string(&p).unwrap_or_default();
+                    let before = match fs::read_to_string(&p) {
+                        Ok(text) => Some(text),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(e) => return io_failure(call, &format!("read {}", p.display()), e),
+                    };
                     if let Some(parent) = p.parent() {
                         if let Err(e) = fs::create_dir_all(parent) {
                             return io_failure(call, &format!("create {}", parent.display()), e);
                         }
                     }
-                    let fc = build_line_diff(path_arg, &before, content);
+                    let mut fc = build_line_diff(path_arg, before.as_deref().unwrap_or(""), content);
+                    if before.as_deref() != Some(content) {
+                        fc.byte_evidence = Some(shell_snapshot::byte_change_evidence(before.as_deref().map(str::as_bytes), Some(content.as_bytes())));
+                    }
                     if let Err(e) = fs::write(&p, content) {
                         return io_failure(call, &format!("write {}", p.display()), e);
                     }
