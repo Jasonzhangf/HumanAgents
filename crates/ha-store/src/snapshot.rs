@@ -801,15 +801,6 @@ fn checkpoint_effect(s: &TaskSnapshot, result: Option<TaskStatus>) -> Checkpoint
     if result == TaskStatus::Stopped { *stop } else { *other }
 }
 
-#[derive(Clone, Copy)]
-enum DeliverySourcePolicy { Legacy, Verified, Unknown }
-// @table:decisions object=DeliverySourcePolicy module=ha_store
-const DELIVERY_SOURCE_POLICIES: &[(ha_types::DeliveryPolicyVersion, DeliverySourcePolicy)] = &[
-    (ha_types::DeliveryPolicyVersion::Missing, DeliverySourcePolicy::Legacy),
-    (ha_types::DeliveryPolicyVersion::Current, DeliverySourcePolicy::Verified),
-    (ha_types::DeliveryPolicyVersion::Invalid, DeliverySourcePolicy::Unknown),
-];
-
 fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
@@ -890,24 +881,15 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     // never guesses which verification rule applied to this entry.
     use ha_types::DeliveryPolicyVersion;
     let version = DeliveryPolicyVersion::decode(d.get(DeliveryPolicyVersion::KEY));
-    let policy = appsdk_table_engine::decide(
-        DELIVERY_SOURCE_POLICIES, appsdk_table_engine::Mode::Unique,
-        |(key, _)| *key == version,
-        |(_, policy)| Ok(*policy),
-    ).expect("every delivery policy version has exactly one row")[0];
-    if ckpt
+    if let Some(changes) = ckpt
         .compressed
         .as_ref()
-        .is_some_and(|c| !c.file_changes.is_empty())
+        .map(|c| c.file_changes.as_slice())
+        .filter(|changes| !changes.is_empty())
     {
-        let has_source = ckpt.compressed.as_ref().is_some_and(|c| match policy {
-            DeliverySourcePolicy::Legacy => !c.file_changes.is_empty(),
-            DeliverySourcePolicy::Verified => c.file_changes.iter().any(|fc| {
-                ha_types::delivery_path_included(std::path::Path::new(&fc.path)) &&
-                fc.byte_evidence.as_ref().is_some_and(|e| e.proves_change())
-            }),
-            DeliverySourcePolicy::Unknown => false,
-        });
+        // Same predicate as the write-time registration point, so the whole codebase has one
+        // answer to "do these bytes count as a delivery source".
+        let has_source = ha_types::file_changes_prove_delivery(changes, version);
         // A write already accounted as `self:write:` must not be counted twice by the
         // checkpoint that consumes it.
         if has_source && !acc.uncheckpointed_delivery_write {

@@ -571,7 +571,20 @@ impl KernelRuntime {
                 };
                 (tr, t0.elapsed().as_millis())
             };
-            if tr.ok && tr.semantic.as_ref().is_some_and(|s| !s.file_changes.is_empty()) {
+            // Write-time registration. The evidence rule is not decided here: it asks the one
+            // shared predicate, so a call that cannot prove an admitted-path byte change
+            // registers nothing and the version does not move. The process exit status is not
+            // part of the rule: a command that exits non-zero can still have rewritten the
+            // bytes, and the predicate already proves or refuses that from the evidence. Gating
+            // on `tr.ok` here would make this point stricter than the checkpoint reduction and
+            // split one rule into two.
+            let proved = tr.semantic.as_ref().is_some_and(|s| {
+                ha_types::file_changes_prove_delivery(
+                    &s.file_changes,
+                    ha_types::DeliveryPolicyVersion::Current,
+                )
+            });
+            if proved {
                 let source = format!("self:write:{}", tr.call_id);
                 let update = BTreeMap::from([(
                     "accountedDeliverySources".into(),
@@ -1104,6 +1117,7 @@ mod tests {
 
     async fn delivery_tool_case(call: ToolCall, path: &str, before: Option<&str>, expected_bytes: &[u8], registered: bool) {
         use ha_operators::task_ops::TaskCreateInput;
+        let call_id = call.call_id.clone();
         struct Fixture(PathBuf);
         impl Drop for Fixture {
             fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
@@ -1159,9 +1173,12 @@ mod tests {
         assert_eq!(cp.summary, "delivery regression");
         let received = rt.store.rebuild_task_snapshot(&parent).unwrap();
         if registered {
+            // A real admitted-path byte change is registered once, at write time, under the
+            // call that produced it. Strength is unchanged: one source, exactly +1 version,
+            // propagated to the parent, replay-stable.
             assert_eq!((child.accounted_delivery_sources.len(), child.delivery_version), (1, 1),
                 "{path} after exec_command + turn.end (accountedDeliverySources.len, deliveryVersion)");
-            let source = format!("self:{}", cp.checkpoint_id);
+            let source = format!("self:write:{call_id}");
             assert_eq!(child.accounted_delivery_sources, [source.clone()]);
             let changes = &cp.compressed.as_ref().unwrap().file_changes;
             assert_eq!(changes.len(), 1);
@@ -1240,7 +1257,7 @@ mod tests {
         assert_eq!(cp.summary, "delivery regression");
         assert_eq!((child.accounted_delivery_sources.len(), child.delivery_version), (1, 1),
             "{path} after exec_command + turn.end (accountedDeliverySources.len, deliveryVersion)");
-        let source = format!("self:{}", cp.checkpoint_id);
+        let source = "self:write:inline".to_string();
         assert_eq!(child.accounted_delivery_sources, [source.clone()]);
         let changes = &cp.compressed.as_ref().unwrap().file_changes;
         assert_eq!(changes.len(), 2);
