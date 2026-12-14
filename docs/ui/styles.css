@@ -5129,7 +5129,7 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 /* ===== Project Center Split-Pane Layout, Tab Bar, Mobile More Menu & Overview ===== */
 .center-shell:has(.workspace-split) {
   overflow: hidden;
-  padding: 8px 12px 12px;
+  padding: 8px 12px calc(54px + env(safe-area-inset-bottom));
 }
 .center-shell:has(#project-overview:not(.hidden)) {
   overflow-y: auto;
@@ -5366,6 +5366,12 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   .pc-tabs-row .tool-tab {
     padding: 4px 7px;
     font-size: 12px;
+  }
+}
+
+@media (max-width: 759px) {
+  .center-shell:has(.workspace-split) {
+    padding: 6px 8px env(safe-area-inset-bottom);
   }
 }
 
