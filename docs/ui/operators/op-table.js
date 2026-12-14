@@ -111,6 +111,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: false,
+    modelSwitchable: false,
   },
   queued: {
     dot: '<span class="step-dot"></span>',
@@ -132,6 +133,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: false,
+    modelSwitchable: false,
   },
   created: {
     dot: '<span class="step-dot"></span>',
@@ -153,6 +155,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: false,
+    modelSwitchable: true,
   },
   waiting: {
     dot: '<span class="step-dot"></span>',
@@ -176,6 +179,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: true,
     reopenable: false,
     terminal: false,
+    modelSwitchable: true,
   },
   blocked: {
     dot: '<span class="step-dot fail"></span>',
@@ -199,6 +203,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: true,
     reopenable: false,
     terminal: false,
+    modelSwitchable: true,
   },
   ready_for_review: {
     dot: '<span class="step-dot ok"></span>',
@@ -220,6 +225,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: false,
+    modelSwitchable: false,
   },
   succeeded: {
     dot: '<span class="step-dot ok"></span>',
@@ -241,6 +247,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: false,
     terminal: true,
+    modelSwitchable: true,
   },
   failed: {
     dot: '<span class="step-dot fail"></span>',
@@ -262,6 +269,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: true,
     terminal: true,
+    modelSwitchable: true,
   },
   stopped: {
     dot: '<span class="step-dot"></span>',
@@ -283,6 +291,7 @@ export const TASK_STATUS_META = Object.freeze({
     waitingOrBlocked: false,
     reopenable: true,
     terminal: true,
+    modelSwitchable: true,
   },
 });
 
@@ -406,6 +415,13 @@ export function isTaskWaitingOrBlocked(taskOrStatus) {
 
 export function isTaskReopenable(taskOrStatus) {
   return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.reopenable);
+}
+
+export function canSwitchTaskModel(task) {
+  if (!task || task.archived || task.stage === 'closed' || task.runtimeStatus === 'live') return false;
+  const op = findOpEntry(task, 'switch_model');
+  if (op) return Boolean(op.enabled);
+  return Boolean(TASK_STATUS_META[statusOf(task)]?.modelSwitchable);
 }
 
 export function resolveTaskCardStatusClass(taskOrStatus) {

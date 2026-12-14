@@ -115,6 +115,25 @@ export const UI_EFFECT_TABLE = Object.freeze({
     swallowError: false,
     run: (p) => apiClient.removeCheckpoint(p.taskId, p.checkpointId),
   }),
+  'task.switch_model': Object.freeze({
+    post: 'refresh_all',
+    swallowError: false,
+    run: (p) => apiClient.switchTaskModel(p.taskId, {
+      ...(p.providerId ? { providerId: p.providerId } : {}),
+      ...(p.model ? { model: p.model } : {}),
+      ...(p.reason ? { reason: p.reason } : {}),
+      ...(p.resume !== undefined ? { resume: Boolean(p.resume) } : {}),
+    }),
+  }),
+  'project.swarm_post': Object.freeze({
+    post: 'refresh_all',
+    swallowError: false,
+    run: (p) => apiClient.postProjectSwarmBoard(p.projectId, {
+      ...(p.rootTaskId ? { rootTaskId: p.rootTaskId } : {}),
+      text: p.text,
+      ...(Array.isArray(p.mentions) && p.mentions.length > 0 ? { mentions: p.mentions } : {}),
+    }),
+  }),
   'system.open_file': Object.freeze({
     post: 'none',
     swallowError: true,

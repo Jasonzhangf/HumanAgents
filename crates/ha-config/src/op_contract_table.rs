@@ -527,6 +527,16 @@ const DELIVERY_OUTCOMES: &[&str] = &[
     "handed_off",
 ];
 const SWARM_ROLES: &[&str] = &["", "lead", "worker", "planner", "reviewer", "auditor"];
+const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
+    req("title", Str, "Shard task title."),
+    req("directive", Str, "Shard-specific objective, files, and acceptance criteria."),
+    opt("writeScope", StrArray, "Optional suggested file/directory paths owned by this shard."),
+    opt("dependsOn", StrArray, "Optional upstream taskIds gating this shard."),
+    opt("bugIds", StrArray, "Optional Bug/Feature IDs for this shard."),
+    opt("providerId", Str, "Optional providerId override for this shard."),
+    opt("modelOverride", Str, "Optional model override for this shard."),
+    opt("workspaceCwd", Str, "Optional isolated git worktree directory path for this shard."),
+];
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, "Short human-readable task or subagent title."),
     req("directive", Str, "Self-contained objective, constraints, and acceptance criteria."),
@@ -537,6 +547,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt("targetTaskId", Str, "Target running taskId when deliveryMode='steer'."),
     opt("afterTaskId", Str, "Optional predecessor taskId when deliveryMode='queue'."),
     opt("toAgentKey", Str, "Optional target agent key (e.g. '<projectId>:explicit' for cross-project delegation)."),
+    opt("leaderAgentKey", Str, "Optional explicit dynamic Leader agentKey recorded on the root task."),
     opt("parentTaskId", Str, "Optional explicit parent taskId override."),
     opt("dependsOn", StrArray, "Optional upstream taskIds that gate this task."),
     opt("dependencyRequirements", StrMap, "Optional taskId to submitted|accepted|verified requirement map for individual dependsOn edges; omitted edges retain legacy success behavior."),
@@ -546,6 +557,8 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt("ticketId", Str, "Optional existing Ticket ID to bind/reuse instead of minting a new trace ticket."),
     opt("bugIds", StrArray, "Optional BUG-... / FEAT-... IDs for post-hoc ledger tracking (auto-inherited from parent if omitted)."),
     opt("providerId", Str, "Optional alternative providerId override."),
+    opt("forkFromTaskId", Str, "Optional existing same-project taskId whose latest checkpoint summary and artifact references are inherited as initial context."),
+    opt("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional shard specs to spawn multiple sibling tasks in parallel under the same role and parent."),
 ];
 
 // @table:config object=OperationContract module=op_contract_table
@@ -592,6 +605,15 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_ro_alias("swarm.read", &["task.inspect", "checkpoint.read"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read detailed state, checkpoints, review receipt, or ticket record for a `taskId`, `checkpointId`/`indexId`, or `ticketId` (aliases: task.inspect, checkpoint.read).",
         &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, "If true, include recent turn messages / tool trace summary.")]),
+    kr_mut_alias("swarm.post", &["board.post"], R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
+        "Append a timestamped message to the shared Swarm Board under the current root task. Use `@<taskId>`, `@worker`, `@reviewer`, `@leader`, or `@all` to wake matching members; include `Screenshot: <absPath> | <caption>` lines for visual timeline evidence.",
+        &[req("text", Str, "Message text to post to the Swarm Board."), opt("kind", StrEnum(&["progress", "brief", "question", "handoff", "blocker", "note"]), "Optional message kind."), opt("mentions", StrArray, "Optional explicit taskId or role targets to wake alongside inline @mentions.")]),
+    kr_ro_alias("swarm.board", &["board.messages"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
+        "Read the shared Swarm Board stream (oldest-first cursor `since`, exact `seqs`, or latest messages) and optional live member roster (`includeRoster=true`).",
+        &[opt("since", Int, "Return oldest messages strictly after this board seq cursor."), opt("seqs", IntArray, "Return exact messages matching these seq numbers."), opt("limit", Num, "Maximum messages to return (default 20, max 100)."), opt("includeRoster", Bool, "Include each Swarm member's live working/waiting/stopped/closed state, parked reason, model, and last post.")]),
+    kr_mut("swarm.model", R::ORCH, perm("explicit", "non_closed_only", SRC),
+        "Switch a non-running, non-closed task's `providerId` / `model` while preserving its conversation and journal, optionally resuming it with a model-switch notice.",
+        &[req("taskId", Str, "Target waiting/paused/failed/stopped taskId."), opt("providerId", Str, "New providerId."), opt("model", Str, "New model override."), opt("reason", Str, "Short explanation recorded on journal & resume notice."), opt("resume", Bool, "Whether to resume execution immediately after switching (default false).")]),
 
     // 3. Hidden Legacy Compatibility Routes (expose_to_model = false; Inbox auto-drains at turn entry)
     kr_ro_compat("inbox.list", R::ORCH.or(R::MEMORY), perm("all_agents", "readonly_query", SRC),
@@ -769,7 +791,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("title", Str, "Optional report heading."), req("content", Str, "Mandatory full Markdown review report (verified files, Gate 1 correctness evidence, Gate 2 plan conformance, and itemized blocking defects with a concrete fix if rejected). Separate optional suggestions from blocking defects; label them advisory and state that they do not affect an otherwise `ok` verdict or require rework.")]),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "Commit a 3-layer checkpoint and end the current reasoning turn once execution responsibility has a valid destination (closed, handed off, returned to creator, or in a recoverable wait). Reviewer subagents pass `reportPath` + `verdict='ok'|'rejected'` to mint a ReviewReceipt; full deliverable Review is checked at task.close(succeeded) / ticket.resolve rather than general turn.end.",
-        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)."), opt("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report."), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary committed to checkpoint / returned to issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt("userSummary", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Optional structured delivery state recorded on this turn checkpoint.")]),
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)."), opt("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report."), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary committed to checkpoint / returned to issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt("userSummary", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Optional structured delivery state recorded on this turn checkpoint."), opt("waitSinceBoardSeq", Int, "Highest Swarm Board seq observed by caller before parking; unseen matching posts wake the task immediately without lost wakeups."), opt("wakeOn", StrEnum(&["mentions", "any"]), "Board wakeup filter when waiting: 'mentions' (default, wakes on @self/@role/@all) or 'any' (wakes on any new post).")]),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1001,6 +1023,16 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         &[opt("note", Str, "")],
     ),
     http_op(
+        "task.switch_model",
+        "human_ui_only",
+        &[
+            opt("providerId", Str, ""),
+            opt("model", Str, ""),
+            opt("reason", Str, ""),
+            opt("resume", Bool, ""),
+        ],
+    ),
+    http_op(
         "task.approve",
         "human_channel_only",
         &[
@@ -1152,6 +1184,15 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("patrol.trigger", "patrol_fsm_gate", &[]),
     http_op("patrol.delete", "human_ui_only", &[]),
     http_op("project.review", "human_ui_only", &[opt("focus", Str, "")]),
+    http_op(
+        "project.swarm_post",
+        "human_ui_only",
+        &[
+            opt("rootTaskId", Str, ""),
+            req("text", Str, ""),
+            opt("mentions", StrArray, ""),
+        ],
+    ),
     http_op("project.pause", "human_ui_only", &[opt("paused", Bool, "")]),
     http_op(
         "project.concurrency",

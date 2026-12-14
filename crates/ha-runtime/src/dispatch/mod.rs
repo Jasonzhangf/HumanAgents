@@ -107,6 +107,31 @@ const KERNEL_TOOL_DISPATCH_TABLE: &[KernelToolRouteRow] = &[
         "scoped_read",
         Sync(context_memory::op_swarm_read),
     ),
+    kt_row(
+        "swarm.post",
+        "explicit_coalesce_only",
+        Sync(context_memory::op_swarm_post),
+    ),
+    kt_row(
+        "board.post",
+        "explicit_coalesce_only",
+        Sync(context_memory::op_swarm_post),
+    ),
+    kt_row(
+        "swarm.board",
+        "readonly_query",
+        Sync(context_memory::op_swarm_board),
+    ),
+    kt_row(
+        "board.messages",
+        "readonly_query",
+        Sync(context_memory::op_swarm_board),
+    ),
+    kt_row(
+        "swarm.model",
+        "non_closed_only",
+        Sync(context_memory::op_swarm_model),
+    ),
     // Task lifecycle, planning, review & turn end (9)
     kt_row(
         "task.create",

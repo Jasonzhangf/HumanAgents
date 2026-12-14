@@ -8,6 +8,10 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel, formatTimelineTime } from '../operators/task-tree.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+import {
+  renderSwarmBoardPanelHtml,
+  bindSwarmBoardHandlers,
+} from '../components/swarm-board-panel.js';
 
 // @table:ui object=OverviewRoleLabel kind=overview_role_labels module=project_overview
 export const OWNER_ROLE_LABEL_TABLE = Object.freeze({
@@ -375,12 +379,19 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     </section>
   `;
 
+  const swarmBoardHtml = renderSwarmBoardPanelHtml(center?.swarmBoard || null, {
+    projectId,
+    foldKey: `overview-swarm:${projectId}`,
+    showComposer: true,
+  });
+
   const nextHtml = `
     <div class="pc-overview" data-pc-overview-proj="${esc(projectId)}">
       ${goalCardHtml}
       ${kpiStripHtml}
       ${attentionHtml}
       ${executingHtml}
+      ${swarmBoardHtml}
       ${workGoalsHtml}
       ${historicalGoalsHtml}
       ${deliverablesHtml}
@@ -395,6 +406,13 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   });
   containerEl.dataset.overviewProjId = projectId;
   containerEl.dataset.lastOverviewHtml = nextHtml;
+
+  bindSwarmBoardHandlers(containerEl, {
+    projectId,
+    rootTaskId: center?.swarmBoard?.rootTaskId || center?.rootTaskId || '',
+    refreshFn: refreshCenter,
+    onSelectTask: (tid) => openTaskDetail?.(tid, null),
+  });
 
   // Bind interactive targets cleanly
   containerEl.querySelector('[data-pc-open-req]')?.addEventListener('click', (ev) => {

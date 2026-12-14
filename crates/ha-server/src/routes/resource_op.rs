@@ -176,6 +176,19 @@ fn op_task_audit_rework(st: &AppState, id: &str, body: &Value) -> Result<Value, 
         .map_err(err_str)
 }
 
+fn op_task_switch_model(st: &AppState, id: &str, body: &Value) -> Result<Value, String> {
+    let provider_id = opt_str(body, "providerId");
+    let model = opt_str(body, "model").or_else(|| opt_str(body, "modelOverride"));
+    let reason = opt_str(body, "reason");
+    let resume = body
+        .get("resume")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    st.runtime
+        .switch_task_model(id, "human:console", provider_id, model, reason, resume)
+        .map_err(err_str)
+}
+
 fn op_task_approve(st: AppState, id: String, body: Value) -> RouteFuture {
     Box::pin(async move {
         let decision = opt_str(&body, "decision").unwrap_or("").to_string();
@@ -511,6 +524,15 @@ fn op_project_review(st: &AppState, id: &str, body: &Value) -> Result<Value, Str
     st.runtime
         .create_project_code_review_task(id, opt_str(body, "focus"))
         .map(|task| json!({ "ok": true, "task": task }))
+        .map_err(err_str)
+}
+
+fn op_project_swarm_post(st: &AppState, id: &str, body: &Value) -> Result<Value, String> {
+    let text = req_str(body, "text")?;
+    let root_tid = opt_str(body, "rootTaskId");
+    let mentions = str_vec(body, "mentions");
+    st.runtime
+        .post_project_swarm_board_message(id, root_tid, text, &mentions)
         .map_err(err_str)
 }
 
@@ -1043,6 +1065,7 @@ pub static RESOURCE_OP_ROUTES: &[ResourceOpRouteRow] = &[
     op_row("task.audit", "human_ui_only", SyncCreated(op_task_audit)),
     op_row("task.batch_review", "human_ui_only", SyncCreated(op_task_batch_review)),
     op_row("task.audit_rework", "human_ui_only", SyncCreated(op_task_audit_rework)),
+    op_row("task.switch_model", "human_ui_only", SyncOk(op_task_switch_model)),
     op_row("task.approve", "human_channel_only", Async(op_task_approve)),
     op_row("task.approval_audit", "human_ui_only", SyncOk(op_task_approval_audit)),
     op_row("task.checkpoint_edit", "ckpt_id_required", SyncOk(op_task_checkpoint_edit)),
@@ -1080,6 +1103,7 @@ pub static RESOURCE_OP_ROUTES: &[ResourceOpRouteRow] = &[
     op_row("patrol.trigger", "patrol_fsm_gate", SyncOk(op_patrol_trigger)),
     op_row("patrol.delete", "human_ui_only", SyncOk(op_patrol_delete)),
     op_row("project.review", "human_ui_only", SyncOk(op_project_review)),
+    op_row("project.swarm_post", "human_ui_only", SyncOk(op_project_swarm_post)),
     op_row("project.pause", "human_ui_only", Async(op_project_pause)),
     op_row("project.concurrency", "human_ui_only", SyncResp(op_project_concurrency)),
     op_row("agent.pause", "human_ui_only", Async(op_agent_pause)),

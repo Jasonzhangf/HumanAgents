@@ -651,6 +651,10 @@ pub struct TaskSnapshot {
     pub approved_extra_paths: Vec<String>,
     #[serde(default)]
     pub last_input_is_human_origin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_board_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_on_board: Option<String>,
 }
 
 impl TaskSnapshot {

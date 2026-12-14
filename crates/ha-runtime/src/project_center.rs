@@ -1521,6 +1521,23 @@ impl KernelRuntime {
             })
             .collect();
 
+        let swarm_board_root_id = root_filter
+            .map(ToString::to_string)
+            .or_else(|| active_roots.first().map(|r| r.snapshot.task_id.clone()))
+            .or_else(|| root_tasks.first().map(|r| r.snapshot.task_id.clone()));
+        let swarm_board = match swarm_board_root_id.as_deref() {
+            Some(rid) => self.read_swarm_board(rid, None, None, 100, true),
+            None => json!({
+                "ok": true,
+                "rootTaskId": Value::Null,
+                "headSeq": 0,
+                "totalMessages": 0,
+                "messages": [],
+                "screenshots": [],
+                "roster": [],
+            }),
+        };
+
         json!({
             "ok": true,
             "projectId": pid,
@@ -1567,6 +1584,7 @@ impl KernelRuntime {
                     "done": col_done,
                 },
             },
+            "swarmBoard": swarm_board,
             "members": {
                 "management": management,
                 "execution": execution,

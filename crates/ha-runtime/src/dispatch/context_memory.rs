@@ -904,3 +904,81 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
     );
     ok_json(json!({ "proposed": true, "entry": entry }))
 }
+
+pub(super) fn op_swarm_post(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let text = ctx
+        .args
+        .trimmed("text")
+        .ok_or_else(|| "text 不能为空".to_string())?;
+    let kind = ctx.args.trimmed("kind").unwrap_or("progress");
+    let mentions = ctx.args.str_vec("mentions");
+    let root_id = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
+    let from_role = if ctx.task_id == root_id {
+        "leader"
+    } else {
+        classify_swarm_role_label(ctx.snap)
+    };
+    let out = ctx
+        .rt
+        .post_swarm_board_message(
+            &root_id,
+            Some(ctx.task_id),
+            &ctx.snap.title,
+            from_role,
+            kind,
+            text,
+            &mentions,
+        )
+        .map_err(|e| e.to_string())?;
+    ok_json(out)
+}
+
+pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let since = ctx.call.arguments.get("since").and_then(Value::as_u64);
+    let seqs: Option<Vec<u64>> = ctx
+        .call
+        .arguments
+        .get("seqs")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_u64).collect());
+    let limit = ctx.args.u64_or("limit", 20).clamp(1, 100) as usize;
+    let include_roster = ctx.args.bool_or("includeRoster", false);
+    let root_id = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
+    let out = ctx.rt.read_swarm_board(
+        &root_id,
+        since,
+        seqs.as_deref(),
+        limit,
+        include_roster,
+    );
+    ok_json(out)
+}
+
+pub(super) fn op_swarm_model(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let target_tid = ctx
+        .args
+        .trimmed("taskId")
+        .ok_or_else(|| "taskId 不能为空".to_string())?;
+    let target = ctx
+        .rt
+        .get_task(target_tid)
+        .ok_or_else(|| format!("未找到目标任务 {target_tid}"))?;
+    let caller_proj = ctx.caller_project_id();
+    if !ha_types::is_global_project(caller_proj)
+        && !ctx.rt.task_belongs_to_project(&target.snapshot, caller_proj)
+    {
+        return Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+            "跨项目封装红线：禁止切换其他项目任务的模型配置",
+        ));
+    }
+    let provider_id = ctx.args.trimmed("providerId");
+    let model = ctx.args.alias_trimmed(&["model", "modelOverride"]);
+    let reason = ctx.args.trimmed("reason");
+    let resume = ctx.args.bool_or("resume", false);
+    let out = ctx
+        .rt
+        .switch_task_model(target_tid, ctx.holder, provider_id, model, reason, resume)
+        .map_err(|e| e.to_string())?;
+    ok_json(out)
+}

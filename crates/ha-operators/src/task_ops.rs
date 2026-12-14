@@ -65,6 +65,7 @@ pub struct TaskCreateInput {
     pub reviewed_delivery_version: Option<u64>,
     pub creator_id: Option<String>,
     pub manager_id: Option<String>,
+    pub leader_agent_key: Option<String>,
     pub initial_owner: Option<String>,
     pub agent_key: Option<String>,
     pub workspace_cwd: Option<String>,
@@ -150,6 +151,14 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         m.insert("creatorId".into(), Value::String(creator_id.clone()));
         if let Some(v) = &manager_id {
             m.insert("managerId".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = input
+            .leader_agent_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            m.insert("leaderAgentKey".into(), Value::String(v.to_string()));
         }
         m.insert("currentOwner".into(), Value::String(current_owner.clone()));
         m.insert("stage".into(), Value::String("dispatching".into()));

@@ -128,6 +128,9 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     http_route("/api/system/policy-audit", "auth_middleware_readonly", || get(routes::api::get_system_policy_audit)),
     http_route("/api/projects/{project_id}/policy-table", "explicit_or_ceo_policy", || put(routes::api::put_project_policy_table)),
     http_route("/api/projects/{project_id}/center", "auth_middleware_readonly", || get(routes::api::get_project_center)),
+    http_route("/api/projects/{project_id}/swarm-board", "human_ui_or_readonly_gate", || {
+        get(routes::api::get_project_swarm_board).post(routes::api::post_project_swarm_board)
+    }),
     http_route("/api/system/power-mode", "human_ui_only", || put(routes::api::put_system_power_mode)),
     http_route("/api/safety-guard", "human_only_law", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
     http_route("/api/workspaces", "workspace_registry_gate", || get(routes::api::get_workspaces).post(routes::api::post_workspace)),

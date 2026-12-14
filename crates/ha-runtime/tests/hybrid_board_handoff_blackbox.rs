@@ -635,3 +635,343 @@ async fn unbound_or_ambiguous_sibling_peer_escalates_to_leader_without_guessing(
     assert_eq!(u_json["peerHandoff"]["action"], "wake_leader");
     assert_eq!(u_json["peerHandoff"]["wokeLeader"], true);
 }
+
+#[tokio::test]
+async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_work_end_to_end() {
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-swarm-upgrade-{}", uuid::Uuid::new_v4().simple())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+    let ws1 = rt.create_workspace("swarm-alpha", &root.0.to_string_lossy());
+    let proj1 = ws1.projects[0].id.clone();
+    let imp1 = ha_types::default_implicit_agent_for_project(&proj1);
+
+    let other_dir = root.0.join("other-ws");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let ws2 = rt.create_workspace("swarm-beta", &other_dir.to_string_lossy());
+    let proj2 = ws2.projects[0].id.clone();
+    let imp2 = ha_types::default_implicit_agent_for_project(&proj2);
+
+    let bug = rt
+        .create_bug(
+            Some(&proj1),
+            BugKind::Feature,
+            "Swarm Parallel Upgrade",
+            "test shards & parallel reviewers",
+            Some("P1"),
+            Some(&imp1),
+            vec![],
+            vec![],
+            &imp1,
+        )
+        .unwrap();
+
+    let leader = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Swarm Leader".into(),
+                directive: "coordinate sharded workers and parallel reviewers".into(),
+                project_id: Some(proj1.clone()),
+                bug_ids: vec![bug.bug_id.clone()],
+                canonical_dispatch_kind: Some("feature".into()),
+                task_kind: Some(TaskKind::Work),
+                leader_agent_key: Some(imp1.clone()),
+                creator_id: Some(imp1.clone()),
+                agent_key: Some(imp1.clone()),
+                initial_owner: Some(imp1.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // 1. Shards fan-out creates both Workers cleanly and mirrors briefs without duplicate task.input
+    let shards_res = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp1,
+            &ToolCall {
+                call_id: "spawn-shards".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "shards": [
+                        { "title": "Shard Worker A", "directive": "build part A", "writeScope": ["src/a.rs"] },
+                        { "title": "Shard Worker B", "directive": "build part B", "writeScope": ["src/b.rs"] }
+                    ]
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(shards_res.ok, "{}", shards_res.output);
+    let sj: Value = serde_json::from_str(&shards_res.output).unwrap();
+    assert_eq!(sj["sharded"], true);
+    assert_eq!(sj["count"], 2);
+    let worker_a_id = sj["tasks"][0]["snapshot"]["taskId"].as_str().unwrap().to_string();
+    let worker_b_id = sj["tasks"][1]["snapshot"]["taskId"].as_str().unwrap().to_string();
+
+    let board = rt.read_swarm_board(&leader.task_id, None, None, 20, true);
+    assert!(board["messages"].as_array().unwrap().len() >= 2);
+    let wa_inputs = rt
+        .store
+        .replay(&rt.store.journal_path(&worker_a_id))
+        .into_iter()
+        .filter(|e| e.kind == "task.input")
+        .count();
+    assert_eq!(wa_inputs, 0, "brief mirror must NOT inject duplicate task.input");
+
+    // 2. Parallel Reviewers with disjoint dependsOn succeed; overlapping/empty dependsOn still blocked
+    let rev_a = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp1,
+            &ToolCall {
+                call_id: "spawn-rev-a".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "reviewer",
+                    "title": "Reviewer A",
+                    "directive": "review worker A",
+                    "dependsOn": [worker_a_id]
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(rev_a.ok, "Reviewer A failed: {}", rev_a.output);
+
+    let rev_b = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp1,
+            &ToolCall {
+                call_id: "spawn-rev-b".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "reviewer",
+                    "title": "Reviewer B",
+                    "directive": "review worker B",
+                    "dependsOn": [worker_b_id]
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(rev_b.ok, "Parallel disjoint Reviewer B should be allowed: {}", rev_b.output);
+
+    let rev_overlap = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp1,
+            &ToolCall {
+                call_id: "spawn-rev-dup".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "reviewer",
+                    "title": "Reviewer Overlap",
+                    "directive": "conflicting reviewer",
+                    "dependsOn": [worker_a_id]
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!rev_overlap.ok, "Overlapping parallel Reviewer must still be blocked");
+    assert!(rev_overlap.output.contains("审查去重熔断"));
+
+    let rev_empty = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp1,
+            &ToolCall {
+                call_id: "spawn-rev-empty".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "reviewer",
+                    "title": "Reviewer Empty",
+                    "directive": "empty dependsOn reviewer"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!rev_empty.ok, "Empty dependsOn second Reviewer must be blocked");
+
+    // 3. forkFromTaskId injects <inherited-context> on same-project spawn and rejects cross-project
+    let forked = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp1,
+            &ToolCall {
+                call_id: "spawn-fork".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "Forked Worker",
+                    "directive": "continue work cleanly",
+                    "forkFromTaskId": worker_a_id
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(forked.ok, "{}", forked.output);
+    let fj: Value = serde_json::from_str(&forked.output).unwrap();
+    let forked_directive = fj["snapshot"]["directive"].as_str().unwrap();
+    assert!(forked_directive.contains("<inherited-context"));
+    assert!(forked_directive.contains("Shard Worker A"));
+
+    let foreign_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Foreign Root".into(),
+                directive: "secret context".into(),
+                project_id: Some(proj2.clone()),
+                agent_key: Some(imp2.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let cross_fork = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp1,
+            &ToolCall {
+                call_id: "spawn-cross-fork".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "Bad Cross Fork",
+                    "directive": "should fail",
+                    "forkFromTaskId": foreign_task.task_id
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!cross_fork.ok);
+
+    // 4. Deterministic Lost-Wakeup Guard on Leader's turn.end(..., waitSinceBoardSeq=0)
+    //    while child2 is still inflight and an unseen board post exists before turn.end commits.
+    let leader2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Swarm Leader Wait Guard".into(),
+                directive: "test lost-wakeup guard deterministically".into(),
+                project_id: Some(proj1.clone()),
+                bug_ids: vec![bug.bug_id.clone()],
+                canonical_dispatch_kind: Some("feature".into()),
+                task_kind: Some(TaskKind::Work),
+                leader_agent_key: Some(imp1.clone()),
+                creator_id: Some(imp1.clone()),
+                agent_key: Some(imp1.clone()),
+                initial_owner: Some(imp1.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let child2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Inflight Child Worker".into(),
+                directive: "stay Created/inflight while parent waits".into(),
+                project_id: Some(proj1.clone()),
+                parent_task_id: Some(leader2.task_id.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                bug_ids: vec![bug.bug_id.clone()],
+                canonical_dispatch_kind: Some("feature".into()),
+                task_kind: Some(TaskKind::Work),
+                creator_id: Some(imp1.clone()),
+                agent_key: Some(imp1.clone()),
+                initial_owner: Some(imp1.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let mut unseen_board_data = BTreeMap::new();
+    unseen_board_data.insert("rootTaskId".into(), json!(leader2.task_id));
+    unseen_board_data.insert("fromTaskId".into(), json!(child2.task_id));
+    unseen_board_data.insert("fromName".into(), json!("Child Worker"));
+    unseen_board_data.insert("fromRole".into(), json!("worker"));
+    unseen_board_data.insert("kind".into(), json!("note"));
+    unseen_board_data.insert("mentions".into(), json!(["leader"]));
+    unseen_board_data.insert(
+        "text".into(),
+        json!("@leader urgent update posted right before turn.end"),
+    );
+    let board_path = rt.config.data_root.join("swarm-boards").join(format!("{}.jsonl", leader2.task_id));
+    rt.store
+        .append(&board_path, "swarm.board_message", unseen_board_data)
+        .unwrap();
+
+    let leader_end = rt
+        .handle_kernel_tool(
+            &leader2.task_id,
+            &leader2,
+            &imp1,
+            &ToolCall {
+                call_id: "leader-wait-end".into(),
+                name: "turn.end".into(),
+                arguments: args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "handed_off",
+                    "waitSinceBoardSeq": 0,
+                    "wakeOn": "mentions",
+                    "summary": "waiting for inflight children with stale board seq cursor"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(leader_end.ok, "{}", leader_end.output);
+    let leader_end_json: Value = serde_json::from_str(&leader_end.output).unwrap();
+    assert_eq!(leader_end_json["standbyWaitingChildren"], true);
+    let catchup_found = rt
+        .store
+        .replay(&rt.store.journal_path(&leader2.task_id))
+        .into_iter()
+        .any(|e| {
+            e.kind == "task.input"
+                && e.data
+                    .get("text")
+                    .or_else(|| e.data.get("content"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.contains("Swarm Board Lost-Wakeup Guard"))
+        });
+    assert!(catchup_found, "leader turn.end with stale waitSinceBoardSeq must immediately trigger lost-wakeup guard");
+}

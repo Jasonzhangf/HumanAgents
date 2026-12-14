@@ -845,7 +845,148 @@ impl KernelRuntime {
         if !recovered.is_empty() {
             self.persist_watchdog_woken_state();
         }
+        let board_recovered = self.check_and_unstick_swarm_board_deadlocks_with_threshold(60);
+        for tid in board_recovered {
+            if !recovered.contains(&tid) {
+                recovered.push(tid);
+            }
+        }
         recovered
+    }
+
+    pub(crate) fn check_and_unstick_swarm_board_deadlocks_with_threshold(
+        self: &Arc<Self>,
+        min_idle_secs: u64,
+    ) -> Vec<String> {
+        let now = chrono::Utc::now();
+        let (candidates, active_set, queue_set): (
+            Vec<TaskSnapshot>,
+            std::collections::HashSet<String>,
+            std::collections::HashSet<String>,
+        ) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let list = st
+                .tasks
+                .values()
+                .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
+                .cloned()
+                .collect();
+            (list, st.active.clone(), st.queue.iter().cloned().collect())
+        };
+
+        let mut woken = Vec::new();
+        for snap in &candidates {
+            if active_set.contains(&snap.task_id) || queue_set.contains(&snap.task_id) {
+                continue;
+            }
+            let Ok(updated_dt) = chrono::DateTime::parse_from_rfc3339(&snap.updated_at) else {
+                continue;
+            };
+            let idle_secs = now
+                .signed_duration_since(updated_dt.with_timezone(&chrono::Utc))
+                .num_seconds();
+            if idle_secs < min_idle_secs as i64 {
+                continue;
+            }
+
+            let root_id = self.resolve_swarm_root_task_id(&snap.task_id);
+            let board_path = self.swarm_board_path(&root_id);
+
+            // 1. If member has unseen matching @mentions on the Swarm Board, wake it directly.
+            if board_path.exists()
+                && matches!(
+                    snap.status,
+                    TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::Stopped
+                )
+            {
+                let cursor = snap.last_board_seq.unwrap_or(0);
+                let unseen = self.unseen_matching_board_messages(&root_id, snap, cursor);
+                if let Some(last) = unseen.last() {
+                    let ev_id = format!("board-monitor:{root_id}:{}:{}", last.seq, snap.task_id);
+                    let digest = Self::format_board_entries_digest(&unseen);
+                    if let Ok(true) = self.wake_task_with_correlated_input(
+                        &snap.task_id,
+                        &digest,
+                        "swarm_board_monitor_catchup",
+                        Some("Swarm 监测补发未读 @提及"),
+                        "swarm_board",
+                        Some(&ev_id),
+                    ) {
+                        if let Err(err) = self.record_task_board_cursor(&snap.task_id, last.seq) {
+                            eprintln!("[swarm-monitor] record cursor {}: {err}", snap.task_id);
+                        }
+                        woken.push(snap.task_id.clone());
+                        continue;
+                    }
+                }
+            }
+
+            // 2. If a Swarm root Leader is parked in Waiting while all children are terminal, wake only the Leader.
+            if snap.task_id == root_id
+                && snap.parent_task_id.is_none()
+                && snap.status == TaskStatus::Waiting
+            {
+                let children: Vec<&TaskSnapshot> = candidates
+                    .iter()
+                    .filter(|c| c.task_id != root_id && c.parent_task_id.as_deref() == Some(root_id.as_str()))
+                    .collect();
+                if children.is_empty() {
+                    continue;
+                }
+                let any_live_child = children.iter().any(|c| {
+                    active_set.contains(&c.task_id)
+                        || queue_set.contains(&c.task_id)
+                        || matches!(
+                            c.status,
+                            TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
+                        )
+                });
+                if any_live_child {
+                    continue;
+                }
+                let latest_child_ts = children
+                    .iter()
+                    .map(|c| c.updated_at.as_str())
+                    .max()
+                    .unwrap_or("");
+                let dedup_key = format!("swarm-monitor-root:{root_id}:{latest_child_ts}");
+                {
+                    let mut st = self.write_state();
+                    if st.patrol_woken_parents.contains_key(&dedup_key) {
+                        continue;
+                    }
+                    st.patrol_woken_parents.insert(dedup_key, "woken".into());
+                }
+                let ok_posted = self
+                    .post_swarm_board_message(
+                        &root_id,
+                        None,
+                        "Swarm Monitor",
+                        "monitor",
+                        "note",
+                        &format!(
+                            "[Swarm Monitor] @leader 下属 {} 个成员任务均已停止/终态且超过 {}s 无推进，请验收交付或调用 task.close 收口。",
+                            children.len(),
+                            min_idle_secs
+                        ),
+                        &[],
+                    )
+                    .is_ok();
+                if !ok_posted {
+                    if let Err(err) = self.wake_task_with_input_with_source(
+                        &root_id,
+                        "[Swarm Monitor] 下属成员均已结束且根任务滞留 Waiting，请验收结果并收口。",
+                        "swarm_board_monitor_root_wake",
+                        Some("所有子任务已结束，唤醒 Leader 验收收口"),
+                        "framework_watchdog",
+                    ) {
+                        eprintln!("[swarm-monitor] fallback wake {root_id}: {err}");
+                    }
+                }
+                woken.push(root_id);
+            }
+        }
+        woken
     }
 }
 

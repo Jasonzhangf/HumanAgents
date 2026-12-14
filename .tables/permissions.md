@@ -33,6 +33,11 @@ source_paths:
 | all_agents | agent | swarm.read | allow | scoped_read | crates/ha-config/src/op_contract_table.rs:1 |
 | all_agents | agent | task.inspect | allow | scoped_read | crates/ha-config/src/op_contract_table.rs:1 |
 | all_agents | agent | checkpoint.read | allow | scoped_read | crates/ha-config/src/op_contract_table.rs:1 |
+| all_agents | agent | swarm.post | allow | explicit_coalesce_only | crates/ha-config/src/op_contract_table.rs:1 |
+| all_agents | agent | board.post | allow | explicit_coalesce_only | crates/ha-config/src/op_contract_table.rs:1 |
+| all_agents | agent | swarm.board | allow | readonly_query | crates/ha-config/src/op_contract_table.rs:1 |
+| all_agents | agent | board.messages | allow | readonly_query | crates/ha-config/src/op_contract_table.rs:1 |
+| explicit | agent | swarm.model | allow | non_closed_only | crates/ha-config/src/op_contract_table.rs:1 |
 | all_agents | agent | inbox.list | allow | readonly_query | crates/ha-config/src/op_contract_table.rs:1 |
 | explicit | agent | inbox.claim | allow | inbox_fsm_claim | crates/ha-operators/src/fsm/inbox_fsm_op.rs:20 |
 | explicit | agent | inbox.complete | allow | inbox_fsm_complete | crates/ha-operators/src/fsm/inbox_fsm_op.rs:20 |
@@ -118,6 +123,7 @@ source_paths:
 | human | http_ui | task.audit | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | task.batch_review | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | task.audit_rework | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | task.switch_model | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | task.approve | allow | human_channel_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | task.approval_audit | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | task.checkpoint_edit | allow | ckpt_id_required | crates/ha-server/src/routes/resource_op.rs:1 |
@@ -155,6 +161,7 @@ source_paths:
 | human | http_ui | patrol.trigger | allow | patrol_fsm_gate | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | patrol.delete | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | project.review | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | project.swarm_post | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | project.pause | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | project.concurrency | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | agent.pause | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |

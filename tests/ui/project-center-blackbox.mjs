@@ -16,6 +16,9 @@ import {
   renderTaskDetailDrawerHtml,
 } from '../../docs/ui/components/task-detail-drawer.js';
 import {
+  renderSwarmBoardPanelHtml,
+} from '../../docs/ui/components/swarm-board-panel.js';
+import {
   MEMBER_BUSINESS_STATUS_META,
   MEMBER_RUNTIME_STATUS_META,
   isHealthyOnDemandRuntime,
@@ -605,5 +608,47 @@ assert.ok(manyLeadersGraphHtml.includes('value="root-31"'), '32nd leader is sele
 assert.equal(resolveGraphNodeFocusTab(SAMPLE_CENTER.graph.nodes[2]), 'dependencies', 'deadProducer/waiting node opens dependencies tab');
 assert.equal(resolveGraphNodeFocusTab(SAMPLE_CENTER.graph.nodes[3]), 'deliverable', 'deliverable node opens deliverable tab');
 assert.equal(resolveGraphNodeFocusTab(SAMPLE_CENTER.graph.nodes[0]), 'summary', 'normal running node opens summary tab');
+
+// 5. Swarm Board Panel & Hot Model Switch Form in Drawer
+const swarmHtml = renderSwarmBoardPanelHtml({
+  rootTaskId: 'task-root-1',
+  headSeq: 2,
+  messages: [
+    { seq: 1, fromName: 'Leader', fromRole: 'leader', kind: 'brief', mentions: ['worker'], ts: '2026-12-14T08:00:00Z', text: '@worker build feature' },
+    { seq: 2, fromName: 'Worker A', fromRole: 'worker', kind: 'progress', mentions: ['leader'], ts: '2026-12-14T08:01:00Z', text: 'Screenshot: /tmp/bb.png | Verified desktop & narrow view' },
+  ],
+  screenshots: [
+    { seq: 2, fromName: 'Worker A', ts: '2026-12-14T08:01:00Z', path: '/tmp/bb.png', caption: 'Verified desktop & narrow view' },
+  ],
+  roster: [
+    { taskId: 'task-root-1', title: 'Leader', role: 'leader', state: 'working', providerId: 'rcc-codex', model: 'gpt-5.4' },
+    { taskId: 'worker-a', title: 'Worker A', role: 'worker', state: 'waiting', providerId: 'rcc-anthropic', model: 'claude-sonnet' },
+  ],
+}, { projectId: 'proj-alpha', foldKey: 'bb-swarm', showComposer: true });
+assert.ok(swarmHtml.includes('data-swarm-board-panel="1"'));
+assert.ok(swarmHtml.includes('data-swarm-screenshots="1"') && swarmHtml.includes('/tmp/bb.png'));
+assert.ok(swarmHtml.includes('data-swarm-board-form="1"'));
+
+const waitingTaskDrawerHtml = renderTaskDetailDrawerHtml({
+  taskId: 'task-wait-switch',
+  title: 'Waiting Task',
+  status: 'waiting',
+  stage: 'open',
+  providerId: 'rcc-codex',
+  modelOverride: 'gpt-5.4',
+}, {
+  providers: [{ id: 'rcc-anthropic', name: 'Anthropic RCC', model: 'claude-sonnet-4-6' }],
+});
+assert.ok(waitingTaskDrawerHtml.includes('data-drawer-model-form="1"'), 'Waiting task drawer renders hot model switch form');
+
+const runningTaskDrawerHtml = renderTaskDetailDrawerHtml({
+  taskId: 'task-running-noswitch',
+  title: 'Running Task',
+  status: 'running',
+  stage: 'executing',
+}, {
+  providers: [{ id: 'rcc-anthropic', name: 'Anthropic RCC', model: 'claude-sonnet-4-6' }],
+});
+assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false, 'Running task drawer omits hot model switch form');
 
 console.log('PASS: project-center-blackbox (Board Kanban/List/Dual-Scope/Ops, TaskDetailDrawer, Members Dual-Status, Graph SVG+HTML DAG & Dead-Producer)');

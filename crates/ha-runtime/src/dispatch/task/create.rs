@@ -85,6 +85,62 @@ fn check_subtask_review_circuit_breaker(
 
 pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
+        if let Some(shards) = ctx.call.arguments.get("shards").and_then(Value::as_array) {
+            if !shards.is_empty() {
+                if shards.len() > 16 {
+                    return Err(format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!("shards 批量派发最多支持 16 个分片（当前 {} 个）。", shards.len()),
+                    ));
+                }
+                let base_title = ctx.args.trimmed_or("title", "子任务");
+                let mut results = Vec::with_capacity(shards.len());
+                for (idx, shard) in shards.iter().enumerate() {
+                    let shard_obj = shard.as_object().ok_or_else(|| {
+                        format_agent_error(
+                            AgentErrorCode::InvalidInput,
+                            &format!("shards[{idx}] 必须是 JSON 对象。"),
+                        )
+                    })?;
+                    let mut shard_args = ctx.call.arguments.clone();
+                    shard_args.remove("shards");
+                    for (k, v) in shard_obj {
+                        shard_args.insert(k.clone(), v.clone());
+                    }
+                    if !shard_obj.contains_key("title") {
+                        shard_args.insert(
+                            "title".into(),
+                            Value::String(format!("{base_title} #{}", idx + 1)),
+                        );
+                    }
+                    let mut shard_call = ctx.call.clone();
+                    shard_call.call_id = format!("{}:shard:{idx}", ctx.call.call_id);
+                    shard_call.arguments = shard_args;
+                    let shard_ctx = KernelToolCtx {
+                        rt: ctx.rt,
+                        task_id: ctx.task_id,
+                        snap: ctx.snap,
+                        holder: ctx.holder,
+                        call: &shard_call,
+                        args: ha_types::JsonOpArgs(&shard_call.arguments),
+                        turn_file_changes: ctx.turn_file_changes,
+                    };
+                    results.push(execute_single_swarm_spawn(shard_ctx).await?);
+                }
+                return ok_json(json!({
+                    "ok": true,
+                    "sharded": true,
+                    "count": results.len(),
+                    "tasks": results,
+                }));
+            }
+        }
+        let val = execute_single_swarm_spawn(ctx).await?;
+        ok_json(val)
+    })
+}
+
+async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, String> {
         let title = ctx.args.trimmed_or("title", "子任务").to_string();
         let mut effective_directive = ctx.args.str_or("directive", "").to_string();
 
@@ -484,20 +540,31 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             check_subtask_review_circuit_breaker(&ctx, sub_role)?;
 
             if sub_role == SubagentRole::Reviewer {
-                let has_live_reviewer = ctx.rt.read_state().tasks.values().any(|t| {
-                    !t.archived
-                        && t.parent_task_id.as_deref() == Some(ctx.task_id)
-                        && t.subagent_role == Some(SubagentRole::Reviewer)
-                        && t.stage != Some(TaskStage::Closed)
-                        && matches!(
+                let conflicting_live_reviewer = ctx.rt.read_state().tasks.values().any(|t| {
+                    if t.archived
+                        || t.parent_task_id.as_deref() != Some(ctx.task_id)
+                        || t.subagent_role != Some(SubagentRole::Reviewer)
+                        || t.stage == Some(TaskStage::Closed)
+                        || !matches!(
                             t.status,
                             TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
                         )
+                    {
+                        return false;
+                    }
+                    // Allow parallel Reviewers with disjoint explicit `dependsOn` targets;
+                    // block only when either lacks `dependsOn` or their `dependsOn` sets overlap.
+                    if t.depends_on.is_empty() || depends_on.is_empty() {
+                        return true;
+                    }
+                    t.depends_on
+                        .iter()
+                        .any(|d| depends_on.iter().any(|nd| nd == d))
                 });
-                if has_live_reviewer {
+                if conflicting_live_reviewer {
                     return Err(format_agent_error(
                         AgentErrorCode::LiveChildrenBlockClose,
-                        "审查去重熔断：当前任务下已存在正在执行的 Reviewer，禁止并发重复派发第二个 Reviewer。",
+                        "审查去重熔断：当前任务下已存在覆盖重叠目标（或未声明 dependsOn）的活跃 Reviewer，禁止并发重复派发冲突 Reviewer。",
                     ));
                 }
             }
@@ -517,7 +584,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .then(|| (t.task_id.clone(), t.status))
                 });
                 if let Some((dup_id, dup_status)) = dup_child {
-                    return ok_json(json!({
+                    return Ok(json!({
                         "taskId": dup_id,
                         "status": dup_status,
                         "reused": true,
@@ -569,6 +636,36 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 effective_directive = format!("{effective_directive}{bug_ctx}");
             }
         }
+        let fork_from_task_id = ctx
+            .args
+            .alias_trimmed(&["forkFromTaskId", "fork_from_task_id"])
+            .map(ToString::to_string);
+        if let Some(ref fork_id) = fork_from_task_id {
+            let src_task = ctx.rt.get_task(fork_id).ok_or_else(|| {
+                format_agent_error(
+                    AgentErrorCode::ResourceNotFound,
+                    &format!("forkFromTaskId 源任务不存在：{fork_id}"),
+                )
+            })?;
+            if ha_types::canonical_project_id(src_task.snapshot.project_id.as_deref().unwrap_or(""))
+                != ha_types::canonical_project_id(&dispatch_proj)
+            {
+                return Err(format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!(
+                        "forkFromTaskId 拒绝跨项目继承上下文：源任务 `{fork_id}` 属于项目 `{}`，目标项目为 `{dispatch_proj}`。",
+                        src_task.snapshot.project_id.as_deref().unwrap_or("global")
+                    ),
+                ));
+            }
+            let digest = format_fork_context_digest(ctx.rt, &src_task.snapshot);
+            if !digest.is_empty() {
+                effective_directive = format!(
+                    "<inherited-context from_task_id=\"{fork_id}\" title=\"{}\">\n{digest}\n</inherited-context>\n\n{effective_directive}",
+                    src_task.snapshot.title
+                );
+            }
+        }
 
         // 7. Execute StartCondition (`SteerExistingLiveTask`) & Pre-Write Unified Wait-Graph Validation
         if dispatch_plan.start_condition == StartConditionPolicy::SteerExistingLiveTask {
@@ -596,7 +693,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .steer_task(&target_tid, &effective_directive, Vec::new())
                 .await
                 .map_err(|e| e.to_string())?;
-            return ok_json(json!({
+            return Ok(json!({
                 "steered": true,
                 "deliveryMode": "steer",
                 "taskId": target_tid,
@@ -733,6 +830,27 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 | StartConditionPolicy::EnqueueWaitingDependencies
         );
 
+        let explicit_leader_agent_key = ctx
+            .args
+            .alias_trimmed(&["leaderAgentKey", "leader_agent_key"])
+            .map(ToString::to_string)
+            .or_else(|| {
+                if parsed_subagent_role.is_some() {
+                    ctx.snap.leader_agent_key.clone()
+                } else if matches!(
+                    route,
+                    SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
+                ) {
+                    Some(assignee_agent_key.clone())
+                } else {
+                    None
+                }
+            });
+        let explicit_model_override = ctx
+            .args
+            .alias_trimmed(&["modelOverride", "model_override"])
+            .map(ToString::to_string);
+
         let mut created_task = match ctx.rt.create_task(
             TaskCreateInput {
                 task_id: Some(candidate_new_tid.clone()),
@@ -743,12 +861,14 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ticket_id: bound_ticket_id.clone(),
                 creator_id: Some(ctx.holder.to_string()),
                 manager_id: Some(ctx.holder.to_string()),
+                leader_agent_key: explicit_leader_agent_key,
                 initial_owner: Some(assignee_agent_key.clone()),
                 agent_key: Some(assignee_agent_key.clone()),
                 workspace_cwd: target_cwd,
                 subagent_role: parsed_subagent_role,
                 task_kind: Some(admission.task_kind),
                 provider_id: effective_provider_id,
+                model_override: explicit_model_override,
                 depends_on,
                 dependency_requirements,
                 requires_manager_acceptance,
@@ -942,6 +1062,50 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "canonicalDispatchKind".into(),
                 Value::String(admission.wire_name.into()),
             );
+            if parsed_subagent_role.is_some()
+                || matches!(
+                    route,
+                    SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
+                )
+            {
+                let swarm_root = ctx
+                    .rt
+                    .resolve_swarm_root_task_id(&created_task.snapshot.task_id);
+                let brief_excerpt: String = effective_directive.chars().take(420).collect();
+                let scope_note = if created_task.snapshot.write_scope.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | scope=[{}]", created_task.snapshot.write_scope.join(", "))
+                };
+                let dep_note = if created_task.snapshot.depends_on.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " | dependsOn=[{}]",
+                        created_task.snapshot.depends_on.join(", ")
+                    )
+                };
+                let mirror_text = format!(
+                    "[brief] 派发 {swarm_role_label} target={} ({}{scope_note}{dep_note})\n{}",
+                    created_task.snapshot.task_id, created_task.snapshot.title, brief_excerpt
+                );
+                // Leave explicit_mentions empty so the newly spawned task isn't double-injected with `task.input`.
+                if let Err(err) = ctx.rt.post_swarm_board_message(
+                    &swarm_root,
+                    Some(ctx.task_id),
+                    &ctx.snap.title,
+                    if ctx.snap.subagent_role.is_none() {
+                        "leader"
+                    } else {
+                        "member"
+                    },
+                    "brief",
+                    &mirror_text,
+                    &[],
+                ) {
+                    eprintln!("[swarm-board] post spawn brief {swarm_root}: {err}");
+                }
+            }
             obj.insert("inheritedBugIds".into(), json!(bug_ids));
             if write_scope_stripped_for_readonly {
                 obj.insert(
@@ -955,8 +1119,73 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 obj.insert("nextActionHint".into(), Value::String(hint.into()));
             }
         }
-        ok_json(out_val)
-    })
+        Ok(out_val)
+}
+
+fn format_fork_context_digest(
+    rt: &crate::KernelRuntime,
+    src: &ha_types::TaskSnapshot,
+) -> String {
+    let mut parts = Vec::new();
+    let dir: String = src.directive.chars().take(800).collect();
+    if !dir.trim().is_empty() {
+        parts.push(format!("原任务指令摘要：\n{}", dir.trim()));
+    }
+    if let Some(ref cp) = src.checkpoint {
+        if !cp.summary.trim().is_empty() {
+            let trimmed: String = cp.summary.trim().chars().take(600).collect();
+            parts.push(format!("最近交付摘要：\n{trimmed}"));
+        }
+    }
+    let cp_tail: Vec<String> = src
+        .checkpoints
+        .iter()
+        .rev()
+        .take(3)
+        .filter_map(|cp| {
+            let summary = cp.summary.trim();
+            if summary.is_empty() {
+                None
+            } else {
+                let s: String = summary.chars().take(240).collect();
+                Some(format!("- [turn {} | {}] {}", cp.turn_count, cp.outcome, s))
+            }
+        })
+        .collect();
+    if !cp_tail.is_empty() {
+        let ordered: Vec<String> = cp_tail.into_iter().rev().collect();
+        parts.push(format!("最近 Checkpoint：\n{}", ordered.join("\n")));
+    }
+    let entries = rt.store.replay(&rt.store.journal_path(&src.task_id));
+    if !entries.is_empty() {
+        let mut msg_lines = Vec::new();
+        for entry in entries.iter().rev() {
+            if entry.kind != "chat.message" {
+                continue;
+            }
+            let role = entry.data.get("role").and_then(Value::as_str).unwrap_or("unknown");
+            let content = entry
+                .data
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if content.is_empty() {
+                continue;
+            }
+            let excerpt: String = content.chars().take(360).collect();
+            msg_lines.push(format!("- [{role}] {excerpt}"));
+            if msg_lines.len() >= 4 {
+                break;
+            }
+        }
+        if !msg_lines.is_empty() {
+            msg_lines.reverse();
+            parts.push(format!("最近会话上下文：\n{}", msg_lines.join("\n")));
+        }
+    }
+    let joined = parts.join("\n\n");
+    joined.chars().take(3000).collect()
 }
 
 fn format_reviewer_worker_evidence(

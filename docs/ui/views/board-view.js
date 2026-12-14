@@ -28,6 +28,10 @@ import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { bindActionTable } from '../operators/dom-action-table.js';
 import {
+  renderSwarmBoardPanelHtml,
+  bindSwarmBoardHandlers,
+} from '../components/swarm-board-panel.js';
+import {
   isBoardLaneInProgress,
   isBoardLanePending,
   isTaskReadyForReview,
@@ -449,6 +453,12 @@ export function renderBoardViewHtml(model, uiState = {}) {
       </details>`
     : '';
 
+  const swarmBoardHtml = renderSwarmBoardPanelHtml(model.swarmBoard, {
+    projectId: model.projId || '',
+    foldKey: `board-swarm:${model.projId || 'global'}`,
+    showComposer: !uiState.readOnly,
+  });
+
   return `
     <div class="pc-view-shell" data-pc-board-shell="1">
       ${heroKpisHtml}
@@ -457,6 +467,7 @@ export function renderBoardViewHtml(model, uiState = {}) {
       ${renderHumanApprovalBanner(model.approvals, model.projId)}
       ${toolbarHtml}
       ${viewMode === 'list' ? listHtml : kanbanHtml}
+      ${swarmBoardHtml}
       ${renderDesignZoneHtml(model.designs, model.designsError)}
       ${todoSectionHtml}
     </div>`;
@@ -553,6 +564,7 @@ export function renderBoardView(arg1, arg2, arg3) {
     currentAddr,
     viewerAgentKey: effectiveViewerKey,
     board: boardProjection,
+    swarmBoard: center?.swarmBoard || null,
     leaders: Array.isArray(center?.graph?.leaders) ? center.graph.leaders : [],
     approvals: Array.isArray(agentState?.approvals) ? agentState.approvals : [],
     designs,
@@ -692,6 +704,13 @@ export function renderBoardView(arg1, arg2, arg3) {
       targetContentEl._boardCtx?.handleChangeScope?.(sel.value || null);
     });
   }
+
+  bindSwarmBoardHandlers(targetContentEl, {
+    projectId: projId,
+    rootTaskId: center?.swarmBoard?.rootTaskId || effectiveRootTaskId || '',
+    refreshFn: refreshCenter,
+    onSelectTask: (tid) => handleOpenTask(tid),
+  });
 
   const todoForm = targetContentEl.querySelector('#panel-board-form');
   if (todoForm && todoForm.dataset.bound !== '1') {

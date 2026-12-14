@@ -915,3 +915,166 @@ async fn idle_project_reports_empty_work_goals_and_dynamic_leader_override_unifi
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_end() {
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-pc-swarm-{}", uuid::Uuid::new_v4().simple())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+    let ws = rt.create_workspace("pc-swarm", &root.0.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    let root_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Swarm Root Goal".into(),
+                directive: "orchestrate members".into(),
+                project_id: Some(proj_id.clone()),
+                leader_agent_key: Some(implicit.clone()),
+                creator_id: Some(implicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let worker = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker Peer".into(),
+                directive: "implement and post screenshot".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(root_task.task_id.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                creator_id: Some(implicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+
+    // 1. POST /api/op/project/{id} op=swarm_post wakes mentioned worker
+    let op_post: Value = client
+        .post(format!("http://{addr}/api/op/project/{proj_id}"))
+        .json(&json!({
+            "op": "swarm_post",
+            "rootTaskId": root_task.task_id,
+            "text": "@worker please report visual verification status"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(op_post["ok"], true);
+    assert_eq!(op_post["seq"], 1);
+    assert!(op_post["wokenTaskIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == &worker.task_id));
+
+    // 2. POST /api/projects/{id}/swarm-board parses Screenshot: visual timeline
+    let rest_post_res = client
+        .post(format!("http://{addr}/api/projects/{proj_id}/swarm-board"))
+        .json(&json!({
+            "rootTaskId": root_task.task_id,
+            "text": "Visual check done.\nScreenshot: /tmp/pc-swarm-shot.png | Dark mode card contrast verified"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rest_post_res.status().as_u16(), 200);
+    let rest_post: Value = rest_post_res.json().await.unwrap();
+    assert_eq!(rest_post["seq"], 2);
+    assert_eq!(rest_post["screenshots"].as_array().unwrap().len(), 1);
+
+    // 3. GET /api/projects/{id}/swarm-board and GET /api/projects/{id}/center expose swarmBoard
+    let board_res: Value = client
+        .get(format!("http://{addr}/api/projects/{proj_id}/swarm-board"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(board_res["headSeq"], 2);
+    assert_eq!(board_res["screenshots"].as_array().unwrap().len(), 1);
+    assert_eq!(board_res["roster"].as_array().unwrap().len(), 2);
+
+    let center: Value = client
+        .get(format!("http://{addr}/api/projects/{proj_id}/center"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(center["swarmBoard"]["headSeq"], 2);
+    assert_eq!(center["swarmBoard"]["messages"].as_array().unwrap().len(), 2);
+
+    // 4. POST /api/op/task/{id} op=switch_model on a fresh non-running task succeeds cleanly
+    let switch_target = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Model Switch Target".into(),
+                directive: "waiting for provider switch".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: None,
+                creator_id: Some(implicit.clone()),
+                agent_key: Some(implicit.clone()),
+                initial_owner: Some(implicit.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let switch_res: Value = client
+        .post(format!("http://{addr}/api/op/task/{}", switch_target.task_id))
+        .json(&json!({
+            "op": "switch_model",
+            "providerId": "rcc-anthropic",
+            "model": "claude-sonnet-4-6",
+            "reason": "e2e model switch"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(switch_res["ok"], true, "switch_res={switch_res}");
+    assert_eq!(switch_res["providerId"], "rcc-anthropic");
+    assert_eq!(switch_res["modelOverride"], "claude-sonnet-4-6");
+
+    handle.abort();
+}

@@ -512,6 +512,25 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .to_string();
     let mut user_summary = ctx.args.trimmed("userSummary").unwrap_or(&summary).to_string();
     let should_rollback = ctx.args.bool_or("shouldRollback", false);
+    let wait_since_board_seq = ctx
+        .args
+        .alias_u64(&["waitSinceBoardSeq", "wait_since_board_seq"]);
+    let wake_on_board = match ctx.args.alias_trimmed(&["wakeOn", "wake_on"]) {
+        Some(v) => {
+            let low = v.to_ascii_lowercase();
+            match low.as_str() {
+                "mentions" | "mentions_only" => Some("mentions".to_string()),
+                "any" | "all" => Some("any".to_string()),
+                _ => {
+                    return Err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        &format!("wakeOn 仅支持 mentions 或 any，收到 `{v}`。"),
+                    ));
+                }
+            }
+        }
+        None => None,
+    };
     let is_design_agent = ctx.snap.is_design_member();
     let holder_turn_policy = ha_operators::fsm::lookup_role_policy_for_key(
         ctx.holder,
@@ -684,6 +703,22 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     )
                 })?;
         }
+        if wait_since_board_seq.is_some() || wake_on_board.is_some() {
+            let mut upd = BTreeMap::new();
+            if let Some(seq) = wait_since_board_seq {
+                upd.insert("lastBoardSeq".into(), Value::from(seq));
+            }
+            if let Some(ref mode) = wake_on_board {
+                upd.insert("wakeOnBoard".into(), Value::String(mode.clone()));
+            }
+            journal.append(&journal.journal_path(ctx.task_id), "task.updated", upd)
+                .map_err(|e| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        &format!("Swarm Board 游标落盘失败：{e}"),
+                    )
+                })?;
+        }
         commit_checkpoint_with_task_status(
             journal,
             ctx.task_id,
@@ -715,7 +750,10 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         }
         let committed = journal.rebuild_task_snapshot(ctx.task_id)
             .ok_or_else(|| operation_error(ha_types::KernelError::UnknownTask(ctx.task_id.into())))?;
-        if effect == TurnEndEffect::Close {
+        if matches!(
+            effect,
+            TurnEndEffect::Close | TurnEndEffect::Wait | TurnEndEffect::Idle
+        ) {
             st.tasks.insert(ctx.task_id.into(), committed.clone());
         }
         Ok(committed)
@@ -731,16 +769,46 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         }
         if effect == TurnEndEffect::Close {
             ctx.rt.close_turn_at_epoch(&committed, "admin", &outcome, &user_summary)?;
-        } else if effect == TurnEndEffect::Wait {
-            ctx.rt.broadcast_update(
-                "task.updated",
-                json!({ "taskId": ctx.task_id, "standbyWaitingChildren": true }),
-            );
-        } else if effect == TurnEndEffect::Idle {
-            ctx.rt.broadcast_update(
-                "task.updated",
-                json!({ "taskId": ctx.task_id, "idleYielded": true }),
-            );
+        } else if effect == TurnEndEffect::Wait || effect == TurnEndEffect::Idle {
+            if effect == TurnEndEffect::Wait {
+                ctx.rt.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": ctx.task_id, "standbyWaitingChildren": true }),
+                );
+            } else {
+                ctx.rt.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": ctx.task_id, "idleYielded": true }),
+                );
+            }
+            if let Some(since_seq) = wait_since_board_seq.or(committed.last_board_seq) {
+                let swarm_root = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
+                let unseen = ctx.rt.unseen_matching_board_messages(
+                    &swarm_root,
+                    &committed,
+                    since_seq,
+                );
+                if !unseen.is_empty() {
+                    let max_seq = unseen.iter().map(|e| e.seq).max().unwrap_or(since_seq);
+                    let digest = crate::KernelRuntime::format_board_entries_digest(&unseen);
+                    let wakeup_msg = format!(
+                        "[Swarm Board Lost-Wakeup Guard]\n你在等待前到现在的 Swarm Board（root={swarm_root}, since={since_seq}..={max_seq}）已有匹配你的新消息，立即唤醒继续处理：\n\n{digest}"
+                    );
+                    if let Err(err) = ctx.rt.record_task_board_cursor(ctx.task_id, max_seq) {
+                        eprintln!("[swarm-board] record cursor {}: {err}", ctx.task_id);
+                    }
+                    if let Err(err) = ctx.rt.wake_task_with_correlated_input(
+                        ctx.task_id,
+                        &wakeup_msg,
+                        "swarm_board_lost_wakeup",
+                        Some("Swarm Board 补充唤醒"),
+                        "comm_send",
+                        Some(&format!("swarm-board-catchup:{}:{max_seq}", ctx.task_id)),
+                    ) {
+                        eprintln!("[swarm-board] lost-wakeup {} seq {max_seq}: {err}", ctx.task_id);
+                    }
+                }
+            }
         } else if effect == TurnEndEffect::Return {
             let returned_to = ctx.rt
                 .return_authorized_turn(
@@ -778,6 +846,26 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 verified_review_report_path.as_deref(),
                 &user_summary,
             )?;
+            if explicit_verdict.as_deref() == Some("ok") {
+                let swarm_root = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
+                if let Err(err) = ctx.rt.post_swarm_board_message(
+                    &swarm_root,
+                    None,
+                    &committed.title,
+                    "reviewer",
+                    "review_ok",
+                    &format!(
+                        "[review ok] Reviewer `{}`（{}）验收通过（reviewedVersion={:?}）：{}",
+                        committed.task_id,
+                        committed.title,
+                        reviewed_delivery_version,
+                        user_summary
+                    ),
+                    &[],
+                ) {
+                    eprintln!("[swarm-board] post review_ok {swarm_root}: {err}");
+                }
+            }
             // Execution authority has been returned. Ticket disposition belongs
             // to the ticket lifecycle and is independent of this turn's outcome.
         }
@@ -1026,6 +1114,21 @@ fn execute_hybrid_board_peer_handoff(
                 None,
                 Some(summary),
             );
+            let swarm_root = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
+            if let Err(err) = ctx.rt.post_swarm_board_message(
+                &swarm_root,
+                None,
+                &committed.title,
+                "worker",
+                "handoff",
+                &format!(
+                    "[handoff -> reviewer {}] Worker `{}`（{}）已提交待审查交付（version={}）：{}",
+                    target_tid, committed.task_id, committed.title, committed.delivery_version, summary
+                ),
+                &[],
+            ) {
+                eprintln!("[swarm-board] post handoff->reviewer {swarm_root}: {err}");
+            }
             Ok(Some(json!({
                 "action": action.as_str(),
                 "targetTaskId": target_tid,
@@ -1088,6 +1191,21 @@ fn execute_hybrid_board_peer_handoff(
                 None,
                 Some(summary),
             );
+            let swarm_root = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
+            if let Err(err) = ctx.rt.post_swarm_board_message(
+                &swarm_root,
+                None,
+                &committed.title,
+                "reviewer",
+                "handoff",
+                &format!(
+                    "[handoff -> worker {}] Reviewer `{}`（{}）判定 verdict=\"rejected\"，直转回 Worker 修复：{}",
+                    target_tid, committed.task_id, committed.title, summary
+                ),
+                &[],
+            ) {
+                eprintln!("[swarm-board] post handoff->worker {swarm_root}: {err}");
+            }
             Ok(Some(json!({
                 "action": action.as_str(),
                 "targetTaskId": target_tid,

@@ -344,6 +344,7 @@ export const API_OP_METHOD_TABLE = [
   ['createProject', 'workspace', idArg, 'create_project', (_wsId, name) => ({ name })],
   ['updateProject', 'project', idArg, 'update', (_projId, payload) => payload || {}],
   ['deleteProject', 'project', idArg, 'delete'],
+  ['postProjectSwarmBoard', 'project', idArg, 'swarm_post', (_projectId, payload) => payload || {}],
   ['setProjectConcurrency', 'project', idArg, 'concurrency', (_id, payload) => payload || {}],
   ['setProjectPaused', 'project', idArg, 'pause', (_id, paused) => ({ paused: Boolean(paused) })],
   ['auditApprovalTask', 'task', idArg, 'approval_audit'],
@@ -391,6 +392,7 @@ export const API_OP_METHOD_TABLE = [
   ['reopenTask', 'task', idArg, 'reopen'],
   ['approveTask', 'task', idArg, 'approve', (_tid, decision, note) => ({ decision, note })],
   ['auditTask', 'task', idArg, 'audit', (_tid, focus = '') => (focus ? { focus } : {})],
+  ['switchTaskModel', 'task', idArg, 'switch_model', (_tid, payload) => payload || {}],
   ['reworkFromAudit', 'task', idArg, 'audit_rework', (_tid, note = '') => (note ? { note } : {})],
   ['batchReviewTasks', 'task', 'batch', 'batch_review', (taskIds, focus = '') => ({ taskIds: Array.isArray(taskIds) ? taskIds : [taskIds], ...(focus ? { focus } : {}) })],
   ['auditTicket', 'ticket', idArg, 'audit', (_id, focus = '') => (focus ? { focus } : {})],
@@ -478,6 +480,11 @@ export const API_REST_METHOD_TABLE = [
   ['getProjectCenter', 'GET', (projectId) => `/api/projects/${encodeURIComponent(projectId)}/center`, (_projectId, opts = {}) => ({
     ...(opts?.rootTaskId ? { rootTaskId: opts.rootTaskId } : {}),
     ...(opts?.viewerAgentKey ? { viewerAgentKey: opts.viewerAgentKey } : {}),
+  })],
+  ['getProjectSwarmBoard', 'GET', (projectId) => `/api/projects/${encodeURIComponent(projectId)}/swarm-board`, (_projectId, opts = {}) => ({
+    ...(opts?.rootTaskId ? { rootTaskId: opts.rootTaskId } : {}),
+    ...(opts?.since ? { since: opts.since } : {}),
+    ...(opts?.limit ? { limit: opts.limit } : {}),
   })],
   ['getLiveness', 'GET', '/api/liveness', null, NO_FALLBACK, { ota: true }],
   ['getStateSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion = null, activeLimit = 150 } = {}) => ({

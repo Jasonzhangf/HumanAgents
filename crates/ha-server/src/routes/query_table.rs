@@ -235,6 +235,96 @@ pub async fn get_project_center(
     Json(payload)
 }
 
+#[derive(serde::Deserialize, Default)]
+pub struct SwarmBoardQuery {
+    #[serde(rename = "rootTaskId")]
+    pub root_task_id: Option<String>,
+    pub since: Option<u64>,
+    pub seqs: Option<String>,
+    pub limit: Option<usize>,
+    #[serde(rename = "includeRoster")]
+    pub include_roster: Option<bool>,
+}
+
+/// Shared Swarm Board read API (`GET /api/projects/{project_id}/swarm-board`).
+pub async fn get_project_swarm_board(
+    State(st): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(q): Query<SwarmBoardQuery>,
+) -> Json<Value> {
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let root_tid = q
+        .root_task_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let since = q.since;
+    let parsed_seqs: Option<Vec<u64>> = q.seqs.as_deref().map(|raw| {
+        raw.split(',')
+            .filter_map(|p| p.trim().parse::<u64>().ok())
+            .collect()
+    });
+    let limit = q.limit.unwrap_or(100);
+    let include_roster = q.include_roster.unwrap_or(true);
+    let payload = tokio::task::spawn_blocking(move || {
+        let resolved_root = root_tid.or_else(|| rt.resolve_project_swarm_root_task_id(&project_id));
+        match resolved_root.as_deref() {
+            Some(rid) => rt.read_swarm_board(
+                rid,
+                since,
+                parsed_seqs.as_deref(),
+                limit,
+                include_roster,
+            ),
+            None => json!({
+                "ok": true,
+                "rootTaskId": Value::Null,
+                "headSeq": 0,
+                "totalMessages": 0,
+                "messages": [],
+                "screenshots": [],
+                "roster": [],
+            }),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "swarm board read failed" }));
+    Json(payload)
+}
+
+/// Shared Swarm Board post API (`POST /api/projects/{project_id}/swarm-board`).
+pub async fn post_project_swarm_board(
+    State(st): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let root_tid = body
+        .get("rootTaskId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let text = body
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    let mentions: Vec<String> = body
+        .get("mentions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let res = st
+        .runtime
+        .post_project_swarm_board_message(&project_id, root_tid, text, &mentions);
+    super::json_ok_or_bad_request(res)
+}
+
 fn q_memory_stored(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     Box::pin(async move {
         let rt = st.runtime.clone();

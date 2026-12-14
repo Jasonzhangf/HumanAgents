@@ -645,11 +645,56 @@ assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 13, 'all 13 navigation act
   assert.match(idleHistoricalEl.innerHTML, /data-pc-section="historical-goals"/);
   assert.match(idleHistoricalEl.innerHTML, /历史工作目标 <span class="pc-section-count">1<\/span>/);
   assert.match(idleHistoricalEl.innerHTML, /已完成历史目标 1/);
+
+  const swarmOverviewEl = makeFakeContainer();
+  renderProjectCenterOverview(swarmOverviewEl, {
+    proj: { id: 'proj-swarm', name: 'Swarm Demo' },
+    center: {
+      projectId: 'proj-swarm',
+      projectName: 'Swarm Demo',
+      overview: {
+        goal: { title: 'Swarm 协作测试', currentStage: '执行中', source: 'active_root_task', requirementsPath: null },
+        kpis: { inProgress: 1, pendingReview: 0, waiting: 0, needsAttention: 0 },
+        executingNow: [],
+        workGoals: [],
+        historicalGoals: [],
+        needsAttention: [],
+        recentDeliverables: [],
+      },
+      swarmBoard: {
+        rootTaskId: 'root-swarm-1',
+        headSeq: 1,
+        messages: [
+          {
+            seq: 1,
+            fromName: 'Worker A',
+            fromRole: 'worker',
+            kind: 'progress',
+            mentions: ['leader'],
+            ts: '2026-12-14T08:00:00Z',
+            text: '@leader 验证通过\nScreenshot: /tmp/swarm-shot.png | 已验证视觉排版',
+          },
+        ],
+        screenshots: [
+          { seq: 1, ts: '2026-12-14T08:00:00Z', fromName: 'Worker A', path: '/tmp/swarm-shot.png', caption: '已验证视觉排版' },
+        ],
+        roster: [
+          { taskId: 'worker-a', title: 'Worker A', role: 'worker', state: 'working', providerId: 'rcc-anthropic', model: 'claude-sonnet' },
+        ],
+      },
+    },
+  });
+  assert.match(swarmOverviewEl.innerHTML, /data-swarm-board-panel="1"/);
+  assert.match(swarmOverviewEl.innerHTML, /\/tmp\/swarm-shot\.png/);
+  assert.match(swarmOverviewEl.innerHTML, /已验证视觉排版/);
+  assert.match(swarmOverviewEl.innerHTML, /Worker A/);
 }
 
 // Verify narrow-screen Live Zone opens automatically when an active intake/rerun is present
 {
   assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, intakeCount: 0, isNarrow: true }), false);
   assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, intakeCount: 1, isNarrow: true }), true);
+  assert.equal(resolveSseDeltaAction('swarm.board_message'), 'refresh_active_module');
+  assert.equal(resolveSseDeltaAction('task.model_switched'), 'patch_task');
 }
 console.log('PASS: slow-network isolation, ABA epoch fencing, evicted task tracking, SSE hydration & Overview projection assertions');

@@ -23,9 +23,11 @@ import { formatTaskTrackingBadge } from './status-badge.js';
 import {
   isOpEnabled,
   isTaskLive,
+  canSwitchTaskModel,
   renderOpButtons,
 } from '../operators/op-table.js';
 import { bindActionTable, withBusyButton } from '../operators/dom-action-table.js';
+import { runUiEffect } from '../operators/ui-effect-table.js';
 
 export const TASK_DRAWER_TABS = Object.freeze([
   Object.freeze({ id: 'summary',      label: '概览与进展' }),
@@ -241,6 +243,43 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
     ? `<div class="pc-scope-chips">${task.writeScope.map((p) => `<span class="pc-scope-chip">${esc(p)}</span>`).join('')}</div>`
     : '<span class="muted" style="font-size:12px;">未限定专属写域（共享或只读）</span>';
 
+  const canSwitchModel = !opts.readOnly && canSwitchTaskModel(task);
+  const providersList = Array.isArray(opts.providers)
+    ? opts.providers
+    : (Array.isArray(state.providers) ? state.providers : []);
+  const modelSwitchHtml = canSwitchModel
+    ? `<section class="pc-drawer-section drawer-model-switch" data-drawer-section="model-switch">
+        <div class="pc-drawer-section-title">热切换模型 / Provider（保留完整上下文）</div>
+        <form data-drawer-model-form="1" data-drawer-task-id="${esc(task.taskId)}">
+          <div class="drawer-model-switch-grid">
+            <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;">
+              <span class="muted">目标 Provider</span>
+              <select name="providerId" class="pc-pill-btn">
+                <option value="">保持当前 (${esc(task.providerId || 'default')})</option>
+                ${providersList.map((p) => `<option value="${esc(p.id)}"${task.providerId === p.id ? ' selected' : ''}>${esc(p.name || p.id)}${p.model ? ` (${esc(p.model)})` : ''}</option>`).join('')}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;">
+              <span class="muted">模型覆盖 (Model)</span>
+              <input type="text" name="model" value="${esc(task.modelOverride || '')}" placeholder="如 gpt-5.4 / claude-sonnet-4-6" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;">
+              <span class="muted">切换原因</span>
+              <input type="text" name="reason" placeholder="可选：限流/能力调整" />
+            </label>
+          </div>
+          <div class="drawer-model-switch-actions">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;">
+              <input type="checkbox" name="resume" />
+              <span>切换后立即唤醒继续执行</span>
+            </label>
+            <button type="submit" class="subtle-btn">应用切换</button>
+          </div>
+          <div data-drawer-model-msg="1" style="display:none;font-size:11.5px;margin-top:6px;"></div>
+        </form>
+      </section>`
+    : '';
+
   const summarySectionHtml = `
     <section class="pc-drawer-section" data-drawer-section="summary">
       <div class="pc-drawer-section-title">责任与归属</div>
@@ -255,6 +294,7 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
         ${scopeChipsHtml}
       </div>
     </section>
+    ${modelSwitchHtml}
     <section class="pc-drawer-section" data-drawer-section="requirements">
       <div class="pc-drawer-section-title">需求与任务说明</div>
       <div class="md-body" style="font-size:12.5px;">${task.directive ? renderMarkdown(task.directive) : `<p class="muted">${esc(task.title)}</p>`}</div>
@@ -488,6 +528,53 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
         }, { restore: true });
       }],
     ]);
+
+    container.addEventListener('submit', async (ev) => {
+      const form = ev.target?.closest?.('[data-drawer-model-form="1"]');
+      if (!form) return;
+      ev.preventDefault();
+      const ctx = container._haDrawerCtx;
+      const tid = form.getAttribute('data-drawer-task-id');
+      const msgEl = form.querySelector('[data-drawer-model-msg="1"]');
+      const providerId = String(form.querySelector('select[name="providerId"]')?.value || '').trim();
+      const model = String(form.querySelector('input[name="model"]')?.value || '').trim();
+      const reason = String(form.querySelector('input[name="reason"]')?.value || '').trim();
+      const resume = Boolean(form.querySelector('input[name="resume"]')?.checked);
+      if (!tid) return;
+      if (!providerId && !model) {
+        if (msgEl) {
+          msgEl.textContent = '请至少选择目标 Provider 或填写模型覆盖名称';
+          msgEl.style.color = '#fca5a5';
+          msgEl.style.display = 'block';
+        }
+        return;
+      }
+      const btn = form.querySelector('button[type="submit"]');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await runUiEffect(
+          'task.switch_model',
+          { taskId: tid, providerId, model, reason, resume },
+          { refreshAll: ctx?.callbacks?.refreshCenter },
+        );
+        if (res?.snapshot && ctx?.renderState) {
+          ctx.renderState.task = { ...ctx.renderState.task, ...res.snapshot };
+        }
+        if (msgEl) {
+          msgEl.textContent = `已切换至 ${res?.providerId || '当前 Provider'} / ${res?.modelOverride || '默认模型'}`;
+          msgEl.style.color = '#86efac';
+          msgEl.style.display = 'block';
+        }
+      } catch (err) {
+        if (msgEl) {
+          msgEl.textContent = `切换失败：${err?.message || String(err)}`;
+          msgEl.style.color = '#fca5a5';
+          msgEl.style.display = 'block';
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
   }
 
   paint();

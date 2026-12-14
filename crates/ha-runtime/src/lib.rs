@@ -36,6 +36,7 @@ mod zterm_bridge;
 mod review_gate;
 mod task_lifecycle;
 mod provider_router;
+mod swarm_board;
 mod patrol_timer_runtime;
 mod projection;
 

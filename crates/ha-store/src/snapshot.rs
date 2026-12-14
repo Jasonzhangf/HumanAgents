@@ -90,6 +90,8 @@ impl TaskSnapshotAcc {
                 review_receipts: Vec::new(),
                 approved_extra_paths: Vec::new(),
                 last_input_is_human_origin: false,
+                last_board_seq: None,
+                wake_on_board: None,
             },
         }
     }
@@ -108,6 +110,19 @@ impl TaskSnapshotAcc {
         }
         if let Some(rcid) = str_field(d, "resumeCheckpointId").filter(|s| !s.is_empty()) {
             self.snap.resume_checkpoint_id = Some(rcid);
+        }
+        if let Some(bseq) = d.get("lastBoardSeq").and_then(Value::as_u64) {
+            self.snap.last_board_seq = Some(
+                self.snap
+                    .last_board_seq
+                    .map_or(bseq, |prev| prev.max(bseq)),
+            );
+        }
+        if let Some(wake_on) = str_field(d, "wakeOnBoard")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        {
+            self.snap.wake_on_board = Some(wake_on);
         }
         if let Some(row) = TASK_JOURNAL_REDUCER_TABLE
             .iter()
@@ -1022,7 +1037,19 @@ pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
     reducer_row("task.accepted", reduce_manager_accepted),
     reducer_row("task.rejected", reduce_manager_rejected),
     reducer_row("review.receipt", reduce_review_receipt),
+    reducer_row("task.model_switched", reduce_model_switched),
 ];
+
+fn reduce_model_switched(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    let d = &entry.data;
+    let s = &mut acc.snap;
+    if let Some(pid) = str_field(d, "providerId").map(|v| v.trim().to_string()) {
+        s.provider_id = if pid.is_empty() { None } else { Some(pid) };
+    }
+    if let Some(model) = str_field(d, "modelOverride").map(|v| v.trim().to_string()) {
+        s.model_override = if model.is_empty() { None } else { Some(model) };
+    }
+}
 
 fn reduce_manager_accepted(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
@@ -1128,6 +1155,7 @@ mod reducer_tests {
             "task.accepted",
             "task.rejected",
             "review.receipt",
+            "task.model_switched",
         ]
         .into_iter()
         .collect::<BTreeSet<_>>();

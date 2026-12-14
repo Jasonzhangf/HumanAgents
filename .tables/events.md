@@ -18,6 +18,8 @@ source_paths:
 | system.boot_recovery | boot | KernelRuntime | BootRecoveryPlanner | ResumeOrWake | once_per_boot | mark_stopped | no | crates/ha-runtime/src/lib.rs |
 | task.created | sse | TaskLifecycle | WebUI | PatchTask | tasks_version | sse_reconnect | yes | crates/ha-runtime/src/task_lifecycle/create.rs |
 | task.updated | sse | TaskLifecycle | WebUI | PatchTask | tasks_version | sse_reconnect | yes | crates/ha-runtime/src/task_lifecycle/transitions.rs |
+| task.model_switched | sse | SwarmBoard | WebUI | PatchTask | tasks_version | sse_reconnect | yes | crates/ha-runtime/src/swarm_board.rs |
+| swarm.board_message | sse | SwarmBoard | WebUI | RefreshSwarmBoard | seq | sse_reconnect | no | crates/ha-runtime/src/swarm_board.rs |
 | task.started | sse | TurnLoop | WebUI | PatchTask | tasks_version | sse_reconnect | yes | crates/ha-runtime/src/turn_loop/mod.rs |
 | task.resumed | sse | TaskLifecycle | WebUI | PatchTask | tasks_version | sse_reconnect | yes | crates/ha-runtime/src/task_lifecycle/transitions.rs |
 | task.reopened | sse | TaskLifecycle | WebUI | PatchTask | tasks_version | sse_reconnect | yes | crates/ha-runtime/src/task_lifecycle/transitions.rs |
