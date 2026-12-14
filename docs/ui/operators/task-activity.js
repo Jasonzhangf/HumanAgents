@@ -6,6 +6,8 @@
 import { resolveProjectAgentKey } from '../state/store.js';
 import { esc, formatOwnerLabel } from './task-tree.js';
 import {
+  getOpDisabledReason,
+  isOpEnabled,
   isPlanStepInProgress,
   isTaskActiveRun,
   isTaskQueued,
@@ -249,22 +251,15 @@ export function tickLiveActivityTimers(root = document) {
 
 /**
  * Single frontend consumer for backend FSM `availableOperations` & `boardLane`.
- * Keeps UI button visibility and Board lane grouping strictly aligned with `ha-operators::fsm`.
+ * Delegates strictly to `op-table.js` (`isOpEnabled` / `getOpDisabledReason`) with Fail-Closed semantics:
+ * missing or empty `availableOperations` always yields `false` (zero local status fallback).
  */
-export function isTaskOpEnabled(task, opName, legacyFallback = false) {
-  const ops = task?.availableOperations;
-  if (Array.isArray(ops) && ops.length > 0) {
-    const found = ops.find((entry) => entry && entry.op === opName);
-    return Boolean(found && found.enabled);
-  }
-  return Boolean(legacyFallback);
+export function isTaskOpEnabled(task, opName) {
+  return isOpEnabled(task, opName);
 }
 
 export function getTaskOpDisabledReason(task, opName) {
-  const ops = task?.availableOperations;
-  if (!Array.isArray(ops)) return '';
-  const found = ops.find((entry) => entry && entry.op === opName);
-  return found && !found.enabled && found.reason ? String(found.reason) : '';
+  return getOpDisabledReason(task, opName);
 }
 
 

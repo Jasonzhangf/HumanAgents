@@ -114,7 +114,42 @@ export function getProviderKindSpec(kind) {
   return PROVIDER_KIND_TABLE[canonicalProviderKind(kind)];
 }
 
-export function makeEmptyProviderDraft(kind = 'codex-oauth') {
+const liveProviderDefaults = {
+  firstResponseTimeoutMs: undefined,
+};
+
+function parseNonNegativeTimeoutMs(val) {
+  if (val === undefined || val === null || val === '') return undefined;
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : undefined;
+}
+
+function extractFirstResponseTimeoutDefault(source) {
+  if (!source || typeof source !== 'object') return undefined;
+  return parseNonNegativeTimeoutMs(
+    source.defaultFirstResponseTimeoutMs
+    ?? source.firstResponseTimeoutMs
+    ?? source.providerDefaults?.firstResponseTimeoutMs,
+  );
+}
+
+/**
+ * Hydrate provider defaults directly from backend schema (`/api/system/ui-schema`
+ * `providerDefaults.firstResponseTimeoutMs` or `/api/providers` `defaultFirstResponseTimeoutMs`).
+ */
+export function hydrateProviderDefaultsFromBackend(source) {
+  const candidate = extractFirstResponseTimeoutDefault(source);
+  if (candidate === undefined) return false;
+  liveProviderDefaults.firstResponseTimeoutMs = candidate;
+  return true;
+}
+
+export function getProviderDefaultFirstResponseTimeoutMs(source = null) {
+  const direct = extractFirstResponseTimeoutDefault(source);
+  return direct !== undefined ? direct : liveProviderDefaults.firstResponseTimeoutMs;
+}
+
+export function makeEmptyProviderDraft(kind = 'codex-oauth', backendDefaults = null) {
   const spec = getProviderKindSpec(kind);
   return {
     ...spec.defaultDraft,
@@ -126,7 +161,7 @@ export function makeEmptyProviderDraft(kind = 'codex-oauth') {
     headers: [],
     customSystemPrompt: '',
     timeoutMs: undefined,
-    firstResponseTimeoutMs: 30_000,
+    firstResponseTimeoutMs: getProviderDefaultFirstResponseTimeoutMs(backendDefaults),
   };
 }
 

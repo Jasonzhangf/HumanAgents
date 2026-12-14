@@ -5,9 +5,11 @@ import {
   SESSION_HISTORY_WINDOW_POLICY,
   TICKET_KIND_FORM_META,
   findOpEntry,
+  hydrateUiSchemaFromBackend,
   isBoardLaneInProgress,
   isBoardLanePending,
   isBugDispatchable,
+  isCrossProjectScopeAgent,
   isOpEnabled,
   isTaskQueued,
   getOpDisabledReason,
@@ -15,12 +17,22 @@ import {
   resolveAutoDispatchPhaseMeta,
   resolveBoardLane,
   resolveDebugStatusLabel,
+  resolveDesignQueryScope,
   resolveSidebarChildStatusLabel,
   resolveLiveStreamBubbleMeta,
   resolveStatusMeta,
   resolveTicketKindFormMeta,
   TASK_STATUS_META,
 } from '../../docs/ui/operators/op-table.js';
+import {
+  isTaskOpEnabled,
+  getTaskOpDisabledReason,
+} from '../../docs/ui/operators/task-activity.js';
+import {
+  canEditDesignModels,
+  renderDesignControlBarHtml,
+  resolveDesignMessageSubmitPlan,
+} from '../../docs/ui/views/design-view.js';
 
 // Table 1: isOpEnabled + getOpDisabledReason Fail-Closed Matrix
 const OP_MATRIX = [
@@ -70,13 +82,34 @@ const OP_MATRIX = [
 
 for (const row of OP_MATRIX) {
   assert.equal(isOpEnabled(row.entity, row.op), row.expectEnabled, `isOpEnabled: ${row.name}`);
+  assert.equal(isTaskOpEnabled(row.entity, row.op), row.expectEnabled, `isTaskOpEnabled parity: ${row.name}`);
   assert.equal(
     getOpDisabledReason(row.entity, row.op),
     row.expectReason,
     `getOpDisabledReason: ${row.name}`
   );
+  assert.equal(
+    getTaskOpDisabledReason(row.entity, row.op),
+    row.expectReason,
+    `getTaskOpDisabledReason parity: ${row.name}`
+  );
 }
 assert.equal(findOpEntry({ availableOperations: 'invalid' }, 'pause'), null);
+assert.equal(
+  isTaskOpEnabled({ availableOperations: [] }, 'archive'),
+  false,
+  'empty availableOperations must be Fail-Closed (identical to isOpEnabled)',
+);
+assert.equal(
+  isTaskOpEnabled({ availableOperations: [] }, 'archive', true),
+  false,
+  'legacyFallback third argument must be ablated (always Fail-Closed)',
+);
+assert.equal(
+  isTaskOpEnabled({ status: 'blocked' }, 'resume', true),
+  false,
+  'missing availableOperations must never infer resume from status',
+);
 
 // Table 2: renderOpButtons Pure Table-Driven Matrix
 const uiTable = [
@@ -309,6 +342,132 @@ const journalStream = buildTaskJournalStreamView(
 );
 assert.ok(!/<button\b/i.test(journalStream.rowsHtml), `readOnly buildTaskJournalStreamView must emit 0 <button> tags:\n${journalStream.rowsHtml}`);
 
+// Table 8: Task Card Action Buttons Strict Backend Projection (zero legacyFallback, zero extra status exclusion)
+for (const status of ['running', 'blocked', 'failed', 'stopped', 'ready_for_review', 'succeeded']) {
+  const htmlEmptyOps = renderTaskCardHtml(
+    { taskId: `t-empty-${status}`, title: `Empty ops ${status}`, status, availableOperations: [] },
+    false,
+    { allowUserAction: true },
+  );
+  for (const attr of ['data-stop-task', 'data-resume-task', 'data-reopen-task', 'data-close-task', 'data-archive-task']) {
+    assert.ok(
+      !htmlEmptyOps.includes(attr),
+      `renderTaskCardHtml(${status}) with empty availableOperations must not emit ${attr}`,
+    );
+  }
+}
+const succeededReopenHtml = renderTaskCardHtml(
+  {
+    taskId: 't-reopen-allowed',
+    title: 'Backend-enabled reopen on succeeded',
+    status: 'succeeded',
+    availableOperations: [{ op: 'reopen', enabled: true }, { op: 'archive', enabled: false, reason: 'locked' }],
+  },
+  false,
+  { allowUserAction: true },
+);
+assert.ok(succeededReopenHtml.includes('data-reopen-task="t-reopen-allowed"'), 'explicit backend reopen must not be excluded by frontend status');
+assert.ok(!succeededReopenHtml.includes('data-archive-task='), 'explicit backend disabled archive must not render');
+
+// Table 9: Design Query Scope Projection (single authoritative resolver)
+assert.equal(resolveDesignQueryScope({ role: 'ceo', designQueryProjectId: '' }, 'global'), '', 'CEO backend projection queries all projects');
+assert.equal(resolveDesignQueryScope({ role: 'explicit', designQueryProjectId: 'proj-red' }, 'proj-blue'), 'proj-red', 'backend designQueryProjectId takes precedence');
+assert.equal(resolveDesignQueryScope({ role: 'ceo' }, 'global'), '', 'CEO role visibility queries all projects');
+assert.equal(resolveDesignQueryScope({ role: 'explicit' }, 'proj-red'), 'proj-red', 'explicit agent stays isolated to its project');
+assert.equal(isCrossProjectScopeAgent({ role: 'explicit', canQueryForeignProjectScope: false }), false);
+assert.equal(isCrossProjectScopeAgent({ role: 'ceo', canQueryForeignProjectScope: true }), true);
+hydrateUiSchemaFromBackend({
+  roleVisibility: {
+    auditor: { canSeeForeignProjects: true, canQueryForeignProjectScope: true },
+  },
+});
+assert.equal(resolveDesignQueryScope({ role: 'auditor' }, 'proj-red'), '', 'hydrated backend roleVisibility drives scope resolution');
+hydrateUiSchemaFromBackend({
+  roleVisibility: {
+    auditor: { canSeeForeignProjects: false, canQueryForeignProjectScope: false },
+  },
+});
+assert.equal(resolveDesignQueryScope({ role: 'auditor' }, 'proj-red'), 'proj-red', 'restored auditor scope stays project-isolated');
+
+// Table 10: Design Control Bar & Message Submit strictly driven by availableOperations + controlProjection
+const emptyOpsPaused = {
+  designId: 'd-empty',
+  status: 'paused_for_human',
+  controlProjection: { barMode: 'paused', canEditModels: true, messageSubmitTarget: 'interject', defaultContinueRounds: 3 },
+  availableOperations: [],
+};
+assert.equal(renderDesignControlBarHtml(emptyOpsPaused, 2), '', 'empty availableOperations renders empty control bar (Fail-Closed)');
+assert.equal(canEditDesignModels(emptyOpsPaused), false, 'empty availableOperations disables model editing');
+assert.equal(resolveDesignMessageSubmitPlan(emptyOpsPaused).disabled, true, 'empty availableOperations disables message submission');
+
+const pausedNoDraft = {
+  designId: 'd-paused-nodraft',
+  status: 'paused_for_human',
+  controlProjection: { barMode: 'paused', canEditModels: true, messageSubmitTarget: 'interject', defaultContinueRounds: 3 },
+  availableOperations: [
+    { op: 'resume', enabled: true },
+    { op: 'revise', enabled: true },
+    { op: 'approve', enabled: false, reason: '尚未产出可批准的设计草稿' },
+    { op: 'stop', enabled: true },
+    { op: 'delete', enabled: true },
+  ],
+};
+const pausedNoDraftBar = renderDesignControlBarHtml(pausedNoDraft, 1);
+assert.ok(pausedNoDraftBar.includes('id="design-continue-btn"'), 'resume enabled renders continue button');
+assert.ok(pausedNoDraftBar.includes('id="design-toggle-edit-models-bar-btn"'), 'paused with resume allows model edit');
+assert.ok(!pausedNoDraftBar.includes('id="design-finalize-btn"'), 'approve disabled omits finalize button');
+assert.equal(resolveDesignMessageSubmitPlan(pausedNoDraft).action, 'interject');
+
+const pausedWithDraft = {
+  ...pausedNoDraft,
+  availableOperations: [
+    { op: 'resume', enabled: true },
+    { op: 'approve', enabled: true },
+  ],
+};
+const pausedWithDraftBar = renderDesignControlBarHtml(pausedWithDraft, 2);
+assert.ok(pausedWithDraftBar.includes('id="design-finalize-btn"'), 'approve enabled renders finalize button');
+
+const runningDesign = {
+  designId: 'd-running',
+  status: 'running',
+  controlProjection: { barMode: 'running', canEditModels: false, messageSubmitTarget: 'interject', defaultContinueRounds: null },
+  availableOperations: [{ op: 'stop', enabled: true }],
+};
+const runningBar = renderDesignControlBarHtml(runningDesign, 1);
+assert.ok(runningBar.includes('id="design-stop-bar-btn"'), 'running with stop renders stop button');
+assert.ok(!runningBar.includes('id="design-continue-btn"'), 'running without resume omits continue button');
+assert.equal(canEditDesignModels(runningDesign), false);
+assert.equal(resolveDesignMessageSubmitPlan(runningDesign).action, 'interject');
+
+const failedDesign = {
+  designId: 'd-failed',
+  status: 'failed',
+  controlProjection: { barMode: 'failed', canEditModels: true, messageSubmitTarget: 'interject', defaultContinueRounds: null },
+  availableOperations: [
+    { op: 'resume', enabled: true },
+    { op: 'approve', enabled: false },
+    { op: 'delete', enabled: true },
+  ],
+};
+const failedBar = renderDesignControlBarHtml(failedDesign, 1);
+assert.ok(failedBar.includes('id="design-continue-btn"') && failedBar.includes('↻ 重试当前轮'));
+assert.ok(failedBar.includes('id="design-delete-bar-btn"'), 'failed with delete enabled renders delete button');
+assert.ok(!failedBar.includes('id="design-finalize-btn"'), 'failed without approve omits finalize button');
+
+const approvedDesign = {
+  designId: 'd-approved',
+  status: 'approved',
+  controlProjection: { barMode: 'none', canEditModels: false, messageSubmitTarget: 'revise', defaultContinueRounds: 6 },
+  availableOperations: [{ op: 'revise', enabled: true }, { op: 'delete', enabled: true }],
+};
+assert.equal(renderDesignControlBarHtml(approvedDesign, 3), '', 'approved controlProjection barMode=none renders no bar');
+assert.equal(canEditDesignModels(approvedDesign), false);
+const approvedSubmit = resolveDesignMessageSubmitPlan(approvedDesign);
+assert.equal(approvedSubmit.action, 'revise');
+assert.equal(approvedSubmit.rounds, 6);
+assert.equal(approvedSubmit.disabled, false);
+
 console.log(
-  `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows, board+form+readonly-trace tables verified)`
+  `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows, task-card+design-scope+design-control+readonly-trace verified)`
 );

@@ -214,9 +214,9 @@ export function renderBoardView(renderArgs) {
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
         ${callchainBtnHtml}
         ${jumpSessionBtnHtml}
-        ${isTaskOpEnabled(t, 'audit', !isLiveNode && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="按该任务关联的 Bug/Feature 锚点发起独立 Review；无关联则单独按任务 Review">独立 Review</button>` : ''}
+        ${isTaskOpEnabled(t, 'audit') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="按该任务关联的 Bug/Feature 锚点发起独立 Review；无关联则单独按任务 Review">独立 Review</button>` : ''}
         ${(!isLiveNode && isTaskSucceeded(t) && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}" title="按本次审计意见打回项目负责人继续整改">按审计意见打回整改</button>` : ''}
-        ${isTaskOpEnabled(t, 'archive', !isLiveNode) ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
+        ${isTaskOpEnabled(t, 'archive') ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
       </div>
       ${renderPlanChecklistHtml(t.planSteps, isLiveNode, t.status)}`;
     return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', foldKey: `board-node:${t.taskId}`, headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: openNode });

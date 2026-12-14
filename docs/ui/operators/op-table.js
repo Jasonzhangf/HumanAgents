@@ -9,6 +9,7 @@
  */
 
 import { hydrateShellGrammarFromSchema } from './shell-tool.js';
+import { hydrateProviderDefaultsFromBackend } from './provider-kind-table.js';
 
 export function findOpEntry(entity, opName) {
   const ops = entity?.availableOperations;
@@ -344,16 +345,43 @@ export function classifyApprovalItemKind(item) {
 
 // @table:ui object=RoleScope kind=role_visibility_meta module=ui
 export const ROLE_VISIBILITY_META = Object.freeze({
-  ceo:      { canSeeForeignProjects: true,  canRouteCrossProject: true,  crossProjectCoordPolicy: 'unrestricted' },
-  explicit: { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'resource_conflict_or_explicit_user_request_only' },
-  implicit: { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
-  memory:   { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
-  patrol:   { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
-  auditor:  { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+  ceo:      { canSeeForeignProjects: true,  canRouteCrossProject: true,  canQueryForeignProjectScope: true,  crossProjectCoordPolicy: 'unrestricted' },
+  explicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'resource_conflict_or_explicit_user_request_only' },
+  implicit: { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
+  memory:   { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
+  patrol:   { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
+  auditor:  { canSeeForeignProjects: false, canRouteCrossProject: false, canQueryForeignProjectScope: false, crossProjectCoordPolicy: 'forbidden' },
 });
 
 export function lookupRoleVisibilityMeta(role) {
-  return ROLE_VISIBILITY_META[String(role || '').toLowerCase()] || ROLE_VISIBILITY_META.implicit;
+  const key = String(role || '').toLowerCase();
+  return liveSchemaTables.roleVisibility[key] || ROLE_VISIBILITY_META[key] || ROLE_VISIBILITY_META.implicit;
+}
+
+export function isCrossProjectScopeAgent(agent) {
+  if (typeof agent?.canQueryForeignProjectScope === 'boolean') {
+    return agent.canQueryForeignProjectScope;
+  }
+  if (typeof agent?.canSeeForeignProjects === 'boolean') {
+    return agent.canSeeForeignProjects;
+  }
+  const meta = lookupRoleVisibilityMeta(agent?.role);
+  return Boolean(meta.canQueryForeignProjectScope ?? meta.canSeeForeignProjects);
+}
+
+/**
+ * Single authoritative Design query scope projection consumer.
+ * Consumes backend-projected `agent.designQueryProjectId` when present; otherwise
+ * falls back to backend-hydrated `roleVisibility` scope metadata.
+ */
+export function resolveDesignQueryScope(agent, fallbackProjectId = '') {
+  if (typeof agent?.designQueryProjectId === 'string') {
+    return agent.designQueryProjectId;
+  }
+  if (isCrossProjectScopeAgent(agent)) {
+    return '';
+  }
+  return String(fallbackProjectId || '');
 }
 
 export function isTaskActiveRun(taskOrStatus) {
@@ -461,6 +489,7 @@ const liveSchemaTables = {
   ticketStatuses: { ...TICKET_STATUS_META },
   designStatuses: { ...DESIGN_STATUS_META },
   memoryStatuses: { ...MEMORY_STATUS_META },
+  roleVisibility: { ...ROLE_VISIBILITY_META },
   sliceContracts: {},
 };
 
@@ -483,11 +512,15 @@ export function hydrateUiSchemaFromBackend(schema) {
   mergeMap(liveSchemaTables.ticketStatuses, schema.ticketStatuses);
   mergeMap(liveSchemaTables.designStatuses, schema.designStatuses);
   mergeMap(liveSchemaTables.memoryStatuses, schema.memoryStatuses);
+  mergeMap(liveSchemaTables.roleVisibility, schema.roleVisibility);
   if (schema.sliceContracts && typeof schema.sliceContracts === 'object') {
     liveSchemaTables.sliceContracts = { ...schema.sliceContracts };
   }
   if (schema.shellGrammar) {
     hydrateShellGrammarFromSchema(schema.shellGrammar);
+  }
+  if (schema.providerDefaults) {
+    hydrateProviderDefaultsFromBackend(schema.providerDefaults);
   }
   liveSchemaTables.hydrated = true;
   return true;

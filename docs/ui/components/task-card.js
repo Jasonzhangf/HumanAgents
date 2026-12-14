@@ -36,7 +36,6 @@ import {
   isTaskBlocked,
   isTaskWaitingOrBlocked,
   isTaskReadyForReview,
-  isTaskSucceeded,
   isTaskFailed,
   isTaskStatus,
 } from '../operators/op-table.js';
@@ -402,14 +401,12 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : '';
   const isLiveTask = isTaskLive(t);
   const subtasks = getSubtasksForRoot(t.taskId, opts.taskPool);
-  const hasLiveSubtasks = subtasks.some((s) => isTaskLive(s));
-  const isAgentIssued = Boolean(t.parentTaskId) || Boolean(t.creatorId && t.creatorId !== 'user');
-  // Consume backend FSM `availableOperations` as the single source of truth for action buttons.
-  const canStop = allowUserAction && isTaskOpEnabled(t, 'stop', isTaskLive(t));
-  const canResume = allowUserAction && !isRunning && isTaskOpEnabled(t, 'resume', isTaskBlocked(t));
-  const canReopen = allowUserAction && isTaskOpEnabled(t, 'reopen', isTaskReopenable(t)) && !isTaskSucceeded(t);
-  const canUserClose = allowUserAction && isTaskOpEnabled(t, 'close', isTaskReadyForReview(t) && !isAgentIssued && !hasLiveSubtasks);
-  const canArchive = allowUserAction && isTaskOpEnabled(t, 'archive', !isLiveTask);
+  // Consume backend FSM `availableOperations` strictly (Fail-Closed; zero local status inference or override).
+  const canStop = allowUserAction && isTaskOpEnabled(t, 'stop');
+  const canResume = allowUserAction && isTaskOpEnabled(t, 'resume');
+  const canReopen = allowUserAction && isTaskOpEnabled(t, 'reopen');
+  const canUserClose = allowUserAction && isTaskOpEnabled(t, 'close');
+  const canArchive = allowUserAction && isTaskOpEnabled(t, 'archive');
   const stageDot = isRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(subtasks, { readOnly });

@@ -83,7 +83,7 @@ export function createOAuthPanel(state) {
 
     const resetWizardForKind = (kind) => {
       stopOAuthPolling();
-      state.draft = makeEmptyDraft(kind);
+      state.draft = makeEmptyDraft(kind, result?.data || null);
       state.codexStep = 1;
       state.codexAuthState = null;
       state.probeState = null;
