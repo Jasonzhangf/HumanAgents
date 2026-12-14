@@ -880,6 +880,254 @@ pub fn evaluate_task_stage_update(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagerHandoffOp {
+    Accept,
+    Reject,
+}
+
+impl ManagerHandoffOp {
+    pub const fn decision_event_kind(self) -> &'static str {
+        match self {
+            Self::Accept => "task.accepted",
+            Self::Reject => "task.rejected",
+        }
+    }
+
+    pub const fn opposite_event_kind(self) -> &'static str {
+        match self {
+            Self::Accept => "task.rejected",
+            Self::Reject => "task.accepted",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Accept => "accepted",
+            Self::Reject => "rejected",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorManagerDecisionState {
+    None,
+    SameDecision,
+    OppositeDecision,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagerHandoffDenyReason {
+    NotPersistedManager,
+    OppositeDecisionRecorded,
+    StaleOrNotReadyForReview,
+    MissingRejectionReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagerHandoffVerdict {
+    /// Persist `task.accepted` via ownerEpoch CAS and release eligible dependents once.
+    AcceptAndWakeDependents,
+    /// Persist `task.rejected` via ownerEpoch CAS with `nextDeliveryVersion = version + 1` and enqueue for repair.
+    RejectAndRequeueWithVersionBump,
+    /// Idempotent replay with zero journal writes and zero duplicate wakes.
+    ReplayIdempotentNoop,
+    /// Crash-gap recovery replay for `task.accepted`: zero task-journal writes, wake unreleased dependents once.
+    ReplayWakeDependents,
+    /// Crash-gap recovery replay for `task.rejected`: enqueue task when no `task.queued`/`task.started` followed the rejection.
+    ReplayRequeueRejected,
+    /// Explicit refusal with zero writes.
+    Deny(ManagerHandoffDenyReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagerHandoffFacts {
+    pub op: ManagerHandoffOp,
+    pub is_persisted_manager: bool,
+    pub prior_decision: PriorManagerDecisionState,
+    pub current_delivery_matches: bool,
+    pub has_non_empty_reason: bool,
+    pub accept_replay_has_unreleased_dependents: bool,
+    pub reject_replay_needs_crash_gap_requeue: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagerHandoffRule {
+    pub op: Option<ManagerHandoffOp>,
+    pub is_persisted_manager: bool,
+    pub prior_decision: Option<PriorManagerDecisionState>,
+    pub current_delivery_matches: Option<bool>,
+    pub has_non_empty_reason: Option<bool>,
+    pub accept_replay_has_unreleased_dependents: Option<bool>,
+    pub reject_replay_needs_crash_gap_requeue: Option<bool>,
+    pub verdict: ManagerHandoffVerdict,
+}
+
+// @table:decisions object=ManagerHandoffDecision module=task_fsm_op
+pub const MANAGER_HANDOFF_DECISION_TABLE: &[ManagerHandoffRule] = &[
+    ManagerHandoffRule {
+        op: None,
+        is_persisted_manager: false,
+        prior_decision: None,
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::Deny(ManagerHandoffDenyReason::NotPersistedManager),
+    },
+    ManagerHandoffRule {
+        op: None,
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::OppositeDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::Deny(ManagerHandoffDenyReason::OppositeDecisionRecorded),
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Accept),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::SameDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: Some(true),
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::ReplayWakeDependents,
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Accept),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::SameDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: Some(false),
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::ReplayIdempotentNoop,
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Reject),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::SameDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: Some(true),
+        verdict: ManagerHandoffVerdict::ReplayRequeueRejected,
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Reject),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::SameDecision),
+        current_delivery_matches: None,
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: Some(false),
+        verdict: ManagerHandoffVerdict::ReplayIdempotentNoop,
+    },
+    ManagerHandoffRule {
+        op: None,
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::None),
+        current_delivery_matches: Some(false),
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::Deny(ManagerHandoffDenyReason::StaleOrNotReadyForReview),
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Accept),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::None),
+        current_delivery_matches: Some(true),
+        has_non_empty_reason: None,
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::AcceptAndWakeDependents,
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Reject),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::None),
+        current_delivery_matches: Some(true),
+        has_non_empty_reason: Some(false),
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::Deny(ManagerHandoffDenyReason::MissingRejectionReason),
+    },
+    ManagerHandoffRule {
+        op: Some(ManagerHandoffOp::Reject),
+        is_persisted_manager: true,
+        prior_decision: Some(PriorManagerDecisionState::None),
+        current_delivery_matches: Some(true),
+        has_non_empty_reason: Some(true),
+        accept_replay_has_unreleased_dependents: None,
+        reject_replay_needs_crash_gap_requeue: None,
+        verdict: ManagerHandoffVerdict::RejectAndRequeueWithVersionBump,
+    },
+];
+
+fn opt_matches<T: Copy + Eq>(rule: Option<T>, actual: T) -> bool {
+    rule.map_or(true, |expected| expected == actual)
+}
+
+/// Evaluates Manager `task.accept` / `task.reject` handoff facts strictly through
+/// `appsdk_table_engine::find_rule` (unique mode). Rule ambiguity or missing rules fail closed
+/// explicitly without falling back to a default verdict.
+pub fn evaluate_manager_handoff_decision_with_rules(
+    facts: ManagerHandoffFacts,
+    rules: &[ManagerHandoffRule],
+) -> Result<ManagerHandoffVerdict, String> {
+    let row = appsdk_table_engine::find_rule(rules, |rule| {
+        opt_matches(rule.op, facts.op)
+            && rule.is_persisted_manager == facts.is_persisted_manager
+            && opt_matches(rule.prior_decision, facts.prior_decision)
+            && opt_matches(
+                rule.current_delivery_matches,
+                facts.current_delivery_matches,
+            )
+            && opt_matches(rule.has_non_empty_reason, facts.has_non_empty_reason)
+            && opt_matches(
+                rule.accept_replay_has_unreleased_dependents,
+                facts.accept_replay_has_unreleased_dependents,
+            )
+            && opt_matches(
+                rule.reject_replay_needs_crash_gap_requeue,
+                facts.reject_replay_needs_crash_gap_requeue,
+            )
+    })
+    .map_err(|code| format!("MANAGER_HANDOFF_DECISION_TABLE rule conflict: {code}"))?
+    .ok_or_else(|| "MANAGER_HANDOFF_DECISION_TABLE has no matching rule (TABLE_NO_MATCH)".to_string())?;
+    Ok(row.verdict)
+}
+
+pub fn evaluate_manager_handoff_decision(
+    facts: ManagerHandoffFacts,
+) -> Result<ManagerHandoffVerdict, String> {
+    evaluate_manager_handoff_decision_with_rules(facts, MANAGER_HANDOFF_DECISION_TABLE)
+}
+
+pub fn format_manager_handoff_deny_message(
+    reason: ManagerHandoffDenyReason,
+    task_id: &str,
+) -> String {
+    match reason {
+        ManagerHandoffDenyReason::NotPersistedManager => {
+            format!("only the persisted task manager may decide task {task_id}")
+        }
+        ManagerHandoffDenyReason::OppositeDecisionRecorded => {
+            "the submitted delivery already has the opposite Manager decision".into()
+        }
+        ManagerHandoffDenyReason::StaleOrNotReadyForReview => {
+            "deliveryEventId or deliveryVersion is stale, or the task has no submitted delivery"
+                .into()
+        }
+        ManagerHandoffDenyReason::MissingRejectionReason => {
+            "reason is required for task.reject".into()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1173,5 +1421,98 @@ mod tests {
             let err = resolve_and_validate_execution_lease(&denied).unwrap_err();
             assert!(err.contains("租约写域一致性拒绝"), "unexpected error: {err}");
         }
+    }
+
+    #[test]
+    fn manager_handoff_decision_table_covers_every_fact_combination_uniquely() {
+        for op in [ManagerHandoffOp::Accept, ManagerHandoffOp::Reject] {
+            for is_persisted_manager in [false, true] {
+                for prior_decision in [
+                    PriorManagerDecisionState::None,
+                    PriorManagerDecisionState::SameDecision,
+                    PriorManagerDecisionState::OppositeDecision,
+                ] {
+                    for current_delivery_matches in [false, true] {
+                        for has_non_empty_reason in [false, true] {
+                            for accept_replay_has_unreleased_dependents in [false, true] {
+                                for reject_replay_needs_crash_gap_requeue in [false, true] {
+                                    let facts = ManagerHandoffFacts {
+                                        op,
+                                        is_persisted_manager,
+                                        prior_decision,
+                                        current_delivery_matches,
+                                        has_non_empty_reason,
+                                        accept_replay_has_unreleased_dependents,
+                                        reject_replay_needs_crash_gap_requeue,
+                                    };
+                                    let verdict = evaluate_manager_handoff_decision(facts)
+                                        .unwrap_or_else(|e| {
+                                            panic!("facts {facts:?} failed table lookup: {e}")
+                                        });
+                                    if !is_persisted_manager {
+                                        assert_eq!(
+                                            verdict,
+                                            ManagerHandoffVerdict::Deny(
+                                                ManagerHandoffDenyReason::NotPersistedManager
+                                            )
+                                        );
+                                    } else if prior_decision
+                                        == PriorManagerDecisionState::OppositeDecision
+                                    {
+                                        assert_eq!(
+                                            verdict,
+                                            ManagerHandoffVerdict::Deny(
+                                                ManagerHandoffDenyReason::OppositeDecisionRecorded
+                                            )
+                                        );
+                                    } else if prior_decision == PriorManagerDecisionState::None
+                                        && !current_delivery_matches
+                                    {
+                                        assert_eq!(
+                                            verdict,
+                                            ManagerHandoffVerdict::Deny(
+                                                ManagerHandoffDenyReason::StaleOrNotReadyForReview
+                                            )
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn manager_handoff_decision_table_rejects_conflicting_rules_explicitly() {
+        let mut conflicting = MANAGER_HANDOFF_DECISION_TABLE.to_vec();
+        conflicting.push(ManagerHandoffRule {
+            op: Some(ManagerHandoffOp::Accept),
+            is_persisted_manager: true,
+            prior_decision: Some(PriorManagerDecisionState::None),
+            current_delivery_matches: Some(true),
+            has_non_empty_reason: None,
+            accept_replay_has_unreleased_dependents: None,
+            reject_replay_needs_crash_gap_requeue: None,
+            verdict: ManagerHandoffVerdict::ReplayIdempotentNoop,
+        });
+        let err = evaluate_manager_handoff_decision_with_rules(
+            ManagerHandoffFacts {
+                op: ManagerHandoffOp::Accept,
+                is_persisted_manager: true,
+                prior_decision: PriorManagerDecisionState::None,
+                current_delivery_matches: true,
+                has_non_empty_reason: false,
+                accept_replay_has_unreleased_dependents: false,
+                reject_replay_needs_crash_gap_requeue: false,
+            },
+            &conflicting,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("TABLE_RULE_AMBIGUOUS"),
+            "conflicting Manager handoff rules must fail closed with TABLE_RULE_AMBIGUOUS: {err}"
+        );
     }
 }
