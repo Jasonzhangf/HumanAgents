@@ -301,6 +301,165 @@ pub fn normalize_origin_to_explicit_hub(agent: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginInitiatorSource {
+    RootTicketIssuer,
+    RootTaskCreator,
+    RootTaskManager,
+    RootTaskAgentKey,
+    RootTaskCurrentOwner,
+    MissingResponsibilityFacts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OriginInitiatorFacts<'a> {
+    pub root_ticket_issuer: Option<&'a str>,
+    pub root_task_creator: Option<&'a str>,
+    pub root_task_manager: Option<&'a str>,
+    pub root_task_agent_key: Option<&'a str>,
+    pub root_task_current_owner: Option<&'a str>,
+    pub root_task_project_id: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OriginInitiatorRule {
+    pub has_root_ticket_issuer: Option<bool>,
+    pub has_root_task_creator: Option<bool>,
+    pub has_root_task_manager: Option<bool>,
+    pub has_root_task_agent_key: Option<bool>,
+    pub has_root_task_current_owner: Option<bool>,
+    pub source: OriginInitiatorSource,
+}
+
+// @table:decisions object=OriginInitiatorResolution module=escalation
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+// Strictly resolves from persisted responsibility facts with zero string-prefix guessing
+// and explicit failure when responsibility facts are absent.
+pub const ORIGIN_INITIATOR_RESOLUTION_TABLE: &[OriginInitiatorRule] = &[
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(true),
+        has_root_task_creator: None,
+        has_root_task_manager: None,
+        has_root_task_agent_key: None,
+        has_root_task_current_owner: None,
+        source: OriginInitiatorSource::RootTicketIssuer,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(true),
+        has_root_task_manager: None,
+        has_root_task_agent_key: None,
+        has_root_task_current_owner: None,
+        source: OriginInitiatorSource::RootTaskCreator,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(false),
+        has_root_task_manager: Some(true),
+        has_root_task_agent_key: None,
+        has_root_task_current_owner: None,
+        source: OriginInitiatorSource::RootTaskManager,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(false),
+        has_root_task_manager: Some(false),
+        has_root_task_agent_key: Some(true),
+        has_root_task_current_owner: None,
+        source: OriginInitiatorSource::RootTaskAgentKey,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(false),
+        has_root_task_manager: Some(false),
+        has_root_task_agent_key: Some(false),
+        has_root_task_current_owner: Some(true),
+        source: OriginInitiatorSource::RootTaskCurrentOwner,
+    },
+    OriginInitiatorRule {
+        has_root_ticket_issuer: Some(false),
+        has_root_task_creator: Some(false),
+        has_root_task_manager: Some(false),
+        has_root_task_agent_key: Some(false),
+        has_root_task_current_owner: Some(false),
+        source: OriginInitiatorSource::MissingResponsibilityFacts,
+    },
+];
+
+fn normalize_persisted_task_actor(candidate: Option<&str>, project_id: Option<&str>) -> Option<String> {
+    let c = candidate?.trim();
+    if c.is_empty()
+        || c == "user"
+        || c == "human"
+        || c == "auto-dispatch"
+        || c.starts_with("framework-")
+        || !c.contains(':')
+    {
+        return None;
+    }
+    let normalized = normalize_manager_approver(c, project_id);
+    (normalized != "human").then_some(normalized)
+}
+
+fn normalize_persisted_ticket_issuer(candidate: Option<&str>) -> Option<String> {
+    let c = candidate?.trim();
+    if c.is_empty()
+        || c == "user"
+        || c == "human"
+        || c == "auto-dispatch"
+        || c.starts_with("framework-")
+    {
+        return None;
+    }
+    Some(normalize_origin_to_explicit_hub(c))
+}
+
+/// Resolves the root user-facing initiator strictly from persisted responsibility facts via
+/// `ORIGIN_INITIATOR_RESOLUTION_TABLE` (`appsdk_table_engine::find_rule`).
+/// Returns `Err(...)` when no persisted responsibility fact exists; never guesses from ID prefixes
+/// and never fabricates `"human"` approval.
+pub fn resolve_origin_initiator_from_facts(
+    facts: OriginInitiatorFacts<'_>,
+) -> Result<(OriginInitiatorSource, String), String> {
+    let ticket_issuer = normalize_persisted_ticket_issuer(facts.root_ticket_issuer);
+    let task_creator =
+        normalize_persisted_task_actor(facts.root_task_creator, facts.root_task_project_id);
+    let task_manager =
+        normalize_persisted_task_actor(facts.root_task_manager, facts.root_task_project_id);
+    let task_agent =
+        normalize_persisted_task_actor(facts.root_task_agent_key, facts.root_task_project_id);
+    let task_owner =
+        normalize_persisted_task_actor(facts.root_task_current_owner, facts.root_task_project_id);
+
+    let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let row = appsdk_table_engine::find_rule(ORIGIN_INITIATOR_RESOLUTION_TABLE, |r| {
+        m(r.has_root_ticket_issuer, ticket_issuer.is_some())
+            && m(r.has_root_task_creator, task_creator.is_some())
+            && m(r.has_root_task_manager, task_manager.is_some())
+            && m(r.has_root_task_agent_key, task_agent.is_some())
+            && m(r.has_root_task_current_owner, task_owner.is_some())
+    })
+    .map_err(|code| format!("ORIGIN_INITIATOR_RESOLUTION_TABLE conflict ({code})"))?
+    .ok_or_else(|| "ORIGIN_INITIATOR_RESOLUTION_TABLE no matching row".to_string())?;
+
+    let resolved = match row.source {
+        OriginInitiatorSource::RootTicketIssuer => ticket_issuer,
+        OriginInitiatorSource::RootTaskCreator => task_creator,
+        OriginInitiatorSource::RootTaskManager => task_manager,
+        OriginInitiatorSource::RootTaskAgentKey => task_agent,
+        OriginInitiatorSource::RootTaskCurrentOwner => task_owner,
+        OriginInitiatorSource::MissingResponsibilityFacts => None,
+    };
+    match resolved {
+        Some(agent) => Ok((row.source, agent)),
+        None => Err(
+            "缺少持久化责任归属事实（root ticket issuer / creator / manager / agentKey / currentOwner），拒绝猜测发起方或伪造人类审批"
+                .to_string(),
+        ),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 2. Unified Single-Source Lineage Return-Target & Issuer Priority Tables
 // ---------------------------------------------------------------------------
@@ -967,5 +1126,45 @@ mod tests {
         let formatted = validate_and_format_human_approval_brief(&full).unwrap();
         assert!(formatted.contains("1. 审批项目：授权清理 3 个已合入的历史 Worktree"));
         assert!(formatted.contains("6. 为何 Agent 做不了：按安全规则 Agent 无权擅自删除流程外工作区目录"));
+    }
+
+    #[test]
+    fn origin_initiator_resolution_table_is_exhaustive_and_fails_explicitly_when_facts_missing() {
+        let (src, agent) = resolve_origin_initiator_from_facts(OriginInitiatorFacts {
+            root_ticket_issuer: Some("global:ceo"),
+            root_task_creator: Some("p1:explicit"),
+            root_task_manager: None,
+            root_task_agent_key: Some("p1:implicit"),
+            root_task_current_owner: None,
+            root_task_project_id: Some("p1"),
+        })
+        .unwrap();
+        assert_eq!(src, OriginInitiatorSource::RootTicketIssuer);
+        assert_eq!(agent, DEFAULT_CEO_AGENT_KEY);
+
+        // Missing all persisted responsibility facts returns explicit error (never guesses CEO or human).
+        let err = resolve_origin_initiator_from_facts(OriginInitiatorFacts {
+            root_ticket_issuer: None,
+            root_task_creator: Some("user"),
+            root_task_manager: Some("framework-reconcile"),
+            root_task_agent_key: None,
+            root_task_current_owner: Some("human"),
+            root_task_project_id: Some("p1"),
+        })
+        .unwrap_err();
+        assert!(err.contains("缺少持久化责任归属事实"), "{err}");
+
+        // Root task implicit agent normalizes to that project's explicit hub via persisted fact.
+        let (src_imp, agent_imp) = resolve_origin_initiator_from_facts(OriginInitiatorFacts {
+            root_ticket_issuer: None,
+            root_task_creator: Some("user"),
+            root_task_manager: None,
+            root_task_agent_key: Some("p1:implicit"),
+            root_task_current_owner: None,
+            root_task_project_id: Some("p1"),
+        })
+        .unwrap();
+        assert_eq!(src_imp, OriginInitiatorSource::RootTaskAgentKey);
+        assert_eq!(agent_imp, "p1:explicit");
     }
 }

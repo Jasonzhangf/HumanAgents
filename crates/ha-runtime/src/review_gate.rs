@@ -427,9 +427,10 @@ impl KernelRuntime {
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         use ha_operators::review_op::{
             adjudicate_engineering_delivery_acceptance, evaluate_review_receipt_gate_scope,
-            probe_review_report_file, resolve_dispatch_review_policy,
-            EngineeringDeliveryAcceptanceFacts, EngineeringDeliveryAcceptanceVerdict,
-            ReceiptVerificationFact, ReviewReceiptGateScope, ReviewReceiptGateScopeFacts,
+            probe_review_report_file, resolve_dispatch_review_policy, summarize_valid_review_round,
+            DelegatedChildrenAcceptanceFact, EngineeringDeliveryAcceptanceFacts,
+            EngineeringDeliveryAcceptanceVerdict, ReceiptVerificationFact, ReviewReceiptGateScope,
+            ReviewReceiptGateScopeFacts,
         };
 
         let tid = task.task_id.as_str();
@@ -495,23 +496,20 @@ impl KernelRuntime {
                 };
             }
         };
-        if scope == ReviewReceiptGateScope::Exempt && !has_live_children_or_delegations {
-            return EngineeringDeliveryAcceptanceVerdict::Allow {
-                verified_receipt: None,
-            };
-        }
-
-        let Some(delivery_outcome) = delivery_outcome else {
-            return EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
-                reason: format!("任务 {tid} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 验收"),
-            };
-        };
-        // Orchestrator parent (e.g. Explicit/CEO) without own receipts delegates acceptance
-        // verification to each of its direct engineering child tasks (`Implicit`).
-        if !pending_edits && !Self::has_own_edits(task) && task.review_receipts.is_empty()
-            && !direct_eng_children.is_empty() && !has_live_children_or_delegations {
+        // Collect delegated engineering child acceptance facts without bypassing the single
+        // `adjudicate_engineering_delivery_acceptance` operator.
+        let delegated_children = if scope != ReviewReceiptGateScope::Exempt
+            && !has_live_children_or_delegations
+            && !pending_edits
+            && !Self::has_own_edits(task)
+            && task.review_receipts.is_empty()
+            && !direct_eng_children.is_empty()
+        {
             let mut last_verified = None;
+            let mut failed: Option<(
+                ha_operators::review_op::EngineeringAcceptanceFailureKind,
+                String,
+            )> = None;
             for (child_id, child_delivery_outcome) in &direct_eng_children {
                 match self.evaluate_task_delivery_acceptance(
                     child_id,
@@ -523,13 +521,21 @@ impl KernelRuntime {
                             last_verified = verified_receipt;
                         }
                     }
-                    deny @ EngineeringDeliveryAcceptanceVerdict::Deny { .. } => return deny,
+                    EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason } => {
+                        failed = Some((kind, reason));
+                        break;
+                    }
                 }
             }
-            return EngineeringDeliveryAcceptanceVerdict::Allow {
-                verified_receipt: last_verified,
-            };
-        }
+            match failed {
+                Some((kind, reason)) => DelegatedChildrenAcceptanceFact::Failed { kind, reason },
+                None => DelegatedChildrenAcceptanceFact::AllPassed {
+                    verified_receipt: last_verified,
+                },
+            }
+        } else {
+            DelegatedChildrenAcceptanceFact::NotApplicable
+        };
 
         let task_tkt_kind = task
             .ticket_id
@@ -551,11 +557,8 @@ impl KernelRuntime {
         };
         let has_code_or_file_changes =
             pending_edits || Self::snapshot_has_file_changes(task) || any_child_file_changes;
-        let rejected_rounds = task
-            .review_receipts
-            .iter()
-            .filter(|r| r.verdict != "ok")
-            .count();
+        let round_summary =
+            summarize_valid_review_round(&task.review_receipts, Some(task.task_id.as_str()));
         // An uncommitted edit cannot have a receipt for its future checkpoint.
         // Only Journal replay assigns the actual delivery version.
         let latest_receipt = task.review_receipts.last().filter(|_| !pending_edits).cloned().map(|r| {
@@ -576,8 +579,9 @@ impl KernelRuntime {
             has_code_or_file_changes,
             has_live_children_or_delegations,
             current_delivery_version: task.delivery_version,
-            rejected_rounds,
+            rejected_rounds: round_summary.valid_rejection_count,
             latest_receipt: latest_receipt.clone(),
+            delegated_children,
         })
     }
 
@@ -592,6 +596,7 @@ impl KernelRuntime {
         use ha_operators::fsm::{lookup_admission_by_wire_kind, DispatchReviewPolicy};
         use ha_operators::review_op::{
             adjudicate_engineering_delivery_acceptance, probe_review_report_file,
+            summarize_valid_review_round, DelegatedChildrenAcceptanceFact,
             EngineeringDeliveryAcceptanceFacts, ReceiptVerificationFact,
         };
 
@@ -689,7 +694,19 @@ impl KernelRuntime {
                 &confirmed
             }
         };
-        let rejected_rounds = receipts_source.iter().filter(|r| r.verdict != "ok").count();
+        let remote_task_id = remote_receipt
+            .then(|| {
+                rec.remote_delivery_proof
+                    .as_ref()
+                    .map(|proof| proof.task_id.clone())
+            })
+            .flatten();
+        let target_tid = linked_snap
+            .as_ref()
+            .map(|s| s.task_id.as_str())
+            .or(remote_task_id.as_deref());
+        let rejected_rounds =
+            summarize_valid_review_round(receipts_source, target_tid).valid_rejection_count;
         let latest_receipt = receipts_source.last().cloned().map(|r| {
             // The executor node creates this receipt only after its local turn.end validates the
             // standalone report file. The authenticated cluster report is the proof boundary; the
@@ -727,13 +744,6 @@ impl KernelRuntime {
                 report_fact,
             }
         });
-        let remote_task_id = remote_receipt
-            .then(|| {
-                rec.remote_delivery_proof
-                    .as_ref()
-                    .map(|proof| proof.task_id.clone())
-            })
-            .flatten();
         let current_delivery_version = linked_snap
             .as_ref()
             .map(|s| s.delivery_version)
@@ -747,10 +757,6 @@ impl KernelRuntime {
                     .flatten()
             })
             .unwrap_or(0);
-        let target_tid = linked_snap
-            .as_ref()
-            .map(|s| s.task_id.as_str())
-            .or(remote_task_id.as_deref());
         let label = format!("Ticket `{}`（类型 `{}`）", rec.ticket_id, rec.kind);
 
         adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
@@ -759,12 +765,13 @@ impl KernelRuntime {
             target_task_id: target_tid,
             requires_engineering_review,
             dispatch_review_policy,
-            delivery_outcome: effective_outcome,
+            delivery_outcome: Some(effective_outcome),
             has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
             has_live_children_or_delegations,
             current_delivery_version,
             rejected_rounds,
             latest_receipt: latest_receipt.clone(),
+            delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
         })
     }
 
@@ -3610,6 +3617,185 @@ mod contract_gate_tests {
             Some("Current linked execution verified")
         );
         drop(resumed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unified_acceptance_parent_only_children_and_two_rejections_then_pass_and_version_bump() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-review-unify-gate-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("review-unify", ws_dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "Review unification bug",
+                "desc",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+
+        // 1) Parent task (Explicit) with NO own edits/receipts and ticketless engineering child (Implicit).
+        let parent = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Parent orchestrator".into(),
+                    directive: "Coordinate child delivery".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit_key.clone()),
+                    bug_ids: vec![bug.bug_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let child = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Ticketless engineering child".into(),
+                    directive: "Implement fix".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Debug),
+                    bug_ids: vec![bug.bug_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        let report_path = dir.join("child-review-ok.md");
+        std::fs::write(
+            &report_path,
+            "# Independent Review Report\n\n- Verified diff and ran focused blackbox tests.\n- Verdict: ok.\n",
+        )
+        .unwrap();
+
+        // Seed 2 rejected rounds followed by a human-coordinated PASS at delivery_version = 2!
+        {
+            let mut st = rt.write_state();
+            let c = st.tasks.get_mut(&child.snapshot.task_id).unwrap();
+            c.status = ha_types::TaskStatus::ReadyForReview;
+            c.stage = Some(ha_types::TaskStage::ReadyForReview);
+            c.delivery_version = 2;
+            c.delivery_outcome = Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+            for idx in 1..=2u64 {
+                c.review_receipts.push(ha_types::ReviewReceipt {
+                    receipt_id: format!("rev-rej-{idx}"),
+                    review_ticket_id: None,
+                    reviewer_task_id: format!("task-rev-{idx}"),
+                    reviewed_task_id: Some(child.snapshot.task_id.clone()),
+                    reviewed_delivery_version: Some(idx),
+                    reviewer_agent_key: implicit_key.clone(),
+                    reviewer_provider: None,
+                    reviewer_model: None,
+                    verdict: "rejected".into(),
+                    summary: "needs rework".into(),
+                    report_path: Some(report_path.display().to_string()),
+                    issued_at: "2026-12-13T00:00:00Z".into(),
+                });
+            }
+            c.review_receipts.push(ha_types::ReviewReceipt {
+                receipt_id: "rev-ok-3".into(),
+                review_ticket_id: None,
+                reviewer_task_id: "task-rev-3".into(),
+                reviewed_task_id: Some(child.snapshot.task_id.clone()),
+                reviewed_delivery_version: Some(2),
+                reviewer_agent_key: implicit_key.clone(),
+                reviewer_provider: None,
+                reviewer_model: None,
+                verdict: "ok".into(),
+                summary: "coordinated pass".into(),
+                report_path: Some(report_path.display().to_string()),
+                issued_at: "2026-12-13T00:01:00Z".into(),
+            });
+        }
+
+        // Child passes acceptance (2 rejections then PASS does NOT stay tripped).
+        let child_ok = rt.evaluate_task_delivery_acceptance(
+            &child.snapshot.task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+        );
+        assert!(child_ok.is_allowed(), "2 rejections then PASS must allow acceptance: {child_ok:?}");
+
+        // Parent with `InvestigatedOnly` MUST BE DENIED even though child passed!
+        let parent_inv = rt.evaluate_task_delivery_acceptance(
+            &parent.snapshot.task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            Some(ha_types::DeliveryOutcome::InvestigatedOnly),
+        );
+        assert!(
+            matches!(
+                parent_inv,
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve,
+                    ..
+                }
+            ),
+            "parent with InvestigatedOnly must not bypass unified table via child pass: {parent_inv:?}"
+        );
+
+        // Parent with `VerifiedDelivered` passes via unified operator (carrying child's verified receipt).
+        let parent_ok = rt.evaluate_task_delivery_acceptance(
+            &parent.snapshot.task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+        );
+        assert!(
+            matches!(
+                parent_ok,
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow {
+                    verified_receipt: Some(_),
+                }
+            ),
+            "parent-only-children verified delivery must pass via unified table: {parent_ok:?}"
+        );
+
+        // Bumping child's `delivery_version` invalidates the old v2 receipt for BOTH child and parent!
+        {
+            let mut st = rt.write_state();
+            st.tasks.get_mut(&child.snapshot.task_id).unwrap().delivery_version = 3;
+        }
+        let parent_stale = rt.evaluate_task_delivery_acceptance(
+            &parent.snapshot.task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+        );
+        assert!(
+            matches!(
+                parent_stale,
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny {
+                    kind: ha_operators::review_op::EngineeringAcceptanceFailureKind::StaleDeliveryVersion,
+                    ..
+                }
+            ),
+            "version bump on child must invalidate parent-only-children delivery: {parent_stale:?}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -307,6 +307,29 @@ impl KernelRuntime {
         self.update_bug_inner(bug_id, status, note, evidence, resolution, linked_ticket_id, false, updated_by)
     }
 
+    pub fn update_bug_with_discard(
+        &self,
+        bug_id: &str,
+        status: Option<BugStatus>,
+        note: Option<&str>,
+        evidence: Option<&str>,
+        resolution: Option<&str>,
+        linked_ticket_id: Option<&str>,
+        discard: bool,
+        updated_by: &str,
+    ) -> Result<BugRecord, KernelError> {
+        self.update_bug_inner(
+            bug_id,
+            status,
+            note,
+            evidence,
+            resolution,
+            linked_ticket_id,
+            discard,
+            updated_by,
+        )
+    }
+
     pub fn discard_bug(
         &self,
         bug_id: &str,
@@ -315,6 +338,49 @@ impl KernelRuntime {
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
         self.update_bug_inner(bug_id, Some(BugStatus::Closed), note, evidence, None, None, true, updated_by)
+    }
+
+    /// Executes the authoritative `BUG_IDLE_ROLLBACK_TABLE` verdict against the raw persisted
+    /// Bug state. Used by patrol (`system:reconcile`) and Ticket rejection rollback so callers
+    /// supply ONLY active-work facts and never make local rollback decisions.
+    pub(crate) fn rollback_idle_bug_if_admitted(
+        &self,
+        bug_id: &str,
+        has_active_work: bool,
+        trigger: ha_operators::fsm::bug_fsm_op::BugRollbackTrigger,
+        note: &str,
+        linked_ticket_id: Option<&str>,
+        actor: &str,
+    ) -> Result<Option<BugRecord>, KernelError> {
+        let Some(existing) = self
+            .list_bugs_raw(None, None, true)
+            .into_iter()
+            .find(|bug| bug.bug_id.eq_ignore_ascii_case(bug_id.trim()))
+        else {
+            return Ok(None);
+        };
+        let action = ha_operators::fsm::bug_fsm_op::evaluate_bug_idle_rollback(
+            ha_operators::fsm::bug_fsm_op::BugIdleRollbackFacts {
+                current_status: existing.status,
+                was_reopened: existing.reopen_count > 0,
+                has_active_work,
+                trigger,
+            },
+        )
+        .map_err(KernelError::Invalid)?;
+        let next_status = match action {
+            ha_operators::fsm::bug_fsm_op::BugIdleRollbackAction::NoChange => return Ok(None),
+            ha_operators::fsm::bug_fsm_op::BugIdleRollbackAction::RollbackToOpen => BugStatus::Open,
+            ha_operators::fsm::bug_fsm_op::BugIdleRollbackAction::RollbackToReopened => {
+                BugStatus::Reopened
+            }
+        };
+        let mut data = BTreeMap::new();
+        data.insert("status".into(), json!(next_status));
+        Self::insert_non_empty(&mut data, "note", Some(note));
+        Self::insert_non_empty(&mut data, "linkedTicketId", linked_ticket_id);
+        let updated = self.append_bug_event_and_broadcast(existing, "bug.updated", data, actor)?;
+        Ok(Some(updated))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -344,102 +410,128 @@ impl KernelRuntime {
         };
         let closes_record = status.as_ref().is_some_and(|st| st.is_closed_like());
         let mut transition_plan = None;
+        let proj_tasks = if closes_record && !discard {
+            self.list_tasks(Some(&existing.project_id))
+        } else {
+            Vec::new()
+        };
+        let live_task_ids: std::collections::HashSet<String> = proj_tasks
+            .iter()
+            .filter(|t| {
+                !t.snapshot.archived
+                    && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                    && t.snapshot.status.is_in_flight()
+                    && t.snapshot.status != ha_types::TaskStatus::ReadyForReview
+            })
+            .map(|t| t.snapshot.task_id.clone())
+            .collect();
+        let active_tkt_ids: Vec<String> = if closes_record && !discard {
+            self.list_structured_tickets(Some(&existing.project_id))
+                .into_iter()
+                .filter(|t| {
+                    !t.status.is_terminal()
+                        && t.bug_ids
+                            .iter()
+                            .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
+                        && t.linked_task_id
+                            .as_deref()
+                            .is_some_and(|ltid| live_task_ids.contains(ltid))
+                })
+                .map(|t| t.ticket_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let live_ticketless: Vec<String> = proj_tasks
+            .iter()
+            .filter(|t| {
+                !t.snapshot.archived
+                    && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                    && !Self::is_shared_main_session_task(&t.snapshot)
+                    && t.snapshot.status.is_in_flight()
+                    && t.snapshot.status != ha_types::TaskStatus::ReadyForReview
+                    && t.snapshot
+                        .bug_ids
+                        .iter()
+                        .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
+            })
+            .map(|t| t.snapshot.task_id.clone())
+            .collect();
+        let has_verified_delivery_after_reopen = if closes_record && !discard {
+            proj_tasks.iter().map(|t| &t.snapshot).any(|s| {
+                ha_operators::fsm::bug_fsm_op::is_task_eligible_for_bug_delivery_evidence(
+                    s,
+                    &existing.bug_id,
+                    existing.reopened_at.as_deref(),
+                ) && s.delivery_outcome.is_some_and(|outcome| {
+                    outcome.resolves_business_archive()
+                        && self
+                            .evaluate_task_delivery_acceptance(
+                                &s.task_id,
+                                ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+                                Some(outcome),
+                            )
+                            .is_allowed()
+                })
+            })
+        } else {
+            false
+        };
+        let close_action = ha_operators::fsm::bug_fsm_op::adjudicate_bug_close(
+            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationFacts {
+                target_kind: ha_operators::fsm::bug_fsm_op::BugCloseTargetKind::from_status(status),
+                discard,
+                has_active_tickets: !active_tkt_ids.is_empty(),
+                has_live_tasks: !live_ticketless.is_empty(),
+                has_verified_delivery_after_reopen,
+            },
+        )
+        .map_err(KernelError::Invalid)?;
+        match close_action {
+            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::DenyDiscardRequiresClosed => {
+                return Err(KernelError::Invalid(
+                    "explicit discard requires status=\"closed\"".into(),
+                ));
+            }
+            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::DenyActiveTickets => {
+                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ActiveTicketBlocksTurnEnd,
+                    &format!(
+                        "[ERP Bug 状态机拒绝] Bug/Feature `{}` 下仍有 {} 张未结案活跃 Ticket（{}），请先调用 ticket.resolve / ticket.reject 结案所有活跃 Ticket 后再关闭 Bug/Feature。",
+                        existing.bug_id,
+                        active_tkt_ids.len(),
+                        active_tkt_ids.join(", ")
+                    ),
+                )));
+            }
+            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::DenyLiveTasks => {
+                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::LiveChildrenBlockClose,
+                    &format!(
+                        "拒绝过早关闭业务档案 `{}`：仍有在途工程任务（{}）正在处理该档案。",
+                        existing.bug_id,
+                        live_ticketless.join(", ")
+                    ),
+                )));
+            }
+            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::DenyMissingVerifiedDelivery => {
+                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                    &format!(
+                        "拒绝将业务档案 `{}` 标为已解决/关闭：关联工程任务的结构化结果尚未取得 verified_delivered 验收交付。",
+                        existing.bug_id
+                    ),
+                )));
+            }
+            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::AllowNonClosing
+            | ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::AllowDiscardClose
+            | ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::AllowVerifiedClose => {}
+        }
         if let Some(ref st) = status {
             transition_plan = Some(
                 ha_operators::fsm::evaluate_bug_transition(&existing, st.clone(), false)
                     .map_err(KernelError::Invalid)?,
             );
-            if st.is_closed_like() {
-                let live_task_ids: std::collections::HashSet<String> = self
-                    .list_tasks(Some(&existing.project_id))
-                    .into_iter()
-                    .filter(|t| {
-                        !t.snapshot.archived
-                            && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
-                            && t.snapshot.status.is_in_flight()
-                            && t.snapshot.status != ha_types::TaskStatus::ReadyForReview
-                    })
-                    .map(|t| t.snapshot.task_id)
-                    .collect();
-                let active_tkt_ids: Vec<String> = self
-                    .list_structured_tickets(Some(&existing.project_id))
-                    .into_iter()
-                    .filter(|t| {
-                        !t.status.is_terminal()
-                            && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
-                            && t.linked_task_id.as_deref().map_or(false, |ltid| live_task_ids.contains(ltid))
-                    })
-                    .map(|t| t.ticket_id)
-                    .collect();
-                ha_operators::fsm::validate_bug_close_no_active_tickets(
-                    &existing,
-                    st.clone(),
-                    &active_tkt_ids,
-                    discard,
-                )
-                .map_err(KernelError::Invalid)?;
-                if !discard {
-                    let proj_tasks = self.list_tasks(Some(&existing.project_id));
-                    let live_ticketless: Vec<String> = proj_tasks
-                        .iter()
-                        .filter(|t| {
-                            !t.snapshot.archived
-                                && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
-                                && !Self::is_shared_main_session_task(&t.snapshot)
-                                && t.snapshot.status.is_in_flight()
-                                && t.snapshot.status != ha_types::TaskStatus::ReadyForReview
-                                && t.snapshot
-                                    .bug_ids
-                                    .iter()
-                                    .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
-                        })
-                        .map(|t| t.snapshot.task_id.clone())
-                        .collect();
-                    if !live_ticketless.is_empty() {
-                        return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                            ha_operators::fsm::AgentErrorCode::LiveChildrenBlockClose,
-                            &format!(
-                                "拒绝过早关闭业务档案 `{}`：仍有在途工程任务（{}）正在处理该档案。",
-                                existing.bug_id,
-                                live_ticketless.join(", ")
-                            ),
-                        )));
-                    }
-                    let linked_tasks: Vec<&ha_types::TaskSnapshot> = proj_tasks
-                        .iter()
-                        .map(|t| &t.snapshot)
-                        .filter(|s| {
-                            !s.archived
-                                && s.subagent_role.is_none()
-                                && s.bug_ids
-                                    .iter()
-                                    .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
-                                && existing.reopened_at.as_deref().is_none_or(|reopened_at| {
-                                    s.closed_at.as_deref().is_some_and(|closed_at| closed_at > reopened_at)
-                                })
-                        })
-                        .collect();
-                    let verified = linked_tasks.iter().any(|s| {
-                        s.delivery_outcome.is_some_and(|outcome| {
-                            outcome.resolves_business_archive()
-                                && self.evaluate_task_delivery_acceptance(
-                                    &s.task_id,
-                                    ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
-                                    Some(outcome),
-                                ).is_allowed()
-                        })
-                    });
-                    if !verified {
-                        return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                            ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                            &format!(
-                                "拒绝将业务档案 `{}` 标为已解决/关闭：关联工程任务的结构化结果尚未取得 verified_delivered 验收交付。",
-                                existing.bug_id
-                            ),
-                        )));
-                    }
-                }
-            }
         }
         let mut data = BTreeMap::new();
         if let Some(plan) = &transition_plan {
@@ -447,7 +539,12 @@ impl KernelRuntime {
         }
         Self::insert_non_empty(&mut data, "note", note);
         Self::insert_non_empty(&mut data, "evidence", evidence);
-        if !transition_plan.as_ref().is_some_and(|plan| plan.clear_resolution) {
+        if close_action
+            != ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::AllowDiscardClose
+            && !transition_plan
+                .as_ref()
+                .is_some_and(|plan| plan.clear_resolution)
+        {
             Self::insert_non_empty(&mut data, "resolution", resolution);
         }
         Self::insert_non_empty(&mut data, "linkedTicketId", linked_ticket_id);
@@ -558,10 +655,35 @@ impl KernelRuntime {
                     explicit.clone()
                 };
                 // Existing external/legacy commitments retain their identity. This entry
-                // never mints a Ticket; only its existing execution relation is reused.
+                // never mints a Ticket; dispatch/reuse is adjudicated by `BUG_DISPATCH_REUSE_TABLE`.
                 let ticket = self.find_active_ticket_for_bug(&bug.project_id, &bug.bug_id);
-                if !to_implicit {
-                    if let Some(ticket) = &ticket {
+                let existing = self.list_tasks(Some(&bug.project_id)).into_iter().find(|t| {
+                    let s = &t.snapshot;
+                    !s.archived
+                        && s.stage != Some(ha_types::TaskStage::Closed)
+                        && s.task_category.is_standard()
+                        && s.subagent_role.is_none()
+                        && (s
+                            .bug_ids
+                            .iter()
+                            .any(|id| id.eq_ignore_ascii_case(&bug.bug_id))
+                            || ticket
+                                .as_ref()
+                                .is_some_and(|tk| tk.linked_task_id.as_deref() == Some(&s.task_id)))
+                });
+                let dispatch_action = ha_operators::fsm::bug_fsm_op::evaluate_bug_dispatch_reuse(
+                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseFacts {
+                        to_implicit,
+                        has_active_ticket: ticket.is_some(),
+                        has_existing_open_task: existing.is_some(),
+                    },
+                )
+                .map_err(KernelError::Invalid)?;
+                let (reused, task) = match dispatch_action {
+                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseAction::WakeExplicitForExistingTicket => {
+                        let ticket = ticket.as_ref().ok_or_else(|| {
+                            KernelError::Invalid("BUG_DISPATCH_REUSE_TABLE active ticket fact disappeared".into())
+                        })?;
                         let task = self.create_task(ha_operators::task_ops::TaskCreateInput {
                             title: ticket.title.clone(),
                             directive: format!("继续处理已有外部委托 {}。用 task.create 绑定 ticketId 和 bugIds 派发隐式执行任务，完成真实验收后按原委托交回。\n{}", ticket.ticket_id, self.format_bugs_context_for_ticket(&bug_ids)),
@@ -576,40 +698,50 @@ impl KernelRuntime {
                             "taskId": task.snapshot.task_id, "projectId": bug.project_id,
                             "explicitAgent": explicit, "reused": true}));
                     }
-                }
-                let existing = self.list_tasks(Some(&bug.project_id)).into_iter().find(|t| {
-                    let s = &t.snapshot;
-                    !s.archived && s.stage != Some(ha_types::TaskStage::Closed)
-                        && s.task_category.is_standard() && s.subagent_role.is_none()
-                        && (s.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(&bug.bug_id))
-                            || ticket.as_ref().is_some_and(|t| t.linked_task_id.as_deref() == Some(&s.task_id)))
-                });
-                let reused = existing.is_some();
-                let task = match existing {
-                    Some(task) => task,
-                    None => {
-                        let directive = if to_implicit {
-                            format!("项目自动派单（{actor}）：处理 {}。在独立工作树完成根因修复、真实入口验证和独立审查，交回 {explicit} 验收。通过 task.close 与 bug.update 正式收口。", bug.bug_id)
-                        } else {
-                            format!("来自 Bug 中心的处理请求（{actor}）：请作为项目显式 Agent 接单 {}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。", bug.bug_id, bug.bug_id)
-                        };
-                        let ticket_instruction = ticket.as_ref().map(|t| format!(
-                            "\n保留已有外部委托 {}，执行任务绑定该 ticketId，验收后按委托合同关闭该 Ticket。", t.ticket_id,
-                        )).unwrap_or_default();
-                        self.create_task(ha_operators::task_ops::TaskCreateInput {
+                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseAction::ReuseExistingTask => {
+                        let task = existing.ok_or_else(|| {
+                            KernelError::Invalid("BUG_DISPATCH_REUSE_TABLE open task fact disappeared".into())
+                        })?;
+                        (true, task)
+                    }
+                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseAction::CreateExplicitIntakeTask => {
+                        let directive = format!("来自 Bug 中心的处理请求（{actor}）：请作为项目显式 Agent 接单 {}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。", bug.bug_id, bug.bug_id);
+                        let task = self.create_task(ha_operators::task_ops::TaskCreateInput {
                             title: format!("[{}] {}", bug.bug_id, bug.title),
-                            directive: format!("{directive}{ticket_instruction}\n\n{}", self.format_bugs_context_for_ticket(&bug_ids)),
+                            directive: format!("{directive}\n\n{}", self.format_bugs_context_for_ticket(&bug_ids)),
                             project_id: Some(bug.project_id.clone()),
-                            ticket_id: if to_implicit { ticket.as_ref().map(|t| t.ticket_id.clone()) } else { None },
+                            ticket_id: None,
                             bug_ids,
                             canonical_dispatch_kind: Some(admission.canonical_kind.as_str().to_string()),
-                            creator_id: Some(if to_implicit { explicit.clone() } else { actor.to_string() }),
+                            creator_id: Some(actor.to_string()),
                             initial_owner: Some(target.clone()),
                             agent_key: Some(target.clone()),
                             workspace_cwd: self.find_project_cwd(&bug.project_id),
                             task_kind: Some(admission.task_kind),
                             ..Default::default()
-                        }, false, crate::CreateTrustLevel::Internal)?
+                        }, false, crate::CreateTrustLevel::Internal)?;
+                        (false, task)
+                    }
+                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseAction::CreateImplicitExecutionTask => {
+                        let directive = format!("项目自动派单（{actor}）：处理 {}。在独立工作树完成根因修复、真实入口验证和独立审查，交回 {explicit} 验收。通过 task.close 与 bug.update 正式收口。", bug.bug_id);
+                        let ticket_instruction = ticket.as_ref().map(|t| format!(
+                            "\n保留已有外部委托 {}，执行任务绑定该 ticketId，验收后按委托合同关闭该 Ticket。", t.ticket_id,
+                        )).unwrap_or_default();
+                        let task = self.create_task(ha_operators::task_ops::TaskCreateInput {
+                            title: format!("[{}] {}", bug.bug_id, bug.title),
+                            directive: format!("{directive}{ticket_instruction}\n\n{}", self.format_bugs_context_for_ticket(&bug_ids)),
+                            project_id: Some(bug.project_id.clone()),
+                            ticket_id: ticket.as_ref().map(|t| t.ticket_id.clone()),
+                            bug_ids,
+                            canonical_dispatch_kind: Some(admission.canonical_kind.as_str().to_string()),
+                            creator_id: Some(explicit.clone()),
+                            initial_owner: Some(target.clone()),
+                            agent_key: Some(target.clone()),
+                            workspace_cwd: self.find_project_cwd(&bug.project_id),
+                            task_kind: Some(admission.task_kind),
+                            ..Default::default()
+                        }, false, crate::CreateTrustLevel::Internal)?;
+                        (false, task)
                     }
                 };
                 let tid = &task.snapshot.task_id;
@@ -2657,6 +2789,165 @@ mod tests {
         assert_eq!(res["unlinkedTasks"].as_array().unwrap().len(), 1);
         assert_eq!(res["unlinkedTasks"][0]["taskId"], unlinked_tid);
         assert_eq!(res["dispatchedCount"], 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug_close_enforces_reopen_boundary_and_discard_is_not_resolved() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-bug-close-reopen-discard-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("bug-close-unify", ws_dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "Reopen boundary bug",
+                "desc",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+
+        let report_path = dir.join("bug-delivery-review.md");
+        std::fs::write(
+            &report_path,
+            "# Review Report\n\n- Verified fix and blackbox tests cleanly passed.\n",
+        )
+        .unwrap();
+
+        // Helper to seed a closed verified delivery task with an explicit `closed_at` timestamp.
+        let seed_verified_task = |title: &str, closed_at: &str| {
+            let task = rt
+                .create_task(
+                    ha_operators::task_ops::TaskCreateInput {
+                        title: title.into(),
+                        directive: "fix bug".into(),
+                        project_id: Some(proj_id.clone()),
+                        agent_key: Some(implicit_key.clone()),
+                        task_kind: Some(ha_types::TaskKind::Debug),
+                        bug_ids: vec![bug.bug_id.clone()],
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                )
+                .unwrap();
+            let tid = task.snapshot.task_id.clone();
+            let mut st = rt.write_state();
+            let s = st.tasks.get_mut(&tid).unwrap();
+            s.status = ha_types::TaskStatus::Succeeded;
+            s.stage = Some(ha_types::TaskStage::Closed);
+            s.closed_at = Some(closed_at.to_string());
+            s.delivery_version = 1;
+            s.delivery_outcome = Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+            s.review_receipts.push(ha_types::ReviewReceipt {
+                receipt_id: format!("rev-{tid}"),
+                review_ticket_id: None,
+                reviewer_task_id: format!("reviewer-{tid}"),
+                reviewed_task_id: Some(tid.clone()),
+                reviewed_delivery_version: Some(1),
+                reviewer_agent_key: implicit_key.clone(),
+                reviewer_provider: None,
+                reviewer_model: None,
+                verdict: "ok".into(),
+                summary: "passed".into(),
+                report_path: Some(report_path.display().to_string()),
+                issued_at: closed_at.to_string(),
+            });
+            tid
+        };
+
+        // 1) `discard=true` with `status=Resolved` MUST BE REJECTED (`discard != resolved`).
+        let bad_discard = rt
+            .update_bug_with_discard(
+                &bug.bug_id,
+                Some(BugStatus::Resolved),
+                Some("trying discard as resolved"),
+                None,
+                Some("fake resolution"),
+                None,
+                true,
+                "user",
+            )
+            .unwrap_err();
+        assert!(bad_discard.to_string().contains("explicit discard requires status=\"closed\""));
+
+        // 2) `discard=true` with `status=Closed` succeeds, sets `discarded=true`, and stores NO `resolution`.
+        let discarded = rt
+            .update_bug_with_discard(
+                &bug.bug_id,
+                Some(BugStatus::Closed),
+                Some("duplicate archive"),
+                None,
+                Some("must be ignored on discard"),
+                None,
+                true,
+                "user",
+            )
+            .unwrap();
+        assert_eq!(discarded.status, BugStatus::Closed);
+        assert!(discarded.discarded);
+        assert!(discarded.resolution.is_none(), "discard must never record a resolution");
+
+        // 3) Reopen the Bug -> creates a reopen timestamp boundary.
+        let reopened = rt
+            .reopen_bug(&bug.bug_id, "reopened for real fix", None, Some("user"), "user")
+            .unwrap();
+        let reopened_at = reopened.reopened_at.clone().expect("reopened_at set");
+
+        // 4) Pre-reopen verified delivery task (`closed_at < reopened_at`) MUST NOT allow resolving the reopened Bug!
+        let _old_task = seed_verified_task("Old pre-reopen delivery", "2020-01-01T00:00:00Z");
+        let err_stale = rt
+            .update_bug(
+                &bug.bug_id,
+                Some(BugStatus::Resolved),
+                Some("trying to reuse pre-reopen delivery"),
+                None,
+                Some("old fix"),
+                None,
+                "user",
+            )
+            .unwrap_err();
+        assert!(
+            err_stale.to_string().contains("verified_delivered"),
+            "pre-reopen delivery must not satisfy post-reopen bug close: {err_stale}"
+        );
+
+        // 5) Post-reopen verified delivery task (`closed_at > reopened_at`) ALLOWS resolving the reopened Bug!
+        let future_ts = format!("9999-12-31T23:59:59Z");
+        assert!(future_ts.as_str() > reopened_at.as_str());
+        let _new_task = seed_verified_task("New post-reopen delivery", &future_ts);
+        let resolved = rt
+            .update_bug(
+                &bug.bug_id,
+                Some(BugStatus::Resolved),
+                Some("verified after reopen"),
+                None,
+                Some("post-reopen root fix"),
+                None,
+                "user",
+            )
+            .unwrap();
+        assert_eq!(resolved.status, BugStatus::Resolved);
+        assert!(!resolved.discarded);
+        assert_eq!(resolved.resolution.as_deref(), Some("post-reopen root fix"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
