@@ -753,7 +753,7 @@ fn failure(
             status: "failed".into(),
             summary: Some(msg.chars().take(160).collect()),
             diff: None,
-            file_change: None,
+            file_changes: Vec::new(),
             permission_blocked,
             blocked_capability,
             shell_tool: parsed_shell,

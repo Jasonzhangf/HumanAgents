@@ -858,12 +858,22 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             s.stage = Some(TaskStage::ReadyForReview);
         }
     }
-    if ckpt
+    // The policy version travels with the checkpoint that produced the bytes, so replay
+    // never guesses which verification rule applied to this entry.
+    use ha_types::DeliveryPolicyVersion;
+    let version = DeliveryPolicyVersion::decode(d.get(DeliveryPolicyVersion::KEY));
+    if let Some(changes) = ckpt
         .compressed
         .as_ref()
-        .is_some_and(|c| !c.file_changes.is_empty())
+        .map(|c| c.file_changes.as_slice())
+        .filter(|changes| !changes.is_empty())
     {
-        if !acc.uncheckpointed_delivery_write {
+        // Same predicate as the write-time registration point, so the whole codebase has one
+        // answer to "do these bytes count as a delivery source".
+        let has_source = ha_types::file_changes_prove_delivery(changes, version);
+        // A write already accounted as `self:write:` must not be counted twice by the
+        // checkpoint that consumes it.
+        if has_source && !acc.uncheckpointed_delivery_write {
             record_accounted_delivery_source(s, &format!("self:{}", ckpt.checkpoint_id));
         }
         acc.uncheckpointed_delivery_write = false;
@@ -1085,6 +1095,58 @@ mod reducer_tests {
     use super::*;
     use std::collections::BTreeSet;
     use uuid::Uuid;
+
+    #[test]
+    fn legacy_checkpoint_with_zero_delta_replays_original_version() {
+        let dir = std::env::temp_dir().join(format!("ha-legacy-journal-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let tid = "task-legacy";
+        store.append(&store.journal_path(tid), "task.created", BTreeMap::new()).unwrap();
+        let mut ckpt = BTreeMap::new();
+        ckpt.insert("checkpointId".into(), serde_json::json!("legacy-1"));
+        ckpt.insert("outcome".into(), serde_json::json!("succeeded"));
+        ckpt.insert("summary".into(), serde_json::json!("old"));
+        ckpt.insert("compressed".into(), serde_json::json!({"summary":"old", "fileChanges":[{"path":"target/old", "added":0, "removed":0}]}));
+        store.append(&store.journal_path(tid), "checkpoint", ckpt).unwrap();
+        drop(store);
+        let replay = JsonlStore::new(&dir).rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(replay.delivery_version, 1);
+        assert_eq!(replay.accounted_delivery_sources, ["self:legacy-1"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn versioned_sources_require_byte_evidence_and_deduplicate_on_replay() {
+        let dir = std::env::temp_dir().join(format!("ha-versioned-journal-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let tid = "task-versioned";
+        let path = store.journal_path(tid);
+        store.append(&path, "task.created", BTreeMap::new()).unwrap();
+        let checkpoint = |id: &str, change: Value| BTreeMap::from([
+            ("checkpointId".into(), serde_json::json!(id)),
+            ("outcome".into(), serde_json::json!("progress")),
+            ("summary".into(), serde_json::json!("check")),
+            ("deliverySourcePolicyVersion".into(), serde_json::json!(1)),
+            ("compressed".into(), serde_json::json!({"summary":"check", "fileChanges":[change]})),
+        ]);
+        let hint = checkpoint("hint", serde_json::json!({"path":"src/file", "added":0,"removed":0}));
+        let changed = checkpoint("changed", serde_json::json!({"path":"src/file", "added":0,"removed":0,
+            "byteEvidence":{"beforeSha256":"a".repeat(64), "afterSha256":"b".repeat(64)}}));
+        for (i, version) in [serde_json::json!(2), Value::Null, serde_json::json!("1"), serde_json::json!({})].into_iter().enumerate() {
+            let mut invalid = changed.clone();
+            invalid.insert("deliverySourcePolicyVersion".into(), version);
+            invalid.insert("checkpointId".into(), serde_json::json!(format!("invalid-{i}")));
+            store.append(&path, "checkpoint", invalid).unwrap();
+        }
+        store.append(&path, "checkpoint", hint).unwrap();
+        store.append(&path, "checkpoint", changed.clone()).unwrap();
+        store.append(&path, "checkpoint", changed).unwrap();
+        drop(store);
+        let replay = JsonlStore::new(&dir).rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(replay.delivery_version, 1);
+        assert_eq!(replay.accounted_delivery_sources, ["self:changed"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn task_journal_reducer_table_kinds_are_unique_and_complete() {
