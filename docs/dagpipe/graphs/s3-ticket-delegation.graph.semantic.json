@@ -1,0 +1,8 @@
+{
+  "graph": "s3-ticket-delegation",
+  "labels": {
+    "validate_cross_project_scope": "校验跨项目协作边界与目标显式 Agent",
+    "adjudicate_dispatch_kind_and_archive": "裁决派发类型与关联业务档案",
+    "adjudicate_delegation_reuse": "裁决跨项目委托复用与父工单继承"
+  }
+}

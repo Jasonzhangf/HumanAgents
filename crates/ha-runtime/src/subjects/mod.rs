@@ -2,3 +2,4 @@
 //! declared in `ha_config::ONTOLOGY_SUBJECTS_TABLE`.
 pub mod s1_governance;
 pub mod s2_archive;
+pub mod s3_commitment;
