@@ -436,7 +436,7 @@ async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanel
   if (taskRes?.aborted || journalRes?.aborted || (isPanelCurrent && !isPanelCurrent()) || sidePanelEl.classList.contains('hidden')) return;
   const task = taskRes?.task || (state.allTasks || []).find((t) => t.taskId === targetTaskId) || { taskId: targetTaskId, title: targetTaskId, status: 'running' };
   const entries = Array.isArray(journalRes?.entries) ? journalRes.entries : [];
-  const { rowsHtml, metaText, liveModel, liveProv, streamState } = buildTaskJournalStreamView(task, entries, { readOnly: true });
+  const { rowsHtml, metaText, metaHtml, liveModel, liveProv, streamState } = buildTaskJournalStreamView(task, entries, { readOnly: true });
   const isLive = streamState.isStreaming;
   panelTitleEl.textContent = task.title ? `${task.title}` : `推理过程 · ${targetTaskId}`;
   const actorBadge = task.title || formatOwnerLabel(task.currentOwner || task.agentKey || '');
@@ -459,7 +459,7 @@ async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanel
       <details class="task-live-stream" open>
         <summary class="live-stream-head">
           <span class="live-stream-title">${streamState.showPulse ? '<span class="pulse-dot"></span>' : ''}<span>${esc(streamState.traceTitle)}</span></span>
-          <span class="muted live-stream-meta">${esc(metaText)}</span>
+          <span class="muted live-stream-meta">${metaHtml || esc(metaText)}</span>
           <span class="live-stream-fold-hint" aria-hidden="true"></span>
         </summary>
         <div class="live-stream-list">${rowsHtml}</div>

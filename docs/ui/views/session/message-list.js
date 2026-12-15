@@ -17,6 +17,7 @@ import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import {
   formatLastActivityText,
+  renderLastActivityIsoSpanHtml,
   resolveOwnTaskLastActivityAt,
 } from '../../operators/task-activity.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
@@ -396,7 +397,7 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
     if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
     if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
     const openFolds = state.liveStreamOpenFolds;
-    const { rowsHtml, metaText, streamState } = buildTaskJournalStreamView(taskObj, entries);
+    const { rowsHtml, metaText, metaHtml, streamState } = buildTaskJournalStreamView(taskObj, entries);
     const existingList = curContainer.querySelector('.live-stream-list');
     const existingMeta = curContainer.querySelector('.live-stream-meta');
     if (
@@ -404,7 +405,10 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
       && curContainer.dataset.lastRowsHtml === rowsHtml
       && curContainer.dataset.lastStreamState === streamState.key
     ) {
-      if (existingMeta) existingMeta.textContent = metaText;
+      if (existingMeta && curContainer.dataset.lastMetaHtml !== metaHtml) {
+        existingMeta.innerHTML = metaHtml;
+        curContainer.dataset.lastMetaHtml = metaHtml;
+      }
       bindLiveStreamScroll(existingList, targetTid);
       return;
     }
@@ -421,13 +425,14 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
     const nextStreamInner = `
         <summary class="live-stream-head">
           <span class="live-stream-title"><span class="live-fold-chevron" aria-hidden="true"></span>${streamTitleHtml}</span>
-          <span class="muted live-stream-meta">${esc(metaText)}</span>
+          <span class="muted live-stream-meta">${metaHtml}</span>
           <span class="live-stream-fold-hint" aria-hidden="true"></span>
         </summary>
         <div class="live-stream-list">${rowsHtml}</div>
       `;
     state.focusedJournalHtmlByTask.set(targetTid, { streamKey: streamState.key, html: nextStreamInner });
     curContainer.dataset.lastRowsHtml = rowsHtml;
+    curContainer.dataset.lastMetaHtml = metaHtml;
     curContainer.dataset.lastStreamState = streamState.key;
     curContainer.setAttribute('data-stream-state', streamState.key);
     const prevStreamFolds = captureFoldState(curContainer);
@@ -695,15 +700,33 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
       ? `<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…${modelHint ? `（${esc(modelHint)} · 调用 ${liveCalls} 次 · Token ${esc(fmtTok(liveTok))}${liveCacheStr ? ` · 缓存 ${esc(liveCacheStr)}` : ''}）` : ''}</div>`
       : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
   const rowsHtml = rows.slice(-60).join('') || emptyFallback;
-  const metaParts = [`共 ${rows.length} 步`];
-  if (liveModel) metaParts.push(liveModel);
-  if (liveCalls > 0 || liveTok > 0) {
-    metaParts.push(`调用 ${liveCalls} 次 · ${fmtTok(liveTok)} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`);
+  const liveActivityHtml = (streamState.activityMode === 'live' && effectiveActivityIso)
+    ? renderLastActivityIsoSpanHtml(effectiveActivityIso, {
+        taskId: focusedTask?.taskId || '',
+        prefix: '最近活动 ',
+        showClock: false,
+        compact: false,
+        waitingOnTimer: Boolean(focusedTask?.waitingOnTimer),
+      })
+    : esc(activityLabel);
+  const stepsPart = `共 ${rows.length} 步`;
+  const callsPart = (liveCalls > 0 || liveTok > 0)
+    ? `调用 ${liveCalls} 次 · ${fmtTok(liveTok)} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`
+    : '';
+  const metaParts = [activityLabel, stepsPart];
+  const metaHtmlParts = [liveActivityHtml, esc(stepsPart)];
+  if (callsPart) {
+    metaParts.push(callsPart);
+    metaHtmlParts.push(esc(callsPart));
   }
-  metaParts.push(activityLabel);
+  if (liveModel) {
+    metaParts.push(liveModel);
+    metaHtmlParts.push(esc(liveModel));
+  }
   return {
     rowsHtml,
     metaText: metaParts.join(' · '),
+    metaHtml: metaHtmlParts.join(' · '),
     stepCount: rows.length,
     liveModel,
     liveProv,

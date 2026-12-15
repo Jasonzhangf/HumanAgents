@@ -419,6 +419,9 @@ export function renderTaskPills(taskPillBarEl) {
       const owner = formatOwnerLabel(t.currentOwner || t.agentKey || '');
       const roleTag = t.subagentRole || owner;
       const stage = t.semanticStage || resolveTaskStatusMeta(t.status)?.headerText || t.status;
+      const lastAct = isTaskRuntimeBusy(t)
+        ? renderLastActivitySpanHtml(t, state.allTasks || scopedList, { prefix: '最近执行 ', compact: true })
+        : '';
       const dot = isTaskRunning(t)
         ? '<span class="pulse-dot"></span>'
         : (isHumanApprovalRequired(t) || isTaskBlocked(t) || isTaskFailed(t)
@@ -431,6 +434,7 @@ export function renderTaskPills(taskPillBarEl) {
           <span class="pill-row-title">${esc(t.title || t.taskId)}</span>
         </span>
         <span class="pill-row-meta">
+          ${lastAct}
           <span class="muted">${esc(stage)}</span>
           <span class="pill-row-enter">进入 ›</span>
         </span>

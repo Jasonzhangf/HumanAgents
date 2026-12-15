@@ -304,7 +304,11 @@ try {
   assert.equal(scenarioC.liveTimers, 0, 'Scenario C: released trace panel must have zero ticking timers');
   assert.match(scenarioC.titleText, /执行过程（已停止 · 运行时已释放）/);
   assert.match(scenarioC.zoneText, /运行时已释放（任务未完成）/);
-  assert.match(scenarioC.metaText, /止于 /);
+  assert.match(scenarioC.metaText, /^止于 /);
+  assert.ok(
+    scenarioC.metaText.indexOf('止于 ') < scenarioC.metaText.indexOf('共 '),
+    `Scenario C: released meta must place timestamp before step count: ${scenarioC.metaText}`,
+  );
   assert.ok(!scenarioC.metaText.includes('实时'), 'Scenario C: released trace panel must not say 实时');
   assert.ok(!scenarioC.metaText.includes('前'), 'Scenario C: released trace panel must not show ticking relative time');
 
@@ -379,9 +383,15 @@ try {
   const boardDrillCheck = await page.evaluate(() => ({
     backText: document.querySelector('#chat-feed .nav-back-btn')?.textContent || '',
     crumbCount: document.querySelectorAll('#chat-feed .nav-crumb-trail .nav-crumb').length,
+    streamMetaText: document.querySelector('#focused-task-journal-stream .live-stream-meta')?.textContent || '',
   }));
   assert.match(boardDrillCheck.backText, /任务板/, 'Scenario E2: drilling from Board must show ← 返回（... · 任务板）');
   assert.equal(boardDrillCheck.crumbCount, 2, 'Scenario E2: breadcrumb must have exactly [Board, CurrentTask]');
+  if (boardDrillCheck.streamMetaText && boardDrillCheck.streamMetaText !== '加载中…') {
+    const stepPos = boardDrillCheck.streamMetaText.indexOf('共 ');
+    const actMatch = /^(?:最近活动 |止于 |无活动)/.exec(boardDrillCheck.streamMetaText);
+    assert.ok(actMatch && (stepPos === -1 || stepPos > 0), `Scenario E2: stream meta must place activity timestamp first: ${boardDrillCheck.streamMetaText}`);
+  }
 
   // Click Back -> returns directly to Board with 0 remaining breadcrumbs!
   await page.locator('#chat-feed .nav-back-btn').click();

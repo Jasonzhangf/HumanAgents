@@ -2510,6 +2510,7 @@ details.task-live-stream:not([open]) {
 .live-stream-head::-webkit-details-marker { display: none; }
 .live-stream-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: #e2e8f0; flex-shrink: 0; }
 .live-stream-head .live-stream-meta { flex: 1; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-stream-head .live-stream-meta .live-activity-timer { display: inline; font-size: inherit; }
 .live-stream-fold-hint {
   flex: none;
   font-size: 11px;
