@@ -210,7 +210,6 @@ pub struct GuardedTurnStep {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StageKind {
-    Entry,
     Prepared,
     PostStep,
 }
@@ -219,8 +218,6 @@ enum StageKind {
 struct StreamStepRouteRule {
     stage: StageKind,
     aborted: Option<bool>,
-    is_agy: Option<bool>,
-    agy_prepared: Option<bool>,
     step_ended: Option<bool>,
     phase_is_aborted: Option<bool>,
     phase_is_failed: Option<bool>,
@@ -231,85 +228,12 @@ struct StreamStepRouteRule {
 
 // @table:decisions object=StreamStepRoute module=s5_turn_verification
 // Mutually-exclusive routing partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+// Entry stage routes directly through `agent_inference_chips::inference::step_entry_route_chip`.
 const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
-    // Entry: aborted -> Abort
-    StreamStepRouteRule {
-        stage: StageKind::Entry,
-        aborted: Some(true),
-        is_agy: None,
-        agy_prepared: None,
-        step_ended: None,
-        phase_is_aborted: None,
-        phase_is_failed: None,
-        has_tool_calls: None,
-        rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::Abort,
-            continue_loop: false,
-        },
-    },
-    // Entry: AGY backend needing context prepare
-    StreamStepRouteRule {
-        stage: StageKind::Entry,
-        aborted: Some(false),
-        is_agy: Some(true),
-        agy_prepared: Some(false),
-        step_ended: None,
-        phase_is_aborted: None,
-        phase_is_failed: None,
-        has_tool_calls: None,
-        rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::AgyBranch {
-                needs_prepare: true,
-            },
-            continue_loop: true,
-        },
-    },
-    // Entry: AGY backend with already-prepared request
-    StreamStepRouteRule {
-        stage: StageKind::Entry,
-        aborted: Some(false),
-        is_agy: Some(true),
-        agy_prepared: Some(true),
-        step_ended: None,
-        phase_is_aborted: None,
-        phase_is_failed: None,
-        has_tool_calls: None,
-        rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::AgyBranch {
-                needs_prepare: false,
-            },
-            continue_loop: true,
-        },
-    },
-    // Entry: HTTP SSE prepare/compact
-    StreamStepRouteRule {
-        stage: StageKind::Entry,
-        aborted: Some(false),
-        is_agy: Some(false),
-        agy_prepared: None,
-        step_ended: None,
-        phase_is_aborted: None,
-        phase_is_failed: None,
-        has_tool_calls: None,
-        rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::PrepareAndCompact,
-            continue_loop: true,
-        },
-    },
     // Prepared: aborted -> Abort
     StreamStepRouteRule {
         stage: StageKind::Prepared,
         aborted: Some(true),
-        is_agy: None,
-        agy_prepared: None,
         step_ended: None,
         phase_is_aborted: None,
         phase_is_failed: None,
@@ -325,8 +249,6 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     StreamStepRouteRule {
         stage: StageKind::Prepared,
         aborted: Some(false),
-        is_agy: None,
-        agy_prepared: None,
         step_ended: None,
         phase_is_aborted: None,
         phase_is_failed: None,
@@ -342,8 +264,6 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     StreamStepRouteRule {
         stage: StageKind::PostStep,
         aborted: None,
-        is_agy: None,
-        agy_prepared: None,
         step_ended: Some(true),
         phase_is_aborted: Some(true),
         phase_is_failed: None,
@@ -359,8 +279,6 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     StreamStepRouteRule {
         stage: StageKind::PostStep,
         aborted: None,
-        is_agy: None,
-        agy_prepared: None,
         step_ended: Some(true),
         phase_is_aborted: Some(false),
         phase_is_failed: Some(true),
@@ -376,8 +294,6 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     StreamStepRouteRule {
         stage: StageKind::PostStep,
         aborted: None,
-        is_agy: None,
-        agy_prepared: None,
         step_ended: Some(true),
         phase_is_aborted: Some(false),
         phase_is_failed: Some(false),
@@ -393,8 +309,6 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     StreamStepRouteRule {
         stage: StageKind::PostStep,
         aborted: Some(true),
-        is_agy: None,
-        agy_prepared: None,
         step_ended: Some(false),
         phase_is_aborted: None,
         phase_is_failed: None,
@@ -410,8 +324,6 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     StreamStepRouteRule {
         stage: StageKind::PostStep,
         aborted: Some(false),
-        is_agy: None,
-        agy_prepared: None,
         step_ended: Some(false),
         phase_is_aborted: None,
         phase_is_failed: None,
@@ -427,8 +339,6 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     StreamStepRouteRule {
         stage: StageKind::PostStep,
         aborted: Some(false),
-        is_agy: None,
-        agy_prepared: None,
         step_ended: Some(false),
         phase_is_aborted: None,
         phase_is_failed: None,
@@ -450,8 +360,6 @@ const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     StreamStepRouteRule {
         stage: StageKind::PostStep,
         aborted: Some(false),
-        is_agy: None,
-        agy_prepared: None,
         step_ended: Some(false),
         phase_is_aborted: None,
         phase_is_failed: None,
@@ -538,33 +446,70 @@ fn evaluate_turn_step_guard(
     })
 }
 
-/// Step 2: selects the concrete `StreamStepRoute` via `S5_STREAM_STEP_ROUTE_TABLE` (`appsdk_table_engine::find_rule`).
+/// Step 2: routes `Entry` via `agent_inference_chips::inference::step_entry_route_chip`
+/// and `Prepared`/`PostStep` via `S5_STREAM_STEP_ROUTE_TABLE`.
 fn route_backend_or_model_step(
     _: &(),
     guarded: GuardedTurnStep,
 ) -> Result<AdmittedStreamStepRoute, String> {
-    let (stage_kind, is_agy, agy_prepared, step_ended, has_tool_calls, rotated_checkpoint) =
-        match guarded.stage {
-            StreamStepStage::Entry {
-                is_agy_backend,
-                agy_prepared,
-            } => (StageKind::Entry, is_agy_backend, agy_prepared, false, false, false),
-            StreamStepStage::Prepared => {
-                (StageKind::Prepared, false, false, false, false, false)
-            }
-            StreamStepStage::PostStep {
-                step_ended,
-                has_tool_calls,
-                rotated_checkpoint,
-            } => (
-                StageKind::PostStep,
-                false,
-                false,
-                step_ended,
-                has_tool_calls,
-                rotated_checkpoint,
+    if let StreamStepStage::Entry {
+        is_agy_backend,
+        agy_prepared,
+    } = guarded.stage
+    {
+        use agent_inference_chips::inference::{
+            step_entry_route_chip, BackendKind, StepEntryInput, StepEntryPlan,
+        };
+        let plan = step_entry_route_chip().run(
+            &(),
+            StepEntryInput {
+                phase: crate::fsm::turn_fsm_op::phase_to_chip(guarded.phase),
+                backend: if is_agy_backend {
+                    BackendKind::ExternalRunner
+                } else {
+                    BackendKind::HttpProtocol
+                },
+                external_prepared: agy_prepared,
+                aborted: guarded.aborted,
+            },
+        )?;
+        let (route, continue_loop) = match plan {
+            StepEntryPlan::Abort => (StreamStepRoute::Abort, false),
+            StepEntryPlan::PrepareHttpAndCallModel => (StreamStepRoute::PrepareAndCompact, true),
+            StepEntryPlan::ExternalPrepareAndRun => (
+                StreamStepRoute::AgyBranch {
+                    needs_prepare: true,
+                },
+                true,
+            ),
+            StepEntryPlan::ExternalRunPrepared => (
+                StreamStepRoute::AgyBranch {
+                    needs_prepare: false,
+                },
+                true,
             ),
         };
+        return Ok(AdmittedStreamStepRoute {
+            turn_step: guarded.turn_step,
+            route,
+            continue_loop,
+        });
+    }
+
+    let (stage_kind, step_ended, has_tool_calls, rotated_checkpoint) = match guarded.stage {
+        StreamStepStage::Entry { .. } => unreachable!("handled above"),
+        StreamStepStage::Prepared => (StageKind::Prepared, false, false, false),
+        StreamStepStage::PostStep {
+            step_ended,
+            has_tool_calls,
+            rotated_checkpoint,
+        } => (
+            StageKind::PostStep,
+            step_ended,
+            has_tool_calls,
+            rotated_checkpoint,
+        ),
+    };
     let phase_is_aborted = guarded.phase == TurnLoopState::Aborted;
     let phase_is_failed = guarded.phase == TurnLoopState::Failed;
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
@@ -572,8 +517,6 @@ fn route_backend_or_model_step(
     let rule = appsdk_table_engine::find_rule(S5_STREAM_STEP_ROUTE_TABLE, |r| {
         r.stage == stage_kind
             && m(r.aborted, guarded.aborted)
-            && m(r.is_agy, is_agy)
-            && m(r.agy_prepared, agy_prepared)
             && m(r.step_ended, step_ended)
             && m(r.phase_is_aborted, phase_is_aborted)
             && m(r.phase_is_failed, phase_is_failed)

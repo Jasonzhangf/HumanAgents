@@ -16,9 +16,33 @@ pub(crate) struct TurnState {
 }
 
 #[cfg(test)]
-pub(crate) use crate::tool_wire_op::build_wire_tool_name_map;
+pub(crate) fn build_wire_tool_name_map(
+    tools: &[ha_types::ToolDefinition],
+    messages: &[ha_types::ModelMessage],
+) -> std::collections::BTreeMap<String, String> {
+    let chip_tools: Vec<_> = tools
+        .iter()
+        .map(crate::inference_bridge::tool_schema_to_chip)
+        .collect();
+    let chip_msgs: Vec<_> = messages
+        .iter()
+        .map(crate::inference_bridge::message_to_chip)
+        .collect();
+    agent_inference_chips::protocol::tool_wire::build_wire_tool_name_map(&chip_tools, &chip_msgs)
+}
+
 #[cfg(test)]
-pub(crate) use crate::tool_wire_op::decode_wire_tool_name;
+pub(crate) fn decode_wire_tool_name(
+    wire: &str,
+    wire_to_internal: &std::collections::BTreeMap<String, String>,
+    allow_double_underscore_fallback: bool,
+) -> String {
+    agent_inference_chips::protocol::tool_wire::decode_wire_tool_name(
+        wire,
+        wire_to_internal,
+        allow_double_underscore_fallback,
+    )
+}
 
 const RESPONSE_FINISH_REASON: &[(bool, &'static str)] =
     &[(true, "completed"), (false, "tool_calls")];

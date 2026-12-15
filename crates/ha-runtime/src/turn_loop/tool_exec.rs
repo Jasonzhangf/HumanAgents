@@ -52,8 +52,6 @@ pub(crate) fn reduce_single_tool_result(
     duration_ms: u128,
     round_model_timing: &Value,
     trace_path_display: &str,
-    last_failed_tool: &mut Option<String>,
-    consecutive_tool_failures: &mut u8,
 ) -> ReducedToolRecord {
     const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
     const MAX_JOURNAL_DIFF_CHARS: usize = 6000;
@@ -161,20 +159,6 @@ pub(crate) fn reduce_single_tool_result(
         );
     } else {
         journal_entry.insert("output".into(), Value::String(tr.output.clone()));
-    }
-
-    if !tr.ok {
-        let operation =
-            ha_config::lookup_op_contract(&call.name).map_or(call.name.as_str(), |row| row.name);
-        if last_failed_tool.as_deref() == Some(operation) {
-            *consecutive_tool_failures = consecutive_tool_failures.saturating_add(1);
-        } else {
-            *last_failed_tool = Some(operation.to_owned());
-            *consecutive_tool_failures = 1;
-        }
-    } else {
-        *last_failed_tool = None;
-        *consecutive_tool_failures = 0;
     }
 
     ReducedToolRecord {
@@ -524,16 +508,12 @@ impl KernelRuntime {
                     self.cache_task_snapshot(task_id, current);
                 }
             }
-            let mut last_failed = state.last_failed_tool.clone();
-            let mut failures = state.consecutive_tool_failures;
             let reduced = reduce_single_tool_result(
                 call,
                 &tr,
                 duration_ms,
                 round_model_timing,
                 &trace_path_display,
-                &mut last_failed,
-                &mut failures,
             );
             let receipt = {
                 #[cfg(test)]
@@ -561,8 +541,6 @@ impl KernelRuntime {
                 &result_entry.ts,
                 Some(&done_label),
             );
-            state.last_failed_tool = last_failed;
-            state.consecutive_tool_failures = failures;
             if let Some(semantic) = tr.semantic.as_ref() {
                 state.turn_file_changes.extend(semantic.file_changes.iter().cloned());
             }
@@ -623,21 +601,52 @@ impl KernelRuntime {
             } else {
                 None
             };
-            let model_tool_content = ha_operators::context_op::prune_tool_result_head_tail(
-                &tr.name,
-                tr.ok,
-                duration_ms,
-                &tr.output,
-                MAX_TOOL_MODEL_CHARS,
-                spill_path.as_deref(),
-            );
-            state.messages.push(ModelMessage {
-                role: MessageRole::Tool,
-                content: model_tool_content,
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: Some(call.call_id.clone()),
-            });
+            {
+                use agent_inference_chips::inference::{
+                    tool_result_reduce_chip, ExecutedToolItem, ToolResultReduceInput,
+                };
+                use agent_inference_chips::ports::{ToolCall as ChipToolCall, ToolResult as ChipToolResult};
+                use pipeline_runtime::ontology::CompositeChip;
+
+                let operation = ha_config::lookup_op_contract(&call.name)
+                    .map_or(call.name.as_str(), |row| row.name);
+                let mut chip_call = ha_operators::inference_bridge::tool_call_to_chip(call);
+                chip_call.name = operation.to_owned();
+                let batch = tool_result_reduce_chip()
+                    .run(
+                        &(),
+                        ToolResultReduceInput {
+                            results: vec![ExecutedToolItem {
+                                index: idx,
+                                call: ChipToolCall {
+                                    call_id: chip_call.call_id,
+                                    name: chip_call.name,
+                                    arguments: chip_call.arguments,
+                                },
+                                result: ChipToolResult {
+                                    call_id: tr.call_id.clone(),
+                                    name: tr.name.clone(),
+                                    ok: tr.ok,
+                                    output: tr.output.clone(),
+                                },
+                                duration_ms,
+                                spill_path,
+                            }],
+                            prev_failed_tool: state.last_failed_tool.take(),
+                            prev_consecutive_failures: state.consecutive_tool_failures,
+                            max_model_chars: MAX_TOOL_MODEL_CHARS,
+                            spin_failure_threshold: 0,
+                        },
+                    )
+                    .expect("single-item tool result reduce is total");
+                state.last_failed_tool = batch.last_failed_tool;
+                state.consecutive_tool_failures = batch.consecutive_failures;
+                for msg in batch.paired_messages {
+                    state
+                        .messages
+                        .push(ha_operators::inference_bridge::message_from_chip(&msg));
+                }
+            }
         }
         if let Some(spin_reason) = spin_reason {
             if let Err(err) = commit_checkpoint(

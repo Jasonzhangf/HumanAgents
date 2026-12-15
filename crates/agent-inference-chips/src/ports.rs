@@ -185,6 +185,8 @@ pub struct ModelTiming {
     pub first_token_ms: Option<u64>,
     pub output_tokens: u64,
     pub tokens_per_sec: f64,
+    #[serde(default)]
+    pub estimated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

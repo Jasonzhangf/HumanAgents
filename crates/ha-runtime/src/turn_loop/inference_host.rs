@@ -11,9 +11,10 @@ use agent_inference_chips::ports::{
 };
 use agent_inference_chips::protocol::decode::{
     compute_model_timing, decode_anthropic_json_response, decode_responses_json_response,
-    AnthropicStreamDecoder, ResponsesStreamDecoder,
+    decode_sse_batch_chip, SseDecodeBatchInput,
 };
 use agent_inference_chips::{EngineEvent, HostFuture, HostToolAuth, InferenceHost};
+use pipeline_runtime::ontology::CompositeChip;
 use ha_operators::fsm::{authorize_turn_tool_calls, TurnToolAuthDecision, TurnToolPolicy};
 use ha_operators::inference_bridge::{
     checkpoint_to_history_item, endpoint_to_chip, image_to_chip, tool_call_from_chip,
@@ -210,47 +211,48 @@ impl InferenceHost for KernelInferenceHost {
                 .map_err(|e| StepError::new("provider.network", e.to_string(), true))?;
             let duration_ms = started.elapsed().as_millis() as u64;
 
-            let events: Vec<ChipModelEvent> = if content_type.contains("text/event-stream") {
-                let mut collected = Vec::new();
-                match encoded.protocol {
-                    Protocol::Anthropic => {
-                        let mut dec = AnthropicStreamDecoder::new();
-                        for line in raw_body.lines() {
-                            if let Some(data) = line.strip_prefix("data:").map(str::trim) {
-                                if data.is_empty() || data == "[DONE]" {
-                                    continue;
-                                }
-                                let evt: Value = serde_json::from_str(data)
-                                    .map_err(|e| StepError::new("provider.parse", e.to_string(), false))?;
-                                collected.extend(dec.fold_sse_event(&evt, &encoded.wire_to_internal_tools)?);
-                            }
-                        }
-                        collected.push(dec.into_completed_event()?);
-                    }
-                    Protocol::Responses | Protocol::CodexResponses => {
-                        let mut dec = ResponsesStreamDecoder::new();
-                        for line in raw_body.lines() {
-                            if let Some(data) = line.strip_prefix("data:").map(str::trim) {
-                                if data.is_empty() || data == "[DONE]" {
-                                    continue;
-                                }
-                                collected.extend(dec.fold_sse_raw_line(data, &encoded.wire_to_internal_tools)?);
-                            }
-                        }
-                        collected.push(dec.into_completed_event()?);
-                    }
+            if content_type.contains("text/event-stream") {
+                let sse_data_lines: Vec<String> = raw_body
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data:").map(str::trim))
+                    .filter(|data| !data.is_empty() && *data != "[DONE]")
+                    .map(ToString::to_string)
+                    .collect();
+                return decode_sse_batch_chip()
+                    .run(
+                        &(),
+                        SseDecodeBatchInput {
+                            protocol: encoded.protocol,
+                            model: self.endpoint.model.clone(),
+                            sse_data_lines,
+                            wire_to_internal_tools: encoded.wire_to_internal_tools,
+                            duration_ms,
+                            first_token_ms: Some(duration_ms),
+                        },
+                    )
+                    .map_err(|msg| {
+                        let (code, body) = msg
+                            .split_once(": ")
+                            .unwrap_or(("provider.parse", msg.as_str()));
+                        let retryable = code == "provider.incomplete"
+                            || code == "provider.network"
+                            || code == "provider.429"
+                            || code == "provider.500"
+                            || code == "provider.502"
+                            || code == "provider.503"
+                            || code == "provider.504";
+                        StepError::new(code, body, retryable)
+                    });
+            }
+
+            let data: Value = serde_json::from_str(&raw_body)
+                .map_err(|e| StepError::new("provider.parse", e.to_string(), false))?;
+            let events: Vec<ChipModelEvent> = match encoded.protocol {
+                Protocol::Anthropic => {
+                    decode_anthropic_json_response(&data, &encoded.wire_to_internal_tools)?
                 }
-                collected
-            } else {
-                let data: Value = serde_json::from_str(&raw_body)
-                    .map_err(|e| StepError::new("provider.parse", e.to_string(), false))?;
-                match encoded.protocol {
-                    Protocol::Anthropic => {
-                        decode_anthropic_json_response(&data, &encoded.wire_to_internal_tools)?
-                    }
-                    Protocol::Responses | Protocol::CodexResponses => {
-                        decode_responses_json_response(&data, &encoded.wire_to_internal_tools)?
-                    }
+                Protocol::Responses | Protocol::CodexResponses => {
+                    decode_responses_json_response(&data, &encoded.wire_to_internal_tools)?
                 }
             };
 

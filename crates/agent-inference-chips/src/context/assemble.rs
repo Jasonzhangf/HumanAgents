@@ -94,12 +94,7 @@ pub fn render_history_items<'a>(
                     && (detail != summary || summary.chars().count() > policy.summary_chars)
                 {
                     out.push_str("\n>   ");
-                    let limit = policy.detail_chars;
-                    let mut chars = detail.chars();
-                    out.extend(chars.by_ref().take(limit));
-                    if chars.next().is_some() {
-                        out.push_str("…（完整正文可用 checkpoint.read 查询）");
-                    }
+                    out.extend(detail.chars().take(policy.detail_chars));
                 }
             }
         }

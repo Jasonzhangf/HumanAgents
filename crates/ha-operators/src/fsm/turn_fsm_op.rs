@@ -18,8 +18,89 @@ use std::collections::VecDeque;
 
 pub const ANTI_SPIN_WINDOW_MS: i64 = 120_000;
 pub const ANTI_SPIN_MAX_STARTS: usize = 6;
-pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = EMPTY_RETRIES.len() as u8;
-pub const MAX_AUTHORITY_NUDGES: u8 = 2;
+pub use agent_inference_chips::inference::{MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES};
+
+pub(crate) fn phase_to_chip(phase: TurnLoopState) -> agent_inference_chips::inference::TurnPhase {
+    use agent_inference_chips::inference::TurnPhase;
+    match phase {
+        TurnLoopState::Preparing => TurnPhase::Preparing,
+        TurnLoopState::CallingModel => TurnPhase::CallingModel,
+        TurnLoopState::ExecutingTools => TurnPhase::ExecutingTools,
+        TurnLoopState::RecoveringEmptyResponse => TurnPhase::RecoveringEmptyResponse,
+        TurnLoopState::NudgingExitContract => TurnPhase::NudgingExitContract,
+        TurnLoopState::FailingOver => TurnPhase::FailingOver,
+        TurnLoopState::Finalizing => TurnPhase::Finalizing,
+        TurnLoopState::Done => TurnPhase::Done,
+        TurnLoopState::Failed => TurnPhase::Failed,
+        TurnLoopState::Aborted => TurnPhase::Aborted,
+        TurnLoopState::Unknown => TurnPhase::Unknown,
+    }
+}
+
+fn phase_from_chip(phase: agent_inference_chips::inference::TurnPhase) -> TurnLoopState {
+    use agent_inference_chips::inference::TurnPhase;
+    match phase {
+        TurnPhase::Preparing => TurnLoopState::Preparing,
+        TurnPhase::CallingModel => TurnLoopState::CallingModel,
+        TurnPhase::ExecutingTools => TurnLoopState::ExecutingTools,
+        TurnPhase::RecoveringEmptyResponse => TurnLoopState::RecoveringEmptyResponse,
+        TurnPhase::NudgingExitContract => TurnLoopState::NudgingExitContract,
+        TurnPhase::FailingOver => TurnLoopState::FailingOver,
+        TurnPhase::Finalizing => TurnLoopState::Finalizing,
+        TurnPhase::Done => TurnLoopState::Done,
+        TurnPhase::Failed => TurnLoopState::Failed,
+        TurnPhase::Aborted => TurnLoopState::Aborted,
+        TurnPhase::Unknown => TurnLoopState::Unknown,
+    }
+}
+
+fn op_to_chip(op: TurnOp) -> agent_inference_chips::inference::TurnOp {
+    use agent_inference_chips::inference::TurnOp as ChipOp;
+    match op {
+        TurnOp::Empty => ChipOp::Empty,
+        TurnOp::SwitchEmpty => ChipOp::SwitchEmpty,
+        TurnOp::Retry => ChipOp::Retry,
+        TurnOp::Finish => ChipOp::Finish,
+        TurnOp::Abort => ChipOp::Abort,
+        TurnOp::Fail => ChipOp::Fail,
+        TurnOp::CompactContext => ChipOp::CompactContext,
+        TurnOp::RotateCheckpoint => ChipOp::RotateCheckpoint,
+        TurnOp::CallModel => ChipOp::CallModel,
+        TurnOp::ExecuteTools => ChipOp::ExecuteTools,
+        TurnOp::Nudge => ChipOp::Nudge,
+        TurnOp::Failover => ChipOp::Failover,
+        TurnOp::Finalize => ChipOp::Finalize,
+    }
+}
+
+fn counters_to_chip(c: &TurnStepCounters) -> agent_inference_chips::inference::TurnCounters {
+    agent_inference_chips::inference::TurnCounters {
+        phase: phase_to_chip(c.phase),
+        retry_budget: c.retry_budget,
+        step_retries: c.step_retries,
+        step_index: c.step_index,
+        empty_nudge_count: c.empty_nudge_count,
+        authority_nudge_count: c.authority_nudge_count,
+        used_failover: c.used_failover,
+        tried_provider_count: c.tried_provider_count,
+    }
+}
+
+fn error_kind_to_probe_code(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::Aborted => "task.aborted",
+        ErrorKind::RateLimited => "provider.429",
+        ErrorKind::NonRetryableConfig => "provider.config",
+        ErrorKind::ToolFailure => "tool.failed",
+        ErrorKind::Client4xx => "provider.400",
+        ErrorKind::StreamDecode
+        | ErrorKind::StreamIdleTimeout
+        | ErrorKind::HeaderTimeout
+        | ErrorKind::Network
+        | ErrorKind::Upstream5xx
+        | ErrorKind::Unknown => "provider.500",
+    }
+}
 
 pub const EMPTY_RESPONSE_NUDGE_TEXT: &str = "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用 turn.end / task.close / ask.user 合法收口。";
 pub const NON_EXPLICIT_EXIT_NUDGE_TEXT: &str = "严禁静默停机或原地等待：非显式 Agent / Sub-Agent 遇到任何情况只能「往下传」或「往上传」，不能纯文本停下来！请立即调用合同工具：1) 继续拆派子单用 task.create；2) 已完成用 turn.end(outcome=\"succeeded\", summary=\"<必填结果与证据>\") 交还派发者；3) 遇阻塞/需补充信息用 ask.agent(question=\"<阻塞原因与需补充信息>\") 或 permission.request(reason=\"<阻塞原因>\") 向上游派发者提交问题报告。";
@@ -202,71 +283,145 @@ pub fn enabled_turn_operations(state: TurnLoopState) -> Vec<EnabledOp<TurnOp>> {
     table_enabled_operations(state, ALL_TURN_OPS, TURN_TRANSITIONS, turn_deny_reason)
 }
 
-/// Retry ordinal at which to consult the configured backup chain. The request
-/// retains its original budget even if no provider can take over.
+/// Retry ordinal at which to consult the configured backup chain.
 pub fn compute_transient_retry_limit(used_failover: bool) -> usize {
-    const BEFORE_SWITCH: &[(bool, usize)] = &[(false, 3), (true, crate::retry_op::MAX_TRANSIENT_RETRIES)];
-    select(BEFORE_SWITCH, |r| r.0 == used_failover).expect("both provider phases").1
+    if used_failover {
+        agent_inference_chips::inference::MAX_TRANSIENT_RETRIES
+    } else {
+        agent_inference_chips::inference::TRANSIENT_RETRIES_BEFORE_FAILOVER
+    }
 }
 
-const EMPTY_RETRIES: &[(usize, (u64, bool))] = &[
-    (0, (1, true)), (1, (2, false)), (2, (4, true)), (3, (6, false)), (4, (8, false)),
-];
-
 pub fn evaluate_empty_response_retry(counters: &TurnStepCounters) -> TurnStepDecision {
-    match select(EMPTY_RETRIES, |r| r.0 == counters.empty_nudge_count as usize).map(|r| r.1) {
-        Some((delay_secs, append_nudge)) => TurnStepDecision::RetryEmptyResponse {
-            next_empty_count: counters.empty_nudge_count + 1,
+    use agent_inference_chips::inference::{
+        step_output_adjudicate_chip, ExitContractPolicy, StepOutputAdjudicateInput,
+        StepOutputDecision,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+
+    let mut chip_counters = counters_to_chip(counters);
+    // Bypass failover check when explicitly asking for empty-response retry only.
+    chip_counters.used_failover = true;
+    match step_output_adjudicate_chip()
+        .run(
+            &(),
+            StepOutputAdjudicateInput {
+                counters: chip_counters,
+                has_tool_calls: false,
+                has_text: false,
+                allow_failover_switch: false,
+                exit_policy: ExitContractPolicy::AllowPlainText,
+                empty_nudge_text: Some(EMPTY_RESPONSE_NUDGE_TEXT.to_string()),
+            },
+        )
+        .expect("empty retry adjudication covers all counts")
+    {
+        StepOutputDecision::RetryEmptyResponse {
+            next_empty_count,
+            delay_secs,
+            append_nudge,
+            ..
+        } => TurnStepDecision::RetryEmptyResponse {
+            next_empty_count,
             delay_secs,
             append_nudge,
             nudge_text: EMPTY_RESPONSE_NUDGE_TEXT,
         },
-        None => TurnStepDecision::FailTerminalEmptyResponse { max_retries: MAX_EMPTY_RESPONSE_RETRIES },
+        StepOutputDecision::FailTerminalEmptyResponse { max_retries } => {
+            TurnStepDecision::FailTerminalEmptyResponse { max_retries }
+        }
+        other => unreachable!("unexpected empty retry chip decision: {other:?}"),
     }
 }
-
-#[derive(Clone, Copy)]
-enum OutputAction { Tools, Empty, Switch, ResolveExit }
-
-/// First matching row wins. Delegation, timer and creator facts are distinct
-/// because a worker cannot stop solely because it has a creator.
-const OUTPUT_RULES: &[(fn(&TurnStepCounters, &TurnModelOutputContext) -> bool, OutputAction)] = &[
-    (|_, f| f.has_tool_calls, OutputAction::Tools),
-    (|s, f| !f.has_text && s.empty_nudge_count >= 2 && !f.output_facts.is_design_agent
-        && (!s.used_failover || (f.is_ceo_emergency_pool && s.tried_provider_count < 16)), OutputAction::Switch),
-    (|_, f| !f.has_text, OutputAction::Empty),
-    (|_, f| f.has_text, OutputAction::ResolveExit),
-];
 
 pub fn evaluate_turn_model_output(
     counters: &TurnStepCounters,
     ctx: &TurnModelOutputContext,
 ) -> TurnStepDecision {
-    use OutputAction::*;
-    match ordered(OUTPUT_RULES, |(guard, _)| guard(counters, ctx))
-        .expect("output rules cover every model result").1 {
-        Tools => TurnStepDecision::ExecuteToolCalls,
-        Empty => evaluate_empty_response_retry(counters),
-        Switch => TurnStepDecision::TryFailoverOnEmptyResponse,
-        ResolveExit => match ctx.output_facts.resolve(OutputContract::PlainText) {
-            OutputEffect::RequireExit { worker } => {
-                const EXIT: &[(bool, bool, Option<&str>)] = &[
-                    (true, true, None), (true, false, None),
-                    (false, true, Some(NON_EXPLICIT_EXIT_NUDGE_TEXT)),
-                    (false, false, Some(EXPLICIT_EXIT_NUDGE_TEXT)),
-                ];
-                let limit = counters.authority_nudge_count >= MAX_AUTHORITY_NUDGES;
-                match select(EXIT, |r| (r.0, r.1) == (limit, worker)).expect("exit matrix").2 {
-                    None => TurnStepDecision::FailMissingExitContract { for_non_explicit: worker },
-                    Some(nudge_text) => TurnStepDecision::NudgeExitContract {
-                        next_authority_count: counters.authority_nudge_count + 1,
-                        for_non_explicit: worker,
-                        nudge_text,
-                    },
-                }
+    use agent_inference_chips::inference::{
+        step_output_adjudicate_chip, ExitContractPolicy, StepOutputAdjudicateInput,
+        StepOutputDecision,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+
+    let resolved_exit = if !ctx.has_tool_calls && ctx.has_text {
+        Some(ctx.output_facts.resolve(OutputContract::PlainText))
+    } else {
+        None
+    };
+    let (exit_policy, complete_effect) = match resolved_exit {
+        Some(OutputEffect::RequireExit { worker }) => (
+            ExitContractPolicy::RequireContract {
+                nudge_text: if worker {
+                    NON_EXPLICIT_EXIT_NUDGE_TEXT.to_string()
+                } else {
+                    EXPLICIT_EXIT_NUDGE_TEXT.to_string()
+                },
+                for_worker: worker,
             },
-            effect => TurnStepDecision::CompletePlainText(effect),
+            None,
+        ),
+        Some(effect) => (ExitContractPolicy::AllowPlainText, Some(effect)),
+        None => (ExitContractPolicy::AllowPlainText, None),
+    };
+    let allow_failover_switch = !ctx.output_facts.is_design_agent
+        && (!counters.used_failover
+            || (ctx.is_ceo_emergency_pool && counters.tried_provider_count < 16));
+
+    let decision = step_output_adjudicate_chip()
+        .run(
+            &(),
+            StepOutputAdjudicateInput {
+                counters: counters_to_chip(counters),
+                has_tool_calls: ctx.has_tool_calls,
+                has_text: ctx.has_text,
+                allow_failover_switch,
+                exit_policy,
+                empty_nudge_text: Some(EMPTY_RESPONSE_NUDGE_TEXT.to_string()),
+            },
+        )
+        .expect("step output adjudication covers every output state");
+
+    match decision {
+        StepOutputDecision::ExecuteToolCalls => TurnStepDecision::ExecuteToolCalls,
+        StepOutputDecision::TryFailoverOnEmptyResponse => {
+            TurnStepDecision::TryFailoverOnEmptyResponse
+        }
+        StepOutputDecision::RetryEmptyResponse {
+            next_empty_count,
+            delay_secs,
+            append_nudge,
+            ..
+        } => TurnStepDecision::RetryEmptyResponse {
+            next_empty_count,
+            delay_secs,
+            append_nudge,
+            nudge_text: EMPTY_RESPONSE_NUDGE_TEXT,
         },
+        StepOutputDecision::FailTerminalEmptyResponse { max_retries } => {
+            TurnStepDecision::FailTerminalEmptyResponse { max_retries }
+        }
+        StepOutputDecision::NudgeExitContract {
+            next_authority_count,
+            for_worker,
+            ..
+        } => TurnStepDecision::NudgeExitContract {
+            next_authority_count,
+            for_non_explicit: for_worker,
+            nudge_text: if for_worker {
+                NON_EXPLICIT_EXIT_NUDGE_TEXT
+            } else {
+                EXPLICIT_EXIT_NUDGE_TEXT
+            },
+        },
+        StepOutputDecision::FailMissingExitContract { for_worker } => {
+            TurnStepDecision::FailMissingExitContract {
+                for_non_explicit: for_worker,
+            }
+        }
+        StepOutputDecision::CompletePlainText => TurnStepDecision::CompletePlainText(
+            complete_effect.expect("plain text completion carries resolved OutputEffect"),
+        ),
     }
 }
 
@@ -322,19 +477,8 @@ impl TurnErrorPlan {
     }
 }
 
-fn provider_plan(kind: ErrorKind, missing: TurnErrorDecision) -> TurnErrorPlan {
-    use TurnErrorDecision::*;
-    const ROUTE: &[(ErrorKind, TurnErrorDecision)] = &[
-        (ErrorKind::Aborted, Abort),
-        (ErrorKind::NonRetryableConfig, FailTerminal),
-        (ErrorKind::ToolFailure, FailTerminal),
-    ];
-    select(ROUTE, |r| r.0 == kind)
-        .map_or(TurnErrorPlan::Lookup { missing }, |r| TurnErrorPlan::Ready(r.1))
-}
-
 pub fn evaluate_turn_error_transition(kind: TurnErrorKind, has_fallback: bool) -> TurnErrorDecision {
-    provider_plan(kind, TurnErrorDecision::FailTerminal).resolve(has_fallback, false)
+    TurnStepCounters::default().error_decision(kind, false, false, has_fallback)
 }
 
 impl TurnStepCounters {
@@ -347,66 +491,78 @@ impl TurnStepCounters {
     }
 
     pub fn error_plan(&self, kind: ErrorKind, retryable: bool, design: bool, cancelled: bool) -> TurnErrorPlan {
-        use super::error_fsm_op::{evaluate_retry_policy, ErrorRetryDecision::*};
-        use TurnErrorDecision as D;
-        use TurnErrorPlan::Ready;
-        let policy = evaluate_retry_policy(kind, self.step_retries.saturating_add(1), self.used_failover, design);
-        struct Facts {
-            cancel: bool,
-            exhausted: bool,
-            switch_due: bool,
-            can_retry: bool,
-            design: bool,
-            kind: ErrorKind,
-        }
-        const ACTIONS: &[(fn(&Facts) -> bool, fn(&Facts) -> TurnErrorPlan)] = &[
-            (|f| f.cancel, |_| Ready(D::Abort)),
-            (|f| f.exhausted, |_| Ready(D::FailTerminal)),
-            (|f| f.can_retry && (f.design || !f.switch_due), |_| Ready(D::Retry)),
-            (|f| f.design, |_| Ready(D::FailTerminal)),
-            (|f| f.can_retry, |f| provider_plan(f.kind, D::Retry)),
-            (|_| true, |f| provider_plan(f.kind, D::FailTerminal)),
-        ];
-        let facts = Facts {
-            cancel: cancelled || matches!(policy, Abort),
-            exhausted: self.retry_budget.exhausted() || matches!(policy, Exhausted { .. }),
-            switch_due: self.step_retries >= compute_transient_retry_limit(self.used_failover),
-            can_retry: matches!(policy, Retry { .. }) && (retryable || (design && kind == ErrorKind::Client4xx)),
-            design, kind,
+        use agent_inference_chips::inference::{
+            model_error_adjudicate_chip, ModelErrorAdjudicateInput, ModelErrorDecision,
         };
-        let (_, plan) = ordered(ACTIONS, |(guard, _)| guard(&facts)).expect("complete turn error policy");
-        plan(&facts)
+        use pipeline_runtime::ontology::CompositeChip;
+        use TurnErrorDecision as D;
+
+        let map_decision = |dec: ModelErrorDecision| -> D {
+            match dec {
+                ModelErrorDecision::Abort => D::Abort,
+                ModelErrorDecision::Retry { .. } => D::Retry,
+                ModelErrorDecision::Failover { delay_secs } => D::Failover { delay_secs },
+                ModelErrorDecision::FailTerminal => D::FailTerminal,
+            }
+        };
+        let error_code = error_kind_to_probe_code(kind);
+        let without_backup = model_error_adjudicate_chip()
+            .run(
+                &(),
+                ModelErrorAdjudicateInput {
+                    counters: counters_to_chip(self),
+                    error_code: error_code.into(),
+                    error_message: String::new(),
+                    retryable,
+                    has_backup_provider: false,
+                    cancelled,
+                    allow_client_4xx_retry: design,
+                },
+            )
+            .expect("model error adjudication without backup covers all error kinds");
+        if design {
+            return TurnErrorPlan::Ready(map_decision(without_backup));
+        }
+        let with_backup = model_error_adjudicate_chip()
+            .run(
+                &(),
+                ModelErrorAdjudicateInput {
+                    counters: counters_to_chip(self),
+                    error_code: error_code.into(),
+                    error_message: String::new(),
+                    retryable,
+                    has_backup_provider: true,
+                    cancelled,
+                    allow_client_4xx_retry: false,
+                },
+            )
+            .expect("model error adjudication with backup covers all error kinds");
+        match with_backup {
+            ModelErrorDecision::Failover { .. } => {
+                TurnErrorPlan::Lookup {
+                    missing: map_decision(without_backup),
+                }
+            }
+            other => TurnErrorPlan::Ready(map_decision(other)),
+        }
     }
 
     pub fn transition(&mut self, op: TurnOp) -> Result<(), String> {
-        let next = super::table_engine::table_evaluate_transition(
-            self.phase, op, TURN_TRANSITIONS, turn_deny_reason,
-        )?;
-        use TurnOp::*;
-        // Effects are keyed by the admitted operation. Empty recoveries are
-        // part of the same request and never replenish transient retries.
-        match op {
-            Retry | Failover => {
-                self.retry_budget.consume().ok_or("本次提交的暂态重试额度已用完")?;
-                self.step_retries += 1;
-                self.used_failover |= op == Failover;
+        let mut chip = counters_to_chip(self);
+        let chip_op = op_to_chip(op);
+        if let Err(err) = chip.transition(chip_op) {
+            if err.contains("exhausted") {
+                return Err("本次提交的暂态重试额度已用完".to_string());
             }
-            SwitchEmpty => {
-                self.used_failover = true;
-                self.empty_nudge_count = 0;
-            }
-            Empty => self.empty_nudge_count += 1,
-            // The summary completed its transport step, not the pending model action.
-            RotateCheckpoint => self.step_retries = 0,
-            ExecuteTools | Nudge | Finish => {
-                self.empty_nudge_count = 0;
-                self.step_retries = 0;
-                self.authority_nudge_count = if op == Nudge { self.authority_nudge_count + 1 } else { 0 };
-            }
-            CallModel => self.step_index = self.request_index(),
-            CompactContext | Abort | Fail | Finalize => {}
+            return Err(format!("{} ({err})", turn_deny_reason(self.phase, op)));
         }
-        self.phase = next;
+        self.phase = phase_from_chip(chip.phase);
+        self.retry_budget = chip.retry_budget;
+        self.step_retries = chip.step_retries;
+        self.step_index = chip.step_index;
+        self.empty_nudge_count = chip.empty_nudge_count;
+        self.authority_nudge_count = chip.authority_nudge_count;
+        self.used_failover = chip.used_failover;
         Ok(())
     }
 

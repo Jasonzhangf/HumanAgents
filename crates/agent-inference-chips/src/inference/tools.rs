@@ -190,15 +190,18 @@ fn truncate_outputs_and_track_streak(
         if !seen_call_ids.insert(item.result.call_id.clone()) {
             continue;
         }
+        let track_key = if item.call.name.trim().is_empty() {
+            item.result.name.clone()
+        } else {
+            item.call.name.clone()
+        };
         if item.result.ok {
-            if last_failed_tool.as_deref() == Some(item.result.name.as_str()) {
-                last_failed_tool = None;
-                streak = 0;
-            }
-        } else if last_failed_tool.as_deref() == Some(item.result.name.as_str()) {
+            last_failed_tool = None;
+            streak = 0;
+        } else if last_failed_tool.as_deref() == Some(track_key.as_str()) {
             streak = streak.saturating_add(1);
         } else {
-            last_failed_tool = Some(item.result.name.clone());
+            last_failed_tool = Some(track_key);
             streak = 1;
         }
         let formatted = prune_tool_result_head_tail(

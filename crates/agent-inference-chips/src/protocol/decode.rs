@@ -984,29 +984,31 @@ pub fn compute_model_timing(
     duration_ms: u64,
     first_token_ms: Option<u64>,
 ) -> ModelTiming {
-    let est_out = {
-        let mut chars = text.chars().count();
+    let u_out = usage.and_then(|u| u.output_tokens).unwrap_or(0);
+    let ttft_ms = first_token_ms.unwrap_or(duration_ms);
+    let stream_ms = duration_ms.saturating_sub(ttft_ms);
+    let (output_tokens, estimated) = if u_out > 0 {
+        (u_out, false)
+    } else {
+        let mut gen_chars = text.chars().count();
         for tc in tool_calls {
-            chars += tc.name.len()
+            gen_chars += tc.name.len()
                 + serde_json::to_string(&tc.arguments)
-                    .map(|s| s.len())
+                    .map(|s| s.chars().count())
                     .unwrap_or(0);
         }
-        (chars as f64 / 3.5).ceil() as u64
+        let est = ((gen_chars as f64 / 3.5).ceil() as u64).max(if gen_chars > 0 { 1 } else { 0 });
+        (est, true)
     };
-    let output_tokens = usage
-        .and_then(|u| u.output_tokens)
-        .filter(|&v| v > 0)
-        .unwrap_or(est_out);
-    let gen_ms = first_token_ms
-        .filter(|&ft| duration_ms > ft)
-        .map(|ft| duration_ms - ft)
-        .unwrap_or(duration_ms)
-        .max(1);
-    let tokens_per_sec = if output_tokens == 0 {
-        0.0
+    let tokens_per_sec = if output_tokens > 0 {
+        let denom_ms = if stream_ms >= 250 {
+            stream_ms
+        } else {
+            duration_ms.max(1)
+        };
+        ((output_tokens as f64 / (denom_ms as f64 / 1000.0)) * 10.0).round() / 10.0
     } else {
-        ((output_tokens as f64 / (gen_ms as f64 / 1000.0)) * 10.0).round() / 10.0
+        0.0
     };
     let cached_input_tokens = usage.and_then(|u| u.cached_input_tokens);
     let input_tokens = usage.and_then(|u| u.input_tokens);
@@ -1014,6 +1016,7 @@ pub fn compute_model_timing(
         (Some(inp), Some(cached)) if inp > 0 => {
             Some(((cached as f64 / inp as f64) * 1000.0).round() / 10.0)
         }
+        (Some(inp), None) if inp > 0 => Some(0.0),
         _ => None,
     };
     ModelTiming {
@@ -1022,6 +1025,7 @@ pub fn compute_model_timing(
         first_token_ms,
         output_tokens,
         tokens_per_sec,
+        estimated,
         cached_input_tokens,
         input_tokens,
         cache_hit_rate,

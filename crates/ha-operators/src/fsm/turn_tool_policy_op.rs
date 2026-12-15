@@ -253,62 +253,32 @@ pub fn authorize_turn_tool_calls(
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ToolBatchPlanRule {
-    has_authorized: Option<bool>,
-    multiple_calls: Option<bool>,
-    all_pure_readonly: Option<bool>,
-    mode: ha_types::ToolBatchExecutionMode,
-}
-
-// @table:decisions object=ToolBatchExecution module=turn_tool_policy_op
-// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-const TOOL_BATCH_EXECUTION_TABLE: &[ToolBatchPlanRule] = &[
-    ToolBatchPlanRule {
-        has_authorized: Some(false),
-        multiple_calls: None,
-        all_pure_readonly: None,
-        mode: ha_types::ToolBatchExecutionMode::AllDenied,
-    },
-    ToolBatchPlanRule {
-        has_authorized: Some(true),
-        multiple_calls: Some(true),
-        all_pure_readonly: Some(true),
-        mode: ha_types::ToolBatchExecutionMode::ParallelReadonly,
-    },
-    ToolBatchPlanRule {
-        has_authorized: Some(true),
-        multiple_calls: Some(false),
-        all_pure_readonly: None,
-        mode: ha_types::ToolBatchExecutionMode::Sequential,
-    },
-    ToolBatchPlanRule {
-        has_authorized: Some(true),
-        multiple_calls: Some(true),
-        all_pure_readonly: Some(false),
-        mode: ha_types::ToolBatchExecutionMode::Sequential,
-    },
-];
-
-/// Pure table-driven batch execution planner operating ONLY on already-authorized tool calls.
+/// Pure chip-backed batch execution planner operating ONLY on already-authorized tool calls.
 pub fn plan_tool_batch_execution(
     authorized: &[(usize, ToolCall)],
 ) -> Result<ha_types::ToolBatchExecutionMode, String> {
-    let has_authorized = !authorized.is_empty();
-    let multiple_calls = authorized.len() > 1;
-    let all_pure_readonly = has_authorized
-        && authorized
-            .iter()
-            .all(|(_, call)| crate::tool_ops::is_pure_readonly_tool(&call.name));
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(TOOL_BATCH_EXECUTION_TABLE, |r| {
-        m(r.has_authorized, has_authorized)
-            && m(r.multiple_calls, multiple_calls)
-            && m(r.all_pure_readonly, all_pure_readonly)
+    use agent_inference_chips::inference::{
+        tool_batch_plan_chip, ToolBatchCandidate, ToolBatchExecutionMode as ChipMode,
+        ToolBatchPlanInput,
+    };
+    use pipeline_runtime::ontology::CompositeChip;
+
+    let candidates = authorized
+        .iter()
+        .map(|(index, call)| ToolBatchCandidate {
+            index: *index,
+            call: crate::inference_bridge::tool_call_to_chip(call),
+            allowed: true,
+            readonly: crate::tool_ops::is_pure_readonly_tool(&call.name),
+            denial_message: None,
+        })
+        .collect();
+    let plan = tool_batch_plan_chip().run(&(), ToolBatchPlanInput { candidates })?;
+    Ok(match plan.mode {
+        ChipMode::AllDenied => ha_types::ToolBatchExecutionMode::AllDenied,
+        ChipMode::ParallelReadonly => ha_types::ToolBatchExecutionMode::ParallelReadonly,
+        ChipMode::Sequential => ha_types::ToolBatchExecutionMode::Sequential,
     })
-    .map_err(str::to_string)?
-    .ok_or_else(|| "TOOL_BATCH_EXECUTION_TABLE matched no rule".to_string())?;
-    Ok(row.mode)
 }
 
 #[cfg(test)]

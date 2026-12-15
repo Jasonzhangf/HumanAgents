@@ -47,61 +47,33 @@ pub fn turn_history<'a>(
 }
 
 pub fn render_handoff(checkpoints: &[CheckpointData], current: &CheckpointData) -> String {
-    let recent = checkpoints.iter().rev()
-        .filter(|c| c.checkpoint_id != current.checkpoint_id)
-        .take(layers::HISTORY.recent).collect::<Vec<_>>();
-    let mut message = wrap_history(render_references(recent.into_iter().rev(), 0, true)).unwrap_or_default();
-    if !message.is_empty() {
-        message.push_str("\n\n");
-    }
-    message.push_str(&format!(
-        "<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
-        current.checkpoint_id, current.detail
-    ));
-    message
+    let items: Vec<_> = checkpoints
+        .iter()
+        .map(crate::inference_bridge::checkpoint_to_history_item)
+        .collect();
+    let cur = crate::inference_bridge::checkpoint_to_history_item(current);
+    agent_inference_chips::context::assemble::render_handoff_reference(
+        &items,
+        &cur,
+        layers::HISTORY,
+    )
 }
 
-fn render_references<'a>(checkpoints: impl IntoIterator<Item = &'a CheckpointData>, boundary: usize, index_only: bool) -> String {
-    use std::fmt::Write;
-    let mut checkpoints = checkpoints.into_iter().peekable();
-    if checkpoints.peek().is_none() {
-        return String::new();
-    }
-    let policy = layers::HISTORY;
-    let mut out = String::from(
-        "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。"
-    );
-    for (i, c) in checkpoints.enumerate() {
-        let ts = c.created_at.get(..16).or_else(|| c.created_at.get(..10))
-            .unwrap_or("unknown-time").replace('T', " ");
-        let title: String = c.title.trim().chars().take(policy.title_chars).collect();
-        let summary = c.summary.trim();
-        let mode = layers::history_detail(&c.outcome, i < boundary, index_only);
-        match mode {
-            layers::HistoryDetail::ErrorTitle => {
-                write!(out, "\n> - [error-slot | {ts} | ref:{}] {title}", c.checkpoint_id).unwrap();
-            }
-            layers::HistoryDetail::Title | layers::HistoryDetail::Summary | layers::HistoryDetail::Expanded => {
-                write!(out, "\n> - [ckpt #{} | {ts} | ref:{}] {title}", i + 1, c.checkpoint_id).unwrap();
-                if matches!(mode, layers::HistoryDetail::Title) {
-                    continue;
-                }
-                if !summary.is_empty() && summary != title {
-                    out.push_str(" — ");
-                    out.extend(summary.chars().take(policy.summary_chars));
-                }
-                let detail = c.detail.trim();
-                if matches!(mode, layers::HistoryDetail::Expanded)
-                    && !detail.is_empty() && detail != title
-                    && (detail != summary || summary.chars().count() > policy.summary_chars)
-                {
-                    out.push_str("\n>   ");
-                    out.extend(detail.chars().take(policy.detail_chars));
-                }
-            }
-        }
-    }
-    out
+fn render_references<'a>(
+    checkpoints: impl IntoIterator<Item = &'a CheckpointData>,
+    boundary: usize,
+    index_only: bool,
+) -> String {
+    let items: Vec<_> = checkpoints
+        .into_iter()
+        .map(crate::inference_bridge::checkpoint_to_history_item)
+        .collect();
+    agent_inference_chips::context::assemble::render_history_items(
+        &items,
+        boundary,
+        index_only,
+        layers::HISTORY,
+    )
 }
 
 /// Pure live-round error pruning operator:
@@ -118,40 +90,24 @@ pub fn prune_resolved_error_context(
         return 0;
     }
     let before_len = messages.len();
-    let mut kept: Vec<ModelMessage> = Vec::with_capacity(messages.len());
-    for mut msg in messages.drain(..) {
-        match msg.role {
-            MessageRole::Tool => {
-                if let Some(cid) = msg.tool_call_id.as_deref() {
-                    if failed_call_ids.contains(cid) {
-                        continue;
-                    }
-                }
-                kept.push(msg);
-            }
-            MessageRole::Assistant => {
-                if !msg.tool_calls.is_empty() && !failed_call_ids.is_empty() {
-                    let had_calls = msg.tool_calls.len();
-                    msg.tool_calls
-                        .retain(|tc| !failed_call_ids.contains(tc.call_id.as_str()));
-                    if had_calls > 0 && msg.tool_calls.is_empty() && msg.content.trim().is_empty() {
-                        continue;
-                    }
-                }
-                kept.push(msg);
-            }
-            MessageRole::User => {
-                if !nudge_markers.is_empty() && nudge_markers.contains(msg.content.as_str()) {
-                    continue;
-                }
-                kept.push(msg);
-            }
-            MessageRole::System => {
-                kept.push(msg);
-            }
-        }
+    if !failed_call_ids.is_empty() {
+        let mut chip_msgs: Vec<_> = messages
+            .iter()
+            .map(crate::inference_bridge::message_to_chip)
+            .collect();
+        let failed_refs: std::collections::HashSet<&str> =
+            failed_call_ids.iter().map(String::as_str).collect();
+        agent_inference_chips::context::pairing::drop_failed_tool_calls(&mut chip_msgs, &failed_refs);
+        *messages = chip_msgs
+            .iter()
+            .map(crate::inference_bridge::message_from_chip)
+            .collect();
     }
-    *messages = kept;
+    if !nudge_markers.is_empty() {
+        messages.retain(|msg| {
+            !(msg.role == MessageRole::User && nudge_markers.contains(msg.content.as_str()))
+        });
+    }
     before_len.saturating_sub(messages.len())
 }
 
@@ -160,44 +116,11 @@ pub fn prune_resolved_error_context(
 /// tool-result block) OR any orphan `MessageRole::Tool` without a preceding matching `Assistant`
 /// `ToolCall`.
 pub fn has_unpaired_tool_calls(messages: &[ModelMessage]) -> bool {
-    let mut i = 0usize;
-    let mut seen_calls = std::collections::HashSet::<&str>::new();
-    while i < messages.len() {
-        let m = &messages[i];
-        if m.role == MessageRole::Assistant && !m.tool_calls.is_empty() {
-            let mut expected = std::collections::HashSet::<&str>::new();
-            for tc in &m.tool_calls {
-                if !tc.call_id.trim().is_empty() {
-                    expected.insert(tc.call_id.as_str());
-                    seen_calls.insert(tc.call_id.as_str());
-                }
-            }
-            let mut j = i + 1;
-            let mut answered = std::collections::HashSet::<&str>::new();
-            while j < messages.len() && messages[j].role == MessageRole::Tool {
-                if let Some(cid) = messages[j].tool_call_id.as_deref() {
-                    if !expected.contains(cid) && !seen_calls.contains(cid) {
-                        return true;
-                    }
-                    answered.insert(cid);
-                } else {
-                    return true;
-                }
-                j += 1;
-            }
-            if expected.iter().any(|cid| !answered.contains(cid)) {
-                return true;
-            }
-            i = j;
-            continue;
-        }
-        if m.role == MessageRole::Tool {
-            // Stray Tool message not immediately following an Assistant tool-call message
-            return true;
-        }
-        i += 1;
-    }
-    false
+    let chip_msgs: Vec<_> = messages
+        .iter()
+        .map(crate::inference_bridge::message_to_chip)
+        .collect();
+    agent_inference_chips::context::pairing::has_unpaired_tool_calls(&chip_msgs)
 }
 
 /// Guarantees strict 1:1 pairing between every `Assistant` `ToolCall.call_id` and its
@@ -546,13 +469,7 @@ pub fn build_checkpoints_reference_message(checkpoints: &[CheckpointData]) -> Op
 }
 
 pub fn wrap_history(ckpt_ctx: String) -> Option<String> {
-    if ckpt_ctx.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "<historical-checkpoints-reference>\n{ckpt_ctx}\n</historical-checkpoints-reference>"
-        ))
-    }
+    agent_inference_chips::context::assemble::wrap_history_reference(ckpt_ctx)
 }
 
 /// Pure historical reference message builder (Memory + Checkpoints) kept for compatibility.

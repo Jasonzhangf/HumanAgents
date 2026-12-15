@@ -17,45 +17,10 @@ impl std::fmt::Display for RetryError {
 
 impl std::error::Error for RetryError {}
 
-pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
-pub const MAX_TRANSIENT_RETRIES: usize = 10;
-pub const TRANSIENT_RETRIES_BEFORE_FAILOVER: usize = 3;
-
-/// One submission owns this budget. A new model step or an auxiliary call
-/// borrows the same counter, including for its backoff ordinal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetryBudget {
-    used: usize,
-    limit: usize,
-}
-
-impl Default for RetryBudget {
-    fn default() -> Self {
-        Self { used: 0, limit: MAX_TRANSIENT_RETRIES }
-    }
-}
-
-impl RetryBudget {
-    pub fn used(&self) -> usize {
-        self.used
-    }
-
-    pub fn exhausted(&self) -> bool {
-        self.used >= self.limit
-    }
-
-    pub(crate) fn consume(&mut self) -> Option<usize> {
-        self.admit(true)
-    }
-
-    fn admit(&mut self, retryable: bool) -> Option<usize> {
-        const ADMITTED: &[(bool, bool)] = &[(true, false)];
-        appsdk_table_engine::authorize(ADMITTED, |row| *row == (retryable, self.exhausted()),
-            |_| true, "retry denied", |_| Ok(())).ok()?;
-        self.used += 1;
-        Some(self.used)
-    }
-}
+pub use agent_inference_chips::inference::{
+    compute_backoff_delay_ms, RetryBudget, DEFAULT_MAX_BACKOFF_MS, MAX_TRANSIENT_RETRIES,
+    TRANSIENT_RETRIES_BEFORE_FAILOVER,
+};
 
 pub fn retry_delay_ms(attempt: usize, base_delay_ms: u64) -> u64 {
     let seed = std::time::SystemTime::now()
@@ -63,22 +28,6 @@ pub fn retry_delay_ms(attempt: usize, base_delay_ms: u64) -> u64 {
         .map(|d| d.subsec_nanos() as u64)
         .unwrap_or(0);
     compute_backoff_delay_ms(attempt, base_delay_ms, DEFAULT_MAX_BACKOFF_MS, seed)
-}
-
-/// Computes capped exponential backoff with +/-20% jitter.
-/// `attempt` is 1-based (`1, 2, 3, ...`).
-pub fn compute_backoff_delay_ms(
-    attempt: usize,
-    base_delay_ms: u64,
-    max_delay_ms: u64,
-    jitter_seed: u64,
-) -> u64 {
-    let shift = attempt.saturating_sub(1).min(6) as u32;
-    let raw_ms = base_delay_ms
-        .saturating_mul(1u64 << shift)
-        .min(max_delay_ms.max(1));
-    let jitter_pct = 80 + (jitter_seed % 41); // 80..=120 (+/-20%)
-    (raw_ms.saturating_mul(jitter_pct) / 100).max(1)
 }
 
 /// Computes task-level consecutive terminal error backoff (5s -> 10s -> 20s -> 40s -> 60s cap).
@@ -117,7 +66,7 @@ where
     Fut: Future<Output = Result<T, RetryError>>,
     OnRetry: FnMut(usize, u64, &RetryError),
 {
-    let mut budget = RetryBudget { used: 0, limit: max_retries };
+    let mut budget = RetryBudget::new(max_retries);
     run_with_retry_budget(&mut budget, base_delay_ms, abort_rx, op, |attempt, delay, err| {
         on_retry(attempt, delay, err);
         Ok(())

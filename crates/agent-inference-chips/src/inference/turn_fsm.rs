@@ -110,14 +110,32 @@ impl Default for RetryBudget {
 }
 
 impl RetryBudget {
+    pub fn new(limit: usize) -> Self {
+        Self { used: 0, limit }
+    }
+
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
     pub fn exhausted(&self) -> bool {
         self.used >= self.limit
     }
 
     pub fn consume(&mut self) -> Option<usize> {
-        if self.used >= self.limit {
-            return None;
-        }
+        self.admit(true)
+    }
+
+    pub fn admit(&mut self, retryable: bool) -> Option<usize> {
+        const ADMITTED: &[(bool, bool)] = &[(true, false)];
+        appsdk_table_engine::authorize(
+            ADMITTED,
+            |row| *row == (retryable, self.exhausted()),
+            |_| true,
+            "retry denied",
+            |_| Ok(()),
+        )
+        .ok()?;
         self.used += 1;
         Some(self.used)
     }
@@ -541,8 +559,10 @@ fn evaluate_retry_and_failover_policy(
         TRANSIENT_RETRIES_BEFORE_FAILOVER
     };
     let switch_due = inp.counters.step_retries >= switch_threshold;
-    let effective_retryable =
-        inp.retryable || (inp.allow_client_4xx_retry && classified.kind == ErrorKind::Client4xx);
+    let client_4xx_retryable = inp.allow_client_4xx_retry
+        && classified.kind == ErrorKind::Client4xx
+        && inp.counters.step_retries < TRANSIENT_RETRIES_BEFORE_FAILOVER;
+    let effective_retryable = inp.retryable || client_4xx_retryable;
     if switch_due && inp.has_backup_provider {
         return Ok(ModelErrorDecision::Failover { delay_secs: 2 });
     }

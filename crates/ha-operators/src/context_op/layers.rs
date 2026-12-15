@@ -26,22 +26,13 @@ impl TransientPrompt {
 
 }
 
-pub struct HistoryPolicy {
-    pub recent: usize,
-    pub detail_chars: usize,
-    pub title_chars: usize,
-    pub summary_chars: usize,
-}
+pub use agent_inference_chips::context::{HistoryDetail, HistoryPolicy, ResumeMode as Resume};
 
 pub const HISTORY: HistoryPolicy = HistoryPolicy {
     recent: 100,
     detail_chars: 1024,
     title_chars: 50,
     summary_chars: 240,
-};
-
-pub use agent_inference_chips::context::{
-    HistoryDetail, ResumeMode as Resume,
 };
 
 pub fn history_detail(outcome: &str, folded: bool, index_only: bool) -> HistoryDetail {

@@ -1963,48 +1963,29 @@ pub fn compute_round_model_timing(
     model_duration_ms: u64,
     first_token_ms: Option<u64>,
 ) -> serde_json::Value {
-    let u_out = usage.and_then(|u| u.output_tokens).unwrap_or(0);
-    let ttft_ms = first_token_ms.unwrap_or(model_duration_ms);
-    let stream_ms = model_duration_ms.saturating_sub(ttft_ms);
-    let (out_tokens_eff, tokens_estimated) = if u_out > 0 {
-        (u_out, false)
-    } else {
-        let gen_chars = text.chars().count()
-            + tool_calls
-                .iter()
-                .map(|tc| {
-                    tc.name.len()
-                        + serde_json::to_string(&tc.arguments)
-                            .map(|s| s.chars().count())
-                            .unwrap_or(0)
-                })
-                .sum::<usize>();
-        let est = ((gen_chars as f64 / 3.5).ceil() as u64).max(if gen_chars > 0 { 1 } else { 0 });
-        (est, true)
-    };
-    let tokens_per_sec = if out_tokens_eff > 0 {
-        let denom_ms = if stream_ms >= 250 {
-            stream_ms
-        } else {
-            model_duration_ms.max(1)
-        };
-        ((out_tokens_eff as f64 / (denom_ms as f64 / 1000.0)) * 10.0).round() / 10.0
-    } else {
-        0.0
-    };
-    let cache_hit_rate = usage.and_then(|u| match (u.input_tokens, u.cached_input_tokens) {
-        (Some(i), Some(c)) if i > 0 => Some(((c as f64 / i as f64) * 1000.0).round() / 10.0),
-        (Some(i), None) if i > 0 => Some(0.0),
-        _ => None,
-    });
+    let chip_calls: Vec<_> = tool_calls
+        .iter()
+        .map(crate::inference_bridge::tool_call_to_chip)
+        .collect();
+    let chip_usage = usage.map(crate::inference_bridge::usage_to_chip);
+    let timing = agent_inference_chips::protocol::compute_model_timing(
+        model,
+        text,
+        &chip_calls,
+        chip_usage.as_ref(),
+        model_duration_ms,
+        first_token_ms,
+    );
+    let ttft_ms = timing.first_token_ms.unwrap_or(timing.duration_ms);
+    let stream_ms = timing.duration_ms.saturating_sub(ttft_ms);
     serde_json::json!({
-        "durationMs": model_duration_ms,
+        "durationMs": timing.duration_ms,
         "ttftMs": ttft_ms,
         "streamMs": stream_ms,
-        "outputTokens": out_tokens_eff,
-        "tokensPerSec": tokens_per_sec,
-        "estimated": tokens_estimated,
-        "cacheHitRate": cache_hit_rate,
-        "model": model,
+        "outputTokens": timing.output_tokens,
+        "tokensPerSec": timing.tokens_per_sec,
+        "estimated": timing.estimated,
+        "cacheHitRate": timing.cache_hit_rate,
+        "model": timing.model,
     })
 }
