@@ -1707,3 +1707,99 @@ async fn blackbox_business_archive_admission_before_ticket_effects() {
     drop(rt);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let ws = rt.create_workspace("Dead upstream audit", dir.to_str().unwrap());
+    let project = ws.projects[0].id.clone();
+    let client = reqwest::Client::new();
+
+    // 1. Fail-closed when no dead-upstream blocked nodes exist
+    let empty_resp = client
+        .post(format!("{base}/api/op/project/{project}"))
+        .json(&json!({ "op": "audit_dead_upstream" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 2. Create a failed upstream and a waiting downstream depending on it
+    let upstream = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "Dead upstream producer".into(),
+                directive: "work".into(),
+                project_id: Some(project.clone()),
+                agent_key: Some(format!("{project}:implicit")),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let stop_resp = client
+        .post(format!("{base}/api/op/task/{}", upstream.task_id))
+        .json(&json!({ "op": "stop", "reason": "upstream crashed" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stop_resp.status(), reqwest::StatusCode::OK);
+
+    let downstream = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "Downstream stuck waiting".into(),
+                directive: "wait".into(),
+                project_id: Some(project.clone()),
+                agent_key: Some(format!("{project}:implicit")),
+                depends_on: vec![upstream.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // Pause project inference so the created audit task stays non-terminal across both clicks
+    let _ = rt.pause_project(&project).await;
+
+    // 3. First audit dispatch creates an Explicit audit task covering downstream + dead upstream
+    let r1 = client
+        .post(format!("{base}/api/op/project/{project}"))
+        .json(&json!({ "op": "audit_dead_upstream", "taskIds": [downstream.task_id.clone()] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), reqwest::StatusCode::CREATED);
+    let j1: Value = r1.json().await.unwrap();
+    assert_eq!(j1["ok"], true);
+    assert_eq!(j1["reused"], false);
+    assert_eq!(j1["auditedCount"], 1);
+    assert_eq!(j1["auditedTaskIds"][0].as_str(), Some(downstream.task_id.as_str()));
+    assert_eq!(j1["deadUpstreamIds"][0].as_str(), Some(upstream.task_id.as_str()));
+    let audit_tid = j1["task"]["taskId"].as_str().unwrap().to_string();
+    assert_eq!(
+        j1["task"]["agentKey"].as_str(),
+        Some(ha_types::default_explicit_agent_for_project(&project).as_str())
+    );
+
+    // 4. Second click reuses the in-flight audit task instead of spawning duplicates
+    let r2 = client
+        .post(format!("{base}/api/op/project/{project}"))
+        .json(&json!({ "op": "audit_dead_upstream" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), reqwest::StatusCode::CREATED);
+    let j2: Value = r2.json().await.unwrap();
+    assert_eq!(j2["reused"], true);
+    assert_eq!(j2["task"]["taskId"].as_str(), Some(audit_tid.as_str()));
+
+    handle.abort();
+    let _ = handle.await;
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
+}

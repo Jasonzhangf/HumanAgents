@@ -347,6 +347,7 @@ export const API_OP_METHOD_TABLE = [
   ['updateProject', 'project', idArg, 'update', (_projId, payload) => payload || {}],
   ['deleteProject', 'project', idArg, 'delete'],
   ['postProjectSwarmBoard', 'project', idArg, 'swarm_post', (_projectId, payload) => payload || {}],
+  ['auditProjectDeadUpstream', 'project', idArg, 'audit_dead_upstream', (_projectId, payload = {}) => payload || {}],
   ['setProjectConcurrency', 'project', idArg, 'concurrency', (_id, payload) => payload || {}],
   ['setProjectPaused', 'project', idArg, 'pause', (_id, paused) => ({ paused: Boolean(paused) })],
   ['auditApprovalTask', 'task', idArg, 'approval_audit'],

@@ -41,6 +41,23 @@ fn compiled_roles_route_execution_through_leader_and_workers_with_independent_re
     assert!(scheduling.contains("swarm.spawn") && !scheduling.contains("自行执行或委派"));
     assert!(scheduling.contains("不以工具数量"));
     assert!(scheduling.contains("并行读取同一文件"));
+    assert!(scheduling.contains("全链路并发协议"));
+    assert!(scheduling.contains("预先在创建时写好 `dependsOn`"));
+    assert!(implicit.contains("Default to parallel fan-out"));
+    assert!(implicit.contains("pre-wire"));
+    let planner = ha_config::planner_system_prompt();
+    assert!(planner.contains("Wave-Parallel DAG Blueprint"));
+    let ws_skill = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.agents/skills/concurrent-dag-scheduling/SKILL.md"),
+    )
+    .expect("read workspace concurrent-dag-scheduling skill");
+    let builtin_skill = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("skills/concurrent-dag-scheduling/SKILL.md"),
+    )
+    .expect("read builtin concurrent-dag-scheduling skill");
+    assert_eq!(ws_skill, builtin_skill, "workspace and builtin concurrent-dag-scheduling skills must stay unified");
     let spawn = ha_config::lookup_op_contract("swarm.spawn").unwrap();
     let schema = ha_config::compile_param_schema(spawn.params);
     let props = &schema["properties"];

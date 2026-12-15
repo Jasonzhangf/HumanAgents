@@ -534,12 +534,18 @@ impl KernelRuntime {
             let mut rm = BTreeMap::new();
             rm.insert("text".into(), Value::String(reasoning.clone()));
             rm.insert("modelTiming".into(), round_model_timing.clone());
-            if self
+            if let Ok(entry) = self
                 .store
                 .append(&self.store.journal_path(task_id), "model.reasoning", rm)
-                .is_ok()
             {
                 wrote_live_output = true;
+                self.record_task_real_progress(
+                    task_id,
+                    "model.reasoning",
+                    None,
+                    &entry.ts,
+                    Some("模型思考中"),
+                );
             }
         }
 
@@ -547,17 +553,30 @@ impl KernelRuntime {
             let mut tm = BTreeMap::new();
             tm.insert("text".into(), Value::String(text.clone()));
             tm.insert("modelTiming".into(), round_model_timing.clone());
-            if self
+            if let Ok(entry) = self
                 .store
                 .append(&self.store.journal_path(task_id), "model.text", tm)
-                .is_ok()
             {
                 wrote_live_output = true;
+                self.record_task_real_progress(
+                    task_id,
+                    "model.text",
+                    None,
+                    &entry.ts,
+                    Some("输出响应中"),
+                );
             }
         }
 
         if wrote_live_output {
-            self.broadcast_update("model.text", json!({ "taskId": task_id }));
+            let mut payload = json!({ "taskId": task_id });
+            if let Some(ls) = self.snapshot_task_live_stats(task_id) {
+                if let Some(ref ts) = ls.last_activity_at {
+                    payload["lastActivityAt"] = Value::String(ts.clone());
+                }
+                payload["liveStats"] = json!(ls);
+            }
+            self.broadcast_update("model.text", payload);
         }
 
         if let Some(rot) = pending_rotation.take() {

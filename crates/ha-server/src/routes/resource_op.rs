@@ -593,6 +593,14 @@ fn op_project_review((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     )
 }
 
+fn op_project_audit_dead_upstream((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_created(
+        st.runtime
+            .dispatch_dead_upstream_audit(&id, &str_vec(&body, "taskIds"), opt_str(&body, "focus"))
+            .map_err(err_str),
+    )
+}
+
 fn op_project_swarm_post((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
         let text = req_str(&body, "text")?;
@@ -1218,6 +1226,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("patrol.trigger", "PatrolJob", None, "patrol_fsm_gate", op_patrol_trigger),
     op_row("patrol.delete", "PatrolJob", None, "human_ui_only", op_patrol_delete),
     op_row("project.review", "Workspace", None, "human_ui_only", op_project_review),
+    op_row("project.audit_dead_upstream", "Workspace", None, "human_ui_only", op_project_audit_dead_upstream),
     op_row("project.swarm_post", "Board", Some(("Task", "projects_to", "downward")), "human_ui_only", op_project_swarm_post),
     op_row("project.pause", "PauseAndGateState", None, "human_ui_only", op_project_pause),
     op_row("project.concurrency", "RuntimeGovernanceState", None, "human_ui_only", op_project_concurrency),

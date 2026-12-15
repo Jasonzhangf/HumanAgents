@@ -170,7 +170,7 @@ pub struct TaskTransitionPlan {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AutomaticWake {
     Timer { awaits_reply: bool },
-    Pending { shared: bool, unread: bool },
+    Pending { shared: bool, unread: bool, awaits_reply: bool },
     Boot,
 }
 
@@ -196,7 +196,21 @@ const AUTOMATIC_WAKE: &[WakeRule] = &[
     wake_rule(TaskLifecycleState::Queued, PENDING, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Running, PENDING, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Stopped, |w| matches!(w, AutomaticWake::Pending { .. }), TaskOp::Enqueue),
-    wake_rule(TaskLifecycleState::Waiting, |w| matches!(w, AutomaticWake::Timer { awaits_reply: false }), TaskOp::Enqueue),
+    wake_rule(
+        TaskLifecycleState::Waiting,
+        |w| {
+            matches!(
+                w,
+                AutomaticWake::Timer { awaits_reply: false }
+                    | AutomaticWake::Pending {
+                        unread: true,
+                        awaits_reply: false,
+                        ..
+                    }
+            )
+        },
+        TaskOp::Enqueue,
+    ),
     wake_rule(TaskLifecycleState::IdleYielded, PENDING, TaskOp::Reopen),
     // This edge is private to a pending wake with evidence, never to manual Reopen.
     WakeRule {
@@ -234,7 +248,8 @@ pub fn pending_wake_plan(
     unread: bool,
     paused: bool,
 ) -> Result<Option<TaskTransitionPlan>, String> {
-    automatic_wake_plan(snap, AutomaticWake::Pending { shared, unread }, paused)
+    let awaits_reply = task_waits_for_approval(snap) || snap.stage == Some(TaskStage::WaitingUser);
+    automatic_wake_plan(snap, AutomaticWake::Pending { shared, unread, awaits_reply }, paused)
 }
 
 const ALL_TASK_OPS: &[TaskOp] = &[
@@ -1222,6 +1237,20 @@ mod tests {
             .expect("IdleYielded keeps its existing pending-wake reopen behavior");
         assert_eq!(yielded_wake.op, TaskOp::Reopen);
         assert_eq!(yielded_wake.next_status, TaskStatus::Queued);
+
+        let mut waiting = mk_snap(TaskStatus::Waiting, Some(TaskStage::Executing));
+        assert!(pending_wake_plan(&waiting, false, false, false).unwrap().is_none());
+        let waiting_wake = pending_wake_plan(&waiting, false, true, false)
+            .unwrap()
+            .expect("Waiting standby with unread mid-turn input must wake via Enqueue");
+        assert_eq!(waiting_wake.op, TaskOp::Enqueue);
+        assert_eq!(waiting_wake.next_status, TaskStatus::Queued);
+
+        waiting.stage = Some(TaskStage::WaitingUser);
+        assert!(
+            pending_wake_plan(&waiting, false, true, false).unwrap().is_none(),
+            "WaitingUser must never auto-wake without explicit user reply"
+        );
     }
 
     #[test]

@@ -1403,4 +1403,92 @@ mod stall_diagnosis_and_recovery_tests {
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn record_task_real_progress_unifies_activity_version_and_stall_table() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-stall-progress-sync-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let task = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Single-source progress sync".into(),
+                    directive: "check".into(),
+                    agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = task.task_id.clone();
+
+        let now = chrono::Utc::now();
+        let t_old = (now - chrono::Duration::seconds(600))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let t_fail = (now - chrono::Duration::seconds(10))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let t_ok = (now - chrono::Duration::seconds(5))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+        {
+            let mut st = rt.write_state();
+            if let Some(s) = st.tasks.get_mut(&tid) {
+                s.status = TaskStatus::Running;
+                s.created_at = t_old.clone();
+                s.updated_at = t_old.clone();
+            }
+            st.active.insert(tid.clone());
+        }
+
+        // Initial progress records t_old
+        let v0 = rt.tasks_version();
+        assert_eq!(
+            rt.record_task_real_progress(&tid, "model.text", None, &t_old, Some("初始输出"))
+                .as_deref(),
+            Some(t_old.as_str())
+        );
+        let v1 = rt.tasks_version();
+        assert!(v1 > v0, "real progress must bump tasks_version");
+
+        // Endpoint start and failed tool result must NOT advance last_activity_at or bump version
+        rt.note_task_live_endpoint(&tid, "rcc-codex", "gpt-5.4");
+        assert_eq!(
+            rt.record_task_real_progress(&tid, "tool.result", Some(false), &t_fail, Some("失败重试"))
+                .as_deref(),
+            Some(t_old.as_str()),
+            "failed tool.result must never mask stall last_activity_at"
+        );
+        assert_eq!(rt.tasks_version(), v1);
+
+        let snap_mid = rt.get_task(&tid).unwrap().snapshot;
+        let (act_mid, diag_mid) = rt.compute_callchain_activity_and_stall_at(&snap_mid, false, 300, now);
+        assert_eq!(act_mid, t_old);
+        assert!(diag_mid.is_some(), "task with only old progress + failed tool must stay stalled");
+
+        // Successful tool.result advances last_activity_at, bumps tasks_version, and clears stall!
+        assert_eq!(
+            rt.record_task_real_progress(&tid, "tool.result", Some(true), &t_ok, Some("完成工具"))
+                .as_deref(),
+            Some(t_ok.as_str())
+        );
+        assert!(rt.tasks_version() > v1);
+        let snap_ok = rt.get_task(&tid).unwrap().snapshot;
+        let (act_ok, diag_ok) = rt.compute_callchain_activity_and_stall_at(&snap_ok, false, 300, now);
+        assert_eq!(act_ok, t_ok);
+        assert!(diag_ok.is_none(), "real progress must clear stall diagnosis immediately");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

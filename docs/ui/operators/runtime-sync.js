@@ -16,7 +16,7 @@ import { isAbortError } from '../api/client.js';
 import { isSystemPermissionGranted, isTaskLive } from './op-table.js';
 import { commitUiStateDelta } from './ui-state-dag.js';
 import { formatElapsed } from './checkpoint-view.js';
-import { tickLiveActivityTimers } from './task-activity.js';
+import { patchTaskLiveActivityInState, tickLiveActivityTimers } from './task-activity.js';
 import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './render-guard.js';
 
 export function createRuntimeSyncController({
@@ -590,7 +590,19 @@ export function createRuntimeSyncController({
         }
       },
       refresh_live_journal: ({ parsed }) => {
-        const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
+        const data = parsed?.data || parsed || {};
+        const tid = String(data.taskId || '').trim();
+        if (tid && (data.lastActivityAt || data.liveStats)) {
+          const patched = patchTaskLiveActivityInState(
+            state,
+            tid,
+            data.lastActivityAt || data.liveStats?.lastActivityAt || null,
+            data.liveStats || null,
+          );
+          if (patched) {
+            void appRenderer.schedule(['main']);
+          }
+        }
         pendingSseJournalTaskIds.add(tid || '*');
         scheduleLiveJournalFlush(260);
       },

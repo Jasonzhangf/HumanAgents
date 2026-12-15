@@ -140,6 +140,14 @@ export const UI_EFFECT_TABLE = Object.freeze({
       ...(Array.isArray(p.mentions) && p.mentions.length > 0 ? { mentions: p.mentions } : {}),
     }),
   }),
+  'project.audit_dead_upstream': Object.freeze({
+    post: 'refresh_all',
+    swallowError: false,
+    run: (p) => apiClient.auditProjectDeadUpstream(p.projectId, {
+      ...(Array.isArray(p.taskIds) && p.taskIds.length > 0 ? { taskIds: p.taskIds } : {}),
+      ...(p.focus ? { focus: p.focus } : {}),
+    }),
+  }),
   'system.open_file': Object.freeze({
     post: 'none',
     swallowError: true,

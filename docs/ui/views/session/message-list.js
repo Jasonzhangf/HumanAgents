@@ -15,6 +15,10 @@ import {
 } from '../../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
+import {
+  formatLastActivityText,
+  resolveTaskLastActivityAt,
+} from '../../operators/task-activity.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { createStickyScrollController } from '../../operators/chat-scroll.js';
@@ -529,9 +533,29 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
       resultByCallId.set(e.data.callId, e);
     }
   }
-  const lastTs = normalizedEntries.length > 0 ? normalizedEntries[normalizedEntries.length - 1].ts : null;
-  const lastAgoSec = lastTs ? Math.max(0, Math.round((Date.now() - Date.parse(lastTs)) / 1000)) : null;
-  const agoLabel = lastAgoSec === null ? '无活动' : (lastAgoSec < 60 ? `${lastAgoSec}s 前` : `${Math.round(lastAgoSec / 60)}m 前`);
+  const isProgressEntry = (e) => (
+    e.kind === 'model.text'
+    || e.kind === 'model.reasoning'
+    || e.kind === 'checkpoint'
+    || e.kind === 'task.input'
+    || (e.kind === 'tool.result' && e.data?.ok !== false)
+  );
+  let lastProgressTs = null;
+  for (let i = normalizedEntries.length - 1; i >= 0; i -= 1) {
+    if (isProgressEntry(normalizedEntries[i]) && normalizedEntries[i].ts) {
+      lastProgressTs = normalizedEntries[i].ts;
+      break;
+    }
+  }
+  const authoritativeIso = resolveTaskLastActivityAt(focusedTask, state.allTasks || []);
+  const authMs = authoritativeIso ? Date.parse(authoritativeIso) : NaN;
+  const entryMs = lastProgressTs ? Date.parse(lastProgressTs) : NaN;
+  const effectiveActivityIso = (Number.isFinite(authMs) && (!Number.isFinite(entryMs) || authMs >= entryMs))
+    ? authoritativeIso
+    : (Number.isFinite(entryMs) ? lastProgressTs : '');
+  const agoLabel = effectiveActivityIso
+    ? formatLastActivityText(effectiveActivityIso, { prefix: '' })
+    : '无活动';
   const compactToolBadge = (resolved, rawName) => {
     if (!resolved?.isShell) return resolved?.displayName || rawName || 'tool';
     const chain = Array.isArray(resolved.parsed?.chain) ? resolved.parsed.chain : [];

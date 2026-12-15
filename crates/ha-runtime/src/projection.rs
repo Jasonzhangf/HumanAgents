@@ -485,18 +485,70 @@ impl KernelRuntime {
             .collect()
     }
 
-    pub(crate) fn note_task_live_activity(&self, task_id: &str, step_label: Option<&str>) {
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    /// Single authoritative real-progress recorder governed by `STALL_PROGRESS_EVENT_TABLE`.
+    /// Only durable progress events (`model.text`, `model.reasoning`, `checkpoint`, `task.input`,
+    /// and `tool.result` with `ok == true`) advance `last_activity_at` and bump `tasks_version`.
+    pub(crate) fn record_task_real_progress(
+        &self,
+        task_id: &str,
+        event_kind: &str,
+        succeeded: Option<bool>,
+        event_ts: &str,
+        step_label: Option<&str>,
+    ) -> Option<String> {
+        let is_progress = ha_operators::fsm::is_stall_progress_event(event_kind, succeeded);
+        let parsed_new = chrono::DateTime::parse_from_rfc3339(event_ts.trim())
+            .ok()
+            .map(|dt| dt.with_timezone(&chrono::Utc));
+        let out_ts = {
+            let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+            let entry = stats_map.entry(task_id.to_string()).or_default();
+            if let Some(lbl) = step_label.map(str::trim).filter(|s| !s.is_empty()) {
+                entry.last_step_label = Some(lbl.chars().take(120).collect());
+            }
+            if is_progress {
+                let parsed_old = entry
+                    .last_activity_at
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok())
+                    .map(|dt| dt.with_timezone(&chrono::Utc));
+                let should_advance = match (parsed_new, parsed_old) {
+                    (Some(new_dt), Some(old_dt)) => new_dt > old_dt,
+                    (Some(_), None) => true,
+                    (None, None) => !event_ts.trim().is_empty(),
+                    (None, Some(_)) => false,
+                };
+                if should_advance {
+                    entry.last_activity_at = Some(event_ts.to_string());
+                }
+            }
+            entry.last_activity_at.clone()
+        };
+        if is_progress {
+            self.bump_tasks_version();
+        }
+        out_ts
+    }
+
+    pub(crate) fn snapshot_task_live_stats(&self, task_id: &str) -> Option<TaskLiveStats> {
+        self.task_live_stats
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+            .cloned()
+    }
+
+    pub(crate) fn note_task_live_step_label(&self, task_id: &str, step_label: &str) {
+        let trimmed = step_label.trim();
+        if trimmed.is_empty() {
+            return;
+        }
         let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
         let entry = stats_map.entry(task_id.to_string()).or_default();
-        entry.last_activity_at = Some(now);
-        if let Some(lbl) = step_label.map(str::trim).filter(|s| !s.is_empty()) {
-            entry.last_step_label = Some(lbl.chars().take(120).collect());
-        }
+        entry.last_step_label = Some(trimmed.chars().take(120).collect());
     }
 
     pub(crate) fn note_task_live_endpoint(&self, task_id: &str, provider_id: &str, model: &str) {
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
         let entry = stats_map.entry(task_id.to_string()).or_default();
         if !provider_id.trim().is_empty() {
@@ -506,18 +558,18 @@ impl KernelRuntime {
             entry.model = Some(model.trim().to_string());
             entry.last_step_label = Some(format!("等待模型推理（{}）", model.trim()));
         }
-        entry.last_activity_at = Some(now);
     }
 
     pub(crate) fn note_task_live_tool_calls(&self, task_id: &str, count: u64) {
         if count == 0 {
             return;
         }
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
-        let entry = stats_map.entry(task_id.to_string()).or_default();
-        entry.tool_calls = entry.tool_calls.saturating_add(count);
-        entry.last_activity_at = Some(now);
+        {
+            let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+            let entry = stats_map.entry(task_id.to_string()).or_default();
+            entry.tool_calls = entry.tool_calls.saturating_add(count);
+        }
+        self.bump_tasks_version();
     }
 
     /// Computes the effective latest execution activity timestamp across `snap` and its live

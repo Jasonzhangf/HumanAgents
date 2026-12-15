@@ -549,7 +549,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt("toAgentKey", Str, "Optional target agent key (e.g. '<projectId>:explicit' for cross-project delegation)."),
     opt("leaderAgentKey", Str, "Optional Implicit Leader agent key for the root execution task."),
     opt("parentTaskId", Str, "Optional explicit parent taskId override."),
-    opt("dependsOn", StrArray, "Only task IDs whose results are required to start. Independent investigations can read the same files in parallel."),
+    opt("dependsOn", StrArray, "Only task IDs whose results are required to start. Independent investigations can read the same files in parallel; pre-wire multi-wave downstream/reviewer tasks upfront so the scheduler auto-fires them on completion."),
     opt("dependencyRequirements", StrMap, "Optional taskId to submitted|accepted|verified requirement map for individual dependsOn edges; omitted edges retain legacy success behavior."),
     opt("requiresManagerAcceptance", Bool, "When true, request a Manager decision after the execution turn; the Manager can use task.accept or task.reject on the submitted result."),
     opt("writeScope", StrArray, "Optional suggested file, directory, or git worktree paths for responsibility and conflict coordination."),
@@ -558,7 +558,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt("bugIds", StrArray, "Optional BUG-... / FEAT-... IDs for post-hoc ledger tracking (auto-inherited from parent if omitted)."),
     opt("providerId", Str, "Optional alternative providerId override."),
     opt("forkFromTaskId", Str, "Same-project source reference only. Read evidence on demand via swarm.read(taskId=..., includeTranscript=false)."),
-    opt("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional shard specs to spawn multiple sibling tasks in parallel under the same role and parent."),
+    opt("shards", ObjArray(SWARM_SHARD_PARAMS), "Preferred for parallel fan-out: spawn multiple sibling tasks in parallel under the same role and parent in a single call."),
 ];
 
 // @table:config object=OperationContract module=op_contract_table
@@ -594,7 +594,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 2. Unified Swarm Orchestration Primitives (4 canonical model primitives + aliases)
     kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
-        "Create a managed task or parallel subagent (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader spawning leaf `worker` / `planner` / `reviewer` tasks with optional `dependsOn` and suggested `writeScope` paths for responsibility and conflict coordination.",
+        "Create a managed task or batch parallel subagents (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader fanning out ready `worker` / `planner` / `reviewer` waves in parallel (`shards` or batched calls) and pre-wiring multi-wave `dependsOn` edges with suggested `writeScope` paths for conflict coordination.",
         SWARM_SPAWN_PARAMS),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer or message a running/paused subagent task (`taskId`, `deliveryMode`: 'steer'|'queue') OR deliver a message to another agent (`toAgentKey`, coalescing into single Explicit/CEO runtime when `wake=true`). Alias: comm.send.",
@@ -1184,6 +1184,11 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("patrol.trigger", "patrol_fsm_gate", &[]),
     http_op("patrol.delete", "human_ui_only", &[]),
     http_op("project.review", "human_ui_only", &[opt("focus", Str, "")]),
+    http_op(
+        "project.audit_dead_upstream",
+        "human_ui_only",
+        &[opt("taskIds", StrArray, ""), opt("focus", Str, "")],
+    ),
     http_op(
         "project.swarm_post",
         "human_ui_only",

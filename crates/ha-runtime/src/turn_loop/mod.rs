@@ -37,7 +37,11 @@ pub use ha_operators::fsm::{
 impl KernelRuntime {
     pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
         match self.reserve_direct_turn(task_id) {
-            Ok((_guard, epoch, rx)) => self.run_task_with_abort(task_id, epoch, rx).await,
+            Ok((guard, epoch, rx)) => {
+                self.run_task_with_abort(task_id, epoch, rx).await;
+                drop(guard);
+                self.drain_queue();
+            }
             Err(err) => self.report_admission_error(task_id, StartFailure::Admission, &err),
         }
     }

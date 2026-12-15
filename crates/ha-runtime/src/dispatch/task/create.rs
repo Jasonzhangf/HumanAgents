@@ -757,6 +757,15 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
         };
 
         let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        {
+            let st = ctx.rt.read_state();
+            ha_operators::dag_sched_op::validate_dependency_edges_not_dead(
+                &depends_on,
+                &dependency_requirements,
+                &st.tasks,
+            )
+            .map_err(|msg| format_agent_error(AgentErrorCode::InvalidInput, &msg))?;
+        }
 
         // Execute workspace & provider source verdicts from `dispatch_plan`
         let target_cwd = match dispatch_plan.workspace_source {

@@ -31,6 +31,11 @@ import {
   renderGraphViewHtml,
 } from '../../docs/ui/views/graph-view.js';
 import {
+  resolveTaskLastActivityAt,
+  patchTaskLiveActivityInState,
+  resolveCallChainStall,
+} from '../../docs/ui/operators/task-activity.js';
+import {
   coalesceLiveJournalEntries,
   buildTaskJournalStreamView,
 } from '../../docs/ui/views/session/message-list.js';
@@ -847,6 +852,53 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
   const view = buildTaskJournalStreamView({ taskId: 't-agy-1', status: 'running' }, fragmented);
   assert.equal(view.stepCount, 3, 'Rendered journal stream must count coalesced steps rather than delta chunks');
   assert.equal((view.rowsHtml.match(/class="live-stream-text"/g) || []).length, 2, 'Fragmented deltas render as 2 unified Markdown text blocks around the tool call');
+}
+
+// 7. Graph One-Click Dead-Upstream Audit & Single-Source Task Activity Sync
+{
+  const graphHtmlWithDead = renderGraphViewHtml(SAMPLE_CENTER.graph);
+  assert.ok(
+    graphHtmlWithDead.includes('data-graph-audit-dead-upstream="1"')
+      && graphHtmlWithDead.includes('data-graph-audit-dead-node="task-wait-dead"'),
+    'Graph alert banner must expose both project-wide and per-node dead-upstream audit buttons',
+  );
+  const cleanGraph = {
+    ...SAMPLE_CENTER.graph,
+    nodes: SAMPLE_CENTER.graph.nodes.map((n) => ({ ...n, deadProducer: false })),
+  };
+  const graphHtmlClean = renderGraphViewHtml(cleanGraph);
+  assert.equal(
+    graphHtmlClean.includes('data-graph-audit-dead-upstream="1"'),
+    false,
+    'Graph must omit dead-upstream audit banner when zero deadProducer nodes exist',
+  );
+
+  const staleIso = new Date(Date.now() - 600_000).toISOString();
+  const freshIso = new Date(Date.now() - 15_000).toISOString();
+  const parentTask = {
+    taskId: 't-parent-sync',
+    title: 'Planner parent',
+    status: 'running',
+    lastActivityAt: staleIso,
+    liveStats: { lastActivityAt: staleIso, modelCalls: 10 },
+    stallDiagnosis: { suspected: true, stalledIdleSecs: 600, stalledSince: staleIso },
+  };
+  const childTask = {
+    taskId: 't-child-sync',
+    parentTaskId: 't-parent-sync',
+    status: 'running',
+    lastActivityAt: freshIso,
+  };
+  // Must roll up fresh child activity instead of short-circuiting on stale parent.lastActivityAt
+  assert.equal(resolveTaskLastActivityAt(parentTask, [parentTask, childTask]), freshIso);
+
+  const stateMock = { tasks: [parentTask], allTasks: [{ ...parentTask }] };
+  const changed = patchTaskLiveActivityInState(stateMock, 't-parent-sync', freshIso, { modelCalls: 12, totalTokens: 4200 });
+  assert.equal(changed, true);
+  assert.equal(stateMock.tasks[0].lastActivityAt, freshIso);
+  assert.equal(stateMock.tasks[0].liveStats.modelCalls, 12);
+  assert.equal(stateMock.tasks[0].stallDiagnosis, null, 'fresh SSE activity must clear stale stallDiagnosis immediately');
+  assert.equal(resolveCallChainStall(stateMock.tasks[0], stateMock.allTasks), null);
 }
 
 console.log('PASS: project-center-blackbox (Board Kanban/List/Dual-Scope/Ops, TaskDetailDrawer, Members Dual-Status, Graph SVG+HTML DAG & Dead-Producer)');

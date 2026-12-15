@@ -18,6 +18,7 @@ import {
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
+import { runUiEffect } from '../operators/ui-effect-table.js';
 import {
   applyUiNavTransition,
   captureNavGuard,
@@ -1549,6 +1550,18 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
     syncSplitShellVisibility(els);
   };
 
+  const onAuditDeadUpstream = async ({ projectId: reqProjId, taskIds = [], focus = '' } = {}) => {
+    const pid = reqProjId || projectId;
+    return runUiEffect('project.audit_dead_upstream', { projectId: pid, taskIds, focus }, {
+      refreshAll: () => {
+        refreshCenter();
+        window.dispatchEvent(new CustomEvent('ha:request-session-refresh', {
+          detail: { agentKey: state.agentKey, taskId: state.selectedTaskId },
+        }));
+      },
+    });
+  };
+
   return {
     // Primary #32 callback contract
     openTaskDetail,
@@ -1562,6 +1575,7 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
     openApprovalInbox,
     refreshCenter,
     closeDrawer,
+    onAuditDeadUpstream,
     // #31 compatibility aliases
     onSelectTask: openTaskDetail,
     onOpenBoard: openScopedBoard,

@@ -659,11 +659,16 @@ export function renderGraphViewHtml(graphData, opts = {}) {
 
   const deadAlertBannerHtml = deadProducerNodes.length > 0
     ? `<div class="pc-graph-dead-box" data-graph-dead-producer-alert="1" style="padding:10px 12px;">
-        <div>⚠ 项目存在 ${deadProducerNodes.length} 个死上游阻塞节点（上游已终止但下游仍在等待）：</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span>⚠ 项目存在 ${deadProducerNodes.length} 个死上游阻塞节点（上游已终止但下游仍在等待）：</span>
+          <button type="button" class="subtle-btn danger-btn" data-graph-audit-dead-upstream="1" style="font-size:11.5px;padding:3px 10px;">一键审计并清理死上游 (${deadProducerNodes.length})</button>
+        </div>
+        <div data-graph-dead-audit-feedback="1" style="display:none;margin-top:6px;font-size:11.5px;"></div>
         <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;font-weight:400;">
           ${deadProducerNodes.map((n) => `
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <button type="button" class="subtle-btn danger-btn" data-graph-open-node="${esc(n.taskId)}" data-graph-focus-tab="dependencies" style="font-size:11.5px;padding:2px 8px;">${esc(n.semanticTitle || n.title || n.taskId)}</button>
+              <button type="button" class="subtle-btn" data-graph-audit-dead-node="${esc(n.taskId)}" style="font-size:11px;padding:2px 7px;">审计此节点</button>
               <span>原因：${esc(n.waitingReason || '上游任务异常终止')}</span>
               <span>· 恢复负责人：<strong>${esc(formatOwnerLabel(n.recoveryOwner || '未指定'))}</strong></span>
             </div>`).join('')}
@@ -776,6 +781,7 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
   const openTaskDetail = callbacks.openTaskDetail || callbacks.onSelectTask;
   const onSelectLeader = callbacks.onSelectLeader || callbacks.onScopeChange || callbacks.onChangeScope;
   const openScopedBoard = callbacks.openScopedBoard || callbacks.onOpenBoard;
+  const onAuditDeadUpstream = callbacks.onAuditDeadUpstream;
 
   container._graphCtx = {
     center,
@@ -784,6 +790,7 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
     openTaskDetail,
     onSelectLeader,
     openScopedBoard,
+    onAuditDeadUpstream,
   };
 
   const applyLeaderFilter = (nextRoot) => {
@@ -838,6 +845,43 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
             openScopedGraph: (nextId) => applyLeaderFilter(nextId),
             refreshCenter: ctx.callbacks?.refreshCenter,
           });
+        }
+      }],
+      ['[data-graph-audit-dead-upstream], [data-graph-audit-dead-node]', async (el, ev) => {
+        ev.preventDefault();
+        const ctx = container._graphCtx;
+        if (!ctx || typeof ctx.onAuditDeadUpstream !== 'function') return;
+        const singleTid = el.getAttribute('data-graph-audit-dead-node');
+        const allDeadIds = (Array.isArray(ctx.data?.graph?.nodes || ctx.center?.graph?.nodes)
+          ? (ctx.data?.graph?.nodes || ctx.center?.graph?.nodes)
+          : []).filter((n) => n?.deadProducer === true).map((n) => n.taskId).filter(Boolean);
+        const taskIds = singleTid ? [singleTid] : allDeadIds;
+        const projectId = ctx.data?.projectId || ctx.center?.projectId || '';
+        const feedbackEl = container.querySelector('[data-graph-dead-audit-feedback]');
+        const origLabel = el.textContent;
+        el.disabled = true;
+        el.textContent = '派发审计中…';
+        if (feedbackEl) {
+          feedbackEl.style.display = 'block';
+          feedbackEl.textContent = '正在向项目显式 Agent 派发死上游审计任务…';
+        }
+        try {
+          const res = await ctx.onAuditDeadUpstream({ projectId, taskIds });
+          const auditTid = res?.task?.snapshot?.taskId || res?.task?.taskId || '';
+          if (feedbackEl) {
+            feedbackEl.style.display = 'block';
+            feedbackEl.textContent = res?.reused
+              ? `已复用进行中的死上游审计任务：${auditTid || '（已创建）'}`
+              : `已派发死上游审计与清理任务：${auditTid || '（已提交）'}（覆盖 ${res?.auditedCount ?? taskIds.length} 个阻塞节点）`;
+          }
+        } catch (err) {
+          if (feedbackEl) {
+            feedbackEl.style.display = 'block';
+            feedbackEl.textContent = `死上游审计派发失败：${err?.message || String(err)}`;
+          }
+        } finally {
+          el.disabled = false;
+          el.textContent = origLabel;
         }
       }],
     ]);

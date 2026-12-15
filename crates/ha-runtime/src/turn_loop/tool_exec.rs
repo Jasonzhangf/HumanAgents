@@ -336,7 +336,7 @@ impl KernelRuntime {
             } else {
                 format!("执行工具：{}", first_tool.name)
             };
-            self.note_task_live_activity(task_id, Some(&label));
+            self.note_task_live_step_label(task_id, &label);
         }
         let mut turn_ended = false;
 
@@ -541,15 +541,26 @@ impl KernelRuntime {
                 self.store
                     .append(&journal_path, "tool.result", reduced.journal_entry)
             };
-            if let Err(err) = receipt {
-                return self.stop_tool_batch(
-                    snap,
-                    ToolJournalFailure::Result,
-                    err,
-                    &tool_calls[idx..],
-                    state,
-                );
-            }
+            let result_entry = match receipt {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return self.stop_tool_batch(
+                        snap,
+                        ToolJournalFailure::Result,
+                        err,
+                        &tool_calls[idx..],
+                        state,
+                    );
+                }
+            };
+            let done_label = format!("完成工具：{}", reduced.display_tool_name);
+            self.record_task_real_progress(
+                task_id,
+                "tool.result",
+                Some(tr.ok),
+                &result_entry.ts,
+                Some(&done_label),
+            );
             state.last_failed_tool = last_failed;
             state.consecutive_tool_failures = failures;
             if let Some(semantic) = tr.semantic.as_ref() {
@@ -569,10 +580,17 @@ impl KernelRuntime {
             {
                 eprintln!("[ha-runtime] diagnostic trace write failed for {task_id}: {err}");
             }
-            self.broadcast_update(
-                "tool.completed",
-                json!({ "taskId": task_id, "name": reduced.display_tool_name }),
-            );
+            let mut completed_payload = json!({
+                "taskId": task_id,
+                "name": reduced.display_tool_name,
+            });
+            if let Some(ls) = self.snapshot_task_live_stats(task_id) {
+                if let Some(ref ts) = ls.last_activity_at {
+                    completed_payload["lastActivityAt"] = Value::String(ts.clone());
+                }
+                completed_payload["liveStats"] = json!(ls);
+            }
+            self.broadcast_update("tool.completed", completed_payload);
 
             const MAX_TOOL_MODEL_CHARS: usize = 24_000;
             // Debug-Only Artifacts Law: only write diagnostic spill files to disk when debug /

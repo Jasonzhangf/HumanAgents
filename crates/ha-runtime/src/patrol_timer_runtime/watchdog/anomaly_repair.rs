@@ -242,10 +242,56 @@ impl KernelRuntime {
         }
     }
 
+    fn format_child_wave_continuation_directive(
+        parent: &TaskSnapshot,
+        kids: &[TaskSnapshot],
+    ) -> (usize, usize, String) {
+        let ok_cnt = kids
+            .iter()
+            .filter(|k| {
+                ha_operators::status_projection_op::classify_task_status(k.status)
+                    .is_child_wave_success
+            })
+            .count();
+        let fail_cnt = kids.len() - ok_cnt;
+        let child_lines: Vec<String> = kids
+            .iter()
+            .map(|k| {
+                let sum: String = k
+                    .checkpoint
+                    .as_ref()
+                    .map(|c| c.summary.as_str())
+                    .unwrap_or("")
+                    .chars()
+                    .take(260)
+                    .collect();
+                format!("- {} ({:?}): {} — {}", k.task_id, k.status, k.title, sum)
+            })
+            .collect();
+        let continuation_directive = format!(
+            "[子任务回执回收 · 自动唤醒继续推进]
+父任务「{}」（{}）派发的全部 {} 个子任务已全部结束（成功 {} / 异常 {}）：
+{}
+
+请立即：
+1. 按需调用 checkpoint.read 核对关键子任务细节；
+2. 调用 plan.update 勾选已完成步骤并更新后续计划；
+3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
+            parent.title,
+            parent.task_id,
+            kids.len(),
+            ok_cnt,
+            fail_cnt,
+            child_lines.join("
+")
+        );
+        (ok_cnt, fail_cnt, continuation_directive)
+    }
+
     /// Phase 2 (`CHILD_WAVE_SETTLEMENT_TABLE`): wake parents whose dispatched child wave has
     /// completely settled once per wave signature.
     fn wake_settled_child_waves(self: &Arc<Self>, woken_parents: &mut Vec<String>) {
-        let mut active_requeue_parents: Vec<(String, String)> = Vec::new();
+        let mut active_requeue_parents: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = Vec::new();
         let parent_candidates: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = {
             let st = self.read_state();
             let mut by_parent: HashMap<String, Vec<TaskSnapshot>> = HashMap::new();
@@ -309,7 +355,7 @@ impl KernelRuntime {
                 match action {
                     ChildWaveSettlementAction::Skip => {}
                     ChildWaveSettlementAction::ScheduleActivePendingRequeue => {
-                        active_requeue_parents.push((pid, sig));
+                        active_requeue_parents.push((parent.clone(), kids, sig));
                     }
                     ChildWaveSettlementAction::WakeAndEnqueueParent => {
                         out.push((parent.clone(), kids, sig));
@@ -319,11 +365,38 @@ impl KernelRuntime {
             out
         };
 
-        if !active_requeue_parents.is_empty() {
-            let mut st = self.write_state();
-            for (pid, sig) in active_requeue_parents {
+        for (parent, kids, sig) in active_requeue_parents {
+            let pid = parent.task_id.clone();
+            let (_, _, continuation_directive) =
+                Self::format_child_wave_continuation_directive(&parent, &kids);
+            let event_id = format!("child-wave:{pid}:{sig}");
+            if self
+                .record_task_input_with_event_id(
+                    &pid,
+                    &continuation_directive,
+                    "framework-monitor",
+                    None,
+                    &[],
+                    false,
+                    Some(&event_id),
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let finished_while_writing = {
+                let mut st = self.write_state();
                 st.patrol_woken_parents.insert(pid.clone(), sig);
-                st.pending_requeue.insert(pid);
+                if st.active.contains(&pid) {
+                    st.pending_requeue.insert(pid.clone());
+                    false
+                } else {
+                    true
+                }
+            };
+            if finished_while_writing {
+                let _ = self.enqueue(&pid);
+                woken_parents.push(pid);
             }
         }
 
@@ -331,45 +404,8 @@ impl KernelRuntime {
             self.write_state()
                 .patrol_woken_parents
                 .insert(parent.task_id.clone(), sig.clone());
-            let ok_cnt = kids
-                .iter()
-                .filter(|k| {
-                    ha_operators::status_projection_op::classify_task_status(k.status)
-                        .is_child_wave_success
-                })
-                .count();
-            let fail_cnt = kids.len() - ok_cnt;
-            let child_lines: Vec<String> = kids
-                .iter()
-                .map(|k| {
-                    let sum: String = k
-                        .checkpoint
-                        .as_ref()
-                        .map(|c| c.summary.as_str())
-                        .unwrap_or("")
-                        .chars()
-                        .take(260)
-                        .collect();
-                    format!("- {} ({:?}): {} — {}", k.task_id, k.status, k.title, sum)
-                })
-                .collect();
-            let continuation_directive = format!(
-                "[子任务回执回收 · 自动唤醒继续推进]
-父任务「{}」（{}）派发的全部 {} 个子任务已全部结束（成功 {} / 异常 {}）：
-{}
-
-请立即：
-1. 按需调用 checkpoint.read 核对关键子任务细节；
-2. 调用 plan.update 勾选已完成步骤并更新后续计划；
-3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
-                parent.title,
-                parent.task_id,
-                kids.len(),
-                ok_cnt,
-                fail_cnt,
-                child_lines.join("
-")
-            );
+            let (ok_cnt, fail_cnt, continuation_directive) =
+                Self::format_child_wave_continuation_directive(&parent, &kids);
             let mut wm = BTreeMap::new();
             wm.insert("signature".into(), Value::String(sig));
             wm.insert("childCount".into(), Value::from(kids.len() as u64));
@@ -1376,6 +1412,101 @@ mod tests {
             r2["wokenOrphanTickets"].as_array().unwrap().is_empty(),
             "persisted watchdog-woken-state.json must suppress duplicate orphan-ticket wakeup after restart: {r2}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_parent_child_wave_settlement_wakes_parent_after_transition_to_waiting() {
+        let (rt, dir) = isolated_runtime("active-parent-wave-wake");
+        let parent = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Active parent waiting on wave".into(),
+                    directive: "orchestrate".into(),
+                    project_id: Some("proj-wave".into()),
+                    creator_id: Some("proj-wave:explicit".into()),
+                    initial_owner: Some("proj-wave:implicit".into()),
+                    agent_key: Some("proj-wave:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let pid = parent.task_id.clone();
+        let p_jpath = rt.store.journal_path(&pid);
+        rt.store
+            .append(
+                &p_jpath,
+                "task.started",
+                BTreeMap::from([("holder".into(), Value::String("proj-wave:implicit".into()))]),
+            )
+            .unwrap();
+        let rebuilt_parent = rt.store.rebuild_task_snapshot(&pid).unwrap();
+        rt.write_state().tasks.insert(pid.clone(), rebuilt_parent);
+        let (guard, _epoch, _rx) = rt.reserve_direct_turn(&pid).unwrap();
+
+        let child = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Settled worker".into(),
+                    directive: "work".into(),
+                    project_id: Some("proj-wave".into()),
+                    parent_task_id: Some(pid.clone()),
+                    creator_id: Some("proj-wave:implicit".into()),
+                    initial_owner: Some("proj-wave:worker".into()),
+                    agent_key: Some("proj-wave:worker".into()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        ha_operators::task_ops::task_close_op(
+            &rt.store,
+            &child.task_id,
+            "proj-wave:implicit",
+            &[ha_types::TaskAuthorityRole::Admin],
+            "succeeded",
+            Some("child done"),
+        )
+        .unwrap();
+        let rebuilt_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+        rt.write_state().tasks.insert(child.task_id.clone(), rebuilt_child);
+
+        // Child wave settles WHILE parent is still active in `reserve_direct_turn`.
+        let _ = rt.inspect_task_anomalies();
+        assert!(rt.read_state().pending_requeue.contains(&pid));
+
+        // Parent finishes its active turn into `TaskStatus::Waiting` (standby awaiting child).
+        ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+            &rt.store,
+            &pid,
+            ha_operators::checkpoint_op::CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "handed off".into(),
+                turn_count: 1,
+                compressed: None,
+                recovery_state: None,
+            },
+            Some(TaskStatus::Waiting),
+        )
+        .unwrap();
+        let rebuilt_waiting = rt.store.rebuild_task_snapshot(&pid).unwrap();
+        rt.write_state().tasks.insert(pid.clone(), rebuilt_waiting);
+
+        // Dropping ActiveTaskGuard must automatically wake the Waiting parent via Queued!
+        drop(guard);
+        let after_drop = rt.get_task(&pid).unwrap().snapshot;
+        assert_eq!(
+            after_drop.status,
+            TaskStatus::Queued,
+            "Waiting parent must auto-wake to Queued when child wave settled during active turn"
+        );
+        assert!(rt.read_state().queue.iter().any(|q| q == &pid));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

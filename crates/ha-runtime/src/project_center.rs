@@ -30,6 +30,104 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
+fn downstream_awaits_upstream(s: &TaskSnapshot) -> bool {
+    s.stage != Some(TaskStage::Closed)
+        && (!s.status.is_terminal()
+            || (s.status == TaskStatus::Failed
+                && s.error.as_ref().is_some_and(|e| {
+                    matches!(
+                        e.code.as_str(),
+                        "upstream_dependency_unrecoverable_no_producer"
+                            | "upstream_dependency_failed"
+                    )
+                })))
+}
+
+struct EvaluatedUpstreamDeps {
+    has_unsatisfied_dep: bool,
+    waiting_reason: Option<String>,
+    dead_producer: bool,
+    recovery_owner: Option<String>,
+    dead_dep_ids: Vec<String>,
+    edge_meta: Vec<(String, bool, Option<String>)>,
+}
+
+fn evaluate_task_upstream_deps(
+    s: &TaskSnapshot,
+    snaps_by_id: &HashMap<String, TaskSnapshot>,
+    has_live_non_reviewer_child: bool,
+    boot_check: bool,
+) -> EvaluatedUpstreamDeps {
+    let awaits_upstream = downstream_awaits_upstream(s);
+    let mut has_unsatisfied_dep = has_live_non_reviewer_child;
+    let mut waiting_reason: Option<String> = None;
+    let mut dead_producer = false;
+    let mut recovery_owner: Option<String> = None;
+    let mut dead_dep_ids = Vec::new();
+    let mut edge_meta = Vec::with_capacity(s.depends_on.len());
+
+    for dep_id in &s.depends_on {
+        let req = s
+            .dependency_requirements
+            .get(dep_id)
+            .copied()
+            .unwrap_or_default();
+        let dep_snap = snaps_by_id.get(dep_id);
+        let plan = evaluate_dependency_wait_edge_in_scope(dep_snap, req, snaps_by_id);
+        match plan {
+            Ok(p) => {
+                let sat = p.readiness == DependencyReadiness::Satisfied;
+                let reason_str = wait_reason_label_zh(p.wait_reason).map(ToString::to_string);
+                edge_meta.push((dep_id.clone(), sat, reason_str.clone()));
+                if awaits_upstream {
+                    if !sat {
+                        has_unsatisfied_dep = true;
+                        if waiting_reason.is_none() {
+                            waiting_reason = reason_str;
+                        }
+                    }
+                    if p.requires_explicit_failure_recovery {
+                        dead_producer = true;
+                        dead_dep_ids.push(dep_id.clone());
+                        if recovery_owner.is_none() {
+                            if let Ok((_, owner)) =
+                                resolve_dependency_recovery_owner(dep_snap, s)
+                            {
+                                recovery_owner = Some(owner);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                let msg = if boot_check {
+                    "依赖状态异常".to_owned()
+                } else {
+                    format!("依赖状态异常：{err}")
+                };
+                edge_meta.push((dep_id.clone(), false, Some(msg.clone())));
+                if awaits_upstream {
+                    has_unsatisfied_dep = true;
+                    dead_producer = true;
+                    dead_dep_ids.push(dep_id.clone());
+                    if waiting_reason.is_none() {
+                        waiting_reason = Some(msg);
+                    }
+                }
+            }
+        }
+    }
+
+    EvaluatedUpstreamDeps {
+        has_unsatisfied_dep,
+        waiting_reason,
+        dead_producer,
+        recovery_owner,
+        dead_dep_ids,
+        edge_meta,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProjectCenterOptions<'a> {
     pub root_task_id: Option<&'a str>,
@@ -808,68 +906,19 @@ impl KernelRuntime {
                 })
             });
 
-            let downstream_awaits_upstream = s.stage != Some(TaskStage::Closed)
-                && (!s.status.is_terminal()
-                    || (s.status == TaskStatus::Failed
-                        && s.error.as_ref().is_some_and(|e| {
-                            matches!(
-                                e.code.as_str(),
-                                "upstream_dependency_unrecoverable_no_producer"
-                                    | "upstream_dependency_failed"
-                            )
-                        })));
-            let mut has_unsatisfied_dep = has_live_non_reviewer_child;
-            let mut waiting_reason: Option<String> = None;
-            let mut dead_producer = false;
-            let mut recovery_owner: Option<String> = None;
-
-            for dep_id in &s.depends_on {
-                let req = s
-                    .dependency_requirements
-                    .get(dep_id)
-                    .copied()
-                    .unwrap_or_default();
-                let dep_snap = snaps_by_id.get(dep_id);
-                let plan = evaluate_dependency_wait_edge_in_scope(dep_snap, req, &snaps_by_id);
-                match plan {
-                    Ok(p) => {
-                        let sat = p.readiness == DependencyReadiness::Satisfied;
-                        let reason_str = wait_reason_label_zh(p.wait_reason).map(ToString::to_string);
-                        dep_edges_meta.insert((dep_id.as_str(), tid), (sat, reason_str.clone()));
-                        if downstream_awaits_upstream {
-                            if !sat {
-                                has_unsatisfied_dep = true;
-                                if waiting_reason.is_none() {
-                                    waiting_reason = reason_str;
-                                }
-                            }
-                            if p.requires_explicit_failure_recovery {
-                                dead_producer = true;
-                                if recovery_owner.is_none() {
-                                    if let Ok((_, owner)) =
-                                        resolve_dependency_recovery_owner(dep_snap, s)
-                                    {
-                                        recovery_owner = Some(owner);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        let msg = if boot_check {
-                            "依赖状态异常".to_owned()
-                        } else {
-                            format!("依赖状态异常：{err}")
-                        };
-                        dep_edges_meta.insert((dep_id.as_str(), tid), (false, Some(msg.clone())));
-                        if downstream_awaits_upstream {
-                            has_unsatisfied_dep = true;
-                            dead_producer = true;
-                            if waiting_reason.is_none() {
-                                waiting_reason = Some(msg);
-                            }
-                        }
-                    }
+            let eval = evaluate_task_upstream_deps(
+                s,
+                &snaps_by_id,
+                has_live_non_reviewer_child,
+                boot_check,
+            );
+            let has_unsatisfied_dep = eval.has_unsatisfied_dep;
+            let mut waiting_reason = eval.waiting_reason;
+            let dead_producer = eval.dead_producer;
+            let recovery_owner = eval.recovery_owner;
+            for (dep_id, sat, reason_str) in eval.edge_meta {
+                if let Some(key) = s.depends_on.iter().find(|d| *d == &dep_id) {
+                    dep_edges_meta.insert((key.as_str(), tid), (sat, reason_str));
                 }
             }
 
@@ -2528,6 +2577,233 @@ impl KernelRuntime {
             resp.insert("graph".into(), gr);
         }
         Value::Object(resp)
+    }
+
+    /// Dispatches one Explicit-owned audit & cleanup task inspecting all (or selected)
+    /// dead-upstream blocked nodes in `project_id`, reusing any already-active audit for the same scope.
+    pub fn dispatch_dead_upstream_audit(
+        self: &Arc<Self>,
+        project_id: &str,
+        task_ids: &[String],
+        focus: Option<&str>,
+    ) -> Result<Value, ha_types::KernelError> {
+        let pid = ha_types::canonical_project_id(project_id).to_string();
+        if pid.is_empty() {
+            return Err(ha_types::KernelError::Invalid("projectId 不能为空".into()));
+        }
+        let requested_filter: HashSet<String> = task_ids
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let (targets, dead_upstream_snaps, all_snaps_count, existing_reused) = {
+            let st = self.read_state();
+            let snaps_by_id: HashMap<String, TaskSnapshot> = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && !t.is_design_member()
+                        && !t.is_memory_background()
+                        && !t.is_system_wakeup_or_diagnostic()
+                        && self.task_belongs_to_project(t, &pid)
+                })
+                .map(|t| (t.task_id.clone(), t.clone()))
+                .collect();
+
+            let mut matched: Vec<(TaskSnapshot, EvaluatedUpstreamDeps)> = snaps_by_id
+                .values()
+                .filter_map(|snap| {
+                    if !requested_filter.is_empty() && !requested_filter.contains(&snap.task_id) {
+                        return None;
+                    }
+                    let eval = evaluate_task_upstream_deps(snap, &snaps_by_id, false, false);
+                    if eval.dead_producer {
+                        Some((snap.clone(), eval))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            matched.sort_by(|a, b| a.0.task_id.cmp(&b.0.task_id));
+
+            let mut upstream_ids: Vec<String> = matched
+                .iter()
+                .flat_map(|(_, eval)| eval.dead_dep_ids.iter().cloned())
+                .collect();
+            upstream_ids.sort();
+            upstream_ids.dedup();
+
+            let upstream_snaps: Vec<(String, Option<TaskSnapshot>)> = upstream_ids
+                .into_iter()
+                .map(|uid| {
+                    let found = snaps_by_id
+                        .get(&uid)
+                        .cloned()
+                        .or_else(|| st.tasks.get(&uid).cloned());
+                    (uid, found)
+                })
+                .collect();
+
+            let sorted_ids: Vec<String> = matched.iter().map(|(s, _)| s.task_id.clone()).collect();
+            let scope_marker = format!("dead-upstream-audit:{pid}:{}", sorted_ids.join(","));
+            let existing = if sorted_ids.is_empty() {
+                None
+            } else {
+                st.tasks.values().find(|t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && !t.status.is_terminal()
+                        && self.task_belongs_to_project(t, &pid)
+                        && t.directive.contains(&scope_marker)
+                }).map(|t| t.task_id.clone())
+            };
+            (matched, upstream_snaps, snaps_by_id.len(), existing)
+        };
+
+        if targets.is_empty() {
+            return Err(ha_types::KernelError::Invalid(format!(
+                "项目 `{pid}` 当前不存在需要审计的死上游阻塞任务（已扫描 {all_snaps_count} 个项目任务）。"
+            )));
+        }
+
+        let audited_task_ids: Vec<String> = targets.iter().map(|(s, _)| s.task_id.clone()).collect();
+        let dead_upstream_ids: Vec<String> = dead_upstream_snaps.iter().map(|(id, _)| id.clone()).collect();
+
+        if let Some(existing_tid) = existing_reused {
+            if let Some(existing_proj) = self.get_task(&existing_tid) {
+                return Ok(json!({
+                    "ok": true,
+                    "reused": true,
+                    "projectId": pid,
+                    "auditedCount": audited_task_ids.len(),
+                    "auditedTaskIds": audited_task_ids,
+                    "deadUpstreamIds": dead_upstream_ids,
+                    "task": existing_proj,
+                }));
+            }
+        }
+
+        let scope_marker = format!("dead-upstream-audit:{pid}:{}", audited_task_ids.join(","));
+        let downstream_lines: Vec<String> = targets
+            .iter()
+            .map(|(s, eval)| {
+                let err_info = s
+                    .error
+                    .as_ref()
+                    .map(|e| format!("{}: {}", e.code, e.message))
+                    .unwrap_or_else(|| "无错误记录".into());
+                let bugs = if s.bug_ids.is_empty() {
+                    "无".into()
+                } else {
+                    s.bug_ids.join(", ")
+                };
+                format!(
+                    "- **{}**（`{}`）\n  - 状态：`{:?}` / stage=`{:?}` · parent=`{}` · ticket=`{}` · bugIds=`{}`\n  - 死上游依赖：`{}` · 原因：`{}` · 恢复责任人：`{}`\n  - 错误：`{}`",
+                    s.title,
+                    s.task_id,
+                    s.status,
+                    s.stage,
+                    s.parent_task_id.as_deref().unwrap_or("无"),
+                    s.ticket_id.as_deref().unwrap_or("无"),
+                    bugs,
+                    eval.dead_dep_ids.join(", "),
+                    eval.waiting_reason.as_deref().unwrap_or("上游已终止"),
+                    eval.recovery_owner.as_deref().unwrap_or("未指定"),
+                    err_info,
+                )
+            })
+            .collect();
+
+        let upstream_lines: Vec<String> = dead_upstream_snaps
+            .iter()
+            .map(|(uid, snap_opt)| match snap_opt {
+                Some(u) => {
+                    let sum = u
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("无交付摘要");
+                    let err_info = u
+                        .error
+                        .as_ref()
+                        .map(|e| format!("{}: {}", e.code, e.message))
+                        .unwrap_or_else(|| "无".into());
+                    format!(
+                        "- **{}**（`{}`）：status=`{:?}` / stage=`{:?}` / archived=`{}` · error=`{}` · summary=`{}`",
+                        u.title,
+                        uid,
+                        u.status,
+                        u.stage,
+                        u.archived,
+                        err_info,
+                        sum.chars().take(180).collect::<String>(),
+                    )
+                }
+                None => format!("- `{uid}`：任务记录不存在（已缺失或不可见）"),
+            })
+            .collect();
+
+        let focus_block = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|f| format!("\n\n## 用户补充关注点\n{f}"))
+            .unwrap_or_default();
+
+        let explicit_key = if ha_types::is_global_project(&pid) {
+            DEFAULT_CEO_AGENT_KEY.to_string()
+        } else {
+            ha_types::default_explicit_agent_for_project(&pid)
+        };
+        let cwd = self.find_project_cwd(&pid);
+        let title = format!("[死上游一键审计] 核查并清理 {} 个死上游阻塞任务", audited_task_ids.len());
+        let directive = format!(
+            "[死上游任务一键审计与清理 · `{scope_marker}`]\n\
+你作为项目 `{pid}` 的显式 Agent，请对以下疑似死上游阻塞任务及其终止的上游依赖逐一审计：\n\
+核心目的：核实这些任务是否已被替代、过时、重复或不可恢复；凡确认可直接清理的，立即调用 `task.close` 关掉并填写明确原因。\n\n\
+## 一、待审计的死上游阻塞下游任务（{} 个）\n{}\n\n\
+## 二、涉及的已终止/异常上游依赖（{} 个）\n{}{}\n\n\
+## 三、执行与清理规则\n\
+1. 使用 `swarm.read(taskId=..., includeTranscript=false)` / `swarm.list` 核查每个任务上下文、关联 Bug/Ticket 是否已有更新的替代交付；仅当需要核对代码仓库事实且存在歧义时，才通过 `swarm.spawn(taskKind=\"search\", ...)` 派发并行只读核查。\n\
+2. **可直接清理关闭的节点**：对已过时、重复、被后续任务接替或确认无需恢复的下游/上游未关闭节点，直接调用 `task.close(taskId=\"<tid>\", outcome=\"stopped\"|\"failed\", summary=\"<明确审计与清理原因>\")` 关闭并落盘原因。\n\
+3. **确需保留恢复的节点**：不要误关；保留现场并在结果中写明恢复动作、责任人与后续建议。\n\
+4. 全部审计与清理完成后，对本审计任务自身调用 `task.close(outcome=\"succeeded\", summary=\"...\", userReply=\"...\")`，在 `### 核心结果与证据` 中输出逐条处置表（`taskId | 判定（已关闭清理 / 保留待恢复） | 原因`）。",
+            audited_task_ids.len(),
+            downstream_lines.join("\n"),
+            dead_upstream_ids.len(),
+            upstream_lines.join("\n"),
+            focus_block,
+        );
+
+        let created = self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title,
+                directive,
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key),
+                workspace_cwd: cwd,
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )?;
+        self.broadcast_update(
+            "task.updated",
+            json!({ "projectId": pid, "deadUpstreamAuditTaskId": created.snapshot.task_id }),
+        );
+        Ok(json!({
+            "ok": true,
+            "reused": false,
+            "projectId": pid,
+            "auditedCount": audited_task_ids.len(),
+            "auditedTaskIds": audited_task_ids,
+            "deadUpstreamIds": dead_upstream_ids,
+            "task": created,
+        }))
     }
 }
 

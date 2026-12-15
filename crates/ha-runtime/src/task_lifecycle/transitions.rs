@@ -75,7 +75,8 @@ impl KernelRuntime {
                 .values()
                 .filter(|task| {
                     !task.archived
-                        && task.status == TaskStatus::Queued
+                        && matches!(task.status, TaskStatus::Queued | TaskStatus::Created)
+                        && !Self::is_task_inference_paused_in_state(&st, task)
                         && task.depends_on.iter().any(|dependency| dependency == task_id)
                         && !st.active.contains(&task.task_id)
                         && !st.queue.iter().any(|q| q == &task.task_id)
@@ -258,6 +259,7 @@ impl KernelRuntime {
         let entry = self
             .store
             .append(&self.store.journal_path(task_id), "task.input", inp)?;
+        self.record_task_real_progress(task_id, "task.input", None, &entry.ts, None);
         if mirror_to_chat {
             let mirror_text = raw_user_text
                 .map(str::trim)
@@ -1660,6 +1662,73 @@ mod tests {
             )
             .expect("closed check must succeed");
         assert!(!woke_closed, "closed task must never be woken");
+
+        // `wake_dependency_dependents` must also wake `Created` (not just `Queued`) dependents
+        let upstream = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Upstream".into(),
+                    directive: "work".into(),
+                    project_id: Some("proj-dep".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("proj-dep:implicit".into()),
+                    agent_key: Some("proj-dep:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let downstream = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Created downstream".into(),
+                    directive: "wait".into(),
+                    project_id: Some("proj-dep".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("proj-dep:implicit".into()),
+                    agent_key: Some("proj-dep:implicit".into()),
+                    depends_on: vec![upstream.task_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        assert_eq!(downstream.status, TaskStatus::Created);
+        ha_operators::task_ops::task_close_op(
+            &rt.store,
+            &upstream.task_id,
+            "user",
+            &[ha_types::TaskAuthorityRole::Admin],
+            "succeeded",
+            Some("upstream done"),
+        )
+        .unwrap();
+        let rebuilt_up = rt.store.rebuild_task_snapshot(&upstream.task_id).unwrap();
+        rt.write_state().tasks.insert(upstream.task_id.clone(), rebuilt_up);
+        rt.wake_dependency_dependents(&upstream.task_id).unwrap();
+        let after_dep = rt.get_task(&downstream.task_id).unwrap().snapshot;
+        assert!(
+            matches!(
+                after_dep.status,
+                TaskStatus::Queued | TaskStatus::Running | TaskStatus::Succeeded
+            ),
+            "wake_dependency_dependents must enqueue and schedule Created dependents, got {:?}",
+            after_dep.status
+        );
+        let scheduled_or_done = {
+            let st = rt.read_state();
+            st.queue.iter().any(|q| q == &downstream.task_id)
+                || st.active.contains(&downstream.task_id)
+                || after_dep.status == TaskStatus::Succeeded
+        };
+        assert!(
+            scheduled_or_done,
+            "wake_dependency_dependents must place Created dependent into queue/active or run it"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
