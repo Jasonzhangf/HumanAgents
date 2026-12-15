@@ -276,23 +276,36 @@ impl KernelRuntime {
         );
     }
 
-    /// Single FSM-gated state-transition + persist + SSE broadcast exit for `DesignSession`.
+    /// Single `S8_DESIGN_ADMISSION`-gated state-transition + persist + SSE broadcast exit for `DesignSession`.
+    pub(crate) fn apply_admitted_design_transition(
+        &self,
+        session: &mut DesignSession,
+        op: ha_operators::fsm::DesignOp,
+        has_draft: bool,
+        status_message: String,
+    ) -> Result<ha_types::AdmittedDesignTransition, KernelError> {
+        let admitted =
+            crate::subjects::s8_knowledge_design::admit_design_transition(session, op, has_draft)?;
+        session.status = admitted.to;
+        if admitted.clears_active_holder {
+            session.active_ticket_holder_id = None;
+            session.active_task_id = None;
+        }
+        session.status_message = Some(status_message);
+        session.updated_at = chrono::Utc::now().to_rfc3339();
+        self.persist_and_broadcast_design(session, admitted.event_type);
+        Ok(admitted)
+    }
+
     fn apply_design_session_transition(
         &self,
         session: &mut DesignSession,
         op: ha_operators::fsm::DesignOp,
         has_draft: bool,
         status_message: String,
-        event_type: &str,
+        _event_type: &str,
     ) -> Result<(), KernelError> {
-        let next_status = ha_operators::fsm::evaluate_design_transition(session.status, op, has_draft)
-            .map_err(KernelError::Invalid)?;
-        session.status = next_status;
-        session.active_ticket_holder_id = None;
-        session.active_task_id = None;
-        session.status_message = Some(status_message);
-        session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.persist_and_broadcast_design(session, event_type);
+        let _ = self.apply_admitted_design_transition(session, op, has_draft, status_message)?;
         Ok(())
     }
 
@@ -420,8 +433,8 @@ impl KernelRuntime {
 
     pub fn delete_design_session(&self, design_id: &str) -> Result<(), KernelError> {
         if let Ok(sess) = self.get_design_session(design_id) {
-            if ha_operators::fsm::evaluate_design_transition(
-                sess.status,
+            if crate::subjects::s8_knowledge_design::admit_design_transition(
+                &sess,
                 ha_operators::fsm::DesignOp::Delete,
                 false,
             )
@@ -628,12 +641,12 @@ impl KernelRuntime {
         session.final_design_markdown = Some(latest_draft);
         session.final_design_path = Some(final_path);
         if session.status != DesignSessionStatus::Approved {
-            session.status = ha_operators::fsm::evaluate_design_transition(
-                session.status,
+            let admitted = crate::subjects::s8_knowledge_design::admit_design_transition(
+                &session,
                 ha_operators::fsm::DesignOp::Approve,
                 true,
-            )
-            .map_err(KernelError::Invalid)?;
+            )?;
+            session.status = admitted.to;
         }
         session.active_ticket_holder_id = None;
         session.active_task_id = None;

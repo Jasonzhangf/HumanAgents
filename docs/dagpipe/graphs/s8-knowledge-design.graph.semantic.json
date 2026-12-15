@@ -1,0 +1,10 @@
+{
+  "graph": "s8-knowledge-design",
+  "labels": {
+    "validate_memory_approval_transition": "校验记忆提案身份、人类终审权限与 MemoryApprovalFSM 状态转移合法性",
+    "resolve_memory_settlement_plan": "按作用域路由表与元复盘规则生成记忆结算落盘计划",
+    "persist_memory_settlement_and_prepare_design": "落盘记忆审批结果并准备协同设计会话状态准入请求",
+    "validate_design_scope": "校验协同设计会话标识、路径安全边界与所属项目作用域",
+    "adjudicate_design_transition": "按 DesignFSM 规则裁决协同设计会话状态转移与事件类型"
+  }
+}

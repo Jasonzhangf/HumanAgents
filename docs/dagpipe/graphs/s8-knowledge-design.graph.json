@@ -1,0 +1,82 @@
+{
+  "id": "s8-knowledge-design",
+  "version": "1",
+  "inputs": [
+    { "id": "memory_settlement_request", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "validate_memory_approval_transition",
+      "operator": "humanagent-s8-validate-memory-approval-transition",
+      "operator_version": "1",
+      "inputs": ["memory_settlement_request"],
+      "output": { "id": "validated_memory_settlement", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "resolve_memory_settlement_plan",
+      "operator": "humanagent-s8-resolve-memory-settlement-plan",
+      "operator_version": "1",
+      "inputs": ["validated_memory_settlement"],
+      "output": { "id": "admitted_memory_settlement", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "persist_memory_settlement_and_prepare_design",
+      "operator": "humanagent-s8-persist-memory-settlement-and-prepare-design",
+      "operator_version": "1",
+      "inputs": ["admitted_memory_settlement"],
+      "output": { "id": "design_admission_request", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "validate_design_scope",
+      "operator": "humanagent-s8-validate-design-scope",
+      "operator_version": "1",
+      "inputs": ["design_admission_request"],
+      "output": { "id": "validated_design_scope", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "adjudicate_design_transition",
+      "operator": "humanagent-s8-adjudicate-design-transition",
+      "operator_version": "1",
+      "inputs": ["validated_design_scope"],
+      "output": { "id": "admitted_design_transition", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    {
+      "from": "validate_memory_approval_transition",
+      "to": "resolve_memory_settlement_plan",
+      "arc_id": "validated_memory_settlement"
+    },
+    {
+      "from": "resolve_memory_settlement_plan",
+      "to": "persist_memory_settlement_and_prepare_design",
+      "arc_id": "admitted_memory_settlement"
+    },
+    {
+      "from": "persist_memory_settlement_and_prepare_design",
+      "to": "validate_design_scope",
+      "arc_id": "design_admission_request"
+    },
+    {
+      "from": "validate_design_scope",
+      "to": "adjudicate_design_transition",
+      "arc_id": "validated_design_scope"
+    }
+  ],
+  "outputs": ["admitted_design_transition"]
+}

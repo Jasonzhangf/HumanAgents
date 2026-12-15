@@ -1,9 +1,5 @@
 use super::*;
 use crate::CreateTrustLevel;
-use ha_operators::fsm::{
-    dag_next, MemoryApprovalSettlementBranch, MemoryApprovalSettlementNode,
-    MEMORY_APPROVAL_SETTLEMENT_DAG,
-};
 use ha_operators::memory_lifecycle_op::{
     evaluate_memory_review_verdict, extract_erp_friction_signal_from_entry,
     is_meta_reflection_proposal, lookup_memory_persona_role_policy, lookup_memory_scope_spec,
@@ -719,83 +715,49 @@ impl KernelRuntime {
         true
     }
 
-    /// Settles human approval/rejection of a memory proposal by walking
-    /// `MEMORY_APPROVAL_SETTLEMENT_DAG` via `dag_next`.
+    /// Settles human approval/rejection of a memory proposal via `S8_MEMORY_SETTLEMENT`
+    /// (`subjects::s8_knowledge_design`).
     pub fn resolve_pending_memory(&self, id: &str, approved: bool) -> bool {
-        let mut node = MEMORY_APPROVAL_SETTLEMENT_DAG.entry;
-        let mut entry_opt: Option<MemoryEntry> = None;
-        let mut ok = false;
+        crate::subjects::s8_knowledge_design::settle_memory_via_chip(self, id, approved, true)
+            .is_ok()
+    }
 
-        while node != MEMORY_APPROVAL_SETTLEMENT_DAG.exit {
-            let branch = match node {
-                MemoryApprovalSettlementNode::ValidateApprovalTransition => {
-                    entry_opt = self.list_active_memories(None).into_iter().find(|m| m.id == id);
-                    let valid = entry_opt.as_ref().map_or(true, |entry| {
-                        let op = if approved {
-                            ha_operators::fsm::MemoryApprovalOp::HumanApprove
-                        } else {
-                            ha_operators::fsm::MemoryApprovalOp::HumanReject
-                        };
-                        ha_operators::fsm::evaluate_memory_approval_transition(entry, op, true)
-                            .is_ok()
-                    });
-                    if valid {
-                        MemoryApprovalSettlementBranch::ValidTransition
-                    } else {
-                        ok = false;
-                        MemoryApprovalSettlementBranch::Denied
-                    }
-                }
-                MemoryApprovalSettlementNode::AppendPendingLedgerEvent => {
-                    let path = self.config.data_root.join("memory").join("pending.jsonl");
-                    let mut m = BTreeMap::new();
-                    m.insert("id".into(), Value::String(id.to_string()));
-                    let kind = if approved {
-                        "memory.approved"
-                    } else {
-                        let is_meta = entry_opt.as_ref().is_some_and(|e| {
-                            is_meta_reflection_proposal(None, e.is_meta_reflection, &e.title)
-                        });
-                        if !is_meta {
-                            m.insert("trackReflection".into(), Value::Bool(true));
-                        }
-                        "memory.removed"
-                    };
-                    ok = match self.store.append(&path, kind, m) {
-                        Ok(_) => true,
-                        Err(e) => {
-                            eprintln!(
-                                "[ha-runtime] resolve_pending_memory append failed for {id}: {e}"
-                            );
-                            false
-                        }
-                    };
-                    match entry_opt.as_ref() {
-                        None => MemoryApprovalSettlementBranch::NoMatchingEntry,
-                        Some(e) if e.scope == MemoryTargetScope::ErpSkill => {
-                            MemoryApprovalSettlementBranch::ErpSkillScope
-                        }
-                        Some(_) => MemoryApprovalSettlementBranch::StandardDocScope,
-                    }
-                }
-                MemoryApprovalSettlementNode::SyncErpSkillLedgerAndDocs => {
-                    if let Some(ref entry) = entry_opt {
-                        ok &= self.sync_erp_skill_memory_settlement(entry, approved);
-                    }
-                    MemoryApprovalSettlementBranch::Next
-                }
-                MemoryApprovalSettlementNode::SyncStandardMemoryDoc => {
-                    if let Some(ref entry) = entry_opt {
-                        ok &= self.sync_standard_memory_doc_settlement(entry, approved);
-                    }
-                    MemoryApprovalSettlementBranch::Next
-                }
-                MemoryApprovalSettlementNode::FinalizeMemorySettlement => break,
-            };
-            node = dag_next(&MEMORY_APPROVAL_SETTLEMENT_DAG, node, branch)
-                .unwrap_or(MemoryApprovalSettlementNode::FinalizeMemorySettlement);
+    pub(crate) fn persist_admitted_memory_settlement(
+        &self,
+        admitted: &ha_types::AdmittedMemorySettlement,
+    ) -> bool {
+        let path = self.config.data_root.join("memory").join("pending.jsonl");
+        let mut m = BTreeMap::new();
+        m.insert(
+            "id".into(),
+            Value::String(admitted.memory.memory_id().to_string()),
+        );
+        if admitted.track_reflection {
+            m.insert("trackReflection".into(), Value::Bool(true));
         }
-
+        let mut ok = match self.store.append(&path, admitted.ledger_event_kind, m) {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!(
+                    "[ha-runtime] resolve_pending_memory append failed for {}: {e}",
+                    admitted.memory.memory_id()
+                );
+                false
+            }
+        };
+        match admitted.target {
+            ha_types::MemorySettlementTarget::SkipMissing => {}
+            ha_types::MemorySettlementTarget::ErpSkillLedger => {
+                if let Some(ref entry) = admitted.entry {
+                    ok &= self.sync_erp_skill_memory_settlement(entry, admitted.approved);
+                }
+            }
+            ha_types::MemorySettlementTarget::StandardMemoryDoc => {
+                if let Some(ref entry) = admitted.entry {
+                    ok &= self.sync_standard_memory_doc_settlement(entry, admitted.approved);
+                }
+            }
+        }
         ok
     }
 
