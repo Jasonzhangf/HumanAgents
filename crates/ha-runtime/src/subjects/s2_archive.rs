@@ -59,54 +59,7 @@ pub fn create_bug_via_chip(
         )
         .map_err(KernelError::Invalid)?;
 
-    let alloc_lock = rt.bugs_journal_path().with_extension("alloc.lock");
-    let rec = rt.store.with_path_lock(&alloc_lock, || -> Result<BugRecord, KernelError> {
-        let pid = admitted.project.as_str().to_string();
-        let bug_id = rt.next_bug_id(&pid, &admitted.kind);
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let rec = BugRecord {
-            bug_id,
-            project_id: pid,
-            kind: admitted.kind,
-            title: admitted.title,
-            description: admitted.description,
-            status: BugStatus::Open,
-            severity: Some(admitted.severity),
-            source: source
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("agent")
-                .to_string(),
-            reopen_count: 0,
-            reopened_at: None,
-            discarded: false,
-            tags: tags
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            evidence: evidence
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            linked_ticket_ids: Vec::new(),
-            resolution: None,
-            created_by: admitted.created_by,
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        let obj = serde_json::to_value(&rec)?;
-        let data: BTreeMap<String, Value> = obj
-            .as_object()
-            .cloned()
-            .map(|m| m.into_iter().collect())
-            .unwrap_or_default();
-        rt.store.append(&rt.bugs_journal_path(), "bug.created", data)?;
-        Ok(rec)
-    })?;
-    rt.broadcast_update("bug.created", json!({ "bug": rec }));
-    Ok(rec)
+    rt.allocate_and_append_bug_created(admitted, source, tags, evidence)
 }
 
 /// Adjudicates a Bug/Feature transition/close via `S2_BUG_TRANSITION` (excluding `actor_task_id`
@@ -246,8 +199,7 @@ pub fn dispatch_bug_via_chip(
     actor: &str,
     to_implicit: bool,
 ) -> Result<Value, KernelError> {
-    let lock = rt.bugs_journal_path().with_extension("dispatch.lock");
-    rt.store.with_path_lock(&lock, || -> Result<Value, KernelError> {
+    rt.with_bug_dispatch_lock(|| -> Result<Value, KernelError> {
         let bug = rt
             .get_bug(bug_id)
             .ok_or_else(|| KernelError::Invalid(format!("未找到 Bug：{bug_id}")))?;

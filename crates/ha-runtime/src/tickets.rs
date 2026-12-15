@@ -176,8 +176,44 @@ impl KernelRuntime {
         Ok(())
     }
 
-    pub(crate) fn tickets_journal_path(&self) -> PathBuf {
+    fn tickets_journal_path(&self) -> PathBuf {
         self.config.data_root.join("tickets.jsonl")
+    }
+
+    pub(crate) fn append_ticket_journal_event(
+        &self,
+        event_type: &str,
+        data: BTreeMap<String, Value>,
+    ) -> Result<ha_types::JournalEntry, KernelError> {
+        self.store
+            .append(&self.tickets_journal_path(), event_type, data)
+    }
+
+    pub(crate) fn allocate_and_append_ticket_created(
+        &self,
+        effective_parent_ticket: Option<&str>,
+        from_agent_key: &str,
+        make_record: impl FnOnce(String, String) -> TicketRecord,
+    ) -> Result<TicketRecord, KernelError> {
+        let alloc_lock = self.tickets_journal_path().with_extension("alloc.lock");
+        self.store
+            .with_path_lock(&alloc_lock, || -> Result<TicketRecord, KernelError> {
+                let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let ticket_id = match effective_parent_ticket {
+                    Some(pt) if !pt.trim().is_empty() => self.next_sub_ticket_id(pt),
+                    _ => self.next_root_ticket_id(from_agent_key),
+                };
+                let rec = make_record(ticket_id, now);
+                let obj = serde_json::to_value(&rec)?;
+                let data: BTreeMap<String, Value> = obj
+                    .as_object()
+                    .cloned()
+                    .map(|m| m.into_iter().collect())
+                    .unwrap_or_default();
+                self.store
+                    .append(&self.tickets_journal_path(), "ticket.created", data)?;
+                Ok(rec)
+            })
     }
 
     #[cfg(test)]

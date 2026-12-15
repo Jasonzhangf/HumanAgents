@@ -268,8 +268,7 @@ pub fn create_ticket_via_chip(
                     "updatedBy".into(),
                     Value::String(plan.dispatch.from_agent_key.clone()),
                 );
-                rt.store
-                    .append(&rt.tickets_journal_path(), "ticket.updated", up)?;
+                rt.append_ticket_journal_event("ticket.updated", up)?;
                 existing_tkt.kind = plan.dispatch.kind.clone();
                 rt.broadcast_update(
                     "ticket.updated",
@@ -341,56 +340,41 @@ pub fn create_ticket_via_chip(
                 TicketParentInheritAction::Inherit => inherited_parent_ticket,
                 TicketParentInheritAction::ClearToRoot => None,
             };
-            // Atomic Ticket Allocation & Write-Before-Dispatch Law.
-            let alloc_lock = rt.tickets_journal_path().with_extension("alloc.lock");
-            let rec = rt
-                .store
-                .with_path_lock(&alloc_lock, || -> Result<TicketRecord, KernelError> {
-                    let now =
-                        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                    let ticket_id = match effective_parent_ticket.as_deref() {
-                        Some(pt) if !pt.trim().is_empty() => rt.next_sub_ticket_id(pt),
-                        _ => rt.next_root_ticket_id(&plan.dispatch.from_agent_key),
-                    };
-                    let rec = TicketRecord {
-                        ticket_id,
-                        parent_ticket_id: effective_parent_ticket.clone(),
-                        project_id: plan.dispatch.project.as_str().to_string(),
-                        kind: plan.dispatch.kind.clone(),
-                        title: plan.dispatch.title.clone(),
-                        description: plan.dispatch.description.clone(),
-                        status: TicketStatus::Open,
-                        assignee_agent_key: plan.dispatch.assignee_agent_key.clone(),
-                        from_agent_key: plan.dispatch.from_agent_key.clone(),
-                        from_project_id: if caller_proj.is_empty() {
-                            None
-                        } else {
-                            Some(caller_proj.to_string())
-                        },
-                        from_task_id: from_task_id.map(ToString::to_string),
-                        linked_task_id: None,
-                        remote_origin: remote_origin.clone(),
-                        bug_ids: normalized_bug_ids.clone(),
-                        review_receipts: Vec::new(),
-                        summary: None,
-                        resolution: None,
-                        remote_delivery_outcome: None,
-                        remote_report_idempotency_key: None,
-                        remote_report_summary: None,
-                        remote_delivery_proof: None,
-                        created_at: now.clone(),
-                        updated_at: now,
-                    };
-                    let obj = serde_json::to_value(&rec)?;
-                    let data: BTreeMap<String, Value> = obj
-                        .as_object()
-                        .cloned()
-                        .map(|m| m.into_iter().collect())
-                        .unwrap_or_default();
-                    rt.store
-                        .append(&rt.tickets_journal_path(), "ticket.created", data)?;
-                    Ok(rec)
-                })?;
+            // Atomic Ticket Allocation & Write-Before-Dispatch Law (via sole ledger owner `tickets.rs`).
+            let caller_proj_opt = if caller_proj.is_empty() {
+                None
+            } else {
+                Some(caller_proj.to_string())
+            };
+            let rec = rt.allocate_and_append_ticket_created(
+                effective_parent_ticket.as_deref(),
+                &plan.dispatch.from_agent_key,
+                |ticket_id, now| TicketRecord {
+                    ticket_id,
+                    parent_ticket_id: effective_parent_ticket.clone(),
+                    project_id: plan.dispatch.project.as_str().to_string(),
+                    kind: plan.dispatch.kind.clone(),
+                    title: plan.dispatch.title.clone(),
+                    description: plan.dispatch.description.clone(),
+                    status: TicketStatus::Open,
+                    assignee_agent_key: plan.dispatch.assignee_agent_key.clone(),
+                    from_agent_key: plan.dispatch.from_agent_key.clone(),
+                    from_project_id: caller_proj_opt,
+                    from_task_id: from_task_id.map(ToString::to_string),
+                    linked_task_id: None,
+                    remote_origin: remote_origin.clone(),
+                    bug_ids: normalized_bug_ids.clone(),
+                    review_receipts: Vec::new(),
+                    summary: None,
+                    resolution: None,
+                    remote_delivery_outcome: None,
+                    remote_report_idempotency_key: None,
+                    remote_report_summary: None,
+                    remote_delivery_proof: None,
+                    created_at: now.clone(),
+                    updated_at: now,
+                },
+            )?;
 
             rt.link_bugs_to_ticket_and_advance(
                 &normalized_bug_ids,
@@ -552,9 +536,7 @@ pub fn settle_ticket_via_chip(
         "deliveryOutcome".into(),
         Value::String(admitted.delivery_outcome.as_str().to_string()),
     );
-    let ticket_event = rt
-        .store
-        .append(&rt.tickets_journal_path(), kind, data)?;
+    let ticket_event = rt.append_ticket_journal_event(kind, data)?;
     let updated = rt
         .get_structured_ticket(admitted.ticket.ticket_id())
         .unwrap_or(existing);

@@ -15,7 +15,7 @@ struct AutoDispatchProjectState {
 }
 
 impl KernelRuntime {
-    pub(crate) fn bugs_journal_path(&self) -> PathBuf {
+    fn bugs_journal_path(&self) -> PathBuf {
         self.config.data_root.join("bugs.jsonl")
     }
 
@@ -129,6 +129,74 @@ impl KernelRuntime {
         if let Some(clean) = val.map(str::trim).filter(|s| !s.is_empty()) {
             data.insert(key.into(), Value::String(clean.to_string()));
         }
+    }
+
+    pub(crate) fn allocate_and_append_bug_created(
+        &self,
+        admitted: ha_types::AdmittedBugCreate,
+        source: Option<&str>,
+        tags: Vec<String>,
+        evidence: Vec<String>,
+    ) -> Result<BugRecord, KernelError> {
+        let alloc_lock = self.bugs_journal_path().with_extension("alloc.lock");
+        let rec = self
+            .store
+            .with_path_lock(&alloc_lock, || -> Result<BugRecord, KernelError> {
+                let pid = admitted.project.as_str().to_string();
+                let bug_id = self.next_bug_id(&pid, &admitted.kind);
+                let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let rec = BugRecord {
+                    bug_id,
+                    project_id: pid,
+                    kind: admitted.kind,
+                    title: admitted.title,
+                    description: admitted.description,
+                    status: BugStatus::Open,
+                    severity: Some(admitted.severity),
+                    source: source
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("agent")
+                        .to_string(),
+                    reopen_count: 0,
+                    reopened_at: None,
+                    discarded: false,
+                    tags: tags
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    evidence: evidence
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    linked_ticket_ids: Vec::new(),
+                    resolution: None,
+                    created_by: admitted.created_by,
+                    created_at: now.clone(),
+                    updated_at: now,
+                };
+                let obj = serde_json::to_value(&rec)?;
+                let data: BTreeMap<String, Value> = obj
+                    .as_object()
+                    .cloned()
+                    .map(|m| m.into_iter().collect())
+                    .unwrap_or_default();
+                self.store
+                    .append(&self.bugs_journal_path(), "bug.created", data)?;
+                Ok(rec)
+            })?;
+        self.broadcast_update("bug.created", json!({ "bug": rec }));
+        Ok(rec)
+    }
+
+    pub(crate) fn with_bug_dispatch_lock<T>(
+        &self,
+        f: impl FnOnce() -> Result<T, KernelError>,
+    ) -> Result<T, KernelError> {
+        let lock = self.bugs_journal_path().with_extension("dispatch.lock");
+        self.store.with_path_lock(&lock, f)
     }
 
     pub(crate) fn append_bug_event_and_broadcast(
