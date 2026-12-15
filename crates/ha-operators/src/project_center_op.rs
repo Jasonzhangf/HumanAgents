@@ -4,9 +4,14 @@
 //! mutually-exclusive static table evaluated strictly through `appsdk_table_engine::find_rule`.
 //! Zero filesystem or network IO; zero local fallback matchers.
 
-use ha_types::{DeliveryOutcome, SubagentRole, TaskSnapshot, TaskStage, TaskStatus};
+use ha_types::{
+    is_global_project, project_id_from_agent_key, DeadUpstreamAuditProjection,
+    DeadUpstreamAuditProjectionBody, DeliveryOutcome, DispatchPurposeKind, SubagentRole,
+    TaskSnapshot, TaskStage, TaskStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
 
 fn opt_eq<T: Copy + Eq>(rule: Option<T>, actual: T) -> bool {
     rule.map_or(true, |expected| expected == actual)
@@ -1139,7 +1144,7 @@ pub fn evaluate_hybrid_board_handoff_with_table(
     Ok(row.action)
 }
 
-    pub fn evaluate_hybrid_board_handoff(
+pub fn evaluate_hybrid_board_handoff(
     facts: HybridBoardHandoffFacts,
 ) -> Result<HybridBoardHandoffAction, String> {
     evaluate_hybrid_board_handoff_with_table(facts, HYBRID_BOARD_HANDOFF_TABLE)
@@ -1788,43 +1793,178 @@ pub fn evaluate_graph_socket_state(
     Ok(row.state)
 }
 
-pub const DEAD_UPSTREAM_AUDIT_MARKER_PREFIX: &str = "dead-upstream-audit:";
+/// Returns `true` if a task is still actively waiting on upstream dependencies or failed
+/// specifically due to an unrecoverable/failed upstream producer.
+pub fn downstream_awaits_upstream(s: &ha_types::TaskSnapshot) -> bool {
+    s.stage != Some(TaskStage::Closed)
+        && (!s.status.is_terminal()
+            || (s.status == TaskStatus::Failed
+                && s.error.as_ref().is_some_and(|e| {
+                    matches!(
+                        e.code.as_str(),
+                        "upstream_dependency_unrecoverable_no_producer"
+                            | "upstream_dependency_failed"
+                    )
+                })))
+}
+
+pub fn task_in_project_scope(task: &ha_types::TaskSnapshot, project_id: &str) -> bool {
+    let target = ha_types::canonical_project_id(project_id);
+    if let Some(pid) = task.project_id.as_deref() {
+        return ha_types::canonical_project_id(pid) == target;
+    }
+    let prefix = format!("{target}:");
+    task.agent_key
+        .as_deref()
+        .is_some_and(|k| k.starts_with(&prefix))
+        || task
+            .current_owner
+            .as_deref()
+            .is_some_and(|k| k.starts_with(&prefix))
+}
+
+pub fn wait_reason_label_zh(reason: crate::dag_sched_op::DependencyWaitReason) -> Option<&'static str> {
+    use crate::dag_sched_op::DependencyWaitReason;
+    match reason {
+        DependencyWaitReason::None => None,
+        DependencyWaitReason::AwaitingUpstreamSubmission => Some("等待前置任务提交结果"),
+        DependencyWaitReason::AwaitingManagerAcceptance => Some("等待前置任务通过验收"),
+        DependencyWaitReason::AwaitingVerifiedClosure => Some("等待前置任务完成独立审查并结案"),
+        DependencyWaitReason::UpstreamFailedOrStopped => Some("前置任务已失败或停止，需恢复处理"),
+        DependencyWaitReason::UpstreamTerminalWithoutProducer => {
+            Some("前置任务已结束但无有效产出（无存活生产者）")
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EvaluatedTaskUpstreamDeps {
+    pub has_unsatisfied_dep: bool,
+    pub waiting_reason: Option<String>,
+    pub dead_producer: bool,
+    pub recovery_owner: Option<String>,
+    pub dead_dep_ids: Vec<String>,
+    pub edge_meta: Vec<(String, bool, Option<String>)>,
+}
+
+/// Shared dead-upstream & dependency-edge evaluator consumed by both S11 Graph projection
+/// and S4 `s4_dead_upstream_audit_dispatch`.
+pub fn evaluate_task_upstream_deps_shared(
+    s: &ha_types::TaskSnapshot,
+    snaps_by_id: &std::collections::HashMap<String, ha_types::TaskSnapshot>,
+    has_live_non_reviewer_child: bool,
+    boot_check: bool,
+) -> EvaluatedTaskUpstreamDeps {
+    use crate::dag_sched_op::{
+        evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner,
+        DependencyReadiness,
+    };
+    let awaits_upstream = downstream_awaits_upstream(s);
+    let mut has_unsatisfied_dep = has_live_non_reviewer_child;
+    let mut waiting_reason: Option<String> = None;
+    let mut dead_producer = false;
+    let mut recovery_owner: Option<String> = None;
+    let mut dead_dep_ids = Vec::new();
+    let mut edge_meta = Vec::with_capacity(s.depends_on.len());
+
+    for dep_id in &s.depends_on {
+        let req = s
+            .dependency_requirements
+            .get(dep_id)
+            .copied()
+            .unwrap_or_default();
+        let dep_snap = snaps_by_id.get(dep_id);
+        let plan = evaluate_dependency_wait_edge_in_scope(dep_snap, req, snaps_by_id);
+        match plan {
+            Ok(p) => {
+                let sat = p.readiness == DependencyReadiness::Satisfied;
+                let reason_str = wait_reason_label_zh(p.wait_reason).map(ToString::to_string);
+                edge_meta.push((dep_id.clone(), sat, reason_str.clone()));
+                if awaits_upstream {
+                    if !sat {
+                        has_unsatisfied_dep = true;
+                        if waiting_reason.is_none() {
+                            waiting_reason = reason_str;
+                        }
+                    }
+                    if p.requires_explicit_failure_recovery {
+                        dead_producer = true;
+                        dead_dep_ids.push(dep_id.clone());
+                        if recovery_owner.is_none() {
+                            if let Ok((_, owner)) =
+                                resolve_dependency_recovery_owner(dep_snap, s)
+                            {
+                                recovery_owner = Some(owner);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                let msg = if boot_check {
+                    "依赖状态异常".to_owned()
+                } else {
+                    format!("依赖状态异常：{err}")
+                };
+                edge_meta.push((dep_id.clone(), false, Some(msg.clone())));
+                if awaits_upstream {
+                    has_unsatisfied_dep = true;
+                    dead_producer = true;
+                    dead_dep_ids.push(dep_id.clone());
+                    if waiting_reason.is_none() {
+                        waiting_reason = Some(msg);
+                    }
+                }
+            }
+        }
+    }
+
+    EvaluatedTaskUpstreamDeps {
+        has_unsatisfied_dep,
+        waiting_reason,
+        dead_producer,
+        recovery_owner,
+        dead_dep_ids,
+        edge_meta,
+    }
+}
+
 pub const DEAD_UPSTREAM_CLEANUP_MARKER_PREFIX: &str = "dead-upstream-cleanup:";
-
-pub fn format_dead_upstream_audit_marker(project_id: &str, sorted_task_ids: &[String]) -> String {
-    format!(
-        "{DEAD_UPSTREAM_AUDIT_MARKER_PREFIX}{}:{}",
-        project_id.trim(),
-        sorted_task_ids.join(",")
-    )
-}
-
-pub fn parse_dead_upstream_audit_marker(directive: &str) -> Option<(String, Vec<String>)> {
-    let idx = directive.find(DEAD_UPSTREAM_AUDIT_MARKER_PREFIX)?;
-    let rest = &directive[idx + DEAD_UPSTREAM_AUDIT_MARKER_PREFIX.len()..];
-    let end = rest
-        .find(|c: char| matches!(c, '`' | ']' | '\n' | '\r' | ' ' | '\t' | ')'))
-        .unwrap_or(rest.len());
-    let token = rest[..end].trim();
-    let (pid, csv) = token.split_once(':')?;
-    let pid = pid.trim();
-    if pid.is_empty() {
-        return None;
-    }
-    let ids: Vec<String> = csv
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect();
-    if ids.is_empty() {
-        return None;
-    }
-    Some((pid.to_string(), ids))
-}
 
 pub fn format_dead_upstream_cleanup_event_id(audit_task_id: &str) -> String {
     format!("{DEAD_UPSTREAM_CLEANUP_MARKER_PREFIX}{}", audit_task_id.trim())
+}
+
+/// Shared summary extraction helper for dead-upstream Stage-1 audit and Stage-2 cleanup tasks.
+pub fn summarize_dead_upstream_task_text(
+    snap: &ha_types::TaskSnapshot,
+    prefer_compressed_result: bool,
+    max_chars: usize,
+) -> String {
+    let raw = if prefer_compressed_result {
+        snap.checkpoint
+            .as_ref()
+            .and_then(|c| c.compressed.as_ref())
+            .and_then(|cc| cc.result.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    }
+    .or_else(|| {
+        snap.checkpoint
+            .as_ref()
+            .map(|c| c.summary.trim())
+            .filter(|s| !s.is_empty())
+    })
+    .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.trim()))
+    .unwrap_or("");
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() > max_chars {
+        format!("{}…", chars[..max_chars].iter().collect::<String>())
+    } else {
+        raw.to_string()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1868,6 +2008,8 @@ pub struct DeadUpstreamAuditPhaseDecision {
     pub label: &'static str,
     pub badge_cls: &'static str,
     pub cta_label: &'static str,
+    pub step1_cls: &'static str,
+    pub step2_cls: &'static str,
     pub is_live: bool,
 }
 
@@ -1880,6 +2022,9 @@ pub struct DeadUpstreamAuditPhaseRule {
     pub cleanup_live: Option<bool>,
     pub cleanup_succeeded: Option<bool>,
     pub cleanup_failed: Option<bool>,
+    pub condition: &'static str,
+    pub action: &'static str,
+    pub rationale: &'static str,
     pub decision: DeadUpstreamAuditPhaseDecision,
 }
 
@@ -1893,11 +2038,16 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
         cleanup_live: None,
         cleanup_succeeded: None,
         cleanup_failed: None,
+        condition: "!has_audit",
+        action: "Idle",
+        rationale: "尚未派发死上游深度审计任务",
         decision: DeadUpstreamAuditPhaseDecision {
             phase: DeadUpstreamAuditUiPhase::Idle,
             label: "未发起审计",
             badge_cls: "pc-biz-idle",
             cta_label: "一键派发深度审计并清理死上游",
+            step1_cls: "",
+            step2_cls: "",
             is_live: false,
         },
     },
@@ -1909,11 +2059,16 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
         cleanup_live: None,
         cleanup_succeeded: None,
         cleanup_failed: None,
+        condition: "has_audit && audit_live && audit_running",
+        action: "AuditRunning",
+        rationale: "深度审计 Auditor 正在只读核查死上游阻塞节点",
         decision: DeadUpstreamAuditPhaseDecision {
             phase: DeadUpstreamAuditUiPhase::AuditRunning,
             label: "深度审计中",
             badge_cls: "pc-biz-executing",
             cta_label: "深度审计 Auditor 运行中 · 查看进度",
+            step1_cls: "is-active",
+            step2_cls: "",
             is_live: true,
         },
     },
@@ -1925,11 +2080,16 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
         cleanup_live: None,
         cleanup_succeeded: None,
         cleanup_failed: None,
+        condition: "has_audit && audit_live && !audit_running",
+        action: "AuditQueued",
+        rationale: "深度审计 Auditor 任务已入队或暂停待运行",
         decision: DeadUpstreamAuditPhaseDecision {
             phase: DeadUpstreamAuditUiPhase::AuditQueued,
             label: "审计排队中",
             badge_cls: "pc-biz-waiting",
             cta_label: "深度审计 Auditor 排队中 · 查看进度",
+            step1_cls: "is-active",
+            step2_cls: "",
             is_live: true,
         },
     },
@@ -1941,11 +2101,16 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
         cleanup_live: Some(true),
         cleanup_succeeded: None,
         cleanup_failed: None,
+        condition: "has_audit && !audit_live && audit_succeeded && cleanup_live",
+        action: "CleanupRunning",
+        rationale: "Auditor 只读核查已通过，显式 Agent 正在执行二阶段清理",
         decision: DeadUpstreamAuditPhaseDecision {
             phase: DeadUpstreamAuditUiPhase::CleanupRunning,
             label: "执行清理中",
             badge_cls: "pc-biz-executing",
             cta_label: "显式 Agent 清理中 · 查看进度",
+            step1_cls: "is-done",
+            step2_cls: "is-active",
             is_live: true,
         },
     },
@@ -1957,11 +2122,16 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
         cleanup_live: Some(false),
         cleanup_succeeded: Some(true),
         cleanup_failed: Some(false),
+        condition: "has_audit && !audit_live && audit_succeeded && !cleanup_live && cleanup_succeeded",
+        action: "CompletedCleanup",
+        rationale: "深度审计与二阶段显式清理均已成功完成",
         decision: DeadUpstreamAuditPhaseDecision {
             phase: DeadUpstreamAuditUiPhase::Completed,
             label: "清理已完成",
             badge_cls: "pc-biz-completed",
             cta_label: "重新审计死上游",
+            step1_cls: "is-done",
+            step2_cls: "is-done",
             is_live: false,
         },
     },
@@ -1973,11 +2143,16 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
         cleanup_live: Some(false),
         cleanup_succeeded: Some(false),
         cleanup_failed: Some(false),
+        condition: "has_audit && !audit_live && audit_succeeded && !cleanup_live && !cleanup_succeeded && !cleanup_failed",
+        action: "CompletedAuditOnly",
+        rationale: "深度审计已完成，当前无待执行的清理子任务",
         decision: DeadUpstreamAuditPhaseDecision {
             phase: DeadUpstreamAuditUiPhase::Completed,
             label: "审计已完成",
             badge_cls: "pc-biz-completed",
             cta_label: "重新审计死上游",
+            step1_cls: "is-done",
+            step2_cls: "",
             is_live: false,
         },
     },
@@ -1989,11 +2164,16 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
         cleanup_live: Some(false),
         cleanup_succeeded: None,
         cleanup_failed: Some(true),
+        condition: "has_audit && !audit_live && audit_succeeded && !cleanup_live && cleanup_failed",
+        action: "FailedCleanup",
+        rationale: "一阶段审计已完成，但二阶段显式清理任务失败或被中止",
         decision: DeadUpstreamAuditPhaseDecision {
             phase: DeadUpstreamAuditUiPhase::Failed,
             label: "清理失败/中止",
             badge_cls: "pc-biz-failed",
             cta_label: "重新发起深度审计并清理",
+            step1_cls: "is-done",
+            step2_cls: "is-failed",
             is_live: false,
         },
     },
@@ -2005,11 +2185,16 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
         cleanup_live: None,
         cleanup_succeeded: None,
         cleanup_failed: None,
+        condition: "has_audit && !audit_live && !audit_succeeded",
+        action: "FailedAudit",
+        rationale: "一阶段深度审计失败或被停止",
         decision: DeadUpstreamAuditPhaseDecision {
             phase: DeadUpstreamAuditUiPhase::Failed,
             label: "审计已中止",
             badge_cls: "pc-biz-failed",
             cta_label: "重新发起深度审计",
+            step1_cls: "is-failed",
+            step2_cls: "",
             is_live: false,
         },
     },
@@ -2030,6 +2215,200 @@ pub fn evaluate_dead_upstream_audit_phase(
     .map_err(|code| format!("DEAD_UPSTREAM_AUDIT_PHASE_TABLE conflict: {code}"))?
     .ok_or_else(|| format!("DEAD_UPSTREAM_AUDIT_PHASE_TABLE missing rule for {:?}", facts))?;
     Ok(row.decision)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadUpstreamCleanupHandoffAction {
+    SkipNotEligible,
+    SkipAlreadyHandedOff,
+    HandoffToProjectExplicit,
+    HandoffToGlobalCeo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeadUpstreamCleanupHandoffFacts {
+    pub audit_succeeded: bool,
+    pub is_dead_upstream_audit_purpose: bool,
+    pub already_handed_off: bool,
+    pub is_global_project: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeadUpstreamCleanupHandoffRule {
+    pub audit_succeeded: Option<bool>,
+    pub is_dead_upstream_audit_purpose: Option<bool>,
+    pub already_handed_off: Option<bool>,
+    pub is_global_project: Option<bool>,
+    pub condition: &'static str,
+    pub action: DeadUpstreamCleanupHandoffAction,
+    pub rationale: &'static str,
+}
+
+// @table:decisions object=DeadUpstreamCleanupHandoff module=project_center_op
+pub const DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE: &[DeadUpstreamCleanupHandoffRule] = &[
+    DeadUpstreamCleanupHandoffRule {
+        audit_succeeded: Some(false),
+        is_dead_upstream_audit_purpose: None,
+        already_handed_off: None,
+        is_global_project: None,
+        condition: "!audit_succeeded",
+        action: DeadUpstreamCleanupHandoffAction::SkipNotEligible,
+        rationale: "未以 Succeeded 结案的审计任务严禁触发二阶段清理移交",
+    },
+    DeadUpstreamCleanupHandoffRule {
+        audit_succeeded: Some(true),
+        is_dead_upstream_audit_purpose: Some(false),
+        already_handed_off: None,
+        is_global_project: None,
+        condition: "audit_succeeded && !is_dead_upstream_audit_purpose",
+        action: DeadUpstreamCleanupHandoffAction::SkipNotEligible,
+        rationale: "非 DeadUpstreamAudit 目的任务不走死上游二阶段清理移交",
+    },
+    DeadUpstreamCleanupHandoffRule {
+        audit_succeeded: Some(true),
+        is_dead_upstream_audit_purpose: Some(true),
+        already_handed_off: Some(true),
+        is_global_project: None,
+        condition: "audit_succeeded && is_dead_upstream_audit_purpose && already_handed_off",
+        action: DeadUpstreamCleanupHandoffAction::SkipAlreadyHandedOff,
+        rationale: "同一死上游审计只允许创建一次二阶段清理任务（幂等门禁）",
+    },
+    DeadUpstreamCleanupHandoffRule {
+        audit_succeeded: Some(true),
+        is_dead_upstream_audit_purpose: Some(true),
+        already_handed_off: Some(false),
+        is_global_project: Some(true),
+        condition: "audit_succeeded && is_dead_upstream_audit_purpose && !already_handed_off && is_global_project",
+        action: DeadUpstreamCleanupHandoffAction::HandoffToGlobalCeo,
+        rationale: "全局项目死上游审计通过后移交 global:ceo 执行 task.close 清理",
+    },
+    DeadUpstreamCleanupHandoffRule {
+        audit_succeeded: Some(true),
+        is_dead_upstream_audit_purpose: Some(true),
+        already_handed_off: Some(false),
+        is_global_project: Some(false),
+        condition: "audit_succeeded && is_dead_upstream_audit_purpose && !already_handed_off && !is_global_project",
+        action: DeadUpstreamCleanupHandoffAction::HandoffToProjectExplicit,
+        rationale: "普通项目死上游审计通过后移交 <project>:explicit 执行 task.close 清理",
+    },
+];
+
+pub fn evaluate_dead_upstream_cleanup_handoff(
+    facts: DeadUpstreamCleanupHandoffFacts,
+) -> Result<DeadUpstreamCleanupHandoffAction, String> {
+    let row = appsdk_table_engine::find_rule(DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE, |r| {
+        opt_eq(r.audit_succeeded, facts.audit_succeeded)
+            && opt_eq(
+                r.is_dead_upstream_audit_purpose,
+                facts.is_dead_upstream_audit_purpose,
+            )
+            && opt_eq(r.already_handed_off, facts.already_handed_off)
+            && opt_eq(r.is_global_project, facts.is_global_project)
+    })
+    .map_err(|code| format!("DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE conflict: {code}"))?
+    .ok_or_else(|| {
+        format!(
+            "DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE missing rule for {:?}",
+            facts
+        )
+    })?;
+    Ok(row.action)
+}
+
+/// Finds the newest Stage-2 cleanup task for `audit_task_id` via typed `DispatchPurpose`
+/// or durable `consumed_delivery_ids` (zero directive string scanning).
+pub fn find_cleanup_task_for_dead_audit<'a>(
+    tasks: &'a HashMap<String, TaskSnapshot>,
+    audit_task_id: &str,
+) -> Option<&'a TaskSnapshot> {
+    let cleanup_event_id = format_dead_upstream_cleanup_event_id(audit_task_id);
+    tasks
+        .values()
+        .filter(|t| {
+            !t.archived
+                && (t.dispatch_purpose.as_ref().is_some_and(|dp| {
+                    dp.kind == DispatchPurposeKind::DeadUpstreamCleanup
+                        && dp.source_task_id.as_deref() == Some(audit_task_id)
+                }) || t.consumed_delivery_ids.iter().any(|x| x == &cleanup_event_id))
+        })
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+}
+
+/// Shared pure single-entry projection builder consumed by both
+/// `S11_DEAD_UPSTREAM_AUDIT_PROJECTION` and `S4_DEAD_UPSTREAM_AUDIT_DISPATCH` (`ReuseExisting`).
+pub fn project_dead_upstream_audit_entry(
+    audit_snap: &TaskSnapshot,
+    cleanup_snap: Option<&TaskSnapshot>,
+    active_ids: &HashSet<String>,
+    covered_task_ids: &[String],
+) -> Result<DeadUpstreamAuditProjection, String> {
+    let audit_live =
+        audit_snap.stage != Some(TaskStage::Closed) && !audit_snap.status.is_terminal();
+    let audit_running = audit_live
+        && (active_ids.contains(&audit_snap.task_id) || audit_snap.status == TaskStatus::Running);
+    let audit_succeeded = !audit_live && audit_snap.status == TaskStatus::Succeeded;
+    let cleanup_live = cleanup_snap
+        .is_some_and(|c| c.stage != Some(TaskStage::Closed) && !c.status.is_terminal());
+    let cleanup_succeeded =
+        cleanup_snap.is_some_and(|c| !cleanup_live && c.status == TaskStatus::Succeeded);
+    let cleanup_failed = cleanup_snap
+        .is_some_and(|c| !cleanup_live && matches!(c.status, TaskStatus::Failed | TaskStatus::Stopped));
+
+    let dec = evaluate_dead_upstream_audit_phase(DeadUpstreamAuditPhaseFacts {
+        has_audit: true,
+        audit_live,
+        audit_running,
+        audit_succeeded,
+        cleanup_live,
+        cleanup_succeeded,
+        cleanup_failed,
+    })?;
+
+    let audit_agent_key = audit_snap
+        .agent_key
+        .as_deref()
+        .or(audit_snap.current_owner.as_deref())
+        .unwrap_or("")
+        .to_string();
+    let cleanup_agent_key = cleanup_snap.and_then(|c| {
+        c.agent_key
+            .as_deref()
+            .or(c.current_owner.as_deref())
+            .map(ToString::to_string)
+    });
+    let cleanup_owner_label = cleanup_agent_key.as_deref().map(|key| {
+        if is_global_project(project_id_from_agent_key(key)) {
+            "总控 CEO"
+        } else {
+            "显式 Agent"
+        }
+    });
+
+    Ok(DeadUpstreamAuditProjection::new(
+        DeadUpstreamAuditProjectionBody {
+            audit_task_id: audit_snap.task_id.clone(),
+            audit_agent_key,
+            audit_owner_label: "深度审计 Auditor",
+            audit_status: audit_snap.status,
+            audit_summary: summarize_dead_upstream_task_text(audit_snap, false, 320),
+            phase: dec.phase.as_str(),
+            phase_label: dec.label,
+            badge_cls: dec.badge_cls,
+            cta_label: dec.cta_label,
+            step1_cls: dec.step1_cls,
+            step2_cls: dec.step2_cls,
+            is_live: dec.is_live,
+            covered_dead_task_ids: covered_task_ids.to_vec(),
+            cleanup_task_id: cleanup_snap.map(|c| c.task_id.clone()),
+            cleanup_agent_key,
+            cleanup_owner_label,
+            cleanup_status: cleanup_snap.map(|c| c.status),
+            cleanup_summary: cleanup_snap.map(|c| summarize_dead_upstream_task_text(c, false, 320)),
+            updated_at: cleanup_snap
+                .map(|c| c.updated_at.clone())
+                .unwrap_or_else(|| audit_snap.updated_at.clone()),
+        },
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -3201,16 +3580,19 @@ mod tests {
         );
         assert!(!cyclic.node_ids.is_empty());
 
-        let ids = vec!["task-b".to_string(), "task-a".to_string()];
-        let marker = format_dead_upstream_audit_marker("proj-787818a8", &ids);
-        let directive = format!("[死上游一键深度审计 · `{marker}`]\n请审计。");
-        let parsed = parse_dead_upstream_audit_marker(&directive).expect("marker should parse");
-        assert_eq!(parsed.0, "proj-787818a8");
-        assert_eq!(parsed.1, ids);
         assert_eq!(
             format_dead_upstream_cleanup_event_id("audit-12345678"),
             "dead-upstream-cleanup:audit-12345678"
         );
+        for rule in DEAD_UPSTREAM_AUDIT_PHASE_TABLE {
+            assert!(!rule.condition.is_empty());
+            assert!(!rule.action.is_empty());
+            assert!(!rule.rationale.is_empty());
+        }
+        for rule in DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE {
+            assert!(!rule.condition.is_empty());
+            assert!(!rule.rationale.is_empty());
+        }
 
         for has_audit in [false, true] {
             for audit_live in [false, true] {
@@ -3235,9 +3617,31 @@ mod tests {
                                     assert!(!dec.badge_cls.is_empty());
                                     assert!(!dec.cta_label.is_empty());
                                     assert!(!dec.phase.as_str().is_empty());
+                                    assert!(
+                                        matches!(dec.step1_cls, "" | "is-active" | "is-done" | "is-failed")
+                                            && matches!(dec.step2_cls, "" | "is-active" | "is-done" | "is-failed")
+                                    );
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        for audit_succeeded in [false, true] {
+            for is_dead_upstream_audit_purpose in [false, true] {
+                for already_handed_off in [false, true] {
+                    for is_global_project in [false, true] {
+                        let _ = evaluate_dead_upstream_cleanup_handoff(
+                            DeadUpstreamCleanupHandoffFacts {
+                                audit_succeeded,
+                                is_dead_upstream_audit_purpose,
+                                already_handed_off,
+                                is_global_project,
+                            },
+                        )
+                        .expect("DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE must be total and unique");
                     }
                 }
             }

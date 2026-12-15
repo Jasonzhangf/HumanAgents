@@ -196,6 +196,7 @@ impl KernelRuntime {
                     kind: ha_types::DispatchPurposeKind::MemoryReconcile,
                     source_task_id: None,
                     target_id: Some(format!("{run_id}:{scope_tag}")),
+                    scope_ids: Vec::new(),
                 }),
                 subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),

@@ -204,6 +204,7 @@ impl KernelRuntime {
                         kind: ha_types::DispatchPurposeKind::WakeupRelay,
                         source_task_id: None,
                         target_id: Some(reason.to_string()),
+                        scope_ids: Vec::new(),
                     }),
                     task_category: Some(ha_types::TaskCategory::WakeupRelay),
                     ..Default::default()
@@ -235,6 +236,7 @@ impl KernelRuntime {
                     kind: ha_types::DispatchPurposeKind::WakeupRelay,
                     source_task_id: None,
                     target_id: Some(reason.to_string()),
+                    scope_ids: Vec::new(),
                 }),
                 task_category: Some(ha_types::TaskCategory::WakeupRelay),
                 ..Default::default()

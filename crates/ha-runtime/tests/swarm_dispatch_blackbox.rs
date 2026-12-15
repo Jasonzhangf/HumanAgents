@@ -1190,6 +1190,7 @@ async fn sample_13_cross_project_explicit_isolation_idle_rewake_and_single_colla
             kind: DispatchPurposeKind::WakeupRelay,
             source_task_id: Some(b_main_tid.clone()),
             target_id: Some(b_tickets[0].ticket_id.clone()),
+            scope_ids: Vec::new(),
         }),
         delivery_event_id: Some(format!("ev:ticket_wakeup:{}:{}:seq-1", b_explicit, b_tickets[0].ticket_id)),
         ..Default::default()
@@ -1938,6 +1939,7 @@ async fn remediation_3_same_collab_event_redelivered_across_long_window_and_rest
             kind: DispatchPurposeKind::WakeupRelay,
             source_task_id: Some("task-remote-9001".into()),
             target_id: Some("tkt-9001".into()),
+            scope_ids: Vec::new(),
         }),
         delivery_event_id: Some("ev:ticket_wakeup:proj-remote:tkt-9001:seq-1".into()),
         ..Default::default()
@@ -3187,6 +3189,7 @@ async fn round3_3_concurrent_same_delivery_event_id_consumed_strictly_once_and_c
                         kind: DispatchPurposeKind::WakeupRelay,
                         source_task_id: Some(imp_tid_c),
                         target_id: Some("tkt-777".into()),
+                        scope_ids: Vec::new(),
                     }),
                     delivery_event_id: Some("ev:ticket_wakeup:imp:tkt-777:seq-3".into()),
                     ..Default::default()
@@ -3337,6 +3340,7 @@ async fn round3_4_wakeup_relay_allows_multi_round_reopen_handoffs_via_producer_e
             kind: DispatchPurposeKind::WakeupRelay,
             source_task_id: Some(imp_tid.clone()),
             target_id: Some("tkt-reopen-88".into()),
+            scope_ids: Vec::new(),
         }),
         delivery_event_id: ev_id.map(ToString::to_string),
         ..Default::default()

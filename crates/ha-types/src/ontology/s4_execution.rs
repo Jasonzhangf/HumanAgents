@@ -3,8 +3,9 @@
 //! Covers Task create admission, wakeup routing, and mutation planning without
 //! ceremony DTO wrappers.
 
-use super::{non_empty, ProjectScopeId};
-use crate::{TaskKind, TaskStatus};
+use super::{non_empty, DeadUpstreamAuditProjection, ProjectScopeId};
+use crate::{DispatchPurpose, TaskKind, TaskSnapshot, TaskStatus};
+use std::collections::{HashMap, HashSet};
 
 /// Reference to one persisted execution `Task` inside an optional project scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -110,4 +111,91 @@ pub struct AdmittedTaskMutation {
     pub unarchive_before_patch: bool,
     pub reopen_before_patch: bool,
     pub edited_in_queue: bool,
+}
+
+/// Cold read-only runtime state and prompt template injected into `S4_DEAD_UPSTREAM_AUDIT_DISPATCH` via `&Context`.
+pub struct DeadUpstreamAuditDispatchContext<'a> {
+    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub active_ids: &'a HashSet<String>,
+    pub audit_prompt_template: &'static str,
+}
+
+/// Hot input request for `S4_DEAD_UPSTREAM_AUDIT_DISPATCH`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadUpstreamAuditDispatchRequest {
+    pub project_id: String,
+    pub requested_task_ids: Vec<String>,
+    pub focus: Option<String>,
+}
+
+/// Boxed plan emitted when `S4_DEAD_UPSTREAM_AUDIT_DISPATCH` reuses an existing live audit task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReusedDeadUpstreamAuditPlan {
+    pub existing_task_id: String,
+    pub audited_task_ids: Vec<String>,
+    pub dead_upstream_ids: Vec<String>,
+    pub projection: DeadUpstreamAuditProjection,
+}
+
+/// Boxed plan emitted when `S4_DEAD_UPSTREAM_AUDIT_DISPATCH` spawns a fresh audit task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnDeadUpstreamAuditPlan {
+    pub project_id: String,
+    pub auditor_key: String,
+    pub title: String,
+    pub directive: String,
+    pub dispatch_purpose: DispatchPurpose,
+    pub audited_task_ids: Vec<String>,
+    pub dead_upstream_ids: Vec<String>,
+}
+
+/// Typed admission plan emitted by `S4_DEAD_UPSTREAM_AUDIT_DISPATCH` (`<= 128B` boxed variants).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmittedDeadUpstreamAuditDispatch {
+    ReuseExisting(Box<ReusedDeadUpstreamAuditPlan>),
+    SpawnAudit(Box<SpawnDeadUpstreamAuditPlan>),
+}
+
+/// Cold read-only runtime state and prompt template injected into `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF` via `&Context`.
+pub struct DeadUpstreamCleanupHandoffContext<'a> {
+    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub cleanup_prompt_template: &'static str,
+}
+
+/// Hot input request for `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadUpstreamCleanupHandoffRequest {
+    pub audit_task_id: String,
+}
+
+/// Boxed handoff plan emitted by `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF` when stage-2 cleanup should spawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadUpstreamCleanupPlan {
+    pub project_id: String,
+    pub target_agent_key: String,
+    pub title: String,
+    pub directive: String,
+    pub delivery_event_id: String,
+    pub dispatch_purpose: DispatchPurpose,
+    pub audit_task_id: String,
+}
+
+/// Typed admission plan emitted by `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF` (`<= 128B` boxed variant).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmittedDeadUpstreamCleanupHandoff {
+    Skip { reason: &'static str },
+    DispatchCleanup(Box<DeadUpstreamCleanupPlan>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dead_upstream_hot_ports_are_compact() {
+        assert!(std::mem::size_of::<DeadUpstreamAuditDispatchRequest>() <= 128);
+        assert!(std::mem::size_of::<AdmittedDeadUpstreamAuditDispatch>() <= 128);
+        assert!(std::mem::size_of::<DeadUpstreamCleanupHandoffRequest>() <= 128);
+        assert!(std::mem::size_of::<AdmittedDeadUpstreamCleanupHandoff>() <= 128);
+    }
 }

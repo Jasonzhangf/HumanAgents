@@ -13,16 +13,19 @@ use ha_operators::review_op::{
     ReviewReceiptGateScope, ReviewReceiptGateScopeFacts, ReviewReportFileFact,
 };
 use ha_operators::subjects::s4_execution::{
-    s4_task_close_turn, s4_task_create_admission, s4_task_mutation, s4_task_wakeup,
-    BoundTicketFacts, TaskCreateAdmissionRequest, TaskMutationRequest, TaskWakeupRequest,
+    s4_dead_upstream_audit_dispatch, s4_dead_upstream_cleanup_handoff, s4_task_close_turn,
+    s4_task_create_admission, s4_task_mutation, s4_task_wakeup, BoundTicketFacts,
+    TaskCreateAdmissionRequest, TaskMutationRequest, TaskWakeupRequest,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    AdmittedCloseTurn, AdmittedTaskCreate, CloseTurnContext, CloseTurnDelegatedChildrenFact,
-    CloseTurnDeliveryFacts, CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest,
-    CloseTurnReviewReportEvent, ConsoleAgentRole, DeliveryOutcome, KernelError,
-    ReviewAcceptanceFailureKind, SubagentRole, TaskCreateTrust, TaskMutationMode, TaskSnapshot,
-    TaskStage, TaskStatus,
+    AdmittedCloseTurn, AdmittedDeadUpstreamAuditDispatch, AdmittedDeadUpstreamCleanupHandoff,
+    AdmittedTaskCreate, CloseTurnContext, CloseTurnDelegatedChildrenFact, CloseTurnDeliveryFacts,
+    CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest, CloseTurnReviewReportEvent,
+    ConsoleAgentRole, DeadUpstreamAuditDispatchContext, DeadUpstreamAuditDispatchRequest,
+    DeadUpstreamCleanupHandoffContext, DeadUpstreamCleanupHandoffRequest, DeliveryOutcome,
+    KernelError, ReviewAcceptanceFailureKind, SubagentRole, TaskCreateTrust, TaskMutationMode,
+    TaskSnapshot, TaskStage, TaskStatus,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
@@ -942,4 +945,47 @@ pub fn admit_turn_end_via_chip(
     s4_task_close_turn()
         .run(&ctx, req)
         .map_err(KernelError::Invalid)?
+}
+
+/// Evaluates & plans a dead-upstream read-only audit dispatch via `S4_DEAD_UPSTREAM_AUDIT_DISPATCH`.
+pub fn admit_dead_upstream_audit_dispatch(
+    rt: &Arc<KernelRuntime>,
+    project_id: &str,
+    requested_task_ids: &[String],
+    focus: Option<&str>,
+) -> Result<AdmittedDeadUpstreamAuditDispatch, KernelError> {
+    let st = rt.read_state();
+    let ctx = DeadUpstreamAuditDispatchContext {
+        tasks: &st.tasks,
+        active_ids: &st.active,
+        audit_prompt_template: ha_config::DEAD_UPSTREAM_AUDIT_PROMPT_TEMPLATE,
+    };
+    let req = DeadUpstreamAuditDispatchRequest {
+        project_id: project_id.to_string(),
+        requested_task_ids: requested_task_ids.to_vec(),
+        focus: focus.map(ToString::to_string),
+    };
+    let res = s4_dead_upstream_audit_dispatch()
+        .run(&ctx, req)
+        .map_err(KernelError::Invalid);
+    res
+}
+
+/// Evaluates & plans Stage-2 Explicit/CEO dead-upstream cleanup handoff via `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF`.
+pub fn admit_dead_upstream_cleanup_handoff(
+    rt: &Arc<KernelRuntime>,
+    audit_task_id: &str,
+) -> Result<AdmittedDeadUpstreamCleanupHandoff, KernelError> {
+    let st = rt.read_state();
+    let ctx = DeadUpstreamCleanupHandoffContext {
+        tasks: &st.tasks,
+        cleanup_prompt_template: ha_config::DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE,
+    };
+    let req = DeadUpstreamCleanupHandoffRequest {
+        audit_task_id: audit_task_id.to_string(),
+    };
+    let res = s4_dead_upstream_cleanup_handoff()
+        .run(&ctx, req)
+        .map_err(KernelError::Invalid);
+    res
 }

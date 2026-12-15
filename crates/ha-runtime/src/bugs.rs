@@ -609,6 +609,7 @@ impl KernelRuntime {
         ticket_id: Option<String>,
         workspace_cwd: Option<String>,
         agent_key: String,
+        dispatch_purpose: Option<ha_types::DispatchPurpose>,
     ) -> Result<crate::ProjectedTask, KernelError> {
         self.create_task(
             ha_operators::task_ops::TaskCreateInput {
@@ -625,6 +626,7 @@ impl KernelRuntime {
                 subagent_role: Some(ha_types::SubagentRole::Auditor),
                 task_kind: Some(ha_types::TaskKind::Search),
                 task_category: Some(ha_types::TaskCategory::DeepAudit),
+                dispatch_purpose,
                 ..Default::default()
             },
             true,
@@ -668,6 +670,7 @@ impl KernelRuntime {
             None,
             cwd,
             auditor_key,
+            None,
         )
     }
 
@@ -877,6 +880,7 @@ impl KernelRuntime {
             None,
             snap.workspace_cwd.clone(),
             audit_agent_key,
+            None,
         )
     }
 
@@ -1040,6 +1044,7 @@ impl KernelRuntime {
             Some(ticket.ticket_id.clone()),
             workspace_cwd,
             audit_agent_key,
+            None,
         )
     }
 
@@ -1425,6 +1430,7 @@ impl KernelRuntime {
                         None,
                         resolved_cwd,
                         Self::resolve_auditor_agent_key(Some(&proj.id)),
+                        None,
                     ) {
                         self.last_auto_audit
                             .lock()

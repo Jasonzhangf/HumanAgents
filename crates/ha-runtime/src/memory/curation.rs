@@ -156,6 +156,7 @@ impl KernelRuntime {
                         kind: ha_types::DispatchPurposeKind::MemoryAudit,
                         source_task_id: None,
                         target_id: Some("memory_rejection_reflection".into()),
+                        scope_ids: Vec::new(),
                     }),
                     initial_owner: Some(memory_agent_key.clone()),
                     agent_key: Some(memory_agent_key),

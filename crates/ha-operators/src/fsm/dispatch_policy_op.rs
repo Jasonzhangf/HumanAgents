@@ -70,6 +70,18 @@ pub const DISPATCH_PURPOSE_POLICY_TABLE: &[DispatchPurposePolicyRow] = &[
         skip_error_ceo_report: false,
         is_memory_background: false,
     },
+    DispatchPurposePolicyRow {
+        kind: DispatchPurposeKind::DeadUpstreamAudit,
+        requires_review_report: false,
+        skip_error_ceo_report: false,
+        is_memory_background: false,
+    },
+    DispatchPurposePolicyRow {
+        kind: DispatchPurposeKind::DeadUpstreamCleanup,
+        requires_review_report: false,
+        skip_error_ceo_report: false,
+        is_memory_background: false,
+    },
 ];
 
 pub fn lookup_dispatch_purpose_policy(kind: DispatchPurposeKind) -> &'static DispatchPurposePolicyRow {
@@ -2555,6 +2567,7 @@ mod tests {
             kind: DispatchPurposeKind::WakeupRelay,
             source_task_id: Some("task-src-1".into()),
             target_id: Some("tkt-1".into()),
+            scope_ids: Vec::new(),
         };
         assert_eq!(
             resolve_collab_delivery_event_id(None, "ticket_wakeup", Some(&dp)),

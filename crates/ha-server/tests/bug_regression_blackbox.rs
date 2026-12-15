@@ -1784,6 +1784,8 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
     assert_eq!(j1["deadUpstreamIds"][0].as_str(), Some(upstream.task_id.as_str()));
     assert_eq!(j1["auditAgentKey"].as_str(), Some(auditor_key.as_str()));
     assert_eq!(j1["phase"].as_str(), Some("audit_queued"));
+    assert_eq!(j1["step1Cls"].as_str(), Some("is-active"));
+    assert_eq!(j1["step2Cls"].as_str(), Some(""));
     assert_eq!(j1["isLive"], true);
     let audit_tid = j1["task"]["taskId"].as_str().unwrap().to_string();
     assert!(
@@ -1793,6 +1795,14 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
     assert_eq!(j1["task"]["agentKey"].as_str(), Some(auditor_key.as_str()));
     assert_eq!(j1["task"]["subagentRole"].as_str(), Some("auditor"));
     assert_eq!(j1["task"]["taskCategory"].as_str(), Some("deep_audit"));
+    assert_eq!(
+        j1["task"]["dispatchPurpose"]["kind"].as_str(),
+        Some("dead_upstream_audit")
+    );
+    assert_eq!(
+        j1["task"]["dispatchPurpose"]["scopeIds"][0].as_str(),
+        Some(downstream.task_id.as_str())
+    );
 
     // Verify Graph center projection surfaces deadUpstreamAudit at project & node levels
     let center_live: Value = client
@@ -1807,6 +1817,8 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
     assert_eq!(graph_audit["auditTaskId"].as_str(), Some(audit_tid.as_str()));
     assert_eq!(graph_audit["auditAgentKey"].as_str(), Some(auditor_key.as_str()));
     assert_eq!(graph_audit["phase"].as_str(), Some("audit_queued"));
+    assert_eq!(graph_audit["step1Cls"].as_str(), Some("is-active"));
+    assert_eq!(graph_audit["step2Cls"].as_str(), Some(""));
     assert_eq!(graph_audit["isLive"], true);
     let ds_node = center_live["graph"]["nodes"]
         .as_array()
@@ -1842,13 +1854,24 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
         .list_tasks(Some(&project))
         .into_iter()
         .find(|t| {
-            t.snapshot
+            t.snapshot.dispatch_purpose.as_ref().is_some_and(|dp| {
+                dp.kind == ha_types::DispatchPurposeKind::DeadUpstreamCleanup
+                    && dp.source_task_id.as_deref() == Some(audit_tid.as_str())
+            }) || t
+                .snapshot
                 .consumed_delivery_ids
                 .iter()
                 .any(|x| x == &expected_cleanup_marker)
-                || t.snapshot.directive.contains(&expected_cleanup_marker)
         })
         .expect("Stage-2 cleanup handoff task created for completed Auditor audit");
+    assert_eq!(
+        cleanup_task
+            .snapshot
+            .dispatch_purpose
+            .as_ref()
+            .map(|dp| dp.kind),
+        Some(ha_types::DispatchPurposeKind::DeadUpstreamCleanup)
+    );
     assert_eq!(
         cleanup_task.snapshot.agent_key.as_deref(),
         Some(explicit_key.as_str())
@@ -1876,6 +1899,8 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
         Some(cleanup_task.snapshot.task_id.as_str())
     );
     assert_eq!(done_audit["phase"].as_str(), Some("completed"));
+    assert_eq!(done_audit["step1Cls"].as_str(), Some("is-done"));
+    assert_eq!(done_audit["step2Cls"].as_str(), Some("is-done"));
     assert_eq!(done_audit["isLive"], false);
 
     handle.abort();
