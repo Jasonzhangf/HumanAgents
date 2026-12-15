@@ -9,3 +9,4 @@ pub mod s6_escalation_intake;
 pub mod s7_patrol_telemetry;
 pub mod s8_knowledge_design;
 pub mod s9_edge_channels;
+pub mod s10_provider_routing;

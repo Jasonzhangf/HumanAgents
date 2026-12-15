@@ -1,82 +1,152 @@
 {
+  "edges": [
+    {
+      "arc_id": "validated_qqbot_inbound",
+      "from": "validate_qqbot_inbound_payload",
+      "to": "resolve_qqbot_inbound_route"
+    },
+    {
+      "arc_id": "admitted_qqbot_inbound",
+      "from": "resolve_qqbot_inbound_route",
+      "to": "dispatch_inbound_and_prepare_cluster_route"
+    },
+    {
+      "arc_id": "cluster_route_request",
+      "from": "dispatch_inbound_and_prepare_cluster_route",
+      "to": "validate_cluster_target"
+    },
+    {
+      "arc_id": "validated_cluster_target",
+      "from": "validate_cluster_target",
+      "to": "adjudicate_cluster_dispatch"
+    }
+  ],
   "id": "s9-edge-channels",
-  "version": "1",
   "inputs": [
-    { "id": "qqbot_inbound_request", "schema": "Object" }
+    {
+      "id": "qqbot_inbound_request",
+      "schema": "Object"
+    }
   ],
   "nodes": [
     {
       "id": "validate_qqbot_inbound_payload",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "qqbot_inbound_request"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s9-validate-qqbot-inbound-payload",
       "operator_version": "1",
-      "inputs": ["qqbot_inbound_request"],
-      "output": { "id": "validated_qqbot_inbound", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "validated_qqbot_inbound",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "resolve_qqbot_inbound_route",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_qqbot_inbound"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s9-resolve-qqbot-inbound-route",
       "operator_version": "1",
-      "inputs": ["validated_qqbot_inbound"],
-      "output": { "id": "admitted_qqbot_inbound", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "admitted_qqbot_inbound",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "dispatch_inbound_and_prepare_cluster_route",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_qqbot_inbound"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s9-dispatch-inbound-and-prepare-cluster-route",
       "operator_version": "1",
-      "inputs": ["admitted_qqbot_inbound"],
-      "output": { "id": "cluster_route_request", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "cluster_route_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "validate_cluster_target",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "cluster_route_request"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s9-validate-cluster-target",
       "operator_version": "1",
-      "inputs": ["cluster_route_request"],
-      "output": { "id": "validated_cluster_target", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "validated_cluster_target",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "adjudicate_cluster_dispatch",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_cluster_target"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s9-adjudicate-cluster-dispatch",
       "operator_version": "1",
-      "inputs": ["validated_cluster_target"],
-      "output": { "id": "admitted_cluster_route", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "admitted_cluster_route",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     }
   ],
-  "edges": [
-    {
-      "from": "validate_qqbot_inbound_payload",
-      "to": "resolve_qqbot_inbound_route",
-      "arc_id": "validated_qqbot_inbound"
-    },
-    {
-      "from": "resolve_qqbot_inbound_route",
-      "to": "dispatch_inbound_and_prepare_cluster_route",
-      "arc_id": "admitted_qqbot_inbound"
-    },
-    {
-      "from": "dispatch_inbound_and_prepare_cluster_route",
-      "to": "validate_cluster_target",
-      "arc_id": "cluster_route_request"
-    },
-    {
-      "from": "validate_cluster_target",
-      "to": "adjudicate_cluster_dispatch",
-      "arc_id": "validated_cluster_target"
-    }
+  "outputs": [
+    "admitted_cluster_route"
   ],
-  "outputs": ["admitted_cluster_route"]
+  "version": "1"
 }

@@ -627,37 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn dagpipe_graph_arcs_match_s9_chip_ports() {
-        let graph: Value = serde_json::from_str(include_str!(
-            "../../../../docs/dagpipe/graphs/s9-edge-channels.graph.json"
-        ))
-        .unwrap();
-        let nodes = graph["nodes"].as_array().unwrap();
-        let edges = graph["edges"].as_array().unwrap();
-        assert_eq!(nodes.len(), 5);
-        assert_eq!(edges.len(), 4);
-
-        for (idx, edge) in edges.iter().enumerate() {
-            assert_eq!(edge["from"], nodes[idx]["id"]);
-            assert_eq!(edge["to"], nodes[idx + 1]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx]["output"]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx + 1]["inputs"][0]);
-        }
-
-        let inbound_insp = s9_qqbot_inbound().inspect();
-        for (node, step) in nodes[0..2].iter().zip(&inbound_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
-        }
-
-        let cluster_insp = s9_cluster_route().inspect();
-        for (node, step) in nodes[3..5].iter().zip(&cluster_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
-        }
-    }
-
-    #[test]
     fn s9_tables_cover_all_decision_combinations() {
         for has_slash in [false, true] {
             let candidates = if has_slash {

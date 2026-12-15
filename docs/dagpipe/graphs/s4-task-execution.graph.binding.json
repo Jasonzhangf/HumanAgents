@@ -10,6 +10,10 @@
     "plan_task_wakeup_route": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
     "apply_task_wakeup": { "ownerPath": "crates/ha-runtime/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-runtime/src/subjects/s4_execution.rs" },
     "validate_task_mutation_target": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
-    "plan_running_delivery_or_patch": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" }
+    "plan_running_delivery_or_patch": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
+    "execute_and_collect_close_facts": { "ownerPath": "crates/ha-runtime/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-runtime/src/subjects/s4_execution.rs" },
+    "validate_close_turn_ownership": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
+    "adjudicate_close_turn_conservation": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
+    "plan_close_turn_side_effects": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" }
   }
 }

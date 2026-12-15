@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 22 Subject chips are validated at compile time by
+//! All 26 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -57,3 +57,4 @@ pub mod s6_escalation_intake;
 pub mod s7_patrol_telemetry;
 pub mod s8_knowledge_design;
 pub mod s9_edge_channels;
+pub mod s10_provider_routing;

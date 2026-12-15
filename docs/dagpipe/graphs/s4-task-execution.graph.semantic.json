@@ -9,6 +9,10 @@
     "plan_task_wakeup_route": "按 Task 状态机规划重开、延后或直接入队路由",
     "apply_task_wakeup": "落地唤醒重开、输入注入与调度入队",
     "validate_task_mutation_target": "校验目标任务存在性并对齐原始需求锚点",
-    "plan_running_delivery_or_patch": "规划运行中排队/转向或原地阶段更新"
+    "plan_running_delivery_or_patch": "规划运行中排队/转向或原地阶段更新",
+    "execute_and_collect_close_facts": "执行任务轮次并收集结案守恒裁决事实",
+    "validate_close_turn_ownership": "校验结案与交回轮次持有权与主体归属",
+    "adjudicate_close_turn_conservation": "按跨对象守恒表与工程验收算子裁决结案动作",
+    "plan_close_turn_side_effects": "规划结案持久化、工单关联与上级唤醒计划"
   }
 }

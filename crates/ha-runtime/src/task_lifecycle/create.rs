@@ -480,22 +480,12 @@ impl KernelRuntime {
         auto_dispatch: bool,
         trust: CreateTrustLevel,
     ) -> Result<ProjectedTask, KernelError> {
-        self.create_task_with_wait_graph_prevalidated(input, auto_dispatch, trust, false)
-    }
-
-    pub(crate) fn create_task_with_wait_graph_prevalidated(
-        self: &Arc<Self>,
-        input: TaskCreateInput,
-        auto_dispatch: bool,
-        trust: CreateTrustLevel,
-        wait_graph_prevalidated: bool,
-    ) -> Result<ProjectedTask, KernelError> {
         crate::subjects::s4_execution::create_task_via_chip(
             self,
             input,
             auto_dispatch,
             trust,
-            wait_graph_prevalidated,
+            false,
         )
     }
 

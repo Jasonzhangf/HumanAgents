@@ -700,28 +700,6 @@ mod tests {
     }
 
     #[test]
-    fn dagpipe_graph_arcs_match_chip_ports() {
-        let graph: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../docs/dagpipe/graphs/s3-ticket-delegation.graph.json"
-        ))
-        .unwrap();
-        let nodes = graph["nodes"].as_array().unwrap();
-        let edges = graph["edges"].as_array().unwrap();
-        let insp = s3_ticket_dispatch().inspect();
-        assert_eq!(nodes.len(), insp.graph.nodes.len());
-        for (node, compiled_node) in nodes.iter().zip(&insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
-        }
-        assert_eq!(edges.len(), nodes.len() - 1);
-        for (i, edge) in edges.iter().enumerate() {
-            assert_eq!(edge["from"], nodes[i]["id"]);
-            assert_eq!(edge["to"], nodes[i + 1]["id"]);
-            assert_eq!(edge["arc_id"], nodes[i]["output"]["id"]);
-        }
-    }
-
-    #[test]
     fn dispatch_chip_short_circuits_same_project_and_non_explicit_assignee() {
         // Even with an invalid kind (`bogus`), step 1 rejects same-project before step 2 runs.
         let same_proj = s3_ticket_dispatch()

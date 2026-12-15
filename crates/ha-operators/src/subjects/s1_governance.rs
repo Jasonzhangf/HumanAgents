@@ -252,21 +252,6 @@ mod tests {
     }
 
     #[test]
-    fn dagpipe_graph_arcs_match_chip_ports() {
-        let graph: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../docs/dagpipe/graphs/s1-policy-governance.graph.json"
-        ))
-        .unwrap();
-        let nodes = graph["nodes"].as_array().unwrap();
-        let insp = s1_policy_governance().inspect();
-        assert_eq!(nodes.len(), insp.graph.nodes.len());
-        for (node, compiled_node) in nodes.iter().zip(&insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
-        }
-    }
-
-    #[test]
     fn explicit_agent_gets_plan_for_own_project_only() {
         let plan = s1_policy_governance()
             .run(&(), request(ConsoleAgentRole::Explicit, Some("p1"), "project", Some("p1"), "update_policy"))

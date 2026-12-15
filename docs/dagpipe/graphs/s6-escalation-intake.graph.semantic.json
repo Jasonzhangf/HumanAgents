@@ -6,6 +6,9 @@
     "build_pending_approval_plan": "构造 PendingApproval 计划与通知路由（零默认选项伪造）",
     "persist_escalation_and_prepare_inbox": "落盘升级事件、释放活跃轮次并构造优先级收件箱入站请求",
     "validate_inbox_target": "校验优先级收件箱目标 Agent 与非空元数据",
-    "adjudicate_inbox_intake": "按去重与优先级提升表裁决收件箱入站动作"
+    "adjudicate_inbox_intake": "按去重与优先级提升表裁决收件箱入站动作",
+    "flush_or_receive_chat_intake": "校验空闲态并分流会话入站与待发提示队列",
+    "validate_chat_intake_input": "校验对话入站提示、会话斜杠命令与代理路由范围",
+    "adjudicate_chat_intake_dispatch": "按控制面抢占表裁决直达执行、排队或转向"
   }
 }

@@ -6,13 +6,16 @@
 
 use crate::inbox::InboxEnqueueInput;
 use crate::{KernelRuntime, ProjectedTask};
+use ha_operators::intake_op;
 use ha_operators::subjects::s6_escalation_intake::{
-    s6_escalation_triage, s6_inbox_intake, EscalationChainFacts, EscalationTriageRequest,
-    ExistingInboxMatch, InboxIntakeRequest,
+    evaluate_chat_preemption_for_agent, s6_chat_intake_route, s6_escalation_triage,
+    s6_inbox_intake, EscalationChainFacts, EscalationTriageRequest, ExistingInboxMatch,
+    InboxIntakeRequest,
 };
 use ha_types::{
-    AdmittedEscalationTriage, AdmittedInboxIntake, AgentInboxItem, ApprovalKind,
-    BlockedCapability, KernelError, TaskSnapshot,
+    AdmittedChatIntakeRoute, AdmittedEscalationTriage, AdmittedInboxIntake, AgentInboxItem,
+    ApprovalKind, BlockedCapability, ChatIntakeRouteRequest, ChatPreemptionDisposition,
+    KernelError, TaskSnapshot, DEFAULT_CEO_AGENT_KEY,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use std::sync::Arc;
@@ -121,4 +124,78 @@ pub fn enqueue_inbox_via_chip(
     input: InboxEnqueueInput,
 ) -> Result<(AgentInboxItem, bool), KernelError> {
     rt.enqueue_inbox_item(input)
+}
+
+/// Evaluates control-plane preemption / busy status for `agent_key` through the S6 pure
+/// `evaluate_chat_preemption_for_agent` operator backed by `CONTROL_PLANE_PREEMPTION_TABLE`.
+pub fn admit_chat_intake_preemption(
+    rt: &KernelRuntime,
+    agent_key: &str,
+) -> ChatPreemptionDisposition {
+    let active_tasks: Vec<TaskSnapshot> = {
+        let st = rt.read_state();
+        st.active
+            .iter()
+            .filter_map(|aid| st.tasks.get(aid).cloned())
+            .collect()
+    };
+    evaluate_chat_preemption_for_agent(agent_key, &active_tasks)
+}
+
+/// Adjudicates one incoming user chat turn (slash command vs preemption, waiting approval
+/// resumption, FIFO queue admission, active-task steer, or fresh intake classification)
+/// through `S6_CHAT_INTAKE_ROUTE`.
+#[allow(clippy::too_many_arguments)]
+pub fn admit_chat_intake_route(
+    rt: &KernelRuntime,
+    text: &str,
+    agent_key: Option<&str>,
+    task_id: Option<&str>,
+    provider_id: Option<&str>,
+    mode: Option<&str>,
+    delivery_event_id: Option<&str>,
+    is_replay_cutoff: bool,
+    allow_slash_commands: bool,
+) -> Result<AdmittedChatIntakeRoute, KernelError> {
+    let parsed_agent = intake_op::chat_agent(agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY)).ok();
+    let target_task = task_id.and_then(|id| rt.get_task(id)).map(|t| t.snapshot);
+    let target_task_belongs_to_agent_project = match (&target_task, &parsed_agent) {
+        (Some(t), Some(a)) => rt.task_belongs_to_project(t, &a.project_id),
+        _ => false,
+    };
+    let active_tasks: Vec<TaskSnapshot> = {
+        let st = rt.read_state();
+        st.active
+            .iter()
+            .filter_map(|aid| st.tasks.get(aid).cloned())
+            .collect()
+    };
+    let agent_live_tasks = match parsed_agent.as_ref() {
+        Some(a) if !is_replay_cutoff && task_id.is_none() => rt
+            .list_tasks_for_agent(Some(a.canonical.as_str()))
+            .into_iter()
+            .map(|t| t.snapshot)
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    s6_chat_intake_route()
+        .run(
+            &(),
+            ChatIntakeRouteRequest {
+                text: text.to_string(),
+                raw_agent_key: agent_key.map(ToString::to_string),
+                target_task_id: task_id.map(ToString::to_string),
+                target_task,
+                target_task_belongs_to_agent_project,
+                provider_id: provider_id.map(ToString::to_string),
+                mode: mode.map(ToString::to_string),
+                delivery_event_id: delivery_event_id.map(ToString::to_string),
+                is_replay_cutoff,
+                allow_slash_commands,
+                active_tasks,
+                agent_live_tasks,
+            },
+        )
+        .map_err(KernelError::Invalid)
 }

@@ -756,18 +756,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             }
         };
 
-        // Pre-write Wait-For Graph cycle check BEFORE any ticket creation or task persistence!
         let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        {
-            let st = ctx.rt.read_state();
-            ha_operators::dag_sched_op::validate_task_wait_graph_admission(
-                &candidate_new_tid,
-                effective_parent_task_id.as_deref(),
-                &depends_on,
-                &st.tasks,
-            )
-            .map_err(|msg| format_agent_error(AgentErrorCode::InvalidInput, &msg))?;
-        }
 
         // Execute workspace & provider source verdicts from `dispatch_plan`
         let target_cwd = match dispatch_plan.workspace_source {
@@ -785,50 +774,29 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             ProviderSource::ExplicitProviderArg => explicit_provider_arg,
         };
 
-        // 8. Execute Ticket Binding & Start Condition verdicts with Truthful Error Propagation
-        let (bound_ticket_id, newly_minted_cross_ticket) = match dispatch_plan.ticket_binding {
-            DispatchTicketBindingPolicy::ReuseExplicitCrossTicket
-            | DispatchTicketBindingPolicy::BindExistingInboundTicket => (
-                explicit_ticket.map(|t| t.ticket_id),
-                false,
-            ),
-            DispatchTicketBindingPolicy::MintCrossProjectTicket => {
-                let (created_tkt, newly_created) = ctx
-                    .rt
-                    .create_structured_ticket_with_wakeup_status_admitted(
-                        &dispatch_proj,
-                        admission.wire_name,
-                        &title,
-                        &effective_directive,
-                        Some(&assignee_agent_key),
-                        ctx.holder,
-                        Some(ctx.task_id),
-                        &bug_ids,
-                        None,
-                        true,
-                        Some((admission, bug_ids.clone())),
-                    )
-                    .map_err(|e| e.to_string())?;
-                (Some(created_tkt.ticket_id), newly_created)
-            }
-            DispatchTicketBindingPolicy::InheritActiveParentTicket => (
-                inheritable_parent_ticket.map(|t| t.ticket_id),
-                false,
-            ),
-            DispatchTicketBindingPolicy::NoTicket => (None, false),
-        };
-
         let persisted_bug_ids = if dispatch_plan.persist_bug_ids_on_task {
             bug_ids.clone()
         } else {
             Vec::new()
         };
 
+        let pre_existing_ticket_id = match dispatch_plan.ticket_binding {
+            DispatchTicketBindingPolicy::ReuseExplicitCrossTicket
+            | DispatchTicketBindingPolicy::BindExistingInboundTicket => {
+                explicit_ticket.map(|t| t.ticket_id)
+            }
+            DispatchTicketBindingPolicy::InheritActiveParentTicket => {
+                inheritable_parent_ticket.map(|t| t.ticket_id)
+            }
+            DispatchTicketBindingPolicy::MintCrossProjectTicket
+            | DispatchTicketBindingPolicy::NoTicket => None,
+        };
+
         let requires_inbound_ticket_bind = matches!(
             dispatch_plan.ticket_binding,
             DispatchTicketBindingPolicy::BindExistingInboundTicket
                 | DispatchTicketBindingPolicy::InheritActiveParentTicket
-        ) && bound_ticket_id.is_some();
+        ) && pre_existing_ticket_id.is_some();
         let hold_enqueue_until_ticket_bound = dispatch_plan.start_condition
             == StartConditionPolicy::HoldEnqueueUntilInboundTicketBound;
         let auto_dispatch_on_create = matches!(
@@ -858,59 +826,92 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             .alias_trimmed(&["modelOverride", "model_override"])
             .map(ToString::to_string);
 
-        let mut created_task = match ctx.rt.create_task_with_wait_graph_prevalidated(
-            TaskCreateInput {
-                task_id: Some(candidate_new_tid.clone()),
-                title: title.clone(),
-                directive: effective_directive.clone(),
-                project_id: target_proj_id,
-                parent_task_id: effective_parent_task_id,
-                ticket_id: bound_ticket_id.clone(),
-                creator_id: Some(ctx.holder.to_string()),
-                manager_id: Some(ctx.holder.to_string()),
-                leader_agent_key: explicit_leader_agent_key,
-                initial_owner: Some(assignee_agent_key.clone()),
-                agent_key: Some(assignee_agent_key.clone()),
-                workspace_cwd: target_cwd,
-                subagent_role: parsed_subagent_role,
-                task_kind: Some(admission.task_kind),
-                provider_id: effective_provider_id,
-                model_override: explicit_model_override,
-                depends_on,
-                dependency_requirements,
-                requires_manager_acceptance,
-                write_scope,
-                bug_ids: persisted_bug_ids,
-                canonical_dispatch_kind: Some(admission.wire_name.to_string()),
-                delivery_event_id: explicit_delivery_id,
-                ..Default::default()
-            },
-            auto_dispatch_on_create,
-            CreateTrustLevel::Internal,
-            true,
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                if newly_minted_cross_ticket {
-                    if let Some(ref tkt_id) = bound_ticket_id {
-                        if let Err(comp_err) = ctx.rt.close_sub_ticket(
-                            tkt_id,
-                            ctx.holder,
-                            true,
-                            &format!("跨项目任务投递失败，自动回滚新建工单：{e}"),
-                        ) {
-                            return Err(format_agent_error(
-                                AgentErrorCode::OperationFailed,
-                                &format!(
-                                    "跨项目任务投递失败（{e}），且新建工单 `{tkt_id}` 回滚补偿失败（{comp_err}）；工单 `{tkt_id}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
-                                ),
-                            ));
+        let mut task_input = TaskCreateInput {
+            task_id: Some(candidate_new_tid.clone()),
+            title: title.clone(),
+            directive: effective_directive.clone(),
+            project_id: target_proj_id,
+            parent_task_id: effective_parent_task_id,
+            ticket_id: pre_existing_ticket_id.clone(),
+            creator_id: Some(ctx.holder.to_string()),
+            manager_id: Some(ctx.holder.to_string()),
+            leader_agent_key: explicit_leader_agent_key,
+            initial_owner: Some(assignee_agent_key.clone()),
+            agent_key: Some(assignee_agent_key.clone()),
+            workspace_cwd: target_cwd,
+            subagent_role: parsed_subagent_role,
+            task_kind: Some(admission.task_kind),
+            provider_id: effective_provider_id,
+            model_override: explicit_model_override,
+            depends_on,
+            dependency_requirements,
+            requires_manager_acceptance,
+            write_scope,
+            bug_ids: persisted_bug_ids,
+            canonical_dispatch_kind: Some(admission.wire_name.to_string()),
+            delivery_event_id: explicit_delivery_id,
+            ..Default::default()
+        };
+
+        // 8. Execute S4 Admission (single wait-graph & lineage check BEFORE cross-project ticket
+        //    minting), Ticket Binding & Task Persistence with Truthful Error Propagation.
+        let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) =
+            if dispatch_plan.ticket_binding == DispatchTicketBindingPolicy::MintCrossProjectTicket
+            {
+                let admitted = crate::subjects::s4_execution::admit_task_create_via_chip(
+                    ctx.rt,
+                    &task_input,
+                    auto_dispatch_on_create,
+                    CreateTrustLevel::Internal,
+                    true,
+                )
+                .map_err(|e| e.to_string())?;
+                let (created_tkt, newly_created) = ctx
+                    .rt
+                    .create_structured_ticket_with_wakeup_status_admitted(
+                        &dispatch_proj,
+                        admission.wire_name,
+                        &title,
+                        &effective_directive,
+                        Some(&assignee_agent_key),
+                        ctx.holder,
+                        Some(ctx.task_id),
+                        &bug_ids,
+                        None,
+                        true,
+                        Some((admission, bug_ids.clone())),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let minted_tid = created_tkt.ticket_id;
+                task_input.ticket_id = Some(minted_tid.clone());
+                match ctx.rt.persist_admitted_task_create(task_input, &admitted) {
+                    Ok(c) => (Some(minted_tid), newly_created, c),
+                    Err(e) => {
+                        if newly_created {
+                            if let Err(comp_err) = ctx.rt.close_sub_ticket(
+                                &minted_tid,
+                                ctx.holder,
+                                true,
+                                &format!("跨项目任务投递失败，自动回滚新建工单：{e}"),
+                            ) {
+                                return Err(format_agent_error(
+                                    AgentErrorCode::OperationFailed,
+                                    &format!(
+                                        "跨项目任务投递失败（{e}），且新建工单 `{minted_tid}` 回滚补偿失败（{comp_err}）；工单 `{minted_tid}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
+                                    ),
+                                ));
+                            }
                         }
+                        return Err(e.to_string());
                     }
                 }
-                return Err(e.to_string());
-            }
-        };
+            } else {
+                let created = ctx
+                    .rt
+                    .create_task(task_input, auto_dispatch_on_create, CreateTrustLevel::Internal)
+                    .map_err(|e| e.to_string())?;
+                (pre_existing_ticket_id, false, created)
+            };
 
         // Only bind `linked_task_id` for a dedicated same-project Implicit Leader handling an
         // already-existing inbound Ticket; NEVER bind a shared Explicit Main Session or leaf subagent!

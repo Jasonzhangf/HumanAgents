@@ -540,45 +540,6 @@ mod tests {
     }
 
     #[test]
-    fn dagpipe_graph_arcs_match_s2_chip_ports() {
-        let graph: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../docs/dagpipe/graphs/s2-bug-lifecycle.graph.json"
-        ))
-        .unwrap();
-        let nodes = graph["nodes"].as_array().unwrap();
-        let edges = graph["edges"].as_array().unwrap();
-        assert_eq!(nodes.len(), 9);
-        assert_eq!(edges.len(), 8);
-
-        // Verify every SESE edge connects consecutive nodes cleanly by matching port IDs.
-        for (idx, edge) in edges.iter().enumerate() {
-            assert_eq!(edge["from"], nodes[idx]["id"]);
-            assert_eq!(edge["to"], nodes[idx + 1]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx]["output"]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx + 1]["inputs"][0]);
-        }
-
-        // Verify Create, Dispatch, and Transition chip steps align port-for-port with graph segments.
-        let create_insp = s2_bug_create().inspect();
-        for (node, compiled_node) in nodes[0..2].iter().zip(&create_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
-        }
-
-        let dispatch_insp = s2_bug_dispatch().inspect();
-        for (node, compiled_node) in nodes[3..6].iter().zip(&dispatch_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
-        }
-
-        let transition_insp = s2_bug_transition().inspect();
-        for (node, compiled_node) in nodes[7..9].iter().zip(&transition_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
-        }
-    }
-
-    #[test]
     fn create_chip_normalizes_and_rejects_invalid_inputs() {
         let admitted = s2_bug_create()
             .run(

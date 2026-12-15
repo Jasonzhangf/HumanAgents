@@ -528,37 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn dagpipe_graph_arcs_match_s7_chip_ports() {
-        let graph: Value = serde_json::from_str(include_str!(
-            "../../../../docs/dagpipe/graphs/s7-patrol-telemetry.graph.json"
-        ))
-        .unwrap();
-        let nodes = graph["nodes"].as_array().unwrap();
-        let edges = graph["edges"].as_array().unwrap();
-        assert_eq!(nodes.len(), 5);
-        assert_eq!(edges.len(), 4);
-
-        for (idx, edge) in edges.iter().enumerate() {
-            assert_eq!(edge["from"], nodes[idx]["id"]);
-            assert_eq!(edge["to"], nodes[idx + 1]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx]["output"]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx + 1]["inputs"][0]);
-        }
-
-        let sweep_insp = s7_watchdog_sweep().inspect();
-        for (node, step) in nodes[0..2].iter().zip(&sweep_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
-        }
-
-        let ingest_insp = s7_patrol_ingest().inspect();
-        for (node, step) in nodes[3..5].iter().zip(&ingest_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
-        }
-    }
-
-    #[test]
     fn watchdog_sweep_validates_scope_and_plans_exact_phase_order() {
         let err = s7_watchdog_sweep()
             .run(

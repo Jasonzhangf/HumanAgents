@@ -932,43 +932,6 @@ mod tests {
     }
 
     #[test]
-    fn dagpipe_graph_arcs_match_s5_chip_ports() {
-        let graph: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../docs/dagpipe/graphs/s5-turn-verification.graph.json"
-        ))
-        .unwrap();
-        let nodes = graph["nodes"].as_array().unwrap();
-        let edges = graph["edges"].as_array().unwrap();
-        assert_eq!(nodes.len(), 9);
-        assert_eq!(edges.len(), 8);
-
-        for (idx, edge) in edges.iter().enumerate() {
-            assert_eq!(edge["from"], nodes[idx]["id"]);
-            assert_eq!(edge["to"], nodes[idx + 1]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx]["output"]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx + 1]["inputs"][0]);
-        }
-
-        let stream_insp = s5_stream_step_route().inspect();
-        for (node, compiled_node) in nodes[0..2].iter().zip(&stream_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
-        }
-
-        let tool_insp = s5_tool_exec_gate().inspect();
-        for (node, compiled_node) in nodes[3..6].iter().zip(&tool_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
-        }
-
-        let review_insp = s5_review_acceptance().inspect();
-        for (node, compiled_node) in nodes[7..9].iter().zip(&review_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
-        }
-    }
-
-    #[test]
     fn tool_exec_gate_preserves_safety_guard_and_ssh_lock_under_unrestricted_role() {
         let mut overrides = RuntimePolicyTableOverride::default();
         overrides

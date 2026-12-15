@@ -2,7 +2,7 @@
 //! (Approvals escalation triage and agent priority inbox intake).
 
 use super::ProjectScopeId;
-use crate::{InboxCategory, InboxPriority, PendingApproval};
+use crate::{CanonicalAgentKey, InboxCategory, InboxPriority, PendingApproval, TaskSnapshot};
 
 fn non_empty(raw: &str, what: &str) -> Result<String, String> {
     let value = raw.trim();
@@ -123,6 +123,85 @@ impl AdmittedInboxIntake {
             action,
         })
     }
+}
+
+/// Session slash command kind recognized by `S6_CHAT_INTAKE_ROUTE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatSlashCommandKind {
+    Compact,
+    Clear,
+    New,
+}
+
+/// Preemption disposition computed from `CONTROL_PLANE_PREEMPTION_TABLE` for chat intake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatPreemptionDisposition {
+    Idle,
+    PreemptActiveBackground,
+    SerializeWait,
+}
+
+/// Pure routing decision emitted by `S6_CHAT_INTAKE_ROUTE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatIntakeDispatchKind {
+    SlashCommand {
+        kind: ChatSlashCommandKind,
+        command: String,
+        args: String,
+    },
+    ResumeWaiting {
+        waiting_task_id: String,
+    },
+    Enqueue {
+        task_id: Option<String>,
+    },
+    SteerTask {
+        task_id: String,
+    },
+    ClassifyNewOrSteer,
+}
+
+/// Raw request entering `S6_CHAT_INTAKE_ROUTE`.
+#[derive(Debug, Clone)]
+pub struct ChatIntakeRouteRequest {
+    pub text: String,
+    pub raw_agent_key: Option<String>,
+    pub target_task_id: Option<String>,
+    pub target_task: Option<TaskSnapshot>,
+    pub target_task_belongs_to_agent_project: bool,
+    pub provider_id: Option<String>,
+    pub mode: Option<String>,
+    pub delivery_event_id: Option<String>,
+    pub is_replay_cutoff: bool,
+    pub allow_slash_commands: bool,
+    pub active_tasks: Vec<TaskSnapshot>,
+    pub agent_live_tasks: Vec<TaskSnapshot>,
+}
+
+/// Port emitted after validating target agent identity, task scope, and slash-command detection.
+#[derive(Debug, Clone)]
+pub struct ValidatedChatIntake {
+    pub agent: CanonicalAgentKey,
+    pub text: String,
+    pub target_task_id: Option<String>,
+    pub target_task: Option<TaskSnapshot>,
+    pub chosen_provider: Option<String>,
+    pub mode: Option<String>,
+    pub delivery_event_id: Option<String>,
+    pub is_replay_cutoff: bool,
+    pub slash_command: Option<(ChatSlashCommandKind, &'static str, String)>,
+    pub active_tasks: Vec<TaskSnapshot>,
+    pub agent_live_tasks: Vec<TaskSnapshot>,
+}
+
+/// Admitted chat intake routing plan emitted by `S6_CHAT_INTAKE_ROUTE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedChatIntakeRoute {
+    pub agent: CanonicalAgentKey,
+    pub chosen_provider: Option<String>,
+    pub delivery_event_id: Option<String>,
+    pub preemption: ChatPreemptionDisposition,
+    pub dispatch: ChatIntakeDispatchKind,
 }
 
 #[cfg(test)]

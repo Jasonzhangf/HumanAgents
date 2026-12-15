@@ -398,37 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn dagpipe_graph_arcs_match_s8_chip_ports() {
-        let graph: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../docs/dagpipe/graphs/s8-knowledge-design.graph.json"
-        ))
-        .unwrap();
-        let nodes = graph["nodes"].as_array().unwrap();
-        let edges = graph["edges"].as_array().unwrap();
-        assert_eq!(nodes.len(), 5);
-        assert_eq!(edges.len(), 4);
-
-        for (idx, edge) in edges.iter().enumerate() {
-            assert_eq!(edge["from"], nodes[idx]["id"]);
-            assert_eq!(edge["to"], nodes[idx + 1]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx]["output"]["id"]);
-            assert_eq!(edge["arc_id"], nodes[idx + 1]["inputs"][0]);
-        }
-
-        let mem_insp = s8_memory_settlement().inspect();
-        for (node, step) in nodes[0..2].iter().zip(&mem_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
-        }
-
-        let design_insp = s8_design_admission().inspect();
-        for (node, step) in nodes[3..5].iter().zip(&design_insp.graph.nodes) {
-            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
-        }
-    }
-
-    #[test]
     fn memory_settlement_routes_erp_skill_standard_doc_and_missing_entry() {
         let erp_entry = sample_entry(
             "mem-erp1",

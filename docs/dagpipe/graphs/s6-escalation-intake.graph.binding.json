@@ -25,6 +25,18 @@
     "adjudicate_inbox_intake": {
       "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
       "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
+    },
+    "flush_or_receive_chat_intake": {
+      "ownerPath": "crates/ha-runtime/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-runtime/src/subjects/s6_escalation_intake.rs"
+    },
+    "validate_chat_intake_input": {
+      "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
+    },
+    "adjudicate_chat_intake_dispatch": {
+      "ownerPath": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s6_escalation_intake.rs"
     }
   }
 }

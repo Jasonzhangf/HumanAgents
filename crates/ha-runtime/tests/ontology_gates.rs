@@ -2096,7 +2096,12 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     let total_mem_audits = rt
         .list_tasks(Some(&proj_id))
         .into_iter()
-        .filter(|t| t.snapshot.title.starts_with("[记忆审计:"))
+        .filter(|t| {
+            t.snapshot.task_category == ha_types::TaskCategory::MemoryAudit
+                && t.snapshot.agent_key.as_deref() == Some(memory_key.as_str())
+                && t.snapshot.dispatch_purpose.as_ref().map(|dp| dp.kind)
+                    == Some(ha_types::DispatchPurposeKind::MemoryAudit)
+        })
         .count();
     assert_eq!(total_mem_audits, 1, "Memory Agent closing must NOT trigger recursive memory audits");
 

@@ -1,110 +1,264 @@
 {
+  "edges": [
+    {
+      "arc_id": "validated_bug_create",
+      "from": "validate_bug_create_scope",
+      "to": "normalize_bug_create"
+    },
+    {
+      "arc_id": "admitted_bug_create",
+      "from": "normalize_bug_create",
+      "to": "persist_created_bug"
+    },
+    {
+      "arc_id": "bug_dispatch_request",
+      "from": "persist_created_bug",
+      "to": "check_bug_dispatch_enabled"
+    },
+    {
+      "arc_id": "dispatchable_bug",
+      "from": "check_bug_dispatch_enabled",
+      "to": "admit_bug_dispatch_kind"
+    },
+    {
+      "arc_id": "bug_dispatch_kind_admitted",
+      "from": "admit_bug_dispatch_kind",
+      "to": "adjudicate_bug_dispatch_reuse"
+    },
+    {
+      "arc_id": "admitted_bug_dispatch",
+      "from": "adjudicate_bug_dispatch_reuse",
+      "to": "persist_dispatched_bug"
+    },
+    {
+      "arc_id": "bug_transition_request",
+      "from": "persist_dispatched_bug",
+      "to": "check_bug_close_guard"
+    },
+    {
+      "arc_id": "bug_close_checked",
+      "from": "check_bug_close_guard",
+      "to": "evaluate_bug_fsm_transition"
+    }
+  ],
   "id": "s2-bug-lifecycle",
-  "version": "1",
   "inputs": [
-    { "id": "bug_create_request", "schema": "Object" }
+    {
+      "id": "bug_create_request",
+      "schema": "Object"
+    }
   ],
   "nodes": [
     {
       "id": "validate_bug_create_scope",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "bug_create_request"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s2-validate-bug-create-scope",
       "operator_version": "1",
-      "inputs": ["bug_create_request"],
-      "output": { "id": "validated_bug_create", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "validated_bug_create",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "normalize_bug_create",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_bug_create"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s2-normalize-bug-create",
       "operator_version": "1",
-      "inputs": ["validated_bug_create"],
-      "output": { "id": "admitted_bug_create", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "admitted_bug_create",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "persist_created_bug",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_bug_create"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s2-persist-created-bug",
       "operator_version": "1",
-      "inputs": ["admitted_bug_create"],
-      "output": { "id": "bug_dispatch_request", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "bug_dispatch_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "check_bug_dispatch_enabled",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "bug_dispatch_request"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s2-check-bug-dispatch-enabled",
       "operator_version": "1",
-      "inputs": ["bug_dispatch_request"],
-      "output": { "id": "dispatchable_bug", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "dispatchable_bug",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "admit_bug_dispatch_kind",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "dispatchable_bug"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s2-admit-bug-dispatch-kind",
       "operator_version": "1",
-      "inputs": ["dispatchable_bug"],
-      "output": { "id": "bug_dispatch_kind_admitted", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "bug_dispatch_kind_admitted",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "adjudicate_bug_dispatch_reuse",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "bug_dispatch_kind_admitted"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s2-adjudicate-bug-dispatch-reuse",
       "operator_version": "1",
-      "inputs": ["bug_dispatch_kind_admitted"],
-      "output": { "id": "admitted_bug_dispatch", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "admitted_bug_dispatch",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "persist_dispatched_bug",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_bug_dispatch"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s2-persist-dispatched-bug",
       "operator_version": "1",
-      "inputs": ["admitted_bug_dispatch"],
-      "output": { "id": "bug_transition_request", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "bug_transition_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "check_bug_close_guard",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "bug_transition_request"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s2-check-bug-close-guard",
       "operator_version": "1",
-      "inputs": ["bug_transition_request"],
-      "output": { "id": "bug_close_checked", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "bug_close_checked",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     },
     {
       "id": "evaluate_bug_fsm_transition",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "bug_close_checked"
+      ],
+      "iterator": "Whole",
       "operator": "humanagent-s2-evaluate-bug-fsm-transition",
       "operator_version": "1",
-      "inputs": ["bug_close_checked"],
-      "output": { "id": "admitted_bug_transition", "schema": "Object" },
-      "input_selector": { "include": [], "exclude": [], "predicate": null },
-      "output_selector": { "include": [], "exclude": [], "predicate": null },
-      "iterator": "Whole"
+      "output": {
+        "id": "admitted_bug_transition",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
     }
   ],
-  "edges": [
-    { "from": "validate_bug_create_scope", "to": "normalize_bug_create", "arc_id": "validated_bug_create" },
-    { "from": "normalize_bug_create", "to": "persist_created_bug", "arc_id": "admitted_bug_create" },
-    { "from": "persist_created_bug", "to": "check_bug_dispatch_enabled", "arc_id": "bug_dispatch_request" },
-    { "from": "check_bug_dispatch_enabled", "to": "admit_bug_dispatch_kind", "arc_id": "dispatchable_bug" },
-    { "from": "admit_bug_dispatch_kind", "to": "adjudicate_bug_dispatch_reuse", "arc_id": "bug_dispatch_kind_admitted" },
-    { "from": "adjudicate_bug_dispatch_reuse", "to": "persist_dispatched_bug", "arc_id": "admitted_bug_dispatch" },
-    { "from": "persist_dispatched_bug", "to": "check_bug_close_guard", "arc_id": "bug_transition_request" },
-    { "from": "check_bug_close_guard", "to": "evaluate_bug_fsm_transition", "arc_id": "bug_close_checked" }
+  "outputs": [
+    "admitted_bug_transition"
   ],
-  "outputs": ["admitted_bug_transition"]
+  "version": "1"
 }

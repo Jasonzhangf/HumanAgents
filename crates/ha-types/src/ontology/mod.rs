@@ -14,8 +14,13 @@ pub use s7_patrol_telemetry::*;
 
 pub mod s8_knowledge_design;
 pub use s8_knowledge_design::*;
+pub mod s10_provider_routing;
+pub use s10_provider_routing::*;
 
-use crate::{BugKind, BugStatus, ConsoleAgentRole, DeliveryOutcome, TicketRecord, TicketStatus};
+use crate::{
+    BugKind, BugStatus, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt, SubagentRole,
+    TaskAuthorityRole, TaskSnapshot, TaskStatus, TicketRecord, TicketStatus,
+};
 
 pub mod s5_turn_verification;
 pub use s5_turn_verification::*;
@@ -352,6 +357,239 @@ impl AdmittedTicketSettlement {
 
 pub mod s4_execution;
 pub use s4_execution::*;
+
+// ---------------------------------------------------------------------------
+// L2 Execution: S4 Close / Turn-End Ports (`S4_TASK_CLOSE_TURN`)
+// ---------------------------------------------------------------------------
+
+/// Entry mode for `S4_TASK_CLOSE_TURN`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseTurnMode {
+    TaskClose,
+    AdmitClose,
+    TurnEnd,
+}
+
+/// Resolved effect of an admitted `turn.end` or `task.close` transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseTurnEffectKind {
+    Rollback,
+    Wait,
+    Close,
+    Idle,
+    Return,
+}
+
+/// Pre-recorded `review.report_written` event facts read from Reviewer journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseTurnReviewReportEvent {
+    pub report_path: Option<String>,
+    pub reviewed_task_id: Option<String>,
+    pub reviewed_delivery_version: Option<u64>,
+}
+
+/// Pre-evaluated child delegation acceptance fact passed into `adjudicate_engineering_delivery_acceptance`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseTurnDelegatedChildrenFact {
+    NotApplicable,
+    AllPassed {
+        verified_receipt: Option<ReviewReceipt>,
+    },
+    Failed {
+        kind: ReviewAcceptanceFailureKind,
+        reason: String,
+    },
+}
+
+/// Pre-collected report file probe result mirroring `review_op::ReviewReportFileFact`
+/// so `S4_TASK_CLOSE_TURN` executes zero IO.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseTurnReportFileFact {
+    Valid { path: String, bytes: usize },
+    MissingPath,
+    NotMarkdown { path: String },
+    PathMismatch { path: String, receipt_path: String },
+    FileMissing { path: String },
+    TooShort { path: String, bytes: usize },
+    ReadError { path: String, error: String },
+}
+
+/// Pre-collected zero-IO engineering delivery acceptance facts for a closing task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseTurnDeliveryFacts {
+    pub requires_engineering_review: bool,
+    pub ticket_kind: Option<String>,
+    pub has_code_or_file_changes: bool,
+    pub has_live_children_or_delegations: bool,
+    pub latest_receipt: Option<ReviewReceipt>,
+    pub latest_receipt_report_fact: CloseTurnReportFileFact,
+    pub delegated_children: CloseTurnDelegatedChildrenFact,
+}
+
+/// Pure hybrid Swarm-Board peer handoff decision evaluated for subagent `turn.end` returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseTurnHybridHandoffAction {
+    NotApplicable,
+    WakeReviewerPeer {
+        target_task_id: String,
+    },
+    WakeWorkerPeerForRework {
+        target_task_id: String,
+    },
+    WakeLeader {
+        target_task_id: Option<String>,
+        rejection_breaker_tripped: bool,
+    },
+}
+
+/// Raw request entering `S4_TASK_CLOSE_TURN`.
+#[derive(Debug, Clone)]
+pub struct CloseTurnRequest {
+    pub mode: CloseTurnMode,
+    pub target_task_id: String,
+    pub caller_task_id: String,
+    pub holder: String,
+    pub target_task: Option<TaskSnapshot>,
+    pub expected_turn_snapshot: Option<TaskSnapshot>,
+    pub outcome: String,
+    pub raw_summary: Option<String>,
+    pub user_reply: Option<String>,
+    pub raw_delivery_outcome: Option<String>,
+    pub checkpoint_title: Option<String>,
+    pub should_rollback: bool,
+    pub explicit_verdict: Option<String>,
+    pub raw_report_path: Option<String>,
+    pub report_event: Option<CloseTurnReviewReportEvent>,
+    pub probed_report_file: Option<Result<String, String>>,
+    pub wait_since_board_seq: Option<u64>,
+    pub raw_wake_on_board: Option<String>,
+    pub is_shared_main_session: bool,
+    pub target_belongs_to_holder_project: bool,
+    pub unsettled_inbound_ticket_id: Option<String>,
+    pub live_child_ids: Vec<String>,
+    pub live_outgoing_ticket_ids: Vec<String>,
+    pub has_inflight_delegations: bool,
+    pub requires_engineering_review: bool,
+    pub has_valid_review_escalation_recipient: bool,
+    pub delivery_facts: Option<CloseTurnDeliveryFacts>,
+    pub delivery_facts_error: Option<String>,
+    pub peer_reviewer_matches: Vec<String>,
+    pub peer_worker_matches: Vec<String>,
+    pub parent_prior_valid_rejection_count: usize,
+    pub has_committed_review_handoff: bool,
+}
+
+/// Port emitted by `ValidateCloseTurnOwnership` after verifying snapshot identity,
+/// turn ownership epoch, close authority, and reviewer report contract.
+#[derive(Debug, Clone)]
+pub struct ValidatedCloseTurnOwnership {
+    pub mode: CloseTurnMode,
+    pub task: TaskExecutionRef,
+    pub closing_self: bool,
+    pub holder: String,
+    pub target_task: TaskSnapshot,
+    pub outcome: String,
+    pub summary: String,
+    pub user_summary: String,
+    pub user_reply: Option<String>,
+    pub parsed_delivery_outcome: Option<DeliveryOutcome>,
+    pub effective_delivery_outcome: Option<DeliveryOutcome>,
+    pub checkpoint_title: Option<String>,
+    pub should_rollback: bool,
+    pub explicit_verdict: Option<String>,
+    pub verified_review_report_path: Option<String>,
+    pub reviewed_delivery_version: Option<u64>,
+    pub wait_since_board_seq: Option<u64>,
+    pub wake_on_board: Option<String>,
+    pub is_shared_main_session: bool,
+    pub close_roles: Vec<TaskAuthorityRole>,
+    pub unsettled_inbound_ticket_id: Option<String>,
+    pub live_child_ids: Vec<String>,
+    pub live_outgoing_ticket_ids: Vec<String>,
+    pub has_inflight_delegations: bool,
+    pub requires_engineering_review: bool,
+    pub has_valid_review_escalation_recipient: bool,
+    pub delivery_facts: Option<CloseTurnDeliveryFacts>,
+    pub delivery_facts_error: Option<String>,
+    pub peer_reviewer_matches: Vec<String>,
+    pub peer_worker_matches: Vec<String>,
+    pub parent_prior_valid_rejection_count: usize,
+}
+
+/// Port emitted by `AdjudicateCloseTurnConservation` after evaluating `CROSS_OBJECT_EXIT_TABLE`
+/// (turn-end conservation, ticket conservation, review circuit breaker) and
+/// `adjudicate_engineering_delivery_acceptance`.
+#[derive(Debug, Clone)]
+pub struct AdjudicatedCloseTurnConservation {
+    pub mode: CloseTurnMode,
+    pub task: TaskExecutionRef,
+    pub closing_self: bool,
+    pub holder: String,
+    pub target_task: TaskSnapshot,
+    pub effect: CloseTurnEffectKind,
+    pub outcome: String,
+    pub summary: String,
+    pub user_summary: String,
+    pub user_reply: Option<String>,
+    pub parsed_delivery_outcome: Option<DeliveryOutcome>,
+    pub effective_delivery_outcome: Option<DeliveryOutcome>,
+    pub checkpoint_title: Option<String>,
+    pub close_roles: Vec<TaskAuthorityRole>,
+    pub turn_end_task_status: Option<TaskStatus>,
+    pub review_breaker_escalated: bool,
+    pub explicit_verdict: Option<String>,
+    pub verified_review_report_path: Option<String>,
+    pub reviewed_delivery_version: Option<u64>,
+    pub verified_review_receipt_id: Option<String>,
+    pub wait_since_board_seq: Option<u64>,
+    pub wake_on_board: Option<String>,
+    pub peer_reviewer_matches: Vec<String>,
+    pub peer_worker_matches: Vec<String>,
+    pub parent_prior_valid_rejection_count: usize,
+}
+
+/// Final admitted close/turn-end plan emitted by `S4_TASK_CLOSE_TURN`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedCloseTurn {
+    pub mode: CloseTurnMode,
+    pub task: TaskExecutionRef,
+    pub closing_self: bool,
+    pub effect: CloseTurnEffectKind,
+    pub outcome: String,
+    pub summary: String,
+    pub user_summary: String,
+    pub effective_user_delivery: String,
+    pub parsed_delivery_outcome: Option<DeliveryOutcome>,
+    pub effective_delivery_outcome: Option<DeliveryOutcome>,
+    pub close_roles: Vec<TaskAuthorityRole>,
+    pub turn_end_task_status: Option<TaskStatus>,
+    pub review_breaker_escalated: bool,
+    pub explicit_verdict: Option<String>,
+    pub verified_review_report_path: Option<String>,
+    pub reviewed_delivery_version: Option<u64>,
+    pub verified_review_receipt_id: Option<String>,
+    pub wait_since_board_seq: Option<u64>,
+    pub wake_on_board: Option<String>,
+    pub hybrid_handoff: CloseTurnHybridHandoffAction,
+    pub auto_project_name: Option<String>,
+    pub emit_user_chat: bool,
+    pub update_in_memory_task: bool,
+    pub retain_from_queue: bool,
+    pub check_board_lost_wakeup: bool,
+    pub post_review_ok_board_message: bool,
+}
+
+impl AdmittedCloseTurn {
+    pub fn subagent_role_label(role: Option<SubagentRole>) -> &'static str {
+        match role {
+            Some(SubagentRole::Worker) => "worker",
+            Some(SubagentRole::Planner) => "planner",
+            Some(SubagentRole::Reviewer) => "reviewer",
+            Some(SubagentRole::Auditor) => "auditor",
+            None => "lead",
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

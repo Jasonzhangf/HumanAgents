@@ -545,9 +545,10 @@ impl KernelRuntime {
         from_agent_key: &str,
         from_task_id: Option<&str>,
     ) -> Result<TicketRecord, KernelError> {
-        self.create_structured_ticket_with_wakeup_opt(
-            target_proj, kind, title, description, requested_assignee, from_agent_key, from_task_id, &[], None, false,
+        self.create_structured_ticket_with_wakeup_status_admitted(
+            target_proj, kind, title, description, requested_assignee, from_agent_key, from_task_id, &[], None, false, None,
         )
+        .map(|(rec, _)| rec)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -562,9 +563,10 @@ impl KernelRuntime {
         from_task_id: Option<&str>,
         bug_ids: &[String],
     ) -> Result<TicketRecord, KernelError> {
-        self.create_structured_ticket_with_wakeup_opt(
-            target_proj, kind, title, description, requested_assignee, from_agent_key, from_task_id, bug_ids, None, false,
+        self.create_structured_ticket_with_wakeup_status_admitted(
+            target_proj, kind, title, description, requested_assignee, from_agent_key, from_task_id, bug_ids, None, false, None,
         )
+        .map(|(rec, _)| rec)
     }
 
     /// Projects a `TicketRecord` into JSON enriched with FSM-computed `availableOperations`.
@@ -784,37 +786,6 @@ impl KernelRuntime {
         remote_origin: Option<ha_types::RemoteTicketOrigin>,
         suppress_explicit_wakeup: bool,
     ) -> Result<TicketRecord, KernelError> {
-        self.create_structured_ticket_with_wakeup_status(
-            target_proj,
-            kind,
-            title,
-            description,
-            requested_assignee,
-            from_agent_key,
-            from_task_id,
-            bug_ids,
-            remote_origin,
-            suppress_explicit_wakeup,
-        )
-        .map(|(rec, _)| rec)
-    }
-
-    /// Creates or reuses a structured Ticket and returns `(record, newly_created)` where
-    /// `newly_created` is `true` ONLY when a brand-new Ticket was persisted to `tickets.jsonl`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn create_structured_ticket_with_wakeup_status(
-        self: &Arc<Self>,
-        target_proj: &str,
-        kind: &str,
-        title: &str,
-        description: &str,
-        requested_assignee: Option<&str>,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-        bug_ids: &[String],
-        remote_origin: Option<ha_types::RemoteTicketOrigin>,
-        suppress_explicit_wakeup: bool,
-    ) -> Result<(TicketRecord, bool), KernelError> {
         self.create_structured_ticket_with_wakeup_status_admitted(
             target_proj,
             kind,
@@ -828,40 +799,7 @@ impl KernelRuntime {
             suppress_explicit_wakeup,
             None,
         )
-    }
-
-    /// Single authoritative Ticket creation / reuse entrypoint returning truthful `TicketCreationResult`.
-    /// Callers that already ran `admit_ticket_dispatch_and_bugs` (e.g., `op_ticket_create` / `task.create`)
-    /// pass `pre_admitted = Some(...)` so kind and `bugIds` are validated once, never twice.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn create_structured_ticket_result_admitted(
-        self: &Arc<Self>,
-        target_proj: &str,
-        kind: &str,
-        title: &str,
-        description: &str,
-        requested_assignee: Option<&str>,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-        bug_ids: &[String],
-        remote_origin: Option<ha_types::RemoteTicketOrigin>,
-        suppress_explicit_wakeup: bool,
-        pre_admitted: Option<(&'static ha_operators::fsm::SwarmDispatchAdmissionRow, Vec<String>)>,
-    ) -> Result<ha_types::TicketCreationResult, KernelError> {
-        crate::subjects::s3_commitment::create_ticket_via_chip(
-            self,
-            target_proj,
-            kind,
-            title,
-            description,
-            requested_assignee,
-            from_agent_key,
-            from_task_id,
-            bug_ids,
-            remote_origin,
-            suppress_explicit_wakeup,
-            pre_admitted,
-        )
+        .map(|(rec, _)| rec)
     }
 
     /// Single authoritative Ticket creation / reuse entrypoint. Callers that already ran
@@ -882,7 +820,8 @@ impl KernelRuntime {
         suppress_explicit_wakeup: bool,
         pre_admitted: Option<(&'static ha_operators::fsm::SwarmDispatchAdmissionRow, Vec<String>)>,
     ) -> Result<(TicketRecord, bool), KernelError> {
-        let res = self.create_structured_ticket_result_admitted(
+        let res = crate::subjects::s3_commitment::create_ticket_via_chip(
+            self,
             target_proj,
             kind,
             title,
@@ -1065,7 +1004,9 @@ impl KernelRuntime {
         rejected: bool,
         resolution: &str,
     ) -> Result<TicketRecord, KernelError> {
-        self.resolve_or_reject_ticket_inner(ticket_id, actor, rejected, resolution, None, false, None)
+        crate::subjects::s3_commitment::settle_ticket_via_chip(
+            self, ticket_id, actor, rejected, resolution, None, false, None,
+        )
     }
 
     pub fn resolve_or_reject_ticket(
@@ -1092,7 +1033,8 @@ impl KernelRuntime {
         resolution: &str,
         explicit_outcome: Option<ha_types::DeliveryOutcome>,
     ) -> Result<TicketRecord, KernelError> {
-        self.resolve_or_reject_ticket_inner(
+        crate::subjects::s3_commitment::settle_ticket_via_chip(
+            self,
             ticket_id,
             actor,
             rejected,
@@ -1111,7 +1053,8 @@ impl KernelRuntime {
         outcome: Option<ha_types::DeliveryOutcome>,
         idempotency_key: &str,
     ) -> Result<TicketRecord, KernelError> {
-        self.resolve_or_reject_ticket_inner(
+        crate::subjects::s3_commitment::settle_ticket_via_chip(
+            self,
             ticket_id,
             actor,
             false,
@@ -1119,28 +1062,6 @@ impl KernelRuntime {
             outcome,
             false,
             Some(idempotency_key),
-        )
-    }
-
-    fn resolve_or_reject_ticket_inner(
-        self: &Arc<Self>,
-        ticket_id: &str,
-        actor: &str,
-        rejected: bool,
-        resolution: &str,
-        explicit_outcome: Option<ha_types::DeliveryOutcome>,
-        emit_callback: bool,
-        remote_report_idempotency_key: Option<&str>,
-    ) -> Result<TicketRecord, KernelError> {
-        crate::subjects::s3_commitment::settle_ticket_via_chip(
-            self,
-            ticket_id,
-            actor,
-            rejected,
-            resolution,
-            explicit_outcome,
-            emit_callback,
-            remote_report_idempotency_key,
         )
     }
 
