@@ -586,12 +586,12 @@ impl KernelRuntime {
         pending_edits: bool,
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         use ha_operators::review_op::{
-            adjudicate_engineering_delivery_acceptance, evaluate_review_receipt_gate_scope,
-            probe_review_report_file, resolve_dispatch_review_policy, summarize_valid_review_round,
-            DelegatedChildrenAcceptanceFact, EngineeringDeliveryAcceptanceFacts,
-            EngineeringDeliveryAcceptanceVerdict, ReceiptVerificationFact, ReviewReceiptGateScope,
-            ReviewReceiptGateScopeFacts,
+            evaluate_review_receipt_gate_scope, probe_review_report_file,
+            resolve_dispatch_review_policy, summarize_valid_review_round,
+            DelegatedChildrenAcceptanceFact, EngineeringDeliveryAcceptanceVerdict,
+            ReceiptVerificationFact, ReviewReceiptGateScope, ReviewReceiptGateScopeFacts,
         };
+        use ha_operators::subjects::s5_turn_verification::ReviewAcceptanceRequest;
 
         let tid = task.task_id.as_str();
         let direct_kids = children_by_parent
@@ -737,20 +737,22 @@ impl KernelRuntime {
                 }
             });
         let label = format!("任务 `{}`", task.task_id);
-        adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-            consumer,
-            subject_label: &label,
-            target_task_id: Some(task.task_id.as_str()),
-            requires_engineering_review: scope != ReviewReceiptGateScope::Exempt,
-            dispatch_review_policy,
-            delivery_outcome,
-            has_code_or_file_changes,
-            has_live_children_or_delegations,
-            current_delivery_version: task.delivery_version,
-            rejected_rounds: round_summary.valid_rejection_count,
-            latest_receipt,
-            delegated_children,
-        })
+        crate::subjects::s5_turn_verification::adjudicate_review_acceptance(
+            ReviewAcceptanceRequest {
+                consumer,
+                subject_label: label,
+                target_task_id: Some(task.task_id.clone()),
+                requires_engineering_review: scope != ReviewReceiptGateScope::Exempt,
+                dispatch_review_policy,
+                delivery_outcome,
+                has_code_or_file_changes,
+                has_live_children_or_delegations,
+                current_delivery_version: task.delivery_version,
+                rejected_rounds: round_summary.valid_rejection_count,
+                latest_receipt,
+                delegated_children,
+            },
+        )
     }
 
     pub(crate) fn evaluate_snapshot_delivery(
@@ -789,10 +791,10 @@ impl KernelRuntime {
     ) -> ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict {
         use ha_operators::fsm::{lookup_admission_by_wire_kind, DispatchReviewPolicy};
         use ha_operators::review_op::{
-            adjudicate_engineering_delivery_acceptance, probe_review_report_file,
-            summarize_valid_review_round, DelegatedChildrenAcceptanceFact,
-            EngineeringDeliveryAcceptanceFacts, ReceiptVerificationFact,
+            probe_review_report_file, summarize_valid_review_round,
+            DelegatedChildrenAcceptanceFact, ReceiptVerificationFact,
         };
+        use ha_operators::subjects::s5_turn_verification::ReviewAcceptanceRequest;
 
         let dispatch_review_policy = lookup_admission_by_wire_kind(&rec.kind)
             .map(|r| r.review_policy)
@@ -953,20 +955,22 @@ impl KernelRuntime {
             .unwrap_or(0);
         let label = format!("Ticket `{}`（类型 `{}`）", rec.ticket_id, rec.kind);
 
-        adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
-            consumer,
-            subject_label: &label,
-            target_task_id: target_tid,
-            requires_engineering_review,
-            dispatch_review_policy,
-            delivery_outcome: Some(effective_outcome),
-            has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
-            has_live_children_or_delegations,
-            current_delivery_version,
-            rejected_rounds,
-            latest_receipt: latest_receipt.clone(),
-            delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
-        })
+        crate::subjects::s5_turn_verification::adjudicate_review_acceptance(
+            ReviewAcceptanceRequest {
+                consumer,
+                subject_label: label,
+                target_task_id: target_tid.map(str::to_string),
+                requires_engineering_review,
+                dispatch_review_policy,
+                delivery_outcome: Some(effective_outcome),
+                has_code_or_file_changes: has_code_or_file_changes || remote_receipt,
+                has_live_children_or_delegations,
+                current_delivery_version,
+                rejected_rounds,
+                latest_receipt: latest_receipt.clone(),
+                delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
+            },
+        )
     }
 
     /// Backwards-compatible wrapper routing directly through `evaluate_task_delivery_acceptance`.

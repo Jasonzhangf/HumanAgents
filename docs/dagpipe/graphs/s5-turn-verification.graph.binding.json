@@ -1,0 +1,15 @@
+{
+  "graph": "s5-turn-verification",
+  "operator": { "operator": "humanagent-s5-turn-verification", "operator_version": "1" },
+  "nodes": {
+    "evaluate_turn_step_guard": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
+    "route_backend_or_model_step": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
+    "dispatch_stream_step_to_tool_gate": { "ownerPath": "crates/ha-runtime/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-runtime/src/subjects/s5_turn_verification.rs" },
+    "assemble_effective_sandbox": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
+    "filter_authorized_tool_calls": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
+    "plan_tool_batch_execution": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
+    "execute_tool_batch_and_collect_review": { "ownerPath": "crates/ha-runtime/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-runtime/src/subjects/s5_turn_verification.rs" },
+    "validate_review_subject": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
+    "adjudicate_engineering_delivery": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" }
+  }
+}

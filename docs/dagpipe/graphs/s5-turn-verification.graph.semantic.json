@@ -1,0 +1,14 @@
+{
+  "graph": "s5-turn-verification",
+  "labels": {
+    "evaluate_turn_step_guard": "按 TURN_TRANSITIONS 校验流式轮次状态与门禁守卫",
+    "route_backend_or_model_step": "路由中止、AGY 分支、上下文压缩、模型调用、收口或工具批次续跑",
+    "dispatch_stream_step_to_tool_gate": "从流式轮次分派工具批次进入 S5 工具执行门禁",
+    "assemble_effective_sandbox": "装配有效沙盒权限并保留 .ssh 与安全守卫边界",
+    "filter_authorized_tool_calls": "按角色表面与写域边界过滤工具调用权限",
+    "plan_tool_batch_execution": "按只读并发/串行/全拒表规划工具执行批次",
+    "execute_tool_batch_and_collect_review": "执行工具批次并收集工程交付审查事实",
+    "validate_review_subject": "单边界归一化待验收工程主体与回执标识",
+    "adjudicate_engineering_delivery": "经零 IO 交付验收算子裁决 ReviewReceipt 与 .md 报告"
+  }
+}

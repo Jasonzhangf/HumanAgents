@@ -1,0 +1,142 @@
+{
+  "id": "s5-turn-verification",
+  "version": "1",
+  "inputs": [
+    { "id": "stream_step_route_request", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "evaluate_turn_step_guard",
+      "operator": "humanagent-s5-evaluate-turn-step-guard",
+      "operator_version": "1",
+      "inputs": ["stream_step_route_request"],
+      "output": { "id": "guarded_turn_step", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "route_backend_or_model_step",
+      "operator": "humanagent-s5-route-backend-or-model-step",
+      "operator_version": "1",
+      "inputs": ["guarded_turn_step"],
+      "output": { "id": "admitted_stream_step_route", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "dispatch_stream_step_to_tool_gate",
+      "operator": "humanagent-s5-dispatch-stream-step-to-tool-gate",
+      "operator_version": "1",
+      "inputs": ["admitted_stream_step_route"],
+      "output": { "id": "tool_exec_gate_request", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "assemble_effective_sandbox",
+      "operator": "humanagent-s5-assemble-effective-sandbox",
+      "operator_version": "1",
+      "inputs": ["tool_exec_gate_request"],
+      "output": { "id": "assembled_sandbox_context", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "filter_authorized_tool_calls",
+      "operator": "humanagent-s5-filter-authorized-tool-calls",
+      "operator_version": "1",
+      "inputs": ["assembled_sandbox_context"],
+      "output": { "id": "filtered_tool_calls", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "plan_tool_batch_execution",
+      "operator": "humanagent-s5-plan-tool-batch-execution",
+      "operator_version": "1",
+      "inputs": ["filtered_tool_calls"],
+      "output": { "id": "admitted_tool_batch", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "execute_tool_batch_and_collect_review",
+      "operator": "humanagent-s5-execute-tool-batch-and-collect-review",
+      "operator_version": "1",
+      "inputs": ["admitted_tool_batch"],
+      "output": { "id": "review_acceptance_request", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "validate_review_subject",
+      "operator": "humanagent-s5-validate-review-subject",
+      "operator_version": "1",
+      "inputs": ["review_acceptance_request"],
+      "output": { "id": "validated_review_subject", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "adjudicate_engineering_delivery",
+      "operator": "humanagent-s5-adjudicate-engineering-delivery",
+      "operator_version": "1",
+      "inputs": ["validated_review_subject"],
+      "output": { "id": "admitted_review_acceptance", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    {
+      "from": "evaluate_turn_step_guard",
+      "to": "route_backend_or_model_step",
+      "arc_id": "guarded_turn_step"
+    },
+    {
+      "from": "route_backend_or_model_step",
+      "to": "dispatch_stream_step_to_tool_gate",
+      "arc_id": "admitted_stream_step_route"
+    },
+    {
+      "from": "dispatch_stream_step_to_tool_gate",
+      "to": "assemble_effective_sandbox",
+      "arc_id": "tool_exec_gate_request"
+    },
+    {
+      "from": "assemble_effective_sandbox",
+      "to": "filter_authorized_tool_calls",
+      "arc_id": "assembled_sandbox_context"
+    },
+    {
+      "from": "filter_authorized_tool_calls",
+      "to": "plan_tool_batch_execution",
+      "arc_id": "filtered_tool_calls"
+    },
+    {
+      "from": "plan_tool_batch_execution",
+      "to": "execute_tool_batch_and_collect_review",
+      "arc_id": "admitted_tool_batch"
+    },
+    {
+      "from": "execute_tool_batch_and_collect_review",
+      "to": "validate_review_subject",
+      "arc_id": "review_acceptance_request"
+    },
+    {
+      "from": "validate_review_subject",
+      "to": "adjudicate_engineering_delivery",
+      "arc_id": "validated_review_subject"
+    }
+  ],
+  "outputs": ["admitted_review_acceptance"]
+}

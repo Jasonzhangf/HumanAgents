@@ -2,7 +2,7 @@ use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::turn_fsm_op::ToolExecution;
 use ha_operators::fsm::turn_tool_policy_op::{tool_turn_still_running, ToolJournalFailure};
-use ha_operators::tool_ops::{is_pure_readonly_tool, run_tool_operator_with_cancel};
+use ha_operators::tool_ops::run_tool_operator_with_cancel;
 
 /// Waits until `abort_rx` observes `true`. If the sender is dropped before signalling `true`,
 /// parks cleanly (`pending()`) instead of busy-spinning or falsely cancelling an active tool.
@@ -34,28 +34,7 @@ pub(crate) struct ToolBatchOutcome {
     pub prompt: Option<TransientPrompt>,
 }
 
-pub(crate) use ha_operators::fsm::{
-    authorize_turn_tool_calls, detect_runaway_tool_spin, TurnToolAuthDecision, TurnToolPolicy,
-};
-
-#[derive(Debug, Clone)]
-pub(crate) enum ToolBatchPlan {
-    ParallelReadonly(Vec<(usize, ToolCall)>),
-    Sequential,
-}
-
-/// Pure batch planner operating ONLY on already-authorized calls.
-pub(crate) fn plan_tool_batches(authorized: Vec<(usize, ToolCall)>) -> ToolBatchPlan {
-    if authorized.len() > 1
-        && authorized
-            .iter()
-            .all(|(_, c)| is_pure_readonly_tool(&c.name))
-    {
-        ToolBatchPlan::ParallelReadonly(authorized)
-    } else {
-        ToolBatchPlan::Sequential
-    }
-}
+pub(crate) use ha_operators::fsm::{detect_runaway_tool_spin, TurnToolPolicy};
 
 /// Pure reduction of a single tool result into trace/journal payloads and failure streak tracking.
 pub(crate) struct ReducedToolRecord {
@@ -313,80 +292,30 @@ impl KernelRuntime {
     ) -> ToolBatchOutcome {
         let save_success_logs = self.save_success_logs_enabled();
 
-        // Execute pre-dispatch gate strictly by walking `TOOL_EXEC_GATE_DAG`:
-        // AssembleSandbox -> AuthorizeCalls -> (AllDenied -> FinalizeGate | HasAuthorized -> PlanBatches -> FinalizeGate).
-        struct ToolGateCtx {
-            effective_sandbox: ha_types::SandboxConfig,
-            authorized_calls: Vec<(usize, ToolCall)>,
-            results_by_idx: std::collections::HashMap<usize, (ha_types::ToolResult, u128)>,
-            batch_plan: ToolBatchPlan,
-        }
-        let mut gate_ctx = ToolGateCtx {
-            effective_sandbox: self.config.sandbox.clone(),
-            authorized_calls: Vec::with_capacity(tool_calls.len()),
-            results_by_idx: std::collections::HashMap::with_capacity(tool_calls.len()),
-            batch_plan: ToolBatchPlan::Sequential,
-        };
-        let _gate_trace = ha_operators::fsm::execute_dag_sync(
-            &ha_operators::fsm::TOOL_EXEC_GATE_DAG,
-            &mut gate_ctx,
-            |node, ctx| -> Result<Option<ha_operators::fsm::ToolExecGateBranch>, String> {
-                match node {
-                    ha_operators::fsm::ToolExecGateNode::AssembleSandbox => {
-                        let view = self.resolve_effective_permission_view(
-                            snap.agent_key.as_deref().or(Some(holder.as_str())),
-                            snap.project_id.as_deref(),
-                            Some(ws_root.as_path()),
-                            snap.subagent_role,
-                            tool_policy.is_design_agent,
-                            &snap.write_scope,
-                            &snap.approved_extra_paths,
-                        );
-                        ctx.effective_sandbox = view.effective_sandbox;
-                        // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`,
-                        // without overriding `SandboxMode` to `Unrestricted` (keeps Turbo safety_guard & .ssh locks active).
-                        if ha_operators::fsm::resolve_effective_role_sandbox_unrestricted_for_project(
-                            role,
-                            snap.project_id.as_deref(),
-                            &self.get_runtime_policy_overrides(),
-                        ) {
-                            ctx.effective_sandbox.workspace_path_prompt_exempt = true;
-                        }
-                        Ok(Some(ha_operators::fsm::ToolExecGateBranch::Next))
-                    }
-                    ha_operators::fsm::ToolExecGateNode::AuthorizeCalls => {
-                        let decisions =
-                            authorize_turn_tool_calls(&tool_calls, tool_policy, &snap.write_scope);
-                        for (idx, decision) in decisions {
-                            match decision {
-                                TurnToolAuthDecision::Allowed(call) => {
-                                    ctx.authorized_calls.push((idx, call));
-                                }
-                                TurnToolAuthDecision::Denied(tr) => {
-                                    ctx.results_by_idx.insert(idx, (tr, 0));
-                                }
-                            }
-                        }
-                        Ok(Some(if ctx.authorized_calls.is_empty() {
-                            ha_operators::fsm::ToolExecGateBranch::AllDenied
-                        } else {
-                            ha_operators::fsm::ToolExecGateBranch::HasAuthorized
-                        }))
-                    }
-                    ha_operators::fsm::ToolExecGateNode::PlanBatches => {
-                        let calls = std::mem::take(&mut ctx.authorized_calls);
-                        ctx.batch_plan = plan_tool_batches(calls);
-                        Ok(Some(ha_operators::fsm::ToolExecGateBranch::Next))
-                    }
-                    ha_operators::fsm::ToolExecGateNode::FinalizeGate => Ok(None),
-                }
-            },
+        // Execute pre-dispatch gate through S5 Subject `S5_TOOL_EXEC_GATE`
+        // (`AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution`).
+        let admitted_batch = crate::subjects::s5_turn_verification::admit_tool_exec_gate(
+            self,
+            task_id,
+            snap.turn_count as usize,
+            snap,
+            holder,
+            role,
+            ws_root,
+            tool_policy,
+            tool_calls.clone(),
         )
-        .expect("TOOL_EXEC_GATE_DAG is statically validated SESE");
+        .expect("S5_TOOL_EXEC_GATE must admit valid tool gate request");
 
-        let effective_sandbox = gate_ctx.effective_sandbox;
-        let mut results_by_idx = gate_ctx.results_by_idx;
-        let planned_batch = gate_ctx.batch_plan;
+        let effective_sandbox = admitted_batch.effective_sandbox;
+        let mut results_by_idx: std::collections::HashMap<usize, (ha_types::ToolResult, u128)> =
+            admitted_batch
+                .denied_results
+                .into_iter()
+                .map(|(idx, tr)| (idx, (tr, 0)))
+                .collect();
+        let parallel = admitted_batch.mode == ha_types::ToolBatchExecutionMode::ParallelReadonly;
+        let parallel_batch = parallel.then_some(admitted_batch.authorized_calls);
 
         let tctx = ToolContext {
             task_id,
@@ -410,8 +339,7 @@ impl KernelRuntime {
         }
         let mut turn_ended = false;
 
-        let parallel = matches!(planned_batch, ToolBatchPlan::ParallelReadonly(_));
-        if let ToolBatchPlan::ParallelReadonly(batch) = planned_batch {
+        if let Some(batch) = parallel_batch {
             for call in &tool_calls {
                 if let Err(err) = self.record_tool_call(task_id, call) {
                     return self.stop_tool_batch(

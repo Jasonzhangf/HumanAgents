@@ -1,8 +1,8 @@
 use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
-use ha_operators::fsm::{
-    dag_next, LiveStreamStepBranch, LiveStreamStepNode, TurnOp, TurnStepCounters, LIVE_STREAM_STEP_DAG,
-};
+use ha_operators::fsm::{TurnOp, TurnStepCounters};
+use ha_operators::subjects::s5_turn_verification::StreamStepStage;
+use ha_types::StreamStepRoute;
 use std::ops::ControlFlow;
 
 type ModelAttemptSuccess = (
@@ -72,253 +72,248 @@ impl KernelRuntime {
         loop {
             let mut next = committed;
             let turn = &mut next;
-            let mut current = LIVE_STREAM_STEP_DAG.entry;
-            let mut step_flow = ControlFlow::Continue(());
-            let mut call_latency_ms: u64 = 0;
-            let mut model_ok: Option<ModelAttemptSuccess> = None;
-            let mut model_err: Option<RetryError> = None;
-            let mut prepared = None;
-            let mut reached_exit = false;
             let mut rotated_this_step = false;
+            let mut saw_tool_calls = false;
 
-            for _ in 0..LIVE_STREAM_STEP_DAG.nodes.len() {
-                let branch = match current {
-                    LiveStreamStepNode::CheckAbortOrAgyBranch => 'backend: {
-                        if *abort_rx.borrow() {
-                            turn.transition(TurnOp::Abort)?;
-                            step_flow = ControlFlow::Break(());
-                            Some(LiveStreamStepBranch::Aborted)
-                        } else if let Some((agy_prompt_mode, agy_effort)) =
-                            crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url)
-                        {
-                            if agy_request.is_none() {
-                                turn.transition(TurnOp::CompactContext)?;
-                                match self.prepare_agy_context(
-                                    task_id, snap, holder, &resolved_provider_id, &endpoint,
-                                    &agy_prompt_mode, layout, &mut messages, prompt.as_ref(),
-                                ) {
-                                    Ok(input) => agy_request = Some(input),
-                                    Err(reason) => {
-                                        turn.transition(TurnOp::Fail)?;
-                                        self.fail_context_preparation(task_id, &reason, &turn_file_changes);
-                                        step_flow = ControlFlow::Break(());
-                                        break 'backend Some(LiveStreamStepBranch::HandledByAgy);
-                                    }
-                                }
-                            }
-                            turn.transition(TurnOp::CallModel)?;
-                            let started = std::time::Instant::now();
-                            match self.run_agy_stream_branch(
-                                task_id, snap, holder, &endpoint, &resolved_provider_id,
-                                &mut turn_file_changes, agy_request.as_ref().expect("admitted AGY request"),
-                                agy_prompt_mode, agy_effort, abort_rx,
-                            ).await {
-                                ControlFlow::Break(()) => {
-                                    turn.transition(TurnOp::Finish)?;
-                                    self.clear_task_error_backoff(task_id);
-                                    step_flow = ControlFlow::Break(());
-                                    Some(LiveStreamStepBranch::HandledByAgy)
-                                }
-                                ControlFlow::Continue(err) => {
-                                    call_latency_ms = started.elapsed().as_millis() as u64;
-                                    model_err = Some(err);
-                                    Some(LiveStreamStepBranch::ModelFailed)
-                                }
-                            }
-                        } else {
-                            Some(LiveStreamStepBranch::HttpStream)
-                        }
-                    }
-                    LiveStreamStepNode::PrepareClockAndCompaction => {
+            let entry_route = crate::subjects::s5_turn_verification::route_stream_step(
+                task_id,
+                turn,
+                StreamStepStage::Entry {
+                    is_agy_backend: crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url).is_some(),
+                    agy_prepared: agy_request.is_some(),
+                },
+                *abort_rx.borrow(),
+            )?;
+
+            let step_flow = match entry_route.route {
+                StreamStepRoute::Abort => {
+                    turn.transition(TurnOp::Abort)?;
+                    ControlFlow::Break(())
+                }
+                StreamStepRoute::AgyBranch { needs_prepare } => {
+                    let (agy_prompt_mode, agy_effort) =
+                        crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url)
+                            .expect("AgyBranch route requires valid AGY endpoint marker");
+                    if needs_prepare {
                         turn.transition(TurnOp::CompactContext)?;
-                        let step_index = turn.request_index();
-                        if turn.step_retries == 0 && step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
-                            let step_iso = chrono::Utc::now()
-                                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                            let anchor = ha_operators::context_op::build_step_clock_anchor(
-                                snap.turn_count,
-                                step_index,
-                                &step_iso,
-                                Some(last_clock_at.elapsed().as_secs()),
-                            );
-                            messages.push(ModelMessage {
-                                role: MessageRole::User,
-                                content: anchor,
-                                images: Vec::new(),
-                                tool_calls: Vec::new(),
-                                tool_call_id: None,
-                            });
-                            last_clock_at = std::time::Instant::now();
-                        }
-                        let mut req = ModelRequest {
-                            endpoint: endpoint.clone(),
-                            messages: messages.clone(),
-                            tools: tools.clone(),
-                            stream: true,
-                            cache_key: cache_key.clone(),
-                            session_id: session_id.clone(),
-                        };
-                        let prepare = || {
-                            let reminder = prompt.as_ref().map(TransientPrompt::message);
-                            match self.prepare_step_context_budget(
-                                task_id,
-                                snap,
-                                layout,
-                                &mut req,
-                                reminder.as_ref(),
-                                steps_since_checkpoint,
-                            )? {
-                                super::super::context::StepBudgetPlan::Normal { folded } => {
-                                    if folded {
-                                        messages = req.messages.clone();
-                                    }
-                                    pending_rotation = None;
-                                    req.messages.extend(reminder);
-                                }
-                                super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
-                                    pending_rotation = Some(rot);
-                                }
-                            }
-                            Ok::<_, RetryError>(req)
-                        };
-                        let result = Some(prepare());
-                        match result {
-                            None => {
-                                turn.transition(TurnOp::Abort)?;
-                                step_flow = ControlFlow::Break(());
-                                Some(LiveStreamStepBranch::Aborted)
-                            }
-                            Some(Ok(req)) => {
-                                prepared = Some(req);
-                                Some(LiveStreamStepBranch::Next)
-                            }
-                            Some(Err(reason)) => {
+                        match self.prepare_agy_context(
+                            task_id, snap, holder, &resolved_provider_id, &endpoint,
+                            &agy_prompt_mode, layout, &mut messages, prompt.as_ref(),
+                        ) {
+                            Ok(input) => agy_request = Some(input),
+                            Err(reason) => {
                                 turn.transition(TurnOp::Fail)?;
                                 self.fail_context_preparation(task_id, &reason, &turn_file_changes);
-                                step_flow = ControlFlow::Break(());
-                                Some(LiveStreamStepBranch::PreparationFailed)
                             }
                         }
                     }
-                    LiveStreamStepNode::InvokeModel => {
+                    if agy_request.is_some() && turn.phase != ha_operators::fsm::TurnLoopState::Failed {
                         turn.transition(TurnOp::CallModel)?;
-                        let req = prepared.take().expect("only an admitted request reaches invoke");
-                        let call_started = std::time::Instant::now();
-                        match self
-                            .invoke_stream_attempt(&mut codec, req, abort_rx)
-                            .await
-                        {
-                            None => {
-                                turn.transition(TurnOp::Abort)?;
-                                step_flow = ControlFlow::Break(());
-                                Some(LiveStreamStepBranch::Aborted)
+                        let started = std::time::Instant::now();
+                        match self.run_agy_stream_branch(
+                            task_id, snap, holder, &endpoint, &resolved_provider_id,
+                            &mut turn_file_changes, agy_request.as_ref().expect("admitted AGY request"),
+                            agy_prompt_mode, agy_effort, abort_rx,
+                        ).await {
+                            ControlFlow::Break(()) => {
+                                turn.transition(TurnOp::Finish)?;
+                                self.clear_task_error_backoff(task_id);
+                                ControlFlow::Break(())
                             }
-                            Some(Ok(ok_out)) => {
-                                call_latency_ms = call_started.elapsed().as_millis() as u64;
-                                model_ok = Some(ok_out);
-                                Some(LiveStreamStepBranch::ModelSucceeded)
+                            ControlFlow::Continue(err) => {
+                                let call_latency_ms = started.elapsed().as_millis() as u64;
+                                self.handle_stream_step_model_error(
+                                    task_id, snap, holder, abort_rx, tools, &messages,
+                                    &mut endpoint, &mut resolved_provider_id, &mut resolved_key_id,
+                                    turn, &mut tried_providers, &turn_file_changes,
+                                    &stat_project_id, stat_agent_cat, stat_work_role,
+                                    call_latency_ms, err,
+                                ).await?
                             }
-                            Some(Err(err)) => {
-                                call_latency_ms = call_started.elapsed().as_millis() as u64;
-                                model_err = Some(err);
-                                Some(LiveStreamStepBranch::ModelFailed)
+                        }
+                    } else {
+                        ControlFlow::Break(())
+                    }
+                }
+                StreamStepRoute::PrepareAndCompact => {
+                    turn.transition(TurnOp::CompactContext)?;
+                    let step_index = turn.request_index();
+                    if turn.step_retries == 0 && step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
+                        let step_iso = chrono::Utc::now()
+                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                        let anchor = ha_operators::context_op::build_step_clock_anchor(
+                            snap.turn_count,
+                            step_index,
+                            &step_iso,
+                            Some(last_clock_at.elapsed().as_secs()),
+                        );
+                        messages.push(ModelMessage {
+                            role: MessageRole::User,
+                            content: anchor,
+                            images: Vec::new(),
+                            tool_calls: Vec::new(),
+                            tool_call_id: None,
+                        });
+                        last_clock_at = std::time::Instant::now();
+                    }
+                    let mut req = ModelRequest {
+                        endpoint: endpoint.clone(),
+                        messages: messages.clone(),
+                        tools: tools.clone(),
+                        stream: true,
+                        cache_key: cache_key.clone(),
+                        session_id: session_id.clone(),
+                    };
+                    let prep_result = (|| -> Result<ModelRequest, RetryError> {
+                        let reminder = prompt.as_ref().map(TransientPrompt::message);
+                        match self.prepare_step_context_budget(
+                            task_id,
+                            snap,
+                            layout,
+                            &mut req,
+                            reminder.as_ref(),
+                            steps_since_checkpoint,
+                        )? {
+                            super::super::context::StepBudgetPlan::Normal { folded } => {
+                                if folded {
+                                    messages = req.messages.clone();
+                                }
+                                pending_rotation = None;
+                                req.messages.extend(reminder);
+                            }
+                            super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
+                                pending_rotation = Some(rot);
+                            }
+                        }
+                        Ok(req)
+                    })();
+                    match prep_result {
+                        Err(reason) => {
+                            turn.transition(TurnOp::Fail)?;
+                            self.fail_context_preparation(task_id, &reason, &turn_file_changes);
+                            ControlFlow::Break(())
+                        }
+                        Ok(req) => {
+                            let prepared_route = crate::subjects::s5_turn_verification::route_stream_step(
+                                task_id,
+                                turn,
+                                StreamStepStage::Prepared,
+                                *abort_rx.borrow(),
+                            )?;
+                            match prepared_route.route {
+                                StreamStepRoute::Abort => {
+                                    turn.transition(TurnOp::Abort)?;
+                                    ControlFlow::Break(())
+                                }
+                                StreamStepRoute::ModelCall => {
+                                    turn.transition(TurnOp::CallModel)?;
+                                    let call_started = std::time::Instant::now();
+                                    match self.invoke_stream_attempt(&mut codec, req, abort_rx).await {
+                                        None => {
+                                            turn.transition(TurnOp::Abort)?;
+                                            ControlFlow::Break(())
+                                        }
+                                        Some(Ok(ok_out)) => {
+                                            let call_latency_ms = call_started.elapsed().as_millis() as u64;
+                                            saw_tool_calls = !ok_out.2.is_empty();
+                                            prompt = None;
+                                            self.handle_stream_step_model_output(
+                                                task_id,
+                                                snap,
+                                                holder,
+                                                ws_root,
+                                                abort_rx,
+                                                tool_policy,
+                                                &mut messages,
+                                                &mut prompt,
+                                                &mut endpoint,
+                                                &mut resolved_provider_id,
+                                                &mut resolved_key_id,
+                                                turn,
+                                                &mut tried_providers,
+                                                is_ceo_emergency_pool,
+                                                &debug_path,
+                                                role,
+                                                layout,
+                                                &mut turn_file_changes,
+                                                &mut turn_tool_trace,
+                                                &mut tool_progress,
+                                                &mut last_failed_tool,
+                                                &mut consecutive_tool_failures,
+                                                &mut steps_since_checkpoint,
+                                                &mut pending_rotation,
+                                                &mut rotated_this_step,
+                                                &stat_project_id,
+                                                stat_agent_cat,
+                                                stat_work_role,
+                                                call_latency_ms,
+                                                ok_out,
+                                            )
+                                            .await?
+                                        }
+                                        Some(Err(err)) => {
+                                            let call_latency_ms = call_started.elapsed().as_millis() as u64;
+                                            self.handle_stream_step_model_error(
+                                                task_id,
+                                                snap,
+                                                holder,
+                                                abort_rx,
+                                                tools,
+                                                &messages,
+                                                &mut endpoint,
+                                                &mut resolved_provider_id,
+                                                &mut resolved_key_id,
+                                                turn,
+                                                &mut tried_providers,
+                                                &turn_file_changes,
+                                                &stat_project_id,
+                                                stat_agent_cat,
+                                                stat_work_role,
+                                                call_latency_ms,
+                                                err,
+                                            )
+                                            .await?
+                                        }
+                                    }
+                                }
+                                other => {
+                                    return Err(format!("unexpected prepared stream route: {other:?}"));
+                                }
                             }
                         }
                     }
-                    LiveStreamStepNode::HandleModelOutputFsm => {
-                        let ok_out = model_ok
-                            .take()
-                            .expect("ModelSucceeded edge guarantees model_ok");
-                        // Transport retries and provider switches retain the current input.
-                        // A completed response can issue a fresh prompt for the next request.
-                        prompt = None;
-                        step_flow = self
-                            .handle_stream_step_model_output(
-                                task_id,
-                                snap,
-                                holder,
-                                ws_root,
-                                abort_rx,
-                                tool_policy,
-                                &mut messages,
-                                &mut prompt,
-                                &mut endpoint,
-                                &mut resolved_provider_id,
-                                &mut resolved_key_id,
-                                turn,
-                                &mut tried_providers,
-                                is_ceo_emergency_pool,
-                                &debug_path,
-                                role,
-                                layout,
-                                &mut turn_file_changes,
-                                &mut turn_tool_trace,
-                                &mut tool_progress,
-                                &mut last_failed_tool,
-                                &mut consecutive_tool_failures,
-                                &mut steps_since_checkpoint,
-                                &mut pending_rotation,
-                                &mut rotated_this_step,
-                                &stat_project_id,
-                                stat_agent_cat,
-                                stat_work_role,
-                                call_latency_ms,
-                                ok_out,
-                            )
-                            .await?;
-                        Some(LiveStreamStepBranch::Next)
-                    }
-                    LiveStreamStepNode::HandleModelErrorFsm => {
-                        let err = model_err
-                            .take()
-                            .expect("ModelFailed edge guarantees model_err");
-                        step_flow = self
-                            .handle_stream_step_model_error(
-                                task_id,
-                                snap,
-                                holder,
-                                abort_rx,
-                                tools,
-                                &messages,
-                                &mut endpoint,
-                                &mut resolved_provider_id,
-                                &mut resolved_key_id,
-                                turn,
-                                &mut tried_providers,
-                                &turn_file_changes,
-                                &stat_project_id,
-                                stat_agent_cat,
-                                stat_work_role,
-                                call_latency_ms,
-                                err,
-                            )
-                            .await?;
-                        Some(LiveStreamStepBranch::Next)
-                    }
-                    LiveStreamStepNode::FinalizeStreamStep => {
-                        reached_exit = true;
-                        None
-                    }
-                };
-
-                if current == LIVE_STREAM_STEP_DAG.exit {
-                    break;
                 }
-                let cond = branch.expect("non-exit node in LIVE_STREAM_STEP_DAG must emit branch");
-                current = dag_next(&LIVE_STREAM_STEP_DAG, current, cond)?;
-            }
+                other => {
+                    return Err(format!("unexpected entry stream route: {other:?}"));
+                }
+            };
 
-            if !reached_exit {
-                return Err("LIVE_STREAM_STEP_DAG 未到达单步出口".into());
-            }
-            if step_flow.is_break() {
+            let post_route = crate::subjects::s5_turn_verification::route_stream_step(
+                task_id,
+                turn,
+                StreamStepStage::PostStep {
+                    step_ended: step_flow.is_break(),
+                    has_tool_calls: saw_tool_calls,
+                    rotated_checkpoint: rotated_this_step,
+                },
+                *abort_rx.borrow(),
+            )?;
+            if !post_route.continue_loop {
+                if *abort_rx.borrow() && step_flow.is_continue() {
+                    turn.transition(TurnOp::Abort)?;
+                }
                 turn.transition(TurnOp::Finalize)?;
                 return Ok(());
             }
-            if turn.phase == ha_operators::fsm::TurnLoopState::FailingOver || rotated_this_step {
-                // A new provider/key or rotated checkpoint starts a fresh transport session.
-                codec = ha_operators::ModelCodecSession::default();
-                if turn.phase == ha_operators::fsm::TurnLoopState::FailingOver {
+            if let StreamStepRoute::RetryBackoffOrRotate {
+                reset_codec_session,
+                reset_agy_request,
+            } = post_route.route
+            {
+                if reset_codec_session {
+                    codec = ha_operators::ModelCodecSession::default();
+                }
+                if reset_agy_request {
                     agy_request = None;
                 }
             }
