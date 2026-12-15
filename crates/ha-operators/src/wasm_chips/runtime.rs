@@ -403,7 +403,7 @@ impl ResidentChipInstance {
 pub struct SealedChipHost {
     chip_id: &'static str,
     version: &'static str,
-    module: OnceLock<Result<Arc<SealedChipModule>, WasmChipError>>,
+    module: OnceLock<Mutex<Option<Arc<SealedChipModule>>>>,
     instances: OnceLock<Mutex<HashMap<Vec<u8>, Vec<ResidentChipInstance>>>>,
 }
 
@@ -418,9 +418,16 @@ impl SealedChipHost {
     }
 
     pub fn module(&self) -> Result<Arc<SealedChipModule>, WasmChipError> {
-        self.module
-            .get_or_init(|| SealedChipModule::load(self.chip_id, self.version))
-            .clone()
+        let cell = self.module.get_or_init(|| Mutex::new(None));
+        let mut guard = cell
+            .lock()
+            .map_err(|_| WasmChipError::Codec("WASM module cache lock poisoned".into()))?;
+        if let Some(ref existing) = *guard {
+            return Ok(Arc::clone(existing));
+        }
+        let loaded = SealedChipModule::load(self.chip_id, self.version)?;
+        *guard = Some(Arc::clone(&loaded));
+        Ok(loaded)
     }
 
     pub fn eval_bytes(&self, table_bytes: &[u8], input_bytes: &[u8]) -> Result<Vec<u8>, WasmChipError> {

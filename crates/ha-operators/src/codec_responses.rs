@@ -13,28 +13,6 @@ pub(crate) struct TurnState {
     value: String,
 }
 
-#[cfg(test)]
-pub(crate) fn build_wire_tool_name_map(
-    tools: &[ha_types::ToolDefinition],
-    messages: &[ha_types::ModelMessage],
-) -> std::collections::BTreeMap<String, String> {
-    crate::wasm_chips::wire_encode::build_wire_tool_name_map_wasm(tools, messages)
-        .expect("build_wire_tool_name_map_wasm")
-}
-
-#[cfg(test)]
-pub(crate) fn decode_wire_tool_name(
-    wire: &str,
-    wire_to_internal: &std::collections::BTreeMap<String, String>,
-    allow_double_underscore_fallback: bool,
-) -> String {
-    crate::wasm_chips::sse_decode::decode_wire_tool_name_host(
-        wire,
-        wire_to_internal,
-        allow_double_underscore_fallback,
-    )
-}
-
 const RESPONSE_FINISH_REASON: &[(bool, &'static str)] =
     &[(true, "completed"), (false, "tool_calls")];
 
@@ -51,38 +29,44 @@ pub(crate) async fn invoke(
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
     let sticky_id = req.session_id.clone().or_else(|| req.cache_key.clone());
-    let expected_url = crate::wasm_chips::wire_encode::encode_wire_request_wasm(
+    let candidate_sticky = sticky_id.as_deref().and_then(|sid| {
+        session.sticky.as_ref().filter(|state| {
+            state.sid == sid
+                && state.protocol == req.endpoint.protocol
+                && state.explicit_session == req.session_id.is_some()
+                && state.model == req.endpoint.model
+                && !req
+                    .endpoint
+                    .extra_headers
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"))
+        })
+    });
+    let encoded_initial = crate::wasm_chips::wire_encode::encode_wire_request_wasm(
         req,
-        None,
+        candidate_sticky.map(|s| s.value.as_str()),
         Some("You are HumanAgent."),
-    )
-    .map(|e| e.url);
-    let active_turn_state = match (sticky_id.as_deref(), expected_url.as_deref()) {
-        (Some(sid), Ok(target_url)) => session
-            .sticky
-            .as_ref()
-            .filter(|state| {
-                state.sid == sid
-                    && state.url == target_url
-                    && state.protocol == req.endpoint.protocol
-                    && state.explicit_session == req.session_id.is_some()
-                    && state.model == req.endpoint.model
-                    && !req
-                        .endpoint
-                        .extra_headers
-                        .keys()
-                        .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"))
-            })
-            .map(|state| state.value.as_str()),
-        _ => None,
-    };
-    let encoded = match crate::wasm_chips::wire_encode::encode_wire_request_wasm(
-        req,
-        active_turn_state,
-        Some("You are HumanAgent."),
-    ) {
-        Ok(e) => e,
-        Err(err) => {
+    );
+    let encoded = match (encoded_initial, candidate_sticky) {
+        (Ok(env), Some(state)) if env.url != state.url => {
+            match crate::wasm_chips::wire_encode::encode_wire_request_wasm(
+                req,
+                None,
+                Some("You are HumanAgent."),
+            ) {
+                Ok(reencoded) => reencoded,
+                Err(err) => {
+                    on_event(ModelEvent::Error {
+                        code: "provider.encode".into(),
+                        message: err.to_string(),
+                        retryable: false,
+                    });
+                    return;
+                }
+            }
+        }
+        (Ok(env), _) => env,
+        (Err(err), _) => {
             on_event(ModelEvent::Error {
                 code: "provider.encode".into(),
                 message: err.to_string(),
@@ -433,8 +417,12 @@ fn raw_responses_event_is_first_response(raw: &str) -> bool {
 
 #[cfg(test)]
 mod tool_name_codec_tests {
-    use super::{build_wire_tool_name_map, decode_wire_tool_name};
-    use ha_types::ToolDefinition;
+    use crate::wasm_chips::sse_decode::{
+        decode_sse_batch_wasm, decode_sse_batch_with_policy_wasm, ha_sse_decode_policy,
+        SseDecodeRequest,
+    };
+    use crate::wasm_chips::wire_encode::encode_wire_request_wasm;
+    use ha_types::{ModelEndpointConfig, ModelRequest, ProviderProtocol, ToolDefinition};
     use serde_json::json;
 
     fn mk_tool(name: &str) -> ToolDefinition {
@@ -447,45 +435,82 @@ mod tool_name_codec_tests {
 
     #[test]
     fn decodes_underscored_and_numeric_suffix_wire_tool_names() {
-        let tools = vec![
-            mk_tool("task.create"),
-            mk_tool("comm.send"),
-            mk_tool("board.read"),
-            mk_tool("exec_command"),
-        ];
-        let map = build_wire_tool_name_map(&tools, &[]);
-        assert_eq!(
-            decode_wire_tool_name("task.create", &map, false),
-            "task.create"
-        );
-        assert_eq!(
-            decode_wire_tool_name("task_create", &map, false),
-            "task.create"
-        );
-        assert_eq!(
-            decode_wire_tool_name("task_create_1", &map, false),
-            "task.create"
-        );
-        assert_eq!(
-            decode_wire_tool_name("task_create_4", &map, false),
-            "task.create"
-        );
-        assert_eq!(
-            decode_wire_tool_name("task__create", &map, true),
-            "task.create"
-        );
-        assert_eq!(decode_wire_tool_name("comm_send", &map, false), "comm.send");
-        assert_eq!(
-            decode_wire_tool_name("comm_send_1", &map, false),
-            "comm.send"
-        );
-        assert_eq!(
-            decode_wire_tool_name("exec_command_2", &map, false),
-            "exec_command"
-        );
-        assert_eq!(
-            decode_wire_tool_name("unknown_tool_9", &map, false),
-            "unknown_tool_9"
-        );
+        let req = ModelRequest {
+            endpoint: ModelEndpointConfig {
+                protocol: ProviderProtocol::Responses,
+                base_url: "http://127.0.0.1".into(),
+                api_key: None,
+                model: "gpt-test".into(),
+                timeout_ms: None,
+                first_response_timeout_ms: 5_000,
+                extra_headers: Default::default(),
+                reasoning_effort: None,
+            },
+            messages: Vec::new(),
+            tools: vec![
+                mk_tool("task.create"),
+                mk_tool("comm.send"),
+                mk_tool("board.read"),
+                mk_tool("exec_command"),
+            ],
+            stream: true,
+            cache_key: None,
+            session_id: None,
+        };
+        let encoded = encode_wire_request_wasm(&req, None, None).unwrap();
+        let sse_for = |call_id: &str, name: &str| -> Vec<String> {
+            vec![
+                json!({
+                    "type": "response.output_item.done",
+                    "item": {
+                        "type": "function_call",
+                        "call_id": call_id,
+                        "name": name,
+                        "arguments": "{}"
+                    }
+                })
+                .to_string(),
+                r#"{"type":"response.completed","response":{"status":"completed"}}"#.to_string(),
+            ]
+        };
+        for (wire, expected) in [
+            ("task.create", "task.create"),
+            ("task_create", "task.create"),
+            ("task_create_1", "task.create"),
+            ("task_create_4", "task.create"),
+            ("task__create", "task.create"),
+            ("comm_send", "comm.send"),
+            ("comm_send_1", "comm.send"),
+            ("exec_command_2", "exec_command"),
+            ("unknown_tool_9", "unknown_tool_9"),
+        ] {
+            let decoded = decode_sse_batch_wasm(
+                ProviderProtocol::Responses,
+                "gpt-test",
+                &sse_for(wire, wire),
+                &encoded.wire_to_internal_tools,
+                10,
+                Some(10),
+            )
+            .unwrap();
+            assert_eq!(decoded.tool_calls[0].name, expected, "wire={wire}");
+        }
+        // With empty wire map, double-underscore fallback depends strictly on cold policy table.
+        for (allow_fallback, expected) in [(true, "board.read"), (false, "board__read")] {
+            let policy = ha_sse_decode_policy(ProviderProtocol::Responses, allow_fallback);
+            let res = decode_sse_batch_with_policy_wasm(
+                &policy,
+                ProviderProtocol::Responses,
+                &SseDecodeRequest {
+                    model: "gpt-test".into(),
+                    sse_data_lines: sse_for("du", "board__read"),
+                    wire_to_internal_tools: Default::default(),
+                    duration_ms: 10,
+                    first_token_ms: Some(10),
+                },
+            )
+            .unwrap();
+            assert_eq!(res.tool_calls[0].name, expected, "allow_fallback={allow_fallback}");
+        }
     }
 }

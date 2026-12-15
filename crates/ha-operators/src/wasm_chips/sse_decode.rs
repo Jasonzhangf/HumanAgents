@@ -590,28 +590,3 @@ pub fn compute_model_timing_wasm(
     )?;
     Ok(decoded.timing)
 }
-
-/// Resolves wire tool name back to internal dotted tool name using the wire map
-/// returned by `inference-wire-encode-chip` (or double-underscore fallback).
-pub fn decode_wire_tool_name_host(
-    wire: &str,
-    wire_to_internal: &BTreeMap<String, String>,
-    allow_double_underscore_fallback: bool,
-) -> String {
-    let trimmed = wire.trim();
-    if let Some(orig) = wire_to_internal.get(trimmed) {
-        return orig.clone();
-    }
-    if let Some((base, suffix)) = trimmed.rsplit_once('_') {
-        if !base.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
-            if let Some(orig) = wire_to_internal.get(base) {
-                return orig.clone();
-            }
-        }
-    }
-    if allow_double_underscore_fallback {
-        trimmed.replace("__", ".")
-    } else {
-        trimmed.to_string()
-    }
-}

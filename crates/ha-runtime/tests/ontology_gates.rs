@@ -6525,3 +6525,70 @@ async fn gate_ticket_reused_ticket_not_rolled_back_on_downstream_task_failure() 
     std::fs::rename(&saved_tasks, &tasks_dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gate_phase2_sealed_wasm_chips_single_source() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root");
+
+    for legacy in [
+        "crates/agent-inference-chips",
+        "crates/ha-inference-core",
+        "crates/ha-operators/src/inference_bridge.rs",
+        "crates/ha-runtime/src/turn_loop/inference_host.rs",
+    ] {
+        assert!(
+            !root.join(legacy).exists(),
+            "Phase 2 requires physical ablation of duplicate legacy artifact: {legacy}"
+        );
+    }
+
+    for cargo_path in [
+        "Cargo.toml",
+        "crates/ha-operators/Cargo.toml",
+        "crates/ha-runtime/Cargo.toml",
+        "crates/ha-server/Cargo.toml",
+    ] {
+        let content = std::fs::read_to_string(root.join(cargo_path)).unwrap();
+        assert!(
+            !content.contains("agent-inference-chips") && !content.contains("ha-inference-core"),
+            "{cargo_path} must not depend on deleted local chip crates"
+        );
+    }
+
+    for (rel_path, forbidden) in [
+        ("crates/ha-operators/src/context_op.rs", "fn plan_live_step_split"),
+        ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn decode_wire_tool_name_host"),
+        ("crates/ha-operators/src/wasm_chips/wire_encode.rs", "fn build_wire_tool_name_map_wasm"),
+        ("crates/ha-operators/src/fsm/error_fsm_op.rs", "fn evaluate_tool_failure_breaker"),
+        ("crates/ha-operators/src/stream_fold_op.rs", "struct AnthropicStreamAccumulator"),
+        ("crates/ha-operators/src/stream_fold_op.rs", "struct ResponsesStreamAccumulator"),
+    ] {
+        let content = std::fs::read_to_string(root.join(rel_path)).unwrap();
+        assert!(
+            !content.contains(forbidden),
+            "ablation gate failed: `{forbidden}` still present in {rel_path}"
+        );
+    }
+
+    assert_eq!(
+        ha_operators::wasm_chips::runtime::EXPECTED_ABI_VERSION,
+        1,
+        "appsdk-chip-wasm/v1 ABI version mismatch"
+    );
+    ha_operators::wasm_chips::budget::BUDGET_CHIP_HOST
+        .module()
+        .expect("inference-budget-chip must load pure with ABI v1");
+    ha_operators::wasm_chips::wire_encode::WIRE_ENCODE_CHIP_HOST
+        .module()
+        .expect("inference-wire-encode-chip must load pure with ABI v1");
+    ha_operators::wasm_chips::sse_decode::SSE_DECODE_CHIP_HOST
+        .module()
+        .expect("inference-sse-decode-chip must load pure with ABI v1");
+    ha_operators::wasm_chips::hygiene::HYGIENE_CHIP_HOST
+        .module()
+        .expect("inference-hygiene-chip must load pure with ABI v1");
+}

@@ -1,98 +1,15 @@
-//! AGY CLI subprocess policy tables plus WASM-backed SSE/JSON response folding helpers.
+//! AGY CLI subprocess policy tables.
 
 use crate::retry_op::RetryError;
 use crate::table_rows::{ordered, position, select};
-use crate::wasm_chips::sse_decode::{
-    decode_json_response_via_wasm, decode_sse_batch_wasm, decoded_to_model_events,
-    invalid as sse_invalid,
-};
-use ha_types::{ConsoleAgentRole, ModelEvent, ProviderProtocol, SubagentRole};
+use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 pub const AGY_READONLY_SETTINGS_JSON: &str =
     r#"{"permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)"]}}"#;
 
 fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
     select(table, |(k, _)| *k == key).map(|(_, v)| *v)
-}
-
-pub(crate) fn invalid(message: impl Into<String>) -> RetryError {
-    sse_invalid(message)
-}
-
-pub fn fold_anthropic_json_response(
-    data: &Value,
-    names: &BTreeMap<String, String>,
-) -> Result<Vec<ModelEvent>, RetryError> {
-    decode_json_response_via_wasm(ProviderProtocol::Anthropic, "anthropic", data, names)
-}
-
-#[derive(Default)]
-pub struct AnthropicStreamAccumulator {
-    frames: Vec<String>,
-}
-
-impl AnthropicStreamAccumulator {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn push_event(&mut self, evt: &Value) {
-        self.frames.push(evt.to_string());
-    }
-
-    pub fn finish_via_wasm(
-        self,
-        names: &BTreeMap<String, String>,
-    ) -> Result<Vec<ModelEvent>, RetryError> {
-        let decoded = decode_sse_batch_wasm(
-            ProviderProtocol::Anthropic,
-            "anthropic",
-            &self.frames,
-            names,
-            1,
-            Some(1),
-        )?;
-        Ok(decoded_to_model_events(decoded))
-    }
-}
-
-pub fn fold_responses_json_response(
-    data: &Value,
-    names: &BTreeMap<String, String>,
-) -> Result<Vec<ModelEvent>, RetryError> {
-    decode_json_response_via_wasm(ProviderProtocol::Responses, "responses", data, names)
-}
-
-#[derive(Default)]
-pub struct ResponsesStreamAccumulator {
-    frames: Vec<String>,
-}
-
-impl ResponsesStreamAccumulator {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn push_raw_line(&mut self, raw: &str) {
-        self.frames.push(raw.to_string());
-    }
-
-    pub fn finish_via_wasm(
-        self,
-        names: &BTreeMap<String, String>,
-    ) -> Result<Vec<ModelEvent>, RetryError> {
-        let decoded = decode_sse_batch_wasm(
-            ProviderProtocol::Responses,
-            "responses",
-            &self.frames,
-            names,
-            1,
-            Some(1),
-        )?;
-        Ok(decoded_to_model_events(decoded))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -760,30 +677,6 @@ pub fn parse_agy_endpoint_marker(base_url: &str) -> Option<(String, Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn anthropic_and_responses_accumulators_fold_sse_events_via_wasm() {
-        let wire_map = BTreeMap::new();
-        let mut ant = AnthropicStreamAccumulator::new();
-        ant.push_event(&json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu1","name":"code.search"}}));
-        ant.push_event(&json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"q\":\"ok\"}"}}));
-        ant.push_event(&json!({"type":"content_block_stop","index":0}));
-        ant.push_event(&json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}));
-        ant.push_event(&json!({"type":"message_stop"}));
-        let evs = ant.finish_via_wasm(&wire_map).unwrap();
-        assert!(evs
-            .iter()
-            .any(|e| matches!(e, ModelEvent::ToolCall { call } if call.name == "code.search")));
-        assert!(matches!(evs.last(), Some(ModelEvent::Completed { .. })));
-
-        let mut resp = ResponsesStreamAccumulator::new();
-        resp.push_raw_line(r#"{"type":"response.output_text.delta","delta":"hello "}"#);
-        resp.push_raw_line(
-            r#"{"type":"response.failed","response":{"error":{"message":"quota exceeded"}}}"#,
-        );
-        let err = resp.finish_via_wasm(&wire_map).unwrap_err();
-        assert!(err.message.contains("quota exceeded") && err.message.contains("[sse_tail:"));
-    }
 
     #[test]
     fn agy_permission_and_prompt_tables_cover_all_combinations() {

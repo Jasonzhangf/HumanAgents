@@ -322,10 +322,10 @@ pub fn eval_messages_with_cursor(
     )
 }
 
-pub fn excerpt_work(messages: &mut [ModelMessage], chars: usize) {
-    if chars < 2 {
-        return;
-    }
+pub fn excerpt_work(
+    messages: &mut [ModelMessage],
+    chars: usize,
+) -> Result<(), crate::wasm_chips::WasmChipError> {
     const EXCERPT: &[ha_types::MessageRole] = &[
         ha_types::MessageRole::Tool,
         ha_types::MessageRole::Assistant,
@@ -335,15 +335,8 @@ pub fn excerpt_work(messages: &mut [ModelMessage], chars: usize) {
         .filter(|m| crate::table_rows::select(EXCERPT, |role| *role == m.role).is_some())
     {
         if msg.content.chars().nth(chars).is_some() {
-            let head: String = msg.content.chars().take(chars / 2).collect();
-            let tail = msg
-                .content
-                .char_indices()
-                .rev()
-                .nth(chars / 2 - 1)
-                .unwrap()
-                .0;
-            msg.content = format!("{head}\n[…中间内容省略…]\n{}", &msg.content[tail..]);
+            msg.content = crate::wasm_chips::hygiene::excerpt_text_wasm(&msg.content, chars)?;
         }
     }
+    Ok(())
 }

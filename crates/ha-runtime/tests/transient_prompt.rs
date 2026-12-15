@@ -1,8 +1,6 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::fsm::turn_fsm_op::{EMPTY_RESPONSE_NUDGE_TEXT, EXPLICIT_EXIT_NUDGE_TEXT};
-use ha_operators::fsm::{
-    evaluate_tool_failure_breaker, ToolFailureDecision, MAX_CONSECUTIVE_TOOL_FAILURES,
-};
+use ha_operators::fsm::MAX_CONSECUTIVE_TOOL_FAILURES;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{ModelMessage, TaskStatus};
@@ -672,11 +670,9 @@ async fn tool_failure_prompt_stays_out_of_warm_history_and_keeps_pairs() {
             )
         })
         .collect();
-    let ToolFailureDecision::TripAndNudge { nudge_text } =
-        evaluate_tool_failure_breaker(false, MAX_CONSECUTIVE_TOOL_FAILURES, Some("read_file"))
-    else {
-        panic!("expected breaker reminder")
-    };
+    let nudge_text = ha_operators::wasm_chips::hygiene::HA_SPIN_REASON_TEMPLATE
+        .replace("{tool}", "read_file")
+        .replace("{count}", &MAX_CONSECUTIVE_TOOL_FAILURES.to_string());
     let (requests, snapshots) = run(vec![
         json!({"status":"completed","output":calls}),
         json!({"status":"completed","output":[call("again","read_file",json!({"path":"another"}))]}),

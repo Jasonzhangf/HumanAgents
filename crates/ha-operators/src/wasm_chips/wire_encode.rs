@@ -539,34 +539,3 @@ pub fn encode_wire_request_wasm(
 
     Ok(env)
 }
-
-/// Computes wire->internal tool-name mappings through `inference-wire-encode-chip@0.1.0`.
-pub fn build_wire_tool_name_map_wasm(
-    tools: &[ToolDefinition],
-    messages: &[ModelMessage],
-) -> Result<BTreeMap<String, String>, WasmChipError> {
-    let req = WireEncodeRequest {
-        base_url: "http://127.0.0.1".to_string(),
-        model: "tool-map".to_string(),
-        stream: false,
-        max_tokens: 1,
-        reasoning_effort: None,
-        static_prefix: None,
-        messages: messages.iter().map(to_wire_message).collect(),
-        tools: tools.iter().map(to_wire_tool).collect(),
-        transient_nudge: None,
-        cache_key: None,
-        session_id: None,
-        previous_response_id: None,
-        turn_state: None,
-        instructions: None,
-        extra_headers: BTreeMap::new(),
-        extra_params: None,
-    };
-    let table_bytes = cached_policy_bytes(ProviderProtocol::Responses);
-    let input_bytes = serde_json::to_vec(&req).map_err(|e| WasmChipError::Codec(e.to_string()))?;
-    let out_bytes = WIRE_ENCODE_CHIP_HOST.eval_bytes(table_bytes, &input_bytes)?;
-    let env: EncodedWireEnvelope =
-        serde_json::from_slice(&out_bytes).map_err(|e| WasmChipError::Codec(e.to_string()))?;
-    Ok(env.wire_to_internal_tools)
-}

@@ -219,7 +219,7 @@ async fn read_sse(
                 continue;
             }
             let text = std::str::from_utf8(&line)
-                .map_err(|e| stream_fold_op::invalid(e.to_string()))?
+                .map_err(|e| wasm_chips::sse_decode::invalid(e.to_string()))?
                 .trim_end_matches(['\r', '\n']);
             if text.is_empty() {
                 dispatch(&mut data)?;
@@ -234,7 +234,7 @@ async fn read_sse(
     }
     if !line.is_empty() {
         let tail = std::str::from_utf8(&line)
-            .map_err(|e| stream_fold_op::invalid(e.to_string()))?
+            .map_err(|e| wasm_chips::sse_decode::invalid(e.to_string()))?
             .trim_end_matches('\r');
         if tail.starts_with(':') {
             first_response.heartbeat();
@@ -244,10 +244,10 @@ async fn read_sse(
                 data.push_str(trimmed);
                 data.push('\n');
             } else {
-                return Err(stream_fold_op::invalid("unterminated SSE line"));
+                return Err(wasm_chips::sse_decode::invalid("unterminated SSE line"));
             }
         } else {
-            return Err(stream_fold_op::invalid("unterminated SSE line"));
+            return Err(wasm_chips::sse_decode::invalid("unterminated SSE line"));
         }
     }
     dispatch(&mut data)?;

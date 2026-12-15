@@ -418,6 +418,7 @@ impl KernelRuntime {
         let trace_path_display = trace_path.display().to_string();
         let journal_path = self.store.journal_path(task_id);
         let mut spin_reason = None;
+        let mut tool_failure_nudge: Option<String> = None;
 
         // Only authorized reads may have run ahead. Commit every other slot before starting the next.
         for (idx, call) in tool_calls.iter().enumerate() {
@@ -621,7 +622,7 @@ impl KernelRuntime {
                     state.last_failed_tool.take(),
                     state.consecutive_tool_failures,
                     MAX_TOOL_MODEL_CHARS,
-                    0,
+                    ha_operators::fsm::MAX_CONSECUTIVE_TOOL_FAILURES,
                 ) {
                     Ok(batch) => batch,
                     Err(err) => {
@@ -638,6 +639,7 @@ impl KernelRuntime {
                 };
                 state.last_failed_tool = batch.last_failed_tool;
                 state.consecutive_tool_failures = batch.consecutive_failures;
+                tool_failure_nudge = batch.runaway_spin_reason;
                 for msg in batch.paired_messages {
                     state.messages.push(to_model_message(msg, Vec::new()));
                 }
@@ -692,16 +694,15 @@ impl KernelRuntime {
                 }),
             );
         }
-        let prompt = match ha_operators::fsm::evaluate_tool_failure_breaker(
-            turn_ended,
-            state.consecutive_tool_failures,
-            state.last_failed_tool.as_deref(),
-        ) {
-            ha_operators::fsm::ToolFailureDecision::TripAndNudge { nudge_text } => {
+        let prompt = if !turn_ended {
+            if let Some(nudge_text) = tool_failure_nudge {
                 state.consecutive_tool_failures = 0;
                 Some(TransientPrompt::ToolFailure(nudge_text))
+            } else {
+                None
             }
-            ha_operators::fsm::ToolFailureDecision::Continue => None,
+        } else {
+            None
         };
         if !turn_ended {
             self.append_inbox_notices(holder, &tool_policy.tools, &mut state.inbox, &mut state.messages);

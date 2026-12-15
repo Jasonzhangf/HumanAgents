@@ -139,7 +139,7 @@ pub const HA_OMIT_NOTICE_TEMPLATE: &str =
     "\n\n... [已按保头保尾策略省略中间 {omitted} 字符{spill}] ...\n\n";
 pub const HA_SPILL_NOTICE_TEMPLATE: &str = "; 完整输出已落盘: {path}（可用 read_file 分段读取）";
 pub const HA_SPIN_REASON_TEMPLATE: &str =
-    "runaway spin breaker tripped: tool `{tool}` failed {count} consecutive times";
+    "工具 {tool} 已连续失败 {count} 次。请停止重复相同调用，立即更换排查思路，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。";
 
 /// HumanAgent cold hygiene policy table injected into `inference-hygiene-chip@0.1.0`.
 pub fn ha_hygiene_policy(max_tool_chars: usize, spin_failure_threshold: u8) -> HygienePolicyTable {
@@ -160,6 +160,19 @@ fn default_pairing_policy_bytes() -> &'static [u8] {
         .get_or_init(|| {
             serde_json::to_vec(&ha_hygiene_policy(24_000, 0))
                 .expect("static hygiene policy serializes")
+        })
+        .as_slice()
+}
+
+fn default_tool_batch_policy_bytes() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES
+        .get_or_init(|| {
+            serde_json::to_vec(&ha_hygiene_policy(
+                24_000,
+                crate::fsm::MAX_CONSECUTIVE_TOOL_FAILURES,
+            ))
+            .expect("static tool batch hygiene policy serializes")
         })
         .as_slice()
 }
@@ -383,7 +396,16 @@ pub fn reduce_tool_batch_wasm(
     max_tool_chars: usize,
     spin_failure_threshold: u8,
 ) -> Result<ReduceToolBatchOutput, WasmChipError> {
-    if max_tool_chars == 24_000 && spin_failure_threshold == 0 {
+    let cached = if max_tool_chars == 24_000 && spin_failure_threshold == 0 {
+        Some(default_pairing_policy_bytes())
+    } else if max_tool_chars == 24_000
+        && spin_failure_threshold == crate::fsm::MAX_CONSECUTIVE_TOOL_FAILURES
+    {
+        Some(default_tool_batch_policy_bytes())
+    } else {
+        None
+    };
+    if let Some(policy_bytes) = cached {
         let req = HygieneRequest {
             op: "reduce_tool_batch",
             messages: Vec::new(),
@@ -394,8 +416,7 @@ pub fn reduce_tool_batch_wasm(
         };
         let input_bytes =
             serde_json::to_vec(&req).map_err(|e| WasmChipError::Codec(e.to_string()))?;
-        let out_bytes =
-            HYGIENE_CHIP_HOST.eval_bytes(default_pairing_policy_bytes(), &input_bytes)?;
+        let out_bytes = HYGIENE_CHIP_HOST.eval_bytes(policy_bytes, &input_bytes)?;
         return serde_json::from_slice(&out_bytes).map_err(|e| WasmChipError::Codec(e.to_string()));
     }
     let policy = ha_hygiene_policy(max_tool_chars, spin_failure_threshold);
@@ -410,11 +431,6 @@ pub fn prune_tool_result_wasm(
     max_chars: usize,
     spill_path: Option<&str>,
 ) -> Result<String, WasmChipError> {
-    if max_chars < 64 {
-        return Ok(format!(
-            "[tool={tool_name} ok={ok} duration={duration_ms}ms]\n{output}"
-        ));
-    }
     let mut reduced = reduce_tool_batch_wasm(
         vec![ToolBatchItem {
             index: 0,
@@ -435,4 +451,41 @@ pub fn prune_tool_result_wasm(
         .pop()
         .map(|m| m.content)
         .unwrap_or_default())
+}
+
+/// Excerpts long live-turn work messages (`Tool` / `Assistant`) strictly through
+/// `inference-hygiene-chip@0.1.0` with equal head/tail split (50%).
+pub fn excerpt_text_wasm(text: &str, max_chars: usize) -> Result<String, WasmChipError> {
+    let policy = HygienePolicyTable {
+        missing_tool_note_template: HA_MISSING_TOOL_NOTE_TEMPLATE.to_string(),
+        head_percent: 50,
+        max_tool_chars: max_chars,
+        omit_notice_template: "\n[…中间内容省略…]\n".to_string(),
+        spill_notice_template: String::new(),
+        spin_failure_threshold: 0,
+        spin_reason_template: HA_SPIN_REASON_TEMPLATE.to_string(),
+    };
+    let mut reduced = reduce_tool_batch_with_policy_wasm(
+        &policy,
+        vec![ToolBatchItem {
+            index: 0,
+            call_id: "excerpt".to_string(),
+            name: "excerpt".to_string(),
+            ok: true,
+            output: text.to_string(),
+            duration_ms: 0,
+            spill_path: None,
+        }],
+        None,
+        0,
+    )?;
+    let full = reduced
+        .paired_messages
+        .pop()
+        .map(|m| m.content)
+        .unwrap_or_default();
+    Ok(full
+        .strip_prefix("[tool=excerpt ok=true duration=0ms]\n")
+        .unwrap_or(&full)
+        .to_string())
 }

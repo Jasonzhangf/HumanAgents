@@ -1636,7 +1636,8 @@ impl KernelRuntime {
             if aux_plan.action != PlanAction::Reject {
                 break;
             }
-            excerpt_work(&mut request.messages[layout.frozen_len..summary_end], chars);
+            excerpt_work(&mut request.messages[layout.frozen_len..summary_end], chars)
+                .map_err(|err| context_error("context.budget", err.to_string()))?;
             aux_plan = eval_messages_with_cursor(
                 &aux_policy,
                 Stage::Auxiliary,
@@ -1718,7 +1719,10 @@ impl KernelRuntime {
         summary_text: &str,
         prompt: Option<&ha_operators::context_op::layers::TransientPrompt>,
     ) -> Result<RotationResult, RetryError> {
-        use ha_operators::context_op::budget::{estimate, Action, Budget, RotationReason, Stage};
+        use ha_operators::context_op::budget::{
+            estimate, eval_messages_with_cursor, Action, Budget, PlanAction, RotationReason, Stage,
+            TokenCursor,
+        };
         let trimmed = summary_text.trim();
         if trimmed.is_empty() {
             return Err(context_error(
@@ -1791,11 +1795,29 @@ impl KernelRuntime {
             // the original transcript and include every displaced batch in the
             // next summary. The strictly smaller ceiling bounds this retry.
             let fixed = after - (budget.tokens(&rot.retained) - budget.tokens(&[]));
-            let split = ha_operators::context_op::plan_live_step_split(
-                &rot.retained, rot.retained_steps - 1,
-                RotationReason::ContextThresholdExceeded, &budget, fixed,
-            ).ok_or_else(|| context_error("context.budget", "没有可继续压缩的完整步骤"))?;
-            rot.retained_steps = split.retained_steps;
+            let split_plan = eval_messages_with_cursor(
+                &budget.policy(0, rot.retained_steps - 1),
+                Stage::Folded,
+                TokenCursor::default(),
+                true,
+                0,
+                0,
+                fixed,
+                &rot.retained,
+                None,
+            )
+            .map_err(|err| context_error("context.budget", err.to_string()))?;
+            if split_plan.action != PlanAction::RotateCheckpoint {
+                return Err(context_error("context.budget", "没有可继续压缩的完整步骤"));
+            }
+            let split_idx = split_plan
+                .retain_from_idx
+                .unwrap_or(rot.retained.len())
+                .min(rot.retained.len());
+            rot.retained_steps = rot.retained[split_idx..]
+                .iter()
+                .filter(|m| m.role == MessageRole::Assistant)
+                .count();
             rot.retained.clear();
             return Ok(RotationResult::ExpandSummary(rot));
         }

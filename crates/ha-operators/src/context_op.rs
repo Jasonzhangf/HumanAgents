@@ -578,47 +578,6 @@ pub fn prune_tool_result_head_tail(
     .expect("inference-hygiene-chip prune_tool_result succeeds")
 }
 
-/// Contiguous views of the original live suffix. No serialization, repairs or
-/// clipping here: the assistant and every result of its tool batch stay together.
-pub struct LiveStepSplit<'a> {
-    pub summary: &'a [ModelMessage],
-    pub retained: &'a [ModelMessage],
-    pub summarized_steps: usize,
-    pub retained_steps: usize,
-}
-
-/// `base_tokens` includes the tools, frozen prefix and pending prompts exactly once.
-pub fn plan_live_step_split<'a>(
-    live: &'a [ModelMessage],
-    keep: usize,
-    reason: budget::RotationReason,
-    budget: &budget::Budget,
-    base_tokens: usize,
-) -> Option<LiveStepSplit<'a>> {
-    use budget::{Action, RotationReason::*, Stage};
-    // A periodic rotation may wait for an older step. Under pressure reserve
-    // at least one step for the summary, even in a very short transcript.
-    const MIN_STEPS: &[(budget::RotationReason, fn(usize, usize) -> bool)] = &[
-        (PeriodicStepInterval, |total, keep| total > keep),
-        (ContextThresholdExceeded, |total, _| total > 0),
-    ];
-    let starts = live.iter().enumerate().filter(|(_, m)| m.role == MessageRole::Assistant);
-    let total = starts.clone().count();
-    crate::table_rows::select(MIN_STEPS, |row| row.0 == reason && (row.1)(total, keep))?;
-    let mut boundary = live.len();
-    let mut retained_steps = 0;
-    let mut tokens = base_tokens;
-    let tool_cost = budget.tokens(&[]);
-    for (start, _) in starts.rev().take(keep.min(total - 1)) {
-        tokens = tokens.saturating_add(budget.tokens(&live[start..boundary]) - tool_cost);
-        if budget.decide(Stage::Live, tokens) != Action::Send { break; }
-        boundary = start;
-        retained_steps += 1;
-    }
-    let (summary, retained) = live.split_at(boundary);
-    Some(LiveStepSplit { summary, retained, summarized_steps: total - retained_steps, retained_steps })
-}
-
 pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
     format!(
         "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint。最近 {retained_steps} 轮按原样保留。请结合交接和后续原始记录，从尚未完成的下一步继续执行原任务，不重复已完成的工作。\n</checkpoint-resume>"
@@ -721,7 +680,7 @@ mod tests {
 
     #[test]
     fn live_step_split_keeps_complete_batches_and_original_tail() {
-        use budget::{Budget, RotationReason::*};
+        use budget::{Budget, RotationReason};
         let message = |role, content| ModelMessage {
             role, content, images: vec![], tool_calls: vec![], tool_call_id: None,
         };
@@ -742,23 +701,91 @@ mod tests {
             live.push(message(MessageRole::User, format!("follow-up {n}")));
         }
         let budget = Budget::for_window(131072, 0, &[]);
-        let split = plan_live_step_split(&live, 20, PeriodicStepInterval, &budget, 100).unwrap();
-        assert_eq!((split.summarized_steps, split.retained_steps), (80, 20));
-        assert_eq!(split.summary, &live[..321]);
-        assert_eq!(split.retained, &live[321..]);
-        assert!(!has_unpaired_tool_calls(split.summary) && !has_unpaired_tool_calls(split.retained));
-        assert_eq!(split.retained[0].content, "step-81");
-        assert!(plan_live_step_split(split.retained, 20, PeriodicStepInterval, &budget, 0).is_none());
-        assert!(plan_live_step_split(&live[..1], 0, ContextThresholdExceeded, &budget, 0).is_none());
-        let all = plan_live_step_split(&live, 0, PeriodicStepInterval, &budget, 0).unwrap();
-        assert!(all.retained.is_empty() && all.summary == live);
-        // Exact trigger is excluded. Only the newest full batch fits.
+        let periodic = budget::eval_messages_with_cursor(
+            &budget.policy(1, 20),
+            budget::Stage::Live,
+            budget::TokenCursor::default(),
+            true,
+            1,
+            100,
+            0,
+            &live,
+            None,
+        )
+        .unwrap();
+        assert_eq!(periodic.action, budget::PlanAction::RotateCheckpoint);
+        assert_eq!(
+            periodic.reason,
+            Some(RotationReason::PeriodicStepInterval)
+        );
+        let split_idx = periodic.retain_from_idx.unwrap();
+        assert_eq!(split_idx, 321);
+        let (summary, retained) = live.split_at(split_idx);
+        assert!(!has_unpaired_tool_calls(summary) && !has_unpaired_tool_calls(retained));
+        assert_eq!(retained[0].content, "step-81");
+        assert_eq!(
+            retained.iter().filter(|m| m.role == MessageRole::Assistant).count(),
+            20
+        );
+        let noop = budget::eval_messages_with_cursor(
+            &budget.policy(1, 20),
+            budget::Stage::Live,
+            budget::TokenCursor::default(),
+            true,
+            0,
+            20,
+            0,
+            retained,
+            None,
+        )
+        .unwrap();
+        assert_eq!(noop.action, budget::PlanAction::Send);
+        let all = budget::eval_messages_with_cursor(
+            &budget.policy(1, 0),
+            budget::Stage::Live,
+            budget::TokenCursor::default(),
+            true,
+            1,
+            100,
+            0,
+            &live,
+            None,
+        )
+        .unwrap();
+        assert_eq!(all.action, budget::PlanAction::RotateCheckpoint);
+        assert_eq!(all.retain_from_idx, Some(live.len()));
+        // Exact trigger is excluded under threshold pressure: only the newest full batch fits.
         let last_two = &live[live.len() - 8..];
         let base = budget.trigger - (budget.tokens(last_two) - budget.tokens(&[]));
-        let short = plan_live_step_split(split.retained, 20, ContextThresholdExceeded, &budget, base).unwrap();
-        assert_eq!(short.retained, &last_two[4..]);
-        let one = plan_live_step_split(short.retained, 20, ContextThresholdExceeded, &budget, 0).unwrap();
-        assert!(one.retained.is_empty() && one.summarized_steps == 1);
+        let short = budget::eval_messages_with_cursor(
+            &budget.policy(0, 20),
+            budget::Stage::Folded,
+            budget::TokenCursor::default(),
+            true,
+            0,
+            0,
+            base,
+            retained,
+            None,
+        )
+        .unwrap();
+        assert_eq!(short.action, budget::PlanAction::RotateCheckpoint);
+        let short_idx = short.retain_from_idx.unwrap();
+        assert_eq!(&retained[short_idx..], &last_two[4..]);
+        let one = budget::eval_messages_with_cursor(
+            &budget.policy(0, 20),
+            budget::Stage::Folded,
+            budget::TokenCursor::default(),
+            true,
+            0,
+            0,
+            budget.trigger,
+            &retained[short_idx..],
+            None,
+        )
+        .unwrap();
+        assert_eq!(one.action, budget::PlanAction::RotateCheckpoint);
+        assert_eq!(one.retain_from_idx, Some(retained[short_idx..].len()));
     }
 
     #[test]
