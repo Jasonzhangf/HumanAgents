@@ -1413,6 +1413,872 @@ pub fn task_has_ever_run(snap: &TaskSnapshot) -> bool {
         )
 }
 
+// ---------------------------------------------------------------------------
+// 7. Semantic Graph Tables: Tree Global Status, Local Dependency Status,
+//    Semantic Role, Critical Path Weights, Edge Visual Kind & Sockets
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphTreeGlobalStatus {
+    CriticalBlocked,
+    WaitingDependency,
+    InReview,
+    Executing,
+    Completed,
+    Stopped,
+}
+
+impl GraphTreeGlobalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CriticalBlocked => "critical_blocked",
+            Self::WaitingDependency => "waiting_dependency",
+            Self::InReview => "in_review",
+            Self::Executing => "executing",
+            Self::Completed => "completed",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphTreeGlobalStatusFacts {
+    pub has_dead_nodes: bool,
+    pub has_waiting_nodes: bool,
+    pub has_review_nodes: bool,
+    pub has_active_nodes: bool,
+    pub all_succeeded: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphTreeGlobalStatusDecision {
+    pub status: GraphTreeGlobalStatus,
+    pub label: &'static str,
+    pub badge_cls: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphTreeGlobalStatusRule {
+    pub has_dead_nodes: Option<bool>,
+    pub has_waiting_nodes: Option<bool>,
+    pub has_review_nodes: Option<bool>,
+    pub has_active_nodes: Option<bool>,
+    pub all_succeeded: Option<bool>,
+    pub decision: GraphTreeGlobalStatusDecision,
+}
+
+// @table:decisions object=GraphTreeGlobalStatus module=project_center_op
+pub const GRAPH_TREE_GLOBAL_STATUS_TABLE: &[GraphTreeGlobalStatusRule] = &[
+    GraphTreeGlobalStatusRule {
+        has_dead_nodes: Some(true),
+        has_waiting_nodes: None,
+        has_review_nodes: None,
+        has_active_nodes: None,
+        all_succeeded: None,
+        decision: GraphTreeGlobalStatusDecision {
+            status: GraphTreeGlobalStatus::CriticalBlocked,
+            label: "死上游阻断",
+            badge_cls: "pc-biz-failed",
+        },
+    },
+    GraphTreeGlobalStatusRule {
+        has_dead_nodes: Some(false),
+        has_waiting_nodes: Some(true),
+        has_review_nodes: None,
+        has_active_nodes: None,
+        all_succeeded: None,
+        decision: GraphTreeGlobalStatusDecision {
+            status: GraphTreeGlobalStatus::WaitingDependency,
+            label: "等待依赖推进",
+            badge_cls: "pc-biz-waiting",
+        },
+    },
+    GraphTreeGlobalStatusRule {
+        has_dead_nodes: Some(false),
+        has_waiting_nodes: Some(false),
+        has_review_nodes: Some(true),
+        has_active_nodes: None,
+        all_succeeded: None,
+        decision: GraphTreeGlobalStatusDecision {
+            status: GraphTreeGlobalStatus::InReview,
+            label: "待独立审查",
+            badge_cls: "pc-biz-review",
+        },
+    },
+    GraphTreeGlobalStatusRule {
+        has_dead_nodes: Some(false),
+        has_waiting_nodes: Some(false),
+        has_review_nodes: Some(false),
+        has_active_nodes: Some(true),
+        all_succeeded: None,
+        decision: GraphTreeGlobalStatusDecision {
+            status: GraphTreeGlobalStatus::Executing,
+            label: "正在推进",
+            badge_cls: "pc-biz-executing",
+        },
+    },
+    GraphTreeGlobalStatusRule {
+        has_dead_nodes: Some(false),
+        has_waiting_nodes: Some(false),
+        has_review_nodes: Some(false),
+        has_active_nodes: Some(false),
+        all_succeeded: Some(true),
+        decision: GraphTreeGlobalStatusDecision {
+            status: GraphTreeGlobalStatus::Completed,
+            label: "已闭环完成",
+            badge_cls: "pc-biz-completed",
+        },
+    },
+    GraphTreeGlobalStatusRule {
+        has_dead_nodes: Some(false),
+        has_waiting_nodes: Some(false),
+        has_review_nodes: Some(false),
+        has_active_nodes: Some(false),
+        all_succeeded: Some(false),
+        decision: GraphTreeGlobalStatusDecision {
+            status: GraphTreeGlobalStatus::Stopped,
+            label: "已终止/未完成",
+            badge_cls: "pc-biz-idle",
+        },
+    },
+];
+
+pub fn evaluate_graph_tree_global_status(
+    facts: GraphTreeGlobalStatusFacts,
+) -> Result<GraphTreeGlobalStatusDecision, String> {
+    let row = appsdk_table_engine::find_rule(GRAPH_TREE_GLOBAL_STATUS_TABLE, |r| {
+        opt_eq(r.has_dead_nodes, facts.has_dead_nodes)
+            && opt_eq(r.has_waiting_nodes, facts.has_waiting_nodes)
+            && opt_eq(r.has_review_nodes, facts.has_review_nodes)
+            && opt_eq(r.has_active_nodes, facts.has_active_nodes)
+            && opt_eq(r.all_succeeded, facts.all_succeeded)
+    })
+    .map_err(|code| format!("GRAPH_TREE_GLOBAL_STATUS_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("GRAPH_TREE_GLOBAL_STATUS_TABLE missing rule for {:?}", facts))?;
+    Ok(row.decision)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphLocalDepStatus {
+    NoDependencies,
+    BlockedDeadUpstream,
+    WaitingUpstream,
+    AllSatisfied,
+}
+
+impl GraphLocalDepStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoDependencies => "no_dependencies",
+            Self::BlockedDeadUpstream => "blocked_dead_upstream",
+            Self::WaitingUpstream => "waiting_upstream",
+            Self::AllSatisfied => "all_satisfied",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphLocalDepStatusFacts {
+    pub has_upstream: bool,
+    pub has_dead_upstream: bool,
+    pub all_satisfied: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphLocalDepStatusDecision {
+    pub status: GraphLocalDepStatus,
+    pub label: &'static str,
+    pub badge_cls: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphLocalDepStatusRule {
+    pub has_upstream: bool,
+    pub has_dead_upstream: Option<bool>,
+    pub all_satisfied: Option<bool>,
+    pub decision: GraphLocalDepStatusDecision,
+}
+
+// @table:decisions object=GraphLocalDepStatus module=project_center_op
+pub const GRAPH_LOCAL_DEP_STATUS_TABLE: &[GraphLocalDepStatusRule] = &[
+    GraphLocalDepStatusRule {
+        has_upstream: false,
+        has_dead_upstream: None,
+        all_satisfied: None,
+        decision: GraphLocalDepStatusDecision {
+            status: GraphLocalDepStatus::NoDependencies,
+            label: "无前置依赖",
+            badge_cls: "pc-dep-none",
+        },
+    },
+    GraphLocalDepStatusRule {
+        has_upstream: true,
+        has_dead_upstream: Some(true),
+        all_satisfied: None,
+        decision: GraphLocalDepStatusDecision {
+            status: GraphLocalDepStatus::BlockedDeadUpstream,
+            label: "上游已终止阻断",
+            badge_cls: "pc-dep-dead",
+        },
+    },
+    GraphLocalDepStatusRule {
+        has_upstream: true,
+        has_dead_upstream: Some(false),
+        all_satisfied: Some(false),
+        decision: GraphLocalDepStatusDecision {
+            status: GraphLocalDepStatus::WaitingUpstream,
+            label: "等待前置完成",
+            badge_cls: "pc-dep-wait",
+        },
+    },
+    GraphLocalDepStatusRule {
+        has_upstream: true,
+        has_dead_upstream: Some(false),
+        all_satisfied: Some(true),
+        decision: GraphLocalDepStatusDecision {
+            status: GraphLocalDepStatus::AllSatisfied,
+            label: "前置已全部就绪",
+            badge_cls: "pc-dep-ok",
+        },
+    },
+];
+
+pub fn evaluate_graph_local_dep_status(
+    facts: GraphLocalDepStatusFacts,
+) -> Result<GraphLocalDepStatusDecision, String> {
+    let row = appsdk_table_engine::find_rule(GRAPH_LOCAL_DEP_STATUS_TABLE, |r| {
+        r.has_upstream == facts.has_upstream
+            && opt_eq(r.has_dead_upstream, facts.has_dead_upstream)
+            && opt_eq(r.all_satisfied, facts.all_satisfied)
+    })
+    .map_err(|code| format!("GRAPH_LOCAL_DEP_STATUS_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("GRAPH_LOCAL_DEP_STATUS_TABLE missing rule for {:?}", facts))?;
+    Ok(row.decision)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphSocketState {
+    None,
+    CriticalDead,
+    CriticalWaiting,
+    CriticalActive,
+    DepDead,
+    DepWaiting,
+    DepSatisfied,
+    TreeLink,
+}
+
+impl GraphSocketState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::CriticalDead => "critical_dead",
+            Self::CriticalWaiting => "critical_waiting",
+            Self::CriticalActive => "critical_active",
+            Self::DepDead => "dep_dead",
+            Self::DepWaiting => "dep_waiting",
+            Self::DepSatisfied => "dep_satisfied",
+            Self::TreeLink => "tree_link",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphSocketStateFacts {
+    pub has_links: bool,
+    pub on_critical_path: bool,
+    pub has_dead_link: bool,
+    pub has_waiting_link: bool,
+    pub has_dependency_link: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphSocketStateRule {
+    pub has_links: bool,
+    pub on_critical_path: Option<bool>,
+    pub has_dead_link: Option<bool>,
+    pub has_waiting_link: Option<bool>,
+    pub has_dependency_link: Option<bool>,
+    pub state: GraphSocketState,
+}
+
+// @table:decisions object=GraphSocketState module=project_center_op
+pub const GRAPH_SOCKET_STATE_TABLE: &[GraphSocketStateRule] = &[
+    GraphSocketStateRule {
+        has_links: false,
+        on_critical_path: None,
+        has_dead_link: None,
+        has_waiting_link: None,
+        has_dependency_link: None,
+        state: GraphSocketState::None,
+    },
+    GraphSocketStateRule {
+        has_links: true,
+        on_critical_path: Some(true),
+        has_dead_link: Some(true),
+        has_waiting_link: None,
+        has_dependency_link: None,
+        state: GraphSocketState::CriticalDead,
+    },
+    GraphSocketStateRule {
+        has_links: true,
+        on_critical_path: Some(true),
+        has_dead_link: Some(false),
+        has_waiting_link: Some(true),
+        has_dependency_link: None,
+        state: GraphSocketState::CriticalWaiting,
+    },
+    GraphSocketStateRule {
+        has_links: true,
+        on_critical_path: Some(true),
+        has_dead_link: Some(false),
+        has_waiting_link: Some(false),
+        has_dependency_link: None,
+        state: GraphSocketState::CriticalActive,
+    },
+    GraphSocketStateRule {
+        has_links: true,
+        on_critical_path: Some(false),
+        has_dead_link: Some(true),
+        has_waiting_link: None,
+        has_dependency_link: None,
+        state: GraphSocketState::DepDead,
+    },
+    GraphSocketStateRule {
+        has_links: true,
+        on_critical_path: Some(false),
+        has_dead_link: Some(false),
+        has_waiting_link: Some(true),
+        has_dependency_link: None,
+        state: GraphSocketState::DepWaiting,
+    },
+    GraphSocketStateRule {
+        has_links: true,
+        on_critical_path: Some(false),
+        has_dead_link: Some(false),
+        has_waiting_link: Some(false),
+        has_dependency_link: Some(true),
+        state: GraphSocketState::DepSatisfied,
+    },
+    GraphSocketStateRule {
+        has_links: true,
+        on_critical_path: Some(false),
+        has_dead_link: Some(false),
+        has_waiting_link: Some(false),
+        has_dependency_link: Some(false),
+        state: GraphSocketState::TreeLink,
+    },
+];
+
+pub fn evaluate_graph_socket_state(
+    facts: GraphSocketStateFacts,
+) -> Result<GraphSocketState, String> {
+    let row = appsdk_table_engine::find_rule(GRAPH_SOCKET_STATE_TABLE, |r| {
+        r.has_links == facts.has_links
+            && opt_eq(r.on_critical_path, facts.on_critical_path)
+            && opt_eq(r.has_dead_link, facts.has_dead_link)
+            && opt_eq(r.has_waiting_link, facts.has_waiting_link)
+            && opt_eq(r.has_dependency_link, facts.has_dependency_link)
+    })
+    .map_err(|code| format!("GRAPH_SOCKET_STATE_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("GRAPH_SOCKET_STATE_TABLE missing rule for {:?}", facts))?;
+    Ok(row.state)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GraphSemanticRoleKind {
+    Explicit,
+    Ceo,
+    Implicit,
+    Planner,
+    Worker,
+    Reviewer,
+    Auditor,
+    Patrol,
+    Memory,
+    Task,
+}
+
+impl GraphSemanticRoleKind {
+    pub fn from_role_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "explicit" => Self::Explicit,
+            "ceo" => Self::Ceo,
+            "implicit" => Self::Implicit,
+            "planner" => Self::Planner,
+            "worker" => Self::Worker,
+            "reviewer" => Self::Reviewer,
+            "auditor" => Self::Auditor,
+            "patrol" => Self::Patrol,
+            "memory" => Self::Memory,
+            _ => Self::Task,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphSemanticRoleRule {
+    pub role: GraphSemanticRoleKind,
+    pub label: &'static str,
+}
+
+// @table:decisions object=GraphSemanticRole module=project_center_op
+pub const GRAPH_NODE_SEMANTIC_ROLE_TABLE: &[GraphSemanticRoleRule] = &[
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Explicit, label: "目标负责" },
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Ceo, label: "全局总控" },
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Implicit, label: "拆解编排" },
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Planner, label: "方案规划" },
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Worker, label: "工程实施" },
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Reviewer, label: "独立审查" },
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Auditor, label: "深度审计" },
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Patrol, label: "定时巡检" },
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Memory, label: "记忆整理" },
+    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Task, label: "任务执行" },
+];
+
+pub fn resolve_graph_semantic_role(raw_role: &str) -> Result<&'static str, String> {
+    let kind = GraphSemanticRoleKind::from_role_str(raw_role);
+    let row = appsdk_table_engine::find_rule(GRAPH_NODE_SEMANTIC_ROLE_TABLE, |r| r.role == kind)
+        .map_err(|code| format!("GRAPH_NODE_SEMANTIC_ROLE_TABLE conflict: {code}"))?
+        .ok_or_else(|| format!("GRAPH_NODE_SEMANTIC_ROLE_TABLE missing rule for {:?}", kind))?;
+    Ok(row.label)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphCriticalWeightRule {
+    pub dead_producer: bool,
+    pub business_status: Option<MemberBusinessStatus>,
+    pub weight: u32,
+}
+
+// @table:decisions object=GraphCriticalWeight module=project_center_op
+pub const GRAPH_CRITICAL_NODE_WEIGHT_TABLE: &[GraphCriticalWeightRule] = &[
+    GraphCriticalWeightRule {
+        dead_producer: true,
+        business_status: None,
+        weight: 100,
+    },
+    GraphCriticalWeightRule {
+        dead_producer: false,
+        business_status: Some(MemberBusinessStatus::Failed),
+        weight: 60,
+    },
+    GraphCriticalWeightRule {
+        dead_producer: false,
+        business_status: Some(MemberBusinessStatus::WaitingDependency),
+        weight: 40,
+    },
+    GraphCriticalWeightRule {
+        dead_producer: false,
+        business_status: Some(MemberBusinessStatus::Executing),
+        weight: 25,
+    },
+    GraphCriticalWeightRule {
+        dead_producer: false,
+        business_status: Some(MemberBusinessStatus::PendingReview),
+        weight: 25,
+    },
+    GraphCriticalWeightRule {
+        dead_producer: false,
+        business_status: Some(MemberBusinessStatus::Submitted),
+        weight: 20,
+    },
+    GraphCriticalWeightRule {
+        dead_producer: false,
+        business_status: Some(MemberBusinessStatus::Idle),
+        weight: 10,
+    },
+    GraphCriticalWeightRule {
+        dead_producer: false,
+        business_status: Some(MemberBusinessStatus::Completed),
+        weight: 1,
+    },
+];
+
+pub fn evaluate_graph_critical_node_weight(
+    dead_producer: bool,
+    business_status: MemberBusinessStatus,
+) -> Result<u32, String> {
+    let row = appsdk_table_engine::find_rule(GRAPH_CRITICAL_NODE_WEIGHT_TABLE, |r| {
+        r.dead_producer == dead_producer && opt_eq(r.business_status, business_status)
+    })
+    .map_err(|code| format!("GRAPH_CRITICAL_NODE_WEIGHT_TABLE conflict: {code}"))?
+    .ok_or_else(|| {
+        format!(
+            "GRAPH_CRITICAL_NODE_WEIGHT_TABLE missing rule for dead={dead_producer}, status={business_status:?}"
+        )
+    })?;
+    Ok(row.weight)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphEdgeVisualFacts {
+    pub is_dependency: bool,
+    pub on_critical_path: bool,
+    pub dead_producer: bool,
+    pub satisfied: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphEdgeVisualRule {
+    pub is_dependency: bool,
+    pub on_critical_path: Option<bool>,
+    pub dead_producer: Option<bool>,
+    pub satisfied: Option<bool>,
+    pub visual_kind: &'static str,
+}
+
+// @table:decisions object=GraphEdgeVisualKind module=project_center_op
+pub const GRAPH_EDGE_VISUAL_KIND_TABLE: &[GraphEdgeVisualRule] = &[
+    GraphEdgeVisualRule {
+        is_dependency: false,
+        on_critical_path: Some(true),
+        dead_producer: None,
+        satisfied: None,
+        visual_kind: "decomposition_critical",
+    },
+    GraphEdgeVisualRule {
+        is_dependency: false,
+        on_critical_path: Some(false),
+        dead_producer: None,
+        satisfied: None,
+        visual_kind: "decomposition",
+    },
+    GraphEdgeVisualRule {
+        is_dependency: true,
+        on_critical_path: Some(true),
+        dead_producer: Some(true),
+        satisfied: None,
+        visual_kind: "critical_dead",
+    },
+    GraphEdgeVisualRule {
+        is_dependency: true,
+        on_critical_path: Some(true),
+        dead_producer: Some(false),
+        satisfied: Some(false),
+        visual_kind: "critical_waiting",
+    },
+    GraphEdgeVisualRule {
+        is_dependency: true,
+        on_critical_path: Some(true),
+        dead_producer: Some(false),
+        satisfied: Some(true),
+        visual_kind: "critical_active",
+    },
+    GraphEdgeVisualRule {
+        is_dependency: true,
+        on_critical_path: Some(false),
+        dead_producer: Some(true),
+        satisfied: None,
+        visual_kind: "dependency_dead",
+    },
+    GraphEdgeVisualRule {
+        is_dependency: true,
+        on_critical_path: Some(false),
+        dead_producer: Some(false),
+        satisfied: Some(false),
+        visual_kind: "dependency_waiting",
+    },
+    GraphEdgeVisualRule {
+        is_dependency: true,
+        on_critical_path: Some(false),
+        dead_producer: Some(false),
+        satisfied: Some(true),
+        visual_kind: "dependency_satisfied",
+    },
+];
+
+pub fn evaluate_graph_edge_visual_kind(
+    facts: GraphEdgeVisualFacts,
+) -> Result<&'static str, String> {
+    let row = appsdk_table_engine::find_rule(GRAPH_EDGE_VISUAL_KIND_TABLE, |r| {
+        r.is_dependency == facts.is_dependency
+            && opt_eq(r.on_critical_path, facts.on_critical_path)
+            && opt_eq(r.dead_producer, facts.dead_producer)
+            && opt_eq(r.satisfied, facts.satisfied)
+    })
+    .map_err(|code| format!("GRAPH_EDGE_VISUAL_KIND_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("GRAPH_EDGE_VISUAL_KIND_TABLE missing rule for {:?}", facts))?;
+    Ok(row.visual_kind)
+}
+
+fn shorten_record_badge(raw: &str) -> Option<String> {
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let upper = clean.to_ascii_uppercase();
+    if upper.starts_with("BUG-") || upper.starts_with("FEAT-") {
+        let mut parts = clean.split('-');
+        let prefix = parts.next().unwrap_or("");
+        let tail = clean.rsplit('-').next().unwrap_or("");
+        if !prefix.is_empty() && !tail.is_empty() && tail != prefix {
+            return Some(format!("{}-{}", prefix.to_ascii_uppercase(), tail));
+        }
+        return Some(clean.to_string());
+    }
+    if clean.to_ascii_lowercase().starts_with("tkt-") {
+        let tail = clean.rsplit('-').next().unwrap_or("");
+        if !tail.is_empty() {
+            return Some(format!("TKT-{tail}"));
+        }
+    }
+    None
+}
+
+fn truncate_semantic_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.chars().count() <= max_chars {
+        return trimmed;
+    }
+    let head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", head.trim_end())
+}
+
+/// Abstract a concise human-readable semantic title + short record badges (`BUG-0118`, `FEAT-0004`)
+/// from noisy internal ticket/bug prefixes.
+pub fn abstract_graph_semantic_title(raw_title: &str, bug_ids: &[String]) -> (String, Vec<String>) {
+    let mut badges: Vec<String> = Vec::new();
+    let mut push_badge = |b: String| {
+        if badges.len() < 3 && !badges.iter().any(|existing| existing == &b) {
+            badges.push(b);
+        }
+    };
+    for id in bug_ids {
+        if let Some(short) = shorten_record_badge(id) {
+            push_badge(short);
+        }
+    }
+
+    let mut rest = raw_title.trim();
+    loop {
+        let before = rest;
+        if let Some(after) = rest.strip_prefix("Ticket ") {
+            rest = after.trim_start();
+        }
+        if let Some(after) = rest.strip_prefix("收到消息唤醒：") {
+            rest = after.trim_start();
+        }
+        if rest.starts_with('[') {
+            if let Some(end_idx) = rest.find(']') {
+                let tag = rest[1..end_idx].trim();
+                let keep_plain_tag = matches!(tag, "巡检" | "巡检发现问题" | "P0" | "P1" | "P2");
+                if let Some(short) = shorten_record_badge(tag) {
+                    push_badge(short);
+                } else if keep_plain_tag {
+                    push_badge(tag.to_string());
+                }
+                rest = rest[end_idx + 1..].trim_start();
+            }
+        }
+        if rest == before {
+            break;
+        }
+    }
+
+    let chosen = if rest.is_empty() { raw_title.trim() } else { rest };
+    (truncate_semantic_chars(chosen, 48), badges)
+}
+
+/// Abstract a concise 1-line semantic summary for a graph node.
+pub fn abstract_graph_semantic_summary(
+    waiting_reason: Option<&str>,
+    checkpoint_summary: Option<&str>,
+    delivery_outcome: Option<DeliveryOutcome>,
+    directive: &str,
+) -> String {
+    if let Some(w) = waiting_reason.map(str::trim).filter(|s| !s.is_empty()) {
+        return truncate_semantic_chars(w, 68);
+    }
+    if let Some(c) = checkpoint_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        let first_line = c
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .unwrap_or(c);
+        return truncate_semantic_chars(first_line, 68);
+    }
+    if let Some(outcome) = delivery_outcome {
+        let label = match outcome {
+            DeliveryOutcome::InvestigatedOnly => "已完成只读调查",
+            DeliveryOutcome::PlanProposed => "已形成方案规划",
+            DeliveryOutcome::ExecutedPendingReview => "已实施，等待独立审查",
+            DeliveryOutcome::VerifiedDelivered => "已通过独立审查并交付",
+            DeliveryOutcome::Rejected => "复审退回待返工",
+            DeliveryOutcome::HandedOff => "已移交下游推进",
+        };
+        if !directive.trim().is_empty() {
+            let clean_dir = truncate_semantic_chars(directive.lines().next().unwrap_or(""), 40);
+            return truncate_semantic_chars(&format!("{label} · {clean_dir}"), 68);
+        }
+        return label.to_string();
+    }
+    let clean_dir = directive
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or("");
+    truncate_semantic_chars(clean_dir, 68)
+}
+
+#[derive(Debug, Clone)]
+pub struct GraphCriticalNodeInput {
+    pub task_id: String,
+    pub weight: u32,
+    pub finished: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct GraphCriticalEdgeInput {
+    pub from: String,
+    pub to: String,
+    pub is_dependency: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GraphCriticalPathResult {
+    pub node_ids: Vec<String>,
+    pub edge_keys: Vec<String>,
+    pub bottleneck_task_id: Option<String>,
+}
+
+/// Pure cycle-safe DAG longest-weighted-path operator computing Critical Path & primary bottleneck.
+pub fn compute_graph_critical_path(
+    nodes: &[GraphCriticalNodeInput],
+    edges: &[GraphCriticalEdgeInput],
+) -> GraphCriticalPathResult {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    if nodes.is_empty() {
+        return GraphCriticalPathResult::default();
+    }
+
+    let mut weight_by_id: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut finished_by_id: BTreeMap<&str, bool> = BTreeMap::new();
+    for n in nodes {
+        weight_by_id.insert(n.task_id.as_str(), n.weight);
+        finished_by_id.insert(n.task_id.as_str(), n.finished);
+    }
+
+    // Build deduplicated valid directed edges inside this node set (dependency edges preferred on parallel links)
+    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut indeg: BTreeMap<&str, usize> = BTreeMap::new();
+    for n in nodes {
+        adj.insert(n.task_id.as_str(), Vec::new());
+        indeg.insert(n.task_id.as_str(), 0);
+    }
+    let mut seen_pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for e in edges {
+        let f = e.from.as_str();
+        let t = e.to.as_str();
+        if f != t && weight_by_id.contains_key(f) && weight_by_id.contains_key(t) && seen_pairs.insert((f, t)) {
+            adj.get_mut(f).expect("present").push(t);
+            *indeg.get_mut(t).expect("present") += 1;
+        }
+    }
+
+    let mut q: VecDeque<&str> = indeg
+        .iter()
+        .filter_map(|(&id, &deg)| if deg == 0 { Some(id) } else { None })
+        .collect();
+    let mut topo: Vec<&str> = Vec::with_capacity(nodes.len());
+    while let Some(u) = q.pop_front() {
+        topo.push(u);
+        if let Some(nexts) = adj.get(u) {
+            for &v in nexts {
+                if let Some(d) = indeg.get_mut(v) {
+                    *d = d.saturating_sub(1);
+                    if *d == 0 {
+                        q.push_back(v);
+                    }
+                }
+            }
+        }
+    }
+    // Append any nodes involved in cycles safely in deterministic order so we never drop nodes.
+    let topo_set: BTreeSet<&str> = topo.iter().copied().collect();
+    for id in weight_by_id.keys() {
+        if !topo_set.contains(id) {
+            topo.push(id);
+        }
+    }
+
+    let mut dp: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut prev: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    let mut pos: BTreeMap<&str, usize> = BTreeMap::new();
+    for (idx, &id) in topo.iter().enumerate() {
+        pos.insert(id, idx);
+        dp.insert(id, u64::from(*weight_by_id.get(id).unwrap_or(&1)));
+        prev.insert(id, None);
+    }
+
+    for &u in &topo {
+        let base = *dp.get(u).unwrap_or(&1);
+        let u_pos = pos[u];
+        if let Some(nexts) = adj.get(u) {
+            for &v in nexts {
+                // Only relax forward topological edges to stay guaranteed cycle-safe.
+                if pos[v] <= u_pos {
+                    continue;
+                }
+                let cand = base.saturating_add(u64::from(*weight_by_id.get(v).unwrap_or(&1)));
+                let cur = *dp.get(v).unwrap_or(&0);
+                if cand > cur {
+                    dp.insert(v, cand);
+                    prev.insert(v, Some(u));
+                }
+            }
+        }
+    }
+
+    let best_end = topo
+        .iter()
+        .copied()
+        .max_by(|a, b| dp[a].cmp(&dp[b]).then_with(|| b.cmp(a)));
+    let Some(end_id) = best_end else {
+        return GraphCriticalPathResult::default();
+    };
+
+    let mut rev_nodes: Vec<String> = Vec::new();
+    let mut edge_keys: Vec<String> = Vec::new();
+    let mut cur: Option<&str> = Some(end_id);
+    let mut guard = 0usize;
+    while let Some(u) = cur {
+        guard += 1;
+        if guard > nodes.len() + 1 {
+            break;
+        }
+        rev_nodes.push(u.to_string());
+        if let Some(Some(p)) = prev.get(u) {
+            edge_keys.push(format!("{p}->{u}"));
+            cur = Some(*p);
+        } else {
+            cur = None;
+        }
+    }
+    rev_nodes.reverse();
+    edge_keys.reverse();
+
+    let bottleneck_task_id = rev_nodes
+        .iter()
+        .filter(|id| !finished_by_id.get(id.as_str()).copied().unwrap_or(false))
+        .max_by(|a, b| {
+            let wa = weight_by_id.get(a.as_str()).copied().unwrap_or(0);
+            let wb = weight_by_id.get(b.as_str()).copied().unwrap_or(0);
+            wa.cmp(&wb).then_with(|| a.cmp(b))
+        })
+        .cloned();
+
+    GraphCriticalPathResult {
+        node_ids: rev_nodes,
+        edge_keys,
+        bottleneck_task_id,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1923,5 +2789,172 @@ mod tests {
             .unwrap(),
             SwarmBoardWakeAction::DeferRequeueIfRunning
         );
+    }
+
+    #[test]
+    fn semantic_graph_tables_are_exhaustive_exclusive_and_compute_critical_path() {
+        for has_dead in [false, true] {
+            for has_wait in [false, true] {
+                for has_rev in [false, true] {
+                    for has_active in [false, true] {
+                        for all_ok in [false, true] {
+                            let d = evaluate_graph_tree_global_status(GraphTreeGlobalStatusFacts {
+                                has_dead_nodes: has_dead,
+                                has_waiting_nodes: has_wait,
+                                has_review_nodes: has_rev,
+                                has_active_nodes: has_active,
+                                all_succeeded: all_ok,
+                            })
+                            .expect("tree global status table must cover all facts");
+                            if has_dead {
+                                assert_eq!(d.status, GraphTreeGlobalStatus::CriticalBlocked);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for has_up in [false, true] {
+            for has_dead in [false, true] {
+                for all_sat in [false, true] {
+                    evaluate_graph_local_dep_status(GraphLocalDepStatusFacts {
+                        has_upstream: has_up,
+                        has_dead_upstream: has_dead,
+                        all_satisfied: all_sat,
+                    })
+                    .expect("local dep status table must be exhaustive");
+                }
+            }
+        }
+
+        for has_links in [false, true] {
+            for on_cp in [false, true] {
+                for has_dead in [false, true] {
+                    for has_wait in [false, true] {
+                        for has_dep in [false, true] {
+                            evaluate_graph_socket_state(GraphSocketStateFacts {
+                                has_links,
+                                on_critical_path: on_cp,
+                                has_dead_link: has_dead,
+                                has_waiting_link: has_wait,
+                                has_dependency_link: has_dep,
+                            })
+                            .expect("socket state table must be exhaustive");
+                        }
+                    }
+                }
+            }
+        }
+
+        for is_dep in [false, true] {
+            for on_cp in [false, true] {
+                for dead in [false, true] {
+                    for sat in [false, true] {
+                        evaluate_graph_edge_visual_kind(GraphEdgeVisualFacts {
+                            is_dependency: is_dep,
+                            on_critical_path: on_cp,
+                            dead_producer: dead,
+                            satisfied: sat,
+                        })
+                        .expect("edge visual kind table must be exhaustive");
+                    }
+                }
+            }
+        }
+
+        for role in [
+            "explicit",
+            "ceo",
+            "implicit",
+            "planner",
+            "worker",
+            "reviewer",
+            "auditor",
+            "patrol",
+            "memory",
+            "unknown_role",
+        ] {
+            assert!(!resolve_graph_semantic_role(role).unwrap().is_empty());
+        }
+
+        for dead in [false, true] {
+            for bs in [
+                MemberBusinessStatus::Executing,
+                MemberBusinessStatus::WaitingDependency,
+                MemberBusinessStatus::Submitted,
+                MemberBusinessStatus::PendingReview,
+                MemberBusinessStatus::Completed,
+                MemberBusinessStatus::Idle,
+                MemberBusinessStatus::Failed,
+            ] {
+                assert!(evaluate_graph_critical_node_weight(dead, bs).is_ok());
+            }
+        }
+
+        let (title, badges) = abstract_graph_semantic_title(
+            "Ticket [tkt-proj-787818a8-0206] [BUG-proj-787818a8-0018] [P0][State-CAS] 修复状态跃迁静默吞错",
+            &["BUG-proj-787818a8-0018".to_string()],
+        );
+        assert_eq!(title, "修复状态跃迁静默吞错");
+        assert_eq!(badges, vec!["BUG-0018", "TKT-0206", "P0"]);
+
+        let cp = compute_graph_critical_path(
+            &[
+                GraphCriticalNodeInput {
+                    task_id: "root".into(),
+                    weight: 25,
+                    finished: false,
+                },
+                GraphCriticalNodeInput {
+                    task_id: "fast-done".into(),
+                    weight: 1,
+                    finished: true,
+                },
+                GraphCriticalNodeInput {
+                    task_id: "dead-up".into(),
+                    weight: 60,
+                    finished: true,
+                },
+                GraphCriticalNodeInput {
+                    task_id: "blocked-down".into(),
+                    weight: 100,
+                    finished: false,
+                },
+            ],
+            &[
+                GraphCriticalEdgeInput {
+                    from: "root".into(),
+                    to: "fast-done".into(),
+                    is_dependency: false,
+                },
+                GraphCriticalEdgeInput {
+                    from: "root".into(),
+                    to: "dead-up".into(),
+                    is_dependency: false,
+                },
+                GraphCriticalEdgeInput {
+                    from: "dead-up".into(),
+                    to: "blocked-down".into(),
+                    is_dependency: true,
+                },
+            ],
+        );
+        assert_eq!(cp.node_ids, vec!["root", "dead-up", "blocked-down"]);
+        assert_eq!(cp.edge_keys, vec!["root->dead-up", "dead-up->blocked-down"]);
+        assert_eq!(cp.bottleneck_task_id.as_deref(), Some("blocked-down"));
+
+        // Cycle safety: self-loops or cycles never panic or loop infinitely.
+        let cyclic = compute_graph_critical_path(
+            &[
+                GraphCriticalNodeInput { task_id: "a".into(), weight: 25, finished: false },
+                GraphCriticalNodeInput { task_id: "b".into(), weight: 40, finished: false },
+            ],
+            &[
+                GraphCriticalEdgeInput { from: "a".into(), to: "b".into(), is_dependency: true },
+                GraphCriticalEdgeInput { from: "b".into(), to: "a".into(), is_dependency: true },
+            ],
+        );
+        assert!(!cyclic.node_ids.is_empty());
     }
 }

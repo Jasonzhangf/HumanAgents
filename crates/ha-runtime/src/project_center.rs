@@ -11,12 +11,18 @@ use ha_operators::dag_sched_op::{
     DependencyWaitReason,
 };
 use ha_operators::project_center_op::{
-    evaluate_member_business_status, evaluate_member_runtime_status,
-    evaluate_project_center_board_column, evaluate_project_goal_stage,
-    evaluate_task_needs_attention, task_awaits_review, task_has_ever_run,
-    MemberBusinessStatus, MemberBusinessStatusFacts, MemberRuntimeStatus, MemberRuntimeStatusFacts,
-    ProjectCenterBoardColumn, ProjectCenterBoardColumnFacts, ProjectGoalStageFacts,
-    TaskNeedsAttentionFacts, TaskNeedsAttentionKind,
+    abstract_graph_semantic_summary, abstract_graph_semantic_title, compute_graph_critical_path,
+    evaluate_graph_critical_node_weight, evaluate_graph_edge_visual_kind,
+    evaluate_graph_local_dep_status, evaluate_graph_socket_state,
+    evaluate_graph_tree_global_status, evaluate_member_business_status,
+    evaluate_member_runtime_status, evaluate_project_center_board_column,
+    evaluate_project_goal_stage, evaluate_task_needs_attention, resolve_graph_semantic_role,
+    task_awaits_review, task_has_ever_run, GraphCriticalEdgeInput, GraphCriticalNodeInput,
+    GraphEdgeVisualFacts, GraphLocalDepStatusFacts, GraphSocketStateFacts,
+    GraphTreeGlobalStatusFacts, MemberBusinessStatus, MemberBusinessStatusFacts,
+    MemberRuntimeStatus, MemberRuntimeStatusFacts, ProjectCenterBoardColumn,
+    ProjectCenterBoardColumnFacts, ProjectGoalStageFacts, TaskNeedsAttentionFacts,
+    TaskNeedsAttentionKind,
 };
 use ha_types::{ApprovalKind, DesignSessionStatus, SubagentRole};
 use std::collections::hash_map::DefaultHasher;
@@ -1872,19 +1878,443 @@ impl KernelRuntime {
         };
 
         let graph_val: Option<Value> = if need_graph {
+            // Resolve semantic tree root & depth for every task inside `by_id`.
+            let resolve_tree_root_and_depth = |task_id: &str| -> (String, usize) {
+                let mut cur = task_id;
+                let mut depth = 0usize;
+                let mut seen: HashSet<&str> = HashSet::new();
+                while seen.insert(cur) {
+                    let Some(pt) = by_id.get(cur) else {
+                        break;
+                    };
+                    if let Some(parent_id) = pt
+                        .snapshot
+                        .parent_task_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty() && by_id.contains_key(*p) && !seen.contains(*p))
+                    {
+                        cur = parent_id;
+                        depth += 1;
+                    } else {
+                        break;
+                    }
+                }
+                (cur.to_string(), depth)
+            };
+
+            let leader_meta_by_root: HashMap<String, (String, bool)> = root_tasks
+                .iter()
+                .map(|r| {
+                    (
+                        r.snapshot.task_id.clone(),
+                        (resolve_leader_for_root(r), is_root_active(r)),
+                    )
+                })
+                .collect();
+
+            struct RawGraphEdge {
+                from: String,
+                to: String,
+                is_dependency: bool,
+                satisfied: bool,
+                waiting_reason: Option<String>,
+                dead_target: bool,
+            }
+
+            let mut raw_edges: Vec<RawGraphEdge> = Vec::new();
+            let mut downstream_count_by_id: HashMap<&str, usize> = HashMap::new();
+            let mut incoming_dep_dead_by_id: HashMap<&str, bool> = HashMap::new();
+            for pt in &scoped_tasks {
+                let s = &pt.snapshot;
+                let target_dead = computed[s.task_id.as_str()].dead_producer;
+                if let Some(parent_id) = s
+                    .parent_task_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty() && scoped_ids.contains(*p))
+                {
+                    raw_edges.push(RawGraphEdge {
+                        from: parent_id.to_string(),
+                        to: s.task_id.clone(),
+                        is_dependency: false,
+                        satisfied: s.status == TaskStatus::Succeeded,
+                        waiting_reason: None,
+                        dead_target: false,
+                    });
+                }
+                for dep_id in &s.depends_on {
+                    let (sat, reason) = dep_edges_meta
+                        .get(&(dep_id.as_str(), s.task_id.as_str()))
+                        .cloned()
+                        .unwrap_or((false, None));
+                    *downstream_count_by_id.entry(dep_id.as_str()).or_insert(0) += 1;
+                    let req = s
+                        .dependency_requirements
+                        .get(dep_id)
+                        .copied()
+                        .unwrap_or_default();
+                    let dep_is_dead = !sat
+                        && target_dead
+                        && evaluate_dependency_wait_edge_in_scope(
+                            snaps_by_id.get(dep_id),
+                            req,
+                            &snaps_by_id,
+                        )
+                        .map(|p| p.requires_explicit_failure_recovery)
+                        .unwrap_or(true);
+                    if dep_is_dead {
+                        incoming_dep_dead_by_id.insert(s.task_id.as_str(), true);
+                    }
+                    raw_edges.push(RawGraphEdge {
+                        from: dep_id.clone(),
+                        to: s.task_id.clone(),
+                        is_dependency: true,
+                        satisfied: sat,
+                        waiting_reason: reason,
+                        dead_target: dep_is_dead,
+                    });
+                }
+            }
+
+            // Precompute semantic fields & group scoped tasks into decomposition trees.
+            let mut semantic_title_by_id: HashMap<String, String> = HashMap::new();
+            let mut record_badges_by_id: HashMap<String, Vec<String>> = HashMap::new();
+            let mut semantic_summary_by_id: HashMap<String, String> = HashMap::new();
+            let mut semantic_role_by_id: HashMap<String, &'static str> = HashMap::new();
+            let mut tree_root_by_id: HashMap<String, String> = HashMap::new();
+            let mut tree_depth_by_id: HashMap<String, usize> = HashMap::new();
+            let mut tasks_by_tree: HashMap<String, Vec<&ProjectedTask>> = HashMap::new();
+
+            for pt in &scoped_tasks {
+                let s = &pt.snapshot;
+                let cf = &computed[s.task_id.as_str()];
+                let (tree_root, depth) = resolve_tree_root_and_depth(&s.task_id);
+                let (sem_title, badges) = abstract_graph_semantic_title(&s.title, &s.bug_ids);
+                let ckpt_summary = s.checkpoint.as_ref().map(|c| c.summary.as_str());
+                let sem_summary = abstract_graph_semantic_summary(
+                    cf.waiting_reason.as_deref(),
+                    ckpt_summary,
+                    s.delivery_outcome,
+                    &s.directive,
+                );
+                let role_raw = role_label_for_task(s);
+                let sem_role = resolve_graph_semantic_role(role_raw).unwrap_or("任务执行");
+
+                semantic_title_by_id.insert(s.task_id.clone(), sem_title);
+                record_badges_by_id.insert(s.task_id.clone(), badges);
+                semantic_summary_by_id.insert(s.task_id.clone(), sem_summary);
+                semantic_role_by_id.insert(s.task_id.clone(), sem_role);
+                tree_root_by_id.insert(s.task_id.clone(), tree_root.clone());
+                tree_depth_by_id.insert(s.task_id.clone(), depth);
+                tasks_by_tree.entry(tree_root).or_default().push(*pt);
+            }
+
+            // Order trees to match `root_tasks` (active roots first, updated_at desc).
+            let mut ordered_tree_ids: Vec<String> = Vec::new();
+            let mut seen_trees: HashSet<String> = HashSet::new();
+            for r in &root_tasks {
+                if tasks_by_tree.contains_key(&r.snapshot.task_id)
+                    && seen_trees.insert(r.snapshot.task_id.clone())
+                {
+                    ordered_tree_ids.push(r.snapshot.task_id.clone());
+                }
+            }
+            for tid in tasks_by_tree.keys() {
+                if seen_trees.insert(tid.clone()) {
+                    ordered_tree_ids.push(tid.clone());
+                }
+            }
+
+            let mut critical_nodes_set: HashSet<String> = HashSet::new();
+            let mut critical_edges_set: HashSet<String> = HashSet::new();
+            let mut bottleneck_nodes_set: HashSet<String> = HashSet::new();
+            let mut tree_summaries: Vec<Value> = Vec::new();
+
+            let mut total_done_nodes = 0usize;
+            let mut total_waiting_nodes = 0usize;
+            let mut total_dead_nodes = 0usize;
+            let mut total_review_nodes = 0usize;
+            let mut total_active_nodes = 0usize;
+            let mut all_trees_succeeded = !ordered_tree_ids.is_empty();
+            let mut active_trees_count = 0usize;
+            let mut primary_bottleneck: Option<(u32, String, String, String)> = None;
+
+            for tree_id in &ordered_tree_ids {
+                let tree_pts = &tasks_by_tree[tree_id];
+                let tree_member_set: HashSet<&str> =
+                    tree_pts.iter().map(|pt| pt.snapshot.task_id.as_str()).collect();
+
+                let mut crit_nodes: Vec<GraphCriticalNodeInput> = Vec::with_capacity(tree_pts.len());
+                let mut done_nodes = 0usize;
+                let mut waiting_nodes = 0usize;
+                let mut dead_nodes = 0usize;
+                let mut review_nodes = 0usize;
+                let mut active_nodes = 0usize;
+                let mut tree_all_succeeded = true;
+
+                for pt in tree_pts {
+                    let s = &pt.snapshot;
+                    let cf = &computed[s.task_id.as_str()];
+                    let weight =
+                        evaluate_graph_critical_node_weight(cf.dead_producer, cf.business_status)
+                            .unwrap_or(10);
+                    let finished =
+                        s.stage == Some(TaskStage::Closed) || s.status.is_terminal();
+                    crit_nodes.push(GraphCriticalNodeInput {
+                        task_id: s.task_id.clone(),
+                        weight,
+                        finished,
+                    });
+                    if cf.dead_producer {
+                        dead_nodes += 1;
+                    }
+                    if matches!(cf.business_status, MemberBusinessStatus::WaitingDependency) {
+                        waiting_nodes += 1;
+                    }
+                    if matches!(cf.business_status, MemberBusinessStatus::PendingReview) {
+                        review_nodes += 1;
+                    }
+                    if is_node_active(pt) {
+                        active_nodes += 1;
+                    }
+                    if cf.business_status == MemberBusinessStatus::Completed {
+                        done_nodes += 1;
+                    }
+                    if s.status != TaskStatus::Succeeded {
+                        tree_all_succeeded = false;
+                    }
+                }
+
+                let crit_edges: Vec<GraphCriticalEdgeInput> = raw_edges
+                    .iter()
+                    .filter(|e| {
+                        tree_member_set.contains(e.from.as_str())
+                            && tree_member_set.contains(e.to.as_str())
+                    })
+                    .map(|e| GraphCriticalEdgeInput {
+                        from: e.from.clone(),
+                        to: e.to.clone(),
+                        is_dependency: e.is_dependency,
+                    })
+                    .collect();
+
+                let cp = compute_graph_critical_path(&crit_nodes, &crit_edges);
+                for nid in &cp.node_ids {
+                    critical_nodes_set.insert(nid.clone());
+                }
+                for ek in &cp.edge_keys {
+                    critical_edges_set.insert(ek.clone());
+                }
+                if let Some(ref bn_id) = cp.bottleneck_task_id {
+                    bottleneck_nodes_set.insert(bn_id.clone());
+                    let bn_weight = by_id
+                        .get(bn_id.as_str())
+                        .and_then(|_pt| {
+                            let cf = &computed[bn_id.as_str()];
+                            evaluate_graph_critical_node_weight(cf.dead_producer, cf.business_status)
+                                .ok()
+                        })
+                        .unwrap_or(1);
+                    let bn_title = semantic_title_by_id
+                        .get(bn_id)
+                        .cloned()
+                        .unwrap_or_else(|| bn_id.clone());
+                    if primary_bottleneck
+                        .as_ref()
+                        .is_none_or(|(best_w, _, _, _)| bn_weight > *best_w)
+                    {
+                        primary_bottleneck =
+                            Some((bn_weight, bn_id.clone(), bn_title.clone(), tree_id.clone()));
+                    }
+                }
+
+                let global_dec = evaluate_graph_tree_global_status(GraphTreeGlobalStatusFacts {
+                    has_dead_nodes: dead_nodes > 0,
+                    has_waiting_nodes: waiting_nodes > 0,
+                    has_review_nodes: review_nodes > 0,
+                    has_active_nodes: active_nodes > 0,
+                    all_succeeded: tree_all_succeeded,
+                })
+                .expect("GRAPH_TREE_GLOBAL_STATUS_TABLE covers all combinations");
+
+                total_done_nodes += done_nodes;
+                total_waiting_nodes += waiting_nodes;
+                total_dead_nodes += dead_nodes;
+                total_review_nodes += review_nodes;
+                total_active_nodes += active_nodes;
+                if !tree_all_succeeded {
+                    all_trees_succeeded = false;
+                }
+
+                let (tree_leader, tree_is_active) = leader_meta_by_root
+                    .get(tree_id)
+                    .cloned()
+                    .unwrap_or_else(|| (default_implicit.clone(), active_nodes > 0));
+                if tree_is_active {
+                    active_trees_count += 1;
+                }
+                let root_pt = by_id.get(tree_id.as_str());
+                let raw_root_title = root_pt
+                    .map(|p| p.snapshot.title.clone())
+                    .unwrap_or_else(|| tree_id.clone());
+                let sem_root_title = semantic_title_by_id
+                    .get(tree_id)
+                    .cloned()
+                    .unwrap_or_else(|| raw_root_title.clone());
+                let root_badges = record_badges_by_id.get(tree_id).cloned().unwrap_or_default();
+                let node_ids_list: Vec<String> = tree_pts
+                    .iter()
+                    .map(|pt| pt.snapshot.task_id.clone())
+                    .collect();
+                let bottleneck_title = cp
+                    .bottleneck_task_id
+                    .as_ref()
+                    .and_then(|id| semantic_title_by_id.get(id).cloned());
+
+                tree_summaries.push(json!({
+                    "rootTaskId": tree_id,
+                    "title": raw_root_title,
+                    "semanticTitle": sem_root_title,
+                    "recordBadges": root_badges,
+                    "leader": tree_leader,
+                    "isActive": tree_is_active,
+                    "globalStatus": global_dec.status.as_str(),
+                    "globalStatusLabel": global_dec.label,
+                    "globalStatusBadgeCls": global_dec.badge_cls,
+                    "doneNodes": done_nodes,
+                    "totalNodes": tree_pts.len(),
+                    "waitingNodes": waiting_nodes,
+                    "deadNodes": dead_nodes,
+                    "criticalPathNodeIds": cp.node_ids,
+                    "criticalPathEdgeKeys": cp.edge_keys,
+                    "bottleneckTaskId": cp.bottleneck_task_id,
+                    "bottleneckTitle": bottleneck_title,
+                    "nodeIds": node_ids_list,
+                }));
+            }
+
+            let graph_edges: Vec<Value> = raw_edges
+                .iter()
+                .map(|e| {
+                    let edge_key = format!("{}->{}", e.from, e.to);
+                    let on_cp = critical_edges_set.contains(&edge_key);
+                    let visual_kind = evaluate_graph_edge_visual_kind(GraphEdgeVisualFacts {
+                        is_dependency: e.is_dependency,
+                        on_critical_path: on_cp,
+                        dead_producer: e.dead_target,
+                        satisfied: e.satisfied,
+                    })
+                    .unwrap_or(if e.is_dependency { "dependency_waiting" } else { "decomposition" });
+                    json!({
+                        "from": e.from,
+                        "to": e.to,
+                        "kind": if e.is_dependency { "dependency" } else { "decomposition" },
+                        "satisfied": e.satisfied,
+                        "waitingReason": e.waiting_reason,
+                        "onCriticalPath": on_cp,
+                        "visualKind": visual_kind,
+                    })
+                })
+                .collect();
+
             let graph_nodes: Vec<Value> = scoped_tasks
                 .iter()
                 .map(|pt| {
                     let s = &pt.snapshot;
-                    let cf = &computed[s.task_id.as_str()];
+                    let tid = s.task_id.as_str();
+                    let cf = &computed[tid];
                     let owner = s
                         .current_owner
                         .as_deref()
                         .or(s.agent_key.as_deref())
                         .unwrap_or(&default_implicit);
+                    let in_edges: Vec<&RawGraphEdge> =
+                        raw_edges.iter().filter(|e| e.to == tid).collect();
+                    let out_edges: Vec<&RawGraphEdge> =
+                        raw_edges.iter().filter(|e| e.from == tid).collect();
+                    let on_cp = critical_nodes_set.contains(tid);
+                    let critical_role = if bottleneck_nodes_set.contains(tid) {
+                        "bottleneck"
+                    } else if on_cp {
+                        "path"
+                    } else {
+                        "none"
+                    };
+
+                    let in_socket = evaluate_graph_socket_state(GraphSocketStateFacts {
+                        has_links: !in_edges.is_empty(),
+                        on_critical_path: on_cp
+                            && in_edges
+                                .iter()
+                                .any(|e| critical_edges_set.contains(&format!("{}->{}", e.from, e.to))),
+                        has_dead_link: in_edges.iter().any(|e| e.dead_target),
+                        has_waiting_link: in_edges
+                            .iter()
+                            .any(|e| e.is_dependency && !e.satisfied && !e.dead_target),
+                        has_dependency_link: in_edges.iter().any(|e| e.is_dependency),
+                    })
+                    .map(|st| st.as_str())
+                    .unwrap_or("none");
+
+                    let out_socket = evaluate_graph_socket_state(GraphSocketStateFacts {
+                        has_links: !out_edges.is_empty(),
+                        on_critical_path: on_cp
+                            && out_edges
+                                .iter()
+                                .any(|e| critical_edges_set.contains(&format!("{}->{}", e.from, e.to))),
+                        has_dead_link: out_edges.iter().any(|e| e.dead_target),
+                        has_waiting_link: out_edges
+                            .iter()
+                            .any(|e| e.is_dependency && !e.satisfied && !e.dead_target),
+                        has_dependency_link: out_edges.iter().any(|e| e.is_dependency),
+                    })
+                    .map(|st| st.as_str())
+                    .unwrap_or("none");
+
+                    let upstream_total = s.depends_on.len();
+                    let mut upstream_satisfied = 0usize;
+                    let mut waiting_on_titles: Vec<String> = Vec::new();
+                    for dep_id in &s.depends_on {
+                        let sat = dep_edges_meta
+                            .get(&(dep_id.as_str(), tid))
+                            .is_some_and(|(ok, _)| *ok);
+                        if sat {
+                            upstream_satisfied += 1;
+                        } else {
+                            let label = semantic_title_by_id
+                                .get(dep_id)
+                                .cloned()
+                                .or_else(|| snaps_by_id.get(dep_id).map(|ds| ds.title.clone()))
+                                .unwrap_or_else(|| dep_id.clone());
+                            waiting_on_titles.push(label);
+                        }
+                    }
+                    let has_dead_upstream =
+                        cf.dead_producer || incoming_dep_dead_by_id.get(tid).copied().unwrap_or(false);
+                    let local_dep = evaluate_graph_local_dep_status(GraphLocalDepStatusFacts {
+                        has_upstream: upstream_total > 0,
+                        has_dead_upstream,
+                        all_satisfied: upstream_total > 0 && upstream_satisfied == upstream_total,
+                    })
+                    .expect("GRAPH_LOCAL_DEP_STATUS_TABLE covers all combinations");
+
+                    let parent_in_scope = s
+                        .parent_task_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty() && scoped_ids.contains(*p));
+
                     json!({
                         "taskId": s.task_id,
                         "title": s.title,
+                        "semanticTitle": semantic_title_by_id.get(tid).cloned().unwrap_or_else(|| s.title.clone()),
+                        "semanticRoleLabel": semantic_role_by_id.get(tid).copied().unwrap_or("任务执行"),
+                        "semanticSummary": semantic_summary_by_id.get(tid).cloned().unwrap_or_default(),
+                        "recordBadges": record_badges_by_id.get(tid).cloned().unwrap_or_default(),
+                        "treeRootId": tree_root_by_id.get(tid).cloned().unwrap_or_else(|| s.task_id.clone()),
+                        "treeDepth": tree_depth_by_id.get(tid).copied().unwrap_or(0),
+                        "parentTaskId": parent_in_scope,
                         "owner": owner,
                         "role": role_label_for_task(s),
                         "status": s.status,
@@ -1895,46 +2325,51 @@ impl KernelRuntime {
                         "recoveryOwner": cf.recovery_owner,
                         "deliveryOutcome": s.delivery_outcome,
                         "reportPath": cf.report_path,
+                        "localDepStatus": local_dep.status.as_str(),
+                        "localDepLabel": local_dep.label,
+                        "localDepBadgeCls": local_dep.badge_cls,
+                        "upstreamTotal": upstream_total,
+                        "upstreamSatisfied": upstream_satisfied,
+                        "waitingOnTitles": waiting_on_titles,
+                        "downstreamCount": downstream_count_by_id.get(tid).copied().unwrap_or(0),
+                        "onCriticalPath": on_cp,
+                        "criticalRole": critical_role,
+                        "inSocket": in_socket,
+                        "outSocket": out_socket,
                     })
                 })
                 .collect();
 
-            let mut graph_edges: Vec<Value> = Vec::new();
-            for pt in &scoped_tasks {
-                let s = &pt.snapshot;
-                if let Some(parent_id) = s
-                    .parent_task_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty() && scoped_ids.contains(*p))
-                {
-                    graph_edges.push(json!({
-                        "from": parent_id,
-                        "to": s.task_id,
-                        "kind": "decomposition",
-                        "satisfied": s.status == TaskStatus::Succeeded,
-                        "waitingReason": Value::Null,
-                    }));
-                }
-                for dep_id in &s.depends_on {
-                    let (sat, reason) = dep_edges_meta
-                        .get(&(dep_id.as_str(), s.task_id.as_str()))
-                        .cloned()
-                        .unwrap_or((false, None));
-                    graph_edges.push(json!({
-                        "from": dep_id,
-                        "to": s.task_id,
-                        "kind": "dependency",
-                        "satisfied": sat,
-                        "waitingReason": reason,
-                    }));
-                }
-            }
+            let project_global_dec = evaluate_graph_tree_global_status(GraphTreeGlobalStatusFacts {
+                has_dead_nodes: total_dead_nodes > 0,
+                has_waiting_nodes: total_waiting_nodes > 0,
+                has_review_nodes: total_review_nodes > 0,
+                has_active_nodes: total_active_nodes > 0,
+                all_succeeded: all_trees_succeeded,
+            })
+            .expect("GRAPH_TREE_GLOBAL_STATUS_TABLE covers all combinations");
+
+            let global_summary = json!({
+                "globalStatus": project_global_dec.status.as_str(),
+                "globalStatusLabel": project_global_dec.label,
+                "globalStatusBadgeCls": project_global_dec.badge_cls,
+                "activeTrees": active_trees_count,
+                "totalTrees": tree_summaries.len(),
+                "doneNodes": total_done_nodes,
+                "totalNodes": scoped_tasks.len(),
+                "waitingNodes": total_waiting_nodes,
+                "deadNodes": total_dead_nodes,
+                "bottleneckTaskId": primary_bottleneck.as_ref().map(|(_, id, _, _)| id.clone()),
+                "bottleneckTitle": primary_bottleneck.as_ref().map(|(_, _, t, _)| t.clone()),
+                "bottleneckTreeRootId": primary_bottleneck.as_ref().map(|(_, _, _, r)| r.clone()),
+            });
 
             Some(json!({
                 "nodes": graph_nodes,
                 "edges": graph_edges,
                 "leaders": leaders,
+                "trees": tree_summaries,
+                "globalSummary": global_summary,
             }))
         } else if need_board {
             Some(json!({

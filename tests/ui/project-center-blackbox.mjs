@@ -609,6 +609,162 @@ assert.equal(graphHtml.includes('data-graph-leader-pill'), false, 'Graph must NO
 assert.ok(graphHtml.includes('data-graph-toolbar="1"'), 'Graph renders compact toolbar');
 assert.ok(graphHtml.includes('data-graph-global-toggle="1"'), 'Graph renders global view toggle');
 assert.ok(graphHtml.includes('data-graph-leader-select="1"'), 'Graph renders Leader subgraph dropdown');
+assert.ok(graphHtml.includes('data-graph-global-status="1"'), 'Graph renders global status summary bar');
+assert.ok(graphHtml.includes('data-graph-tree="task-root-1"'), 'Graph renders per-root semantic tree container');
+assert.ok(graphHtml.includes('data-node-local-dep='), 'Graph nodes render local dependency status pill');
+assert.ok(graphHtml.includes('data-socket-in=') && graphHtml.includes('data-socket-out='), 'Graph nodes render input and output sockets');
+
+// Rich backend semantic tree payload: critical path, sockets, global & local status, historical toggle
+const richSemanticGraphHtml = renderGraphViewHtml({
+  nodes: [
+    {
+      taskId: 'tree-a',
+      title: 'Ticket [tkt-proj-001] [BUG-proj-001] 修复主窗口渲染卡顿',
+      semanticTitle: '修复主窗口渲染卡顿',
+      semanticRoleLabel: '目标负责',
+      semanticSummary: '协调 Worker 修复渲染路径并复验',
+      recordBadges: ['BUG-001', 'TKT-001'],
+      treeRootId: 'tree-a',
+      owner: 'proj-alpha:explicit',
+      role: 'explicit',
+      status: 'waiting',
+      businessStatus: 'waiting_dependency',
+      runtimeStatus: 'released',
+      localDepStatus: 'waiting_upstream',
+      localDepLabel: '等待前置完成',
+      upstreamTotal: 1,
+      upstreamSatisfied: 0,
+      downstreamCount: 1,
+      onCriticalPath: true,
+      criticalRole: 'path',
+      inSocket: 'critical_dead',
+      outSocket: 'critical_active',
+    },
+    {
+      taskId: 'tree-a-leaf',
+      title: '实施渲染批量提交',
+      semanticTitle: '实施渲染批量提交',
+      semanticRoleLabel: '工程实施',
+      semanticSummary: '上游失败阻断待恢复',
+      recordBadges: ['BUG-001'],
+      treeRootId: 'tree-a',
+      owner: 'proj-alpha:worker-1',
+      role: 'worker',
+      status: 'queued',
+      businessStatus: 'waiting_dependency',
+      runtimeStatus: 'not_started',
+      waitingReason: '等待上游产出构建产物',
+      deadProducer: true,
+      recoveryOwner: 'proj-alpha:implicit',
+      localDepStatus: 'blocked_dead_upstream',
+      localDepLabel: '上游已终止阻断',
+      upstreamTotal: 1,
+      upstreamSatisfied: 0,
+      downstreamCount: 0,
+      onCriticalPath: true,
+      criticalRole: 'bottleneck',
+      inSocket: 'critical_dead',
+      outSocket: 'none',
+    },
+    {
+      taskId: 'hist-root',
+      title: '历史已归档任务树',
+      semanticTitle: '历史已归档任务树',
+      treeRootId: 'hist-root',
+      owner: 'proj-alpha:implicit',
+      role: 'implicit',
+      status: 'succeeded',
+      businessStatus: 'completed',
+      runtimeStatus: 'released',
+      localDepStatus: 'no_dependencies',
+      inSocket: 'none',
+      outSocket: 'none',
+      onCriticalPath: false,
+      criticalRole: 'none',
+    },
+  ],
+  edges: [
+    {
+      from: 'tree-a',
+      to: 'tree-a-leaf',
+      kind: 'decomposition',
+      satisfied: false,
+      onCriticalPath: true,
+      visualKind: 'critical_dead',
+      waitingReason: '等待上游产出构建产物',
+    },
+  ],
+  leaders: [
+    { rootTaskId: 'tree-a', title: '修复主窗口渲染卡顿', leader: 'proj-alpha:explicit', isActive: true },
+    { rootTaskId: 'hist-root', title: '历史已归档任务树', leader: 'proj-alpha:implicit', isActive: false },
+  ],
+  trees: [
+    {
+      rootTaskId: 'tree-a',
+      semanticTitle: '修复主窗口渲染卡顿',
+      recordBadges: ['BUG-001'],
+      leader: 'proj-alpha:explicit',
+      isActive: true,
+      globalStatus: 'critical_blocked',
+      globalStatusLabel: '死上游阻断',
+      globalStatusBadgeCls: 'pc-biz-failed',
+      doneNodes: 0,
+      totalNodes: 2,
+      criticalPathNodeIds: ['tree-a', 'tree-a-leaf'],
+      bottleneckTaskId: 'tree-a-leaf',
+      bottleneckTitle: '实施渲染批量提交',
+      nodeIds: ['tree-a', 'tree-a-leaf'],
+    },
+    {
+      rootTaskId: 'hist-root',
+      semanticTitle: '历史已归档任务树',
+      recordBadges: [],
+      leader: 'proj-alpha:implicit',
+      isActive: false,
+      globalStatus: 'completed',
+      globalStatusLabel: '已闭环完成',
+      globalStatusBadgeCls: 'pc-biz-completed',
+      doneNodes: 1,
+      totalNodes: 1,
+      criticalPathNodeIds: ['hist-root'],
+      nodeIds: ['hist-root'],
+    },
+  ],
+  globalSummary: {
+    globalStatus: 'critical_blocked',
+    globalStatusLabel: '死上游阻断',
+    globalStatusBadgeCls: 'pc-biz-failed',
+    activeTrees: 1,
+    totalTrees: 2,
+    doneNodes: 1,
+    totalNodes: 3,
+    waitingNodes: 2,
+    deadNodes: 1,
+    bottleneckTaskId: 'tree-a-leaf',
+    bottleneckTitle: '实施渲染批量提交',
+  },
+}, { rootTaskId: '', showHistorical: false });
+assert.ok(richSemanticGraphHtml.includes('data-global-status="critical_blocked"'), 'Global bar reflects backend critical_blocked status');
+assert.ok(richSemanticGraphHtml.includes('data-edge-visual="critical_dead"') && richSemanticGraphHtml.includes('data-critical-path="true"'), 'Critical Path edges render dedicated visualKind and critical highlight');
+assert.ok(richSemanticGraphHtml.includes('data-critical-socket="true"') && richSemanticGraphHtml.includes('data-socket-in="critical_dead"'), 'Critical Path sockets highlight distinctly');
+assert.ok(richSemanticGraphHtml.includes('上游已终止阻断 (0/1)'), 'Local dependency status pill renders exact fraction');
+assert.ok(richSemanticGraphHtml.includes('⚠ 关键瓶颈'), 'Critical bottleneck chip renders on bottleneck node');
+assert.ok(richSemanticGraphHtml.includes('data-graph-history-toggle="1"'), 'Global view collapses historical trees behind toggle when active trees exist');
+assert.equal(richSemanticGraphHtml.includes('data-graph-tree="hist-root"'), false, 'Historical tree is omitted until toggled on');
+
+const richWithHistoryHtml = renderGraphViewHtml({
+  nodes: [{ taskId: 'tree-a', title: 'A', status: 'running', businessStatus: 'executing', runtimeStatus: 'running' }, { taskId: 'hist-root', title: 'Hist', status: 'succeeded', businessStatus: 'completed', runtimeStatus: 'released' }],
+  edges: [],
+  leaders: [
+    { rootTaskId: 'tree-a', title: 'A', leader: 'proj-alpha:explicit', isActive: true },
+    { rootTaskId: 'hist-root', title: 'Hist', leader: 'proj-alpha:implicit', isActive: false },
+  ],
+  trees: [
+    { rootTaskId: 'tree-a', semanticTitle: 'A', leader: 'proj-alpha:explicit', isActive: true, globalStatus: 'executing', globalStatusLabel: '正在推进', globalStatusBadgeCls: 'pc-biz-executing', doneNodes: 0, totalNodes: 1, nodeIds: ['tree-a'] },
+    { rootTaskId: 'hist-root', semanticTitle: 'Hist', leader: 'proj-alpha:implicit', isActive: false, globalStatus: 'completed', globalStatusLabel: '已闭环完成', globalStatusBadgeCls: 'pc-biz-completed', doneNodes: 1, totalNodes: 1, nodeIds: ['hist-root'] },
+  ],
+}, { rootTaskId: '', showHistorical: true });
+assert.ok(richWithHistoryHtml.includes('data-graph-tree="hist-root"'), 'Historical tree renders when showHistorical=true');
 
 const manyLeadersGraphHtml = renderGraphViewHtml({
   ...SAMPLE_CENTER.graph,

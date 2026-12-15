@@ -1,8 +1,9 @@
 /**
  * Views layer: sole owner of Project Center Graph DAG view.
- * Renders layered SVG + interactive HTML DAG strictly from backend `center.graph`
- * (`nodes`, `edges`, `leaders`), separating decomposition vs execution dependency edges,
- * highlighting waiting reasons and dead-producer recovery owners, and supporting Leader subgraphs.
+ * Renders semantic decomposition trees + execution dependency SVG/HTML DAG
+ * strictly from backend `center.graph` (`nodes`, `edges`, `leaders`, `trees`, `globalSummary`),
+ * displaying global tree status, per-node local dependency status, semantic abstraction,
+ * Critical Path highlighting, and input/output sockets.
  */
 
 import {
@@ -29,20 +30,31 @@ export const GRAPH_EDGE_STYLE_TABLE = Object.freeze({
     dashArray: '5 4',
     markerEnd: 'url(#pc-arrow-decomp)',
     label: '拆解关系',
+    critical: false,
+  }),
+  decomposition_critical: Object.freeze({
+    stroke: '#f97316',
+    strokeWidth: 2.6,
+    dashArray: '6 3',
+    markerEnd: 'url(#pc-arrow-crit-active)',
+    label: '关键路径拆解',
+    critical: true,
   }),
   dependency_satisfied: Object.freeze({
     stroke: '#22c55e',
-    strokeWidth: 2.2,
+    strokeWidth: 2.1,
     dashArray: '',
     markerEnd: 'url(#pc-arrow-dep-ok)',
     label: '执行依赖（已满足）',
+    critical: false,
   }),
   dependency_waiting: Object.freeze({
     stroke: '#f59e0b',
-    strokeWidth: 2.4,
+    strokeWidth: 2.3,
     dashArray: '',
     markerEnd: 'url(#pc-arrow-dep-wait)',
     label: '执行依赖（等待中）',
+    critical: false,
   }),
   dependency_dead: Object.freeze({
     stroke: '#ef4444',
@@ -50,37 +62,109 @@ export const GRAPH_EDGE_STYLE_TABLE = Object.freeze({
     dashArray: '',
     markerEnd: 'url(#pc-arrow-dep-dead)',
     label: '执行依赖（上游已终止）',
+    critical: false,
+  }),
+  critical_active: Object.freeze({
+    stroke: '#f97316',
+    strokeWidth: 3.1,
+    dashArray: '',
+    markerEnd: 'url(#pc-arrow-crit-active)',
+    label: '关键路径（推进中）',
+    critical: true,
+  }),
+  critical_waiting: Object.freeze({
+    stroke: '#fb923c',
+    strokeWidth: 3.3,
+    dashArray: '',
+    markerEnd: 'url(#pc-arrow-crit-wait)',
+    label: '关键路径（等待中）',
+    critical: true,
+  }),
+  critical_dead: Object.freeze({
+    stroke: '#ef4444',
+    strokeWidth: 3.4,
+    dashArray: '',
+    markerEnd: 'url(#pc-arrow-crit-dead)',
+    label: '关键路径（死上游阻断）',
+    critical: true,
   }),
 });
 
+// @table:ui object=GraphSocketStyle kind=graph_socket_style_meta module=ui
+export const GRAPH_SOCKET_STYLE_TABLE = Object.freeze({
+  none: Object.freeze({ color: '#52525b', critical: false, label: '无连接' }),
+  tree_link: Object.freeze({ color: '#71717a', critical: false, label: '拆解连接' }),
+  dep_satisfied: Object.freeze({ color: '#22c55e', critical: false, label: '依赖已就绪' }),
+  dep_waiting: Object.freeze({ color: '#f59e0b', critical: false, label: '等待上游产出' }),
+  dep_dead: Object.freeze({ color: '#ef4444', critical: false, label: '上游已终止异常' }),
+  critical_active: Object.freeze({ color: '#f97316', critical: true, label: '关键路径推进中' }),
+  critical_waiting: Object.freeze({ color: '#fb923c', critical: true, label: '关键路径等待中' }),
+  critical_dead: Object.freeze({ color: '#ef4444', critical: true, label: '关键瓶颈（死上游）' }),
+});
+
+// @table:ui object=GraphGlobalStatusStyle kind=graph_global_status_ui module=ui
+export const GRAPH_GLOBAL_STATUS_STYLE_TABLE = Object.freeze({
+  critical_blocked: Object.freeze({ label: '死上游阻断', badgeCls: 'pc-biz-failed', cardCls: 'is-critical-blocked' }),
+  waiting_dependency: Object.freeze({ label: '等待依赖推进', badgeCls: 'pc-biz-waiting', cardCls: 'is-waiting' }),
+  in_review: Object.freeze({ label: '待独立审查', badgeCls: 'pc-biz-review', cardCls: '' }),
+  executing: Object.freeze({ label: '正在推进', badgeCls: 'pc-biz-executing', cardCls: '' }),
+  completed: Object.freeze({ label: '已闭环完成', badgeCls: 'pc-biz-completed', cardCls: '' }),
+  stopped: Object.freeze({ label: '已终止/未完成', badgeCls: 'pc-biz-idle', cardCls: '' }),
+});
+
+// @table:ui object=GraphLocalDepStyle kind=graph_local_dep_ui module=ui
+export const GRAPH_LOCAL_DEP_STYLE_TABLE = Object.freeze({
+  no_dependencies: Object.freeze({ label: '无前置依赖', badgeCls: 'pc-dep-none' }),
+  all_satisfied: Object.freeze({ label: '前置已就绪', badgeCls: 'pc-dep-ok' }),
+  waiting_upstream: Object.freeze({ label: '等待前置', badgeCls: 'pc-dep-wait' }),
+  blocked_dead_upstream: Object.freeze({ label: '上游已终止阻断', badgeCls: 'pc-dep-dead' }),
+});
+
+// @table:ui object=GraphCriticalRoleChip kind=graph_critical_role_ui module=ui
+export const GRAPH_CRITICAL_ROLE_CHIP_TABLE = Object.freeze({
+  bottleneck: Object.freeze({ label: '⚠ 关键瓶颈', cls: 'is-bottleneck' }),
+  path: Object.freeze({ label: '★ 关键路径', cls: 'is-critical' }),
+  none: Object.freeze({ label: '', cls: '' }),
+});
+
 export function resolveGraphEdgeStyle(edge, targetNode = null) {
+  const vk = edge?.visualKind;
+  if (vk && GRAPH_EDGE_STYLE_TABLE[vk]) {
+    return GRAPH_EDGE_STYLE_TABLE[vk];
+  }
   if (!edge || edge.kind === 'decomposition') {
-    return GRAPH_EDGE_STYLE_TABLE.decomposition;
+    return edge?.onCriticalPath ? GRAPH_EDGE_STYLE_TABLE.decomposition_critical : GRAPH_EDGE_STYLE_TABLE.decomposition;
   }
   if (edge.satisfied === true) {
-    return GRAPH_EDGE_STYLE_TABLE.dependency_satisfied;
+    return edge.onCriticalPath ? GRAPH_EDGE_STYLE_TABLE.critical_active : GRAPH_EDGE_STYLE_TABLE.dependency_satisfied;
   }
   if (targetNode?.deadProducer) {
-    return GRAPH_EDGE_STYLE_TABLE.dependency_dead;
+    return edge.onCriticalPath ? GRAPH_EDGE_STYLE_TABLE.critical_dead : GRAPH_EDGE_STYLE_TABLE.dependency_dead;
   }
-  return GRAPH_EDGE_STYLE_TABLE.dependency_waiting;
+  return edge.onCriticalPath ? GRAPH_EDGE_STYLE_TABLE.critical_waiting : GRAPH_EDGE_STYLE_TABLE.dependency_waiting;
+}
+
+export function resolveGraphSocketStyle(key) {
+  return GRAPH_SOCKET_STYLE_TABLE[key] || GRAPH_SOCKET_STYLE_TABLE.none;
 }
 
 /**
- * Filter a backend graph (`{ nodes, edges, leaders }`) to a specific Leader rootTaskId subgraph.
- * Includes the root node, all decomposition descendants, and direct dependency peers touching them.
+ * Filter a backend graph (`{ nodes, edges, leaders, trees, globalSummary }`)
+ * to a specific Leader rootTaskId subgraph.
  */
 export function filterGraphByLeader(graph, rootTaskId) {
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const edges = Array.isArray(graph?.edges) ? graph.edges : [];
   const leaders = Array.isArray(graph?.leaders) ? graph.leaders : [];
+  const trees = Array.isArray(graph?.trees) ? graph.trees : null;
+  const globalSummary = graph?.globalSummary || null;
   const targetRoot = String(rootTaskId || '').trim();
   if (!targetRoot) {
-    return { nodes, edges, leaders };
+    return { nodes, edges, leaders, trees, globalSummary };
   }
   const nodeIds = new Set(nodes.map((n) => n?.taskId).filter(Boolean));
   if (!nodeIds.has(targetRoot)) {
-    return { nodes, edges, leaders };
+    return { nodes, edges, leaders, trees: trees ? trees.filter((t) => t?.rootTaskId === targetRoot) : null, globalSummary };
   }
 
   const included = new Set([targetRoot]);
@@ -112,19 +196,24 @@ export function filterGraphByLeader(graph, rootTaskId) {
     nodes: nodes.filter((n) => n && included.has(n.taskId)),
     edges: edges.filter((e) => e && included.has(e.from) && included.has(e.to)),
     leaders,
+    trees: trees ? trees.filter((t) => t && (t.rootTaskId === targetRoot || (Array.isArray(t.nodeIds) && t.nodeIds.some((id) => included.has(id))))) : null,
+    globalSummary,
   };
 }
 
 function estimateNodeHeight(node) {
-  let h = 112;
+  let h = 132;
+  if (node?.semanticSummary) h += 24;
+  if (node?.localDepStatus || node?.upstreamTotal > 0) h += 20;
   if (node?.waitingReason) h += 38;
-  if (node?.deadProducer) h += 46;
+  if (node?.deadProducer) h += 44;
   if (node?.deliveryOutcome || node?.reportPath) h += 22;
   return h;
 }
 
 /**
- * Pure deterministic left-to-right layered DAG layout (zero external chart libraries).
+ * Pure deterministic left-to-right tree+DAG layered layout (zero external chart libraries).
+ * Groups decomposition subtrees vertically in DFS order while preserving topological X columns.
  */
 export function computeDagLayout(nodes, edges) {
   const list = Array.isArray(nodes) ? nodes.filter((n) => n && n.taskId) : [];
@@ -134,17 +223,44 @@ export function computeDagLayout(nodes, edges) {
 
   const outgoing = new Map();
   const incoming = new Map();
+  const decompChildren = new Map();
+  const hasDecompParent = new Set();
   const inDegree = new Map();
   for (const n of list) {
     outgoing.set(n.taskId, []);
     incoming.set(n.taskId, []);
+    decompChildren.set(n.taskId, []);
     inDegree.set(n.taskId, 0);
   }
   for (const e of validEdges) {
     outgoing.get(e.from).push(e.to);
     incoming.get(e.to).push(e.from);
     inDegree.set(e.to, (inDegree.get(e.to) || 0) + 1);
+    if (e.kind === 'decomposition') {
+      decompChildren.get(e.from).push(e.to);
+      hasDecompParent.add(e.to);
+    }
   }
+
+  // DFS decomposition order keeps tree branches grouped vertically together.
+  const dfsRank = new Map();
+  let dfsSeq = 0;
+  const visitDfs = (id) => {
+    if (dfsRank.has(id)) return;
+    dfsRank.set(id, dfsSeq);
+    dfsSeq += 1;
+    const kids = (decompChildren.get(id) || []).slice().sort((a, b) => {
+      const ca = nodeMap.get(a)?.onCriticalPath ? 0 : 1;
+      const cb = nodeMap.get(b)?.onCriticalPath ? 0 : 1;
+      if (ca !== cb) return ca - cb;
+      return String(a).localeCompare(String(b));
+    });
+    for (const k of kids) visitDfs(k);
+  };
+  for (const n of list) {
+    if (!hasDecompParent.has(n.taskId)) visitDfs(n.taskId);
+  }
+  for (const n of list) visitDfs(n.taskId);
 
   // Topological longest-path layering with cycle-safe fallback
   const layerById = new Map();
@@ -171,7 +287,6 @@ export function computeDagLayout(nodes, edges) {
       }
     }
   }
-  // Place any cyclic/unreached nodes safely
   for (const n of list) {
     if (!layerById.has(n.taskId)) {
       const preds = (incoming.get(n.taskId) || []).map((p) => layerById.get(p)).filter((x) => Number.isFinite(x));
@@ -188,34 +303,25 @@ export function computeDagLayout(nodes, edges) {
     layers.get(l).push(n);
   }
 
-  // Barycenter ordering within each layer to reduce edge crossings
-  const rankInLayer = new Map();
   for (let l = 0; l <= maxLayer; l += 1) {
     const col = layers.get(l) || [];
-    if (l > 0) {
-      col.sort((a, b) => {
-        const avgPred = (id) => {
-          const preds = (incoming.get(id) || []).filter((p) => rankInLayer.has(p));
-          if (preds.length === 0) return Number.MAX_SAFE_INTEGER;
-          return preds.reduce((sum, p) => sum + rankInLayer.get(p), 0) / preds.length;
-        };
-        const diff = avgPred(a.taskId) - avgPred(b.taskId);
-        if (diff !== 0) return diff;
-        return String(a.taskId).localeCompare(String(b.taskId));
-      });
-    }
-    col.forEach((n, idx) => rankInLayer.set(n.taskId, idx));
+    col.sort((a, b) => {
+      const da = dfsRank.get(a.taskId) ?? Number.MAX_SAFE_INTEGER;
+      const db = dfsRank.get(b.taskId) ?? Number.MAX_SAFE_INTEGER;
+      if (da !== db) return da - db;
+      return String(a.taskId).localeCompare(String(b.taskId));
+    });
   }
 
-  const NODE_W = 252;
-  const COL_GAP = 84;
-  const ROW_GAP = 20;
-  const PAD_X = 20;
+  const NODE_W = 276;
+  const COL_GAP = 86;
+  const ROW_GAP = 22;
+  const PAD_X = 24;
   const PAD_Y = 20;
 
   const positionedNodes = [];
   const posById = new Map();
-  let maxHeight = 280;
+  let maxHeight = 260;
 
   for (let l = 0; l <= maxLayer; l += 1) {
     const col = layers.get(l) || [];
@@ -236,13 +342,14 @@ export function computeDagLayout(nodes, edges) {
     const fromBox = posById.get(edge.from);
     const toBox = posById.get(edge.to);
     const sameLayer = fromBox.layer === toBox.layer;
-    const x1 = fromBox.x + fromBox.width;
+    // Anchor lines cleanly to the right (out) and left (in) Sockets of each card.
+    const x1 = fromBox.x + fromBox.width + 6;
     const y1 = fromBox.y + fromBox.height / 2;
-    const x2 = toBox.x;
+    const x2 = toBox.x - 6;
     const y2 = toBox.y + toBox.height / 2;
-    const dx = Math.max(42, Math.abs(x2 - x1) * 0.45);
+    const dx = Math.max(40, Math.abs(x2 - x1) * 0.45);
     const pathD = sameLayer
-      ? `M ${x1} ${y1} C ${x1 + 48} ${y1}, ${x1 + 48} ${y2}, ${x2 + toBox.width} ${y2}`
+      ? `M ${x1} ${y1} C ${x1 + 48} ${y1}, ${x1 + 48} ${y2}, ${toBox.x + toBox.width + 6} ${y2}`
       : `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
     const style = resolveGraphEdgeStyle(edge, toBox.node);
     return { edge, pathD, style, midX: (x1 + x2) / 2, midY: (y1 + y2) / 2 };
@@ -250,7 +357,7 @@ export function computeDagLayout(nodes, edges) {
 
   return {
     width: totalWidth,
-    height: Math.max(320, maxHeight),
+    height: Math.max(260, maxHeight),
     nodes: positionedNodes,
     edges: positionedEdges,
   };
@@ -262,62 +369,77 @@ export function resolveGraphNodeFocusTab(node) {
   return 'summary';
 }
 
-/**
- * Pure HTML builder for Project Center Graph DAG view (used by browser mount and blackbox tests).
- */
-export function renderGraphViewHtml(graphData, opts = {}) {
-  const activeRootTaskId = String(opts.rootTaskId || '').trim();
-  const filtered = filterGraphByLeader(graphData, activeRootTaskId);
-  const leaders = Array.isArray(graphData?.leaders) ? graphData.leaders : [];
-  const layout = computeDagLayout(filtered.nodes, filtered.edges);
+function buildFallbackTreesFromGraph(filtered) {
+  const nodes = Array.isArray(filtered?.nodes) ? filtered.nodes : [];
+  const edges = Array.isArray(filtered?.edges) ? filtered.edges : [];
+  const leaders = Array.isArray(filtered?.leaders) ? filtered.leaders : [];
+  if (nodes.length === 0) return [];
 
-  const deadProducerNodes = filtered.nodes.filter((n) => n?.deadProducer === true);
-  const blockedNodes = filtered.nodes.filter((n) => Boolean(n?.waitingReason));
-  const decompCount = filtered.edges.filter((e) => e?.kind === 'decomposition').length;
-  const depCount = filtered.edges.filter((e) => e?.kind === 'dependency').length;
+  const nodeMap = new Map(nodes.map((n) => [n.taskId, n]));
+  const parentOf = new Map();
+  for (const e of edges) {
+    if (e?.kind === 'decomposition' && e.from && e.to && nodeMap.has(e.from) && nodeMap.has(e.to)) {
+      parentOf.set(e.to, e.from);
+    }
+  }
+  const rootOf = (id) => {
+    let cur = id;
+    const seen = new Set([cur]);
+    while (parentOf.has(cur)) {
+      const p = parentOf.get(cur);
+      if (seen.has(p)) break;
+      seen.add(p);
+      cur = p;
+    }
+    return cur;
+  };
+  const leaderMap = new Map(leaders.map((l) => [l.rootTaskId, l]));
+  const groups = new Map();
+  for (const n of nodes) {
+    const rid = n.treeRootId || rootOf(n.taskId);
+    if (!groups.has(rid)) groups.set(rid, []);
+    groups.get(rid).push(n);
+  }
+  const trees = [];
+  for (const [rid, tNodes] of groups.entries()) {
+    const rootNode = nodeMap.get(rid) || tNodes[0];
+    const leaderInfo = leaderMap.get(rid);
+    const deadNodes = tNodes.filter((n) => n.deadProducer === true).length;
+    const waitingNodes = tNodes.filter((n) => n.businessStatus === 'waiting_dependency').length;
+    const doneNodes = tNodes.filter((n) => n.businessStatus === 'completed' || n.status === 'succeeded').length;
+    const isActive = leaderInfo?.isActive !== undefined
+      ? Boolean(leaderInfo.isActive)
+      : tNodes.some((n) => !['succeeded', 'failed', 'stopped'].includes(n.status));
+    const globalStatus = deadNodes > 0
+      ? 'critical_blocked'
+      : (waitingNodes > 0 ? 'waiting_dependency' : (isActive ? 'executing' : (doneNodes === tNodes.length ? 'completed' : 'stopped')));
+    const statusMeta = GRAPH_GLOBAL_STATUS_STYLE_TABLE[globalStatus] || GRAPH_GLOBAL_STATUS_STYLE_TABLE.stopped;
+    const bottleneck = tNodes.find((n) => n.deadProducer) || tNodes.find((n) => n.businessStatus === 'waiting_dependency') || null;
+    trees.push({
+      rootTaskId: rid,
+      title: rootNode?.title || rid,
+      semanticTitle: rootNode?.semanticTitle || rootNode?.title || rid,
+      recordBadges: Array.isArray(rootNode?.recordBadges) ? rootNode.recordBadges : [],
+      leader: leaderInfo?.leader || rootNode?.owner || '',
+      isActive,
+      globalStatus,
+      globalStatusLabel: statusMeta.label,
+      globalStatusBadgeCls: statusMeta.badgeCls,
+      doneNodes,
+      totalNodes: tNodes.length,
+      waitingNodes,
+      deadNodes,
+      criticalPathNodeIds: bottleneck ? [rid, bottleneck.taskId] : [rid],
+      bottleneckTaskId: bottleneck?.taskId || null,
+      bottleneckTitle: bottleneck?.semanticTitle || bottleneck?.title || null,
+      nodeIds: tNodes.map((n) => n.taskId),
+    });
+  }
+  return trees;
+}
 
-  const totalNodeCount = Array.isArray(graphData?.nodes) ? graphData.nodes.length : filtered.nodes.length;
-  const leaderFilterHtml = `
-    <div class="pc-graph-toolbar" data-graph-toolbar="1">
-      <div class="pc-graph-toolbar-left">
-        <button type="button" class="pc-pill-btn${!activeRootTaskId ? ' active' : ''}" data-graph-global-toggle="1">项目全局图 (${totalNodeCount})</button>
-        <select class="pc-pill-btn pc-graph-goal-select" data-graph-leader-select="1" aria-label="选择目标子图">
-          <option value="">全部目标 (${totalNodeCount})</option>
-          ${leaders.map((l) => `<option value="${esc(l.rootTaskId)}"${activeRootTaskId === l.rootTaskId ? ' selected' : ''}>${l.isActive === false ? '[历史] ' : ''}${esc(l.title || l.rootTaskId)} · ${esc(formatOwnerLabel(l.leader))}</option>`).join('')}
-        </select>
-      </div>
-      <div class="pc-graph-toolbar-right">
-        ${activeRootTaskId ? `<button type="button" class="subtle-btn" data-graph-open-board="${esc(activeRootTaskId)}">查看对应看板 →</button>` : ''}
-      </div>
-    </div>`;
-
-  const legendHtml = `
-    <div class="pc-graph-legend" data-graph-legend="1">
-      <span class="pc-legend-item"><span class="pc-legend-line is-decomp"></span>拆解关系 (${decompCount})</span>
-      <span class="pc-legend-item"><span class="pc-legend-line is-dep-ok"></span>执行依赖 · 已满足</span>
-      <span class="pc-legend-item"><span class="pc-legend-line is-dep-wait"></span>执行依赖 · 等待中 (总依赖 ${depCount})</span>
-      ${blockedNodes.length > 0 ? `<span class="pc-status-badge pc-biz-waiting">等待依赖节点 ${blockedNodes.length}</span>` : ''}
-      ${deadProducerNodes.length > 0 ? `<span class="pc-status-badge pc-biz-failed">⚠ 死上游告警 ${deadProducerNodes.length}</span>` : ''}
-    </div>`;
-
-  const deadAlertBannerHtml = deadProducerNodes.length > 0
-    ? `<div class="pc-graph-dead-box" data-graph-dead-producer-alert="1" style="padding:10px 12px;">
-        <div>⚠ 项目存在 ${deadProducerNodes.length} 个死上游阻塞节点（上游已终止但下游仍在等待）：</div>
-        <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;font-weight:400;">
-          ${deadProducerNodes.map((n) => `
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="subtle-btn danger-btn" data-graph-open-node="${esc(n.taskId)}" data-graph-focus-tab="dependencies" style="font-size:11.5px;padding:2px 8px;">${esc(n.title || n.taskId)}</button>
-              <span>原因：${esc(n.waitingReason || '上游任务异常终止')}</span>
-              <span>· 恢复负责人：<strong>${esc(formatOwnerLabel(n.recoveryOwner || '未指定'))}</strong></span>
-            </div>`).join('')}
-        </div>
-      </div>`
-    : '';
-
-  const stateBannerHtml = opts.loading
-    ? '<div class="muted" style="font-size:12px;">正在同步任务依赖图…</div>'
-    : (opts.error ? `<div class="task-error" style="font-size:12px;">加载依赖图失败：${esc(opts.error)}</div>` : '');
-
+function renderTreeViewportHtml(treeNodes, treeEdges, opts) {
+  const layout = computeDagLayout(treeNodes, treeEdges);
   const svgEdgesHtml = layout.edges.map(({ edge, pathD, style }) => `
     <path
       d="${esc(pathD)}"
@@ -327,6 +449,8 @@ export function renderGraphViewHtml(graphData, opts = {}) {
       ${style.dashArray ? `stroke-dasharray="${esc(style.dashArray)}"` : ''}
       marker-end="${esc(style.markerEnd)}"
       data-edge-kind="${esc(edge.kind || 'dependency')}"
+      data-edge-visual="${esc(edge.visualKind || '')}"
+      data-critical-path="${edge.onCriticalPath || style.critical ? 'true' : 'false'}"
       data-edge-from="${esc(edge.from)}"
       data-edge-to="${esc(edge.to)}"
       data-edge-satisfied="${edge.satisfied ? 'true' : 'false'}"
@@ -335,35 +459,70 @@ export function renderGraphViewHtml(graphData, opts = {}) {
   const htmlNodes = layout.nodes.map(({ node, x, y, width, height }) => {
     const bizMeta = resolveMemberBusinessStatusMeta(node.businessStatus, opts.memberBusinessStatuses);
     const delivMeta = resolveDeliveryOutcomeMeta(node.deliveryOutcome);
-    const roleLabel = formatRoleLabel(node.role, true);
+    const roleLabel = node.semanticRoleLabel || formatRoleLabel(node.role, true);
     const ownerLabel = formatOwnerLabel(node.owner);
-    const stateCls = node.deadProducer
-      ? ' is-dead-producer'
-      : (node.waitingReason || bizMeta.isBlocked ? ' is-waiting' : (bizMeta.isDone ? ' is-done' : ''));
+    const displayTitle = node.semanticTitle || node.title || node.taskId;
+    const badges = Array.isArray(node.recordBadges) ? node.recordBadges : [];
+    const criticalChip = GRAPH_CRITICAL_ROLE_CHIP_TABLE[node.criticalRole || (node.onCriticalPath ? 'path' : 'none')] || GRAPH_CRITICAL_ROLE_CHIP_TABLE.none;
+    const localDepKey = node.localDepStatus || (node.deadProducer ? 'blocked_dead_upstream' : (node.waitingReason ? 'waiting_upstream' : 'no_dependencies'));
+    const localDepMeta = GRAPH_LOCAL_DEP_STYLE_TABLE[localDepKey] || GRAPH_LOCAL_DEP_STYLE_TABLE.no_dependencies;
+    const localDepText = Number(node.upstreamTotal) > 0
+      ? `${node.localDepLabel || localDepMeta.label} (${Number(node.upstreamSatisfied || 0)}/${Number(node.upstreamTotal)})`
+      : (node.localDepLabel || localDepMeta.label);
+
+    const inSocketKey = node.inSocket || (node.deadProducer ? 'critical_dead' : (node.waitingReason ? 'dep_waiting' : 'tree_link'));
+    const outSocketKey = node.outSocket || (Number(node.downstreamCount) > 0 ? 'dep_satisfied' : 'none');
+    const inSockStyle = resolveGraphSocketStyle(inSocketKey);
+    const outSockStyle = resolveGraphSocketStyle(outSocketKey);
+
+    const stateCls = [
+      node.deadProducer ? 'is-dead-producer' : (node.waitingReason || bizMeta.isBlocked ? 'is-waiting' : (bizMeta.isDone ? 'is-done' : '')),
+      node.criticalRole === 'bottleneck' ? 'is-bottleneck' : (node.onCriticalPath ? 'is-critical' : ''),
+    ].filter(Boolean).join(' ');
     const focusTab = resolveGraphNodeFocusTab(node);
 
     return `
       <button
         type="button"
-        class="pc-graph-node${stateCls}"
+        class="pc-graph-node ${stateCls}"
         style="left:${x}px;top:${y}px;width:${width}px;min-height:${height}px;"
         data-graph-open-node="${esc(node.taskId)}"
         data-graph-focus-tab="${esc(focusTab)}"
         data-dead-producer="${node.deadProducer ? 'true' : 'false'}"
+        data-critical-path="${node.onCriticalPath ? 'true' : 'false'}"
+        data-node-local-dep="${esc(localDepKey)}"
         ${node.recoveryOwner ? `data-recovery-owner="${esc(node.recoveryOwner)}"` : ''}
-        aria-label="节点：${esc(node.title || node.taskId)}"
+        aria-label="节点：${esc(displayTitle)}"
       >
+        <span
+          class="pc-graph-socket is-in${inSocketKey === 'none' ? ' is-none' : ''}${inSockStyle.critical ? ' is-critical' : ''}"
+          style="border-color:${esc(inSockStyle.color)};"
+          data-socket-in="${esc(inSocketKey)}"
+          data-critical-socket="${inSockStyle.critical ? 'true' : 'false'}"
+          title="输入 Socket：${esc(inSockStyle.label)}"
+        ></span>
+        <span
+          class="pc-graph-socket is-out${outSocketKey === 'none' ? ' is-none' : ''}${outSockStyle.critical ? ' is-critical' : ''}"
+          style="border-color:${esc(outSockStyle.color)};"
+          data-socket-out="${esc(outSocketKey)}"
+          data-critical-socket="${outSockStyle.critical ? 'true' : 'false'}"
+          title="输出 Socket：${esc(outSockStyle.label)}"
+        ></span>
         <div class="pc-kanban-card-meta">
           <span class="board-role-pill">${esc(roleLabel)}</span>
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ownerLabel)}</span>
+          ${criticalChip.label ? `<span class="pc-graph-critical-chip">${esc(criticalChip.label)}</span>` : ''}
+          ${badges.map((b) => `<span class="pc-scope-chip">${esc(b)}</span>`).join('')}
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:auto;">${esc(ownerLabel)}</span>
         </div>
-        <div class="pc-kanban-card-title">${esc(node.title || node.taskId)}</div>
-        <div>
+        <div class="pc-kanban-card-title">${esc(displayTitle)}</div>
+        ${node.semanticSummary ? `<div class="pc-graph-summary-line" data-node-semantic-summary="1">${esc(node.semanticSummary)}</div>` : ''}
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           ${renderDualStatusBadgesHtml(node.businessStatus || 'idle', node.runtimeStatus || 'not_started', {
             compact: true,
             businessSchema: opts.memberBusinessStatuses,
             runtimeSchema: opts.memberRuntimeStatuses,
           })}
+          <span class="pc-graph-local-dep ${esc(localDepMeta.badgeCls)}">${esc(localDepText)}</span>
         </div>
         ${node.deadProducer
           ? `<div class="pc-graph-dead-box" data-node-dead-alert="1">⚠ 上游已终止 · 恢复人：${esc(formatOwnerLabel(node.recoveryOwner || '未指定'))}</div>`
@@ -377,38 +536,191 @@ export function renderGraphViewHtml(graphData, opts = {}) {
       </button>`;
   }).join('');
 
-  const canvasHtml = layout.nodes.length > 0
-    ? `<div class="pc-graph-viewport" data-graph-viewport="1">
-        <div class="pc-graph-canvas" style="width:${layout.width}px;height:${layout.height}px;">
-          <svg class="pc-graph-svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" aria-hidden="true">
-            <defs>
-              <marker id="pc-arrow-decomp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 2 L 8 5 L 0 8 z" fill="#71717a" />
-              </marker>
-              <marker id="pc-arrow-dep-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#22c55e" />
-              </marker>
-              <marker id="pc-arrow-dep-wait" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f59e0b" />
-              </marker>
-              <marker id="pc-arrow-dep-dead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#ef4444" />
-              </marker>
-            </defs>
-            ${svgEdgesHtml}
-          </svg>
-          <div class="pc-graph-nodes-layer">${htmlNodes}</div>
+  return `
+    <div class="pc-graph-viewport" data-graph-viewport="1">
+      <div class="pc-graph-canvas" style="width:${layout.width}px;height:${layout.height}px;">
+        <svg class="pc-graph-svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" aria-hidden="true">
+          <defs>
+            <marker id="pc-arrow-decomp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 2 L 8 5 L 0 8 z" fill="#71717a" />
+            </marker>
+            <marker id="pc-arrow-dep-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#22c55e" />
+            </marker>
+            <marker id="pc-arrow-dep-wait" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f59e0b" />
+            </marker>
+            <marker id="pc-arrow-dep-dead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#ef4444" />
+            </marker>
+            <marker id="pc-arrow-crit-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f97316" />
+            </marker>
+            <marker id="pc-arrow-crit-wait" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#fb923c" />
+            </marker>
+            <marker id="pc-arrow-crit-dead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#ef4444" />
+            </marker>
+          </defs>
+          ${svgEdgesHtml}
+        </svg>
+        <div class="pc-graph-nodes-layer">${htmlNodes}</div>
+      </div>
+    </div>`;
+}
+
+/**
+ * Pure HTML builder for Project Center Graph DAG view (used by browser mount and blackbox tests).
+ */
+export function renderGraphViewHtml(graphData, opts = {}) {
+  const activeRootTaskId = String(opts.rootTaskId || '').trim();
+  const filtered = filterGraphByLeader(graphData, activeRootTaskId);
+  const leaders = Array.isArray(graphData?.leaders) ? graphData.leaders : [];
+  const allTrees = Array.isArray(filtered.trees) && filtered.trees.length > 0
+    ? filtered.trees
+    : buildFallbackTreesFromGraph(filtered);
+
+  const activeTrees = allTrees.filter((t) => t?.isActive !== false);
+  const historicalTrees = allTrees.filter((t) => t?.isActive === false);
+  const showHistorical = Boolean(opts.showHistorical) || Boolean(activeRootTaskId) || activeTrees.length === 0;
+  const visibleTrees = showHistorical ? allTrees : activeTrees;
+
+  const deadProducerNodes = filtered.nodes.filter((n) => n?.deadProducer === true);
+  const blockedNodes = filtered.nodes.filter((n) => Boolean(n?.waitingReason));
+  const decompCount = filtered.edges.filter((e) => e?.kind === 'decomposition').length;
+  const depCount = filtered.edges.filter((e) => e?.kind === 'dependency').length;
+  const totalNodeCount = Array.isArray(graphData?.nodes) ? graphData.nodes.length : filtered.nodes.length;
+
+  const globalSummary = filtered.globalSummary || (() => {
+    const doneNodes = filtered.nodes.filter((n) => n?.businessStatus === 'completed' || n?.status === 'succeeded').length;
+    const statusKey = deadProducerNodes.length > 0
+      ? 'critical_blocked'
+      : (blockedNodes.length > 0 ? 'waiting_dependency' : (activeTrees.length > 0 ? 'executing' : (doneNodes === filtered.nodes.length && filtered.nodes.length > 0 ? 'completed' : 'stopped')));
+    const meta = GRAPH_GLOBAL_STATUS_STYLE_TABLE[statusKey] || GRAPH_GLOBAL_STATUS_STYLE_TABLE.stopped;
+    const bn = deadProducerNodes[0] || blockedNodes[0] || null;
+    return {
+      globalStatus: statusKey,
+      globalStatusLabel: meta.label,
+      globalStatusBadgeCls: meta.badgeCls,
+      activeTrees: activeTrees.length,
+      totalTrees: allTrees.length,
+      doneNodes,
+      totalNodes: filtered.nodes.length,
+      waitingNodes: blockedNodes.length,
+      deadNodes: deadProducerNodes.length,
+      bottleneckTaskId: bn?.taskId || null,
+      bottleneckTitle: bn?.semanticTitle || bn?.title || null,
+    };
+  })();
+
+  const leaderFilterHtml = `
+    <div class="pc-graph-toolbar" data-graph-toolbar="1">
+      <div class="pc-graph-toolbar-left">
+        <button type="button" class="pc-pill-btn${!activeRootTaskId ? ' active' : ''}" data-graph-global-toggle="1">项目全局图 (${totalNodeCount})</button>
+        <select class="pc-pill-btn pc-graph-goal-select" data-graph-leader-select="1" aria-label="选择目标子图">
+          <option value="">全部目标 (${allTrees.length} 棵树 / ${totalNodeCount} 节点)</option>
+          ${leaders.map((l) => `<option value="${esc(l.rootTaskId)}"${activeRootTaskId === l.rootTaskId ? ' selected' : ''}>${l.isActive === false ? '[历史] ' : ''}${esc(l.title || l.rootTaskId)} · ${esc(formatOwnerLabel(l.leader))}</option>`).join('')}
+        </select>
+        ${!activeRootTaskId && historicalTrees.length > 0 && activeTrees.length > 0
+          ? `<button type="button" class="subtle-btn" data-graph-history-toggle="1">${showHistorical ? `隐藏历史任务树 (${historicalTrees.length})` : `显示历史任务树 (${historicalTrees.length})`}</button>`
+          : ''}
+      </div>
+      <div class="pc-graph-toolbar-right">
+        ${activeRootTaskId ? `<button type="button" class="subtle-btn" data-graph-open-board="${esc(activeRootTaskId)}">查看对应看板 →</button>` : ''}
+      </div>
+    </div>`;
+
+  const globalMeta = GRAPH_GLOBAL_STATUS_STYLE_TABLE[globalSummary.globalStatus] || GRAPH_GLOBAL_STATUS_STYLE_TABLE.stopped;
+  const globalBarHtml = `
+    <div class="pc-graph-global-bar" data-graph-global-status="1" data-global-status="${esc(globalSummary.globalStatus || 'stopped')}">
+      <div class="pc-graph-global-metrics">
+        <span class="pc-status-badge ${esc(globalSummary.globalStatusBadgeCls || globalMeta.badgeCls)}">全局状态 · ${esc(globalSummary.globalStatusLabel || globalMeta.label)}</span>
+        <span>任务树：<strong>${Number(globalSummary.activeTrees || 0)}</strong> 活跃 / ${Number(globalSummary.totalTrees || 0)} 总计</span>
+        <span>完成度：<strong>${Number(globalSummary.doneNodes || 0)}/${Number(globalSummary.totalNodes || 0)}</strong></span>
+        ${Number(globalSummary.waitingNodes || 0) > 0 ? `<span class="pc-status-badge pc-biz-waiting">等待依赖 ${Number(globalSummary.waitingNodes)}</span>` : ''}
+        ${Number(globalSummary.deadNodes || 0) > 0 ? `<span class="pc-status-badge pc-biz-failed">⚠ 死上游 ${Number(globalSummary.deadNodes)}</span>` : ''}
+      </div>
+      ${globalSummary.bottleneckTaskId
+        ? `<div><button type="button" class="subtle-btn" data-graph-open-node="${esc(globalSummary.bottleneckTaskId)}" data-graph-focus-tab="dependencies">关键瓶颈：${esc(globalSummary.bottleneckTitle || globalSummary.bottleneckTaskId)} →</button></div>`
+        : ''}
+    </div>`;
+
+  const legendHtml = `
+    <div class="pc-graph-legend" data-graph-legend="1">
+      <span class="pc-legend-item"><span class="pc-legend-line is-decomp"></span>拆解关系 (${decompCount})</span>
+      <span class="pc-legend-item"><span class="pc-legend-line is-dep-ok"></span>执行依赖 · 已满足</span>
+      <span class="pc-legend-item"><span class="pc-legend-line is-dep-wait"></span>执行依赖 · 等待中 (总依赖 ${depCount})</span>
+      <span class="pc-legend-item"><span class="pc-legend-line is-dep-dead"></span>死上游阻断</span>
+      <span class="pc-legend-item"><span class="pc-legend-line is-critical"></span>关键路径 (Critical Path)</span>
+      <span class="pc-legend-item"><span class="pc-legend-socket"></span>左入 / 右出 Socket</span>
+    </div>`;
+
+  const deadAlertBannerHtml = deadProducerNodes.length > 0
+    ? `<div class="pc-graph-dead-box" data-graph-dead-producer-alert="1" style="padding:10px 12px;">
+        <div>⚠ 项目存在 ${deadProducerNodes.length} 个死上游阻塞节点（上游已终止但下游仍在等待）：</div>
+        <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;font-weight:400;">
+          ${deadProducerNodes.map((n) => `
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="subtle-btn danger-btn" data-graph-open-node="${esc(n.taskId)}" data-graph-focus-tab="dependencies" style="font-size:11.5px;padding:2px 8px;">${esc(n.semanticTitle || n.title || n.taskId)}</button>
+              <span>原因：${esc(n.waitingReason || '上游任务异常终止')}</span>
+              <span>· 恢复负责人：<strong>${esc(formatOwnerLabel(n.recoveryOwner || '未指定'))}</strong></span>
+            </div>`).join('')}
         </div>
+      </div>`
+    : '';
+
+  const stateBannerHtml = opts.loading
+    ? '<div class="muted" style="font-size:12px;">正在同步任务依赖图…</div>'
+    : (opts.error ? `<div class="task-error" style="font-size:12px;">加载依赖图失败：${esc(opts.error)}</div>` : '');
+
+  const nodeById = new Map(filtered.nodes.map((n) => [n.taskId, n]));
+  const treesHtml = visibleTrees.length > 0
+    ? `<div class="pc-graph-trees">
+        ${visibleTrees.map((tree, idx) => {
+          const memberSet = new Set(Array.isArray(tree.nodeIds) ? tree.nodeIds : []);
+          const tNodes = Array.from(memberSet).map((id) => nodeById.get(id)).filter(Boolean);
+          const tEdges = filtered.edges.filter((e) => e && memberSet.has(e.from) && memberSet.has(e.to));
+          const treeMeta = GRAPH_GLOBAL_STATUS_STYLE_TABLE[tree.globalStatus] || GRAPH_GLOBAL_STATUS_STYLE_TABLE.stopped;
+          const isOpen = Boolean(activeRootTaskId) || tree.isActive !== false || (activeTrees.length === 0 && idx < 2);
+          const cpCount = Array.isArray(tree.criticalPathNodeIds) ? tree.criticalPathNodeIds.length : 0;
+          const badges = Array.isArray(tree.recordBadges) ? tree.recordBadges : [];
+          return `
+            <details
+              class="pc-graph-tree-card ${esc(treeMeta.cardCls)}"
+              data-graph-tree="${esc(tree.rootTaskId)}"
+              data-tree-global-status="${esc(tree.globalStatus || 'stopped')}"
+              ${isOpen ? 'open' : ''}
+            >
+              <summary class="pc-graph-tree-header">
+                <div class="pc-graph-tree-title-row">
+                  <span class="pc-status-badge ${esc(tree.globalStatusBadgeCls || treeMeta.badgeCls)}">${esc(tree.globalStatusLabel || treeMeta.label)}</span>
+                  <strong>${esc(tree.semanticTitle || tree.title || tree.rootTaskId)}</strong>
+                  ${badges.map((b) => `<span class="pc-scope-chip">${esc(b)}</span>`).join('')}
+                </div>
+                <div class="pc-graph-tree-meta-row">
+                  <span>负责人：${esc(formatOwnerLabel(tree.leader))}</span>
+                  <span>完成 ${Number(tree.doneNodes || 0)}/${Number(tree.totalNodes || tNodes.length)}</span>
+                  ${cpCount > 0 ? `<span class="pc-graph-critical-chip">关键路径 ${cpCount} 节点</span>` : ''}
+                  ${tree.bottleneckTitle ? `<span class="pc-status-badge pc-biz-failed">瓶颈：${esc(tree.bottleneckTitle)}</span>` : ''}
+                </div>
+              </summary>
+              <div class="pc-graph-tree-body">
+                ${renderTreeViewportHtml(tNodes, tEdges, opts)}
+              </div>
+            </details>`;
+        }).join('')}
       </div>`
     : '<div class="sub-card muted" style="font-size:12.5px;padding:18px;text-align:center;">当前范围内暂无任务依赖图节点。</div>';
 
   return `
     <div class="pc-view-shell" data-pc-graph-shell="1" data-graph-root-task="${esc(activeRootTaskId)}">
       ${leaderFilterHtml}
+      ${globalBarHtml}
       ${legendHtml}
       ${stateBannerHtml}
       ${deadAlertBannerHtml}
-      ${canvasHtml}
+      ${treesHtml}
     </div>`;
 }
 
@@ -433,6 +745,9 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
   const rootTaskId = data.rootTaskId !== undefined
     ? (data.rootTaskId || '')
     : (container.dataset.graphSelectedRoot ?? center?.rootTaskId ?? '');
+  const showHistorical = data.showHistorical !== undefined
+    ? Boolean(data.showHistorical)
+    : container.dataset.graphShowHistorical === '1';
 
   if (targetTitleEl) {
     targetTitleEl.textContent = `Graph · ${projectName}`;
@@ -440,6 +755,7 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
 
   const nextHtml = renderGraphViewHtml(graphData, {
     rootTaskId,
+    showHistorical,
     loading: Boolean(data.loading),
     error: data.error || '',
     memberBusinessStatuses: data.memberBusinessStatuses || null,
@@ -487,6 +803,16 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
       ['[data-graph-global-toggle]', (_el, ev) => {
         ev.preventDefault();
         applyLeaderFilter(null);
+      }],
+      ['[data-graph-history-toggle]', (_el, ev) => {
+        ev.preventDefault();
+        const nextHist = container.dataset.graphShowHistorical !== '1';
+        container.dataset.graphShowHistorical = nextHist ? '1' : '0';
+        const ctx = container._graphCtx;
+        if (ctx) {
+          delete container.dataset.lastGraphHtml;
+          renderGraphView(container, { ...ctx.data, showHistorical: nextHist }, ctx.callbacks);
+        }
       }],
       ['[data-graph-open-board]', (el, ev) => {
         ev.preventDefault();

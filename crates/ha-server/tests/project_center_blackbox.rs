@@ -749,6 +749,29 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
     assert_eq!(dead_node["deadProducer"], true);
     assert!(dead_node["recoveryOwner"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(dead_node["waitingReason"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(dead_node["localDepStatus"], "blocked_dead_upstream");
+    assert_eq!(dead_node["onCriticalPath"], true);
+    assert!(matches!(dead_node["inSocket"].as_str(), Some("critical_dead" | "dep_dead")));
+    assert!(dead_node["semanticTitle"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(dead_node["semanticRoleLabel"].as_str().is_some_and(|s| !s.is_empty()));
+
+    // Graph also projects semantic decomposition trees, global summary, critical path & edge visualKind
+    let global_summary = &center["graph"]["globalSummary"];
+    assert_eq!(global_summary["globalStatus"], "critical_blocked");
+    assert!(global_summary["totalTrees"].as_u64().unwrap_or(0) >= 2);
+    assert!(global_summary["deadNodes"].as_u64().unwrap_or(0) >= 1);
+    let trees = center["graph"]["trees"].as_array().unwrap();
+    let active_tree = trees
+        .iter()
+        .find(|t| t["rootTaskId"] == root_task.task_id)
+        .expect("root_task tree in graph.trees");
+    assert_eq!(active_tree["globalStatus"], "critical_blocked");
+    assert_eq!(active_tree["isActive"], true);
+    assert!(!active_tree["criticalPathNodeIds"].as_array().unwrap().is_empty());
+    assert!(edges.iter().any(|e| {
+        e["visualKind"] == "critical_dead" && e["onCriticalPath"] == true
+    }));
+
     let closed_hist_node = nodes
         .iter()
         .find(|n| n["taskId"] == closed_stopped_hist.task_id)
