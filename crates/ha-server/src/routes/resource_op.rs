@@ -642,7 +642,6 @@ fn op_agent_add_ticket(st: &AppState, id: &str, body: &Value) -> Result<Value, S
     let title = opt_trimmed(body, "title").or_else(|| opt_trimmed(body, "ticket")).ok_or("工单标题（title）不能为空")?;
     let description = opt_trimmed(body, "description").unwrap_or(title);
     let raw_kind = opt_trimmed(body, "kind").ok_or("必须明确指定工单类型 kind")?;
-    let _policy = ha_operators::fsm::classify_ticket_dispatch_kind(raw_kind)?;
     let bug_ids = str_vec(body, "bugIds");
     st.runtime
         .create_structured_ticket_with_bugs(target_proj, raw_kind, title, description, opt_trimmed(body, "assigneeAgentKey"), "user", None, &bug_ids)

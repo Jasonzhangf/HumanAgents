@@ -812,9 +812,9 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 false,
             ),
             DispatchTicketBindingPolicy::MintCrossProjectTicket => {
-                let created_tkt = ctx
+                let (created_tkt, newly_created) = ctx
                     .rt
-                    .create_structured_ticket_with_wakeup_opt(
+                    .create_structured_ticket_with_wakeup_status_admitted(
                         &dispatch_proj,
                         admission.wire_name,
                         &title,
@@ -825,9 +825,10 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                         &bug_ids,
                         None,
                         true,
+                        Some((admission, bug_ids.clone())),
                     )
                     .map_err(|e| e.to_string())?;
-                (Some(created_tkt.ticket_id), true)
+                (Some(created_tkt.ticket_id), newly_created)
             }
             DispatchTicketBindingPolicy::InheritActiveParentTicket => (
                 inheritable_parent_ticket.map(|t| t.ticket_id),

@@ -50,69 +50,17 @@ impl KernelRuntime {
         ha_operators::bug_op::next_bug_id(&existing, project_id, kind)
     }
 
+    /// Reads persisted Bug/Feature records from the Bug Journal (`bugs.jsonl`) truthfully,
+    /// without mutating persisted `InProgress` status during read-only queries.
+    /// Reconciling orphaned `InProgress` records back to `Open`/`Reopened` is handled
+    /// explicitly by startup recovery / patrol reconciliation (`reconcile_global_ticket_and_bug_states`).
     pub fn list_bugs(
         &self,
         project_id: Option<&str>,
         kind: Option<BugKind>,
         include_closed: bool,
     ) -> Vec<BugRecord> {
-        let mut bugs = self.list_bugs_raw(project_id, kind, include_closed);
-        // Reconcile orphaned `in_progress` bugs: only report `in_progress` when an active
-        // Ticket or live Task is actually handling the bug; otherwise fall back to `open`/`reopened`.
-        let has_any_in_progress = bugs.iter().any(|b| b.status == BugStatus::InProgress);
-        if has_any_in_progress {
-            // Single Source of Truth: reuse `compute_in_flight_ticket_ids` (pure memory truth)
-            // so Sidebar, Bug List, Reconcile, and Auto-Dispatch never disagree.
-            let all_tickets = self.list_structured_tickets(None);
-            let active_ticket_ids = self.compute_in_flight_ticket_ids(&all_tickets);
-            let live_task_bug_ids: std::collections::HashSet<String> = {
-                let st = self.read_state();
-                let mut gate_pending: std::collections::HashSet<String> =
-                    Self::collect_paused_task_ids_in_state(&st);
-                if st.startup_inference_gate.paused {
-                    gate_pending.extend(
-                        st.startup_inference_gate.pending_task_ids.iter().cloned(),
-                    );
-                }
-                let mut bug_set = std::collections::HashSet::new();
-                for t in st.tasks.values().filter(|t| {
-                    !t.archived
-                        && t.stage != Some(ha_types::TaskStage::Closed)
-                        && !Self::is_shared_main_session_task(t)
-                        && (gate_pending.contains(&t.task_id)
-                            || matches!(
-                                Self::effective_task_status_in_state(&st, t),
-                                ha_types::TaskStatus::Running
-                                    | ha_types::TaskStatus::Queued
-                                    | ha_types::TaskStatus::Waiting
-                                    | ha_types::TaskStatus::Blocked
-                                    | ha_types::TaskStatus::ReadyForReview
-                            ))
-                }) {
-                    for bid in &t.bug_ids {
-                        bug_set.insert(bid.to_ascii_lowercase());
-                    }
-                }
-                bug_set
-            };
-            for b in &mut bugs {
-                if b.status == BugStatus::InProgress {
-                    let has_active_ticket = b
-                        .linked_ticket_ids
-                        .iter()
-                        .any(|tid| active_ticket_ids.contains(tid));
-                    let needle = b.bug_id.to_lowercase();
-                    let has_live_task = self.has_open_task_for_bug(&b.bug_id)
-                        || live_task_bug_ids.contains(&needle);
-                    b.status = ha_operators::fsm::reconcile_projected_bug_status(
-                        b.status,
-                        b.reopen_count,
-                        has_active_ticket || has_live_task,
-                    );
-                }
-            }
-        }
-        bugs
+        self.list_bugs_raw(project_id, kind, include_closed)
     }
 
     pub fn get_bug(&self, bug_id: &str) -> Option<BugRecord> {
@@ -180,20 +128,6 @@ impl KernelRuntime {
         }
         let alloc_lock = self.bugs_journal_path().with_extension("alloc.lock");
         let rec = self.store.with_path_lock(&alloc_lock, || -> Result<BugRecord, KernelError> {
-            let norm_title = title_trimmed.to_lowercase();
-            if let Some(dup) = self
-                .list_bugs(Some(&pid), None, false)
-                .into_iter()
-                .find(|b| b.title.trim().to_lowercase() == norm_title)
-            {
-                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    &format!(
-                        "防重复建单：项目「{pid}」已存在相同标题的活跃记录（{}：「{}」）。请使用 bug.update 补充证据并复用该 ID。",
-                        dup.bug_id, dup.title
-                    ),
-                )));
-            }
             let bug_id = self.next_bug_id(&pid, &kind);
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             let rec = BugRecord {
@@ -304,7 +238,42 @@ impl KernelRuntime {
         linked_ticket_id: Option<&str>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        self.update_bug_inner(bug_id, status, note, evidence, resolution, linked_ticket_id, false, updated_by)
+        self.update_bug_inner(
+            bug_id,
+            status,
+            note,
+            evidence,
+            resolution,
+            linked_ticket_id,
+            false,
+            None,
+            updated_by,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_bug_with_actor(
+        &self,
+        bug_id: &str,
+        status: Option<BugStatus>,
+        note: Option<&str>,
+        evidence: Option<&str>,
+        resolution: Option<&str>,
+        linked_ticket_id: Option<&str>,
+        actor_task_id: Option<&str>,
+        updated_by: &str,
+    ) -> Result<BugRecord, KernelError> {
+        self.update_bug_inner(
+            bug_id,
+            status,
+            note,
+            evidence,
+            resolution,
+            linked_ticket_id,
+            false,
+            actor_task_id,
+            updated_by,
+        )
     }
 
     pub fn update_bug_with_discard(
@@ -326,6 +295,7 @@ impl KernelRuntime {
             resolution,
             linked_ticket_id,
             discard,
+            None,
             updated_by,
         )
     }
@@ -337,7 +307,7 @@ impl KernelRuntime {
         evidence: Option<&str>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        self.update_bug_inner(bug_id, Some(BugStatus::Closed), note, evidence, None, None, true, updated_by)
+        self.update_bug_inner(bug_id, Some(BugStatus::Closed), note, evidence, None, None, true, None, updated_by)
     }
 
     /// Executes the authoritative `BUG_IDLE_ROLLBACK_TABLE` verdict against the raw persisted
@@ -393,11 +363,10 @@ impl KernelRuntime {
         resolution: Option<&str>,
         linked_ticket_id: Option<&str>,
         discard: bool,
+        actor_task_id: Option<&str>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        // Status writes must be adjudicated against the journal's persisted state. The
-        // projected `get_bug` view may reconcile an orphaned in-progress record to an idle
-        // display status, but that projection is not authority to admit an ordinary update.
+        // Status writes are adjudicated against the journal's persisted state (`bugs.jsonl`).
         let Some(existing) = self
             .list_bugs_raw(None, None, true)
             .into_iter()
@@ -410,15 +379,19 @@ impl KernelRuntime {
         };
         let closes_record = status.as_ref().is_some_and(|st| st.is_closed_like());
         let mut transition_plan = None;
+        let actor_tid = actor_task_id.map(str::trim).filter(|s| !s.is_empty());
         let proj_tasks = if closes_record && !discard {
             self.list_tasks(Some(&existing.project_id))
         } else {
             Vec::new()
         };
+        // Exclude the calling `actor_task_id` itself so a task closing its own Bug with
+        // verified delivery does not self-block; OTHER distinct in-flight tasks still block.
         let live_task_ids: std::collections::HashSet<String> = proj_tasks
             .iter()
             .filter(|t| {
-                !t.snapshot.archived
+                actor_tid != Some(t.snapshot.task_id.as_str())
+                    && !t.snapshot.archived
                     && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
                     && t.snapshot.status.is_in_flight()
                     && t.snapshot.status != ha_types::TaskStatus::ReadyForReview
@@ -445,7 +418,8 @@ impl KernelRuntime {
         let live_ticketless: Vec<String> = proj_tasks
             .iter()
             .filter(|t| {
-                !t.snapshot.archived
+                actor_tid != Some(t.snapshot.task_id.as_str())
+                    && !t.snapshot.archived
                     && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
                     && !Self::is_shared_main_session_task(&t.snapshot)
                     && t.snapshot.status.is_in_flight()
@@ -642,12 +616,21 @@ impl KernelRuntime {
                     return Err(KernelError::Invalid("该单据已关闭/解决，请先重新打开后再派发".into()));
                 }
                 let kind = bug.kind.as_str();
-                let admission = ha_operators::fsm::evaluate_dispatch_kind_admission(
-                    Some(kind), None, None, None, None,
-                ).map_err(KernelError::Invalid)?;
-                let bug_ids = self.validate_dispatch_bug_ids(
-                    &bug.project_id, &admission, &[bug.bug_id.clone()],
-                ).map_err(KernelError::Invalid)?;
+                let policy = ha_operators::fsm::classify_ticket_dispatch_kind(kind)
+                    .map_err(KernelError::Invalid)?;
+                let admission = policy.admission;
+                let bug_ids = ha_operators::fsm::validate_dispatch_archive_facts(
+                    &bug.project_id,
+                    admission,
+                    &[ha_operators::fsm::DispatchBugFact {
+                        bug_id: bug.bug_id.clone(),
+                        project_id: bug.project_id.clone(),
+                        kind: bug.kind,
+                        is_closed_like: bug.status.is_closed_like(),
+                    }],
+                    &[],
+                )
+                .map_err(KernelError::Invalid)?;
                 let explicit = ha_types::default_explicit_agent_for_project(&bug.project_id);
                 let target = if to_implicit {
                     ha_types::default_implicit_agent_for_project(&bug.project_id)
@@ -1410,8 +1393,7 @@ impl KernelRuntime {
     ) -> (&'static str, String, usize, u64, u64, Option<i64>) {
         let _ = pool_tier;
         let effective_target = proj.auto_dispatch_idle_threshold;
-        let cooldown_secs =
-            dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
+        let cooldown_secs = dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs);
         // Persisted across daemon restarts: wall-clock elapsed seconds since `last_dispatched_at_ms`
         // so restarting the daemon NEVER resets cooldown or re-fires duplicate dispatches.
         let cooldown_remaining_secs = last_rec
@@ -2366,15 +2348,26 @@ mod tests {
         assert_eq!(rt.get_bug(&bug_ids[2]).unwrap().status, BugStatus::Open);
 
         // 3) Daemon crash/restart memory-truth & persistent ticket reuse check:
-        //    Clear `st.active`/`st.queue` (simulating restart).
-        //    - `list_bugs` & `autoDispatchStatus` accurately show 0 running in memory.
-        //    - Re-dispatching the exact same bugs MUST REUSE the 3 existing persistent Tickets
-        //      and create ZERO new Tickets!
+        //    `list_bugs` / `get_bug` preserves persisted `InProgress` truthfully without silent
+        //    read-time overwrite; only explicit reconciliation after the crashed task terminates
+        //    transitions `bug_ids[0]` back to `Open` in `bugs.jsonl`.
+        //    Re-dispatching the exact same bugs MUST REUSE the 3 existing persistent Tickets
+        //    and create ZERO new Tickets!
         {
             let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
             st.active.clear();
             st.queue.clear();
+            if let Some(snap) = st.tasks.get_mut(&ded_tid) {
+                snap.status = ha_types::TaskStatus::Failed;
+                snap.stage = Some(ha_types::TaskStage::Closed);
+            }
         }
+        assert_eq!(
+            rt.get_bug(&bug_ids[0]).unwrap().status,
+            BugStatus::InProgress,
+            "list_bugs/get_bug must preserve persisted InProgress truthfully before reconcile"
+        );
+        let _ = rt.reconcile_global_ticket_and_bug_states();
         assert_eq!(rt.get_bug(&bug_ids[0]).unwrap().status, BugStatus::Open);
         let disp2 = rt
             .dispatch_bugs_to_explicit(&bug_ids, "auto-dispatch")
@@ -2389,12 +2382,14 @@ mod tests {
         );
 
         // 4) Persisted auto-dispatch cooldown survives fresh KernelRuntime restart on same `data_root`
-        //    Clear in-memory active/queue first so auto-dispatch sees idle project (0 in-progress).
+        //    Reconcile idle InProgress bugs back to Open first, dispatch 1 of 3 with target=1,
+        //    then restart and raise target=3 so 1 InProgress + 2 Open enters `cooldown`.
         {
             let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
             st.active.clear();
             st.queue.clear();
         }
+        let _ = rt.reconcile_global_ticket_and_bug_states();
         rt.update_project_with_automation(
             &proj_id,
             None,
@@ -2402,7 +2397,7 @@ mod tests {
             Some(false),
             None,
             Some(true),
-            Some(3),
+            Some(1),
             Some(300),
         )
         .unwrap();
@@ -2423,6 +2418,18 @@ mod tests {
             })),
             true,
         );
+        rt_restarted
+            .update_project_with_automation(
+                &proj_id,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                Some(3),
+                Some(300),
+            )
+            .unwrap();
         let st_after_restart = rt_restarted.get_auto_dispatch_status_map();
         assert_eq!(st_after_restart[&proj_id]["phase"], "cooldown");
         assert!(
@@ -2948,6 +2955,286 @@ mod tests {
         assert_eq!(resolved.status, BugStatus::Resolved);
         assert!(!resolved.discarded);
         assert_eq!(resolved.resolution.as_deref(), Some("post-reopen root fix"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug_ablation_same_title_self_close_zero_cooldown_and_truthful_list() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-bug-ablation-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("bug-ablation", ws_dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        // 1) Same-title Bug & Feature both create with distinct IDs
+        let b1 = rt
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "Duplicate title allowed",
+                "first bug",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+        let b2 = rt
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "Duplicate title allowed",
+                "second bug",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+        let f1 = rt
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Feature,
+                "Duplicate title allowed",
+                "same-title feature",
+                Some("P2"),
+                None,
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+        assert_ne!(b1.bug_id, b2.bug_id);
+        assert_ne!(b1.bug_id, f1.bug_id);
+        assert!(f1.bug_id.starts_with("FEAT-"));
+
+        // 2) Truthful list_bugs preserves persisted InProgress status without silent read overwrite
+        rt.update_bug(
+            &b1.bug_id,
+            Some(BugStatus::InProgress),
+            Some("persisted in progress"),
+            None,
+            None,
+            None,
+            "user",
+        )
+        .unwrap();
+        assert_eq!(rt.get_bug(&b1.bug_id).unwrap().status, BugStatus::InProgress);
+        assert_eq!(
+            rt.list_bugs(Some(&proj_id), None, false)
+                .into_iter()
+                .find(|b| b.bug_id == b1.bug_id)
+                .unwrap()
+                .status,
+            BugStatus::InProgress
+        );
+
+        // 3) P1 Bug self-blocking close: calling task with verified_delivered + ReviewReceipt
+        //    does NOT block itself via live_ticketless or active_tkt_ids, while missing review
+        //    or another distinct live task STILL blocks.
+        let tkt = rt
+            .create_structured_ticket_with_wakeup_opt(
+                &proj_id,
+                "bug",
+                "External fix",
+                "fix b1",
+                Some(&explicit_key),
+                "other:explicit",
+                None,
+                &[b1.bug_id.clone()],
+                None,
+                true,
+            )
+            .unwrap();
+        let actor_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Actor task".into(),
+                    directive: "fix and close".into(),
+                    project_id: Some(proj_id.clone()),
+                    ticket_id: Some(tkt.ticket_id.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Debug),
+                    bug_ids: vec![b1.bug_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        rt.update_structured_ticket(
+            &tkt.ticket_id,
+            &explicit_key,
+            Some(ha_types::TicketStatus::InProgress),
+            Some(&actor_task.task_id),
+            None,
+        )
+        .unwrap();
+        {
+            let mut st = rt.write_state();
+            st.active.insert(actor_task.task_id.clone());
+            if let Some(s) = st.tasks.get_mut(&actor_task.task_id) {
+                s.status = ha_types::TaskStatus::Running;
+            }
+        }
+
+        // 3a) Missing verified_delivered + ReviewReceipt STILL blocks (never self-blocking error)
+        let call_close = |tid: &str| {
+            let mut args = std::collections::BTreeMap::new();
+            args.insert("bugId".into(), json!(b1.bug_id));
+            args.insert("status".into(), json!("resolved"));
+            args.insert("resolution".into(), json!("verified fix"));
+            ha_types::ToolCall {
+                call_id: format!("close-{tid}"),
+                name: "bug.update".into(),
+                arguments: args,
+            }
+        };
+        let snap_now = rt.get_task(&actor_task.task_id).unwrap().snapshot;
+        let res_no_review = rt
+            .handle_kernel_tool(
+                &actor_task.task_id,
+                &snap_now,
+                &implicit_key,
+                &call_close(&actor_task.task_id),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!res_no_review.ok);
+        assert!(
+            res_no_review.output.contains("verified_delivered"),
+            "missing verified delivery must still block (not self-block): {}",
+            res_no_review.output
+        );
+
+        // Attach valid ReviewReceipt + VerifiedDelivered to actor_task while still Running
+        let report_path = dir.join("self-close-review.md");
+        std::fs::write(
+            &report_path,
+            "# Independent Review Report\n\n- Verified fix and blackbox regression tests cleanly passed.\n",
+        )
+        .unwrap();
+        {
+            let mut st = rt.write_state();
+            let s = st.tasks.get_mut(&actor_task.task_id).unwrap();
+            s.delivery_version = 1;
+            s.delivery_outcome = Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+            s.review_receipts.push(ha_types::ReviewReceipt {
+                receipt_id: "rev-self-close".into(),
+                review_ticket_id: None,
+                reviewer_task_id: "reviewer-self-close".into(),
+                reviewed_task_id: Some(actor_task.task_id.clone()),
+                reviewed_delivery_version: Some(1),
+                reviewer_agent_key: implicit_key.clone(),
+                reviewer_provider: None,
+                reviewer_model: None,
+                verdict: "ok".into(),
+                summary: "passed".into(),
+                report_path: Some(report_path.display().to_string()),
+                issued_at: "2026-12-15T00:00:00Z".into(),
+            });
+        }
+
+        // 3b) Another distinct in-flight task on the same Bug STILL blocks
+        let other_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Other active task".into(),
+                    directive: "still working".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Debug),
+                    bug_ids: vec![b1.bug_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        {
+            let mut st = rt.write_state();
+            st.active.insert(other_task.task_id.clone());
+            if let Some(s) = st.tasks.get_mut(&other_task.task_id) {
+                s.status = ha_types::TaskStatus::Running;
+            }
+        }
+        let snap_now = rt.get_task(&actor_task.task_id).unwrap().snapshot;
+        let res_other_live = rt
+            .handle_kernel_tool(
+                &actor_task.task_id,
+                &snap_now,
+                &implicit_key,
+                &call_close(&actor_task.task_id),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!res_other_live.ok);
+        assert!(
+            res_other_live.output.contains(&other_task.task_id),
+            "other active task must still block close: {}",
+            res_other_live.output
+        );
+
+        // Close other_task; now ONLY actor_task itself is Running (and linked to tkt)
+        {
+            let mut st = rt.write_state();
+            st.active.remove(&other_task.task_id);
+            if let Some(s) = st.tasks.get_mut(&other_task.task_id) {
+                s.status = ha_types::TaskStatus::Succeeded;
+                s.stage = Some(ha_types::TaskStage::Closed);
+            }
+        }
+        let res_self_close = rt
+            .handle_kernel_tool(
+                &actor_task.task_id,
+                &snap_now,
+                &implicit_key,
+                &call_close(&actor_task.task_id),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            res_self_close.ok,
+            "calling task with verified delivery must NOT self-block: {}",
+            res_self_close.output
+        );
+        assert_eq!(rt.get_bug(&b1.bug_id).unwrap().status, BugStatus::Resolved);
+
+        // 4) auto_dispatch_cooldown_secs = 0 is allowed without 30s floor
+        let updated_proj = rt
+            .update_project_with_automation(
+                &proj_id,
+                None,
+                None,
+                Some(false),
+                None,
+                Some(true),
+                Some(5),
+                Some(0),
+            )
+            .unwrap();
+        assert_eq!(updated_proj.auto_dispatch_cooldown_secs, 0);
+        let status_map = rt.get_auto_dispatch_status_map();
+        assert_eq!(status_map[&proj_id]["cooldownSecs"], 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

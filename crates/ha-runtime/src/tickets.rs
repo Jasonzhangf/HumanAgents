@@ -748,6 +748,70 @@ impl KernelRuntime {
         remote_origin: Option<ha_types::RemoteTicketOrigin>,
         suppress_explicit_wakeup: bool,
     ) -> Result<TicketRecord, KernelError> {
+        self.create_structured_ticket_with_wakeup_status(
+            target_proj,
+            kind,
+            title,
+            description,
+            requested_assignee,
+            from_agent_key,
+            from_task_id,
+            bug_ids,
+            remote_origin,
+            suppress_explicit_wakeup,
+        )
+        .map(|(rec, _)| rec)
+    }
+
+    /// Creates or reuses a structured Ticket and returns `(record, newly_created)` where
+    /// `newly_created` is `true` ONLY when a brand-new Ticket was persisted to `tickets.jsonl`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_structured_ticket_with_wakeup_status(
+        self: &Arc<Self>,
+        target_proj: &str,
+        kind: &str,
+        title: &str,
+        description: &str,
+        requested_assignee: Option<&str>,
+        from_agent_key: &str,
+        from_task_id: Option<&str>,
+        bug_ids: &[String],
+        remote_origin: Option<ha_types::RemoteTicketOrigin>,
+        suppress_explicit_wakeup: bool,
+    ) -> Result<(TicketRecord, bool), KernelError> {
+        self.create_structured_ticket_with_wakeup_status_admitted(
+            target_proj,
+            kind,
+            title,
+            description,
+            requested_assignee,
+            from_agent_key,
+            from_task_id,
+            bug_ids,
+            remote_origin,
+            suppress_explicit_wakeup,
+            None,
+        )
+    }
+
+    /// Single authoritative Ticket creation / reuse entrypoint. Callers that already ran
+    /// `admit_ticket_dispatch_and_bugs` (e.g., `op_ticket_create` / `task.create`) pass
+    /// `pre_admitted = Some(...)` so kind and `bugIds` are validated once, never twice.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_structured_ticket_with_wakeup_status_admitted(
+        self: &Arc<Self>,
+        target_proj: &str,
+        kind: &str,
+        title: &str,
+        description: &str,
+        requested_assignee: Option<&str>,
+        from_agent_key: &str,
+        from_task_id: Option<&str>,
+        bug_ids: &[String],
+        remote_origin: Option<ha_types::RemoteTicketOrigin>,
+        suppress_explicit_wakeup: bool,
+        pre_admitted: Option<(&'static ha_operators::fsm::SwarmDispatchAdmissionRow, Vec<String>)>,
+    ) -> Result<(TicketRecord, bool), KernelError> {
         if let Some(origin) = remote_origin.as_ref() {
             if let Some(existing) = self.list_structured_tickets(None).into_iter().find(|t| {
                 t.remote_origin.as_ref().is_some_and(|o|
@@ -765,16 +829,15 @@ impl KernelRuntime {
                         self.wake_structured_ticket_receiver(&existing)?;
                     }
                 }
-                return Ok(existing);
+                return Ok((existing, false));
             }
         }
-        let admission = ha_operators::fsm::evaluate_dispatch_kind_admission(
-            Some(kind), None, None, None, None,
-        )
-        .map_err(KernelError::Invalid)?;
-        let normalized_bug_ids = self
-            .validate_dispatch_bug_ids(target_proj, &admission, bug_ids)
-            .map_err(KernelError::Invalid)?;
+        let (_admission, normalized_bug_ids) = match pre_admitted {
+            Some(admitted) => admitted,
+            None => self
+                .admit_ticket_dispatch_and_bugs(target_proj, kind, bug_ids)
+                .map_err(KernelError::Invalid)?,
+        };
         let bug_context_block = self.format_bugs_context_for_ticket(&normalized_bug_ids);
         let inherited_parent_ticket = from_task_id
             .and_then(|tid| self.get_task(tid))
@@ -954,23 +1017,7 @@ impl KernelRuntime {
                         CreateTrustLevel::Internal,
                     )?;
                 }
-                return Ok(existing_tkt);
-            }
-        }
-        let norm_tkt_title = title.trim().to_lowercase();
-        if !norm_tkt_title.is_empty() {
-            if let Some(existing) = self
-                .list_structured_tickets(Some(target_proj))
-                .into_iter()
-                .find(|t| !t.status.is_terminal() && t.title.trim().to_lowercase() == norm_tkt_title)
-            {
-                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    &format!(
-                        "防重复派发拦截：项目「{target_proj}」已存在相同标题的在途 Ticket（{}：「{}」）。一个任务严禁派发两次，请复用并推进现有 Ticket。",
-                        existing.ticket_id, existing.title
-                    ),
-                )));
+                return Ok((existing_tkt, false));
             }
         }
         let caller_dispatch = ha_operators::fsm::lookup_task_dispatch_policy(
@@ -1009,27 +1056,12 @@ impl KernelRuntime {
             ha_operators::fsm::TicketParentInheritAction::ClearToRoot => None,
         };
         // Atomic Ticket Allocation & Write-Before-Dispatch Law:
-        // Perform duplicate-title check, monotonic `ticket_id` allocation, and `"ticket.created"`
-        // journal persistence strictly inside `tickets.alloc.lock` BEFORE calling `create_task`,
+        // Perform monotonic `ticket_id` allocation and `"ticket.created"` journal persistence
+        // strictly inside `tickets.alloc.lock` BEFORE calling `create_task`,
         // so `ValidateTicketCoupling` immediately sees the persisted Ticket and concurrent calls
         // can NEVER allocate colliding `tkt-*-NNNN` sequence numbers.
         let alloc_lock = self.tickets_journal_path().with_extension("alloc.lock");
         let rec = self.store.with_path_lock(&alloc_lock, || -> Result<TicketRecord, KernelError> {
-            if !norm_tkt_title.is_empty() {
-                if let Some(existing) = self
-                    .list_structured_tickets(Some(target_proj))
-                    .into_iter()
-                    .find(|t| !t.status.is_terminal() && t.title.trim().to_lowercase() == norm_tkt_title)
-                {
-                    return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::InvalidInput,
-                        &format!(
-                            "防重复派发拦截：项目「{target_proj}」已存在相同标题的在途 Ticket（{}：「{}」）。一个任务严禁派发两次，请复用并推进现有 Ticket。",
-                            existing.ticket_id, existing.title
-                        ),
-                    )));
-                }
-            }
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             let ticket_id = match effective_parent_ticket.as_deref() {
                 Some(pt) if !pt.trim().is_empty() => self.next_sub_ticket_id(pt),
@@ -1088,7 +1120,7 @@ impl KernelRuntime {
         }
 
         self.broadcast_update("ticket.created", json!({ "ticket": rec }));
-        Ok(rec)
+        Ok((rec, true))
     }
 
     fn wake_structured_ticket_receiver(self: &Arc<Self>, rec: &TicketRecord) -> Result<(), KernelError> {

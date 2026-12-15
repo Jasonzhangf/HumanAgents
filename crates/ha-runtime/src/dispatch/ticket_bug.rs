@@ -42,6 +42,20 @@ impl KernelRuntime {
         }
         validate_dispatch_archive_facts(target_proj, admission, &resolved_facts, &missing_ids)
     }
+
+    /// Single shared authoritative Ticket admission path (`classify_ticket_dispatch_kind` +
+    /// `validate_dispatch_bug_ids`), used by Agent tools, HTTP entrypoints, and `tickets.rs`.
+    pub(crate) fn admit_ticket_dispatch_and_bugs(
+        &self,
+        target_proj: &str,
+        raw_kind: &str,
+        raw_bug_ids: &[String],
+    ) -> Result<(&'static ha_operators::fsm::SwarmDispatchAdmissionRow, Vec<String>), String> {
+        let policy = ha_operators::fsm::classify_ticket_dispatch_kind(raw_kind)?;
+        let normalized_bug_ids =
+            self.validate_dispatch_bug_ids(target_proj, policy.admission, raw_bug_ids)?;
+        Ok((policy.admission, normalized_bug_ids))
+    }
 }
 
 pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
@@ -51,7 +65,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             assignee: Option<String>,
             caller_proj_early: String,
             kind_norm: String,
-            policy: Option<ha_operators::fsm::TicketKindPolicy>,
+            admission: Option<&'static ha_operators::fsm::SwarmDispatchAdmissionRow>,
             title: String,
             effective_desc: String,
             bug_ids: Vec<String>,
@@ -69,7 +83,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             assignee: ctx.args.trimmed("assigneeAgentKey").map(String::from),
             caller_proj_early: ha_types::project_id_from_agent_key(ctx.holder).to_string(),
             kind_norm: String::new(),
-            policy: None,
+            admission: None,
             title: String::new(),
             effective_desc: ctx.args.str_or("description", "").to_string(),
             bug_ids: Vec::new(),
@@ -122,24 +136,13 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         Ok(Some(ha_operators::fsm::TicketLifecycleBranch::Next))
                     }
                     ha_operators::fsm::TicketLifecycleNode::EvaluateTicketFsmAndGuards => {
-                        let policy =
-                            match ha_operators::fsm::classify_ticket_dispatch_kind(&tctx.kind_norm)
-                            {
-                                Ok(p) => p,
-                                Err(msg) => {
-                                    tctx.rejection = Some(msg);
-                                    return Ok(Some(
-                                        ha_operators::fsm::TicketLifecycleBranch::Rejected,
-                                    ));
-                                }
-                            };
                         let raw_bug_ids = ctx.args.str_vec("bugIds");
-                        let bug_ids = match ctx.rt.validate_dispatch_bug_ids(
+                        let (admission, bug_ids) = match ctx.rt.admit_ticket_dispatch_and_bugs(
                             &tctx.target_proj,
-                            policy.admission,
+                            &tctx.kind_norm,
                             &raw_bug_ids,
                         ) {
-                            Ok(ids) => ids,
+                            Ok(res) => res,
                             Err(msg) => {
                                 tctx.rejection = Some(msg);
                                 return Ok(Some(
@@ -147,7 +150,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 ));
                             }
                         };
-                        tctx.policy = Some(policy);
+                        tctx.admission = Some(admission);
                         tctx.bug_ids = bug_ids;
                         Ok(Some(ha_operators::fsm::TicketLifecycleBranch::Next))
                     }
@@ -208,7 +211,10 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 ha_operators::fsm::TicketLifecycleBranch::RemotePlanned,
                             ));
                         }
-                        match ctx.rt.create_structured_ticket_with_bugs(
+                        let pre_admitted = tctx
+                            .admission
+                            .map(|adm| (adm, tctx.bug_ids.clone()));
+                        match ctx.rt.create_structured_ticket_with_wakeup_status_admitted(
                             &tctx.target_proj,
                             &tctx.kind_norm,
                             &tctx.title,
@@ -217,10 +223,14 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                             ctx.holder,
                             Some(ctx.task_id),
                             &tctx.bug_ids,
+                            None,
+                            false,
+                            pre_admitted,
                         ) {
-                            Ok(rec) => {
+                            Ok((rec, newly_created)) => {
                                 tctx.output = Some(json!({
-                                    "created": true,
+                                    "created": newly_created,
+                                    "reused": !newly_created,
                                     "ticket": ctx.rt.project_single_ticket(&rec),
                                     "nextActionHint": "Ticket 已派发给目标项目，下游回传 summary 或需裁决时框架会自动唤醒你。如当前无其他立即可处理事项，建议直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以随时承接新项目，无需原地 sleep 轮询等待。"
                                 }));
@@ -516,13 +526,14 @@ pub(super) fn op_bug_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     Ok(Some(ha_operators::fsm::BugLifecycleBranch::Next))
                 }
                 ha_operators::fsm::BugLifecycleNode::CommitBugMutation => {
-                    match ctx.rt.update_bug(
+                    match ctx.rt.update_bug_with_actor(
                         bctx.bug_id,
                         bctx.requested_status.clone(),
                         ctx.args.str("note"),
                         ctx.args.str("evidence"),
                         ctx.args.str("resolution"),
                         ctx.args.trimmed("linkedTicketId"),
+                        Some(ctx.task_id),
                         ctx.holder,
                     ) {
                         Ok(rec) => {

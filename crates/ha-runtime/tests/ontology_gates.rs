@@ -2455,13 +2455,14 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
             CreateTrustLevel::Internal,
         )
         .unwrap();
-    // 2. Duplicate open ticket with the same title in the same project MUST be rejected
-    let _t1 = rt
+    // 2. Two distinct delegations with the same Ticket title in the same project MUST succeed
+    let t1 = rt
         .create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc", None, "gp-mvp:ceo", None)
         .unwrap();
-    let t2 = rt.create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None);
-    assert!(t2.is_err(), "Duplicate open ticket in same project must be blocked");
-    assert!(t2.unwrap_err().to_string().contains("防重复派发拦截"));
+    let t2 = rt
+        .create_structured_ticket(&proj_id, "simple", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None)
+        .unwrap();
+    assert_ne!(t1.ticket_id, t2.ticket_id, "Same-title distinct delegations must mint distinct Tickets");
 
     // 4. Explicit prompt must carry Single-Pass Wakeup Discipline
     let base_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
@@ -6312,4 +6313,172 @@ async fn gate_local_bug_dispatch_preserves_ticketless_lineage_and_restart_respon
     assert!(recovered.list_structured_tickets(None).is_empty());
     drop(recovered);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn gate_ticket_reused_ticket_not_rolled_back_on_downstream_task_failure() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-gate-reused-tkt-rollback-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let src_ws = dir.join("src-ws");
+    let dst_ws = dir.join("dst-ws");
+    std::fs::create_dir_all(&src_ws).unwrap();
+    std::fs::create_dir_all(&dst_ws).unwrap();
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let src_proj = rt.create_workspace("Src", src_ws.to_str().unwrap()).projects[0]
+        .id
+        .clone();
+    let dst_proj = rt.create_workspace("Dst", dst_ws.to_str().unwrap()).projects[0]
+        .id
+        .clone();
+    let src_explicit = ha_types::default_explicit_agent_for_project(&src_proj);
+    let dst_explicit = ha_types::default_explicit_agent_for_project(&dst_proj);
+
+    let reused_bug = rt
+        .create_bug(
+            Some(&dst_proj),
+            ha_types::BugKind::Bug,
+            "Reusable cross-project bug",
+            "desc",
+            Some("P1"),
+            None,
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+    let fresh_bug = rt
+        .create_bug(
+            Some(&dst_proj),
+            ha_types::BugKind::Bug,
+            "Fresh cross-project bug",
+            "desc",
+            Some("P1"),
+            None,
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    // Seed an existing active cross-project Ticket from `src_explicit` to `dst_proj` for `reused_bug`.
+    let existing_tkt = rt
+        .create_structured_ticket_with_bugs(
+            &dst_proj,
+            "bug",
+            "Existing delegation",
+            "existing desc",
+            Some(&dst_explicit),
+            &src_explicit,
+            None,
+            &[reused_bug.bug_id.clone()],
+        )
+        .unwrap();
+
+    // Create a host task in `src_explicit` so `task.create` runs through the real Agent tool path.
+    let caller_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Caller explicit".into(),
+                directive: "delegate".into(),
+                project_id: Some(src_proj.clone()),
+                agent_key: Some(src_explicit.clone()),
+                initial_owner: Some(src_explicit.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // Inject downstream `create_task` storage failure by replacing `tasks` dir with a regular file.
+    let tasks_dir = dir.join("tasks");
+    let saved_tasks = dir.join("tasks-saved");
+    std::fs::rename(&tasks_dir, &saved_tasks).unwrap();
+    std::fs::write(&tasks_dir, "injected task write failure").unwrap();
+
+    // (a) `task.create` targeting `dst_proj` for `reused_bug` hits `MintCrossProjectTicket`,
+    //     reuses `existing_tkt`, then `create_task` fails -> MUST NOT roll back/reject `existing_tkt`!
+    let mut args_reuse = std::collections::BTreeMap::new();
+    args_reuse.insert("projectId".into(), serde_json::json!(dst_proj));
+    args_reuse.insert("toAgentKey".into(), serde_json::json!(dst_explicit));
+    args_reuse.insert("taskKind".into(), serde_json::json!("bug"));
+    args_reuse.insert("title".into(), serde_json::json!("Retry existing delegation"));
+    args_reuse.insert("directive".into(), serde_json::json!("handle bug"));
+    args_reuse.insert("bugIds".into(), serde_json::json!([reused_bug.bug_id]));
+    let res_reuse = rt
+        .handle_kernel_tool(
+            &caller_task.task_id,
+            &caller_task,
+            &src_explicit,
+            &ha_types::ToolCall {
+                call_id: "c-reuse-fail".into(),
+                name: "task.create".into(),
+                arguments: args_reuse,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!res_reuse.ok, "downstream create_task failure must propagate: {}", res_reuse.output);
+    assert!(
+        !res_reuse.output.contains("回滚"),
+        "reused existing Ticket must NOT trigger rollback path: {}",
+        res_reuse.output
+    );
+    let tkt_after_reuse_fail = rt
+        .list_structured_tickets(Some(&dst_proj))
+        .into_iter()
+        .find(|t| t.ticket_id == existing_tkt.ticket_id)
+        .unwrap();
+    assert_eq!(
+        tkt_after_reuse_fail.status,
+        ha_types::TicketStatus::Open,
+        "reused existing Ticket MUST NOT be rolled back/rejected when downstream task creation fails"
+    );
+
+    // (b) Contrast: a brand-new Ticket minted for `fresh_bug` IS rolled back when `create_task` fails.
+    let mut args_fresh = std::collections::BTreeMap::new();
+    args_fresh.insert("projectId".into(), serde_json::json!(dst_proj));
+    args_fresh.insert("toAgentKey".into(), serde_json::json!(dst_explicit));
+    args_fresh.insert("taskKind".into(), serde_json::json!("bug"));
+    args_fresh.insert("title".into(), serde_json::json!("Fresh delegation"));
+    args_fresh.insert("directive".into(), serde_json::json!("handle fresh bug"));
+    args_fresh.insert("bugIds".into(), serde_json::json!([fresh_bug.bug_id]));
+    let res_fresh = rt
+        .handle_kernel_tool(
+            &caller_task.task_id,
+            &caller_task,
+            &src_explicit,
+            &ha_types::ToolCall {
+                call_id: "c-fresh-fail".into(),
+                name: "task.create".into(),
+                arguments: args_fresh,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!res_fresh.ok);
+    let fresh_tkt = rt
+        .list_structured_tickets(Some(&dst_proj))
+        .into_iter()
+        .find(|t| t.bug_ids.contains(&fresh_bug.bug_id))
+        .expect("fresh ticket was persisted before task failure");
+    assert_eq!(
+        fresh_tkt.status,
+        ha_types::TicketStatus::Rejected,
+        "newly minted Ticket must still roll back on downstream task creation failure"
+    );
+
+    std::fs::remove_file(&tasks_dir).unwrap();
+    std::fs::rename(&saved_tasks, &tasks_dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

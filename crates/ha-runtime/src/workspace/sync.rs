@@ -139,7 +139,7 @@ impl KernelRuntime {
                 p.auto_dispatch_idle_threshold = v.clamp(1, 50);
             }
             if let Some(v) = auto_dispatch_cooldown_secs {
-                p.auto_dispatch_cooldown_secs = v.clamp(30, 3600);
+                p.auto_dispatch_cooldown_secs = v.min(3600);
             }
         };
         for p in &mut st.workspaces.global_projects {
