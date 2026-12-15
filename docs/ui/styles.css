@@ -2716,7 +2716,32 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
 }
 .proj-busy-badge.waiting, .agent-row.needs-attention, .proj-node.needs-attention > .proj-row { animation: ha-attention-flash 1.4s ease-in-out infinite; }
 .rt-dot.waiting { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35); animation: ha-attention-flash 1.2s ease-in-out infinite; }
+.rt-dot.standby { background: #d97706; opacity: 0.85; }
 .rt-dot.queued { background: #64748b; }
+.role-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+}
+.role-chip.board-role-pill { padding: 2px 7px; font-size: 11px; }
+.role-chip-lead { color: #fcd34d; background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.45); }
+.role-chip-worker { color: #6ee7b7; background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.42); }
+.role-chip-reviewer { color: #5eead4; background: rgba(20, 184, 166, 0.15); border-color: rgba(20, 184, 166, 0.44); }
+.role-chip-auditor { color: #fda4af; background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.42); }
+.role-chip-ceo { color: #fdba74; background: rgba(249, 115, 22, 0.16); border-color: rgba(249, 115, 22, 0.44); }
+.role-chip-explicit { color: #e2e8f0; background: rgba(148, 163, 184, 0.18); border-color: rgba(148, 163, 184, 0.42); }
+.role-chip-patrol, .role-chip-memory { color: #cbd5e1; background: rgba(100, 116, 139, 0.16); border-color: rgba(100, 116, 139, 0.38); }
 .account-entry-card {
   display: flex;
   justify-content: space-between;

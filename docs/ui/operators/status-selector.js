@@ -276,12 +276,15 @@ export function selectAgentStatus(snap, agent) {
     reasoningCount,
     isSingleSession,
   );
-  const activeTasks = (snap.agentActiveTasks.get(key) || []).slice().sort((x, y) => {
-    const xb = isLiveTaskStatus(x.status) ? 0 : 1;
-    const yb = isLiveTaskStatus(y.status) ? 0 : 1;
-    if (xb !== yb) return xb - yb;
-    return String(y.updatedAt || '').localeCompare(String(x.updatedAt || ''));
-  });
+  const rawActiveTasks = snap.agentActiveTasks.get(key) || [];
+  const activeTasks = snap.fromBackendProjection
+    ? rawActiveTasks
+    : rawActiveTasks.slice().sort((x, y) => {
+        const xb = isLiveTaskStatus(x.status) ? 0 : 1;
+        const yb = isLiveTaskStatus(y.status) ? 0 : 1;
+        if (xb !== yb) return xb - yb;
+        return String(y.updatedAt || '').localeCompare(String(x.updatedAt || ''));
+      });
   return {
     liveCount,
     waitingCount,
@@ -367,7 +370,7 @@ export function resolveExecutionPhase(task, allTasks = []) {
   const title = String(task?.title || '');
 
   // 1) Direct subagent leaf roles take precedence for their own card/row
-  if (role === 'planner' || stage === 'planning') {
+  if (stage === 'planning') {
     return { phase: 'planning', label: '计划中', icon: '✎', badgeClass: 'track-planning' };
   }
   if (role === 'auditor') {
@@ -406,7 +409,7 @@ export function resolveExecutionPhase(task, allTasks = []) {
   if (liveDesc.some((d) => String(d.subagentRole || '').toLowerCase() === 'reviewer' || String(d.stage || '').toLowerCase() === 'reviewing')) {
     return { phase: 'reviewing', label: 'Review 中', icon: '◎', badgeClass: 'track-reviewing' };
   }
-  if (liveDesc.some((d) => String(d.subagentRole || '').toLowerCase() === 'planner' || String(d.stage || '').toLowerCase() === 'planning')) {
+  if (liveDesc.some((d) => String(d.stage || '').toLowerCase() === 'planning')) {
     return { phase: 'planning', label: '计划中', icon: '✎', badgeClass: 'track-planning' };
   }
 

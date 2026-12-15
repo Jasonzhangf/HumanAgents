@@ -13,7 +13,7 @@ import {
   isHumanApprovalRequired,
   isLiveSessionStatus,
 } from '../../operators/status-selector.js';
-import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
+import { esc, formatOwnerLabel, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import {
   formatLastActivityText,
@@ -867,7 +867,8 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         <span class="muted">隐式会话任务：</span>
         ${implicitTasks.slice(0, 8).map((rt) => `
           <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-switch-sibling-task="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
-            ${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}
+            ${renderRoleChipHtml(rt, { fallbackRole: 'lead' })}
+            <span>${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}</span>
           </button>
         `).join('')}
       </div>`

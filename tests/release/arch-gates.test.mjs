@@ -913,8 +913,10 @@ test('gate_ui_status_meta_single_source_parity: status_projection_op.rs *_UI_STA
     };
     const intCls = optStrField('internal_track_cls');
     const intTxt = optStrField('internal_track_text');
+    const sidebarInternalLabel = optStrField('sidebar_internal_label');
     if (intCls !== null) row.internalTrackCls = intCls;
     if (intTxt !== null) row.internalTrackText = intTxt;
+    if (sidebarInternalLabel !== null) row.sidebarInternalLabel = sidebarInternalLabel;
     taskMap[key] = row;
   }
   assert.equal(taskMap.created.queued, false, 'created task status must NOT be marked queued');

@@ -14,6 +14,7 @@ import {
   resolveRootTaskId,
   resolveDeliveryOutcomeMeta,
   renderDualStatusBadgesHtml,
+  renderRoleChipHtml,
 } from '../operators/task-tree.js';
 import {
   formatElapsed,
@@ -204,15 +205,14 @@ export function renderSubtasksHtml(subtasks, opts = {}) {
     if (seen.has(sub.taskId)) return '';
     const nextSeen = new Set(seen);
     nextSeen.add(sub.taskId);
-    const owner = formatOwnerLabel(sub.currentOwner || sub.agentKey || '');
-    const roleTag = sub.subagentRole || owner;
+    const roleChipHtml = renderRoleChipHtml(sub, { labelMode: 'tag' });
     const ckptTitleRaw = String(sub.checkpoint?.title || sub.checkpoint?.summary || '').replace(/\s+/g, ' ').trim();
     const ckptTitle50 = ckptTitleRaw.length > 50 ? `${ckptTitleRaw.slice(0, 49)}…` : ckptTitleRaw;
     const kids = byParent.get(sub.taskId) || [];
     const subLastAct = renderLastActivitySpanHtml(sub, state.allTasks || state.tasks || [], { prefix: '最近执行 ', compact: true });
     const headContent = `
       <span class="subtask-node-main">
-        <span class="board-role-pill">${esc(roleTag)}</span>
+        ${roleChipHtml}
         <strong class="subtask-node-title">${esc(sub.title)}</strong>
       </span>
       <span class="subtask-node-actions">
@@ -672,7 +672,7 @@ function renderBoardTaskOpButtons(task, readOnly = false) {
 export function renderBoardKanbanCardHtml(task, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
   const ownerLabel = formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName);
-  const roleLabel = formatRoleLabel(task.role || task.subagentRole, true);
+  const roleChipHtml = renderRoleChipHtml(task, { labelMode: 'short', extraCls: 'board-role-pill' });
   const progress = String(task.currentProgress || task.checkpoint?.title || task.checkpoint?.summary || task.progressNote || '').replace(/\s+/g, ' ').trim();
   const depCount = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0;
   const revCount = Array.isArray(task.dependents) ? task.dependents.length : 0;
@@ -696,7 +696,7 @@ export function renderBoardKanbanCardHtml(task, opts = {}) {
   return `
     <article class="pc-kanban-card${task.deadProducer ? ' is-dead-producer' : ''}" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}" tabindex="0" role="button" aria-label="查看任务详情：${esc(task.title)}">
       <div class="pc-kanban-card-meta">
-        <span class="board-role-pill">${esc(roleLabel)}</span>
+        ${roleChipHtml}
         <span>${esc(ownerLabel)}</span>
         ${updatedLabel ? `<span class="timeline-time-pill" style="margin-left:auto;">${esc(updatedLabel)}</span>` : ''}
       </div>
@@ -722,7 +722,7 @@ export function renderBoardListRowHtml(task, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
   const ownerLabel = formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName);
   const issuerLabel = task.issuer ? formatOwnerLabel(task.issuer) : '';
-  const roleLabel = formatRoleLabel(task.role || task.subagentRole, true);
+  const roleChipHtml = renderRoleChipHtml(task, { labelMode: 'short', extraCls: 'board-role-pill' });
   const progress = String(task.currentProgress || task.checkpoint?.title || task.checkpoint?.summary || task.progressNote || '—').replace(/\s+/g, ' ').trim();
   const depCount = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0;
   const revCount = Array.isArray(task.dependents) ? task.dependents.length : 0;
@@ -748,7 +748,7 @@ export function renderBoardListRowHtml(task, opts = {}) {
     <tr class="pc-list-row" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}">
       <td>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span class="board-role-pill">${esc(roleLabel)}</span>
+          ${roleChipHtml}
           <strong>${esc(task.title)}</strong>
         </div>
         ${Array.isArray(task.writeScope) && task.writeScope.length > 0 ? `<div class="muted" style="font-size:10.5px;margin-top:3px;">${esc(task.writeScope.slice(0, 2).join(', '))}${task.writeScope.length > 2 ? ` +${task.writeScope.length - 2}` : ''}</div>` : ''}

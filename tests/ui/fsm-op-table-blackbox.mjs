@@ -33,6 +33,10 @@ import {
   renderLastActivitySpanHtml,
 } from '../../docs/ui/operators/task-activity.js';
 import {
+  renderRoleChipHtml,
+  resolveTaskRoleKey,
+} from '../../docs/ui/operators/task-tree.js';
+import {
   canEditDesignModels,
   renderDesignControlBarHtml,
   resolveDesignMessageSubmitPlan,
@@ -657,6 +661,28 @@ assert.equal(approvedSubmit.disabled, false);
   assert.equal(renderLastActivitySpanHtml({ taskId: 't-q', status: 'queued', runtimeStatus: 'idle', lastActivityAt: oldIso }), '');
   assert.equal(renderLastActivitySpanHtml(waitingIdleParent, [waitingIdleParent, runningChild]), '');
   assert.ok(renderLastActivitySpanHtml(runningChild, [waitingIdleParent, runningChild]).includes('live-activity-timer'));
+
+  // Sidebar standby status label & color-coded Role Chip tests
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'waiting', semanticStage: '等待内部交付' }), '等待内部交付');
+  assert.equal(resolveSidebarChildStatusLabel({ status: 'waiting' }), '待命中');
+  assert.equal(
+    resolveSidebarChildStatusLabel({ status: 'waiting', pendingApproval: { requiresHuman: true, currentApprover: 'human' } }),
+    '待审批',
+  );
+  assert.equal(resolveTaskRoleKey({ currentOwner: 'proj-1:implicit' }), 'lead');
+  assert.equal(resolveTaskRoleKey({ subagentRole: 'worker', currentOwner: 'proj-1:implicit' }), 'worker');
+  for (const [roleInput, expectedCls, expectedText] of [
+    [{ currentOwner: 'proj-1:implicit' }, 'role-chip-lead', 'lead'],
+    [{ subagentRole: 'worker' }, 'role-chip-worker', 'worker'],
+    [{ subagentRole: 'reviewer' }, 'role-chip-reviewer', 'reviewer'],
+    [{ subagentRole: 'auditor' }, 'role-chip-auditor', 'auditor'],
+  ]) {
+    const html = renderRoleChipHtml(roleInput);
+    assert.ok(html.includes(expectedCls), `role chip must include ${expectedCls}: ${html}`);
+    assert.ok(html.includes(`>${expectedText}</span>`), `role chip must render ${expectedText}: ${html}`);
+  }
+  assert.ok(renderRoleChipHtml({ currentOwner: 'proj-1:implicit' }, { labelMode: 'short' }).includes('>Lead</span>'));
+  assert.ok(renderRoleChipHtml({ currentOwner: 'proj-1:implicit' }, { labelMode: 'full' }).includes('>执行负责人 (Lead)</span>'));
 }
 
 console.log(

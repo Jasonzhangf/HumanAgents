@@ -5,15 +5,17 @@
 
 import { state } from '../state/store.js';
 import { getDaemonBaseUrl } from '../api/client.js';
-import { esc, formatRoleLabel } from '../operators/task-tree.js';
+import { esc, formatRoleLabel, renderRoleChipHtml } from '../operators/task-tree.js';
 import {
   computeStatusSnapshot,
+  isHumanApprovalRequired,
   isLiveTaskStatus,
   selectAgentStatus,
   selectProjectStatus,
 } from '../operators/status-selector.js';
 import {
   isAgentRuntimeBusy,
+  isTaskBlocked,
   isTaskLive,
   isTaskQueued,
   isTaskRunning,
@@ -174,16 +176,18 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
                 const isRunning = isTaskRunning(rt);
                 const isWaiting = isTaskWaitingOrBlocked(rt);
-                const dotCls = isRunning ? 'rt-dot live' : (isWaiting ? 'rt-dot waiting' : 'rt-dot queued');
+                const needsAttention = isHumanApprovalRequired(rt) || isTaskBlocked(rt);
+                const dotCls = isRunning ? 'rt-dot live' : (needsAttention ? 'rt-dot waiting' : (isWaiting ? 'rt-dot standby' : 'rt-dot queued'));
                 const rtStatusText = resolveSidebarChildStatusLabel(rt);
                 const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
                 const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
-                const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
+                const roleChipHtml = renderRoleChipHtml(rt, { fallbackRole: 'lead' });
                 return `<div class="implicit-rt-row-wrap">
                   <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)} — ${esc(briefRaw)}">
                     <div class="implicit-rt-main">
                       <span class="${dotCls}"></span>
-                      <span class="implicit-rt-title">${esc(roleTag)}${esc((rt.title || rt.taskId).slice(0, 13))}${(rt.title || '').length > 13 ? '…' : ''}</span>
+                      ${roleChipHtml}
+                      <span class="implicit-rt-title">${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''}</span>
                       <span class="muted">${esc(rtStatusText)}</span>
                     </div>
                     ${briefText ? `<div class="implicit-rt-brief">${esc(briefText)}</div>` : ''}
@@ -202,11 +206,13 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                     .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
                     .trim();
                   const targetKey = rt.agentKey || a.key;
+                  const roleChipHtml = renderRoleChipHtml(rt, { fallbackRole: 'auditor' });
                   return `<div class="implicit-rt-row-wrap">
                     <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(targetKey)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)}">
                       <div class="implicit-rt-main">
                         <span class="${dotCls}"></span>
-                        <span class="implicit-rt-title">${esc(cleanTitle.slice(0, 16))}${cleanTitle.length > 16 ? '…' : ''}</span>
+                        ${roleChipHtml}
+                        <span class="implicit-rt-title">${esc(cleanTitle.slice(0, 14))}${cleanTitle.length > 14 ? '…' : ''}</span>
                         <span class="muted">${esc(stText)}</span>
                       </div>
                     </button>
@@ -257,11 +263,13 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
                 .trim();
               const targetKey = rt.agentKey || `${p.id}:${roleName}`;
+              const roleChipHtml = renderRoleChipHtml(rt, { fallbackRole: roleName });
               return `<div class="implicit-rt-row-wrap">
                 <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(targetKey)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)}">
                   <div class="implicit-rt-main">
                     <span class="${dotCls}"></span>
-                    <span class="implicit-rt-title">${esc(cleanTitle.slice(0, 16))}${cleanTitle.length > 16 ? '…' : ''}</span>
+                    ${roleChipHtml}
+                    <span class="implicit-rt-title">${esc(cleanTitle.slice(0, 14))}${cleanTitle.length > 14 ? '…' : ''}</span>
                     <span class="muted">${esc(stText)}</span>
                   </div>
                 </button>
@@ -529,15 +537,17 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
                 const rtAct = isActiveNode && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
                 const isRunning = isTaskRunning(rt);
                 const isWaiting = isTaskWaitingOrBlocked(rt);
-                const dotCls = isRunning ? 'rt-dot live' : (isWaiting ? 'rt-dot waiting' : 'rt-dot queued');
+                const needsAttention = isHumanApprovalRequired(rt) || isTaskBlocked(rt);
+                const dotCls = isRunning ? 'rt-dot live' : (needsAttention ? 'rt-dot waiting' : (isWaiting ? 'rt-dot standby' : 'rt-dot queued'));
                 const rtStatusText = resolveSidebarChildStatusLabel(rt);
-                const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
+                const roleChipHtml = renderRoleChipHtml(rt, { fallbackRole: a.role || '' });
                 const titleText = String(rt.title || rt.taskId);
                 return `<div class="implicit-rt-row-wrap">
                   <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-remote-task="${esc(rt.taskId)}" data-remote-node-id="${esc(n.nodeId)}" data-agent-key="${esc(a.key)}" data-remote-proj-id="${esc(projId)}" data-scope-type="${esc(scopeType)}" title="${esc(titleText)}">
                     <div class="implicit-rt-main">
                       <span class="${dotCls}"></span>
-                      <span class="implicit-rt-title">${esc(roleTag)}${esc(titleText.slice(0, 14))}${titleText.length > 14 ? '…' : ''}</span>
+                      ${roleChipHtml}
+                      <span class="implicit-rt-title">${esc(titleText.slice(0, 14))}${titleText.length > 14 ? '…' : ''}</span>
                       <span class="muted">${esc(rtStatusText)}</span>
                     </div>
                   </button>

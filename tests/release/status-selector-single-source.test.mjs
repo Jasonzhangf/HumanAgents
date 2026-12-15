@@ -194,4 +194,47 @@ test('gate_single_ui_status_projection_conservation_and_tree_pill_consistency', 
     knownAgents,
   );
   assert.deepEqual(attributed, { projectId: 'gp-mvp', agentKey: 'gp-mvp:implicit' });
+
+  // 9. Authoritative backend activeTaskIds order is preserved without client-side re-aggregation
+  const standbyLead = {
+    taskId: 't-lead-standby',
+    title: 'Standby Lead Task',
+    status: 'waiting',
+    projectId: 'proj-rc',
+    agentKey: 'proj-rc:implicit',
+    currentOwner: 'proj-rc:implicit',
+    updatedAt: '2026-12-15T10:00:00Z',
+  };
+  const activeWorker = {
+    taskId: 't-worker-run',
+    parentTaskId: 't-lead-standby',
+    title: 'Worker slice',
+    status: 'running',
+    subagentRole: 'worker',
+    projectId: 'proj-rc',
+    agentKey: 'proj-rc:implicit',
+    currentOwner: 'proj-rc:implicit',
+    updatedAt: '2026-12-15T10:01:00Z',
+  };
+  const standbySnap = computeStatusSnapshot(
+    [standbyLead, activeWorker],
+    globalProjects,
+    workspaces,
+    {
+      tasksVersion: 44,
+      global: { liveCount: 1, waitingCount: 0, activeProjectCount: 1 },
+      projects: { 'proj-rc': { liveCount: 1, waitingCount: 0, isBusy: true } },
+      agents: {
+        'proj-rc:implicit': { liveCount: 1, reasoningCount: 0, waitingCount: 0, runtimeStatus: 'idle', activeTaskIds: ['t-lead-standby', 't-worker-run'] },
+      },
+    },
+  );
+  const rcImpStatus = selectAgentStatus(standbySnap, rcImpAgent);
+  assert.equal(rcImpStatus.runtimeStatus, 'idle', 'standby Lead must not mutate backend runtimeStatus');
+  assert.equal(rcImpStatus.liveCount, 1, 'liveCount must strictly reflect backend projection');
+  assert.deepEqual(
+    rcImpStatus.activeTasks.map((t) => t.taskId),
+    ['t-lead-standby', 't-worker-run'],
+    'selectAgentStatus must preserve authoritative backend activeTaskIds ordering verbatim',
+  );
 });

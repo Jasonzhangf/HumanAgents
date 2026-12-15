@@ -355,10 +355,12 @@ try {
     hasBreadcrumb: Boolean(document.querySelector('#chat-feed .nav-breadcrumb-bar')),
     hasReturnExplicitBtn: (document.getElementById('chat-feed')?.textContent || '').includes('← 返回显式 Agent'),
     siblingButtons: [...document.querySelectorAll('#chat-feed .implicit-rt-bar button[data-switch-sibling-task]')].length,
+    siblingRoleChips: [...document.querySelectorAll('#chat-feed .implicit-rt-bar .role-chip')].map((el) => el.getAttribute('data-role-chip')),
   }));
   assert.equal(directImplicitCheck.hasBreadcrumb, false, 'Scenario E1: direct sidebar click on implicit agent must NOT show fake breadcrumb bar');
   assert.equal(directImplicitCheck.hasReturnExplicitBtn, false, 'Scenario E1: implicit view must NOT render ← 返回显式 Agent button');
   assert.ok(directImplicitCheck.siblingButtons >= 1, 'Scenario E1: implicit view must use data-switch-sibling-task buttons');
+  assert.ok(directImplicitCheck.siblingRoleChips.includes('lead'), `Scenario E1: .implicit-rt-bar must render lead role chip, got ${JSON.stringify(directImplicitCheck.siblingRoleChips)}`);
 
   // Switch sibling task -> still ZERO breadcrumb bar
   await page.locator('#chat-feed .implicit-rt-bar button[data-switch-sibling-task]').first().click();
@@ -405,7 +407,103 @@ try {
   assert.equal(backToBoardCheck.sessionHidden, true, 'Scenario E2: Back must hide Session pane');
   assert.equal(backToBoardCheck.activeBoardTab, true, 'Scenario E2: Board tab must be active after returning');
 
-  console.log('PASS: session-runtime-trace-blackbox (Scenarios A–E verified in real Chromium against humanagent-rs)');
+  // Scenario F: Sidebar displays standby Lead (`waiting`) with `lead` chip FIRST and distinct `worker` chip without flashing
+  await page.evaluate(async ({ projId, explicitKey, implicitKey }) => {
+    await fetch(`/api/op/agent/${encodeURIComponent(explicitKey)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'pause', paused: true }),
+    });
+    await fetch(`/api/op/agent/${encodeURIComponent(implicitKey)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'pause', paused: true }),
+    });
+    const expRes = await fetch('/api/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Scenario F 显式母任务',
+        directive: '移交隐式 Lead 并发派发 worker',
+        projectId: projId,
+        agentKey: explicitKey,
+      }),
+    });
+    const expJson = await expRes.json();
+    const freshExpTid = expJson.taskId;
+    if (!freshExpTid) throw new Error(`Scenario F create explicit task failed: ${JSON.stringify(expJson)}`);
+    const leadRes = await fetch(`/api/tasks/${encodeURIComponent(freshExpTid)}/kernel-tool`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tool: 'swarm.spawn',
+        arguments: {
+          title: 'Lead待命调度任务',
+          directive: '拆解并发 worker 后待命',
+          taskKind: 'simple',
+        },
+      }),
+    });
+    const leadJson = await leadRes.json();
+    if (!leadJson.ok) throw new Error(`Scenario F spawn lead failed: ${leadJson.output}`);
+    const parsedLead = JSON.parse(leadJson.output);
+    const leadTid = parsedLead.taskId || parsedLead.snapshot?.taskId;
+    if (!leadTid) throw new Error(`Scenario F missing lead taskId: ${leadJson.output}`);
+    const spawnW = await fetch(`/api/tasks/${encodeURIComponent(leadTid)}/kernel-tool`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tool: 'swarm.spawn',
+        arguments: {
+          title: '并行Worker任务',
+          directive: '执行只读扫描',
+          role: 'worker',
+          taskKind: 'simple',
+        },
+      }),
+    });
+    const spawnWJson = await spawnW.json();
+    if (!spawnWJson.ok) throw new Error(`Scenario F spawn worker failed: ${spawnWJson.output}`);
+    const endLead = await fetch(`/api/tasks/${encodeURIComponent(leadTid)}/kernel-tool`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tool: 'turn.end',
+        arguments: {
+          outcome: 'succeeded',
+          deliveryOutcome: 'handed_off',
+          summary: '已派发 worker 并待命',
+        },
+      }),
+    });
+    const endLeadJson = await endLead.json();
+    if (!endLeadJson.ok) throw new Error(`Scenario F turn.end failed: ${endLeadJson.output}`);
+  }, { projId: scenarioBSetup.projId, explicitKey: scenarioBSetup.explicitKey, implicitKey });
+
+  await page.locator(`[data-local-project="${scenarioBSetup.projId}"] .implicit-rt-row:has-text("Lead待命调度任务") .rt-dot.standby`).waitFor({ timeout: 8000 });
+  await page.locator(`[data-local-project="${scenarioBSetup.projId}"] .implicit-rt-row:has-text("并行Worker任务") .role-chip-worker`).waitFor({ timeout: 8000 });
+  const sidebarRoleCheck = await page.evaluate((projId) => {
+    const rows = [...document.querySelectorAll(`[data-local-project="${projId}"] .implicit-rt-list .implicit-rt-row`)];
+    return rows.map((row) => ({
+      roleChip: row.querySelector('.role-chip')?.getAttribute('data-role-chip') || '',
+      roleText: row.querySelector('.role-chip')?.textContent?.trim() || '',
+      hasStandbyDot: Boolean(row.querySelector('.rt-dot.standby')),
+      hasFlashingWaitingDot: Boolean(row.querySelector('.rt-dot.waiting')),
+      statusText: row.querySelector('.implicit-rt-main .muted')?.textContent?.trim() || '',
+      title: row.querySelector('.implicit-rt-title')?.textContent?.trim() || '',
+    }));
+  }, scenarioBSetup.projId);
+  const leadIdx = sidebarRoleCheck.findIndex((r) => r.roleChip === 'lead' && r.title.includes('Lead待命调度任务'));
+  const workerIdx = sidebarRoleCheck.findIndex((r) => r.roleChip === 'worker' && r.title.includes('并行Worker任务'));
+  assert.ok(leadIdx >= 0, `Scenario F: standby Lead row must appear in sidebar: ${JSON.stringify(sidebarRoleCheck)}`);
+  assert.ok(workerIdx > leadIdx, `Scenario F: standby Lead row (${leadIdx}) must appear BEFORE worker child (${workerIdx})`);
+  assert.equal(sidebarRoleCheck[leadIdx].roleText, 'lead', 'Scenario F: Lead chip must show text lead');
+  assert.equal(sidebarRoleCheck[leadIdx].hasStandbyDot, true, 'Scenario F: standby Lead must show calm .rt-dot.standby');
+  assert.equal(sidebarRoleCheck[leadIdx].hasFlashingWaitingDot, false, 'Scenario F: standby Lead must NOT flash .rt-dot.waiting');
+  assert.notEqual(sidebarRoleCheck[leadIdx].statusText, '待审批', 'Scenario F: standby Lead status must not say 待审批');
+  assert.equal(sidebarRoleCheck[workerIdx].roleText, 'worker', 'Scenario F: worker chip must show text worker');
+
+  console.log('PASS: session-runtime-trace-blackbox (Scenarios A–F verified in real Chromium against humanagent-rs)');
 } finally {
   if (browser) await browser.close();
   if (server.exitCode === null && server.signalCode === null) {

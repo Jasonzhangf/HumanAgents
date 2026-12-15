@@ -32,21 +32,20 @@ const ROLE_SUFFIX_LABELS = {
   auditor: '深度审计 Auditor',
   ceo: 'CEO',
   worker: '执行 Worker',
-  planner: '规划 Planner',
   patrol: '巡检 Patrol',
 };
 
 // @table:ui object=MemberRole kind=member_role_meta module=ui
 export const MEMBER_ROLE_META = Object.freeze({
-  ceo:      Object.freeze({ label: 'CEO 总控',      shortLabel: 'CEO',      group: 'management', badgeCls: 'pc-role-mgmt' }),
-  explicit: Object.freeze({ label: '项目经理 (Explicit)', shortLabel: 'Explicit', group: 'management', badgeCls: 'pc-role-mgmt' }),
-  implicit: Object.freeze({ label: '执行负责人 (Leader)', shortLabel: 'Leader',   group: 'management', badgeCls: 'pc-role-leader' }),
-  worker:   Object.freeze({ label: '执行成员 (Worker)',   shortLabel: 'Worker',   group: 'execution',  badgeCls: 'pc-role-exec' }),
-  planner:  Object.freeze({ label: '规划成员 (Planner)',  shortLabel: 'Planner',  group: 'execution',  badgeCls: 'pc-role-exec' }),
-  reviewer: Object.freeze({ label: '独立审查 (Reviewer)', shortLabel: 'Reviewer', group: 'execution',  badgeCls: 'pc-role-review' }),
-  patrol:   Object.freeze({ label: '巡检成员 (Patrol)',   shortLabel: 'Patrol',   group: 'execution',  badgeCls: 'pc-role-exec' }),
-  auditor:  Object.freeze({ label: '深度审计 (Auditor)',  shortLabel: 'Auditor',  group: 'execution',  badgeCls: 'pc-role-review' }),
-  memory:   Object.freeze({ label: '记忆整理 (Memory)',   shortLabel: 'Memory',   group: 'execution',  badgeCls: 'pc-role-exec' }),
+  ceo:      Object.freeze({ label: 'CEO 总控',          shortLabel: 'CEO',      tagLabel: 'ceo',      group: 'management', badgeCls: 'pc-role-mgmt',   chipCls: 'role-chip-ceo' }),
+  explicit: Object.freeze({ label: '项目经理 (Explicit)', shortLabel: 'Explicit', tagLabel: 'explicit', group: 'management', badgeCls: 'pc-role-mgmt',   chipCls: 'role-chip-explicit' }),
+  lead:     { label: '执行负责人 (Lead)',  shortLabel: 'Lead',     tagLabel: 'lead',     group: 'management', badgeCls: 'pc-role-leader', chipCls: 'role-chip-lead' },
+  implicit: Object.freeze({ label: '执行负责人 (Leader)', shortLabel: 'Leader',   tagLabel: 'lead',     group: 'management', badgeCls: 'pc-role-leader', chipCls: 'role-chip-lead' }),
+  worker:   Object.freeze({ label: '执行成员 (Worker)',   shortLabel: 'Worker',   tagLabel: 'worker',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-worker' }),
+  reviewer: Object.freeze({ label: '独立审查 (Reviewer)', shortLabel: 'Reviewer', tagLabel: 'reviewer', group: 'execution',  badgeCls: 'pc-role-review', chipCls: 'role-chip-reviewer' }),
+  patrol:   Object.freeze({ label: '巡检成员 (Patrol)',   shortLabel: 'Patrol',   tagLabel: 'patrol',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-patrol' }),
+  auditor:  Object.freeze({ label: '深度审计 (Auditor)',  shortLabel: 'Auditor',  tagLabel: 'auditor',  group: 'execution',  badgeCls: 'pc-role-review', chipCls: 'role-chip-auditor' }),
+  memory:   Object.freeze({ label: '记忆整理 (Memory)',   shortLabel: 'Memory',   tagLabel: 'memory',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-memory' }),
 });
 
 // @table:ui object=MemberBusinessStatus kind=member_business_status_meta module=ui
@@ -102,6 +101,32 @@ export function formatRoleLabel(role, short = false) {
   const row = MEMBER_ROLE_META[key];
   if (row) return short ? row.shortLabel : row.label;
   return key ? key : '成员';
+}
+
+export function resolveTaskRoleKey(roleOrTask, fallbackRole = '') {
+  if (roleOrTask && typeof roleOrTask === 'object') {
+    const ownerRaw = String(roleOrTask.currentOwner || roleOrTask.agentKey || '').trim();
+    const ownerSuffix = ownerRaw.includes(':') ? ownerRaw.split(':').pop().trim().toLowerCase() : '';
+    const fallback = String(fallbackRole || (MEMBER_ROLE_META[ownerSuffix] ? ownerSuffix : '')).trim().toLowerCase();
+    const raw = String(roleOrTask.subagentRole || roleOrTask.role || fallback || '').trim().toLowerCase();
+    return raw === 'implicit' ? 'lead' : raw;
+  }
+  const raw = String(roleOrTask || fallbackRole || '').trim().toLowerCase();
+  return raw === 'implicit' ? 'lead' : raw;
+}
+
+export function renderRoleChipHtml(roleOrTask, opts = {}) {
+  const roleKey = resolveTaskRoleKey(roleOrTask, opts.fallbackRole || '');
+  const meta = MEMBER_ROLE_META[roleKey] || null;
+  const mode = opts.labelMode || 'tag';
+  const text = mode === 'full'
+    ? (meta?.label || roleKey || '成员')
+    : (mode === 'short'
+      ? (meta?.shortLabel || meta?.tagLabel || roleKey || '成员')
+      : (meta?.tagLabel || meta?.shortLabel || roleKey || 'member'));
+  const chipCls = meta?.chipCls || 'role-chip-default';
+  const extra = opts.extraCls ? ` ${opts.extraCls}` : '';
+  return `<span class="role-chip ${esc(chipCls)}${esc(extra)}" data-role-chip="${esc(roleKey || 'member')}">${esc(text)}</span>`;
 }
 
 export function resolveMemberBusinessStatusMeta(status, schemaOverride = null) {

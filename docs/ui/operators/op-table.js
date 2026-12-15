@@ -165,6 +165,7 @@ export const TASK_STATUS_META = Object.freeze({
     debugCls: 'waiting',
     shortLabel: '待审',
     sidebarLabel: '待审批',
+    sidebarInternalLabel: '待命中',
     trackCls: 'track-waiting',
     trackText: '⏳ 等待输入',
     internalTrackCls: 'track-muted',
@@ -716,7 +717,18 @@ export function resolveDebugStatusLabel(taskOrStatus) {
 }
 
 export function resolveSidebarChildStatusLabel(taskOrStatus) {
-  return resolveTaskStatusMeta(taskOrStatus)?.sidebarLabel || '待审';
+  const meta = resolveTaskStatusMeta(taskOrStatus);
+  if (
+    taskOrStatus
+    && typeof taskOrStatus === 'object'
+    && meta?.sidebarInternalLabel
+    && !taskOrStatus.pendingApproval?.requiresHuman
+    && !taskOrStatus.pendingAsk
+  ) {
+    const stage = String(taskOrStatus.semanticStage || '').trim();
+    return stage && stage !== meta.sidebarLabel ? stage : meta.sidebarInternalLabel;
+  }
+  return meta?.sidebarLabel || '待审';
 }
 
 export function resolveTaskPriorityHint(taskOrStatus) {

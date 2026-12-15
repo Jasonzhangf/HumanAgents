@@ -15,7 +15,7 @@ import {
   isLiveSessionStatus,
   selectTaskTreeStatus,
 } from '../../operators/status-selector.js';
-import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
+import { esc, formatOwnerLabel, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import {
   renderLastActivitySpanHtml,
@@ -416,8 +416,6 @@ export function renderTaskPills(taskPillBarEl) {
     const queuedItems = liveScoped.filter((t) => !isHumanApprovalRequired(t) && isTaskQueued(t));
     const openTab = TOP_DOCK_TAB_TABLE.some((t) => t.id === state.openTopDockTab) ? state.openTopDockTab : null;
     const renderDockRow = (t) => {
-      const owner = formatOwnerLabel(t.currentOwner || t.agentKey || '');
-      const roleTag = t.subagentRole || owner;
       const stage = t.semanticStage || resolveTaskStatusMeta(t.status)?.headerText || t.status;
       const lastAct = isTaskRuntimeBusy(t)
         ? renderLastActivitySpanHtml(t, state.allTasks || scopedList, { prefix: '最近执行 ', compact: true })
@@ -430,7 +428,7 @@ export function renderTaskPills(taskPillBarEl) {
       return `<button type="button" class="pill-task-row" data-open-drawer-task="${esc(t.taskId)}">
         <span class="pill-row-main">
           ${dot}
-          <span class="pill-role-tag">${esc(roleTag)}</span>
+          ${renderRoleChipHtml(t)}
           <span class="pill-row-title">${esc(t.title || t.taskId)}</span>
         </span>
         <span class="pill-row-meta">
@@ -665,13 +663,11 @@ export function renderTaskPills(taskPillBarEl) {
         : ((isTaskBlocked(t) || isTaskFailed(t))
           ? '<span class="step-dot fail"></span>'
           : '<span class="step-dot"></span>')));
-    const parentOwner = formatOwnerLabel(openTask.currentOwner || openTask.agentKey);
-    const parentRole = openTask.subagentRole || parentOwner;
     const parentRowHtml = `
       <button type="button" class="pill-task-row pill-parent-row" data-open-drawer-task="${esc(openTask.taskId)}">
         <span class="pill-row-main">
           ${renderStatusDot(openTask)}
-          <span class="pill-role-tag">${esc(parentRole)}</span>
+          ${renderRoleChipHtml(openTask)}
           <span class="pill-row-title">${esc(openTask.title)}</span>
         </span>
         <span class="pill-row-meta">
@@ -684,8 +680,6 @@ export function renderTaskPills(taskPillBarEl) {
           <div class="pill-children-head">子任务（${descendants.length}）· 点击进入对应会话</div>
           <div class="pill-children-list">
             ${descendants.map(({ task: child, depth }) => {
-              const cOwner = formatOwnerLabel(child.currentOwner || child.agentKey);
-              const cRole = child.subagentRole || cOwner;
               const cTimer = isTaskRuntimeBusy(child)
                 ? `<span class="live-timer" data-started-at="${esc(child.createdAt)}">${formatElapsed(child.createdAt)}</span>`
                 : '';
@@ -696,7 +690,7 @@ export function renderTaskPills(taskPillBarEl) {
               return `<button type="button" class="pill-task-row pill-child-row status-${esc(child.status)}" data-open-drawer-task="${esc(child.taskId)}"${indentStyle}>
                 <span class="pill-row-main">
                   ${renderStatusDot(child)}
-                  <span class="pill-role-tag">${esc(cRole)}</span>
+                  ${renderRoleChipHtml(child)}
                   <span class="pill-row-title">${esc(child.title)}</span>
                 </span>
                 <span class="pill-row-meta">

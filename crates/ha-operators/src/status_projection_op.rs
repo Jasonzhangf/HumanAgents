@@ -739,6 +739,56 @@ pub fn project_authoritative_status_snapshot_with_active(
                 a.active_task_ids.push(t.task_id.clone());
             }
         }
+
+        let is_non_terminal_implicit_runtime = role == ha_types::ConsoleAgentRole::Implicit
+            && !is_independent_audit
+            && !t.status.is_terminal();
+        if is_non_terminal_implicit_runtime {
+            let a = agent_map.entry(agent_key.clone()).or_default();
+            if !a.active_task_ids.contains(&t.task_id) {
+                a.active_task_ids.push(t.task_id.clone());
+            }
+        }
+    }
+
+    let task_by_id: HashMap<&str, &TaskSnapshot> = tasks
+        .iter()
+        .map(|t| (t.task_id.as_str(), t))
+        .collect();
+    let status_rank = |st: TaskStatus| -> u8 {
+        if st == TaskStatus::Running {
+            0
+        } else if st == TaskStatus::Queued {
+            1
+        } else {
+            2
+        }
+    };
+    for (agent_key, proj) in agent_map.iter_mut() {
+        let is_implicit_agent =
+            ha_types::ConsoleAgentRole::from_agent_key(agent_key) == ha_types::ConsoleAgentRole::Implicit;
+        proj.active_task_ids.sort_by(|a_id, b_id| {
+            let ta = task_by_id.get(a_id.as_str()).copied();
+            let tb = task_by_id.get(b_id.as_str()).copied();
+            let role_cmp = if is_implicit_agent {
+                let ra = ta.map_or(1u8, |t| if t.subagent_role.is_none() { 0 } else { 1 });
+                let rb = tb.map_or(1u8, |t| if t.subagent_role.is_none() { 0 } else { 1 });
+                ra.cmp(&rb)
+            } else {
+                std::cmp::Ordering::Equal
+            };
+            role_cmp
+                .then_with(|| {
+                    let sa = ta.map_or(2u8, |t| status_rank(t.status));
+                    let sb = tb.map_or(2u8, |t| status_rank(t.status));
+                    sa.cmp(&sb)
+                })
+                .then_with(|| {
+                    let ua = ta.map(|t| t.updated_at.as_str()).unwrap_or("");
+                    let ub = tb.map(|t| t.updated_at.as_str()).unwrap_or("");
+                    ub.cmp(ua)
+                })
+        });
     }
 
     let active_project_count = proj_map.values().filter(|p| p.live_count > 0).count();
@@ -764,6 +814,7 @@ pub struct TaskUiStatusMetaRow {
     pub debug_cls: &'static str,
     pub short_label: &'static str,
     pub sidebar_label: &'static str,
+    pub sidebar_internal_label: Option<&'static str>,
     pub track_cls: &'static str,
     pub track_text: &'static str,
     pub internal_track_cls: Option<&'static str>,
@@ -792,6 +843,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         debug_cls: "running",
         short_label: "运行",
         sidebar_label: "忙碌",
+        sidebar_internal_label: None,
         track_cls: "track-running",
         track_text: "运行中",
         internal_track_cls: None,
@@ -817,6 +869,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         debug_cls: "queued",
         short_label: "排队",
         sidebar_label: "排队中",
+        sidebar_internal_label: None,
         track_cls: "track-muted",
         track_text: "○ 排队中",
         internal_track_cls: None,
@@ -842,6 +895,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         debug_cls: "queued",
         short_label: "待跑",
         sidebar_label: "待启动",
+        sidebar_internal_label: None,
         track_cls: "track-muted",
         track_text: "○ 待执行",
         internal_track_cls: None,
@@ -867,6 +921,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         debug_cls: "waiting",
         short_label: "待审",
         sidebar_label: "待审批",
+        sidebar_internal_label: Some("待命中"),
         track_cls: "track-waiting",
         track_text: "⏳ 等待输入",
         internal_track_cls: Some("track-muted"),
@@ -892,6 +947,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         debug_cls: "waiting",
         short_label: "待审",
         sidebar_label: "受阻待审",
+        sidebar_internal_label: None,
         track_cls: "track-blocked",
         track_text: "⚠ 受阻 (Blocked)",
         internal_track_cls: Some("track-muted"),
@@ -917,6 +973,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         debug_cls: "waiting",
         short_label: "待验",
         sidebar_label: "待验收",
+        sidebar_internal_label: None,
         track_cls: "track-waiting",
         track_text: "◎ 待 Agent 验收",
         internal_track_cls: None,
@@ -942,6 +999,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         debug_cls: "ok",
         short_label: "完成",
         sidebar_label: "已完成",
+        sidebar_internal_label: None,
         track_cls: "track-done",
         track_text: "✓ 已完成",
         internal_track_cls: None,
@@ -967,6 +1025,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         debug_cls: "fail",
         short_label: "失败",
         sidebar_label: "已失败",
+        sidebar_internal_label: None,
         track_cls: "track-failed",
         track_text: "✕ 已失败",
         internal_track_cls: None,
@@ -992,6 +1051,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         debug_cls: "muted",
         short_label: "已停",
         sidebar_label: "已停止",
+        sidebar_internal_label: None,
         track_cls: "track-muted",
         track_text: "■ 已停止",
         internal_track_cls: None,
@@ -1151,6 +1211,9 @@ pub fn export_ui_status_schema_json() -> serde_json::Value {
         obj.insert("debugCls".into(), Value::String(row.debug_cls.into()));
         obj.insert("shortLabel".into(), Value::String(row.short_label.into()));
         obj.insert("sidebarLabel".into(), Value::String(row.sidebar_label.into()));
+        if let Some(lbl) = row.sidebar_internal_label {
+            obj.insert("sidebarInternalLabel".into(), Value::String(lbl.into()));
+        }
         obj.insert("trackCls".into(), Value::String(row.track_cls.into()));
         obj.insert("trackText".into(), Value::String(row.track_text.into()));
         if let Some(cls) = row.internal_track_cls {
@@ -1517,5 +1580,71 @@ mod tests {
             resolve_project_scoped_explicit_hub(Some("unknown-proj"), "unknown-proj:implicit", &reg),
             DEFAULT_CEO_AGENT_KEY
         );
+    }
+
+    #[test]
+    fn standby_implicit_lead_is_listed_first_without_inflating_busy_counts() {
+        let lead: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "t-lead-standby",
+            "title": "Standby Lead",
+            "directive": "orchestrate",
+            "projectId": "proj-demo",
+            "agentKey": "proj-demo:implicit",
+            "ownerEpoch": 1,
+            "status": "waiting",
+            "createdAt": "2026-12-15T10:00:00Z",
+            "updatedAt": "2026-12-15T10:00:00Z"
+        }))
+        .unwrap();
+        let worker: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "t-worker-run",
+            "title": "Worker slice",
+            "directive": "scan",
+            "projectId": "proj-demo",
+            "agentKey": "proj-demo:implicit",
+            "parentTaskId": "t-lead-standby",
+            "subagentRole": "worker",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-15T10:00:30Z",
+            "updatedAt": "2026-12-15T10:01:00Z"
+        }))
+        .unwrap();
+
+        let worker_paused: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "t-worker-created",
+            "title": "Paused Worker slice",
+            "directive": "scan later",
+            "projectId": "proj-demo",
+            "agentKey": "proj-demo:implicit",
+            "parentTaskId": "t-lead-standby",
+            "subagentRole": "worker",
+            "ownerEpoch": 1,
+            "status": "created",
+            "createdAt": "2026-12-15T10:00:45Z",
+            "updatedAt": "2026-12-15T10:00:45Z"
+        }))
+        .unwrap();
+
+        let projects: HashSet<String> = ["proj-demo".to_string()].into_iter().collect();
+        let agents: HashSet<String> = ["proj-demo:implicit".to_string()].into_iter().collect();
+        let active: HashSet<String> = ["t-worker-run".to_string()].into_iter().collect();
+        let snap = project_authoritative_status_snapshot_with_active(
+            &[lead, worker, worker_paused],
+            &projects,
+            &agents,
+            &active,
+            1,
+        );
+        let imp = &snap.agents["proj-demo:implicit"];
+        assert_eq!(
+            imp.active_task_ids,
+            vec!["t-lead-standby", "t-worker-run", "t-worker-created"]
+        );
+        assert_eq!(imp.live_count, 1);
+        assert_eq!(imp.reasoning_count, 1);
+        assert_eq!(imp.waiting_count, 0);
+        assert_eq!(imp.runtime_status, "busy");
+        assert_eq!(snap.global.live_count, 1);
     }
 }
