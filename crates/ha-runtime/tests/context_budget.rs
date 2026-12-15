@@ -19,7 +19,11 @@ async fn run(window: usize, respond: impl FnMut(&Value) -> Value) -> (Vec<Value>
     (requests, journal)
 }
 
-async fn run_http(window: usize, backup: bool, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Value>, String, Value) {
+async fn run_http(window: usize, backup: bool, respond: impl FnMut(&Value) -> Value) -> (Vec<Value>, String, Value) {
+    run_seeded_http(window, backup, None, respond).await
+}
+
+async fn http_task(window: usize, backup: bool) -> (Root, TcpListener, std::sync::Arc<KernelRuntime>, String) {
     let root = Root(std::env::temp_dir().join(format!("ha-budget-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&root.0).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -87,6 +91,22 @@ async fn run_http(window: usize, backup: bool, mut respond: impl FnMut(&Value) -
             .into(),
         )
         .unwrap();
+    (root, listener, rt, task.snapshot.task_id)
+}
+
+async fn run_seeded_http(window: usize, backup: bool, seed: Option<fn(&KernelRuntime, &str)>, respond: impl FnMut(&Value) -> Value) -> (Vec<Value>, String, Value) {
+    let (_root, listener, rt, id) = http_task(window, backup).await;
+    let rt = if let Some(seed) = seed {
+        let cfg = rt.config.clone();
+        seed(&rt, &id);
+        drop(rt);
+        KernelRuntime::new(cfg, true)
+    } else { rt };
+    drive_http(&listener, &rt, &id, respond).await
+}
+
+async fn drive_http(listener: &TcpListener, rt: &std::sync::Arc<KernelRuntime>, id: &str, mut respond: impl FnMut(&Value) -> Value) -> (Vec<Value>, String, Value) {
+    let path = rt.store.journal_path(id);
     let original_tasks = rt.store.list_task_ids();
     rt.enqueue(id).unwrap();
     let mut requests = vec![];
@@ -303,6 +323,117 @@ fn call(id: &str, name: &str, args: Value) -> Value {
     json!({"type":"function_call","call_id":id,"name":name,"arguments":args.to_string()})
 }
 
+#[tokio::test(start_paused = true)]
+async fn cold_swarm_backlog_delivers_complete_events_across_windows_and_retry() {
+    fn seed(rt: &KernelRuntime, id: &str) {
+        let path = rt.store.journal_path(id);
+        for (source, text) in [
+            ("swarm_board", "BOARD-READ-56".into()),
+            ("swarm_directed", format!("ONE-START{}ONE-END", "甲".repeat(50_000))),
+            ("swarm_board", "BOARD-READ-57".into()),
+            ("swarm_directed", format!("TWO-START{}TWO-END", "乙".repeat(50_000))),
+        ] {
+            let event = rt.store.append(&path, "task.input", [
+                ("source".into(), json!(source)), ("text".into(), json!(text)),
+            ].into()).unwrap();
+            if text == "BOARD-READ-56" {
+                rt.store.append(&path, "task.inbox_presented", [
+                    ("taskInputSeq".into(), json!(event.seq)), ("commSeq".into(), json!(0)),
+                    ("holder".into(), json!("previous")), ("queued".into(), json!({})),
+                ].into()).unwrap();
+            }
+        }
+    }
+    let mut n = 0;
+    let (requests, journal, _) = run_seeded_http(131072, false, Some(seed), |r| {
+        if is_summary_rotation(r) { return response("continue"); }
+        n += 1;
+        match n {
+            1 => Value::Null,
+            2 => json!({"status":"completed","output":[call("next-step", "read_file", json!({"path":"alpha.txt"}))]}),
+            _ => close_after_handoff(),
+        }
+    }).await;
+    let normal = requests.iter().filter(|r| !is_summary_rotation(r))
+        .map(|r| r["input"].to_string()).collect::<Vec<_>>();
+    assert_eq!(normal.len(), 3, "expected one retry and two delivered batches");
+    assert!(normal[0] == normal[1]);
+    assert!(normal.iter().all(|text| text.contains("NEW_GOAL") && !text.contains("BOARD-READ-56")));
+    assert!(normal[1].contains("ONE-START") && normal[1].contains("ONE-END") && normal[1].contains("BOARD-READ-57"));
+    assert!(!normal[1].contains("TWO-START"));
+    assert!(normal[2].contains("TWO-START") && normal[2].contains("TWO-END") && !normal[2].contains("ONE-START"));
+    assert_eq!(journal.matches("\"kind\":\"task.inbox_presented\"").count(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_board_batch_resumes_inside_one_event_without_repeating_direct_delivery() {
+    const LAST: u64 = 320;
+    let (root, listener, rt, id) = http_task(32_768, false).await;
+    let cfg = rt.config.clone();
+    let path = rt.store.journal_path(&id);
+    let board = root.0.join("swarm-boards").join(format!("{id}.jsonl"));
+    for seq in 1..=LAST {
+        rt.store.append(&board, "swarm.board_message", [
+            ("fromName".into(), json!(format!("member-{seq}-{}", "甲".repeat(110)))),
+            ("mentions".into(), json!(["all"])), ("text".into(), json!("BOARD-PRIVATE")),
+        ].into()).unwrap();
+    }
+    // Direct delivery overlaps both the first catch-up and an old monitor
+    // cursor. Only the first request carrying a particular title may commit it.
+    for delivery in [format!("board:{id}:1:{id}"), format!("swarm-board-catchup:{id}:{LAST}"),
+                     format!("board-monitor:{id}:{LAST}:{id}")] {
+        rt.store.append(&path, "task.input", [
+            ("source".into(), json!("comm_send")), ("text".into(), json!("BOARD-PRIVATE")),
+            ("deliveryEventId".into(), json!(delivery)),
+        ].into()).unwrap();
+    }
+    rt.store.append(&path, "task.input", [
+        ("source".into(), json!("swarm_directed")), ("text".into(), json!("AFTER-BATCH")),
+    ].into()).unwrap();
+    drop(rt);
+
+    let read = |n| json!({"status":"completed","output":[call(&format!("read-{n}"), "read_file", json!({"path":"alpha.txt"}))]});
+    let rt = KernelRuntime::new(cfg.clone(), true);
+    let mut n = 0;
+    let (requests, _, _) = drive_http(&listener, &rt, &id, |r| {
+        if is_summary_rotation(r) { return response("continue"); }
+        n += 1;
+        match n {
+            1 => read(n),
+            2 => Value::Null,
+            _ => close_after_handoff(),
+        }
+    }).await;
+    let normal = requests.iter().filter(|r| !is_summary_rotation(r)).collect::<Vec<_>>();
+    assert_eq!(normal.len(), 3);
+    assert!(normal[1]["input"] == normal[2]["input"]);
+    assert_eq!(rt.get_task(&id).unwrap().snapshot.status, TaskStatus::Succeeded);
+    rt.store.append(&path, "task.reopened", Default::default()).unwrap();
+    drop(rt);
+
+    let rt = KernelRuntime::new(cfg, true);
+    let (resumed, _, _) = drive_http(&listener, &rt, &id, |r| {
+        if is_summary_rotation(r) { return response("continue"); }
+        n += 1;
+        assert!(n <= LAST + 4, "later directed instruction remained blocked");
+        if r["input"].to_string().contains("AFTER-BATCH") { close_after_handoff() } else { read(n) }
+    }).await;
+    let mut delivered = vec![];
+    for request in [normal[0], normal[2]].into_iter().chain(resumed.iter().filter(|r| !is_summary_rotation(r))) {
+        assert!(!request["input"].to_string().contains("BOARD-PRIVATE"));
+        // The provider also receives prior turns. Only count notifications
+        // appended after the most recent tool result in this request.
+        let items = request["input"].as_array().unwrap();
+        let tail = items.rsplit(|item| item["type"] == "function_call_output").next().unwrap();
+        for item in tail {
+            delivered.extend(item.to_string().split("swarm.board(seqs=[").skip(1)
+                .map(|s| s.split_once("])").unwrap().0.parse::<u64>().unwrap()));
+        }
+    }
+    assert!(resumed.last().unwrap()["input"].to_string().contains("AFTER-BATCH"));
+    assert_eq!(delivered, (1..=LAST).collect::<Vec<_>>());
+}
+
 fn close_after_handoff() -> Value {
     json!({"status":"completed","output":[call("close","task.close",json!({
         "summary": "complete",
@@ -320,11 +451,15 @@ fn work(step: usize) -> Value {
 
 #[tokio::test]
 async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
+    let handoff = |n: usize| format!(
+        "SUMMARY-{n}{}EVIDENCE-{n}{}NEXT-{n}{}",
+        "证".repeat(3800), "据".repeat(10019), "后".repeat(5058)
+    );
     let mut step = 0;
     let (requests, journal) = run(131072, |request| {
         assert_eq!(request["stream"], true, "every request must use streaming");
         if is_summary_rotation(request) {
-            return response(&format!("SUMMARY-{step}"));
+            return response(&handoff(step));
         }
         step += 1;
         if step <= 4 {
@@ -347,6 +482,11 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
             continue;
         }
         let round = i.div_ceil(2);
+        let latest = i / 2;
+        if latest > 0 {
+            assert_eq!(input.matches(&handoff(latest)).count(), 1, "lost handoff on request {i}");
+            assert_eq!(input.matches("SUMMARY-").count(), 1, "repeated handoff on request {i}");
+        }
         if i % 2 == 1 {
             let prompt = req["input"].as_array().unwrap().last().unwrap()["content"]
                 .as_str()
@@ -366,7 +506,10 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
 
 #[tokio::test]
 async fn unusable_summary_never_releases_the_original_or_oversize_request() {
-    for summary in [String::new(), "溢出".repeat(100_000)] {
+    // The handoff alone fits, but its full text plus the fixed prompt cannot.
+    let trigger = ha_operators::context_op::budget::Budget::for_window(131072, 0, &[]).trigger;
+    let near_limit = "a".repeat((trigger - 1) * 4);
+    for summary in [String::new(), "溢出".repeat(100_000), near_limit.clone()] {
         let mut first = true;
         let (requests, journal) = run(131072, |_| {
             if std::mem::take(&mut first) {
@@ -381,6 +524,9 @@ async fn unusable_summary_never_releases_the_original_or_oversize_request() {
         assert!(is_summary_rotation(&requests[1]));
         assert!(journal.contains("task.failed") && journal.contains("context.budget"));
         assert!(!journal.contains("turn.compacted"));
+        if summary == near_limit {
+            assert!(journal.contains(&near_limit), "the persisted result must remain recoverable");
+        }
     }
 }
 

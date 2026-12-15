@@ -241,21 +241,23 @@ pub async fn get_task(
     let res = tokio::task::spawn_blocking(move || {
         if compact_only {
             let t = rt.get_task(&id)?;
-            return Some(json!({
+            return Some(Ok(json!({
                 "task": compact_projected_task(t),
                 "tasksVersion": rt.tasks_version(),
-            }));
+            })));
         }
         let t = rt.get_task_full(&id)?;
-        let journal = rt.read_task_journal_tail(&id, 200);
-        let trace = rt.read_task_trace_tail(&id, 200);
-        Some(json!({ "task": t, "journal": journal, "trace": trace }))
+        Some(rt.project_task_journal_tail(&id, 200).map(|journal| {
+            let trace = rt.read_task_trace_tail(&id, 200);
+            json!({ "task": t, "journal": journal, "trace": trace })
+        }))
     })
     .await
     .ok()
     .flatten();
     match res {
-        Some(body) => Json(body).into_response(),
+        Some(Ok(body)) => Json(body).into_response(),
+        Some(Err(err)) => journal_projection_error(err).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown task" }))).into_response(),
     }
 }
@@ -778,9 +780,16 @@ pub async fn steer_task(
     }
 }
 
-pub async fn get_journal(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    let entries = st.runtime.read_task_journal_tail(&id, 500);
-    Json(json!({ "taskId": id, "entries": entries }))
+fn journal_projection_error(err: KernelError) -> (StatusCode, Json<Value>) {
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": err.to_string() })))
+}
+
+pub async fn get_journal(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let entries = st.runtime.project_task_journal_tail(&id, 500).map_err(journal_projection_error)?;
+    Ok(Json(json!({ "taskId": id, "entries": entries })))
 }
 
 #[derive(Deserialize)]

@@ -1498,6 +1498,8 @@ mod tests {
 #[serde(rename_all = "camelCase")]
 pub struct TaskInputSourceSpec {
     pub source: &'static str,
+    /// Present immediately at the next inference, even within an active turn.
+    pub live_delivery: bool,
     pub is_human_origin: bool,
     pub mirror_to_chat: bool,
     pub model_tag_zh: &'static str,
@@ -1506,6 +1508,7 @@ pub struct TaskInputSourceSpec {
 
 /// An instruction addressed to a task, even if it quotes a mailbox message verbatim.
 pub const SWARM_DIRECTED_INPUT: &str = "swarm_directed";
+pub const SWARM_BOARD_INPUT: &str = "swarm_board";
 
 /// @table:decisions object=TaskInput kind=source_classification module=fsm
 /// Single source of truth classifying every `task.input` entry by explicit `source`.
@@ -1515,6 +1518,7 @@ pub const SWARM_DIRECTED_INPUT: &str = "swarm_directed";
 pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     TaskInputSourceSpec {
         source: "user",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
         model_tag_zh: "最新回复/输入",
@@ -1522,6 +1526,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "human",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
         model_tag_zh: "最新回复/输入",
@@ -1529,6 +1534,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "steer",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
         model_tag_zh: "用户 Steer 转向",
@@ -1536,6 +1542,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "answer",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
         model_tag_zh: "用户选择 / 回答",
@@ -1543,6 +1550,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "chat_reuse",
+        live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: false,
         model_tag_zh: "最新回复/输入",
@@ -1550,6 +1558,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "timer",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "系统定时唤醒",
@@ -1557,13 +1566,23 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "comm_send",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "Agent 协作消息",
         ui_tag_label: "Agent 协作消息",
     },
     TaskInputSourceSpec {
+        source: SWARM_BOARD_INPUT,
+        live_delivery: true,
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "Swarm Board 通知",
+        ui_tag_label: "Swarm Board 通知",
+    },
+    TaskInputSourceSpec {
         source: SWARM_DIRECTED_INPUT,
+        live_delivery: true,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "Agent 定向任务指令",
@@ -1571,6 +1590,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "approval_approved",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "审批放行通知",
@@ -1578,6 +1598,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "approval_rejected",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "审批拒绝通知",
@@ -1585,6 +1606,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "framework_watchdog",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "系统守护唤醒",
@@ -1592,6 +1614,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "framework-monitor",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "系统守护唤醒",
@@ -1599,6 +1622,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "framework_review_wakeup",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "Review 唤醒",
@@ -1606,6 +1630,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "ticket_wakeup",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "持票唤醒",
@@ -1613,6 +1638,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "legacy_untagged",
+        live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
         model_tag_zh: "追加输入 / 唤醒",

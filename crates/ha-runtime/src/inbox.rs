@@ -7,22 +7,89 @@
 use crate::KernelRuntime;
 use ha_types::{AgentInboxItem, InboxCategory, InboxItemStatus, InboxPriority, KernelError};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 const AGENT_INBOX_FILE: &str = "agent-inbox.json";
 const MAX_STORED_INBOX_ITEMS: usize = 500;
 
-/// Presentation progress belongs to the live turn. Reading the actual messages
-/// and accepting queued work remain separate, explicit tool operations.
+const INBOX_PRESENTED: &str = "task.inbox_presented";
+
+pub(crate) fn committed_input_seq(entries: &[ha_types::JournalEntry]) -> u64 {
+    entries.iter().rev().find(|entry| entry.kind == INBOX_PRESENTED)
+        .and_then(|entry| entry.data.get("taskInputSeq")?.as_u64())
+        .unwrap_or_default()
+}
+
+/// Live keeps the prepared delta until a successful model round confirms its
+/// presentation. No presentation receipt changes the inbox read/claim cursors.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InboxNotices {
+    #[serde(default)]
+    pub(crate) pending: bool,
+    #[serde(default)]
+    pub(crate) task_input_seq: u64,
+    #[serde(default)]
+    pub(crate) pending_task_inputs: bool,
+    /// Rebuilt from this task's Journal, including tentative identities while
+    /// composing a request. Live serializes only its uncommitted additions.
+    #[serde(skip)]
+    pub(crate) board_seen: BTreeSet<(String, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pending_board: BTreeSet<(String, u64)>,
     comm_seq: u64,
     queued: std::collections::BTreeMap<String, String>,
     /// Generated notices preceding the first assistant message belong to the
     /// live suffix too, even if a refreshed prompt changes the prefix length.
     #[serde(default)]
     pub(crate) leading: Vec<usize>,
+}
+
+impl InboxNotices {
+    pub(crate) fn prepare_board(&mut self, root: &str, seq: u64) -> bool {
+        let key = (root.to_owned(), seq);
+        if !self.board_seen.insert(key.clone()) {
+            return false;
+        }
+        self.pending_board.insert(key);
+        self.pending = true;
+        self.pending_task_inputs = true;
+        true
+    }
+
+    pub(crate) fn from_journal(entries: &[ha_types::JournalEntry], holder: &str) -> Result<Self, KernelError> {
+        let mut seen = Self { task_input_seq: committed_input_seq(entries), ..Self::default() };
+        for delta in entries.iter().filter(|entry| entry.kind == INBOX_PRESENTED)
+            .filter_map(|entry| entry.data.get("boardPresented"))
+        {
+            seen.board_seen.extend(serde_json::from_value::<Vec<(String, u64)>>(delta.clone())?);
+        }
+        if let Some(entry) = entries.iter().rev().find(|entry| {
+            entry.kind == INBOX_PRESENTED
+                && entry.data.get("holder").and_then(|v| v.as_str()) == Some(holder)
+        }) {
+            seen.comm_seq = serde_json::from_value(entry.data.get("commSeq").cloned().unwrap_or_default())?;
+            seen.queued = serde_json::from_value(entry.data.get("queued").cloned().unwrap_or_default())?;
+        }
+        Ok(seen)
+    }
+
+    pub(crate) fn merge_live(&mut self, live: Self) {
+        self.leading = live.leading;
+        self.pending = live.pending;
+        self.pending_task_inputs = live.pending_task_inputs;
+        self.task_input_seq = self.task_input_seq.max(live.task_input_seq);
+        self.comm_seq = self.comm_seq.max(live.comm_seq);
+        for (root, seq) in live.pending_board {
+            self.prepare_board(&root, seq);
+        }
+        for (id, updated) in live.queued {
+            let newest = self.queued.entry(id).or_default();
+            if updated > *newest {
+                *newest = updated;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -571,6 +638,27 @@ impl KernelRuntime {
         reclaimed_ids.len()
     }
 
+    pub(crate) fn confirm_inbox_notices(
+        &self, task_id: &str, holder: &str, seen: &mut InboxNotices,
+    ) -> Result<(), KernelError> {
+        if seen.pending {
+            let mut receipt = std::collections::BTreeMap::from([
+                ("holder".into(), json!(holder)),
+                ("commSeq".into(), json!(seen.comm_seq)),
+                ("queued".into(), json!(seen.queued)),
+                ("taskInputSeq".into(), json!(seen.task_input_seq)),
+            ]);
+            if !seen.pending_board.is_empty() {
+                receipt.insert("boardPresented".into(), json!(seen.pending_board));
+            }
+            self.store.append(&self.store.journal_path(task_id), INBOX_PRESENTED, receipt)?;
+            seen.pending_board.clear();
+            seen.pending = false;
+            seen.pending_task_inputs = false;
+        }
+        Ok(())
+    }
+
     pub(crate) fn append_inbox_notices(
         &self,
         holder: &str,
@@ -625,6 +713,7 @@ impl KernelRuntime {
             add("inbox.list", titles);
         }
         if !lines.is_empty() {
+            seen.pending = true;
             if !messages.iter().any(|m| m.role == ha_types::MessageRole::Assistant) {
                 seen.leading.push(messages.len());
             }
@@ -643,6 +732,88 @@ impl KernelRuntime {
 mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn board_receipts_persist_only_successful_deltas_and_merge_stale_live() {
+        let dir = std::env::temp_dir().join(format!("ha-board-receipts-{}", uuid::Uuid::new_v4()));
+        let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let mut seen = InboxNotices::default();
+        assert!(seen.prepare_board("root", 3));
+        assert!(!seen.prepare_board("root", 3));
+        let stale = serde_json::to_value(&seen).unwrap();
+        rt.confirm_inbox_notices("child", "owner", &mut seen).unwrap();
+        let path = rt.store.journal_path("child");
+        let mut resumed = InboxNotices::from_journal(&rt.store.replay(&path), "new-owner").unwrap();
+        assert!(!resumed.prepare_board("root", 3));
+        resumed.merge_live(serde_json::from_value(stale).unwrap());
+        assert!(resumed.prepare_board("root", 4));
+        assert!(resumed.prepare_board("other-root", 3));
+        let live = serde_json::to_value(&resumed).unwrap();
+        let mut restored = InboxNotices::from_journal(&rt.store.replay(&path), "new-owner").unwrap();
+        assert_eq!(restored.board_seen.len(), 1);
+        restored.merge_live(serde_json::from_value(live).unwrap());
+        assert!(!restored.prepare_board("root", 4));
+        rt.confirm_inbox_notices("child", "new-owner", &mut restored).unwrap();
+        let entries = rt.store.replay(&path);
+        assert_eq!(entries.last().unwrap().data["boardPresented"], json!([["other-root", 3], ["root", 4]]));
+        assert_eq!(InboxNotices::from_journal(&entries, "owner").unwrap().board_seen.len(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn inbox_rebuild_recovers_only_delivered_titles_without_marking_mail_read() {
+        let dir = std::env::temp_dir().join(format!("ha-inbox-rebuild-{}", uuid::Uuid::new_v4()));
+        let start = || KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let rt = start();
+        let holder = "cold:implicit".to_owned();
+        let role = ha_types::ConsoleAgentRole::Implicit;
+        let tools = KernelRuntime::resolve_tools_for_role(role, None);
+        let snap = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "Resume task".into(), directive: "Continue work".into(),
+            agent_key: Some(holder.clone()), initial_owner: Some(holder.clone()),
+            project_id: Some("cold".into()), task_kind: Some(ha_types::TaskKind::Fast),
+            ..Default::default()
+        }, false, crate::CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        let queue = |title: &str| rt.enqueue_inbox_item(InboxEnqueueInput {
+            target_agent_key: holder.clone(), project_id: Some("cold".into()),
+            category: InboxCategory::Task, priority: InboxPriority::P1,
+            title: title.into(), summary: "priority body".into(), source: "test".into(),
+            dedupe_key: None, ref_task_id: None, ref_ticket_id: None,
+        }).unwrap();
+        rt.send_agent_comm("peer", &holder, "initial mail", "first body").unwrap();
+        queue("initial priority");
+        let mut first = vec![];
+        let mut seen = InboxNotices::default();
+        rt.append_inbox_notices(&holder, &tools, &mut seen, &mut first);
+        assert!(first[0].content.contains("initial mail"));
+        assert!(first[0].content.contains("initial priority"));
+        let receipts = || rt.store.replay(&rt.store.journal_path(tid)).into_iter()
+            .filter(|e| e.kind == INBOX_PRESENTED).count();
+        assert_eq!(receipts(), 0);
+        rt.confirm_inbox_notices(tid, &holder, &mut seen).unwrap();
+        rt.confirm_inbox_notices(tid, &holder, &mut seen).unwrap();
+        assert_eq!(receipts(), 1);
+        rt.send_agent_comm("peer", &holder, "new mail", "second body").unwrap();
+        queue("new priority");
+        // This batch has been prepared but has not reached a successful model request.
+        rt.append_inbox_notices(&holder, &tools, &mut seen, &mut first);
+        rt.clear_live_turn_context(tid);
+        drop(rt);
+        let rt = start();
+        let (mut messages, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_inbox_notices(&holder, &tools, &mut layout.inbox, &mut messages);
+        let tail = &messages.last().unwrap().content;
+        assert!(tail.contains("new mail") && tail.contains("new priority"), "{tail}");
+        assert!(!tail.contains("initial mail") && !tail.contains("initial priority"), "{tail}");
+        assert_eq!(rt.list_inbox_items(Some(&holder), None, false).len(), 2);
+        assert_eq!(rt.read_agent_inbox_unread(&holder, false).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn notification_budget_keeps_both_backlogs_reachable_after_restart() {

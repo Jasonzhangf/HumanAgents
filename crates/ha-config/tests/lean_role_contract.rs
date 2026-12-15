@@ -40,6 +40,16 @@ fn compiled_roles_route_execution_through_leader_and_workers_with_independent_re
     let scheduling = ha_config::builtin_skill_for_role("concurrent-dag-scheduling", ConsoleAgentRole::Implicit);
     assert!(scheduling.contains("swarm.spawn") && !scheduling.contains("自行执行或委派"));
     assert!(scheduling.contains("不以工具数量"));
+    assert!(scheduling.contains("并行读取同一文件"));
+    let spawn = ha_config::lookup_op_contract("swarm.spawn").unwrap();
+    let schema = ha_config::compile_param_schema(spawn.params);
+    let props = &schema["properties"];
+    assert!(props["taskKind"]["description"].as_str().unwrap().contains("archive IDs only"));
+    assert!(props["forkFromTaskId"]["description"].as_str().unwrap().contains("source reference only"));
+    assert!(props["dependsOn"]["description"].as_str().unwrap().contains("required to start"));
+    assert!(reviewer.contains("top-level `directive`"));
+    assert!(implicit.contains("investigation, implementation and verification"));
+    assert!(worker.contains("without step-by-step approval"));
     let delivery = ha_config::builtin_skill_for_role("internal-collaboration-ticket", ConsoleAgentRole::Implicit);
     for clause in ["deliveryVersion", "原会话", "handed_off", "verified_delivered"] {
         assert!(delivery.contains(clause));

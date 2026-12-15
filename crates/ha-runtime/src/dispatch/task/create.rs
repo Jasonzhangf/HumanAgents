@@ -586,42 +586,27 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             check_subtask_review_circuit_breaker(&ctx, sub_role)?;
         }
 
-        // Enrich directive context deterministically (structured metadata drives control flow; text is context-only)
+        // Preserve the assignment and lineage. The child reads source evidence on demand.
         if let Some(sub_role) = parsed_subagent_role {
-            if matches!(sub_role, SubagentRole::Planner | SubagentRole::Reviewer) {
-                if let Some(anchor) = ctx.rt.resolve_origin_anchor_for_task(ctx.task_id) {
-                    effective_directive = format!("{anchor}\n\n{effective_directive}");
-                }
-                if sub_role == SubagentRole::Reviewer {
-                    let reviewed_version = ctx
-                        .rt
-                        .store
-                        .rebuild_task_snapshot(ctx.task_id)
-                        .map(|parent| parent.delivery_version)
-                        .ok_or_else(|| {
-                            format_agent_error(
-                                AgentErrorCode::OperationFailed,
-                                "Reviewer 派发无法从 Organ Journal 读取被审任务当前交付版本。",
-                            )
-                        })?;
-                    if let Some(evidence) = format_reviewer_worker_evidence(
-                        ctx.rt,
-                        ctx.task_id,
-                        reviewed_version,
-                    ) {
-                        effective_directive = format!("{effective_directive}\n\n{evidence}");
-                    }
-                }
-            } else if sub_role == SubagentRole::Worker {
-                let (planner_contract, _) = ctx.rt.planner_dispatch_evidence(ctx.task_id);
-                if let Some((pid_task, ptitle, psummary)) = planner_contract {
-                    effective_directive = format!(
-                        "[Planner Evidence · {pid_task} ({ptitle})]\n{psummary}\n\n{effective_directive}"
-                    );
-                }
+            if let Some(reference) = ctx.rt.origin_reference(ctx.task_id) {
+                effective_directive.push_str(&format!("\n\n{reference}"));
             }
-        }
-        if !bug_ids.is_empty() {
+            if !bug_ids.is_empty() {
+                effective_directive.push_str(&format!("\nBug/Feature IDs: {}", bug_ids.join(", ")));
+            }
+            if sub_role == SubagentRole::Reviewer {
+                let reviewed_version = ctx.rt.store.rebuild_task_snapshot(ctx.task_id)
+                    .map(|parent| parent.delivery_version)
+                    .ok_or_else(|| format_agent_error(
+                        AgentErrorCode::OperationFailed,
+                        "Reviewer 派发无法从 Organ Journal 读取被审任务当前交付版本。",
+                    ))?;
+                let evidence = format_reviewer_worker_evidence(
+                    ctx.rt, ctx.task_id, reviewed_version, &depends_on,
+                );
+                effective_directive.push_str(&format!("\n{evidence}"));
+            }
+        } else if !bug_ids.is_empty() {
             let bug_ctx = ctx.rt.format_bugs_context_for_ticket(&bug_ids);
             if !bug_ctx.is_empty() {
                 effective_directive = format!("{effective_directive}{bug_ctx}");
@@ -649,13 +634,9 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                     ),
                 ));
             }
-            let digest = format_fork_context_digest(ctx.rt, &src_task.snapshot);
-            if !digest.is_empty() {
-                effective_directive = format!(
-                    "<inherited-context from_task_id=\"{fork_id}\" title=\"{}\">\n{digest}\n</inherited-context>\n\n{effective_directive}",
-                    src_task.snapshot.title
-                );
-            }
+            effective_directive.push_str(&format!(
+                "\n\nSource: swarm.read(taskId=\"{fork_id}\", includeTranscript=false)"
+            ));
         }
 
         // 7. Execute StartCondition (`SteerExistingLiveTask`) & Pre-Write Unified Wait-Graph Validation
@@ -1149,156 +1130,49 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
         Ok(out_val)
 }
 
-fn format_fork_context_digest(
-    rt: &crate::KernelRuntime,
-    src: &ha_types::TaskSnapshot,
-) -> String {
-    let mut parts = Vec::new();
-    let dir: String = src.directive.chars().take(800).collect();
-    if !dir.trim().is_empty() {
-        parts.push(format!("原任务指令摘要：\n{}", dir.trim()));
-    }
-    if let Some(ref cp) = src.checkpoint {
-        if !cp.summary.trim().is_empty() {
-            let trimmed: String = cp.summary.trim().chars().take(600).collect();
-            parts.push(format!("最近交付摘要：\n{trimmed}"));
-        }
-    }
-    let cp_tail: Vec<String> = src
-        .checkpoints
-        .iter()
-        .rev()
-        .take(3)
-        .filter_map(|cp| {
-            let summary = cp.summary.trim();
-            if summary.is_empty() {
-                None
-            } else {
-                let s: String = summary.chars().take(240).collect();
-                Some(format!("- [turn {} | {}] {}", cp.turn_count, cp.outcome, s))
-            }
-        })
-        .collect();
-    if !cp_tail.is_empty() {
-        let ordered: Vec<String> = cp_tail.into_iter().rev().collect();
-        parts.push(format!("最近 Checkpoint：\n{}", ordered.join("\n")));
-    }
-    let entries = rt.store.replay(&rt.store.journal_path(&src.task_id));
-    if !entries.is_empty() {
-        let mut msg_lines = Vec::new();
-        for entry in entries.iter().rev() {
-            if entry.kind != "chat.message" {
-                continue;
-            }
-            let role = entry.data.get("role").and_then(Value::as_str).unwrap_or("unknown");
-            let content = entry
-                .data
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if content.is_empty() {
-                continue;
-            }
-            let excerpt: String = content.chars().take(360).collect();
-            msg_lines.push(format!("- [{role}] {excerpt}"));
-            if msg_lines.len() >= 4 {
-                break;
-            }
-        }
-        if !msg_lines.is_empty() {
-            msg_lines.reverse();
-            parts.push(format!("最近会话上下文：\n{}", msg_lines.join("\n")));
-        }
-    }
-    let joined = parts.join("\n\n");
-    joined.chars().take(3000).collect()
-}
-
 fn format_reviewer_worker_evidence(
     rt: &crate::KernelRuntime,
     parent_task_id: &str,
     reviewed_delivery_version: u64,
-) -> Option<String> {
-    let child_ids: Vec<String> = rt
-        .read_state()
-        .tasks
-        .values()
-        .filter(|task| {
-            task.parent_task_id.as_deref() == Some(parent_task_id)
-                && task.subagent_role == Some(SubagentRole::Worker)
-        })
-        .map(|task| task.task_id.clone())
-        .collect();
-
-    let snapshots = child_ids
-        .iter()
-        .filter_map(|task_id| rt.get_task_full(task_id).map(|task| task.snapshot))
-        .collect::<Vec<_>>();
-    format_reviewer_worker_evidence_from_tasks(parent_task_id, reviewed_delivery_version, snapshots)
+    depends_on: &[String],
+) -> String {
+    let state = rt.read_state();
+    format_reviewer_worker_evidence_from_tasks(
+        parent_task_id,
+        reviewed_delivery_version,
+        depends_on,
+        state.tasks.values(),
+    )
 }
 
-fn format_reviewer_worker_evidence_from_tasks(
+fn format_reviewer_worker_evidence_from_tasks<'a>(
     parent_task_id: &str,
     reviewed_delivery_version: u64,
-    snapshots: impl IntoIterator<Item = ha_types::TaskSnapshot>,
-) -> Option<String> {
-    let mut deliveries = Vec::new();
-    for snapshot in snapshots {
-        if snapshot.parent_task_id.as_deref() != Some(parent_task_id)
-            || snapshot.subagent_role != Some(SubagentRole::Worker)
-            || !matches!(
-                snapshot.status,
-                TaskStatus::Succeeded | TaskStatus::ReadyForReview
-            )
+    depends_on: &[String],
+    snapshots: impl IntoIterator<Item = &'a ha_types::TaskSnapshot>,
+) -> String {
+    let mut references = Vec::new();
+    for task in snapshots {
+        if task.archived
+            || task.parent_task_id.as_deref() != Some(parent_task_id)
+            || task.subagent_role != Some(SubagentRole::Worker)
+            || (!depends_on.is_empty() && !depends_on.contains(&task.task_id))
+            || !matches!(task.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview)
         {
             continue;
         }
-        let checkpoint = snapshot.checkpoints.last().or(snapshot.checkpoint.as_ref());
-        let Some(checkpoint) = checkpoint else {
-            continue;
-        };
-        let mut block = format!(
-            "- Worker `{}`: status={:?}, deliveryOutcome={:?}, deliveryVersion={}.\n  Latest checkpoint `{}`: {}",
-            snapshot.task_id,
-            snapshot.status,
-            snapshot.delivery_outcome,
-            snapshot.delivery_version,
-            checkpoint.checkpoint_id,
-            checkpoint.summary
-        );
-        if !checkpoint.detail.trim().is_empty() {
-            block.push_str(&format!(
-                "\n  Details and verification evidence: {}",
-                checkpoint.detail
+        if let Some(checkpoint) = task.checkpoints.last().or(task.checkpoint.as_ref()) {
+            references.push(format!(
+                "Worker deliveryVersion={}: swarm.read(taskId=\"{}\", checkpointId=\"{}\", includeTranscript=false)",
+                task.delivery_version, task.task_id, checkpoint.checkpoint_id
             ));
         }
-        if let Some(compressed) = &checkpoint.compressed {
-            if !compressed.artifacts.is_empty() {
-                block.push_str(&format!(
-                    "\n  Evidence/artifacts: {}",
-                    compressed.artifacts.join(", ")
-                ));
-            }
-            if !compressed.file_changes.is_empty() {
-                let paths = compressed
-                    .file_changes
-                    .iter()
-                    .map(|change| change.path.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                block.push_str(&format!("\n  Changed paths: {paths}"));
-            }
-        }
-        deliveries.push(block);
     }
-
-    (!deliveries.is_empty()).then(|| {
-        format!(
-            "[Current Worker Delivery Evidence]\nReviewed task `{parent_task_id}` is at deliveryVersion={reviewed_delivery_version}. These are the latest persisted checkpoints from its completed Worker children. Use them to locate the current result and verification evidence. Confirm applicability to the reviewed version; do not repeat completed checks unless a concrete gap requires it.\n{}",
-            deliveries.join("\n")
-        )
-    })
+    references.sort();
+    references.insert(0, format!(
+        "Reviewed task `{parent_task_id}` is at deliveryVersion={reviewed_delivery_version}."
+    ));
+    references.join("\n")
 }
 
 #[cfg(test)]
@@ -1306,7 +1180,7 @@ mod reviewer_context_tests {
     use super::format_reviewer_worker_evidence_from_tasks;
 
     #[test]
-    fn reviewer_context_includes_current_worker_checkpoint_and_verification_evidence() {
+    fn reviewer_context_references_only_assigned_worker_evidence() {
         let worker: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
             "taskId": "worker-current",
             "title": "Build release preflight",
@@ -1333,16 +1207,20 @@ mod reviewer_context_tests {
         }))
         .expect("valid worker snapshot fixture");
 
-        let context = format_reviewer_worker_evidence_from_tasks("manager-1", 7, [worker])
-            .expect("worker checkpoint should be included");
+        let mut other = worker.clone();
+        other.task_id = "other-worker".into();
+        let context = format_reviewer_worker_evidence_from_tasks(
+            "manager-1", 7, &[worker.task_id.clone()], [&worker, &other],
+        );
+        for private in ["other-worker", "Created and ran", "preflight.log", "./preflight.sh"] {
+            assert!(!context.contains(private));
+        }
         for evidence in [
             "worker-current",
             "manager-1` is at deliveryVersion=7",
             "deliveryVersion=3",
             "checkpoint-3",
-            "./preflight.sh",
-            "preflight.log",
-            "deliverables/release/preflight.sh",
+            "includeTranscript=false",
         ] {
             assert!(
                 context.contains(evidence),

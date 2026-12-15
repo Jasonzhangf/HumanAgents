@@ -839,18 +839,15 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 if !unseen.is_empty() {
                     let max_seq = unseen.iter().map(|e| e.seq).max().unwrap_or(since_seq);
                     let digest = crate::KernelRuntime::format_board_entries_digest(&unseen);
-                    let wakeup_msg = format!(
-                        "[Swarm Board Lost-Wakeup Guard]\n你在等待前到现在的 Swarm Board（root={swarm_root}, since={since_seq}..={max_seq}）已有匹配你的新消息，立即唤醒继续处理：\n\n{digest}"
-                    );
                     if let Err(err) = ctx.rt.record_task_board_cursor(ctx.task_id, max_seq) {
                         eprintln!("[swarm-board] record cursor {}: {err}", ctx.task_id);
                     }
                     if let Err(err) = ctx.rt.wake_task_with_correlated_input(
                         ctx.task_id,
-                        &wakeup_msg,
+                        &digest,
                         "swarm_board_lost_wakeup",
                         Some("Swarm Board 补充唤醒"),
-                        "comm_send",
+                        "swarm_board",
                         Some(&format!("swarm-board-catchup:{}:{max_seq}", ctx.task_id)),
                     ) {
                         eprintln!("[swarm-board] lost-wakeup {} seq {max_seq}: {err}", ctx.task_id);

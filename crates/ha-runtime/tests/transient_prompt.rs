@@ -134,7 +134,18 @@ async fn run_with_first_reply(
                 assert_eq!(status, TaskStatus::Succeeded);
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (_, extra) = read_request(accepted.unwrap().0).await;
+                    let last = extra["input"].as_array().unwrap().last();
+                    panic!(
+                        "unexpected request {} after scripted close, last result {:?}",
+                        requests.len() + 1,
+                        last.and_then(|m| m.get("output"))
+                    );
+                }
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
         }
     };
     tokio::time::timeout(Duration::from_secs(60), server)
@@ -144,7 +155,18 @@ async fn run_with_first_reply(
 }
 
 fn close() -> Value {
-    json!({"status":"completed","output":[call("close","task.close",json!({"summary":"done"}))]})
+    json!({"status":"completed","output":[call("close","task.close",json!({
+        "summary":"done",
+        "userReply":"### 结论摘要\n已完成本轮检查。\n\n### 执行来龙去脉\n本轮由显式助手独立核查，无委派。\n\n### 核心结果与证据\n已接收本轮上下文并核对原始输入。\n\n### 遗留问题与下一步\n无。"
+    }))]})
+}
+
+fn assert_streamed_handoff(request: &Value) {
+    assert_eq!(request["stream"], true);
+    assert!(request
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty));
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -415,11 +437,20 @@ async fn reminder_alone_can_trigger_a_fold_without_entering_the_handoff() {
                 tool_call_id: None,
             });
             // Immediately below the threshold until the exit prompt is added.
-            response(&"文".repeat(budget.trigger - budget.tokens(&input) - 1))
+            assert_eq!(budget.trigger, 131072 * 90 / 100);
+            let padding = "x".repeat((budget.trigger - budget.tokens(&input) - 1) * 4);
+            input.last_mut().unwrap().content = padding;
+            assert_eq!(budget.tokens(&input) + 1, budget.trigger);
+            let reminder = ha_operators::context_op::layers::TransientPrompt::ExitContract(
+                EXPLICIT_EXIT_NUDGE_TEXT,
+            )
+            .message();
+            assert!(budget.tokens_with_prompt(&input, Some(&reminder)) >= budget.trigger);
+            response(&input.last().unwrap().content)
         }),
     )
     .await;
-    assert_eq!(requests[1]["stream"], false);
+    assert_streamed_handoff(&requests[1]);
     assert_eq!(count(&requests[1], EXPLICIT_EXIT_NUDGE_TEXT), 1);
     assert_eq!(count(&requests[2], EXPLICIT_EXIT_NUDGE_TEXT), 2);
 }
@@ -435,7 +466,7 @@ async fn exit_prompt_skips_fold_survives_transport_retry_and_expires_on_response
         close(),
     ])
     .await;
-    assert_eq!(requests[1]["stream"], false);
+    assert_streamed_handoff(&requests[1]);
     assert_eq!(requests[2], requests[3]);
     assert_eq!(
         requests

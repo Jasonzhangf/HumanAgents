@@ -29,6 +29,7 @@ mod stream;
 mod tool_exec;
 
 pub use context::AgentDebugContextProjection;
+pub(crate) use context::task_input_spec;
 pub use ha_operators::fsm::{
     check_anti_spin_breaker, ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS,
 };

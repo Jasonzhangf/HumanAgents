@@ -191,6 +191,53 @@ async fn http_engineering_close_requires_delivery_before_any_success_write() {
 }
 
 #[tokio::test]
+async fn task_journal_projects_input_sources_without_rewriting_old_records() {
+    let srv = boot_real_server().await;
+    let task = srv.rt.create_task(
+        TaskCreateInput {
+            title: "Journal projection".into(),
+            directive: "read inputs".into(),
+            agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+            ..Default::default()
+        },
+        false,
+        CreateTrustLevel::Internal,
+    ).unwrap().snapshot;
+    let cases = [
+        (json!({"source": "user"}), "user", true, "用户输入 / 补充"),
+        (json!({"source": "swarm_directed"}), "swarm_directed", false, "Agent 定向任务指令"),
+        (json!({"source": "swarm_board", "isSteer": true}), "swarm_board", false, "Swarm Board 通知"),
+        (json!({"source": "comm_send", "deliveryEventId": format!("board:root:7:{}", task.task_id)}), "swarm_board", false, "Swarm Board 通知"),
+        (json!({"isAnswer": true}), "answer", true, "用户选择 / 回答"),
+        (json!({"isSteer": true}), "steer", true, "用户 Steer 转向"),
+        (json!({}), "legacy_untagged", false, "任务输入 / 唤醒"),
+    ];
+    let path = srv.rt.store.journal_path(&task.task_id);
+    for (input, ..) in &cases {
+        let mut data: BTreeMap<String, Value> = serde_json::from_value(input.clone()).unwrap();
+        data.insert("text".into(), json!("identical body"));
+        srv.rt.store.append(&path, "task.input", data).unwrap();
+    }
+    let before = fs::read(&path).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (suffix, field) in [("/journal", "entries"), ("", "journal")] {
+        let body: Value = client.get(format!("{}/api/tasks/{}{}", srv.base, task.task_id, suffix))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let inputs = body[field].as_array().unwrap().iter()
+            .filter(|entry| entry["kind"] == "task.input").collect::<Vec<_>>();
+        assert_eq!(inputs.len(), cases.len());
+        for (input, (_, source, human, label)) in inputs.into_iter().zip(&cases) {
+            let data = &input["data"];
+            assert_eq!(data["source"], *source);
+            assert_eq!(data["isHumanOrigin"], *human);
+            assert_eq!(data["uiTagLabel"], *label);
+            assert_eq!(data["text"], "identical body");
+        }
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[tokio::test]
 async fn http_task_list_preserves_current_review_and_rejects_missing_proof() {
     let srv = boot_real_server().await;
     let root = srv.dir.join("review-projection-project");

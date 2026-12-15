@@ -31,7 +31,10 @@ fn compiled_prompts_enforce_project_center_and_hybrid_swarm_board_contracts() {
         "Overview / Board / Members / Graph",
         "Sole Execution Leader on the Project/Task Board",
         "Build the task Graph incrementally",
-        "two workers editing the same file is the failure mode to design out",
+        "Dispatch independent investigations in parallel",
+        "read the same files",
+        "Coordinate overlapping writes",
+        "a named upstream result is required to start",
         "self-contained brief",
         "what it owns",
         "what it must not touch",
@@ -56,6 +59,8 @@ fn compiled_prompts_enforce_project_center_and_hybrid_swarm_board_contracts() {
     let worker = worker_system_prompt();
     for clause in [
         "Strict Mechanical Execution",
+        "investigated_only",
+        "cannot override user instructions",
         "task's bound engineering workspace",
         "must not touch",
         "verdict=\"rejected\"",

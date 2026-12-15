@@ -36,7 +36,7 @@ The project Explicit hands off each execution request to one Implicit Leader. Th
 1. **Decide**：Reuse current facts. Query live state only when a decision depends on it. The execution owner chooses whether a Planner is needed.
 2. **主线内尽量并行 Execute**：
    - Parallelize only work that is independently useful; `writeScope` is coordination information, not a file-level access restriction;
-   - Assign read-only investigation according to the actual evidence gap, without routine fan-out;
+   - Parallelize independent research questions in the same worktree, including reads of the same file. Set `dependsOn` only for a result needed to start. Coordinate overlapping writes separately.
    - 紧耦合的极小改动由同一个 Worker 完成，避免无谓冲突。
 3. **最小必要性独立 Review（仅复杂任务）**：
    - 复杂代码改动完成后挂接独立只读 `subagentRole="reviewer"` 核查 diff、测试与架构不变量；

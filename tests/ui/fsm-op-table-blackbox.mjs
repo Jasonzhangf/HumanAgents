@@ -248,6 +248,22 @@ const { UI_VIEW_SHELL_TABLE, resolveUiViewShell } = await import('../../docs/ui/
 const { renderTaskCardHtml } = await import('../../docs/ui/components/task-card.js');
 const { buildTaskJournalStreamView } = await import('../../docs/ui/views/session/message-list.js');
 
+// A source label or a stale legacy flag must never override the server's projection.
+for (const [source, isHumanOrigin, uiTagLabel] of [
+  ['user', true, '用户输入 / 补充'],
+  ['swarm_board', false, 'Swarm Board 通知'],
+  ['swarm_directed', false, 'Agent 定向任务指令'],
+  ['legacy_untagged', false, '任务输入 / 唤醒'],
+  ['swarm_board', true, '服务端变更来源'],
+  ['user', false, '服务端内部消息'],
+]) {
+  const data = { source, isHumanOrigin, uiTagLabel, isSteer: !isHumanOrigin, text: '同一段文本' };
+  const { rowsHtml } = buildTaskJournalStreamView({}, [{ kind: 'task.input', seq: 2, data }]);
+  assert.ok(rowsHtml.includes(uiTagLabel), rowsHtml);
+  assert.equal(rowsHtml.includes('is-human'), isHumanOrigin, rowsHtml);
+  assert.equal(rowsHtml.includes('is-internal'), !isHumanOrigin, rowsHtml);
+}
+
 const defaultOverviewFlatShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: false, centerExpanded: false });
 assert.equal(defaultOverviewFlatShell.shell, UI_VIEW_SHELL_TABLE.tab_panel_expanded.shell);
 assert.equal(defaultOverviewFlatShell.showTabPanel, true, 'default Overview flat 2-pane entry must show #agent-tab-panel');

@@ -128,11 +128,13 @@ pub async fn mutate_task_via_chip(
     delivery_mode: Option<&str>,
 ) -> Result<Value, String> {
     let target_snapshot = rt.get_task(target_task_id).map(|p| p.snapshot);
-    let origin_anchor = if target_snapshot.is_some() {
-        rt.resolve_origin_anchor_for_task(target_task_id)
-    } else {
-        None
-    };
+    let origin_anchor = target_snapshot.as_ref().and_then(|task| {
+        if task.subagent_role.is_some() {
+            rt.origin_reference(target_task_id)
+        } else {
+            rt.resolve_origin_anchor_for_task(target_task_id)
+        }
+    });
     let existing_queued_followup_id = target_snapshot.as_ref().and_then(|snap| {
         let st = rt.read_state();
         st.tasks.values().find_map(|t| {

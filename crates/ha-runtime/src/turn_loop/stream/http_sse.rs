@@ -116,6 +116,8 @@ impl KernelRuntime {
                             agy_prompt_mode, agy_effort, abort_rx,
                         ).await {
                             ControlFlow::Break(()) => {
+                                self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
+                                    .map_err(|err| err.to_string())?;
                                 turn.transition(TurnOp::Finish)?;
                                 self.clear_task_error_backoff(task_id);
                                 ControlFlow::Break(())
@@ -175,7 +177,7 @@ impl KernelRuntime {
                             steps_since_checkpoint,
                         )? {
                             super::super::context::StepBudgetPlan::Normal { folded } => {
-                                if folded {
+                                if folded || req.messages.len() != messages.len() {
                                     messages = req.messages.clone();
                                 }
                                 pending_rotation = None;
@@ -216,7 +218,6 @@ impl KernelRuntime {
                                         Some(Ok(ok_out)) => {
                                             let call_latency_ms = call_started.elapsed().as_millis() as u64;
                                             saw_tool_calls = !ok_out.2.is_empty();
-                                            prompt = None;
                                             self.handle_stream_step_model_output(
                                                 task_id,
                                                 snap,
@@ -464,6 +465,10 @@ impl KernelRuntime {
             first_token_ms,
         );
         if !(tool_calls.is_empty() && text.trim().is_empty()) {
+            if pending_rotation.is_none() {
+                self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
+                    .map_err(|err| err.to_string())?;
+            }
             self.clear_task_error_backoff(task_id);
             self.record_provider_outcome(
                 resolved_provider_id,
@@ -570,12 +575,13 @@ impl KernelRuntime {
                 turn_file_changes,
                 rot,
                 &text,
+                prompt.as_ref(),
             ) {
                 Ok((new_messages, new_layout)) => {
                     *messages = new_messages;
                     *layout = new_layout;
+                    self.append_inbox_notices(holder, tools, &mut layout.inbox, messages);
                     *steps_since_checkpoint = 0;
-                    *prompt = None;
                     *rotated_this_step = true;
                     turn.transition(TurnOp::RotateCheckpoint)?;
                     return Ok(ControlFlow::Continue(()));
@@ -588,6 +594,9 @@ impl KernelRuntime {
             }
         }
 
+        // Only a normal model request carried the reminder. A summary or
+        // transport retry must leave it pending for the next normal response.
+        *prompt = None;
         let Some(output_snap) = self.store.rebuild_task_snapshot(task_id) else {
             self.report_turn_failure(task_id, "turn.snapshot_missing", "无法读取本轮任务快照，拒绝猜测输出出口。");
             return Ok(ControlFlow::Break(()));

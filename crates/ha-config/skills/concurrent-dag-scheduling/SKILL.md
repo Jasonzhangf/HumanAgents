@@ -13,7 +13,7 @@ description: HumanAgent 隐式 Leader 拆解并派发 Worker，共享任务工�
 | --- | --- |
 | 目标明确且不可拆分 | 用 `swarm.spawn` 派一个 Worker 完成执行和自检，无需前置 Planner |
 | 复杂工程、未知根因或多模块设计尚未明确 | 复用现有事实和计划，主动拆分独立调查、实现与测试。仅在存在规划缺口时增加 Planner |
-| 有独立工作可立即推进 | 使用同一任务工作树，在 `swarm.spawn` 中说明 `workspaceCwd` 和互不冲突的 `writeScope`，并行派出就绪的 Worker。仅对真实前置工作设置 `dependsOn`，公共文件交给一个集成人 |
+| 有独立工作可立即推进 | 先按可独立回答的问题拆分。多个 Worker 可以在同一任务工作树并行读取同一文件。用 `swarm.spawn` 或 `shards` 同时派出就绪调查。只在开始前必须取得具体上游结果时设置 `dependsOn`。用 `workspaceCwd` 共享工作树，用 `writeScope` 协调写入，重叠修改交一个集成人 |
 | 工程结果已完成执行和适用真实入口验收 | 交独立只读 `reviewer`，核对结果正确性与合同/适用计划符合性，不省略独立审查 |
 
 Worker 合同说明项目工作区、owner、目标、主要责任范围、明确禁区、产物、适用验收与提交/资源清理责任。责任范围用于协调并发和发现冲突，不限制工作区内必要修改。复杂有状态工程按 `fsm-operator-architecture` 建模；无状态检查不强套状态机。只读探索的临时线索由创建者清理。
@@ -29,7 +29,7 @@ Worker 合同说明项目工作区、owner、目标、主要责任范围、明�
 
 - `simple` / `fast` / `search` / `discussion` 按对应合同完成验证后交回；不得借此重分类工程任务以免审。
 - 工程交付须由独立只读 `task.create(subagentRole="reviewer", ...)` 核查最新结果。Reviewer 通过 `review.write_report` 写独立 `.md`，再以 `turn.end` 的 `verdict` 与 `reportPath` 签发绑定 `reviewedTaskId`、`reviewedDeliveryVersion` 的 `ReviewReceipt`。同项目不建内部 Review Ticket，执行者不自签。
-- 派发 Reviewer 时，附上原始目标、当前交付版本、实际交付路径、已执行验证及其结果/位置、已知缺口。Reviewer 复用当前版本的有效证据，只补查真实疑点；不因审查身份重复跑已通过的整套验证。保留项目要求的真实前端与公开入口验收；审后修改推进 `deliveryVersion` 并使旧回执失效。
+- 派发 Reviewer 时，提供原始需求的任务引用、当前交付版本、实际交付路径、验证位置和已知缺口。Reviewer 用 `swarm.read(taskId=..., includeTranscript=false)` 核对原始需求及关联委托，复用当前版本有效证据，只补查真实疑点。保留项目要求的真实前端与公开入口验收。审后修改推进 `deliveryVersion` 并使旧回执失效。
 - Reviewer 合并独立取证，在证据足以判断目标行为和合同符合性后及时报告，并把阻断缺陷与可选建议分开。可选建议不改变 `ok` 结论，也不触发成果重写或再次审查；收到 `ok` 后直接接受当前版本。仅对 `rejected` 中的阻断缺陷整改，修改后按新版本重审。
 - `verdict="rejected"` 后由负责人依据缺陷和当前责任分工安排整改。同一层连续两轮驳回仍未收敛时，升级给 Explicit/CEO；CEO 两轮仍未收敛时交人类裁决。不得无限重跑。
 - `turn.end` 只交回本轮执行责任。按事实填写 `investigated_only`、`plan_proposed`、`executed_pending_review`、`rejected`、`handed_off` 或 `verified_delivered`。只有验收证据充分且当前版本独立审查通过，才声明 `verified_delivered`。工程结案与 Ticket resolve 仍由权威验收算子裁决。

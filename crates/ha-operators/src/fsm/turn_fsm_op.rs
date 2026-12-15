@@ -396,7 +396,9 @@ impl TurnStepCounters {
                 self.empty_nudge_count = 0;
             }
             Empty => self.empty_nudge_count += 1,
-            ExecuteTools | RotateCheckpoint | Nudge | Finish => {
+            // The summary completed its transport step, not the pending model action.
+            RotateCheckpoint => self.step_retries = 0,
+            ExecuteTools | Nudge | Finish => {
                 self.empty_nudge_count = 0;
                 self.step_retries = 0;
                 self.authority_nudge_count = if op == Nudge { self.authority_nudge_count + 1 } else { 0 };
@@ -653,7 +655,13 @@ mod tests {
                 ..
             }
         ));
-        c.authority_nudge_count = MAX_AUTHORITY_NUDGES;
+        // An auxiliary summary does not satisfy the pending exit contract.
+        for _ in 0..MAX_AUTHORITY_NUDGES {
+            c.transition(TurnOp::CallModel).unwrap();
+            c.transition(evaluate_turn_model_output(&c, &explicit_ctx).operation()).unwrap();
+            c.transition(TurnOp::CallModel).unwrap();
+            c.transition(TurnOp::RotateCheckpoint).unwrap();
+        }
         assert_eq!(
             evaluate_turn_model_output(&c, &explicit_ctx),
             TurnStepDecision::FailMissingExitContract {

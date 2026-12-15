@@ -43,17 +43,21 @@ pub const HISTORY: HistoryPolicy = HistoryPolicy {
 #[derive(Clone, Copy)]
 pub enum HistoryDetail {
     ErrorTitle,
+    Title,
     Summary,
     Expanded,
 }
 
-pub fn history_detail(outcome: &str, folded: bool) -> HistoryDetail {
+pub fn history_detail(outcome: &str, folded: bool, index_only: bool) -> HistoryDetail {
     use HistoryDetail::*;
-    const VISIBILITY: &[(bool, Option<bool>, HistoryDetail)] = &[
-        (true, None, ErrorTitle), (false, Some(true), Summary), (false, Some(false), Expanded),
+    const VISIBILITY: &[(fn(&str, bool, bool) -> bool, HistoryDetail)] = &[
+        (|outcome, _, _| outcome == "failed", ErrorTitle),
+        (|outcome, _, index| index || outcome == "continued", Title),
+        (|_, folded, _| folded, Summary),
+        (|_, _, _| true, Expanded),
     ];
-    select(VISIBILITY, |r| r.0 == (outcome == "failed") && r.1.is_none_or(|v| v == folded))
-        .expect("complete history visibility").2
+    ordered(VISIBILITY, |r| r.0(outcome, folded, index_only))
+        .expect("complete history visibility").1
 }
 
 /// Only committed fold events advance this boundary. A 100-row search index,
@@ -115,6 +119,7 @@ pub enum Layer {
     Directive,
     Checkpoints,
     Active,
+    Internal,
     Followup,
     Executor,
     Provider,
@@ -144,6 +149,29 @@ pub fn input_source(kind: &str) -> Option<InputSource> {
 
 pub fn completion_boundary(entry: &ha_types::JournalEntry) -> Result<Option<bool>, ha_types::KernelError> {
     boundary_from(entry, crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE)
+}
+
+/// Ending a live transcript after a failure or pause does not finish its assignment.
+/// The last replacement or formal completion determines which result can be resumed.
+pub fn active_handoff(entries: &[ha_types::JournalEntry]) -> Option<&str> {
+    use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
+    enum Effect { Replace, Finish }
+    const HANDOFF: &[(&str, fn(&str) -> bool, Effect)] = &[
+        ("task.closed", |_| true, Effect::Finish),
+        ("checkpoint", |outcome| outcome == "continued", Effect::Replace),
+        ("checkpoint", |outcome| select(TASK_OUTCOME_CLASSIFICATION_TABLE, |r| r.outcome == outcome)
+            .is_some_and(|r| !r.is_rejected), Effect::Finish),
+    ];
+    for entry in entries.iter().rev() {
+        let outcome = entry.data.get("outcome").and_then(|v| v.as_str()).unwrap_or_default();
+        if let Some((_, _, effect)) = select(HANDOFF, |r| r.0 == entry.kind && r.1(outcome)) {
+            return match effect {
+                Effect::Replace => entry.data.get("checkpointId")?.as_str(),
+                Effect::Finish => None,
+            };
+        }
+    }
+    None
 }
 
 pub(crate) fn boundary_from(
@@ -196,6 +224,7 @@ pub const TURN_LAYERS: &[LayerRule] = &[
     user(Directive, 0),
     user(Checkpoints, 0),
     user(Active, 0),
+    user(Internal, 0),
     user(Followup, 0),
     user(Executor, 8),
     user(Provider, 8),

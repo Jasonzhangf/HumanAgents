@@ -190,6 +190,23 @@ fn to_semantic_stage(status: TaskStatus, stage: Option<TaskStage>) -> &'static s
 }
 
 impl KernelRuntime {
+    /// Project historical and live inputs through the same source rules as model assembly.
+    /// Only the response copy receives display fields. Journal evidence stays intact.
+    pub fn project_task_journal_tail(
+        &self,
+        task_id: &str,
+        max_entries: usize,
+    ) -> Result<Vec<ha_types::JournalEntry>, ha_types::KernelError> {
+        let mut entries = self.read_task_journal_tail(task_id, max_entries);
+        for entry in entries.iter_mut().filter(|entry| entry.kind == "task.input") {
+            let source = crate::turn_loop::task_input_spec(entry)?;
+            entry.data.insert("source".into(), json!(source.source));
+            entry.data.insert("isHumanOrigin".into(), json!(source.is_human_origin));
+            entry.data.insert("uiTagLabel".into(), json!(source.ui_tag_label));
+        }
+        Ok(entries)
+    }
+
     pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
         self.event_tx.subscribe()
     }

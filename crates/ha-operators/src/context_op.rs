@@ -30,26 +30,56 @@ pub fn folded_history(checkpoints: &[CheckpointData], previous: usize) -> Option
 }
 
 pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String {
+    render_references(checkpoints, boundary, false)
+}
+
+/// A rotation replaces the live transcript. Its latest result is working context,
+/// separate from the bounded index of earlier checkpoints.
+pub fn turn_history(checkpoints: &[CheckpointData], boundary: usize, entries: &[ha_types::JournalEntry]) -> (Option<String>, bool) {
+    let current = layers::active_handoff(entries)
+        .and_then(|id| checkpoints.iter().rev().find(|c| c.checkpoint_id == id));
+    let Some(current) = current else {
+        return (wrap_history(render_history(checkpoints, boundary)), false);
+    };
+    let recent = checkpoints.iter().rev()
+        .filter(|c| c.checkpoint_id != current.checkpoint_id)
+        .take(layers::HISTORY.recent).collect::<Vec<_>>();
+    let mut message = wrap_history(render_references(recent.into_iter().rev(), 0, true)).unwrap_or_default();
+    if !message.is_empty() {
+        message.push_str("\n\n");
+    }
+    message.push_str(&format!(
+        "<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
+        current.checkpoint_id, current.detail
+    ));
+    (Some(message), true)
+}
+
+fn render_references<'a>(checkpoints: impl IntoIterator<Item = &'a CheckpointData>, boundary: usize, index_only: bool) -> String {
     use std::fmt::Write;
-    if checkpoints.is_empty() {
+    let mut checkpoints = checkpoints.into_iter().peekable();
+    if checkpoints.peek().is_none() {
         return String::new();
     }
     let policy = layers::HISTORY;
     let mut out = String::from(
         "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。"
     );
-    for (i, c) in checkpoints.iter().enumerate() {
+    for (i, c) in checkpoints.enumerate() {
         let ts = c.created_at.get(..16).or_else(|| c.created_at.get(..10))
             .unwrap_or("unknown-time").replace('T', " ");
         let title: String = c.title.trim().chars().take(policy.title_chars).collect();
         let summary = c.summary.trim();
-        let mode = layers::history_detail(&c.outcome, i < boundary);
+        let mode = layers::history_detail(&c.outcome, i < boundary, index_only);
         match mode {
             layers::HistoryDetail::ErrorTitle => {
                 write!(out, "\n> - [error-slot | {ts} | ref:{}] {title}", c.checkpoint_id).unwrap();
             }
-            layers::HistoryDetail::Summary | layers::HistoryDetail::Expanded => {
+            layers::HistoryDetail::Title | layers::HistoryDetail::Summary | layers::HistoryDetail::Expanded => {
                 write!(out, "\n> - [ckpt #{} | {ts} | ref:{}] {title}", i + 1, c.checkpoint_id).unwrap();
+                if matches!(mode, layers::HistoryDetail::Title) {
+                    continue;
+                }
                 if !summary.is_empty() && summary != title {
                     out.push_str(" — ");
                     out.extend(summary.chars().take(policy.summary_chars));
@@ -665,7 +695,7 @@ pub fn build_live_turn_compaction_instruction(
     completed_checkpoints: &[CheckpointData],
 ) -> String {
     let recent = &completed_checkpoints[completed_checkpoints.len().saturating_sub(5)..];
-    let completed_brief = render_history(recent, recent.len());
+    let completed_brief = render_references(recent, 0, true);
     format!(
         "当前单个 Live Turn 上下文过长，正在执行轮内压缩（Live-Turn Compaction）。请将上方本轮对话与工具执行过程压缩为一份结构化交接摘要，严格保留以下 6 个章节（空章节写「无」，不得省略章节，不得调用任何工具）：\n\n\
          ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\
@@ -680,7 +710,7 @@ pub fn build_live_turn_compaction_instruction(
          - [严格对齐用户最新指令的剩余缺口与紧接着要执行的单步动作]\n\n\
          ## 关键约束与决策（Critical Context）\n\
          - [重要架构约束、已确认决策、待澄清问题]\n\n\
-         规则：只输出上述结构化摘要，不要提及压缩本身，保留精确路径、符号名、命令、数值与错误原文。"
+         规则：只输出结构化交接。合并上一次交接与本次新增事实，保留仍有效的证据、未完成事项和下一动作。不要复制历史索引或整段用户原文。保留精确路径、符号名、命令、数值与错误原文。"
     )
 }
 

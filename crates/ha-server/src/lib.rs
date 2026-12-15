@@ -1169,7 +1169,7 @@ mod tests {
             State(st.clone()),
             AxumPath(main_tid),
         )
-        .await;
+        .await.unwrap();
         let j_entries = j_body["entries"].as_array().unwrap();
         assert!(j_entries.iter().any(|e| e["kind"] == "task.created"));
         assert!(j_entries.iter().any(|e| e["kind"] == "task.waiting"));

@@ -659,6 +659,22 @@ mod tests {
         assert!(!imp_mem.contains("GLOBAL_CEO_FACT"));
         assert!(rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Implicit).is_none());
 
+        // Child tasks can run under the same console identity without inheriting its memory.
+        let holder = "proj-a:implicit".to_owned();
+        let mut snap: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "child", "title": "Assigned question", "directive": "Investigate X",
+            "projectId": "proj-a", "agentKey": holder, "ownerEpoch": 1,
+            "status": "running", "createdAt": "2026-12-12T00:00:00Z", "updatedAt": "2026-12-12T00:00:00Z"
+        })).unwrap();
+        for role in [None, Some(ha_types::SubagentRole::Worker), Some(ha_types::SubagentRole::Reviewer)] {
+            snap.subagent_role = role;
+            let (messages, _) = rt.assemble_turn_context(
+                &snap.task_id, &snap, &holder, ha_types::ConsoleAgentRole::Implicit,
+            ).unwrap();
+            assert!(messages.iter().any(|m| m.content.contains("Investigate X")));
+            assert_eq!(messages.iter().any(|m| m.content.contains("PROJ_A_ONLY_FACT")), role.is_none());
+        }
+
         // 3. Adding volatile pending memory must NOT mutate scoped core memory prefix
         let before = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a"));
         let _ = rt.propose_memory_for_approval(

@@ -1072,6 +1072,13 @@ fn reduce_manager_rejected(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 }
 
 impl JsonlStore {
+    /// Fold an already-read Journal prefix with exactly the normal task reducers.
+    pub fn task_snapshot_from_entries(task_id: &str, entries: &[JournalEntry]) -> Option<TaskSnapshot> {
+        let mut acc = TaskSnapshotAcc::new(task_id);
+        for entry in entries { acc.apply_entry(entry); }
+        acc.into_output().map(|(snapshot, _, _)| snapshot)
+    }
+
     pub fn rebuild_task_snapshot(&self, task_id: &str) -> Option<TaskSnapshot> {
         self.rebuild_task_snapshot_with_wakeups(task_id)
             .map(|(snap, _, _)| snap)

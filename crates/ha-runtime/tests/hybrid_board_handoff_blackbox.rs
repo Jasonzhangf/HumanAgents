@@ -674,11 +674,26 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         )
         .unwrap();
 
+    let request = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Original user request".into(),
+                directive: format!("{} ORIGINAL REQUEST END", "Original user text. ".repeat(42)),
+                project_id: Some(proj1.clone()),
+                agent_key: Some(format!("{proj1}:explicit")),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
     let leader = rt
         .create_task(
             TaskCreateInput {
                 title: "Swarm Leader".into(),
                 directive: "coordinate sharded workers and parallel reviewers".into(),
+                parent_task_id: Some(request.task_id.clone()),
                 project_id: Some(proj1.clone()),
                 bug_ids: vec![bug.bug_id.clone()],
                 canonical_dispatch_kind: Some("feature".into()),
@@ -722,6 +737,12 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
     assert_eq!(sj["count"], 2);
     let worker_a_id = sj["tasks"][0]["snapshot"]["taskId"].as_str().unwrap().to_string();
     let worker_b_id = sj["tasks"][1]["snapshot"]["taskId"].as_str().unwrap().to_string();
+    assert_eq!(sj["tasks"][0]["snapshot"]["bugIds"], json!([bug.bug_id]));
+    let brief = sj["tasks"][0]["snapshot"]["directive"].as_str().unwrap();
+    assert!(brief.contains("build part A"));
+    assert!(!brief.contains("test shards & parallel reviewers"));
+    assert!(!brief.contains(&leader.directive));
+    assert!(!brief.contains("Original user text"));
 
     let board = rt.read_swarm_board(&leader.task_id, None, None, 20, true);
     assert!(board["messages"].as_array().unwrap().len() >= 2);
@@ -758,6 +779,29 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         .as_str()
         .unwrap()
         .to_string();
+    let reviewer = rt.get_task(&rev_a_id).unwrap().snapshot;
+    assert!(reviewer.directive.contains(&request.task_id));
+    assert!(!reviewer.directive.contains("Original user text"));
+    assert!(!reviewer.directive.contains(&leader.directive));
+    assert!(!reviewer.directive.contains("test shards & parallel reviewers"));
+    let read = rt
+        .handle_kernel_tool(
+            &rev_a_id,
+            &reviewer,
+            reviewer.agent_key.as_deref().unwrap(),
+            &ToolCall {
+                call_id: "review-original".into(),
+                name: "swarm.read".into(),
+                arguments: args(json!({"taskId": request.task_id, "includeTranscript": false})),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(read.ok, "{}", read.output);
+    let original: Value = serde_json::from_str(&read.output).unwrap();
+    assert_eq!(original["directive"], request.directive);
+    assert!(original.get("recentTranscript").is_none());
 
     let rev_b = rt
         .handle_kernel_tool(
@@ -840,7 +884,12 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
     assert_ne!(rev_empty_id, rev_a_id);
     assert_ne!(rev_empty_id, rev_overlap_id);
 
-    // 3. forkFromTaskId injects <inherited-context> on same-project spawn and rejects cross-project
+    // 3. Same-project forks expose a source reference only. Foreign sources are rejected.
+    rt.store.append(
+        &rt.store.journal_path(&worker_a_id),
+        "chat.message",
+        [("role".into(), json!("user")), ("content".into(), json!("PRIVATE SOURCE CHAT"))].into(),
+    ).unwrap();
     let forked = rt
         .handle_kernel_tool(
             &leader.task_id,
@@ -863,8 +912,12 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
     assert!(forked.ok, "{}", forked.output);
     let fj: Value = serde_json::from_str(&forked.output).unwrap();
     let forked_directive = fj["snapshot"]["directive"].as_str().unwrap();
-    assert!(forked_directive.contains("<inherited-context"));
-    assert!(forked_directive.contains("Shard Worker A"));
+    assert!(forked_directive.contains("continue work cleanly"));
+    assert!(forked_directive.contains(&worker_a_id));
+    assert!(!forked_directive.contains("Shard Worker A"));
+    assert!(!forked_directive.contains("build part A"));
+    assert!(!forked_directive.contains("PRIVATE SOURCE CHAT"));
+    assert!(!forked_directive.contains("test shards & parallel reviewers"));
 
     let foreign_task = rt
         .create_task(
@@ -956,7 +1009,7 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         json!("@leader urgent update posted right before turn.end"),
     );
     let board_path = rt.config.data_root.join("swarm-boards").join(format!("{}.jsonl", leader2.task_id));
-    rt.store
+    let unseen = rt.store
         .append(&board_path, "swarm.board_message", unseen_board_data)
         .unwrap();
 
@@ -983,17 +1036,23 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
     assert!(leader_end.ok, "{}", leader_end.output);
     let leader_end_json: Value = serde_json::from_str(&leader_end.output).unwrap();
     assert_eq!(leader_end_json["standbyWaitingChildren"], true);
+    let expected_id = format!("swarm-board-catchup:{}:{}", leader2.task_id, unseen.seq);
     let catchup_found = rt
         .store
         .replay(&rt.store.journal_path(&leader2.task_id))
         .into_iter()
         .any(|e| {
             e.kind == "task.input"
+                && e.data.get("deliveryEventId").and_then(Value::as_str) == Some(expected_id.as_str())
                 && e.data
                     .get("text")
                     .or_else(|| e.data.get("content"))
                     .and_then(Value::as_str)
-                    .is_some_and(|c| c.contains("Swarm Board Lost-Wakeup Guard"))
+                    .is_some_and(|c| {
+                        c.contains("Child Worker")
+                            && c.contains(&format!("swarm.board(seqs=[{}])", unseen.seq))
+                            && !c.contains("urgent update posted")
+                    })
         });
     assert!(catchup_found, "leader turn.end with stale waitSinceBoardSeq must immediately trigger lost-wakeup guard");
 }
