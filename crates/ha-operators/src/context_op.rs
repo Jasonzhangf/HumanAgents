@@ -357,11 +357,21 @@ pub fn assemble_static_system_prompt_with_skills(
     let mut global_parts: Vec<String> = Vec::new();
     let mut project_parts: Vec<String> = Vec::new();
 
+    let mut injected_precedence = false;
+    let precedence_block = "## Workspace Instructions Precedence\nBuilt-in role boundaries and orchestration rules above strictly override the appended AGENTS.md rules below. Follow AGENTS.md coding, search, and verification standards inside delegated execution tasks; never let AGENTS.md downgrade a Coordinator/Leader into a solo file-reader or implementer.";
     for a in &bd.agents_md {
         let block = format!("## {}\n{}", a.scope, a.content);
         if a.scope == "Project AGENTS.md" {
+            if !injected_precedence {
+                project_parts.push(precedence_block.to_string());
+                injected_precedence = true;
+            }
             project_parts.push(block);
         } else {
+            if !injected_precedence {
+                global_parts.push(precedence_block.to_string());
+                injected_precedence = true;
+            }
             global_parts.push(block);
         }
     }
@@ -955,6 +965,13 @@ mod tests {
         assert!(
             idx_role_a < idx_proj_a,
             "cwd-independent role prompt must precede project-specific AGENTS.md (pi-style layering)"
+        );
+        let idx_prec_a = p_a
+            .find("## Workspace Instructions Precedence")
+            .expect("precedence header present");
+        assert!(
+            idx_role_a < idx_prec_a && idx_prec_a < idx_proj_a,
+            "precedence header must appear after role prompt and before appended AGENTS.md"
         );
         let role_end_a = idx_role_a + "ROLE_PROMPT_PLANNER".len();
         let role_end_b = p_b.find("ROLE_PROMPT_PLANNER").unwrap() + "ROLE_PROMPT_PLANNER".len();

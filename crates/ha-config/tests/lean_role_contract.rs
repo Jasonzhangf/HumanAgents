@@ -71,6 +71,37 @@ fn compiled_roles_route_execution_through_leader_and_workers_with_independent_re
     for clause in ["deliveryVersion", "原会话", "handed_off", "verified_delivered"] {
         assert!(delivery.contains(clause));
     }
+
+    // Rule convergence: built-in rules strictly override AGENTS.md, role_implicit stays compressed,
+    // positive/negative guardrails enforce bounded orientation + Reader/Author/Verifier fan-out,
+    // and internal-tools/implicit no longer claims workspace write authority.
+    let role_implicit_raw = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prompts/items/role_implicit.md"),
+    )
+    .expect("read role_implicit.md");
+    assert!(
+        role_implicit_raw.len() < 4000,
+        "role_implicit.md must stay compressed (<4000 bytes), got {}",
+        role_implicit_raw.len()
+    );
+    for clause in [
+        "strict precedence over any appended Global or Project `AGENTS.md`",
+        "Bounded Orientation Only",
+        "Negative Anti-Patterns (STRICTLY FORBIDDEN)",
+        "NEVER slide from quick orientation into reading multiple source files serially",
+        "Reader slices (Read-Only Parallel Fan-Out)",
+        "Author slices (Same-Worktree Parallel Writes)",
+        "Verifier slices (Independent Review)",
+    ] {
+        assert!(implicit.contains(clause), "missing converged implicit clause: {clause}");
+    }
+    assert!(worker.contains("Reader Mode (Read-Only Slice)") && worker.contains("investigated_only"));
+    assert!(worker.contains("Author Mode (Implementation Slice)") && worker.contains("executed_pending_review"));
+    let implicit_tools_skill = ha_config::builtin_skill_for_role("internal-tools", ConsoleAgentRole::Implicit);
+    assert!(
+        !implicit_tools_skill.contains("工作区读写"),
+        "internal-tools/implicit.md must not claim workspace read/write execution ownership"
+    );
 }
 
 #[test]
