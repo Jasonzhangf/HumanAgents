@@ -37,136 +37,32 @@ import {
 } from '../../operators/op-table.js';
 import {
   applyUiNavTransition,
+  deriveNavLabel,
   resolveProjectCenterTabBar,
   resolveSessionSurface,
   resolveUiViewShell,
-  shouldShowExplicitRootCrumb,
   TOP_DOCK_TAB_TABLE,
 } from '../../operators/ui-route-table.js';
 
 export function currentNavLabel() {
-  if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
-  if (state.viewMode === 'approval-inbox') return '审批收件箱';
-  if (state.viewMode === 'memory-approvals') return '记忆中心';
-  if (state.viewMode === 'history') return '任务历史';
-  const { ws, proj, agent } = findCurrentSelection();
-  if (state.viewMode === 'agent' && (state.activePanel === 'overview' || state.activePanel === 'board' || state.activePanel === 'members' || state.activePanel === 'graph')) {
-    const scopeLabel = state.scopeType === 'global'
-      ? (proj?.name || '全局总控')
-      : (ws?.name || String(proj?.name || '项目').replace(/\s*项目$/, ''));
-    const tabLabels = { overview: 'Overview', board: 'Board', members: 'Members', graph: 'Graph' };
-    return `${scopeLabel} · ${tabLabels[state.activePanel] || state.activePanel}`;
-  }
-  if (state.selectedTaskId) {
-    const t = state.tasks.find((x) => x.taskId === state.selectedTaskId)
-      || state.allTasks.find((x) => x.taskId === state.selectedTaskId);
-    if (t) return `${(t.title || t.taskId).slice(0, 16)}${(t.title || '').length > 16 ? '…' : ''}`;
-  }
-  if (agent) return `${proj?.name ? `${proj.name} / ` : ''}${agent.name}`;
-  if (proj) return proj.name;
-  return 'CEO';
-}
-
-export function pushNavSnapshot() {
-  const snap = {
-    label: currentNavLabel(),
-    activeNodeId: state.activeNodeId || null,
-    viewMode: state.viewMode,
-    scopeType: state.scopeType,
-    projId: state.projId,
-    agentKey: state.agentKey,
-    selectedTaskId: state.selectedTaskId,
-    activePanel: state.activePanel || null,
-    historyScope: state.historyScope,
-  };
-  const last = state.navStack[state.navStack.length - 1];
-  if (
-    last
-    && (last.activeNodeId || null) === snap.activeNodeId
-    && last.viewMode === snap.viewMode
-    && last.agentKey === snap.agentKey
-    && last.selectedTaskId === snap.selectedTaskId
-    && last.projId === snap.projId
-    && last.activePanel === snap.activePanel
-  ) {
-    return;
-  }
-  state.navStack.push(snap);
-  if (state.navStack.length > 24) state.navStack.shift();
+  return deriveNavLabel(state);
 }
 
 export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
+  if (!Array.isArray(state.navStack) || state.navStack.length === 0) return;
   abortInFlightNavigationReads();
-  if (state.navStack.length === 0) {
-    const { proj, agent } = findCurrentSelection();
-    if (state.selectedTaskId) {
-      const cur = (state.allTasks || []).find((t) => t.taskId === state.selectedTaskId)
-        || (state.tasks || []).find((t) => t.taskId === state.selectedTaskId);
-      if (cur?.parentTaskId) {
-        const parent = (state.allTasks || []).find((t) => t.taskId === cur.parentTaskId);
-        if (parent) {
-          applyUiNavTransition(state, 'restore_snapshot', {
-            taskId: parent.taskId,
-            panelKind: null,
-            ...(parent.agentKey ? { agentKey: parent.agentKey } : {}),
-            ...(parent.projectId ? { projId: parent.projectId } : {}),
-            keepRemoteNode: Boolean(state.activeNodeId),
-          });
-          closePanel();
-          void refreshAll();
-          return;
-        }
-      }
-      applyUiNavTransition(state, 'restore_snapshot', {
-        taskId: null,
-        panelKind: null,
-        keepRemoteNode: Boolean(state.activeNodeId),
-      });
-      closePanel();
-      void refreshAll();
-      return;
-    }
-    if (agent?.role === 'implicit' && proj) {
-      const exp = (proj.agents || []).find((a) => a.role === 'explicit' || a.role === 'ceo');
-      if (exp) {
-        applyUiNavTransition(state, 'restore_snapshot', {
-          agentKey: exp.key,
-          taskId: null,
-          panelKind: null,
-          keepRemoteNode: Boolean(state.activeNodeId),
-        });
-        closePanel();
-        void refreshAll();
-        return;
-      }
-    }
-    applyUiNavTransition(state, 'restore_snapshot', {
-      taskId: null,
-      keepRemoteNode: Boolean(state.activeNodeId),
-    });
-    void refreshAll();
-    return;
-  }
-  const idx = typeof targetIndex === 'number'
-    ? Math.max(0, Math.min(targetIndex, state.navStack.length - 1))
-    : state.navStack.length - 1;
-  const snap = state.navStack[idx];
-  state.navStack = state.navStack.slice(0, idx);
-  const nextNodeId = snap.activeNodeId !== undefined ? snap.activeNodeId : (state.activeNodeId || null);
-  if (!nextNodeId && state.activeNodeId) {
+  const prevNodeId = state.activeNodeId || null;
+  applyUiNavTransition(
+    state,
+    'restore_snapshot',
+    typeof targetIndex === 'number' ? { popIndex: targetIndex } : { popTop: true },
+  );
+  if (!state.activeNodeId && prevNodeId) {
     setActiveRouteBaseUrl('');
   }
-  applyUiNavTransition(state, 'restore_snapshot', {
-    nodeId: nextNodeId,
-    viewMode: snap.viewMode || 'agent',
-    scopeType: snap.scopeType || 'workspace',
-    projId: snap.projId,
-    agentKey: snap.agentKey,
-    taskId: snap.selectedTaskId || null,
-    panelKind: snap.activePanel || null,
-    historyScope: snap.historyScope || null,
-  });
-  if (snap.activePanel) {
+  const chatFeedEl = document.getElementById('chat-feed');
+  if (chatFeedEl) delete chatFeedEl.dataset.lastHtml;
+  if (state.activePanel) {
     document.getElementById('side-panel')?.classList.add('hidden');
   } else {
     closePanel();
@@ -175,73 +71,16 @@ export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
 }
 
 export function renderNavBreadcrumbBar() {
-  const { proj, agent } = findCurrentSelection();
-  const isImplicit = agent?.role === 'implicit';
-  if (state.navStack.length === 0 && !state.selectedTaskId && !isImplicit) return '';
-
-  const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo') || null;
-  const allPool = new Map();
-  for (const t of (state.allTasks || [])) if (t?.taskId) allPool.set(t.taskId, t);
-  for (const t of (state.tasks || [])) if (t?.taskId) allPool.set(t.taskId, t);
-
-  const curTask = state.selectedTaskId ? allPool.get(state.selectedTaskId) : null;
-  const ancestors = [];
-  if (curTask) {
-    const seen = new Set([curTask.taskId]);
-    let walk = curTask;
-    while (walk?.parentTaskId && allPool.has(walk.parentTaskId) && !seen.has(walk.parentTaskId)) {
-      const p = allPool.get(walk.parentTaskId);
-      ancestors.unshift(p);
-      seen.add(p.taskId);
-      walk = p;
-    }
-  }
-
+  if (!Array.isArray(state.navStack) || state.navStack.length === 0) return '';
   const prev = state.navStack[state.navStack.length - 1];
-  const fallbackParent = ancestors[ancestors.length - 1] || null;
-  const backLabel = prev
-    ? `← 返回（${prev.label}）`
-    : (fallbackParent
-      ? `← 返回上级（${(fallbackParent.title || fallbackParent.taskId).slice(0, 14)}${(fallbackParent.title || '').length > 14 ? '…' : ''}）`
-      : (state.selectedTaskId
-        ? `← 返回 ${agent?.name || '会话列表'}`
-        : `← 返回 ${explicitSibling?.name || '显式 Agent'}`));
-
-  let crumbsHtml = '';
-  if (state.navStack.length > 0) {
-    crumbsHtml = state.navStack.map((item, idx) =>
-      `<button type="button" class="nav-crumb" data-nav-index="${idx}">${esc(item.label)}</button><span class="nav-sep">›</span>`,
-    ).join('');
-  } else {
-    const parts = [];
-    if (shouldShowExplicitRootCrumb({
-      explicitKey: explicitSibling?.key || '',
-      currentAgentKey: agent?.key || '',
-      currentAgentRole: agent?.role || '',
-      isImplicit,
-      selectedTaskId: state.selectedTaskId,
-      ancestorCount: ancestors.length,
-    })) {
-      parts.push(`<button type="button" class="nav-crumb" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">${esc(explicitSibling.name)}</button>`);
-    }
-    if (agent && state.selectedTaskId && agent.key !== explicitSibling?.key) {
-      parts.push(`<button type="button" class="nav-crumb" data-select-agent="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">${esc(agent.name)}</button>`);
-    }
-    for (const anc of ancestors) {
-      const shortT = (anc.title || anc.taskId).slice(0, 16);
-      parts.push(`<button type="button" class="nav-crumb" data-jump-callchain-task="${esc(anc.taskId)}">${esc(shortT)}${(anc.title || '').length > 16 ? '…' : ''}</button>`);
-    }
-    crumbsHtml = parts.map((p) => `${p}<span class="nav-sep">›</span>`).join('');
-  }
-
-  const exitTaskBtn = state.selectedTaskId && explicitSibling
-    ? `<button type="button" class="subtle-btn nav-home-btn" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">返回入口</button>`
-    : '';
+  const backLabel = `← 返回（${prev.label}）`;
+  const crumbsHtml = state.navStack.map((item, idx) =>
+    `<button type="button" class="nav-crumb" data-nav-index="${idx}">${esc(item.label)}</button><span class="nav-sep">›</span>`,
+  ).join('');
 
   return `<div class="nav-breadcrumb-bar is-sticky">
     <button type="button" class="nav-back-btn" data-nav-back="1">${esc(backLabel)}</button>
     <div class="nav-crumb-trail">${crumbsHtml}<span class="nav-crumb current">${esc(currentNavLabel())}</span></div>
-    ${exitTaskBtn}
   </div>`;
 }
 

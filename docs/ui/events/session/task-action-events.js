@@ -28,8 +28,8 @@ const closeWorkspaceModal = () => {
   }
 };
 const openTaskDetailDrawer = async (...a) => (await loadLazyMod('../../components/task-detail-drawer.js')).openTaskDetailDrawer(...a);
+const closeTaskDetailDrawer = async (...a) => (await loadLazyMod('../../components/task-detail-drawer.js')).closeTaskDetailDrawer(...a);
 const renderDebugPane = async (...a) => (await loadLazyMod('../../views/debug-pane.js')).renderDebugPane(...a);
-import { pushNavSnapshot } from '../../views/session-view.js';
 import { applyUiNavTransition, captureNavGuard, isNavGuardCurrent } from '../../operators/ui-route-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 import { buildPhaseDispatcher, copyTextWithFallback } from '../../operators/dom-action-table.js';
@@ -445,7 +445,6 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   });
 
   function navigateToTaskInAgentView(tid, target) {
-    pushNavSnapshot();
     abortInFlightNavigationReads();
     const nextProjId = target?.projectId || state.projId;
     const nextScope = target?.projectId
@@ -463,6 +462,54 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     void refreshAll();
   }
 
+  function openTaskDrawerWithUnifiedNav(tid, taskObj) {
+    const resolvedTask = taskObj || findTaskById(tid) || { taskId: tid };
+    const resolvedProjId = resolvedTask?.projectId || state.projId || '';
+    const resolvedScope = resolvedProjId
+      ? ((state.globalProjects || []).some((gp) => gp.id === resolvedProjId) ? 'global' : 'workspace')
+      : state.scopeType;
+    void openTaskDetailDrawer(resolvedTask, {
+      projectId: resolvedProjId,
+      openDoc: (docPath, cwd) => void openPanel('doc', { path: docPath, cwd }),
+      openAgentSession: (aKey, taskId) => {
+        void closeTaskDetailDrawer();
+        abortInFlightNavigationReads();
+        const nextTaskId = taskId || null;
+        const nextAgentKey = aKey || resolvedTask?.agentKey || state.agentKey;
+        applyUiNavTransition(state, nextTaskId ? 'enter_implicit_session' : 'drill_agent_session', {
+          agentKey: nextAgentKey,
+          ...(resolvedProjId ? { projId: resolvedProjId, scopeType: resolvedScope } : {}),
+          ...(nextTaskId ? { taskId: nextTaskId } : {}),
+          keepRemoteNode: Boolean(state.activeNodeId),
+          mobilePane: 'session',
+        });
+        const feed = document.getElementById('chat-feed');
+        if (feed) feed.dataset.lastHtml = '';
+        closePanel();
+        void refreshAll();
+      },
+      openScopedBoard: (rootTaskId) => {
+        void closeTaskDetailDrawer();
+        applyUiNavTransition(state, 'switch_center_tab', {
+          panelKind: 'board',
+          rootTaskId: rootTaskId || null,
+          mobilePane: 'center',
+        });
+        void openPanel('board');
+      },
+      openScopedGraph: (rootTaskId) => {
+        void closeTaskDetailDrawer();
+        applyUiNavTransition(state, 'switch_center_tab', {
+          panelKind: 'graph',
+          rootTaskId: rootTaskId || null,
+          mobilePane: 'center',
+        });
+        void openPanel('graph');
+      },
+      refreshCenter: () => refreshAll(),
+    });
+  }
+
   async function runAuditAction(btn, id, apiFn, pendingLabel, errPrefix) {
     if (!id) return;
     btn.disabled = true;
@@ -471,7 +518,6 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     try {
       const created = (await apiFn(id))?.task || null;
       if (created?.taskId) {
-        pushNavSnapshot();
         abortInFlightNavigationReads();
         applyUiNavTransition(state, 'enter_implicit_session', {
           taskId: created.taskId,
@@ -569,7 +615,11 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       e.preventDefault();
       e.stopPropagation();
       const tid = btn.getAttribute('data-open-drawer-task');
-      navigateToTaskInAgentView(tid, findTaskById(tid));
+      if (!tid) return;
+      state.openTopDockTab = null;
+      state.openPillTaskId = null;
+      renderTaskPills();
+      openTaskDrawerWithUnifiedNav(tid, findTaskById(tid));
     }],
   ];
 
@@ -752,11 +802,10 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     ['button[data-jump-callchain-agent]', async (btn) => {
       const targetKey = btn.getAttribute('data-jump-callchain-agent');
       if (!targetKey) return;
-      pushNavSnapshot();
       abortInFlightNavigationReads();
       const pid = targetKey.split(':')[0];
       const isGlobalProj = Boolean(pid && (state.globalProjects || []).some((gp) => gp.id === pid));
-      applyUiNavTransition(state, 'open_agent_session', {
+      applyUiNavTransition(state, 'drill_agent_session', {
         agentKey: targetKey,
         ...(pid ? { projId: pid, scopeType: isGlobalProj ? 'global' : 'workspace' } : {}),
         keepRemoteNode: Boolean(state.activeNodeId),
@@ -835,9 +884,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const taskObj = (state.tasks || []).find((t) => t?.taskId === tid)
         || (state.allTasks || []).find((t) => t?.taskId === tid)
         || { taskId: tid };
-      openTaskDetailDrawer(taskObj, {
-        refreshCenter: typeof ctx?.refreshAll === 'function' ? () => ctx.refreshAll() : null,
-      });
+      openTaskDrawerWithUnifiedNav(tid, taskObj);
     }],
     ['button[data-copy-seq]', async (btn) => {
       const msg = state.messages.find((m) => m.seq === Number(btn.getAttribute('data-copy-seq')));

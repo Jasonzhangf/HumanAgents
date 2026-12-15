@@ -1519,18 +1519,19 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
   const openAgentSession = (agentKey, taskId = null) => {
     const nextAgentKey = agentKey || agent?.key || state.agentKey;
     const nextTaskId = taskId || null;
-    if (nextAgentKey && (nextAgentKey !== state.agentKey || nextTaskId !== state.selectedTaskId)) {
-      applyUiNavTransition(state, nextTaskId ? 'enter_implicit_session' : 'open_agent_session', {
-        agentKey: nextAgentKey,
-        projId: projectId,
-        taskId: nextTaskId,
-        keepRemoteNode: Boolean(state.activeNodeId),
-        mobilePane: 'session',
-      });
-      window.dispatchEvent(new CustomEvent('ha:request-session-refresh', { detail: { agentKey: nextAgentKey, taskId: nextTaskId } }));
-    } else if (state.activePanel) {
-      state.activePanel = null;
-    }
+    if (!nextAgentKey) return;
+    document.getElementById('ha-standalone-task-detail-drawer')?.remove();
+    els.sidePanelEl?.classList.add('hidden');
+    applyUiNavTransition(state, nextTaskId ? 'enter_implicit_session' : 'drill_agent_session', {
+      agentKey: nextAgentKey,
+      projId: projectId,
+      taskId: nextTaskId,
+      keepRemoteNode: Boolean(state.activeNodeId),
+      mobilePane: 'session',
+    });
+    const chatFeedEl = document.getElementById('chat-feed');
+    if (chatFeedEl) delete chatFeedEl.dataset.lastHtml;
+    window.dispatchEvent(new CustomEvent('ha:request-session-refresh', { detail: { agentKey: nextAgentKey, taskId: nextTaskId } }));
     syncSplitShellVisibility(els);
   };
 

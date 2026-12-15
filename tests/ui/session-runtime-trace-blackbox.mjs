@@ -252,30 +252,32 @@ try {
     assert.match(scenarioB.liveZoneHeadText, /排队待执行/, 'Scenario B: paused delegated child in .live-zone must say 排队待执行, not 正在运行');
   }
 
-  // Scenario C: Focused Task view + Trace Panel on the `waiting` + `runtimeStatus: "idle"` task
+  // Scenario C: Top Dock 任务 row opens TaskDetailDrawer (keeping Main Session pure!), and Trace Panel shows `released` state
   await page.locator('.top-dock-btn[data-top-dock-toggle="tasks"]').click();
   await page.locator(`.top-dock-popover[data-top-dock-popover="tasks"] .pill-task-row[data-open-drawer-task="${scenarioBSetup.tid}"]`).click();
-  await page.locator(`#focused-task-journal-stream[data-journal-task="${scenarioBSetup.tid}"]`).waitFor({ timeout: 8000 });
+  await page.locator(`#ha-standalone-task-detail-drawer .pc-task-detail-drawer[data-drawer-task-id="${scenarioBSetup.tid}"]`).waitFor({ timeout: 8000 });
+
+  // Clicking 任务 row kept Explicit Main Session untouched (top-dock-bar remains, zero breadcrumb bar)
+  const drawerPurityCheck = await page.evaluate(() => ({
+    hasBreadcrumb: Boolean(document.querySelector('#chat-feed .nav-breadcrumb-bar')),
+    hasTopDockBar: Boolean(document.querySelector('#task-pill-bar .top-dock-bar')),
+  }));
+  assert.equal(drawerPurityCheck.hasBreadcrumb, false, 'opening TaskDetailDrawer from Top Dock must keep Main Session clean');
+  assert.equal(drawerPurityCheck.hasTopDockBar, true, 'Main Session must retain Top Dock bar');
+
+  // Clicking "查看会话 →" on explicit task inside drawer keeps Main Session pure and pushes 0 self-loop navStack
+  await page.locator(`#ha-standalone-task-detail-drawer [data-drawer-open-session="${scenarioBSetup.tid}"]`).click();
   await page.waitForTimeout(250);
+  const explicitDrillCheck = await page.evaluate(() => ({
+    overlayGone: !document.getElementById('ha-standalone-task-detail-drawer'),
+    hasTopDockBar: Boolean(document.querySelector('#task-pill-bar .top-dock-bar')),
+    hasBreadcrumb: Boolean(document.querySelector('#chat-feed .nav-breadcrumb-bar')),
+  }));
+  assert.equal(explicitDrillCheck.overlayGone, true, '查看会话 must close TaskDetailDrawer overlay');
+  assert.equal(explicitDrillCheck.hasTopDockBar, true, 'drilling to explicit task must stay in pure Main Session');
+  assert.equal(explicitDrillCheck.hasBreadcrumb, false, 'drilling from explicit main session to explicit task must not push self-loop breadcrumb');
 
-  const focusedReleasedCheck = await page.evaluate(() => {
-    const js = document.getElementById('focused-task-journal-stream');
-    return {
-      streamState: js?.getAttribute('data-stream-state') || '',
-      pulseDots: js?.querySelectorAll('.pulse-dot').length || 0,
-      liveTimers: document.querySelectorAll('#agent-session .live-timer, #agent-session .live-activity-timer').length,
-      titleText: js?.querySelector('.live-stream-title')?.textContent || '',
-      metaText: js?.querySelector('.live-stream-meta')?.textContent || '',
-    };
-  });
-  assert.equal(focusedReleasedCheck.streamState, 'released', 'Scenario C focused view must classify idle waiting task as released');
-  assert.equal(focusedReleasedCheck.pulseDots, 0, 'Scenario C focused journal stream must have zero .pulse-dot');
-  assert.equal(focusedReleasedCheck.liveTimers, 0, 'Scenario C focused session must have zero ticking timers');
-  assert.match(focusedReleasedCheck.titleText, /执行过程（已停止 · 运行时已释放）/);
-  assert.match(focusedReleasedCheck.metaText, /止于 /);
-  assert.ok(!focusedReleasedCheck.metaText.includes('实时'));
-  assert.ok(!focusedReleasedCheck.metaText.includes('前'));
-
+  // Open Trace panel directly and verify released state
   await page.evaluate((tid) => {
     const btn = document.createElement('button');
     btn.setAttribute('data-trace-task', tid);
@@ -338,7 +340,62 @@ try {
   assert.equal(scenarioD.pulseDots, 0);
   assert.match(scenarioD.titleText, /执行过程（已收拢）/);
 
-  console.log('PASS: session-runtime-trace-blackbox (Scenarios A–D verified in real Chromium against humanagent-rs)');
+  // Scenario E: Unified Session Route Table & Category Purity in Real Browser
+  // 1) Click 隐式 Agent directly in sidebar -> ZERO breadcrumb bar, ZERO ← 返回显式 Agent
+  const implicitKey = `${scenarioBSetup.projId}:implicit`;
+  const implicitRowBtn = page.locator(`button.agent-row[data-select-agent="${implicitKey}"]`);
+  await implicitRowBtn.waitFor({ timeout: 8000 });
+  await implicitRowBtn.click();
+  await page.waitForTimeout(300);
+  const directImplicitCheck = await page.evaluate(() => ({
+    hasBreadcrumb: Boolean(document.querySelector('#chat-feed .nav-breadcrumb-bar')),
+    hasReturnExplicitBtn: (document.getElementById('chat-feed')?.textContent || '').includes('← 返回显式 Agent'),
+    siblingButtons: [...document.querySelectorAll('#chat-feed .implicit-rt-bar button[data-switch-sibling-task]')].length,
+  }));
+  assert.equal(directImplicitCheck.hasBreadcrumb, false, 'Scenario E1: direct sidebar click on implicit agent must NOT show fake breadcrumb bar');
+  assert.equal(directImplicitCheck.hasReturnExplicitBtn, false, 'Scenario E1: implicit view must NOT render ← 返回显式 Agent button');
+  assert.ok(directImplicitCheck.siblingButtons >= 1, 'Scenario E1: implicit view must use data-switch-sibling-task buttons');
+
+  // Switch sibling task -> still ZERO breadcrumb bar
+  await page.locator('#chat-feed .implicit-rt-bar button[data-switch-sibling-task]').first().click();
+  await page.waitForTimeout(200);
+  assert.equal(
+    await page.evaluate(() => Boolean(document.querySelector('#chat-feed .nav-breadcrumb-bar'))),
+    false,
+    'Scenario E1: switching sibling task must NOT push breadcrumb bar',
+  );
+
+  // 2) Open Board -> open implicit child task in TaskDetailDrawer -> "查看会话 →" -> 1-step back to Board
+  await page.locator('button.tool-tab[data-panel="board"]').click();
+  await page.locator('#agent-tab-panel:not(.hidden)').waitFor({ timeout: 8000 });
+  await page.locator('.pc-kanban-card[data-board-open-task], tr.pc-list-row[data-board-open-task]').first().waitFor({ timeout: 8000 });
+  const implicitBoardCard = page.locator('[data-board-open-task]', { hasText: '隐式执行子任务' }).first();
+  await implicitBoardCard.click();
+  await page.locator('#side-panel:not(.hidden) .pc-task-detail-drawer').waitFor({ timeout: 8000 });
+  await page.locator('#side-panel [data-drawer-open-session]').click();
+  await page.locator('#agent-session:not(.hidden)').waitFor({ timeout: 8000 });
+  await page.waitForTimeout(250);
+
+  const boardDrillCheck = await page.evaluate(() => ({
+    backText: document.querySelector('#chat-feed .nav-back-btn')?.textContent || '',
+    crumbCount: document.querySelectorAll('#chat-feed .nav-crumb-trail .nav-crumb').length,
+  }));
+  assert.match(boardDrillCheck.backText, /任务板/, 'Scenario E2: drilling from Board must show ← 返回（... · 任务板）');
+  assert.equal(boardDrillCheck.crumbCount, 2, 'Scenario E2: breadcrumb must have exactly [Board, CurrentTask]');
+
+  // Click Back -> returns directly to Board with 0 remaining breadcrumbs!
+  await page.locator('#chat-feed .nav-back-btn').click();
+  await page.locator('#agent-tab-panel:not(.hidden)').waitFor({ timeout: 8000 });
+  const backToBoardCheck = await page.evaluate(() => ({
+    panelHidden: document.getElementById('agent-tab-panel')?.classList.contains('hidden'),
+    sessionHidden: document.getElementById('agent-session')?.classList.contains('hidden'),
+    activeBoardTab: document.querySelector('button.tool-tab[data-panel="board"]')?.classList.contains('active'),
+  }));
+  assert.equal(backToBoardCheck.panelHidden, false, 'Scenario E2: Back must restore Board panel');
+  assert.equal(backToBoardCheck.sessionHidden, true, 'Scenario E2: Back must hide Session pane');
+  assert.equal(backToBoardCheck.activeBoardTab, true, 'Scenario E2: Board tab must be active after returning');
+
+  console.log('PASS: session-runtime-trace-blackbox (Scenarios A–E verified in real Chromium against humanagent-rs)');
 } finally {
   if (browser) await browser.close();
   if (server.exitCode === null && server.signalCode === null) {

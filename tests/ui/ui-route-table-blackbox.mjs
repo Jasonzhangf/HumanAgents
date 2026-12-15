@@ -261,8 +261,14 @@ assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).
 assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showTopDockBar, true);
 assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showOnlyDelegatedInLiveZone, false);
 assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showOnlyDelegatedInLiveZone, false);
+assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showDelegatedTasksInLiveZone, false);
+assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showDelegatedTasksInLiveZone, false);
 assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: false }).showBoardJumpBar, true);
-assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: true }).showTaskCardsInTimeline, true);
+assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: false }).showTopTaskPillBar, false);
+assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: true }).showTaskCardsInTimeline, false, 'main CEO session must stay pure even if hasFocusedTask is passed');
+assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: true }).showTaskCardsInTimeline, false, 'main Explicit session must stay pure even if hasFocusedTask is passed');
+assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: true }).showTaskCardsInTimeline, true);
+assert.equal(resolveSessionSurface({ agentRole: 'implicit', hasFocusedTask: true }).showTopTaskPillBar, false);
 
 assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 1, isNarrow: true }), true);
 assert.equal(resolveLiveZoneDefaultOpen({ waitingCount: 0, isNarrow: true }), false);
@@ -407,7 +413,91 @@ for (const method of [
 console.log('PASS: dom-action-table + declarative apiClient table assertions');
 
 // Table 6: Slow-Network Cross-Project Isolation, ABA Epoch Fencing, Evicted Task Tracking & SSE Route Hydration
-assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 13, 'all 13 navigation actions must be table-driven');
+assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 16, 'all 16 navigation actions must be table-driven');
+for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
+  assert.ok(rule.category, `UI_NAV_ACTION_TABLE.${actionId} must declare category`);
+  assert.ok(['clear', 'push', 'preserve', 'pop'].includes(rule.navStackPolicy), `UI_NAV_ACTION_TABLE.${actionId} invalid navStackPolicy: ${rule.navStackPolicy}`);
+}
+
+// Unified navStackPolicy + Main Session Purity + Static Zero-Bypass Gates
+{
+  const here = dirname(fileURLToPath(import.meta.url));
+  for (const rel of [
+    '../../docs/ui/events/sidebar-events.js',
+    '../../docs/ui/events/session/task-action-events.js',
+    '../../docs/ui/views/inspector-panels.js',
+  ]) {
+    const src = readFileSync(join(here, rel), 'utf8');
+    assert.equal(src.includes('pushNavSnapshot('), false, `${rel} must not call pushNavSnapshot() outside ui-route-table.js`);
+    assert.equal(/\.navStack\s*=/.test(src), false, `${rel} must not mutate state.navStack directly`);
+  }
+
+  const navSt = {
+    viewMode: 'agent',
+    activePanel: 'board',
+    scopeType: 'workspace',
+    projId: 'proj-a',
+    agentKey: 'proj-a:explicit',
+    selectedTaskId: null,
+    navStack: [],
+    workspaces: [{ id: 'w1', name: 'ProjectA', projects: [{ id: 'proj-a', name: 'ProjectA', agents: [{ key: 'proj-a:explicit', name: '显式 Agent', role: 'explicit' }, { key: 'proj-a:implicit', name: '隐式 Agent', role: 'implicit' }] }] }],
+    globalProjects: [],
+    allTasks: [
+      { taskId: 't-imp-a', title: 'Impl Task A', projectId: 'proj-a', agentKey: 'proj-a:implicit', status: 'running' },
+      { taskId: 't-sub-b', title: 'Subworker B', projectId: 'proj-a', agentKey: 'proj-a:implicit', status: 'running' },
+      { taskId: 't-exp-1', title: 'Explicit Task 1', projectId: 'proj-a', agentKey: 'proj-a:explicit', status: 'waiting' },
+    ],
+    tasks: [],
+    expandedProjIds: new Set(),
+  };
+
+  // Board -> drill into implicit worker -> pop returns directly to Board with navStack=[]
+  applyUiNavTransition(navSt, 'enter_implicit_session', { agentKey: 'proj-a:implicit', projId: 'proj-a', taskId: 't-imp-a' });
+  assert.equal(navSt.activePanel, null);
+  assert.equal(navSt.selectedTaskId, 't-imp-a');
+  assert.equal(navSt.navStack.length, 1);
+  assert.equal(navSt.navStack[0].activePanel, 'board');
+  assert.match(navSt.navStack[0].label, /Board/);
+
+  applyUiNavTransition(navSt, 'restore_snapshot', { popTop: true });
+  assert.equal(navSt.activePanel, 'board', 'popping back from implicit session must restore Board');
+  assert.equal(navSt.navStack.length, 0);
+
+  // Explicit Session -> Implicit A -> Subworker B -> pop -> Implicit A -> pop -> Explicit Session
+  applyUiNavTransition(navSt, 'select_agent', { agentKey: 'proj-a:explicit', projId: 'proj-a' });
+  assert.equal(navSt.navStack.length, 0);
+  applyUiNavTransition(navSt, 'enter_implicit_session', { agentKey: 'proj-a:implicit', projId: 'proj-a', taskId: 't-imp-a' });
+  assert.equal(navSt.navStack.length, 1);
+  assert.equal(navSt.navStack[0].agentKey, 'proj-a:explicit');
+  applyUiNavTransition(navSt, 'enter_implicit_session', { agentKey: 'proj-a:implicit', projId: 'proj-a', taskId: 't-sub-b' });
+  assert.equal(navSt.navStack.length, 2);
+  assert.equal(navSt.navStack[1].selectedTaskId, 't-imp-a');
+
+  // Sibling task switch in implicit preserves navStack without pushing
+  applyUiNavTransition(navSt, 'switch_sibling_task', { agentKey: 'proj-a:implicit', projId: 'proj-a', taskId: 't-imp-a' });
+  assert.equal(navSt.selectedTaskId, 't-imp-a');
+  assert.equal(navSt.navStack.length, 2, 'switch_sibling_task must preserve navStack without pushing');
+
+  applyUiNavTransition(navSt, 'restore_snapshot', { popTop: true });
+  assert.equal(navSt.selectedTaskId, 't-imp-a');
+  assert.equal(navSt.navStack.length, 1);
+  applyUiNavTransition(navSt, 'restore_snapshot', { popTop: true });
+  assert.equal(navSt.agentKey, 'proj-a:explicit');
+  assert.equal(navSt.selectedTaskId, null);
+  assert.equal(navSt.navStack.length, 0);
+
+  // Direct sidebar entry ALWAYS clears navStack
+  applyUiNavTransition(navSt, 'enter_implicit_session', { agentKey: 'proj-a:implicit', projId: 'proj-a', taskId: 't-imp-a' });
+  assert.equal(navSt.navStack.length, 1);
+  applyUiNavTransition(navSt, 'select_sidebar_task', { agentKey: 'proj-a:implicit', projId: 'proj-a', taskId: 't-sub-b' });
+  assert.equal(navSt.navStack.length, 0, 'sidebar task entry must clear navStack');
+  assert.equal(navSt.selectedTaskId, 't-sub-b');
+
+  // Main Session Purity: targeting explicit or ceo ALWAYS clears selectedTaskId in Session view
+  applyUiNavTransition(navSt, 'enter_implicit_session', { agentKey: 'proj-a:explicit', projId: 'proj-a', taskId: 't-exp-1' });
+  assert.equal(navSt.agentKey, 'proj-a:explicit');
+  assert.equal(navSt.selectedTaskId, null, 'explicit main session must never bind selectedTaskId');
+}
 {
   const tasksById = new Map([
     ['ta-1', { taskId: 'ta-1', projectId: 'proj-a', agentKey: 'proj-a:explicit', status: 'running' }],

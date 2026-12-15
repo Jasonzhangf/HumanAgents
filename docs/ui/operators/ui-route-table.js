@@ -76,12 +76,127 @@ export const OVERVIEW_VIEW_MODES = Object.freeze([
   'project',
 ]);
 
+export function resolveAgentRoleFromKey(agentKey) {
+  const s = String(agentKey || '').trim();
+  const idx = s.lastIndexOf(':');
+  return idx >= 0 ? s.slice(idx + 1).toLowerCase() : '';
+}
+
+export function isUserFacingMainSessionRole(role) {
+  const key = String(role || '').trim().toLowerCase();
+  return Boolean(key && UI_AGENT_ROLE_SURFACE_TABLE[key]?.userFacingSession);
+}
+
+function findSelectionFromState(stateObj) {
+  if (!stateObj || typeof stateObj !== 'object') return { ws: null, proj: null, agent: null };
+  const gpList = Array.isArray(stateObj.globalProjects) ? stateObj.globalProjects : [];
+  const wsList = Array.isArray(stateObj.workspaces) ? stateObj.workspaces : [];
+  let ws = null;
+  let proj = null;
+  if (stateObj.projId) {
+    proj = gpList.find((p) => p?.id === stateObj.projId) || null;
+    if (!proj) {
+      for (const w of wsList) {
+        const hit = (w?.projects || []).find((p) => p?.id === stateObj.projId);
+        if (hit) {
+          ws = w;
+          proj = hit;
+          break;
+        }
+      }
+    }
+  }
+  let agent = proj?.agents?.find((a) => a?.key === stateObj.agentKey) || null;
+  if (!agent && stateObj.agentKey) {
+    for (const gp of gpList) {
+      const hit = (gp?.agents || []).find((a) => a?.key === stateObj.agentKey);
+      if (hit) {
+        if (!proj) proj = gp;
+        agent = hit;
+        break;
+      }
+    }
+    if (!agent) {
+      for (const w of wsList) {
+        for (const p of w?.projects || []) {
+          const hit = (p?.agents || []).find((a) => a?.key === stateObj.agentKey);
+          if (hit) {
+            if (!ws) ws = w;
+            if (!proj) proj = p;
+            agent = hit;
+            break;
+          }
+        }
+        if (agent) break;
+      }
+    }
+  }
+  return { ws, proj, agent };
+}
+
+export function deriveNavLabel(stateObj) {
+  if (!stateObj || typeof stateObj !== 'object') return 'CEO';
+  if (stateObj.viewMode === 'global-dashboard') return '全局 Dashboard';
+  if (stateObj.viewMode === 'approval-inbox') return '审批收件箱';
+  if (stateObj.viewMode === 'memory-approvals') return '记忆中心';
+  if (stateObj.viewMode === 'history') return '任务历史';
+  const { ws, proj, agent } = findSelectionFromState(stateObj);
+  if (stateObj.viewMode === 'agent' && stateObj.activePanel && TAB_PANEL_KIND_SET.has(stateObj.activePanel)) {
+    const scopeLabel = stateObj.scopeType === 'global'
+      ? (proj?.name || '全局总控')
+      : (ws?.name || String(proj?.name || '项目').replace(/\s*项目$/, ''));
+    const tabRow = getProjectCenterTabs().find((t) => t.id === stateObj.activePanel);
+    return `${scopeLabel} · ${tabRow?.label || stateObj.activePanel}`;
+  }
+  if (stateObj.selectedTaskId) {
+    const t = (stateObj.tasks || []).find((x) => x?.taskId === stateObj.selectedTaskId)
+      || (stateObj.allTasks || []).find((x) => x?.taskId === stateObj.selectedTaskId);
+    if (t) return `${(t.title || t.taskId).slice(0, 16)}${(t.title || '').length > 16 ? '…' : ''}`;
+    return String(stateObj.selectedTaskId).slice(0, 16);
+  }
+  if (agent) return `${proj?.name ? `${proj.name} / ` : ''}${agent.name}`;
+  const role = resolveAgentRoleFromKey(stateObj.agentKey);
+  if (role === 'explicit') return `${proj?.name ? `${proj.name} / ` : ''}显式 Agent`;
+  if (role === 'implicit') return `${proj?.name ? `${proj.name} / ` : ''}隐式 Agent`;
+  if (role === 'ceo') return 'CEO';
+  if (proj) return proj.name;
+  return 'CEO';
+}
+
+export function captureNavSnapshotFromState(stateObj, labelOverride = '') {
+  return {
+    label: String(labelOverride || '').trim() || deriveNavLabel(stateObj),
+    activeNodeId: stateObj?.activeNodeId || null,
+    viewMode: stateObj?.viewMode || 'agent',
+    scopeType: stateObj?.scopeType || 'workspace',
+    projId: stateObj?.projId || null,
+    agentKey: stateObj?.agentKey || null,
+    selectedTaskId: stateObj?.selectedTaskId || null,
+    activePanel: stateObj?.activePanel || null,
+    historyScope: stateObj?.historyScope || null,
+  };
+}
+
+export function isSameNavSnapshot(a, b) {
+  if (!a || !b) return false;
+  return (a.activeNodeId || null) === (b.activeNodeId || null)
+    && (a.viewMode || 'agent') === (b.viewMode || 'agent')
+    && (a.scopeType || 'workspace') === (b.scopeType || 'workspace')
+    && (a.projId || null) === (b.projId || null)
+    && (a.agentKey || null) === (b.agentKey || null)
+    && (a.selectedTaskId || null) === (b.selectedTaskId || null)
+    && (a.activePanel || null) === (b.activePanel || null)
+    && JSON.stringify(a.historyScope || null) === JSON.stringify(b.historyScope || null);
+}
+
 /**
  * @table:ui object=UiNavAction module=ui_route_table
  * Declarative navigation transition table: every UI entry point dispatches through one row here.
  */
 export const UI_NAV_ACTION_TABLE = Object.freeze({
   select_agent: Object.freeze({
+    category: 'direct_session',
+    navStackPolicy: 'clear',
     viewMode: 'agent',
     clearPanel: true,
     clearHistoryScope: true,
@@ -90,7 +205,20 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     resetDebugSelection: true,
     clearRemoteNode: true,
   }),
+  select_sidebar_task: Object.freeze({
+    category: 'direct_session',
+    navStackPolicy: 'clear',
+    viewMode: 'agent',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: true,
+    stickBottom: true,
+    resetDebugSelection: true,
+    clearRemoteNode: false,
+  }),
   select_project: Object.freeze({
+    category: 'project_center',
+    navStackPolicy: 'clear',
     viewMode: 'agent',
     clearPanel: false,
     defaultPanel: 'overview',
@@ -103,6 +231,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     mobilePane: 'center',
   }),
   select_remote_project: Object.freeze({
+    category: 'project_center',
+    navStackPolicy: 'clear',
     viewMode: 'agent',
     clearPanel: false,
     defaultPanel: 'overview',
@@ -115,6 +245,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     mobilePane: 'center',
   }),
   select_remote_agent: Object.freeze({
+    category: 'direct_session',
+    navStackPolicy: 'clear',
     viewMode: 'agent',
     clearPanel: true,
     clearHistoryScope: true,
@@ -124,6 +256,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     clearRemoteNode: false,
   }),
   jump_remote_task: Object.freeze({
+    category: 'direct_session',
+    navStackPolicy: 'clear',
     viewMode: 'agent',
     clearPanel: true,
     clearHistoryScope: true,
@@ -133,6 +267,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     clearRemoteNode: false,
   }),
   reset_daemon_node: Object.freeze({
+    category: 'direct_session',
+    navStackPolicy: 'clear',
     viewMode: 'agent',
     clearPanel: true,
     clearHistoryScope: true,
@@ -142,7 +278,19 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     clearRemoteNode: true,
     resetSelection: true,
   }),
+  switch_overview: Object.freeze({
+    category: 'global_overview',
+    navStackPolicy: 'clear',
+    viewMode: null,
+    clearPanel: true,
+    clearHistoryScope: false,
+    keepSelectedTask: false,
+    stickBottom: false,
+    resetDebugSelection: false,
+  }),
   enter_implicit_session: Object.freeze({
+    category: 'drill_session',
+    navStackPolicy: 'push',
     viewMode: 'agent',
     clearPanel: true,
     clearHistoryScope: true,
@@ -150,7 +298,9 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     stickBottom: true,
     resetDebugSelection: true,
   }),
-  open_agent_session: Object.freeze({
+  drill_agent_session: Object.freeze({
+    category: 'drill_session',
+    navStackPolicy: 'push',
     viewMode: 'agent',
     clearPanel: true,
     clearHistoryScope: true,
@@ -159,6 +309,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     resetDebugSelection: true,
   }),
   open_task_tree: Object.freeze({
+    category: 'drill_task_tree',
+    navStackPolicy: 'push',
     viewMode: 'task',
     clearPanel: true,
     clearHistoryScope: true,
@@ -166,7 +318,29 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     stickBottom: false,
     resetDebugSelection: false,
   }),
+  switch_sibling_task: Object.freeze({
+    category: 'in_session_switch',
+    navStackPolicy: 'preserve',
+    viewMode: 'agent',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: true,
+    stickBottom: true,
+    resetDebugSelection: true,
+  }),
+  open_agent_session: Object.freeze({
+    category: 'session_tab',
+    navStackPolicy: 'preserve',
+    viewMode: 'agent',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: false,
+    stickBottom: true,
+    resetDebugSelection: true,
+  }),
   open_panel: Object.freeze({
+    category: 'project_center',
+    navStackPolicy: 'preserve',
     viewMode: 'agent',
     clearPanel: false,
     clearHistoryScope: true,
@@ -176,6 +350,8 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     mobilePane: 'center',
   }),
   switch_center_tab: Object.freeze({
+    category: 'project_center',
+    navStackPolicy: 'preserve',
     viewMode: 'agent',
     clearPanel: false,
     clearHistoryScope: false,
@@ -185,15 +361,9 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     preserveNavEpoch: true,
     mobilePane: 'center',
   }),
-  switch_overview: Object.freeze({
-    viewMode: null,
-    clearPanel: true,
-    clearHistoryScope: false,
-    keepSelectedTask: false,
-    stickBottom: false,
-    resetDebugSelection: false,
-  }),
   restore_snapshot: Object.freeze({
+    category: 'nav_return',
+    navStackPolicy: 'pop',
     viewMode: null,
     clearPanel: false,
     clearHistoryScope: false,
@@ -211,6 +381,41 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
   const rule = UI_NAV_ACTION_TABLE[actionId];
   if (!rule || !stateObj) return false;
 
+  const originSnap = rule.navStackPolicy === 'push'
+    ? captureNavSnapshotFromState(stateObj, payload.originLabel)
+    : null;
+
+  let poppedSnap = null;
+  if (
+    rule.navStackPolicy === 'pop'
+    && Array.isArray(stateObj.navStack)
+    && stateObj.navStack.length > 0
+    && (payload.popTop === true || typeof payload.popIndex === 'number')
+  ) {
+    const idx = typeof payload.popIndex === 'number'
+      ? Math.max(0, Math.min(payload.popIndex, stateObj.navStack.length - 1))
+      : stateObj.navStack.length - 1;
+    poppedSnap = stateObj.navStack[idx];
+    stateObj.navStack = stateObj.navStack.slice(0, idx);
+  }
+
+  const effectivePayload = poppedSnap
+    ? {
+        nodeId: payload.nodeId !== undefined ? payload.nodeId : (poppedSnap.activeNodeId ?? null),
+        viewMode: payload.viewMode !== undefined ? payload.viewMode : (poppedSnap.viewMode || 'agent'),
+        scopeType: payload.scopeType !== undefined ? payload.scopeType : (poppedSnap.scopeType || 'workspace'),
+        projId: payload.projId !== undefined ? payload.projId : poppedSnap.projId,
+        agentKey: payload.agentKey !== undefined ? payload.agentKey : poppedSnap.agentKey,
+        taskId: payload.taskId !== undefined ? payload.taskId : (poppedSnap.selectedTaskId || null),
+        panelKind: payload.panelKind !== undefined ? payload.panelKind : (poppedSnap.activePanel || null),
+        historyScope: payload.historyScope !== undefined ? payload.historyScope : (poppedSnap.historyScope || null),
+        keepRemoteNode: payload.keepRemoteNode,
+        rootTaskId: payload.rootTaskId,
+        mobilePane: payload.mobilePane,
+        memoryApprovalProjId: payload.memoryApprovalProjId,
+      }
+    : payload;
+
   const prevNodeId = stateObj.activeNodeId || null;
   const prevAgentKey = stateObj.agentKey || null;
   const prevProjId = stateObj.projId || null;
@@ -221,9 +426,9 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     stateObj.panelEpoch = Number(stateObj.panelEpoch || 0) + 1;
   }
 
-  if (payload.nodeId !== undefined) {
-    stateObj.activeNodeId = payload.nodeId || null;
-  } else if (rule.clearRemoteNode && !payload.keepRemoteNode) {
+  if (effectivePayload.nodeId !== undefined) {
+    stateObj.activeNodeId = effectivePayload.nodeId || null;
+  } else if (rule.clearRemoteNode && !effectivePayload.keepRemoteNode) {
     stateObj.activeNodeId = null;
   }
 
@@ -233,27 +438,31 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     stateObj.navStack = [];
   }
 
-  const nextViewMode = payload.viewMode || rule.viewMode;
+  if (rule.navStackPolicy === 'clear') {
+    stateObj.navStack = [];
+  }
+
+  const nextViewMode = effectivePayload.viewMode || rule.viewMode;
   if (nextViewMode) stateObj.viewMode = nextViewMode;
 
   if (rule.clearPanel) {
     stateObj.activePanel = null;
     if ('projectCenterExpanded' in stateObj) stateObj.projectCenterExpanded = false;
     if ('mobileActivePane' in stateObj) stateObj.mobileActivePane = 'session';
-  } else if (payload.panelKind !== undefined) {
-    stateObj.activePanel = payload.panelKind || null;
+  } else if (effectivePayload.panelKind !== undefined) {
+    stateObj.activePanel = effectivePayload.panelKind || null;
   } else if (rule.defaultPanel) {
     stateObj.activePanel = rule.defaultPanel;
   }
 
-  if (payload.rootTaskId !== undefined) {
-    stateObj.projectCenterRootTaskId = payload.rootTaskId || null;
+  if (effectivePayload.rootTaskId !== undefined) {
+    stateObj.projectCenterRootTaskId = effectivePayload.rootTaskId || null;
   } else if (rule.resetCenterScope) {
     stateObj.projectCenterRootTaskId = null;
     if ('projectCenterExpanded' in stateObj) stateObj.projectCenterExpanded = false;
   }
-  if (payload.mobilePane !== undefined) {
-    stateObj.mobileActivePane = payload.mobilePane;
+  if (effectivePayload.mobilePane !== undefined) {
+    stateObj.mobileActivePane = effectivePayload.mobilePane;
   } else if (rule.mobilePane && 'mobileActivePane' in stateObj) {
     stateObj.mobileActivePane = rule.mobilePane;
   }
@@ -261,13 +470,13 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     stateObj.mobileMoreMenuOpen = false;
   }
 
-  if (payload.historyScope !== undefined) {
-    stateObj.historyScope = payload.historyScope;
+  if (effectivePayload.historyScope !== undefined) {
+    stateObj.historyScope = effectivePayload.historyScope;
   } else if (rule.clearHistoryScope) {
     stateObj.historyScope = null;
   }
-  if (payload.memoryApprovalProjId !== undefined) {
-    stateObj.memoryApprovalProjId = payload.memoryApprovalProjId;
+  if (effectivePayload.memoryApprovalProjId !== undefined) {
+    stateObj.memoryApprovalProjId = effectivePayload.memoryApprovalProjId;
   }
 
   if (rule.stickBottom) {
@@ -276,20 +485,30 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     stateObj.debugStickToBottom = true;
   }
 
-  if (payload.agentKey !== undefined && !rule.resetSelection) {
-    stateObj.agentKey = payload.agentKey;
+  if (effectivePayload.agentKey !== undefined && !rule.resetSelection) {
+    stateObj.agentKey = effectivePayload.agentKey;
   }
-  if (payload.projId !== undefined && !rule.resetSelection) {
-    stateObj.projId = payload.projId;
-    if (payload.projId && stateObj.expandedProjIds && typeof stateObj.expandedProjIds.add === 'function') {
-      stateObj.expandedProjIds.add(payload.projId);
+  if (effectivePayload.projId !== undefined && !rule.resetSelection) {
+    stateObj.projId = effectivePayload.projId;
+    if (effectivePayload.projId && stateObj.expandedProjIds && typeof stateObj.expandedProjIds.add === 'function') {
+      stateObj.expandedProjIds.add(effectivePayload.projId);
     }
   }
-  if (payload.scopeType) stateObj.scopeType = payload.scopeType;
+  if (effectivePayload.scopeType) stateObj.scopeType = effectivePayload.scopeType;
 
   if (rule.keepSelectedTask) {
-    if (payload.taskId !== undefined) stateObj.selectedTaskId = payload.taskId || null;
+    if (effectivePayload.taskId !== undefined) stateObj.selectedTaskId = effectivePayload.taskId || null;
   } else {
+    stateObj.selectedTaskId = null;
+  }
+
+  // Strict Main Session Purity: user-facing main sessions (explicit / ceo) in Session view
+  // ALWAYS render their own session conversation, NEVER hijacked into a focused task card view.
+  if (
+    stateObj.viewMode === 'agent'
+    && !stateObj.activePanel
+    && isUserFacingMainSessionRole(resolveAgentRoleFromKey(stateObj.agentKey))
+  ) {
     stateObj.selectedTaskId = null;
   }
 
@@ -347,7 +566,7 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     }
     if (projChanged) {
       stateObj.activeDesignId = null;
-      if ('projectCenterRootTaskId' in stateObj && payload.rootTaskId === undefined) {
+      if ('projectCenterRootTaskId' in stateObj && effectivePayload.rootTaskId === undefined) {
         stateObj.projectCenterRootTaskId = null;
       }
       if (stateObj.selectedBugIds instanceof Set) stateObj.selectedBugIds.clear();
@@ -362,6 +581,16 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
       stateObj.tasks = knownAll.length > 0
         ? deriveScopedTasks(knownAll, stateObj.agentKey, stateObj.projId)
         : [];
+    }
+  }
+
+  if (rule.navStackPolicy === 'push' && originSnap) {
+    if (!Array.isArray(stateObj.navStack)) stateObj.navStack = [];
+    const afterSnap = captureNavSnapshotFromState(stateObj);
+    const last = stateObj.navStack[stateObj.navStack.length - 1];
+    if (!isSameNavSnapshot(originSnap, afterSnap) && (!last || !isSameNavSnapshot(last, originSnap))) {
+      stateObj.navStack.push(originSnap);
+      if (stateObj.navStack.length > 24) stateObj.navStack.shift();
     }
   }
 
@@ -638,6 +867,7 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: true,
+    showDelegatedTasksInLiveZone: false,
     showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: true,
     allowEnterOwnRootTask: false,
@@ -650,25 +880,27 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: true,
     showRunningTaskCardsInLiveZone: false,
+    showDelegatedTasksInLiveZone: false,
     showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: false,
     allowEnterOwnRootTask: true,
     showHumanApprovalCards: true,
     showBoardJumpBar: false,
     showTopDockBar: false,
-    showTopTaskPillBar: true,
+    showTopTaskPillBar: false,
   }),
   implicit_overview_session: Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: false,
+    showDelegatedTasksInLiveZone: false,
     showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: false,
     allowEnterOwnRootTask: true,
     showHumanApprovalCards: true,
     showBoardJumpBar: true,
     showTopDockBar: false,
-    showTopTaskPillBar: true,
+    showTopTaskPillBar: false,
   }),
 });
 
@@ -676,11 +908,12 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
  * Resolve the exact rendering policy for a Session view from `UI_SESSION_SURFACE_TABLE`.
  */
 export function resolveSessionSurface({ agentRole = '', hasFocusedTask = false } = {}) {
-  if (hasFocusedTask) return UI_SESSION_SURFACE_TABLE.focused_task_session;
   const roleSurface = lookupAgentRoleSurface(agentRole);
-  return roleSurface.userFacingSession
-    ? UI_SESSION_SURFACE_TABLE.user_facing_session
-    : UI_SESSION_SURFACE_TABLE.implicit_overview_session;
+  if (roleSurface.userFacingSession) {
+    return UI_SESSION_SURFACE_TABLE.user_facing_session;
+  }
+  if (hasFocusedTask) return UI_SESSION_SURFACE_TABLE.focused_task_session;
+  return UI_SESSION_SURFACE_TABLE.implicit_overview_session;
 }
 
 /**
@@ -696,14 +929,10 @@ export function canEnterTaskFromSession(task, { selectedTaskId = null, currentAg
 }
 
 /**
- * Pure table-driven lookup for whether the breadcrumb bar should display the Explicit sibling root crumb.
+ * Deprecated synthetic root crumb predicate (always false: only genuine navStack entries render).
  */
-export function shouldShowExplicitRootCrumb({ explicitKey = '', currentAgentKey = '', currentAgentRole = '', isImplicit = false, selectedTaskId = null, ancestorCount = 0 } = {}) {
-  if (!explicitKey) return false;
-  if (isImplicit) return true;
-  if (!selectedTaskId) return false;
-  const surface = resolveSessionSurface({ agentRole: currentAgentRole, hasFocusedTask: false });
-  return surface.allowEnterOwnRootTask || currentAgentKey !== explicitKey || ancestorCount > 0;
+export function shouldShowExplicitRootCrumb() {
+  return false;
 }
 
 /**

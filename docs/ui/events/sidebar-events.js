@@ -5,7 +5,7 @@
 
 import { abortInFlightNavigationReads, apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from '../api/client.js';
 import { state } from '../state/store.js';
-import { pushNavSnapshot, restoreNavSnapshot } from '../views/session-view.js';
+import { restoreNavSnapshot } from '../views/session-view.js';
 import { applyUiNavTransition } from '../operators/ui-route-table.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import { getClientBootstrap, openNativeEndpointPicker, postBridgeCommand } from '../api/bridge.js';
@@ -343,7 +343,6 @@ export function registerSidebarEvents(ctx) {
       if (!nodeId || !projId) return false;
       abortInFlightNavigationReads();
       activateRemoteNode(nodeId);
-      state.navStack = [];
       applyUiNavTransition(state, 'select_remote_project', {
         nodeId,
         scopeType: 'workspace',
@@ -447,6 +446,10 @@ export function registerSidebarEvents(ctx) {
       })();
     }],
     ['[data-back-to-session]', () => {
+      if (Array.isArray(state.navStack) && state.navStack.length > 0) {
+        restoreNavSnapshot(undefined, { closePanel, refreshAll });
+        return;
+      }
       abortInFlightNavigationReads();
       applyUiNavTransition(state, 'open_agent_session', { keepRemoteNode: Boolean(state.activeNodeId) });
       closePanel();
@@ -504,7 +507,6 @@ export function registerSidebarEvents(ctx) {
       const defaultAgent = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo') || proj?.agents?.[0] || null;
       const switchedProject = state.projId !== pid;
       abortInFlightNavigationReads();
-      state.navStack = [];
       setActiveRouteBaseUrl('');
       applyUiNavTransition(state, 'select_project', { projId: pid, scopeType: scope, agentKey: defaultAgent?.key || state.agentKey });
       els.sidePanelEl?.classList.add('hidden');
@@ -531,9 +533,8 @@ export function registerSidebarEvents(ctx) {
   ];
 
   const selectLocalActivity = (btn) => {
-    if (!state.activeNodeId || !btn.closest('[data-local-project]')) return;
+    if (!state.activeNodeId || !btn.closest('[data-local-project]')) return undefined;
     setActiveRouteBaseUrl('');
-    state.navStack = [];
     commitUiStateDelta(state, 'workspaces_sync', {
       globalProjects: state.localGlobalProjects, workspaces: state.localWorkspaces,
     });
@@ -544,11 +545,13 @@ export function registerSidebarEvents(ctx) {
   const AGENTS_ACTION_TABLE = [
     ['[data-task-view-back]', (_btn, e) => {
       e.preventDefault();
+      if (Array.isArray(state.navStack) && state.navStack.length > 0) {
+        restoreNavSnapshot(undefined, { closePanel, refreshAll });
+        return;
+      }
       abortInFlightNavigationReads();
-      applyUiNavTransition(state, 'restore_snapshot', {
+      applyUiNavTransition(state, 'open_agent_session', {
         viewMode: state.agentKey ? 'agent' : 'project',
-        panelKind: null,
-        taskId: null,
         keepRemoteNode: Boolean(state.activeNodeId),
       });
       closePanel();
@@ -559,11 +562,10 @@ export function registerSidebarEvents(ctx) {
     ['[data-open-agent-session]', (btn, e) => {
       e.preventDefault();
       const targetTaskId = btn.getAttribute('data-task-id') || null;
-      pushNavSnapshot();
       abortInFlightNavigationReads();
       applyUiNavTransition(
         state,
-        targetTaskId ? 'enter_implicit_session' : 'open_agent_session',
+        targetTaskId ? 'enter_implicit_session' : 'drill_agent_session',
         {
           agentKey: btn.getAttribute('data-open-agent-session') || state.agentKey,
           projId: btn.getAttribute('data-proj-id') || state.projId,
@@ -579,7 +581,6 @@ export function registerSidebarEvents(ctx) {
     }],
     ['[data-open-task-tree]', (btn, e) => {
       e.preventDefault();
-      pushNavSnapshot();
       abortInFlightNavigationReads();
       applyUiNavTransition(state, 'open_task_tree', {
         agentKey: btn.getAttribute('data-agent-key') || state.agentKey,
@@ -595,7 +596,6 @@ export function registerSidebarEvents(ctx) {
     ['[data-enter-task]', (btn, e) => {
       if (e.target.closest('button:not([data-enter-task])')) return false;
       e.preventDefault();
-      pushNavSnapshot();
       abortInFlightNavigationReads();
       applyUiNavTransition(state, 'enter_implicit_session', {
         agentKey: btn.getAttribute('data-agent-key') || state.agentKey,
@@ -609,9 +609,24 @@ export function registerSidebarEvents(ctx) {
       renderView();
       void refreshAll();
     }],
+    ['[data-switch-sibling-task]', (btn) => {
+      abortInFlightNavigationReads();
+      applyUiNavTransition(state, 'switch_sibling_task', {
+        agentKey: btn.getAttribute('data-agent-key') || state.agentKey,
+        projId: btn.getAttribute('data-proj-id') || state.projId,
+        scopeType: btn.getAttribute('data-scope-type') || state.scopeType || 'workspace',
+        taskId: btn.getAttribute('data-switch-sibling-task'),
+        keepRemoteNode: Boolean(state.activeNodeId),
+      });
+      if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
+      closePanel();
+      renderSidebar();
+      renderView();
+      void refreshAll();
+    }],
     ['[data-jump-implicit-runtime]', (btn) => {
       state.liveWorkspaceProjectId = null;
-      pushNavSnapshot();
+      const fromSidebar = Boolean(btn.closest('#sidebar'));
       abortInFlightNavigationReads();
       const targetAgentKey = btn.getAttribute('data-agent-key');
       let targetProjId = btn.getAttribute('data-proj-id') || '';
@@ -620,7 +635,7 @@ export function registerSidebarEvents(ctx) {
         const inferred = inferProjectScopeForAgent(targetAgentKey);
         if (inferred) { targetProjId = inferred.projId; targetScope = inferred.scopeType; }
       }
-      applyUiNavTransition(state, 'enter_implicit_session', {
+      applyUiNavTransition(state, fromSidebar ? 'select_sidebar_task' : 'enter_implicit_session', {
         nodeId: selectLocalActivity(btn),
         agentKey: targetAgentKey,
         projId: targetProjId,
@@ -639,14 +654,10 @@ export function registerSidebarEvents(ctx) {
       state.liveWorkspaceProjectId = null;
       const fromSidebar = Boolean(agentBtn.closest('#sidebar'));
       const nextAgentKey = agentBtn.getAttribute('data-select-agent');
-      if (!fromSidebar && (agentBtn.hasAttribute('data-nav-push') || state.viewMode !== 'agent' || state.agentKey !== nextAgentKey)) {
-        pushNavSnapshot();
-      } else if (fromSidebar) {
-        state.navStack = [];
-      }
+      const shouldPush = !fromSidebar && (agentBtn.hasAttribute('data-nav-push') || state.viewMode !== 'agent' || state.agentKey !== nextAgentKey);
       abortInFlightNavigationReads();
       setActiveRouteBaseUrl('');
-      applyUiNavTransition(state, 'select_agent', {
+      applyUiNavTransition(state, shouldPush ? 'drill_agent_session' : 'select_agent', {
         nodeId: selectLocalActivity(agentBtn),
         agentKey: nextAgentKey,
         projId: agentBtn.getAttribute('data-proj-id'),

@@ -839,16 +839,14 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const visibleMessages = activePendingRerunSeq !== null
     ? allVisibleMessages.filter((m) => Number(m.seq || 0) < activePendingRerunSeq)
     : allVisibleMessages;
-  const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit');
   const implicitRtBarHtml = isImplicitView
     ? `<div class="implicit-rt-bar">
         <span class="muted">隐式会话任务：</span>
         ${implicitTasks.slice(0, 8).map((rt) => `
-          <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
+          <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-switch-sibling-task="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
             ${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}
           </button>
         `).join('')}
-        ${explicitSibling ? `<button type="button" class="subtle-btn" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">← 返回显式 Agent</button>` : ''}
       </div>`
     : '';
   const taskById = new Map(visibleTasks.map((t) => [t.taskId, t]));
@@ -1042,9 +1040,11 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const ownRunningTasks = ownLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
   const scopedDelegatedRunning = scopedDelegatedLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
   const unifiedApprovals = [...ownWaitingTasks, ...relayedApprovals];
-  const rawRunningPool = surface.showOnlyDelegatedInLiveZone
-    ? [...scopedDelegatedRunning, ...delegatedLiveTasks]
-    : [...ownRunningTasks, ...scopedDelegatedRunning, ...delegatedLiveTasks];
+  const rawRunningPool = surface.showDelegatedTasksInLiveZone
+    ? (surface.showOnlyDelegatedInLiveZone
+      ? [...scopedDelegatedRunning, ...delegatedLiveTasks]
+      : [...ownRunningTasks, ...scopedDelegatedRunning, ...delegatedLiveTasks])
+    : [...ownRunningTasks];
   const seenRunningIds = new Set();
   const rawRunning = rawRunningPool.filter((t) => {
     if (!t?.taskId || seenRunningIds.has(t.taskId)) return false;
@@ -1058,7 +1058,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     return !(pid && rawRunningIds.has(pid)) && !(rid && rawRunningIds.has(rid));
   });
   const cachedDesigns = state.designsByProject?.get?.(agent?.role === 'ceo' ? 'global' : (proj?.id || state.projId || '')) || [];
-  const runningDesigns = !focusedTask
+  const runningDesigns = (!focusedTask && surface.showDelegatedTasksInLiveZone)
     ? cachedDesigns.filter((d) => d && (isDesignRunning(d) || isDesignWaitingHuman(d)))
     : [];
   const matchingIntakes = matchingIntakesAll.filter((it) => !it.taskId || !seenRunningIds.has(it.taskId));

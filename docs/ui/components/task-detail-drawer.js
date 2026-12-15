@@ -409,7 +409,7 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
 
   const center = data?.center || null;
   const resolved = resolveTaskFromCenterOrPool(data?.taskId || data?.task?.taskId, center, data?.task || null, data?.allTasks || null);
-  const activeTab = normalizeDrawerTab(data?.focusTab || data?.initialTab || container.dataset.drawerTab || 'summary');
+  const activeTab = normalizeDrawerTab(data?.focusTab || data?.initialTab || container.dataset.drawerActiveTab || 'summary');
   const cwd = data?.cwd || resolved?.technicalDetails?.workspaceCwd || resolved?.workspaceCwd || '';
 
   const renderState = {
@@ -426,7 +426,7 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
   };
 
   const paint = () => {
-    container.dataset.drawerTab = renderState.activeTab;
+    container.dataset.drawerActiveTab = renderState.activeTab;
     container.innerHTML = renderTaskDetailDrawerHtml(renderState.task, {
       center: renderState.center,
       focusTab: renderState.activeTab,
@@ -473,7 +473,7 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
         ev.preventDefault();
         container._haDrawerCtx?.callbacks?.closeDrawer?.();
       }],
-      ['[data-drawer-tab]', (el, ev) => {
+      ['button[data-drawer-tab]', (el, ev) => {
         ev.preventDefault();
         const ctx = container._haDrawerCtx;
         if (!ctx) return;
@@ -506,12 +506,14 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
         const ctx = container._haDrawerCtx;
         const tid = el.getAttribute('data-drawer-open-session');
         const aKey = el.getAttribute('data-agent-key') || '';
+        closeTaskDetailDrawer();
         ctx?.callbacks?.openAgentSession?.(aKey, tid);
       }],
       ['[data-drawer-scope-board]', (el, ev) => {
         ev.preventDefault();
         const ctx = container._haDrawerCtx;
         const tid = el.getAttribute('data-drawer-scope-board');
+        closeTaskDetailDrawer();
         if (tid) ctx?.callbacks?.openScopedBoard?.(tid);
       }],
       ['[data-drawer-op]', async (el, ev) => {
