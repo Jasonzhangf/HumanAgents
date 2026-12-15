@@ -4,7 +4,7 @@
 //! identifiers remain backend details rather than HumanAgent task identities.
 use crate::KernelRuntime;
 use ha_types::{
-    FileChangeRecord, KernelError, SandboxMode, TaskSnapshot,
+    KernelError, SandboxMode, TaskSnapshot,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -48,6 +48,32 @@ mod cli_args;
 mod stream_parse;
 pub use cli_args::*;
 pub use stream_parse::*;
+/// The single failure exit for any turn whose directory bytes cannot be proven settled.
+/// The reason keeps the original error; the note always states that the observed
+/// differences were deliberately left out of this turn's delivery source.
+fn unsettled_difference_error(reason: &str, note: &str) -> KernelError {
+    KernelError::Invalid(format!("{reason}；文件差异不确定，未登记（{note}）"))
+}
+
+fn unregistered_changes_note(observed: &Result<Vec<ha_types::FileChangeRecord>, String>) -> String {
+    match observed {
+        Ok(changes) => format!("{} changed path(s) left unregistered", changes.len()),
+        Err(e) => format!("observation failed: {e}"),
+    }
+}
+
+/// The one cancellation reason. Classification and delivery both key off this text.
+const CANCELLED_REASON: &str = "AGY 任务已被用户取消";
+
+/// Stopping the CLI is a failure exit too: the original reason must survive, together with the
+/// fact that the turn's file differences were never registered.
+fn stop_failure_error(reason: &str, err: &std::io::Error) -> KernelError {
+    unsettled_difference_error(
+        &format!("{reason}；停止 AGY 失败: {err}"),
+        "过程已被杀死，无法观测最后一次快照",
+    )
+}
+
 /// One admitted CLI invocation. Retries keep the same payload and conversation.
 pub(crate) struct AgyRequest {
     pub cwd: PathBuf,
@@ -194,6 +220,22 @@ impl KernelRuntime {
         })
         .to_string();
         let stdin_stdio = create_stdin_stdio_for_line(&line).map_err(KernelError::Invalid)?;
+        // Real delivery sources come from observed filesystem state around the subprocess run,
+        // through the same snapshot operator the shell tools use. AGY's own `file_change_path`
+        // report is never used as evidence: a path hint is not a proven change.
+        let effective_sandbox = self
+            .resolve_effective_permission_view(
+                snap.agent_key.as_deref().or(Some(holder)),
+                snap.project_id.as_deref(),
+                Some(cwd),
+                snap.subagent_role,
+                snap.is_design_member(),
+                &snap.write_scope,
+                &snap.approved_extra_paths,
+            )
+            .effective_sandbox;
+        let before_snapshot =
+            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox).map_err(KernelError::Invalid)?;
 
         let mut cmd = Command::new(bin);
         cmd.current_dir(cwd)
@@ -237,17 +279,18 @@ impl KernelRuntime {
         let mut usage_acc = AgyUsageAccumulator::default();
         let mut result_error: Option<String> = None;
         let mut seen_tool_calls: HashSet<String> = HashSet::new();
-        let mut seen_file_changes: HashSet<String> = HashSet::new();
-        let mut file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut pending_model_timing: Option<Value> = None;
 
         loop {
             tokio::select! {
                 _ = abort_rx.changed() => {
                     if *abort_rx.borrow() {
+                        // Streamed text stays in the journal; the cancellation reason and the
+                        // fact that this turn registered no delivery source survive the exit.
                         self.flush_agy_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
-                        let _ = child.kill().await;
-                        return Err(KernelError::Invalid("AGY 任务已被中止".into()));
+                        result_error = Some(CANCELLED_REASON.into());
+                        child.kill().await.map_err(|e| stop_failure_error(CANCELLED_REASON, &e))?;
+                        break;
                     }
                 }
                 next_line = reader.next_line() => {
@@ -264,10 +307,10 @@ impl KernelRuntime {
                                     if let Some(m) = v.get("init").and_then(|o| o.get("model")).and_then(|x| x.as_str()) {
                                         effective_model = m.to_string();
                                         if !effective_model.eq_ignore_ascii_case(model) {
-                                            let _ = child.kill().await;
-                                            return Err(KernelError::Invalid(format!(
-                                                "AGY init.model 不一致：请求={model}，实际={effective_model}"
-                                            )));
+                                            let reason = format!("AGY init.model 不一致：请求={model}，实际={effective_model}");
+                                            child.kill().await.map_err(|e| stop_failure_error(&reason, &e))?;
+                                            result_error = Some(reason);
+                                            break;
                                         }
                                     }
                                 }
@@ -327,16 +370,6 @@ impl KernelRuntime {
                                                     "tool.completed",
                                                     json!({ "taskId": task_id, "name": tool_ev.tool_name }),
                                                 );
-                                                if let Some(fc_path) = tool_ev.file_change_path {
-                                                    if seen_file_changes.insert(fc_path.clone()) {
-                                                        file_changes.push(FileChangeRecord {
-                                                            path: fc_path,
-                                                            added: 0,
-                                                            removed: 0,
-                                                            diff: None,
-                                                        });
-                                                    }
-                                                }
                                             }
                                         }
                                         if let Some(delta) = su.get("text_delta").and_then(|x| x.as_str()) {
@@ -445,28 +478,44 @@ impl KernelRuntime {
         }
         self.flush_agy_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
 
-        let status = child.wait().await.map_err(|e| KernelError::Invalid(format!("等待 AGY 退出失败 {e}")))?;
+        let observe = || {
+            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
+                .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after))
+        };
+        let status = match child.wait().await {
+            Ok(status) => status,
+            Err(e) => {
+                let observed = observe();
+                return Err(unsettled_difference_error(
+                    &format!("等待 AGY 退出失败 {e}"),
+                    &unregistered_changes_note(&observed),
+                ));
+            }
+        };
         let stderr_text = stderr_handle.await.unwrap_or_default();
         let fallback_latency_ms = started.elapsed().as_millis() as u64;
         for rem_usage in usage_acc.drain_unemitted_usage() {
             emit_usage_record(&effective_model, &rem_usage, fallback_latency_ms);
         }
-        if let Some(err_msg) = result_error {
-            return Err(KernelError::Invalid(err_msg));
-        }
-        if !status.success() {
-            return Err(KernelError::Invalid(format!("AGY 进程异常退出（{status}）{}", stderr_text.trim())));
-        }
-        let final_response = final_response.ok_or_else(||
-            KernelError::Invalid("AGY 输出流缺少成功结束事件".into()))?;
-
-        let response_text = if !final_response.trim().is_empty() {
-            final_response
-        } else {
-            streamed_text
+        let process_error = result_error.or_else(|| (!status.success()).then(||
+            format!("AGY 进程异常退出（{status}）{}", stderr_text.trim())));
+        let observed = observe();
+        // Every failure exit keeps its original reason and states that the observed
+        // differences were left unregistered. The bytes only become this turn's delivery
+        // source on the single success exit below.
+        let changes = match (process_error, observed) {
+            (Some(reason), observed) => return Err(unsettled_difference_error(
+                &reason, &unregistered_changes_note(&observed))),
+            (None, Err(e)) => return Err(unsettled_difference_error(
+                "AGY 单轮执行已完成，但差异采集失败", &format!("observation failed: {e}"))),
+            (None, Ok(changes)) => changes,
         };
+        let unregistered = format!("{} changed path(s) left unregistered", changes.len());
+        let final_response = final_response.ok_or_else(||
+            unsettled_difference_error("AGY 输出流缺少成功结束事件", &unregistered))?;
+        let response_text = if !final_response.trim().is_empty() { final_response } else { streamed_text };
         if response_text.trim().is_empty() {
-            return Err(KernelError::Invalid("AGY 未返回有效正文结果".into()));
+            return Err(unsettled_difference_error("AGY 未返回有效正文结果", &unregistered));
         }
 
         let usage = usage_acc.finish_turn_usage();
@@ -478,7 +527,7 @@ impl KernelRuntime {
                 effective_model,
                 usage,
                 latency_ms: started.elapsed().as_millis() as u64,
-                file_changes,
+                file_changes: changes,
             },
             ctx_tokens,
         ))
@@ -494,6 +543,148 @@ mod tests {
     use ha_types::{SubagentRole, TaskStatus};
     use ha_config::{resolve_kernel_config, ConfigOverrides, ProviderPoolEntry};
     use ha_operators::task_ops::TaskCreateInput;
+
+    /// Creates an isolated directory holding one fixture CLI script. The runtime resolves the
+    /// binary from this explicit path, so a developer machine's real `agy` is never invoked.
+    #[cfg(unix)]
+    fn fixture_cli(tag: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ha-agy-once-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(root.join("ws")).unwrap();
+        let cli = root.join("agy");
+        std::fs::write(&cli, body).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (root, cli)
+    }
+
+    /// `resolve_agy_binary` reads one process-wide variable, so each scenario re-executes this
+    /// test binary on its own instead of mutating the state of a shared test process.
+    #[cfg(unix)]
+    fn in_isolated_process(test_name: &str) -> bool {
+        if std::env::var_os("HA_AGY_ONCE_CHILD").is_some() {
+            return true;
+        }
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("agy_backend::tests::{test_name}"), "--nocapture"])
+                .env("HA_AGY_ONCE_CHILD", "1")
+                .status()
+                .unwrap()
+                .success(),
+            "the isolated single-turn scenario must pass"
+        );
+        false
+    }
+
+    /// Runs exactly one turn of `run_agy_turn` and returns both its result and the delivery
+    /// source vector the turn loop would hand to a failed checkpoint.
+    #[cfg(unix)]
+    async fn run_one_turn(root: &std::path::Path, cli: &std::path::Path, cancel_after: Option<std::time::Duration>)
+        -> (Result<AgyTurnOutput, KernelError>, Vec<ha_types::FileChangeRecord>) {
+        std::env::set_var("HUMANAGENT_AGY_BIN", cli);
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.join("data")),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let task = rt.create_task(TaskCreateInput {
+            title: "AGY single turn".into(),
+            directive: "Report the outcome".into(),
+            agent_key: Some("test:implicit".into()),
+            initial_owner: Some("test:implicit".into()),
+            workspace_cwd: Some(root.join("ws").display().to_string()),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let request = AgyRequest {
+            cwd: root.join("ws"),
+            readonly: false,
+            payload: "do it".into(),
+            session_path: None,
+            resume: None,
+        };
+        let (tx, mut abort_rx) = tokio::sync::watch::channel(false);
+        let runner = rt.run_agy_turn(
+            &task.task_id, &task, "test:implicit", "fixture", "fixture", "native", None,
+            &request, &mut abort_rx,
+        );
+        let cancel = async move {
+            if let Some(after) = cancel_after {
+                tokio::time::sleep(after).await;
+                let _ = tx.send(true);
+            }
+        };
+        let (out, ()) = tokio::join!(runner, cancel);
+        // Nothing else may register the source: an error must leave this vector empty.
+        let changes = out.as_ref().map(|ok| ok.file_changes.clone()).unwrap_or_default();
+        (out, changes)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_turn_without_success_event_registers_no_delivery_source() {
+        if !in_isolated_process("agy_turn_without_success_event_registers_no_delivery_source") {
+            return;
+        }
+        let (root, cli) = fixture_cli("no-result", r#"#!/bin/sh
+cat >/dev/null
+mkdir -p src
+printf 'changed\n' > src/change.rs
+echo '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"src/change.rs"}}}}'
+exit 0
+"#);
+        let (out, changes) = run_one_turn(&root, &cli, None).await;
+        assert_eq!(std::fs::read(root.join("ws/src/change.rs")).unwrap(), b"changed\n");
+        let err = out.expect_err("a run without a result event must fail");
+        assert!(err.to_string().contains("缺少成功结束事件"), "{err}");
+        assert!(err.to_string().contains("文件差异不确定，未登记"), "{err}");
+        assert!(changes.is_empty(), "no source may be registered: {changes:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_turn_with_empty_success_text_registers_no_delivery_source() {
+        if !in_isolated_process("agy_turn_with_empty_success_text_registers_no_delivery_source") {
+            return;
+        }
+        let (root, cli) = fixture_cli("empty", r#"#!/bin/sh
+cat >/dev/null
+mkdir -p src
+printf 'changed\n' > src/change.rs
+echo '{"event":"result","result":{"status":"SUCCESS","response":""}}'
+"#);
+        let (out, changes) = run_one_turn(&root, &cli, None).await;
+        assert_eq!(std::fs::read(root.join("ws/src/change.rs")).unwrap(), b"changed\n");
+        let err = out.expect_err("a SUCCESS result without body must fail");
+        assert!(err.to_string().contains("未返回有效正文结果"), "{err}");
+        assert!(err.to_string().contains("文件差异不确定，未登记"), "{err}");
+        assert!(changes.is_empty(), "no source may be registered: {changes:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_cancelled_turn_keeps_reason_and_registers_no_delivery_source() {
+        if !in_isolated_process("agy_cancelled_turn_keeps_reason_and_registers_no_delivery_source") {
+            return;
+        }
+        let (root, cli) = fixture_cli("cancel", r#"#!/bin/sh
+cat >/dev/null
+mkdir -p src
+printf 'cancelled\n' > src/change.rs
+exec sleep 60
+"#);
+        let (out, changes) = run_one_turn(&root, &cli, Some(std::time::Duration::from_millis(300))).await;
+        let err = out.expect_err("a cancelled turn must fail");
+        assert!(err.to_string().contains(CANCELLED_REASON), "{err}");
+        assert!(err.to_string().contains("文件差异不确定，未登记"), "{err}");
+        let classified = classify_agy_error(&err, true);
+        assert_eq!((classified.code.as_str(), classified.retryable), ("task.aborted", false));
+        assert!(classified.message.contains(CANCELLED_REASON), "{}", classified.message);
+        assert!(changes.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn build_agy_probe_args_uses_duration_unit_for_print_timeout() {

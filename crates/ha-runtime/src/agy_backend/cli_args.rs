@@ -5,7 +5,7 @@ pub use ha_operators::stream_fold_op::{
     build_agy_turn_args, should_use_agent_agy_session_scope, AgyToolStepEvent, AgyToolStepState,
     AGY_READONLY_SETTINGS_JSON,
 };
-use ha_types::{ConsoleAgentRole, FileChangeRecord, SubagentRole};
+use ha_types::{ConsoleAgentRole, SubagentRole};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
@@ -148,7 +148,9 @@ pub struct AgyTurnOutput {
     pub effective_model: String,
     pub usage: AgyUsage,
     pub latency_ms: u64,
-    pub file_changes: Vec<FileChangeRecord>,
+    /// Workspace differences settled by this turn. Handed over by the caller only on
+    /// the success exit, so a failed or cancelled turn never registers a delivery source.
+    pub file_changes: Vec<ha_types::FileChangeRecord>,
 }
 
 pub fn resolve_agy_binary() -> Result<PathBuf, String> {

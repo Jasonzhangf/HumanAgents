@@ -167,6 +167,12 @@ fn commit_with_outcomes(
     if let Some(status) = task_status {
         btree.insert("taskStatus".into(), serde_json::to_value(status)?);
     }
+    // Delivery source policy version travels with the checkpoint that produced the bytes,
+    // so replay never has to guess which verification rule applied.
+    btree.insert(
+        ha_types::DeliveryPolicyVersion::KEY.into(),
+        serde_json::to_value(ha_types::DeliveryPolicyVersion::CURRENT)?,
+    );
     store.append(&store.journal_path(task_id), "checkpoint", btree)?;
     Ok(ckpt)
 }

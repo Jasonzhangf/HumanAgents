@@ -1429,6 +1429,20 @@ pub const AGY_NON_RETRYABLE_ERROR_MARKER_TABLE: &[AgyErrorMarkerRow] = &[
         pattern: "AGY 任务已被中止",
         case_insensitive_ascii: false,
     },
+    // An AGY process that already wrote files but never proved its completion must not be
+    // replayed: a second run would duplicate the tool effects instead of settling them.
+    AgyErrorMarkerRow {
+        pattern: "AGY 输出流缺少成功结束事件",
+        case_insensitive_ascii: false,
+    },
+    AgyErrorMarkerRow {
+        pattern: "AGY 未返回有效正文结果",
+        case_insensitive_ascii: false,
+    },
+    AgyErrorMarkerRow {
+        pattern: "停止 AGY 失败",
+        case_insensitive_ascii: false,
+    },
     AgyErrorMarkerRow {
         pattern: "invalid value",
         case_insensitive_ascii: true,
@@ -1469,8 +1483,11 @@ pub const AGY_NON_RETRYABLE_ERROR_MARKER_TABLE: &[AgyErrorMarkerRow] = &[
 
 pub fn classify_agy_error_message(msg: &str, aborted: bool) -> RetryError {
     const ERRORS: &[(bool, bool, &str, Option<&str>, bool)] = &[
-        (true, true, "task.aborted", Some("AGY 任务已被中止"), false),
-        (true, false, "task.aborted", Some("AGY 任务已被中止"), false),
+        // A cancelled run keeps the backend's own detail: which stop failed and whether the
+        // observed file differences were registered. Only the code and the non-retryable
+        // property are fixed here.
+        (true, true, "task.aborted", None, false),
+        (true, false, "task.aborted", None, false),
         (false, true, "agy.non_retryable", None, false),
         (false, false, "agy.transient", None, true),
     ];
