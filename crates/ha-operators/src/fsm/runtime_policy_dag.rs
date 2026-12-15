@@ -1,13 +1,12 @@
-//! Executable Runtime DAG Tables & Live-Modifiable Permission Policy Overlay.
+//! Executable Runtime DAG Tables, Typed Subject Chip Registry & Permission Policy Overlay.
 //!
-//! Two complementary capabilities live here:
-//! 1. Executable SESE DAG wiring tables (`TOOL_EXEC_GATE_DAG`, `TASK_CREATE_DISPATCH_DAG`):
-//!    runtime orchestration literally executes by walking these tables via `dag_engine`, and
-//!    `export_runtime_dag_tables_json()` exports the exact same tables as JSON + Mermaid.
-//! 2. `RuntimePolicyTableOverride`: structured, fail-closed runtime overlay on top of
-//!    `ROLE_SCOPE_AND_TOOL_TABLE` and `APPROVAL_AUTHORITY_TABLE` so authorized runtimes or
-//!    operators can dynamically adjust sandbox/permission/approval routing by updating the table
-//!    without recompiling or restarting.
+//! Capabilities in this module:
+//! 1. Executable L0/L3 SESE DAG wiring tables (`WORKSPACE_CREATE_DAG`,
+//!    `WATCHDOG_ANOMALY_SWEEP_DAG`, `MEMORY_APPROVAL_SETTLEMENT_DAG`, `QQBOT_INBOUND_DISPATCH_DAG`).
+//! 2. Export of both remaining L0/L3 DAG tables AND all L0/L1/L2 `CompositeChip` pipelines
+//!    (`subjectChips`, `S1..S6`) via `export_runtime_dag_tables_json()`.
+//! 3. `RuntimePolicyTableOverride`: structured, fail-closed runtime overlay on top of
+//!    `ROLE_SCOPE_AND_TOOL_TABLE` and `APPROVAL_AUTHORITY_TABLE`.
 
 use super::approval_policy_op::{
     export_approval_authority_matrix_json, is_role_workspace_sandbox_unrestricted,
@@ -16,529 +15,23 @@ use super::approval_policy_op::{
     ToolConfigAuthority,
 };
 use super::dag_engine::{export_dag_json, DagEdge, DagNodeMeta, DagTable};
+use crate::chip::{ChipStepMeta, CompositeChip};
+use crate::subjects::{
+    s1_governance::S1_POLICY_GOVERNANCE,
+    s2_archive::{S2_BUG_CREATE, S2_BUG_DISPATCH, S2_BUG_TRANSITION},
+    s3_commitment::{S3_TICKET_CREATE_ADMISSION, S3_TICKET_DISPATCH, S3_TICKET_SETTLEMENT},
+    s4_execution::{S4_TASK_CREATE_ADMISSION, S4_TASK_MUTATION, S4_TASK_WAKEUP},
+    s5_turn_verification::{S5_REVIEW_ACCEPTANCE, S5_STREAM_STEP_ROUTE, S5_TOOL_EXEC_GATE},
+    s6_escalation_intake::{S6_ESCALATION_TRIAGE, S6_INBOX_INTAKE},
+};
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-// ---------------------------------------------------------------------------
-// 1. Executable DAG Table: Tool Execution Gate (`TOOL_EXEC_GATE_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolExecGateNode {
-    AssembleSandbox,
-    AuthorizeCalls,
-    PlanBatches,
-    FinalizeGate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolExecGateBranch {
-    Next,
-    HasAuthorized,
-    AllDenied,
-}
-
-/// @table:dag object=ToolExecGate module=turn_loop
-pub const TOOL_EXEC_GATE_DAG: DagTable<ToolExecGateNode, ToolExecGateBranch> = DagTable {
-    id: "tool_exec_gate",
-    title: "工具门禁与沙盒装配可执行 DAG",
-    entry: ToolExecGateNode::AssembleSandbox,
-    exit: ToolExecGateNode::FinalizeGate,
-    nodes: &[
-        DagNodeMeta::new(
-            ToolExecGateNode::AssembleSandbox,
-            "assemble_sandbox",
-            "装配实时沙盒、动态权限表与 Worktree 注册白名单",
-        ),
-        DagNodeMeta::new(
-            ToolExecGateNode::AuthorizeCalls,
-            "authorize_calls",
-            "按角色工具白名单与写域边界逐项授权",
-        ),
-        DagNodeMeta::new(
-            ToolExecGateNode::PlanBatches,
-            "plan_batches",
-            "规划只读并发与有副作用串行批次",
-        ),
-        DagNodeMeta::new(
-            ToolExecGateNode::FinalizeGate,
-            "finalize_gate",
-            "输出门禁计划与拒绝回执（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            ToolExecGateNode::AssembleSandbox,
-            ToolExecGateBranch::Next,
-            ToolExecGateNode::AuthorizeCalls,
-            "沙盒上下文就绪",
-        ),
-        DagEdge::new(
-            ToolExecGateNode::AuthorizeCalls,
-            ToolExecGateBranch::HasAuthorized,
-            ToolExecGateNode::PlanBatches,
-            "存在获准工具调用",
-        ),
-        DagEdge::new(
-            ToolExecGateNode::AuthorizeCalls,
-            ToolExecGateBranch::AllDenied,
-            ToolExecGateNode::FinalizeGate,
-            "全部拒绝直接收敛",
-        ),
-        DagEdge::new(
-            ToolExecGateNode::PlanBatches,
-            ToolExecGateBranch::Next,
-            ToolExecGateNode::FinalizeGate,
-            "批次规划完成",
-        ),
-    ],
-};
-
-// ---------------------------------------------------------------------------
-// 2. Executable DAG Table: Task Create & Dispatch (`TASK_CREATE_DISPATCH_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskCreateNode {
-    ValidateInboundTrust,
-    ValidateTicketCoupling,
-    RouteSession,
-    PersistAndRegisterWorktree,
-    EnqueueOrIdle,
-    FinalizeCreate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskCreateBranch {
-    Next,
-    ReuseExisting,
-    CreateNew,
-    Rejected,
-}
-
-/// @table:dag object=TaskCreateDispatch module=task_lifecycle
-pub const TASK_CREATE_DISPATCH_DAG: DagTable<TaskCreateNode, TaskCreateBranch> = DagTable {
-    id: "task_create_dispatch",
-    title: "任务创建、权限登记与会话路由可执行 SESE DAG",
-    entry: TaskCreateNode::ValidateInboundTrust,
-    exit: TaskCreateNode::FinalizeCreate,
-    nodes: &[
-        DagNodeMeta::new(
-            TaskCreateNode::ValidateInboundTrust,
-            "validate_inbound_trust",
-            "外部信任边界与角色准入校验",
-        ),
-        DagNodeMeta::new(
-            TaskCreateNode::ValidateTicketCoupling,
-            "validate_ticket_coupling",
-            "Ticket 类别与 Task 类型耦合及写域租约校验",
-        ),
-        DagNodeMeta::new(
-            TaskCreateNode::RouteSession,
-            "route_session",
-            "显式主会话 / 隐式三步路由复用判定",
-        ),
-        DagNodeMeta::new(
-            TaskCreateNode::PersistAndRegisterWorktree,
-            "persist_and_register_worktree",
-            "派生深度/并发上限门禁、落盘任务事件并注册 Worktree 权限",
-        ),
-        DagNodeMeta::new(
-            TaskCreateNode::EnqueueOrIdle,
-            "enqueue_or_idle",
-            "派发调度入队并刷新任务投影",
-        ),
-        DagNodeMeta::new(
-            TaskCreateNode::FinalizeCreate,
-            "finalize_create",
-            "统一收敛返回投影任务或结构化拒绝错误（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            TaskCreateNode::ValidateInboundTrust,
-            TaskCreateBranch::Next,
-            TaskCreateNode::ValidateTicketCoupling,
-            "入站放行",
-        ),
-        DagEdge::new(
-            TaskCreateNode::ValidateInboundTrust,
-            TaskCreateBranch::Rejected,
-            TaskCreateNode::FinalizeCreate,
-            "入站越权拒绝汇聚",
-        ),
-        DagEdge::new(
-            TaskCreateNode::ValidateTicketCoupling,
-            TaskCreateBranch::Next,
-            TaskCreateNode::RouteSession,
-            "票据与写域校验通过",
-        ),
-        DagEdge::new(
-            TaskCreateNode::ValidateTicketCoupling,
-            TaskCreateBranch::Rejected,
-            TaskCreateNode::FinalizeCreate,
-            "类别耦合或写域拒绝汇聚",
-        ),
-        DagEdge::new(
-            TaskCreateNode::RouteSession,
-            TaskCreateBranch::ReuseExisting,
-            TaskCreateNode::FinalizeCreate,
-            "命中既有会话复用",
-        ),
-        DagEdge::new(
-            TaskCreateNode::RouteSession,
-            TaskCreateBranch::CreateNew,
-            TaskCreateNode::PersistAndRegisterWorktree,
-            "新建任务实例",
-        ),
-        DagEdge::new(
-            TaskCreateNode::RouteSession,
-            TaskCreateBranch::Rejected,
-            TaskCreateNode::FinalizeCreate,
-            "会话复用异常汇聚",
-        ),
-        DagEdge::new(
-            TaskCreateNode::PersistAndRegisterWorktree,
-            TaskCreateBranch::Next,
-            TaskCreateNode::EnqueueOrIdle,
-            "落盘与权限登记完成",
-        ),
-        DagEdge::new(
-            TaskCreateNode::PersistAndRegisterWorktree,
-            TaskCreateBranch::Rejected,
-            TaskCreateNode::FinalizeCreate,
-            "深度/上限或落盘拒绝汇聚",
-        ),
-        DagEdge::new(
-            TaskCreateNode::EnqueueOrIdle,
-            TaskCreateBranch::Next,
-            TaskCreateNode::FinalizeCreate,
-            "调度完成",
-        ),
-        DagEdge::new(
-            TaskCreateNode::EnqueueOrIdle,
-            TaskCreateBranch::Rejected,
-            TaskCreateNode::FinalizeCreate,
-            "入队拒绝汇聚",
-        ),
-    ],
-};
-
-// ---------------------------------------------------------------------------
-// 2b. Executable DAG Table: Agent Tool `task.create` Dispatch (`AGENT_TASK_DISPATCH_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentTaskDispatchNode {
-    ValidateCallerAndScope,
-    CheckDedupeAndCircuitBreaker,
-    ResolveBugAndTicketBinding,
-    PlanDeliveryOrCreate,
-    FinalizeAgentDispatch,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentTaskDispatchBranch {
-    Next,
-    ReusedDuplicate,
-    SteerPlanned,
-    Rejected,
-}
-
-/// @table:dag object=AgentTaskDispatch module=dispatch_task_create
-pub const AGENT_TASK_DISPATCH_DAG: DagTable<AgentTaskDispatchNode, AgentTaskDispatchBranch> =
-    DagTable {
-        id: "agent_task_dispatch",
-        title: "Agent task.create 派发门禁、熔断去重与绑票可执行 SESE DAG",
-        entry: AgentTaskDispatchNode::ValidateCallerAndScope,
-        exit: AgentTaskDispatchNode::FinalizeAgentDispatch,
-        nodes: &[
-            DagNodeMeta::new(
-                AgentTaskDispatchNode::ValidateCallerAndScope,
-                "validate_caller_and_scope",
-                "角色子任务权限、跨项目封装红线与只读角色写域净化",
-            ),
-            DagNodeMeta::new(
-                AgentTaskDispatchNode::CheckDedupeAndCircuitBreaker,
-                "check_dedupe_and_circuit_breaker",
-                "同名活跃子任务幂等复用、Reviewer 并发去重与 2 轮打回熔断",
-            ),
-            DagNodeMeta::new(
-                AgentTaskDispatchNode::ResolveBugAndTicketBinding,
-                "resolve_bug_and_ticket_binding",
-                "校验 bugIds 契约并经 TICKET_BINDING_POLICY_TABLE 绑定或铸造工单",
-            ),
-            DagNodeMeta::new(
-                AgentTaskDispatchNode::PlanDeliveryOrCreate,
-                "plan_delivery_or_create",
-                "规划 steer 抢占、queue 依赖串联或委托 TASK_CREATE_DISPATCH_DAG 创建",
-            ),
-            DagNodeMeta::new(
-                AgentTaskDispatchNode::FinalizeAgentDispatch,
-                "finalize_agent_dispatch",
-                "统一输出派发计划或带允许下一步的结构化拒绝（单出口）",
-            ),
-        ],
-        edges: &[
-            DagEdge::new(
-                AgentTaskDispatchNode::ValidateCallerAndScope,
-                AgentTaskDispatchBranch::Next,
-                AgentTaskDispatchNode::CheckDedupeAndCircuitBreaker,
-                "角色与作用域合法",
-            ),
-            DagEdge::new(
-                AgentTaskDispatchNode::ValidateCallerAndScope,
-                AgentTaskDispatchBranch::Rejected,
-                AgentTaskDispatchNode::FinalizeAgentDispatch,
-                "角色或跨项目越界拒绝汇聚",
-            ),
-            DagEdge::new(
-                AgentTaskDispatchNode::CheckDedupeAndCircuitBreaker,
-                AgentTaskDispatchBranch::Next,
-                AgentTaskDispatchNode::ResolveBugAndTicketBinding,
-                "未命中重复且未触发熔断",
-            ),
-            DagEdge::new(
-                AgentTaskDispatchNode::CheckDedupeAndCircuitBreaker,
-                AgentTaskDispatchBranch::ReusedDuplicate,
-                AgentTaskDispatchNode::FinalizeAgentDispatch,
-                "复用已有同名活跃子任务收敛",
-            ),
-            DagEdge::new(
-                AgentTaskDispatchNode::CheckDedupeAndCircuitBreaker,
-                AgentTaskDispatchBranch::Rejected,
-                AgentTaskDispatchNode::FinalizeAgentDispatch,
-                "2 轮审查熔断或并发去重拒绝汇聚",
-            ),
-            DagEdge::new(
-                AgentTaskDispatchNode::ResolveBugAndTicketBinding,
-                AgentTaskDispatchBranch::Next,
-                AgentTaskDispatchNode::PlanDeliveryOrCreate,
-                "单号与工单绑定就绪",
-            ),
-            DagEdge::new(
-                AgentTaskDispatchNode::ResolveBugAndTicketBinding,
-                AgentTaskDispatchBranch::Rejected,
-                AgentTaskDispatchNode::FinalizeAgentDispatch,
-                "缺少分类/单号或三层耦合拒绝汇聚",
-            ),
-            DagEdge::new(
-                AgentTaskDispatchNode::PlanDeliveryOrCreate,
-                AgentTaskDispatchBranch::SteerPlanned,
-                AgentTaskDispatchNode::FinalizeAgentDispatch,
-                "命中运行中目标转向计划收敛",
-            ),
-            DagEdge::new(
-                AgentTaskDispatchNode::PlanDeliveryOrCreate,
-                AgentTaskDispatchBranch::Next,
-                AgentTaskDispatchNode::FinalizeAgentDispatch,
-                "创建与工单状态推进完成收敛",
-            ),
-            DagEdge::new(
-                AgentTaskDispatchNode::PlanDeliveryOrCreate,
-                AgentTaskDispatchBranch::Rejected,
-                AgentTaskDispatchNode::FinalizeAgentDispatch,
-                "底层创建拒绝汇聚",
-            ),
-        ],
-    };
-
-// ---------------------------------------------------------------------------
-// 2c. Executable DAG Table: Task Wakeup (`TASK_WAKEUP_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskWakeupNode {
-    CheckWakeable,
-    ReopenTerminal,
-    AppendInputAndRefresh,
-    EnqueueOrActive,
-    FinalizeWakeup,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskWakeupBranch {
-    NotWakeable,
-    NeedsReopen,
-    AlreadyLive,
-    Next,
-}
-
-/// @table:dag object=TaskWakeup module=task_lifecycle
-pub const TASK_WAKEUP_DAG: DagTable<TaskWakeupNode, TaskWakeupBranch> = DagTable {
-    id: "task_wakeup",
-    title: "定时/票据回调任务唤醒可执行 DAG（防 Succeeded 静默卡死）",
-    entry: TaskWakeupNode::CheckWakeable,
-    exit: TaskWakeupNode::FinalizeWakeup,
-    nodes: &[
-        DagNodeMeta::new(
-            TaskWakeupNode::CheckWakeable,
-            "check_wakeable",
-            "检查归档/关闭与终态（区分活态与需 Reopen 终态）",
-        ),
-        DagNodeMeta::new(
-            TaskWakeupNode::ReopenTerminal,
-            "reopen_terminal",
-            "按 TaskFSM 追加 task.reopened 解除终态",
-        ),
-        DagNodeMeta::new(
-            TaskWakeupNode::AppendInputAndRefresh,
-            "append_input_and_refresh",
-            "追加 task.input / progressNote 并刷新快照",
-        ),
-        DagNodeMeta::new(
-            TaskWakeupNode::EnqueueOrActive,
-            "enqueue_or_active",
-            "经 TaskOp::Enqueue 入队并触发调度",
-        ),
-        DagNodeMeta::new(
-            TaskWakeupNode::FinalizeWakeup,
-            "finalize_wakeup",
-            "返回唤醒结果（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            TaskWakeupNode::CheckWakeable,
-            TaskWakeupBranch::NotWakeable,
-            TaskWakeupNode::FinalizeWakeup,
-            "已归档或已关闭不唤醒",
-        ),
-        DagEdge::new(
-            TaskWakeupNode::CheckWakeable,
-            TaskWakeupBranch::NeedsReopen,
-            TaskWakeupNode::ReopenTerminal,
-            "终态需先 Reopen",
-        ),
-        DagEdge::new(
-            TaskWakeupNode::CheckWakeable,
-            TaskWakeupBranch::AlreadyLive,
-            TaskWakeupNode::AppendInputAndRefresh,
-            "活态直接注入输入",
-        ),
-        DagEdge::new(
-            TaskWakeupNode::ReopenTerminal,
-            TaskWakeupBranch::Next,
-            TaskWakeupNode::AppendInputAndRefresh,
-            "Reopen 完成",
-        ),
-        DagEdge::new(
-            TaskWakeupNode::AppendInputAndRefresh,
-            TaskWakeupBranch::Next,
-            TaskWakeupNode::EnqueueOrActive,
-            "快照已更新",
-        ),
-        DagEdge::new(
-            TaskWakeupNode::EnqueueOrActive,
-            TaskWakeupBranch::Next,
-            TaskWakeupNode::FinalizeWakeup,
-            "入队或已运行收敛",
-        ),
-    ],
-};
-
-// ---------------------------------------------------------------------------
-// 2d. Executable DAG Table: Task Update / Mutate Gate (`TASK_MUTATE_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskMutateNode {
-    LoadAndAuthorizeTarget,
-    PlanRunningDeliveryOrPatch,
-    ValidateStageAndPersistPatch,
-    FinalizeTaskMutate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskMutateBranch {
-    Next,
-    QueuedFollowupCommitted,
-    SteerPlanned,
-    InPlacePatch,
-    Rejected,
-}
-
-/// @table:dag object=TaskMutateGate module=dispatch_task_mutate
-pub const TASK_MUTATE_DAG: DagTable<TaskMutateNode, TaskMutateBranch> = DagTable {
-    id: "task_mutate_gate",
-    title: "任务更新、排队去重、转向与阶段门禁可执行 SESE DAG",
-    entry: TaskMutateNode::LoadAndAuthorizeTarget,
-    exit: TaskMutateNode::FinalizeTaskMutate,
-    nodes: &[
-        DagNodeMeta::new(
-            TaskMutateNode::LoadAndAuthorizeTarget,
-            "load_and_authorize_target",
-            "加载目标任务并校验作用域与原始需求锚点对齐",
-        ),
-        DagNodeMeta::new(
-            TaskMutateNode::PlanRunningDeliveryOrPatch,
-            "plan_running_delivery_or_patch",
-            "区分运行中跨任务 queue/steer 投递与原地字段更新",
-        ),
-        DagNodeMeta::new(
-            TaskMutateNode::ValidateStageAndPersistPatch,
-            "validate_stage_and_persist_patch",
-            "按 TaskFSM 校验终态阶段不可非法复活并落盘更新",
-        ),
-        DagNodeMeta::new(
-            TaskMutateNode::FinalizeTaskMutate,
-            "finalize_task_mutate",
-            "统一收敛返回更新结果、转向计划或结构化拒绝（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            TaskMutateNode::LoadAndAuthorizeTarget,
-            TaskMutateBranch::Next,
-            TaskMutateNode::PlanRunningDeliveryOrPatch,
-            "目标任务存在且指令已对齐锚点",
-        ),
-        DagEdge::new(
-            TaskMutateNode::LoadAndAuthorizeTarget,
-            TaskMutateBranch::Rejected,
-            TaskMutateNode::FinalizeTaskMutate,
-            "未知任务或越界拒绝汇聚",
-        ),
-        DagEdge::new(
-            TaskMutateNode::PlanRunningDeliveryOrPatch,
-            TaskMutateBranch::QueuedFollowupCommitted,
-            TaskMutateNode::FinalizeTaskMutate,
-            "运行中任务后续排队合并或建单完成",
-        ),
-        DagEdge::new(
-            TaskMutateNode::PlanRunningDeliveryOrPatch,
-            TaskMutateBranch::SteerPlanned,
-            TaskMutateNode::FinalizeTaskMutate,
-            "运行中任务实时转向计划就绪",
-        ),
-        DagEdge::new(
-            TaskMutateNode::PlanRunningDeliveryOrPatch,
-            TaskMutateBranch::InPlacePatch,
-            TaskMutateNode::ValidateStageAndPersistPatch,
-            "原地字段与阶段更新",
-        ),
-        DagEdge::new(
-            TaskMutateNode::PlanRunningDeliveryOrPatch,
-            TaskMutateBranch::Rejected,
-            TaskMutateNode::FinalizeTaskMutate,
-            "排队建单失败汇聚",
-        ),
-        DagEdge::new(
-            TaskMutateNode::ValidateStageAndPersistPatch,
-            TaskMutateBranch::Next,
-            TaskMutateNode::FinalizeTaskMutate,
-            "阶段校验与持久化更新完成",
-        ),
-        DagEdge::new(
-            TaskMutateNode::ValidateStageAndPersistPatch,
-            TaskMutateBranch::Rejected,
-            TaskMutateNode::FinalizeTaskMutate,
-            "终态禁止复活或落盘失败汇聚",
-        ),
-    ],
-};
+// Tool Execution, Task Create/Dispatch/Wakeup/Mutate, Review Acceptance, Escalation Triage,
+// Live Stream Step, Ticket, and Bug lifecycles are executed via typed `CompositeChip` pipelines
+// in `ha_operators::subjects::{s2_archive, s3_commitment, s4_execution, s5_turn_verification, s6_escalation_intake}`.
 
 // Ticket & Bug lifecycle execution moved to S2 Archive & S3 Commitment typed chips
 // (`ha_operators::subjects::{s2_archive, s3_commitment}` and `ha_runtime::subjects`).
@@ -738,334 +231,7 @@ pub const WATCHDOG_ANOMALY_SWEEP_DAG: DagTable<
     ],
 };
 
-// ---------------------------------------------------------------------------
-// 2i. Executable DAG Table: Review Receipt Acceptance Gate (`REVIEW_ACCEPTANCE_GATE_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewAcceptanceGateNode {
-    EvaluateGateScope,
-    VerifySelfReceipt,
-    VerifyDirectEngineeringChildren,
-    FinalizeReviewGate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewAcceptanceGateBranch {
-    Exempt,
-    HasSelfReceipt,
-    NoSelfReceipt,
-    VerifiedOk,
-    Rejected,
-}
-
-/// @table:dag object=ReviewAcceptanceGate module=review_gate
-pub const REVIEW_ACCEPTANCE_GATE_DAG: DagTable<
-    ReviewAcceptanceGateNode,
-    ReviewAcceptanceGateBranch,
-> = DagTable {
-    id: "review_acceptance_gate",
-    title: "工程任务独立 Reviewer .md 报告与回执验收门禁可执行 SESE DAG",
-    entry: ReviewAcceptanceGateNode::EvaluateGateScope,
-    exit: ReviewAcceptanceGateNode::FinalizeReviewGate,
-    nodes: &[
-        DagNodeMeta::new(
-            ReviewAcceptanceGateNode::EvaluateGateScope,
-            "evaluate_gate_scope",
-            "经 REVIEW_GATE_POLICY_TABLE 与 REVIEW_RECEIPT_GATE_SCOPE_TABLE 判定是否需强制验收",
-        ),
-        DagNodeMeta::new(
-            ReviewAcceptanceGateNode::VerifySelfReceipt,
-            "verify_self_receipt",
-            "校验本任务最新 ReviewReceipt 结论、2 轮熔断上限与独立 .md 报告文件",
-        ),
-        DagNodeMeta::new(
-            ReviewAcceptanceGateNode::VerifyDirectEngineeringChildren,
-            "verify_direct_engineering_children",
-            "对父级编排任务逐一核验直属工程子任务的最新有效 ReviewReceipt",
-        ),
-        DagNodeMeta::new(
-            ReviewAcceptanceGateNode::FinalizeReviewGate,
-            "finalize_review_gate",
-            "统一返回已核验 ReviewReceipt、豁免放行或 ERP 门禁拒绝指引（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            ReviewAcceptanceGateNode::EvaluateGateScope,
-            ReviewAcceptanceGateBranch::Exempt,
-            ReviewAcceptanceGateNode::FinalizeReviewGate,
-            "非工程任务或子代理豁免放行",
-        ),
-        DagEdge::new(
-            ReviewAcceptanceGateNode::EvaluateGateScope,
-            ReviewAcceptanceGateBranch::HasSelfReceipt,
-            ReviewAcceptanceGateNode::VerifySelfReceipt,
-            "本任务存在审查回执待验",
-        ),
-        DagEdge::new(
-            ReviewAcceptanceGateNode::EvaluateGateScope,
-            ReviewAcceptanceGateBranch::NoSelfReceipt,
-            ReviewAcceptanceGateNode::VerifyDirectEngineeringChildren,
-            "本任务无自身回执，转向核验直属工程子任务",
-        ),
-        DagEdge::new(
-            ReviewAcceptanceGateNode::VerifySelfReceipt,
-            ReviewAcceptanceGateBranch::VerifiedOk,
-            ReviewAcceptanceGateNode::FinalizeReviewGate,
-            "自身最新回执与独立 .md 报告校验通过",
-        ),
-        DagEdge::new(
-            ReviewAcceptanceGateNode::VerifySelfReceipt,
-            ReviewAcceptanceGateBranch::Rejected,
-            ReviewAcceptanceGateNode::FinalizeReviewGate,
-            "打回待返工、2 轮熔断或缺少有效 .md 报告拒绝汇聚",
-        ),
-        DagEdge::new(
-            ReviewAcceptanceGateNode::VerifyDirectEngineeringChildren,
-            ReviewAcceptanceGateBranch::VerifiedOk,
-            ReviewAcceptanceGateNode::FinalizeReviewGate,
-            "全部直属工程子任务回执校验通过",
-        ),
-        DagEdge::new(
-            ReviewAcceptanceGateNode::VerifyDirectEngineeringChildren,
-            ReviewAcceptanceGateBranch::Rejected,
-            ReviewAcceptanceGateNode::FinalizeReviewGate,
-            "缺失自身及子任务有效审查回执拒绝汇聚",
-        ),
-    ],
-};
-
-// ---------------------------------------------------------------------------
-// 2j. Executable DAG Table: Blocked / Ask Escalation Triage (`ESCALATION_TRIAGE_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EscalationTriageNode {
-    ValidateEscalationTransition,
-    ResolveApproverAndChain,
-    AppendJournalAndParkActiveTurn,
-    DispatchApproverNotification,
-    FinalizeEscalation,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EscalationTriageBranch {
-    Next,
-    Rejected,
-}
-
-/// @table:dag object=EscalationTriageGate module=escalation
-pub const ESCALATION_TRIAGE_DAG: DagTable<EscalationTriageNode, EscalationTriageBranch> = DagTable {
-    id: "escalation_triage_gate",
-    title: "任务受阻与请示分层升级、审批路由与唤醒可执行 SESE DAG",
-    entry: EscalationTriageNode::ValidateEscalationTransition,
-    exit: EscalationTriageNode::FinalizeEscalation,
-    nodes: &[
-        DagNodeMeta::new(
-            EscalationTriageNode::ValidateEscalationTransition,
-            "validate_escalation_transition",
-            "校验任务存在性与 TaskFSM AskUser / AskAgent 角色状态合法性",
-        ),
-        DagNodeMeta::new(
-            EscalationTriageNode::ResolveApproverAndChain,
-            "resolve_approver_and_chain",
-            "经 ESCALATION_APPROVER_DECISION_TABLE 解析升级链、当前裁决者与人类审批标记",
-        ),
-        DagNodeMeta::new(
-            EscalationTriageNode::AppendJournalAndParkActiveTurn,
-            "append_journal_and_park_active_turn",
-            "落盘 task.waiting / task.blocked、中止占槽推理并重建快照",
-        ),
-        DagNodeMeta::new(
-            EscalationTriageNode::DispatchApproverNotification,
-            "dispatch_approver_notification",
-            "按需投递显式 Manager 优先收件箱唤醒或广播人类审批事件",
-        ),
-        DagNodeMeta::new(
-            EscalationTriageNode::FinalizeEscalation,
-            "finalize_escalation",
-            "统一返回升级后任务投影或结构化拒绝（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            EscalationTriageNode::ValidateEscalationTransition,
-            EscalationTriageBranch::Next,
-            EscalationTriageNode::ResolveApproverAndChain,
-            "状态转移校验通过",
-        ),
-        DagEdge::new(
-            EscalationTriageNode::ValidateEscalationTransition,
-            EscalationTriageBranch::Rejected,
-            EscalationTriageNode::FinalizeEscalation,
-            "未知任务或终态不允许请示拒绝汇聚",
-        ),
-        DagEdge::new(
-            EscalationTriageNode::ResolveApproverAndChain,
-            EscalationTriageBranch::Next,
-            EscalationTriageNode::AppendJournalAndParkActiveTurn,
-            "裁决者与升级链已确定",
-        ),
-        DagEdge::new(
-            EscalationTriageNode::AppendJournalAndParkActiveTurn,
-            EscalationTriageBranch::Next,
-            EscalationTriageNode::DispatchApproverNotification,
-            "事件已落盘且活跃槽位已释放",
-        ),
-        DagEdge::new(
-            EscalationTriageNode::AppendJournalAndParkActiveTurn,
-            EscalationTriageBranch::Rejected,
-            EscalationTriageNode::FinalizeEscalation,
-            "日志落盘失败汇聚",
-        ),
-        DagEdge::new(
-            EscalationTriageNode::DispatchApproverNotification,
-            EscalationTriageBranch::Next,
-            EscalationTriageNode::FinalizeEscalation,
-            "通知与唤醒分派完成收敛",
-        ),
-    ],
-};
-
-// ---------------------------------------------------------------------------
-// 2k. Executable DAG Table: Live Turn Stream Step (`LIVE_STREAM_STEP_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LiveStreamStepNode {
-    CheckAbortOrAgyBranch,
-    PrepareClockAndCompaction,
-    InvokeModel,
-    HandleModelOutputFsm,
-    HandleModelErrorFsm,
-    FinalizeStreamStep,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LiveStreamStepBranch {
-    PreparationFailed,
-    Aborted,
-    HandledByAgy,
-    HttpStream,
-    Next,
-    ModelSucceeded,
-    ModelFailed,
-}
-
-/// @table:dag object=LiveStreamStep module=turn_loop_stream
-pub const LIVE_STREAM_STEP_DAG: DagTable<LiveStreamStepNode, LiveStreamStepBranch> = DagTable {
-    id: "live_stream_step",
-    title: "实时推理单步上下文压缩、流式解码、工具门禁与故障切换可执行 SESE DAG",
-    entry: LiveStreamStepNode::CheckAbortOrAgyBranch,
-    exit: LiveStreamStepNode::FinalizeStreamStep,
-    nodes: &[
-        DagNodeMeta::new(
-            LiveStreamStepNode::CheckAbortOrAgyBranch,
-            "check_abort_or_agy_branch",
-            "检查中止信号并按协议路由托管 AGY CLI 分支或 HTTP SSE 主链",
-        ),
-        DagNodeMeta::new(
-            LiveStreamStepNode::PrepareClockAndCompaction,
-            "prepare_clock_and_compaction",
-            "按需注入 10 分钟时钟锚点并执行在线上下文窗口压缩",
-        ),
-        DagNodeMeta::new(
-            LiveStreamStepNode::InvokeModel,
-            "invoke_model",
-            "执行单次模型调用并监听抢占",
-        ),
-        DagNodeMeta::new(
-            LiveStreamStepNode::HandleModelOutputFsm,
-            "handle_model_output_fsm",
-            "记录用量与调试轨迹，执行 TurnFSM 空响应/合同纠偏/工具执行决策",
-        ),
-        DagNodeMeta::new(
-            LiveStreamStepNode::HandleModelErrorFsm,
-            "handle_model_error_fsm",
-            "执行 TurnErrorFSM 多级健康备用 Provider 故障切换或终态升级",
-        ),
-        DagNodeMeta::new(
-            LiveStreamStepNode::FinalizeStreamStep,
-            "finalize_stream_step",
-            "统一输出单步 Continue / Break 控制流收敛（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            LiveStreamStepNode::CheckAbortOrAgyBranch,
-            LiveStreamStepBranch::Aborted,
-            LiveStreamStepNode::FinalizeStreamStep,
-            "任务已中止收敛",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::CheckAbortOrAgyBranch,
-            LiveStreamStepBranch::HandledByAgy,
-            LiveStreamStepNode::FinalizeStreamStep,
-            "托管 AGY 分支单轮处理完成收敛",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::CheckAbortOrAgyBranch,
-            LiveStreamStepBranch::ModelFailed,
-            LiveStreamStepNode::HandleModelErrorFsm,
-            "AGY 与 HTTP 共用当前请求的重试预算",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::CheckAbortOrAgyBranch,
-            LiveStreamStepBranch::HttpStream,
-            LiveStreamStepNode::PrepareClockAndCompaction,
-            "进入 HTTP SSE 流式单步",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::PrepareClockAndCompaction,
-            LiveStreamStepBranch::PreparationFailed,
-            LiveStreamStepNode::FinalizeStreamStep,
-            "上下文准备失败，保留原始错误并收口",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::PrepareClockAndCompaction,
-            LiveStreamStepBranch::Aborted,
-            LiveStreamStepNode::FinalizeStreamStep,
-            "交接等待期间收到停止请求，保留未完成上下文",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::PrepareClockAndCompaction,
-            LiveStreamStepBranch::Next,
-            LiveStreamStepNode::InvokeModel,
-            "上下文与时钟锚点就绪",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::InvokeModel,
-            LiveStreamStepBranch::Aborted,
-            LiveStreamStepNode::FinalizeStreamStep,
-            "流式等待期间收到中止信号收敛",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::InvokeModel,
-            LiveStreamStepBranch::ModelSucceeded,
-            LiveStreamStepNode::HandleModelOutputFsm,
-            "模型响应成功返回",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::InvokeModel,
-            LiveStreamStepBranch::ModelFailed,
-            LiveStreamStepNode::HandleModelErrorFsm,
-            "模型调用失败进入错误状态机",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::HandleModelOutputFsm,
-            LiveStreamStepBranch::Next,
-            LiveStreamStepNode::FinalizeStreamStep,
-            "TurnFSM 输出分支执行完毕收敛",
-        ),
-        DagEdge::new(
-            LiveStreamStepNode::HandleModelErrorFsm,
-            LiveStreamStepBranch::Next,
-            LiveStreamStepNode::FinalizeStreamStep,
-            "TurnErrorFSM 故障切换或终态升级完成收敛",
-        ),
-    ],
-};
+// Review Acceptance, Escalation Triage, and Live Stream Step DAGs moved to S5/S6 typed chips.
 
 // ---------------------------------------------------------------------------
 // 2l. Executable DAG Table: Memory Approval & Doc Settlement (`MEMORY_APPROVAL_SETTLEMENT_DAG`)
@@ -1281,25 +447,77 @@ pub const QQBOT_INBOUND_DISPATCH_DAG: DagTable<
     ],
 };
 
-/// Exports all live executable DAG tables (JSON + Mermaid) directly from the compiled tables.
+fn export_subject_chip_json(chip_name: &str, subject_id: &str, steps: &[ChipStepMeta]) -> Value {
+    let mut mermaid = String::from("flowchart TD\n");
+    for s in steps {
+        mermaid.push_str(&format!(
+            "    {}[\"{}<br/>{} -> {}\"]\n",
+            s.name, s.name, s.input_port, s.output_port
+        ));
+    }
+    for pair in steps.windows(2) {
+        mermaid.push_str(&format!(
+            "    {} -->|{}| {}\n",
+            pair[0].name, pair[0].output_port, pair[1].name
+        ));
+    }
+    let steps_json: Vec<Value> = steps
+        .iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "inputPort": s.input_port,
+                "outputPort": s.output_port,
+                "effect": format!("{:?}", s.effect),
+            })
+        })
+        .collect();
+    json!({
+        "name": chip_name,
+        "subject": subject_id,
+        "entryPort": steps.first().map(|s| s.input_port).unwrap_or(""),
+        "exitPort": steps.last().map(|s| s.output_port).unwrap_or(""),
+        "steps": steps_json,
+        "mermaid": mermaid,
+    })
+}
+
+fn all_subject_chip_specs() -> Vec<(&'static str, &'static str, Vec<ChipStepMeta>)> {
+    vec![
+        (S1_POLICY_GOVERNANCE.name(), "S1_WORKSPACE_GOVERNANCE", S1_POLICY_GOVERNANCE.inspect()),
+        (S2_BUG_CREATE.name(), "S2_ARCHIVE", S2_BUG_CREATE.inspect()),
+        (S2_BUG_TRANSITION.name(), "S2_ARCHIVE", S2_BUG_TRANSITION.inspect()),
+        (S2_BUG_DISPATCH.name(), "S2_ARCHIVE", S2_BUG_DISPATCH.inspect()),
+        (S3_TICKET_CREATE_ADMISSION.name(), "S3_COMMITMENT", S3_TICKET_CREATE_ADMISSION.inspect()),
+        (S3_TICKET_DISPATCH.name(), "S3_COMMITMENT", S3_TICKET_DISPATCH.inspect()),
+        (S3_TICKET_SETTLEMENT.name(), "S3_COMMITMENT", S3_TICKET_SETTLEMENT.inspect()),
+        (S4_TASK_CREATE_ADMISSION.name(), "S4_EXECUTION", S4_TASK_CREATE_ADMISSION.inspect()),
+        (S4_TASK_WAKEUP.name(), "S4_EXECUTION", S4_TASK_WAKEUP.inspect()),
+        (S4_TASK_MUTATION.name(), "S4_EXECUTION", S4_TASK_MUTATION.inspect()),
+        (S5_TOOL_EXEC_GATE.name(), "S5_TURN_VERIFICATION", S5_TOOL_EXEC_GATE.inspect()),
+        (S5_STREAM_STEP_ROUTE.name(), "S5_TURN_VERIFICATION", S5_STREAM_STEP_ROUTE.inspect()),
+        (S5_REVIEW_ACCEPTANCE.name(), "S5_TURN_VERIFICATION", S5_REVIEW_ACCEPTANCE.inspect()),
+        (S6_ESCALATION_TRIAGE.name(), "S6_ESCALATION_INTAKE", S6_ESCALATION_TRIAGE.inspect()),
+        (S6_INBOX_INTAKE.name(), "S6_ESCALATION_INTAKE", S6_INBOX_INTAKE.inspect()),
+    ]
+}
+
+/// Exports remaining L0/L3 executable DAG tables and all `CompositeChip` pipelines (`S1..S6`).
 pub fn export_runtime_dag_tables_json() -> Value {
+    let subject_chips: Vec<Value> = all_subject_chip_specs()
+        .into_iter()
+        .map(|(name, subject, steps)| export_subject_chip_json(name, subject, &steps))
+        .collect();
     json!({
         "ok": true,
         "engine": "dag_table_sese_v1",
         "tables": [
-            export_dag_json(&TOOL_EXEC_GATE_DAG),
-            export_dag_json(&TASK_CREATE_DISPATCH_DAG),
-            export_dag_json(&AGENT_TASK_DISPATCH_DAG),
-            export_dag_json(&TASK_WAKEUP_DAG),
-            export_dag_json(&TASK_MUTATE_DAG),
             export_dag_json(&WORKSPACE_CREATE_DAG),
             export_dag_json(&WATCHDOG_ANOMALY_SWEEP_DAG),
-            export_dag_json(&REVIEW_ACCEPTANCE_GATE_DAG),
-            export_dag_json(&ESCALATION_TRIAGE_DAG),
-            export_dag_json(&LIVE_STREAM_STEP_DAG),
             export_dag_json(&MEMORY_APPROVAL_SETTLEMENT_DAG),
             export_dag_json(&QQBOT_INBOUND_DISPATCH_DAG),
-        ]
+        ],
+        "subjectChips": subject_chips,
     })
 }
 
@@ -1650,30 +868,26 @@ mod tests {
 
     #[test]
     fn runtime_executable_dags_pass_sese_validation() {
-        validate_dag_table(&TOOL_EXEC_GATE_DAG).expect("TOOL_EXEC_GATE_DAG must be valid SESE");
-        validate_dag_table(&TASK_CREATE_DISPATCH_DAG)
-            .expect("TASK_CREATE_DISPATCH_DAG must be valid SESE");
-        validate_dag_table(&AGENT_TASK_DISPATCH_DAG)
-            .expect("AGENT_TASK_DISPATCH_DAG must be valid SESE");
-        validate_dag_table(&TASK_WAKEUP_DAG).expect("TASK_WAKEUP_DAG must be valid SESE");
-        validate_dag_table(&TASK_MUTATE_DAG).expect("TASK_MUTATE_DAG must be valid SESE");
         validate_dag_table(&WORKSPACE_CREATE_DAG)
             .expect("WORKSPACE_CREATE_DAG must be valid SESE");
         validate_dag_table(&WATCHDOG_ANOMALY_SWEEP_DAG)
             .expect("WATCHDOG_ANOMALY_SWEEP_DAG must be valid SESE");
-        validate_dag_table(&REVIEW_ACCEPTANCE_GATE_DAG)
-            .expect("REVIEW_ACCEPTANCE_GATE_DAG must be valid SESE");
-        validate_dag_table(&ESCALATION_TRIAGE_DAG)
-            .expect("ESCALATION_TRIAGE_DAG must be valid SESE");
-        validate_dag_table(&LIVE_STREAM_STEP_DAG)
-            .expect("LIVE_STREAM_STEP_DAG must be valid SESE");
         validate_dag_table(&MEMORY_APPROVAL_SETTLEMENT_DAG)
             .expect("MEMORY_APPROVAL_SETTLEMENT_DAG must be valid SESE");
         validate_dag_table(&QQBOT_INBOUND_DISPATCH_DAG)
             .expect("QQBOT_INBOUND_DISPATCH_DAG must be valid SESE");
 
+        for (name, _subject, steps) in all_subject_chip_specs() {
+            crate::chip::verify_port_wiring(&steps)
+                .unwrap_or_else(|e| panic!("subject chip {name} port wiring failed: {e}"));
+        }
+
         let exported = export_runtime_dag_tables_json();
-        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(12));
+        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(4));
+        assert_eq!(
+            exported["subjectChips"].as_array().map(|a| a.len()),
+            Some(15)
+        );
     }
 
     #[test]

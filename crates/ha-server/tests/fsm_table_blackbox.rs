@@ -683,23 +683,30 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert_eq!(dag_body["ok"], true);
     let dag_tables = dag_body["tables"].as_array().expect("dag tables array");
     assert!(dag_tables.iter().any(|t| {
-        t["id"] == "tool_exec_gate"
+        t["id"] == "workspace_create_gate"
             && t["mermaid"]
                 .as_str()
                 .is_some_and(|m| m.contains("flowchart TD"))
     }));
-    assert!(dag_tables.iter().any(|t| {
-        t["id"] == "task_create_dispatch"
-            && t["mermaid"]
-                .as_str()
-                .is_some_and(|m| m.contains("persist_and_register_worktree"))
-    }));
-    assert!(dag_tables.iter().any(|t| {
-        t["id"] == "task_wakeup"
-            && t["mermaid"]
-                .as_str()
-                .is_some_and(|m| m.contains("reopen_terminal"))
-    }));
+    let subject_chips = dag_body["subjectChips"]
+        .as_array()
+        .expect("subjectChips array");
+    for expected in [
+        "S4TaskCreateAdmission",
+        "S4TaskWakeup",
+        "S5ToolExecGate",
+        "S6EscalationTriage",
+    ] {
+        assert!(
+            subject_chips.iter().any(|c| {
+                c["name"] == expected
+                    && c["mermaid"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("flowchart TD"))
+            }),
+            "missing subjectChip {expected} in /api/system/dag-tables"
+        );
+    }
 
     // Dynamically modify runtime permission policy table without restart
     let put_ok = client
