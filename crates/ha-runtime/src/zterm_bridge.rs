@@ -370,6 +370,11 @@ impl KernelRuntime {
         let Some(row) = ZTERM_TOPIC_ROUTE_TABLE.iter().find(|r| r.topic == topic) else {
             return Ok(false);
         };
+        if row.guard.is_empty() {
+            return Err(KernelError::Invalid(format!(
+                "zterm topic `{topic}` missing guard"
+            )));
+        }
         match row.handler {
             ZTermTopicHandler::Notification(handler) => handler(self, sender_dev, body),
             ZTermTopicHandler::Receipt(handler) => handler(self, sender_dev, body)?,
@@ -607,7 +612,6 @@ impl KernelRuntime {
 
 pub struct ZTermTopicRouteRow {
     pub topic: &'static str,
-    #[allow(dead_code)]
     pub guard: &'static str,
     pub handler: ZTermTopicHandler,
 }

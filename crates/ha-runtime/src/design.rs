@@ -94,13 +94,6 @@ fn design_changelog_path_by_ref(data_root: &Path, session_ref: &DesignSessionRef
     design_workspace_dir_by_ref(data_root, session_ref).join("changelog.md")
 }
 
-fn save_design_session_to_disk(data_root: &Path, session: &DesignSession) -> Result<(), KernelError> {
-    let path = design_session_path(data_root, &session.design_id)?;
-    let body = serde_json::to_string_pretty(session)
-        .map_err(|e| KernelError::Invalid(format!("serialize design session: {e}")))?;
-    write_file_atomic(&path, &body).map_err(|e| KernelError::Invalid(format!("write design: {e}")))
-}
-
 fn save_design_session_to_disk_by_ref(
     data_root: &Path,
     session_ref: &DesignSessionRef,
@@ -417,7 +410,8 @@ impl KernelRuntime {
             updated_at: now,
         };
 
-        save_design_session_to_disk(&self.config.data_root, &session)?;
+        let session_ref = design_session_ref(&session)?;
+        save_design_session_to_disk_by_ref(&self.config.data_root, &session_ref, &session)?;
         self.broadcast_update(
             "design.updated",
             json!({

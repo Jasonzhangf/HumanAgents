@@ -206,8 +206,21 @@ pub(super) fn op_bug_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let query = ctx.args.str_or("query", "");
     let kind = ctx.args.trimmed("kind").map(ha_types::BugKind::parse_loose);
     let include_closed = ctx.args.bool_or("includeClosed", true);
-    let bugs = ctx.rt.search_bugs(target_proj, query, kind, include_closed);
-    let projected_bugs: Vec<Value> = bugs.iter().map(project_bug_with_ops).collect();
+    let view = ctx
+        .rt
+        .project_bug_view(target_proj, kind, include_closed, None, query, None, 0)
+        .map_err(|e| e.to_string())?;
+    let projected_bugs: Vec<Value> = view
+        .items
+        .into_iter()
+        .map(|item| {
+            let mut val = json!(item.bug);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("availableOperations".into(), json!(item.operations));
+            }
+            val
+        })
+        .collect();
     ok_json(json!({
         "projectId": target_proj,
         "query": query,

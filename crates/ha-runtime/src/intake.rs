@@ -3,11 +3,10 @@ use ha_operators::intake_op::{
     self, ExplicitIntakeDecision, IntakeFailure, IntakeParseResult, ParsedSessionSlashCommand,
     SessionSlashCommandKind,
 };
-use ha_operators::invoke_model_codec;
 use ha_operators::retry_op::{retry_delay_ms, RetryError};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    ImageAttachment, KernelError, ModelEvent, ModelRequest, ModelUsage, DEFAULT_CEO_AGENT_KEY,
+    ImageAttachment, KernelError, ModelRequest, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -1753,37 +1752,21 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
                         session_id: intake_session_id.clone(),
                     };
                     let t0 = std::time::Instant::now();
-                    let mut raw_text = String::new();
-                    let mut streamed_text = String::new();
-                    let mut usage: Option<ModelUsage> = None;
-                    let mut err_opt: Option<RetryError> = None;
-                    invoke_model_codec(&self.client, &req, |evt| match evt {
-                        ModelEvent::TextDelta { delta } => {
-                            streamed_text.push_str(&delta);
-                        }
-                        ModelEvent::Completed { text: t, usage: u, .. } => {
-                            raw_text = t;
-                            usage = u;
-                        }
-                        ModelEvent::Error { code, message, retryable } => {
-                            err_opt = Some(RetryError {
-                                code,
-                                message,
-                                retryable,
-                            });
-                        }
-                        _ => {}
-                    })
-                    .await;
+                    let call_res = self
+                        .invoke_model_single_turn_with_options(
+                            &req,
+                            &live_provider_id,
+                            "intake",
+                            true,
+                            None,
+                            false,
+                            None,
+                            &mut |_| {},
+                        )
+                        .await;
                     let elapsed_ms = t0.elapsed().as_millis() as u64;
-                    let err = match err_opt {
-                        Some(e) => e,
-                        None => {
-                            let final_text = if !raw_text.trim().is_empty() {
-                                raw_text
-                            } else {
-                                streamed_text
-                            };
+                    let err = match call_res {
+                        Ok((final_text, usage)) => {
                             self.record_provider_outcome(
                                 &live_provider_id,
                                 true,
@@ -1793,6 +1776,7 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
                             );
                             break Ok((final_text, usage));
                         }
+                        Err(e) => e,
                     };
                     let error_kind = classify_turn_error_kind(&err.code, &err.message);
                     let plan = turn.error_plan(error_kind, err.retryable, false, false);
@@ -1969,50 +1953,23 @@ fn effective_intake_first_response_timeout_ms(base_timeout_ms: u64, timeout_stre
                 cache_key: intake_cache_key.clone(),
                 session_id: intake_session_id.clone(),
             };
-            let t0 = std::time::Instant::now();
-            let mut rep_raw = String::new();
-            let mut rep_streamed = String::new();
-            let mut rep_usage: Option<ModelUsage> = None;
-            let mut rep_err: Option<RetryError> = None;
-            invoke_model_codec(&self.client, &req, |evt| match evt {
-                ModelEvent::TextDelta { delta } => rep_streamed.push_str(&delta),
-                ModelEvent::Completed { text: t, usage: u, .. } => {
-                    rep_raw = t;
-                    rep_usage = u;
-                }
-                ModelEvent::Error { code, message, retryable } => {
-                    rep_err = Some(RetryError { code, message, retryable });
-                }
-                _ => {}
-            })
-            .await;
-            let elapsed_ms = t0.elapsed().as_millis() as u64;
-            if let Some(err) = rep_err {
-                if err.code != "task.aborted" {
-                    self.record_provider_outcome(
-                        &live_provider_id,
-                        false,
-                        elapsed_ms,
-                        Some(&live_endpoint.model),
-                        Some(&err.message),
-                    );
-                }
-                (raw_text, usage)
-            } else {
-                let repaired_text = if !rep_raw.trim().is_empty() {
-                    rep_raw
-                } else {
-                    rep_streamed
-                };
-                self.record_provider_outcome(
+            let rep_res = self
+                .invoke_model_single_turn_with_options(
+                    &req,
                     &live_provider_id,
+                    "intake_repair",
                     true,
-                    elapsed_ms,
-                    Some(&live_endpoint.model),
                     None,
-                );
+                    true,
+                    None,
+                    &mut |_| {},
+                )
+                .await;
+            if let Ok((repaired_text, rep_usage)) = rep_res {
                 parsed = ha_operators::intake_op::parse_intake_result(&repaired_text, text);
                 (repaired_text, rep_usage)
+            } else {
+                (raw_text, usage)
             }
         } else {
             (raw_text, usage)

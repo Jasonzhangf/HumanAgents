@@ -1,4 +1,3 @@
-use super::stream_parse::AgyUsage;
 #[allow(unused_imports)]
 pub use ha_operators::stream_fold_op::{
     agy_model_has_embedded_effort, build_agy_probe_args, build_agy_prompt_payload,
@@ -140,14 +139,11 @@ pub fn clear_agy_session(data_root: &std::path::Path, scope: AgySessionScope<'_>
     let _ = std::fs::remove_file(path);
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct AgyTurnOutput {
     pub response_text: String,
     pub conversation_id: Option<String>,
     pub effective_model: String,
-    pub usage: AgyUsage,
-    pub latency_ms: u64,
     /// Workspace differences settled by this turn. Handed over by the caller only on
     /// the success exit, so a failed or cancelled turn never registers a delivery source.
     pub file_changes: Vec<ha_types::FileChangeRecord>,

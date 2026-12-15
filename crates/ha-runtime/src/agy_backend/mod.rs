@@ -518,15 +518,12 @@ impl KernelRuntime {
             return Err(unsettled_difference_error("AGY 未返回有效正文结果", &unregistered));
         }
 
-        let usage = usage_acc.finish_turn_usage();
         let ctx_tokens = usage_acc.context_window_tokens();
         Ok((
             AgyTurnOutput {
                 response_text,
                 conversation_id,
                 effective_model,
-                usage,
-                latency_ms: started.elapsed().as_millis() as u64,
                 file_changes: changes,
             },
             ctx_tokens,
@@ -879,7 +876,9 @@ exec sleep 60
             "total_tokens": 28585
         }));
 
-        let usage = acc.finish_turn_usage();
+        let drained = acc.drain_unemitted_usage();
+        assert_eq!(drained.len(), 1);
+        let usage = &drained[0];
         assert_eq!(usage.input_tokens, 26_487);
         assert_eq!(usage.cached_input_tokens, 24_201);
         assert_eq!(usage.output_tokens, 22);

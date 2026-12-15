@@ -1324,6 +1324,11 @@ impl KernelRuntime {
             }
             let kpi_needs_attention = needs_attention.len();
 
+            // Keep project-scoped `goal_stage` here rather than `admitted.goal_stage`: S11
+            // currently aggregates across all projects and sets `is_attention` via
+            // `is_attention_task_status` (marking routine `Waiting` tasks as needing attention),
+            // whereas Project Center requires `pid`-scoped `all_tasks` and strict
+            // `evaluate_task_needs_attention` + `PausedForHuman` design sessions.
             let goal_stage = evaluate_project_goal_stage(ProjectGoalStageFacts {
                 has_needs_attention: kpi_needs_attention > 0,
                 has_in_progress: kpi_in_progress > 0,

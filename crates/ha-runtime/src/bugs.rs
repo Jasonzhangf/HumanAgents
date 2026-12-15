@@ -101,17 +101,6 @@ impl KernelRuntime {
         })
     }
 
-    pub fn search_bugs(
-        &self,
-        project_id: Option<&str>,
-        query: &str,
-        kind: Option<BugKind>,
-        include_closed: bool,
-    ) -> Vec<BugRecord> {
-        let all = self.list_bugs(project_id, kind, include_closed);
-        ha_operators::bug_op::search_bugs_scored(all, query)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn project_bug_view(
         &self,
@@ -1823,9 +1812,11 @@ mod tests {
         assert_eq!(discarded.status, BugStatus::Closed);
         assert!(discarded.discarded);
 
-        let hits = rt.search_bugs(Some(&proj_id), "SSE 重连", Some(BugKind::Bug), true);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].bug_id, bug.bug_id);
+        let view = rt
+            .project_bug_view(Some(&proj_id), Some(BugKind::Bug), true, None, "SSE 重连", None, 0)
+            .unwrap();
+        assert_eq!(view.items.len(), 1);
+        assert_eq!(view.items[0].bug.bug_id, bug.bug_id);
 
         let reopened = rt
             .reopen_bug(
