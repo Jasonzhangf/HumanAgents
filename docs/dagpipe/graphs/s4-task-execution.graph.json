@@ -1,0 +1,110 @@
+{
+  "id": "s4-task-execution",
+  "version": "1",
+  "inputs": [
+    { "id": "task_create_request", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "validate_inbound_trust",
+      "operator": "humanagent-s4-validate-inbound-trust",
+      "operator_version": "1",
+      "inputs": ["task_create_request"],
+      "output": { "id": "validated_task_create_trust", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "normalize_task_identity_and_lineage",
+      "operator": "humanagent-s4-normalize-task-identity-and-lineage",
+      "operator_version": "1",
+      "inputs": ["validated_task_create_trust"],
+      "output": { "id": "normalized_task_create", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "adjudicate_wait_graph_admission",
+      "operator": "humanagent-s4-adjudicate-wait-graph-admission",
+      "operator_version": "1",
+      "inputs": ["normalized_task_create"],
+      "output": { "id": "admitted_task_create", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "persist_and_enqueue_task",
+      "operator": "humanagent-s4-persist-and-enqueue-task",
+      "operator_version": "1",
+      "inputs": ["admitted_task_create"],
+      "output": { "id": "task_wakeup_request", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "check_wakeup_idempotency",
+      "operator": "humanagent-s4-check-wakeup-idempotency",
+      "operator_version": "1",
+      "inputs": ["task_wakeup_request"],
+      "output": { "id": "wakeup_idempotency_checked", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "plan_task_wakeup_route",
+      "operator": "humanagent-s4-plan-task-wakeup-route",
+      "operator_version": "1",
+      "inputs": ["wakeup_idempotency_checked"],
+      "output": { "id": "admitted_task_wakeup", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "apply_task_wakeup",
+      "operator": "humanagent-s4-apply-task-wakeup",
+      "operator_version": "1",
+      "inputs": ["admitted_task_wakeup"],
+      "output": { "id": "task_mutation_request", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "validate_task_mutation_target",
+      "operator": "humanagent-s4-validate-task-mutation-target",
+      "operator_version": "1",
+      "inputs": ["task_mutation_request"],
+      "output": { "id": "validated_task_mutation_target", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "plan_running_delivery_or_patch",
+      "operator": "humanagent-s4-plan-running-delivery-or-patch",
+      "operator_version": "1",
+      "inputs": ["validated_task_mutation_target"],
+      "output": { "id": "admitted_task_mutation", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "validate_inbound_trust", "to": "normalize_task_identity_and_lineage", "arc_id": "validated_task_create_trust" },
+    { "from": "normalize_task_identity_and_lineage", "to": "adjudicate_wait_graph_admission", "arc_id": "normalized_task_create" },
+    { "from": "adjudicate_wait_graph_admission", "to": "persist_and_enqueue_task", "arc_id": "admitted_task_create" },
+    { "from": "persist_and_enqueue_task", "to": "check_wakeup_idempotency", "arc_id": "task_wakeup_request" },
+    { "from": "check_wakeup_idempotency", "to": "plan_task_wakeup_route", "arc_id": "wakeup_idempotency_checked" },
+    { "from": "plan_task_wakeup_route", "to": "apply_task_wakeup", "arc_id": "admitted_task_wakeup" },
+    { "from": "apply_task_wakeup", "to": "validate_task_mutation_target", "arc_id": "task_mutation_request" },
+    { "from": "validate_task_mutation_target", "to": "plan_running_delivery_or_patch", "arc_id": "validated_task_mutation_target" }
+  ],
+  "outputs": ["admitted_task_mutation"]
+}

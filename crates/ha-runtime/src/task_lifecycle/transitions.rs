@@ -136,11 +136,7 @@ impl KernelRuntime {
         Ok(())
     }
 
-    /// Single-owner task wakeup helper executed strictly by walking `TASK_WAKEUP_DAG`.
-    ///
-    /// CheckWakeable -> (NotWakeable -> FinalizeWakeup
-    ///                  | NeedsReopen -> ReopenTerminal -> AppendInputAndRefresh -> EnqueueOrActive -> FinalizeWakeup
-    ///                  | AlreadyLive -> AppendInputAndRefresh -> EnqueueOrActive -> FinalizeWakeup).
+    /// Single-owner Task wakeup helper executed via `S4_TASK_WAKEUP`.
     /// Updates the task's live human-readable focus phrase (`progressNote`) in-memory, in the
     /// journal, and broadcasts a lightweight `task.updated` delta so the UI reflects it immediately.
     pub(crate) fn set_task_live_focus(&self, task_id: &str, focus: &str) {
@@ -339,6 +335,71 @@ impl KernelRuntime {
         )
     }
 
+    pub(crate) fn has_persisted_task_input_event(&self, task_id: &str, ev_id: &str) -> bool {
+        self.store
+            .replay(&self.store.journal_path(task_id))
+            .iter()
+            .any(|entry| {
+                entry.kind == "task.input"
+                    && entry.data.get("deliveryEventId").and_then(Value::as_str) == Some(ev_id)
+            })
+    }
+
+    /// Single-owner Task wakeup persistence helper called by `subjects::s4_execution` after
+    /// `S4_TASK_WAKEUP` adjudicates the route.
+    pub(crate) fn apply_admitted_task_wakeup(
+        self: &Arc<Self>,
+        admitted: &ha_types::AdmittedTaskWakeup,
+        input_text: &str,
+    ) -> Result<bool, KernelError> {
+        if admitted.route == ha_types::TaskWakeupRoute::SkipDuplicate {
+            return Ok(false);
+        }
+        let Some(ref task_ref) = admitted.task else {
+            return Ok(false);
+        };
+        let task_id = task_ref.task_id();
+        let jpath = self.store.journal_path(task_id);
+
+        if admitted.route == ha_types::TaskWakeupRoute::ReopenAndEnqueue {
+            let mut reopen_data = BTreeMap::new();
+            reopen_data.insert("reason".into(), Value::String(admitted.reopen_reason.clone()));
+            self.store.append(&jpath, "task.reopened", reopen_data)?;
+        }
+
+        let appended = self.record_task_input_with_event_id(
+            task_id,
+            input_text,
+            admitted.source,
+            None,
+            &[],
+            false,
+            admitted.delivery_event_id.as_deref(),
+        )?;
+        if appended.is_none() {
+            return Ok(false);
+        }
+
+        if let Some(ref note) = admitted.progress_note {
+            let mut upd = BTreeMap::new();
+            upd.insert("progressNote".into(), Value::String(note.clone()));
+            let _ = self.store.append(&jpath, "task.updated", upd);
+        }
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+        }
+
+        if self.defer_requeue_if_active(task_id) {
+            Ok(true)
+        } else {
+            let enqueued = self.enqueue_without_drain(task_id)?;
+            if enqueued {
+                self.drain_queue();
+            }
+            Ok(enqueued)
+        }
+    }
+
     pub(crate) fn wake_task_with_correlated_input(
         self: &Arc<Self>,
         task_id: &str,
@@ -348,100 +409,15 @@ impl KernelRuntime {
         source: &str,
         delivery_event_id: Option<&str>,
     ) -> Result<bool, KernelError> {
-        let clean_ev = delivery_event_id.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(ev_id) = clean_ev {
-            let already_consumed = self
-                .read_state()
-                .tasks
-                .get(task_id)
-                .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == ev_id));
-            if already_consumed {
-                return Ok(false);
-            }
-        }
-        struct WakeDagErr(KernelError);
-        impl From<String> for WakeDagErr {
-            fn from(s: String) -> Self {
-                Self(KernelError::Invalid(s))
-            }
-        }
-        impl From<KernelError> for WakeDagErr {
-            fn from(e: KernelError) -> Self {
-                Self(e)
-            }
-        }
-        struct WakeCtx {
-            woke: bool,
-        }
-        let mut ctx = WakeCtx { woke: false };
-        let jpath = self.store.journal_path(task_id);
-        ha_operators::fsm::execute_dag_sync(
-            &ha_operators::fsm::TASK_WAKEUP_DAG,
-            &mut ctx,
-            |node, ctx| -> Result<Option<ha_operators::fsm::TaskWakeupBranch>, WakeDagErr> {
-                match node {
-                    ha_operators::fsm::TaskWakeupNode::CheckWakeable => {
-                        let st = self.read_state();
-                        let Some(t) = st.tasks.get(task_id) else {
-                            return Ok(Some(ha_operators::fsm::TaskWakeupBranch::NotWakeable));
-                        };
-                        if t.archived || t.stage == Some(TaskStage::Closed) {
-                            return Ok(Some(ha_operators::fsm::TaskWakeupBranch::NotWakeable));
-                        }
-                        if t.status.is_terminal() {
-                            Ok(Some(ha_operators::fsm::TaskWakeupBranch::NeedsReopen))
-                        } else {
-                            Ok(Some(ha_operators::fsm::TaskWakeupBranch::AlreadyLive))
-                        }
-                    }
-                    ha_operators::fsm::TaskWakeupNode::ReopenTerminal => {
-                        let mut reopen_data = BTreeMap::new();
-                        reopen_data
-                            .insert("reason".into(), Value::String(reopen_reason.to_string()));
-                        self.store.append(&jpath, "task.reopened", reopen_data)?;
-                        Ok(Some(ha_operators::fsm::TaskWakeupBranch::Next))
-                    }
-                    ha_operators::fsm::TaskWakeupNode::AppendInputAndRefresh => {
-                        let appended = self.record_task_input_with_event_id(
-                            task_id,
-                            input_text,
-                            source,
-                            None,
-                            &[],
-                            false,
-                            clean_ev,
-                        )?;
-                        if appended.is_none() {
-                            return Ok(Some(ha_operators::fsm::TaskWakeupBranch::NotWakeable));
-                        }
-                        if let Some(note) = progress_note {
-                            let mut upd = BTreeMap::new();
-                            upd.insert("progressNote".into(), Value::String(note.to_string()));
-                            let _ = self.store.append(&jpath, "task.updated", upd);
-                        }
-                        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-                        }
-                        Ok(Some(ha_operators::fsm::TaskWakeupBranch::Next))
-                    }
-                    ha_operators::fsm::TaskWakeupNode::EnqueueOrActive => {
-                        if self.defer_requeue_if_active(task_id) {
-                            ctx.woke = true;
-                        } else {
-                            let enqueued = self.enqueue_without_drain(task_id)?;
-                            if enqueued {
-                                self.drain_queue();
-                            }
-                            ctx.woke = enqueued;
-                        }
-                        Ok(Some(ha_operators::fsm::TaskWakeupBranch::Next))
-                    }
-                    ha_operators::fsm::TaskWakeupNode::FinalizeWakeup => Ok(None),
-                }
-            },
+        crate::subjects::s4_execution::wake_task_via_chip(
+            self,
+            task_id,
+            input_text,
+            reopen_reason,
+            progress_note,
+            source,
+            delivery_event_id,
         )
-        .map_err(|e| e.0)?;
-        Ok(ctx.woke)
     }
 
     fn collect_live_descendants(&self, root_ids: &[String]) -> Vec<String> {
@@ -1139,16 +1115,21 @@ impl KernelRuntime {
         task_id: &str,
         update: BTreeMap<String, Value>,
     ) -> Result<(), KernelError> {
+        self.persist_task_update_with_broadcast(task_id, update, json!({ "taskId": task_id }))
+    }
+
+    pub(crate) fn persist_task_update_with_broadcast(
+        &self,
+        task_id: &str,
+        update: BTreeMap<String, Value>,
+        broadcast_payload: Value,
+    ) -> Result<(), KernelError> {
         if !self.read_state().tasks.contains_key(task_id) {
             return Err(KernelError::UnknownTask(task_id.to_string()));
         }
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", update)?;
-        self.commit_task_state_and_broadcast(
-            task_id,
-            "task.updated",
-            json!({ "taskId": task_id }),
-        );
+        self.commit_task_state_and_broadcast(task_id, "task.updated", broadcast_payload);
         Ok(())
     }
 

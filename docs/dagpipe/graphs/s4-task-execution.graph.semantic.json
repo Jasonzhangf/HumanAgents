@@ -1,0 +1,14 @@
+{
+  "graph": "s4-task-execution",
+  "labels": {
+    "validate_inbound_trust": "校验外部与内部任务创建信任边界",
+    "normalize_task_identity_and_lineage": "归一化任务标识、角色键、工单耦合与写域权限",
+    "adjudicate_wait_graph_admission": "裁决等待图无环准入与会话复用路由",
+    "persist_and_enqueue_task": "持久化任务创建事件、注册工作树并入队",
+    "check_wakeup_idempotency": "校验唤醒输入来源与交付事件幂等性",
+    "plan_task_wakeup_route": "按 Task 状态机规划重开、延后或直接入队路由",
+    "apply_task_wakeup": "落地唤醒重开、输入注入与调度入队",
+    "validate_task_mutation_target": "校验目标任务存在性并对齐原始需求锚点",
+    "plan_running_delivery_or_patch": "规划运行中排队/转向或原地阶段更新"
+  }
+}

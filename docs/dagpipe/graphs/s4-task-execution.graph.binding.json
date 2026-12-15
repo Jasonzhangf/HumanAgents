@@ -1,0 +1,15 @@
+{
+  "graph": "s4-task-execution",
+  "operator": { "operator": "humanagent-s4-task-execution", "operator_version": "1" },
+  "nodes": {
+    "validate_inbound_trust": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
+    "normalize_task_identity_and_lineage": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
+    "adjudicate_wait_graph_admission": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
+    "persist_and_enqueue_task": { "ownerPath": "crates/ha-runtime/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-runtime/src/subjects/s4_execution.rs" },
+    "check_wakeup_idempotency": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
+    "plan_task_wakeup_route": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
+    "apply_task_wakeup": { "ownerPath": "crates/ha-runtime/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-runtime/src/subjects/s4_execution.rs" },
+    "validate_task_mutation_target": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" },
+    "plan_running_delivery_or_patch": { "ownerPath": "crates/ha-operators/src/subjects/s4_execution.rs", "ownerRel": "crates/ha-operators/src/subjects/s4_execution.rs" }
+  }
+}

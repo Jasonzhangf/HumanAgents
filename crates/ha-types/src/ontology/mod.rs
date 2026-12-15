@@ -304,6 +304,9 @@ impl AdmittedTicketSettlement {
     }
 }
 
+pub mod s4_execution;
+pub use s4_execution::*;
+
 #[cfg(test)]
 mod tests {
     use super::*;

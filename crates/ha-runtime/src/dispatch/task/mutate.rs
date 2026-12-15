@@ -1,6 +1,5 @@
 use super::{ok_json, BoxToolFuture, KernelToolCtx};
-use crate::CreateTrustLevel;
-use ha_operators::task_ops::{task_handoff_op, TaskCreateInput};
+use ha_operators::task_ops::task_handoff_op;
 use ha_types::{JournalSink, TaskStage, DEFAULT_CEO_AGENT_KEY};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -470,292 +469,29 @@ pub(super) fn op_task_resume(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
 
 pub(super) fn op_task_update(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        struct MutateDagCtx {
-            tid: String,
-            existing_task: Option<crate::ProjectedTask>,
-            new_directive_raw: Option<String>,
-            aligned_directive: Option<String>,
-            steer_plan: Option<(String, String)>,
-            output: Option<Value>,
-            rejection: Option<String>,
-        }
-        let mut mctx = MutateDagCtx {
-            tid: ctx.args.trimmed_or("taskId", ctx.task_id).to_string(),
-            existing_task: None,
-            new_directive_raw: ctx.args.trimmed("directive").map(String::from),
-            aligned_directive: None,
-            steer_plan: None,
-            output: None,
-            rejection: None,
-        };
+        let tid = ctx.args.trimmed_or("taskId", ctx.task_id).to_string();
+        let title = ctx.args.trimmed("title").map(String::from);
+        let progress_note = ctx.args.str("progressNote").map(String::from);
+        let directive = ctx.args.trimmed("directive").map(String::from);
+        let stage = ctx.args.trimmed("stage").map(String::from);
+        let delivery_mode = ctx
+            .args
+            .alias_trimmed(&["deliveryMode", "delivery_mode"])
+            .map(String::from);
 
-        ha_operators::fsm::execute_dag_sync(
-            &ha_operators::fsm::TASK_MUTATE_DAG,
-            &mut mctx,
-            |node, mctx| -> Result<Option<ha_operators::fsm::TaskMutateBranch>, String> {
-                match node {
-                    ha_operators::fsm::TaskMutateNode::LoadAndAuthorizeTarget => {
-                        let Some(existing) = ctx.rt.get_task(&mctx.tid) else {
-                            mctx.rejection = Some(ha_operators::fsm::format_agent_error(
-                                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                                &format!("unknown task: {}", mctx.tid),
-                            ));
-                            return Ok(Some(ha_operators::fsm::TaskMutateBranch::Rejected));
-                        };
-                        mctx.aligned_directive = mctx.new_directive_raw.as_deref().map(|d| {
-                            if d.contains("[原始需求锚点 · Origin Anchor") {
-                                d.to_string()
-                            } else if let Some(anchor) =
-                                ctx.rt.resolve_origin_anchor_for_task(&mctx.tid)
-                            {
-                                format!(
-                                    "{anchor}\n【目标更新对齐校验】本次目标更新必须严格对齐上方「原始需求锚点」，不得偏离或擅自膨胀原始用户需求/Ticket 边界。\n\n---\n{d}"
-                                )
-                            } else {
-                                d.to_string()
-                            }
-                        });
-                        mctx.existing_task = Some(existing);
-                        Ok(Some(ha_operators::fsm::TaskMutateBranch::Next))
-                    }
-                    ha_operators::fsm::TaskMutateNode::PlanRunningDeliveryOrPatch => {
-                        let existing_task = mctx.existing_task.as_ref().expect("target loaded");
-                        let update_mode = ctx
-                            .args
-                            .alias_trimmed(&["deliveryMode", "delivery_mode"])
-                            .map(str::to_ascii_lowercase);
-                        let is_currently_running = matches!(
-                            existing_task.snapshot.status,
-                            ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting
-                        );
-                        if is_currently_running && mctx.tid != ctx.task_id {
-                            if let Some(dir_text) = mctx.aligned_directive.as_deref() {
-                                if update_mode.as_deref() == Some("queue") {
-                                    let raw_for_title =
-                                        mctx.new_directive_raw.as_deref().unwrap_or(dir_text);
-                                    let follow_title = ctx
-                                        .args
-                                        .trimmed("title")
-                                        .map(String::from)
-                                        .unwrap_or_else(|| {
-                                            let clean_line = raw_for_title
-                                                .lines()
-                                                .map(str::trim)
-                                                .find(|l| {
-                                                    !l.is_empty() && !l.starts_with("[原始需求锚点")
-                                                })
-                                                .unwrap_or(raw_for_title);
-                                            format!(
-                                                "后续排队：{}",
-                                                clean_line.chars().take(48).collect::<String>()
-                                            )
-                                        });
-                                    let existing_queued_followup =
-                                        ctx.rt.read_state().tasks.values().find_map(|t| {
-                                            (!t.archived
-                                                && t.stage != Some(TaskStage::Closed)
-                                                && matches!(
-                                                    t.status,
-                                                    ha_types::TaskStatus::Created
-                                                        | ha_types::TaskStatus::Queued
-                                                )
-                                                && t.parent_task_id
-                                                    == existing_task.snapshot.parent_task_id
-                                                && t.depends_on.iter().any(|d| d == &mctx.tid)
-                                                && t.write_scope
-                                                    == existing_task.snapshot.write_scope)
-                                                .then(|| t.task_id.clone())
-                                        });
-                                    if let Some(dup_id) = existing_queued_followup {
-                                        let mut um = BTreeMap::new();
-                                        um.insert(
-                                            "updatedBy".into(),
-                                            Value::String(ctx.holder.to_string()),
-                                        );
-                                        um.insert("title".into(), Value::String(follow_title));
-                                        um.insert(
-                                            "directive".into(),
-                                            Value::String(dir_text.to_string()),
-                                        );
-                                        if let Err(e) = ctx.rt.store.append(
-                                            &ctx.rt.store.journal_path(&dup_id),
-                                            "task.updated",
-                                            um,
-                                        ) {
-                                            mctx.rejection = Some(e.to_string());
-                                            return Ok(Some(
-                                                ha_operators::fsm::TaskMutateBranch::Rejected,
-                                            ));
-                                        }
-                                        if let Some(rebuilt) =
-                                            ctx.rt.store.rebuild_task_snapshot(&dup_id)
-                                        {
-                                            ctx.rt
-                                                .write_state()
-                                                .tasks
-                                                .insert(dup_id.clone(), rebuilt);
-                                        }
-                                        ctx.rt.broadcast_update(
-                                            "task.updated",
-                                            json!({ "taskId": dup_id, "dedupedQueuedFollowup": true }),
-                                        );
-                                        mctx.output = Some(json!({
-                                            "updated": true,
-                                            "deduped": true,
-                                            "deliveryMode": "queue",
-                                            "queuedAfterTaskId": mctx.tid,
-                                            "taskId": dup_id,
-                                            "editableInQueue": true,
-                                        }));
-                                        return Ok(Some(
-                                            ha_operators::fsm::TaskMutateBranch::QueuedFollowupCommitted,
-                                        ));
-                                    }
-                                    match ctx.rt.create_task(
-                                        TaskCreateInput {
-                                            title: follow_title,
-                                            directive: dir_text.to_string(),
-                                            project_id: existing_task.snapshot.project_id.clone(),
-                                            parent_task_id: existing_task
-                                                .snapshot
-                                                .parent_task_id
-                                                .clone(),
-                                            ticket_id: existing_task.snapshot.ticket_id.clone(),
-                                            creator_id: Some(ctx.holder.to_string()),
-                                            initial_owner: existing_task.snapshot.agent_key.clone(),
-                                            agent_key: existing_task.snapshot.agent_key.clone(),
-                                            workspace_cwd: existing_task
-                                                .snapshot
-                                                .workspace_cwd
-                                                .clone(),
-                                            subagent_role: existing_task.snapshot.subagent_role,
-                                            task_kind: existing_task.snapshot.task_kind,
-                                            depends_on: vec![mctx.tid.clone()],
-                                            write_scope: existing_task.snapshot.write_scope.clone(),
-                                            ..Default::default()
-                                        },
-                                        true,
-                                        CreateTrustLevel::Internal,
-                                    ) {
-                                        Ok(created) => {
-                                            mctx.output = Some(json!({
-                                                "updated": true,
-                                                "deliveryMode": "queue",
-                                                "queuedAfterTaskId": mctx.tid,
-                                                "taskId": created.snapshot.task_id,
-                                                "editableInQueue": true,
-                                            }));
-                                            return Ok(Some(
-                                                ha_operators::fsm::TaskMutateBranch::QueuedFollowupCommitted,
-                                            ));
-                                        }
-                                        Err(e) => {
-                                            mctx.rejection = Some(e.to_string());
-                                            return Ok(Some(
-                                                ha_operators::fsm::TaskMutateBranch::Rejected,
-                                            ));
-                                        }
-                                    }
-                                }
-                                mctx.steer_plan = Some((mctx.tid.clone(), dir_text.to_string()));
-                                return Ok(Some(ha_operators::fsm::TaskMutateBranch::SteerPlanned));
-                            }
-                        }
-                        Ok(Some(ha_operators::fsm::TaskMutateBranch::InPlacePatch))
-                    }
-                    ha_operators::fsm::TaskMutateNode::ValidateStageAndPersistPatch => {
-                        let existing_task = mctx.existing_task.as_ref().expect("target loaded");
-                        let edited_in_queue = matches!(
-                            existing_task.snapshot.status,
-                            ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created
-                        );
-                        let mut upd = BTreeMap::new();
-                        if let Some(t) = ctx.args.trimmed("title") {
-                            upd.insert("title".into(), Value::String(t.to_string()));
-                        }
-                        if let Some(n) = ctx.args.str("progressNote") {
-                            upd.insert("progressNote".into(), Value::String(n.to_string()));
-                        }
-                        if let Some(d) = mctx.aligned_directive.as_deref() {
-                            upd.insert("directive".into(), Value::String(d.to_string()));
-                        }
-                        if let Some(s) = ctx.args.trimmed("stage") {
-                            let is_manager = ha_operators::fsm::lookup_role_policy_for_key(
-                                ctx.holder, None, false,
-                            )
-                            .can_force_reopen_or_resume;
-                            match ha_operators::fsm::evaluate_task_stage_update(
-                                &existing_task.snapshot,
-                                s,
-                            ) {
-                                Ok(Some(stage_str)) => {
-                                    upd.insert("stage".into(), Value::String(stage_str));
-                                }
-                                Ok(None) => {}
-                                Err(_) if is_manager => {
-                                    if existing_task.snapshot.archived {
-                                        if let Err(e) = ctx.rt.set_task_archived(&mctx.tid, false) {
-                                            mctx.rejection = Some(e.to_string());
-                                            return Ok(Some(
-                                                ha_operators::fsm::TaskMutateBranch::Rejected,
-                                            ));
-                                        }
-                                    }
-                                    if let Err(e) =
-                                        ctx.rt.reopen_task_by_actor(&mctx.tid, ctx.holder)
-                                    {
-                                        mctx.rejection = Some(e.to_string());
-                                        return Ok(Some(
-                                            ha_operators::fsm::TaskMutateBranch::Rejected,
-                                        ));
-                                    }
-                                    upd.insert(
-                                        "stage".into(),
-                                        Value::String(s.to_ascii_lowercase()),
-                                    );
-                                }
-                                Err(msg) => {
-                                    mctx.rejection = Some(msg);
-                                    return Ok(Some(ha_operators::fsm::TaskMutateBranch::Rejected));
-                                }
-                            }
-                        }
-                        if let Err(e) = ctx.rt.persist_task_update(&mctx.tid, upd) {
-                            mctx.rejection = Some(e.to_string());
-                            return Ok(Some(ha_operators::fsm::TaskMutateBranch::Rejected));
-                        }
-                        ctx.rt
-                            .broadcast_update("task.updated", json!({ "taskId": mctx.tid }));
-                        mctx.output = Some(json!({
-                            "updated": true,
-                            "editedInQueue": edited_in_queue,
-                            "taskId": mctx.tid,
-                        }));
-                        Ok(Some(ha_operators::fsm::TaskMutateBranch::Next))
-                    }
-                    ha_operators::fsm::TaskMutateNode::FinalizeTaskMutate => Ok(None),
-                }
-            },
-        )?;
-
-        if let Some(err) = mctx.rejection {
-            return Err(err);
-        }
-        if let Some((target_tid, dir_text)) = mctx.steer_plan {
-            let steered = ctx
-                .rt
-                .steer_task(&target_tid, &dir_text, Vec::new())
-                .await
-                .map_err(|e| e.to_string())?;
-            return ok_json(json!({
-                "updated": true,
-                "steered": true,
-                "deliveryMode": "steer",
-                "taskId": target_tid,
-                "task": steered,
-            }));
-        }
-        ok_json(mctx.output.unwrap_or_else(|| json!({ "updated": true })))
+        let out = crate::subjects::s4_execution::mutate_task_via_chip(
+            ctx.rt,
+            &tid,
+            ctx.task_id,
+            ctx.holder,
+            title.as_deref(),
+            progress_note.as_deref(),
+            directive.as_deref(),
+            stage.as_deref(),
+            delivery_mode.as_deref(),
+        )
+        .await?;
+        ok_json(out)
     })
 }
 

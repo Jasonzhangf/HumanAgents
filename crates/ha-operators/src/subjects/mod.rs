@@ -2,4 +2,5 @@
 pub mod s1_governance;
 pub mod s2_archive;
 pub mod s3_commitment;
+pub mod s4_execution;
 pub mod s5_turn_verification;
