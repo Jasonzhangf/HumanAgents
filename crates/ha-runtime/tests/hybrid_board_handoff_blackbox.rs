@@ -733,7 +733,7 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         .count();
     assert_eq!(wa_inputs, 0, "brief mirror must NOT inject duplicate task.input");
 
-    // 2. Parallel Reviewers with disjoint dependsOn succeed; overlapping/empty dependsOn still blocked
+    // 2. Parallel Reviewers (disjoint, overlapping, or empty dependsOn) all succeed cleanly
     let rev_a = rt
         .handle_kernel_tool(
             &leader.task_id,
@@ -754,6 +754,10 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         .await
         .unwrap();
     assert!(rev_a.ok, "Reviewer A failed: {}", rev_a.output);
+    let rev_a_id = serde_json::from_str::<Value>(&rev_a.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let rev_b = rt
         .handle_kernel_tool(
@@ -787,7 +791,7 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
                 arguments: args(json!({
                     "role": "reviewer",
                     "title": "Reviewer Overlap",
-                    "directive": "conflicting reviewer",
+                    "directive": "second reviewer on worker A",
                     "dependsOn": [worker_a_id]
                 })),
             },
@@ -795,8 +799,16 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         )
         .await
         .unwrap();
-    assert!(!rev_overlap.ok, "Overlapping parallel Reviewer must still be blocked");
-    assert!(rev_overlap.output.contains("审查去重熔断"));
+    assert!(
+        rev_overlap.ok,
+        "Parallel Reviewer on the same target must succeed after overlap breaker ablation: {}",
+        rev_overlap.output
+    );
+    let rev_overlap_id = serde_json::from_str::<Value>(&rev_overlap.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(rev_overlap_id, rev_a_id);
 
     let rev_empty = rt
         .handle_kernel_tool(
@@ -816,7 +828,17 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         )
         .await
         .unwrap();
-    assert!(!rev_empty.ok, "Empty dependsOn second Reviewer must be blocked");
+    assert!(
+        rev_empty.ok,
+        "Second Reviewer with empty dependsOn must succeed after overlap breaker ablation: {}",
+        rev_empty.output
+    );
+    let rev_empty_id = serde_json::from_str::<Value>(&rev_empty.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(rev_empty_id, rev_a_id);
+    assert_ne!(rev_empty_id, rev_overlap_id);
 
     // 3. forkFromTaskId injects <inherited-context> on same-project spawn and rejects cross-project
     let forked = rt

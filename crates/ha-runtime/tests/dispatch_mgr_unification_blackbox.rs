@@ -899,3 +899,396 @@ fn all_phase1_tables_explicitly_reject_rule_conflicts_via_appsdk_table_engine() 
     .unwrap_err();
     assert!(wait_err.contains("TABLE_RULE_AMBIGUOUS"));
 }
+
+#[tokio::test]
+async fn task_ablation_same_title_workers_implicit_replay_parallel_reviewers_limits_and_cycles() {
+    let (rt, guard) = boot_runtime("task-ablation-suite");
+    let ws_dir = guard.0.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("AblationWS", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let exp_key = default_explicit_agent_for_project(&proj_id);
+    let imp_key = default_implicit_agent_for_project(&proj_id);
+
+    let feat = rt
+        .create_bug(
+            Some(&proj_id),
+            BugKind::Feature,
+            "Ablation feature archive",
+            "Verify title-dedup, reviewer-overlap, depth/children-limit removal and cycle checks",
+            Some("P1"),
+            Some("user"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+
+    let leader = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Swarm Leader".into(),
+                directive: "Orchestrate workers and reviewers".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(exp_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                task_kind: Some(TaskKind::Work),
+                bug_ids: vec![feat.bug_id.clone()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // (a) Two same-title Workers with different directives both create distinct tasks;
+    //     only exact `deliveryEventId` replay reuses the existing Worker.
+    let w1_res = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp_key,
+            &ToolCall {
+                call_id: "c-w1".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "Build module",
+                    "directive": "Implement parser in module A",
+                    "deliveryEventId": "ev-worker-1",
+                    "deferred": true,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(w1_res.ok, "w1 failed: {}", w1_res.output);
+    let w1_id = serde_json::from_str::<Value>(&w1_res.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let w2_res = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp_key,
+            &ToolCall {
+                call_id: "c-w2".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "Build module",
+                    "directive": "Implement serializer in module B",
+                    "deferred": true,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(w2_res.ok, "w2 failed: {}", w2_res.output);
+    let w2_json: Value = serde_json::from_str(&w2_res.output).unwrap();
+    let w2_id = w2_json["taskId"].as_str().unwrap().to_string();
+    assert_ne!(w1_id, w2_id, "same-title Workers with different directives must create distinct tasks");
+    assert_ne!(w2_json.get("reused").and_then(Value::as_bool), Some(true));
+    assert!(rt
+        .get_task(&w2_id)
+        .unwrap()
+        .snapshot
+        .directive
+        .contains("Implement serializer in module B"));
+
+    let w1_replay = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp_key,
+            &ToolCall {
+                call_id: "c-w1-replay".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "Build module",
+                    "directive": "Implement parser in module A",
+                    "deliveryEventId": "ev-worker-1",
+                    "deferred": true,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(w1_replay.ok, "w1 replay failed: {}", w1_replay.output);
+    let w1_replay_id = serde_json::from_str::<Value>(&w1_replay.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(w1_replay_id, w1_id, "exact deliveryEventId replay must return the original Worker");
+
+    // (b) Same-title Implicit tasks (ticketless) create distinct tasks unless exact `deliveryEventId` replay.
+    let imp_a = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Same Implicit Title".into(),
+                directive: "First implicit directive".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(exp_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                delivery_event_id: Some("ev-imp-1".into()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let imp_b = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Same Implicit Title".into(),
+                directive: "Second implicit directive".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(exp_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    assert_ne!(
+        imp_a.task_id, imp_b.task_id,
+        "same-title ticketless Implicit tasks without matching deliveryEventId must create distinct tasks"
+    );
+    let imp_c = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Same Implicit Title".into(),
+                directive: "Different event id".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(exp_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                delivery_event_id: Some("ev-imp-2".into()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    assert_ne!(imp_c.task_id, imp_a.task_id);
+    assert_ne!(imp_c.task_id, imp_b.task_id);
+
+    let imp_a_replay = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Same Implicit Title".into(),
+                directive: "First implicit directive".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(exp_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                delivery_event_id: Some("ev-imp-1".into()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    assert_eq!(
+        imp_a_replay.task_id, imp_a.task_id,
+        "exact deliveryEventId replay on ticketless Implicit task must return original task"
+    );
+
+    // (c) Two parallel Reviewers on the same target succeed and produce distinct Reviewer tasks.
+    let rev1 = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp_key,
+            &ToolCall {
+                call_id: "c-rev1".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "reviewer",
+                    "title": "Code Reviewer",
+                    "directive": "Review security of w1",
+                    "dependsOn": [w1_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(rev1.ok, "rev1 failed: {}", rev1.output);
+    let rev1_id = serde_json::from_str::<Value>(&rev1.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let rev2 = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp_key,
+            &ToolCall {
+                call_id: "c-rev2".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "reviewer",
+                    "title": "Code Reviewer",
+                    "directive": "Review performance of w1",
+                    "dependsOn": [w1_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(rev2.ok, "parallel Reviewer on same target must succeed: {}", rev2.output);
+    let rev2_id = serde_json::from_str::<Value>(&rev2.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(rev1_id, rev2_id);
+
+    // (d) Derivation depth > 5 and > 32 active children under one parent succeed,
+    //     while wait-graph cycles and self-parent loops are still rejected once.
+    let mut chain_parent = leader.clone();
+    for hop in 1..=6 {
+        chain_parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: format!("Chain hop {hop}"),
+                    directive: format!("Depth test hop {hop}"),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(chain_parent.task_id.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    creator_id: Some(imp_key.clone()),
+                    task_kind: Some(TaskKind::Work),
+                    bug_ids: vec![feat.bug_id.clone()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap_or_else(|e| panic!("depth hop {hop} (>5) must not be blocked: {e}"))
+            .snapshot;
+    }
+    let deep_worker_res = rt
+        .handle_kernel_tool(
+            &chain_parent.task_id,
+            &chain_parent,
+            &imp_key,
+            &ToolCall {
+                call_id: "c-depth-7".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "Deep Worker hop 7",
+                    "directive": "Worker at depth 7 (>5)",
+                    "deferred": true,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        deep_worker_res.ok,
+        "swarm.spawn at depth > 5 must succeed after depth cap ablation: {}",
+        deep_worker_res.output
+    );
+
+    for idx in 1..=34 {
+        let child_res = rt
+            .handle_kernel_tool(
+                &leader.task_id,
+                &leader,
+                &imp_key,
+                &ToolCall {
+                    call_id: format!("c-fanout-{idx}"),
+                    name: "swarm.spawn".into(),
+                    arguments: args(json!({
+                        "role": "worker",
+                        "title": format!("Fanout Worker {idx}"),
+                        "directive": format!("Work slice {idx}"),
+                        "deferred": true,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(child_res.ok, "active child #{idx} (>32) must not be blocked: {}", child_res.output);
+    }
+
+    // Wait-graph cycle via swarm.spawn (`dependsOn` pointing to ancestor `leader.task_id`!)
+    // plus self-parent loop via direct `rt.create_task` MUST still be rejected with zero writes.
+    let tasks_before_cycle = rt.list_tasks(None).len();
+    let tickets_before_cycle = rt.list_structured_tickets(None).len();
+    let cycle_spawn = rt
+        .handle_kernel_tool(
+            &chain_parent.task_id,
+            &chain_parent,
+            &imp_key,
+            &ToolCall {
+                call_id: "c-cycle-spawn".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "Cyclic Worker",
+                    "directive": "Depends on ancestor leader",
+                    "dependsOn": [leader.task_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!cycle_spawn.ok, "wait-graph cycle via swarm.spawn must be rejected");
+    assert!(
+        cycle_spawn.output.contains("等待图环路拒绝"),
+        "expected cycle rejection message, got: {}",
+        cycle_spawn.output
+    );
+
+    let self_parent_err = rt
+        .create_task(
+            TaskCreateInput {
+                task_id: Some("task-self-loop".into()),
+                title: "Self-parent loop".into(),
+                directive: "Must be rejected".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some("task-self-loop".into()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap_err();
+    assert!(
+        self_parent_err.to_string().contains("等待图死锁拒绝"),
+        "expected self-parent rejection, got: {self_parent_err}"
+    );
+    assert_eq!(rt.list_tasks(None).len(), tasks_before_cycle);
+    assert_eq!(rt.list_structured_tickets(None).len(), tickets_before_cycle);
+}

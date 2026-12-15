@@ -8,7 +8,6 @@ use ha_operators::fsm::dispatch_policy_op::{
     DependencyPolicy, DispatchBugFact, DispatchDeliveryMode, DispatchScopeKind,
     DispatchTicketBindingPolicy, ParentBindingPolicy, ProviderSource, StartConditionPolicy,
     SwarmTopologyRoute, TaskCreateDispatchFacts, WorkspaceSource, WriteScopePolicy,
-    MAX_TASK_DERIVATION_DEPTH,
 };
 use ha_operators::fsm::{format_agent_error, AgentErrorCode};
 use ha_operators::task_ops::TaskCreateInput;
@@ -158,16 +157,6 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             raw_requested_role,
         )?;
 
-        let ancestor_depth = ctx.rt.task_ancestor_depth(ctx.snap);
-        if ancestor_depth >= MAX_TASK_DERIVATION_DEPTH {
-            return Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "递归深度安全熔断（当前深度 {ancestor_depth} 已达上限 {MAX_TASK_DERIVATION_DEPTH}）：禁止继续向下拆分子任务。"
-                ),
-            ));
-        }
-
         let (is_cross_project, dispatch_proj, assignee_agent_key, parsed_subagent_role) =
             match &route {
                 SwarmTopologyRoute::CrossProjectToTargetExplicit {
@@ -216,6 +205,62 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
         } else {
             Some(dispatch_proj.clone())
         };
+
+        let explicit_delivery_id = ctx
+            .args
+            .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId"])
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        if let Some(ref eid) = explicit_delivery_id {
+            let expected_subagent_parent = parsed_subagent_role.map(|_| {
+                ctx.args
+                    .alias_trimmed(&["parentTaskId", "parent_task_id"])
+                    .unwrap_or(ctx.task_id)
+            });
+            let replay_tid = {
+                let st = ctx.rt.read_state();
+                st.tasks
+                    .values()
+                    .filter(|t| {
+                        !t.archived
+                            && t.subagent_role == parsed_subagent_role
+                            && t.agent_key.as_deref() == Some(assignee_agent_key.as_str())
+                            && target_proj_id
+                                .as_deref()
+                                .map(|p| t.project_id.as_deref() == Some(p))
+                                .unwrap_or(true)
+                            && expected_subagent_parent
+                                .map(|pid| t.parent_task_id.as_deref() == Some(pid))
+                                .unwrap_or(true)
+                            && t.consumed_delivery_ids.iter().any(|x| x == eid)
+                    })
+                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    .map(|t| t.task_id.clone())
+            };
+            if let Some(existing_tid) = replay_tid {
+                if let Some(existing_task) = ctx.rt.get_task(&existing_tid) {
+                    let swarm_role_label = match existing_task.snapshot.subagent_role {
+                        Some(SubagentRole::Worker) => "worker",
+                        Some(SubagentRole::Planner) => "planner",
+                        Some(SubagentRole::Reviewer) => "reviewer",
+                        Some(SubagentRole::Auditor) => "auditor",
+                        None => "lead",
+                    };
+                    let mut out_val = json!(existing_task);
+                    if let Some(obj) = out_val.as_object_mut() {
+                        obj.insert("snapshot".into(), json!(existing_task.snapshot));
+                        obj.insert("swarmRole".into(), Value::String(swarm_role_label.into()));
+                        obj.insert("reused".into(), Value::Bool(true));
+                        if let Some(hint) =
+                            dispatch_next_action_hint(ConsoleAgentRole::from_agent_key(ctx.holder))
+                        {
+                            obj.insert("nextActionHint".into(), Value::String(hint.into()));
+                        }
+                    }
+                    return Ok(out_val);
+                }
+            }
+        }
 
         // 2. Explicit Ticket Validation (Never auto-mint synthetic tickets on same-project execution!)
         let explicit_ticket_arg = ctx
@@ -539,61 +584,6 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
 
         if let Some(sub_role) = parsed_subagent_role {
             check_subtask_review_circuit_breaker(&ctx, sub_role)?;
-
-            if sub_role == SubagentRole::Reviewer {
-                let conflicting_live_reviewer = ctx.rt.read_state().tasks.values().any(|t| {
-                    if t.archived
-                        || t.parent_task_id.as_deref() != Some(ctx.task_id)
-                        || t.subagent_role != Some(SubagentRole::Reviewer)
-                        || t.stage == Some(TaskStage::Closed)
-                        || !matches!(
-                            t.status,
-                            TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
-                        )
-                    {
-                        return false;
-                    }
-                    // Allow parallel Reviewers with disjoint explicit `dependsOn` targets;
-                    // block only when either lacks `dependsOn` or their `dependsOn` sets overlap.
-                    if t.depends_on.is_empty() || depends_on.is_empty() {
-                        return true;
-                    }
-                    t.depends_on
-                        .iter()
-                        .any(|d| depends_on.iter().any(|nd| nd == d))
-                });
-                if conflicting_live_reviewer {
-                    return Err(format_agent_error(
-                        AgentErrorCode::LiveChildrenBlockClose,
-                        "审查去重熔断：当前任务下已存在覆盖重叠目标（或未声明 dependsOn）的活跃 Reviewer，禁止并发重复派发冲突 Reviewer。",
-                    ));
-                }
-            }
-
-            let norm_new_title = title.trim().to_lowercase();
-            if !norm_new_title.is_empty() {
-                let dup_child = ctx.rt.read_state().tasks.values().find_map(|t| {
-                    (!t.archived
-                        && t.parent_task_id.as_deref() == Some(ctx.task_id)
-                        && t.subagent_role == Some(sub_role)
-                        && t.stage != Some(TaskStage::Closed)
-                        && matches!(
-                            t.status,
-                            TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
-                        )
-                        && t.title.trim().to_lowercase() == norm_new_title)
-                        .then(|| (t.task_id.clone(), t.status))
-                });
-                if let Some((dup_id, dup_status)) = dup_child {
-                    return Ok(json!({
-                        "taskId": dup_id,
-                        "status": dup_status,
-                        "reused": true,
-                        "inheritedBugIds": bug_ids,
-                        "note": "已存在同名活跃子任务，直接复用以避免重复派发克隆。",
-                    }));
-                }
-            }
         }
 
         // Enrich directive context deterministically (structured metadata drives control flow; text is context-only)
@@ -846,11 +836,6 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             DispatchTicketBindingPolicy::NoTicket => (None, false),
         };
 
-        let explicit_delivery_id = ctx
-            .args
-            .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId"])
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
         let persisted_bug_ids = if dispatch_plan.persist_bug_ids_on_task {
             bug_ids.clone()
         } else {
@@ -891,7 +876,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             .alias_trimmed(&["modelOverride", "model_override"])
             .map(ToString::to_string);
 
-        let mut created_task = match ctx.rt.create_task(
+        let mut created_task = match ctx.rt.create_task_with_wait_graph_prevalidated(
             TaskCreateInput {
                 task_id: Some(candidate_new_tid.clone()),
                 title: title.clone(),
@@ -920,6 +905,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
             },
             auto_dispatch_on_create,
             CreateTrustLevel::Internal,
+            true,
         ) {
             Ok(c) => c,
             Err(e) => {

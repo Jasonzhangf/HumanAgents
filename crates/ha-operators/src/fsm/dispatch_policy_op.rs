@@ -77,12 +77,6 @@ pub fn lookup_dispatch_purpose_policy(kind: DispatchPurposeKind) -> &'static Dis
         .expect("DISPATCH_PURPOSE_POLICY_TABLE must cover all DispatchPurposeKind variants")
 }
 
-/// Single-source maximum task derivation depth (`parent -> child` hops).
-pub const MAX_TASK_DERIVATION_DEPTH: usize = 5;
-
-/// Single-source maximum concurrent active child tasks allowed under one parent task.
-pub const MAX_ACTIVE_CHILDREN_PER_TASK: usize = 32;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubagentRoleDispatchRow {
     pub role: SubagentRole,

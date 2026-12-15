@@ -89,8 +89,8 @@ pub use dispatch_policy_op::{
     ArchiveRequirement, CanonicalDispatchKind, DispatchBugFact, DispatchPurposePolicyRow,
     DispatchResponseRow, DispatchReviewPolicy, RequestedSwarmRole, SubagentRoleDispatchRow,
     SwarmDispatchAdmissionRow, SwarmSendTaskAction, SwarmTopologyRoute, TaskKindDispatchRow,
-    DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, MAX_ACTIVE_CHILDREN_PER_TASK,
-    MAX_TASK_DERIVATION_DEPTH, SUBAGENT_ROLE_DISPATCH_TABLE, SWARM_DISPATCH_ADMISSION_TABLE,
+    DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, SUBAGENT_ROLE_DISPATCH_TABLE,
+    SWARM_DISPATCH_ADMISSION_TABLE,
 };
 pub use edge_state_fsm_op::{
     enabled_browser_arbitrator_ops, enabled_gateway_lifecycle_ops, enabled_patrol_event_ops,

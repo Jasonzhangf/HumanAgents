@@ -524,6 +524,16 @@ impl KernelRuntime {
         auto_dispatch: bool,
         trust: CreateTrustLevel,
     ) -> Result<ProjectedTask, KernelError> {
+        self.create_task_with_wait_graph_prevalidated(input, auto_dispatch, trust, false)
+    }
+
+    pub(crate) fn create_task_with_wait_graph_prevalidated(
+        self: &Arc<Self>,
+        input: TaskCreateInput,
+        auto_dispatch: bool,
+        trust: CreateTrustLevel,
+        wait_graph_prevalidated: bool,
+    ) -> Result<ProjectedTask, KernelError> {
         struct CreateDagCtx {
             input: Option<TaskCreateInput>,
             created_tid: Option<String>,
@@ -676,26 +686,30 @@ impl KernelRuntime {
                         }
 
                         // Pre-write Unified Wait-For Graph & Parent Lineage Admission:
-                        // rejects mutual wait cycles (`depends_on`, `queue` order, and `parent -> child`),
-                        // closed/terminal parents, derivation depth overflow, and active-children overflow
-                        // BEFORE `RouteSession` or `PersistAndRegisterWorktree`.
+                        // rejects mutual wait cycles (`depends_on`, `queue` order, and `parent -> child`)
+                        // and closed/terminal parents BEFORE `RouteSession` or `PersistAndRegisterWorktree`.
+                        // When the caller (e.g. `dispatch/task/create.rs`) already ran
+                        // `validate_task_wait_graph_admission` before pre-task side effects, skip
+                        // the duplicate cycle scan while retaining closed-parent checks.
                         {
                             let st = self.read_state();
-                            if let Err(msg) =
-                                ha_operators::dag_sched_op::validate_task_wait_graph_admission(
-                                    &candidate_tid,
-                                    inp.parent_task_id.as_deref(),
-                                    &inp.depends_on,
-                                    &st.tasks,
-                                )
-                            {
-                                ctx.rejection = Some(KernelError::Invalid(
-                                    ha_operators::fsm::format_agent_error(
-                                        ha_operators::fsm::AgentErrorCode::InvalidInput,
-                                        &msg,
-                                    ),
-                                ));
-                                return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
+                            if !wait_graph_prevalidated {
+                                if let Err(msg) =
+                                    ha_operators::dag_sched_op::validate_task_wait_graph_admission(
+                                        &candidate_tid,
+                                        inp.parent_task_id.as_deref(),
+                                        &inp.depends_on,
+                                        &st.tasks,
+                                    )
+                                {
+                                    ctx.rejection = Some(KernelError::Invalid(
+                                        ha_operators::fsm::format_agent_error(
+                                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                                            &msg,
+                                        ),
+                                    ));
+                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
+                                }
                             }
                             if let Some(ref pid) = inp.parent_task_id {
                                 if let Some(parent) = st.tasks.get(pid) {
@@ -716,60 +730,6 @@ impl KernelRuntime {
                                             ha_operators::fsm::TaskCreateBranch::Rejected,
                                         ));
                                     }
-                                }
-                                let mut depth = 1usize;
-                                let mut cur = Some(pid.as_str());
-                                let mut seen = HashSet::new();
-                                while let Some(c) = cur {
-                                    if !seen.insert(c) {
-                                        break;
-                                    }
-                                    if let Some(p) = st.tasks.get(c) {
-                                        if let Some(ref pp) = p.parent_task_id {
-                                            depth += 1;
-                                            cur = Some(pp.as_str());
-                                        } else {
-                                            break;
-                                        }
-                                    } else {
-                                        break;
-                                    }
-                                }
-                                if depth > ha_operators::fsm::MAX_TASK_DERIVATION_DEPTH {
-                                    ctx.rejection = Some(KernelError::Invalid(
-                                        ha_operators::fsm::format_agent_error(
-                                            ha_operators::fsm::AgentErrorCode::InvalidInput,
-                                            &format!(
-                                                "任务派生深度超限（depth={depth} > {}），拒绝递归派发以防死循环",
-                                                ha_operators::fsm::MAX_TASK_DERIVATION_DEPTH
-                                            ),
-                                        ),
-                                    ));
-                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
-                                }
-                                let active_child_count = st
-                                    .tasks
-                                    .values()
-                                    .filter(|t| {
-                                        !t.archived
-                                            && t.parent_task_id.as_deref() == Some(pid.as_str())
-                                            && t.stage != Some(ha_types::TaskStage::Closed)
-                                            && !t.status.is_terminal()
-                                    })
-                                    .count();
-                                if active_child_count
-                                    >= ha_operators::fsm::MAX_ACTIVE_CHILDREN_PER_TASK
-                                {
-                                    ctx.rejection = Some(KernelError::Invalid(
-                                        ha_operators::fsm::format_agent_error(
-                                            ha_operators::fsm::AgentErrorCode::LiveChildrenBlockClose,
-                                            &format!(
-                                                "父任务 {pid} 活跃子任务数已达上限（{}），请先收口已有波次后再派发",
-                                                ha_operators::fsm::MAX_ACTIVE_CHILDREN_PER_TASK
-                                            ),
-                                        ),
-                                    ));
-                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
                                 }
                             }
                         }
@@ -891,7 +851,6 @@ impl KernelRuntime {
                             } else if target_policy.profile
                                 == ha_operators::fsm::RoleProfileId::Implicit
                             {
-                                let norm_title = inp.title.trim().to_lowercase();
                                 let target_proj = inp.project_id.as_deref().or_else(|| {
                                     let p = ha_types::project_id_from_agent_key(target_key);
                                     if p.is_empty() {
@@ -911,66 +870,52 @@ impl KernelRuntime {
                                                 .map(|p| t.project_id.as_deref() == Some(p))
                                                 .unwrap_or(true)
                                     };
-                                    let by_ticket = inp.ticket_id.as_deref().and_then(|tkt| {
-                                        st.tasks
-                                            .values()
-                                            .filter(|t| {
-                                                same_implicit(t)
-                                                    && t.ticket_id.as_deref() == Some(tkt)
-                                                    && ha_operators::fsm::evaluate_task_ticket_reuse(
-                                                        ha_operators::fsm::TaskTicketReuseFacts {
-                                                            candidate_is_closed: t.stage
-                                                                == Some(TaskStage::Closed),
-                                                            authorized_restart: t.status == TaskStatus::Stopped
-                                                                && t.creator_id == inp.creator_id
-                                                                && inp.creator_id.as_deref() == Some(
-                                                                    ha_types::default_explicit_agent_for_project(
-                                                                        target_proj.unwrap_or("")
-                                                                    ).as_str())
-                                                                && inp.delivery_event_id.is_none()
-                                                                && inp.dispatch_purpose.is_none()
-                                                                && self.get_structured_ticket(tkt).is_some_and(|ticket|
-                                                                    ticket.project_id == target_proj.unwrap_or("")
-                                                                        && matches!(ticket.status,
-                                                                            ha_types::TicketStatus::Open
-                                                                            | ha_types::TicketStatus::Triaged
-                                                                            | ha_types::TicketStatus::InProgress)),
-                                                            kind_mismatch: inp.task_kind.is_some()
-                                                                && t.task_kind.is_some()
-                                                                && t.task_kind != inp.task_kind,
-                                                            parent_mismatch: t
-                                                                .parent_task_id
-                                                                .is_some()
-                                                                && t.parent_task_id
-                                                                    != inp.parent_task_id,
-                                                        },
-                                                    ) == ha_operators::fsm::TaskTicketReuseAction::ReuseExisting
-                                            })
-                                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                                    });
-                                    let by_open_same_title = if by_ticket.is_none()
-                                        && inp.ticket_id.is_none()
-                                        && !norm_title.is_empty()
-                                    {
-                                        st.tasks
-                                            .values()
-                                            .filter(|t| {
-                                                same_implicit(t)
-                                                    && t.stage != Some(TaskStage::Closed)
-                                                    && t.parent_task_id == inp.parent_task_id
-                                                    && t.title.trim().to_lowercase() == norm_title
-                                            })
-                                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                                    } else {
-                                        None
-                                    };
-                                    by_ticket.or(by_open_same_title).map(|t| {
-                                        (
-                                            t.task_id.clone(),
-                                            t.status,
-                                            t.stage == Some(TaskStage::Closed),
-                                        )
-                                    })
+                                    inp.ticket_id
+                                        .as_deref()
+                                        .and_then(|tkt| {
+                                            st.tasks
+                                                .values()
+                                                .filter(|t| {
+                                                    same_implicit(t)
+                                                        && t.ticket_id.as_deref() == Some(tkt)
+                                                        && ha_operators::fsm::evaluate_task_ticket_reuse(
+                                                            ha_operators::fsm::TaskTicketReuseFacts {
+                                                                candidate_is_closed: t.stage
+                                                                    == Some(TaskStage::Closed),
+                                                                authorized_restart: t.status == TaskStatus::Stopped
+                                                                    && t.creator_id == inp.creator_id
+                                                                    && inp.creator_id.as_deref() == Some(
+                                                                        ha_types::default_explicit_agent_for_project(
+                                                                            target_proj.unwrap_or("")
+                                                                        ).as_str())
+                                                                    && inp.delivery_event_id.is_none()
+                                                                    && inp.dispatch_purpose.is_none()
+                                                                    && self.get_structured_ticket(tkt).is_some_and(|ticket|
+                                                                        ticket.project_id == target_proj.unwrap_or("")
+                                                                            && matches!(ticket.status,
+                                                                                ha_types::TicketStatus::Open
+                                                                                | ha_types::TicketStatus::Triaged
+                                                                                | ha_types::TicketStatus::InProgress)),
+                                                                kind_mismatch: inp.task_kind.is_some()
+                                                                    && t.task_kind.is_some()
+                                                                    && t.task_kind != inp.task_kind,
+                                                                parent_mismatch: t
+                                                                    .parent_task_id
+                                                                    .is_some()
+                                                                    && t.parent_task_id
+                                                                        != inp.parent_task_id,
+                                                            },
+                                                        ) == ha_operators::fsm::TaskTicketReuseAction::ReuseExisting
+                                                })
+                                                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                        })
+                                        .map(|t| {
+                                            (
+                                                t.task_id.clone(),
+                                                t.status,
+                                                t.stage == Some(TaskStage::Closed),
+                                            )
+                                        })
                                 };
                                 if let Some((existing_tid, existing_status, existing_closed)) =
                                     reusable
@@ -1011,6 +956,55 @@ impl KernelRuntime {
                                         }
                                     }
                                 }
+                            }
+                        }
+                        if let Some(eid) = inp
+                            .delivery_event_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let target_key = inp
+                                .agent_key
+                                .as_deref()
+                                .or(inp.initial_owner.as_deref())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            let target_proj = inp
+                                .project_id
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            let replay_tid = {
+                                let st = self.read_state();
+                                st.tasks
+                                    .values()
+                                    .filter(|t| {
+                                        !t.archived
+                                            && t.subagent_role == inp.subagent_role
+                                            && t.parent_task_id == inp.parent_task_id
+                                            && target_key
+                                                .map(|k| t.agent_key.as_deref() == Some(k))
+                                                .unwrap_or(true)
+                                            && target_proj
+                                                .map(|p| t.project_id.as_deref() == Some(p))
+                                                .unwrap_or(true)
+                                            && t.consumed_delivery_ids.iter().any(|x| x == eid)
+                                    })
+                                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                    .map(|t| t.task_id.clone())
+                            };
+                            if let Some(existing_tid) = replay_tid {
+                                ctx.result = Some(
+                                    self.get_task(&existing_tid)
+                                        .ok_or_else(|| {
+                                            KernelError::UnknownTask(existing_tid.clone())
+                                        })
+                                        .map_err(|e| e.to_string())?,
+                                );
+                                return Ok(Some(
+                                    ha_operators::fsm::TaskCreateBranch::ReuseExisting,
+                                ));
                             }
                         }
                         Ok(Some(ha_operators::fsm::TaskCreateBranch::CreateNew))
