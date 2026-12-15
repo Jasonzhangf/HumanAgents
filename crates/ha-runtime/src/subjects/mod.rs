@@ -6,4 +6,5 @@ pub mod s3_commitment;
 pub mod s4_execution;
 pub mod s5_turn_verification;
 pub mod s6_escalation_intake;
+pub mod s7_patrol_telemetry;
 pub mod s8_knowledge_design;

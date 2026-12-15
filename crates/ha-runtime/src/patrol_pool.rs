@@ -20,12 +20,11 @@
 use crate::inbox::InboxEnqueueInput;
 use crate::KernelRuntime;
 pub use ha_operators::patrol_pool_op::{
-    clamp_silence_secs, compute_fingerprint, parse_severity, PatrolEventIngestPayload,
-    PatrolPoolEvent, PatrolSilenceEntry, PatrolSourceConfig, COMPARATOR_TICK_SECS,
-    DEFAULT_PATROL_SILENCE_SECS, MAX_EXTERNAL_WAKEUPS_PER_CYCLE, MAX_PATROL_SILENCE_SECS,
-    MIN_PATROL_SILENCE_SECS,
+    clamp_silence_secs, normalize_patrol_pool_key, PatrolEventIngestPayload, PatrolPoolEvent,
+    PatrolSilenceEntry, PatrolSourceConfig, COMPARATOR_TICK_SECS, DEFAULT_PATROL_SILENCE_SECS,
+    MAX_EXTERNAL_WAKEUPS_PER_CYCLE, MAX_PATROL_SILENCE_SECS, MIN_PATROL_SILENCE_SECS,
 };
-use ha_types::{InboxCategory, KernelError, TaskStage, TaskStatus};
+use ha_types::{InboxCategory, KernelError, PatrolIngestDecision, TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -175,114 +174,83 @@ impl KernelRuntime {
     }
 
     /// Input Stage (0 Token, zero direct inference wakeup):
-    /// Authenticates `X-Patrol-Token` against the externally configured `PatrolSourceConfig`
-    /// and merges the event O(1) into `patrol-event-pool.json` by `(sourceId, dedupKey)`.
+    /// Adjudicates `X-Patrol-Token`, fingerprint diff, and silence status via `S7_PATROL_INGEST`,
+    /// then merges the event O(1) into `patrol-event-pool.json` by `(sourceId, dedupKey)`.
     pub fn ingest_patrol_event(
         &self,
         token: Option<&str>,
         payload: PatrolEventIngestPayload,
     ) -> Result<Value, KernelError> {
-        let sid = payload.source_id.trim();
+        let sid = payload.source_id.trim().to_string();
         if sid.is_empty() {
             return Err(KernelError::Invalid("sourceId 不能为空".into()));
         }
         let sources = load_json_map::<PatrolSourceConfig>(&self.patrol_sources_path());
-        let Some(source) = sources.get(sid) else {
-            return Err(KernelError::Invalid(format!(
-                "未注册的外部巡检源：{sid}（必须由外部配置预先登记）"
-            )));
-        };
-        if !source.enabled {
+        let source = sources.get(&sid).cloned();
+        let pool_path = self.patrol_event_pool_path();
+        let mut pool = load_json_map::<PatrolPoolEvent>(&pool_path);
+        let lookup_key = normalize_patrol_pool_key(&sid, payload.dedup_key.as_deref());
+        let existing_event = pool.get(&lookup_key).cloned();
+        let now = chrono::Utc::now().timestamp();
+        let silenced_until_epoch = load_json_map::<PatrolSilenceEntry>(&self.patrol_silence_path())
+            .get(&sid)
+            .map(|e| e.silent_until);
+
+        let admitted = crate::subjects::s7_patrol_telemetry::admit_patrol_event_ingest(
+            source,
+            token,
+            payload,
+            existing_event,
+            silenced_until_epoch,
+            now,
+        )?;
+
+        if admitted.decision == PatrolIngestDecision::SkipDisabled {
             return Ok(json!({
                 "ok": true,
                 "accepted": false,
                 "reason": "source_disabled",
-                "sourceId": sid,
+                "sourceId": admitted.source_id,
             }));
         }
-        let provided_token = token.map(str::trim).unwrap_or("");
-        if provided_token.is_empty() || provided_token != source.token {
-            return Err(KernelError::Invalid(format!(
-                "外部巡检源鉴权失败（X-Patrol-Token 无效）：{sid}"
-            )));
-        }
 
-        let dedup_key = payload
-            .dedup_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default")
-            .to_string();
-        let incoming_state =
-            ha_operators::fsm::PatrolEventState::from_incoming(payload.status.as_deref());
-        let status = incoming_state.as_str().to_string();
-        let severity = parse_severity(payload.severity.as_deref());
-        let summary = payload
-            .summary
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .chars()
-            .take(1200)
-            .collect::<String>();
-        let fingerprint = compute_fingerprint(
-            &status,
-            severity,
-            &summary,
-            payload.fingerprint.as_deref(),
-        );
-        let key = format!("{sid}:{dedup_key}");
-        let now = chrono::Utc::now().timestamp();
-
-        let pool_path = self.patrol_event_pool_path();
-        let mut pool = load_json_map::<PatrolPoolEvent>(&pool_path);
-        let (changed, occurrence_count) = match pool.get_mut(&key) {
+        let occurrence_count = match pool.get_mut(&admitted.pool_key) {
             Some(existing) => {
-                let prev_state = ha_operators::fsm::PatrolEventState::parse_persisted(&existing.status);
-                let next_state = ha_operators::fsm::evaluate_patrol_event_transition(
-                    prev_state,
-                    incoming_state.to_op(),
-                )
-                .unwrap_or(incoming_state);
-                let next_status_str = next_state.as_str().to_string();
-                let fp_changed =
-                    existing.fingerprint != fingerprint || existing.status != next_status_str;
-                existing.status = next_status_str;
-                existing.severity = severity;
-                existing.summary = summary;
-                existing.fingerprint = fingerprint.clone();
-                if payload.metrics.is_some() {
-                    existing.metrics = payload.metrics;
+                existing.status = admitted.status;
+                existing.severity = admitted.severity;
+                existing.summary = admitted.summary;
+                existing.fingerprint = admitted.fingerprint;
+                if admitted.metrics.is_some() {
+                    existing.metrics = admitted.metrics;
                 }
                 existing.occurrence_count = existing.occurrence_count.saturating_add(1);
-                existing.last_seen_at = now;
-                if fp_changed {
+                existing.last_seen_at = admitted.now_epoch;
+                if admitted.mark_pending_evaluation {
                     existing.pending_evaluation = true;
                 }
-                (fp_changed, existing.occurrence_count)
+                existing.occurrence_count
             }
             None => {
                 pool.insert(
-                    key.clone(),
+                    admitted.pool_key.clone(),
                     PatrolPoolEvent {
-                        key: key.clone(),
-                        source_id: sid.to_string(),
-                        dedup_key: dedup_key.clone(),
-                        status: status.clone(),
-                        severity,
-                        summary,
-                        fingerprint: fingerprint.clone(),
-                        metrics: payload.metrics,
+                        key: admitted.pool_key.clone(),
+                        source_id: admitted.source_id,
+                        dedup_key: admitted.dedup_key,
+                        status: admitted.status,
+                        severity: admitted.severity,
+                        summary: admitted.summary,
+                        fingerprint: admitted.fingerprint,
+                        metrics: admitted.metrics,
                         occurrence_count: 1,
-                        first_seen_at: now,
-                        last_seen_at: now,
+                        first_seen_at: admitted.now_epoch,
+                        last_seen_at: admitted.now_epoch,
                         last_evaluated_fingerprint: None,
                         last_dispatched_at: None,
                         pending_evaluation: true,
                     },
                 );
-                (true, 1)
+                1
             }
         };
         save_json_map(&pool_path, &pool);
@@ -291,10 +259,10 @@ impl KernelRuntime {
             "ok": true,
             "accepted": true,
             "pooled": true,
-            "key": key,
-            "changed": changed,
+            "key": admitted.pool_key,
+            "changed": admitted.changed,
             "occurrenceCount": occurrence_count,
-            "retryAfterSecs": self.check_patrol_silence(sid).unwrap_or(0),
+            "retryAfterSecs": admitted.retry_after_secs,
         }))
     }
 

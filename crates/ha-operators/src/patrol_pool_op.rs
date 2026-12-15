@@ -118,6 +118,17 @@ pub fn clamp_silence_secs(raw: u64) -> u64 {
     raw.clamp(MIN_PATROL_SILENCE_SECS, MAX_PATROL_SILENCE_SECS)
 }
 
+pub fn normalize_patrol_dedup_key(raw: Option<&str>) -> String {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string()
+}
+
+pub fn normalize_patrol_pool_key(source_id: &str, dedup_key: Option<&str>) -> String {
+    format!("{}:{}", source_id.trim(), normalize_patrol_dedup_key(dedup_key))
+}
+
 pub fn compute_fingerprint(
     status: &str,
     severity: InboxPriority,

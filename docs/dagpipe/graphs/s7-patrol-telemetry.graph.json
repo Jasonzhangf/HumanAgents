@@ -1,0 +1,82 @@
+{
+  "id": "s7-patrol-telemetry",
+  "version": "1",
+  "inputs": [
+    { "id": "watchdog_sweep_request", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "validate_watchdog_sweep_scope",
+      "operator": "humanagent-s7-validate-watchdog-sweep-scope",
+      "operator_version": "1",
+      "inputs": ["watchdog_sweep_request"],
+      "output": { "id": "validated_watchdog_sweep_scope", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "plan_anomaly_sweep_phases",
+      "operator": "humanagent-s7-plan-anomaly-sweep-phases",
+      "operator_version": "1",
+      "inputs": ["validated_watchdog_sweep_scope"],
+      "output": { "id": "admitted_watchdog_sweep", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "execute_watchdog_sweep_and_prepare_patrol_ingest",
+      "operator": "humanagent-s7-execute-watchdog-sweep-and-prepare-patrol-ingest",
+      "operator_version": "1",
+      "inputs": ["admitted_watchdog_sweep"],
+      "output": { "id": "patrol_event_ingest_request", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "validate_patrol_event_input",
+      "operator": "humanagent-s7-validate-patrol-event-input",
+      "operator_version": "1",
+      "inputs": ["patrol_event_ingest_request"],
+      "output": { "id": "validated_patrol_event_input", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "adjudicate_patrol_silence_and_diff",
+      "operator": "humanagent-s7-adjudicate-patrol-silence-and-diff",
+      "operator_version": "1",
+      "inputs": ["validated_patrol_event_input"],
+      "output": { "id": "admitted_patrol_event", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    {
+      "from": "validate_watchdog_sweep_scope",
+      "to": "plan_anomaly_sweep_phases",
+      "arc_id": "validated_watchdog_sweep_scope"
+    },
+    {
+      "from": "plan_anomaly_sweep_phases",
+      "to": "execute_watchdog_sweep_and_prepare_patrol_ingest",
+      "arc_id": "admitted_watchdog_sweep"
+    },
+    {
+      "from": "execute_watchdog_sweep_and_prepare_patrol_ingest",
+      "to": "validate_patrol_event_input",
+      "arc_id": "patrol_event_ingest_request"
+    },
+    {
+      "from": "validate_patrol_event_input",
+      "to": "adjudicate_patrol_silence_and_diff",
+      "arc_id": "validated_patrol_event_input"
+    }
+  ],
+  "outputs": ["admitted_patrol_event"]
+}

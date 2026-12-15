@@ -7,6 +7,9 @@
 pub mod s6_escalation_intake;
 pub use s6_escalation_intake::*;
 
+pub mod s7_patrol_telemetry;
+pub use s7_patrol_telemetry::*;
+
 pub mod s8_knowledge_design;
 pub use s8_knowledge_design::*;
 

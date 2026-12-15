@@ -2,15 +2,15 @@ use super::*;
 use ha_operators::fsm::{
     evaluate_abnormal_child_alert, evaluate_child_wave_settlement, evaluate_orphan_live_pool_anomaly,
     evaluate_review_wakeup_candidate, evaluate_review_wakeup_route,
-    evaluate_ticket_holder_watchdog, execute_dag_sync, format_holder_wake_marker,
-    is_child_status_settled_for_wave, is_parent_eligible_for_child_wave_wakeup, is_provider_error,
-    is_ticket_terminal, parse_holder_wake_marker, AbnormalChildAlertAction,
-    AbnormalChildAlertFacts, ChildWaveSettlementAction, ChildWaveSettlementFacts,
-    OrphanLivePoolAction, OrphanLivePoolFacts, ReviewWakeupCandidateAction,
-    ReviewWakeupCandidateFacts, ReviewWakeupRouteAction, TicketHolderWatchdogFacts,
-    TicketHolderWatchdogOp, WatchdogAnomalySweepBranch, WatchdogAnomalySweepNode,
-    ANOMALY_WAVE_FRESHNESS_SECS, HOLDER_WATCHDOG_GRACE_SECS, WATCHDOG_ANOMALY_SWEEP_DAG,
+    evaluate_ticket_holder_watchdog, format_holder_wake_marker, is_child_status_settled_for_wave,
+    is_parent_eligible_for_child_wave_wakeup, is_provider_error, is_ticket_terminal,
+    parse_holder_wake_marker, AbnormalChildAlertAction, AbnormalChildAlertFacts,
+    ChildWaveSettlementAction, ChildWaveSettlementFacts, OrphanLivePoolAction,
+    OrphanLivePoolFacts, ReviewWakeupCandidateAction, ReviewWakeupCandidateFacts,
+    ReviewWakeupRouteAction, TicketHolderWatchdogFacts, TicketHolderWatchdogOp,
+    ANOMALY_WAVE_FRESHNESS_SECS, HOLDER_WATCHDOG_GRACE_SECS,
 };
+use ha_types::WatchdogSweepPhase;
 
 struct ProviderErrHit {
     task_id: String,
@@ -32,47 +32,44 @@ struct WatchdogSweepCtx {
 }
 
 impl KernelRuntime {
-    /// Table-driven 5-phase watchdog state-anomaly & child-wave settlement sweep executed strictly
-    /// by walking `WATCHDOG_ANOMALY_SWEEP_DAG` (SESE DAG).
+    /// Table-driven 5-phase watchdog state-anomaly & child-wave settlement sweep planned
+    /// through `S7_WATCHDOG_SWEEP` (`subjects::s7_patrol_telemetry`).
     pub fn inspect_task_anomalies(self: &Arc<Self>) -> Value {
+        let admitted = crate::subjects::s7_patrol_telemetry::admit_watchdog_sweep(None, true)
+            .expect("S7_WATCHDOG_SWEEP must admit global watchdog anomaly sweep");
         let mut ctx = WatchdogSweepCtx::default();
-        execute_dag_sync(&WATCHDOG_ANOMALY_SWEEP_DAG, &mut ctx, |node, ctx| {
-            Ok::<_, String>(match node {
-                WatchdogAnomalySweepNode::ReconcileGlobalLedgers => {
+        for phase in admitted.phase_plan.phases() {
+            match phase {
+                WatchdogSweepPhase::ReconcileGlobalLedgers => {
                     ctx.reconcile = self.reconcile_global_ticket_and_bug_states();
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::SweepMissingLivePoolOrphans => {
+                WatchdogSweepPhase::SweepMissingLivePoolOrphans => {
                     self.sweep_missing_live_pool_orphans(&mut ctx.anomaly_ids);
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::AlertAbnormalChildrenImmediate => {
+                WatchdogSweepPhase::AlertAbnormalChildrenImmediate => {
                     self.alert_abnormal_children_immediate(&mut ctx.anomaly_ids);
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::WakeSettledChildWaves => {
+                WatchdogSweepPhase::WakeSettledChildWaves => {
                     self.wake_settled_child_waves(&mut ctx.woken_parents);
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::WakeReadyForReviewOwners => {
+                WatchdogSweepPhase::WakeReadyForReviewOwners => {
                     self.wake_ready_for_review_owners(&mut ctx.woken_reviewers);
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::SweepUnattendedTicketHolders => {
+                WatchdogSweepPhase::SweepUnattendedTicketHolders => {
                     self.sweep_unattended_ticket_holders(
                         &mut ctx.anomaly_ids,
                         &mut ctx.woken_orphan_tickets,
                         &mut ctx.reported_provider_error_tickets,
                     );
-                    Some(WatchdogAnomalySweepBranch::Next)
                 }
-                WatchdogAnomalySweepNode::PersistAndFinalizeSweep => {
-                    if !ctx.anomaly_ids.is_empty()
-                        || !ctx.woken_parents.is_empty()
-                        || !ctx.woken_reviewers.is_empty()
-                        || !ctx.woken_orphan_tickets.is_empty()
-                        || !ctx.reported_provider_error_tickets.is_empty()
-                    {
+                WatchdogSweepPhase::PersistAndFinalizeSweep => {
+                    if admitted.phase_plan.should_persist_woken_state(
+                        &ctx.anomaly_ids,
+                        &ctx.woken_parents,
+                        &ctx.woken_reviewers,
+                        &ctx.woken_orphan_tickets,
+                        &ctx.reported_provider_error_tickets,
+                    ) {
                         self.persist_watchdog_woken_state();
                     }
                     ctx.output = json!({
@@ -84,11 +81,9 @@ impl KernelRuntime {
                         "wokenOrphanTickets": ctx.woken_orphan_tickets,
                         "reportedProviderErrorTickets": ctx.reported_provider_error_tickets,
                     });
-                    None
                 }
-            })
-        })
-        .expect("WATCHDOG_ANOMALY_SWEEP_DAG must execute cleanly as validated SESE");
+            }
+        }
         ctx.output
     }
 
