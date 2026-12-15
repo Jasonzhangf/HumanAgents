@@ -681,21 +681,22 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert_eq!(dag_res.status(), StatusCode::OK);
     let dag_body: Value = dag_res.json().await.unwrap();
     assert_eq!(dag_body["ok"], true);
+    assert_eq!(dag_body["engine"], "typed_composite_chip_sese_v2");
     let dag_tables = dag_body["tables"].as_array().expect("dag tables array");
-    assert!(dag_tables.iter().any(|t| {
-        t["id"] == "workspace_create_gate"
-            && t["mermaid"]
-                .as_str()
-                .is_some_and(|m| m.contains("flowchart TD"))
-    }));
+    assert!(dag_tables.is_empty(), "legacy runtime DagTable registry must be empty after S1-S9 convergence");
     let subject_chips = dag_body["subjectChips"]
         .as_array()
         .expect("subjectChips array");
+    assert_eq!(subject_chips.len(), 22);
     for expected in [
+        "S1PolicyGovernance",
+        "S1WorkspaceCreate",
         "S4TaskCreateAdmission",
-        "S4TaskWakeup",
         "S5ToolExecGate",
         "S6EscalationTriage",
+        "S7WatchdogSweep",
+        "S8MemorySettlement",
+        "S9QqbotInbound",
     ] {
         assert!(
             subject_chips.iter().any(|c| {

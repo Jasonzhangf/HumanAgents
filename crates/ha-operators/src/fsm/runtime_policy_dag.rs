@@ -1,11 +1,9 @@
-//! Executable Runtime DAG Tables, Typed Subject Chip Registry & Permission Policy Overlay.
+//! Typed Subject Chip Registry & Live-Modifiable Permission Policy Overlay.
 //!
 //! Capabilities in this module:
-//! 1. Executable L0/L3 SESE DAG wiring tables (`WORKSPACE_CREATE_DAG`,
-//!    `WATCHDOG_ANOMALY_SWEEP_DAG`, `MEMORY_APPROVAL_SETTLEMENT_DAG`, `QQBOT_INBOUND_DISPATCH_DAG`).
-//! 2. Export of both remaining L0/L3 DAG tables AND all L0/L1/L2 `CompositeChip` pipelines
-//!    (`subjectChips`, `S1..S6`) via `export_runtime_dag_tables_json()`.
-//! 3. `RuntimePolicyTableOverride`: structured, fail-closed runtime overlay on top of
+//! 1. Live export of all S1–S9 `CompositeChip` pipelines (`subjectChips`) via
+//!    `export_runtime_dag_tables_json()`, replacing legacy `dag_engine` tables.
+//! 2. `RuntimePolicyTableOverride`: structured, fail-closed runtime overlay on top of
 //!    `ROLE_SCOPE_AND_TOOL_TABLE` and `APPROVAL_AUTHORITY_TABLE`.
 
 use super::approval_policy_op::{
@@ -14,438 +12,25 @@ use super::approval_policy_op::{
     should_extend_sandbox_with_write_scope, ApprovalRouteTarget, ApprovalTrigger, RoleProfileId,
     ToolConfigAuthority,
 };
-use super::dag_engine::{export_dag_json, DagEdge, DagNodeMeta, DagTable};
 use crate::chip::{ChipStepMeta, CompositeChip};
 use crate::subjects::{
-    s1_governance::S1_POLICY_GOVERNANCE,
+    s1_governance::{S1_POLICY_GOVERNANCE, S1_WORKSPACE_CREATE},
     s2_archive::{S2_BUG_CREATE, S2_BUG_DISPATCH, S2_BUG_TRANSITION},
     s3_commitment::{S3_TICKET_CREATE_ADMISSION, S3_TICKET_DISPATCH, S3_TICKET_SETTLEMENT},
     s4_execution::{S4_TASK_CREATE_ADMISSION, S4_TASK_MUTATION, S4_TASK_WAKEUP},
     s5_turn_verification::{S5_REVIEW_ACCEPTANCE, S5_STREAM_STEP_ROUTE, S5_TOOL_EXEC_GATE},
     s6_escalation_intake::{S6_ESCALATION_TRIAGE, S6_INBOX_INTAKE},
+    s7_patrol_telemetry::{S7_PATROL_INGEST, S7_WATCHDOG_SWEEP},
+    s8_knowledge_design::{S8_DESIGN_ADMISSION, S8_MEMORY_SETTLEMENT},
+    s9_edge_channels::{S9_CLUSTER_ROUTE, S9_QQBOT_INBOUND},
 };
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-// Tool Execution, Task Create/Dispatch/Wakeup/Mutate, Review Acceptance, Escalation Triage,
-// Live Stream Step, Ticket, and Bug lifecycles are executed via typed `CompositeChip` pipelines
-// in `ha_operators::subjects::{s2_archive, s3_commitment, s4_execution, s5_turn_verification, s6_escalation_intake}`.
-
-// Ticket & Bug lifecycle execution moved to S2 Archive & S3 Commitment typed chips
-// (`ha_operators::subjects::{s2_archive, s3_commitment}` and `ha_runtime::subjects`).
-
-
-// ---------------------------------------------------------------------------
-// 2g. Executable DAG Table: Workspace / Project Create (`WORKSPACE_CREATE_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkspaceCreateNode {
-    AuthorizeWorkspaceRole,
-    ValidateWorkspacePath,
-    DedupeOrRegisterWorkspace,
-    FinalizeWorkspaceCreate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkspaceCreateBranch {
-    Next,
-    ReusedExisting,
-    CreatedNew,
-    Rejected,
-}
-
-/// @table:dag object=WorkspaceCreateGate module=workspace_registry
-pub const WORKSPACE_CREATE_DAG: DagTable<WorkspaceCreateNode, WorkspaceCreateBranch> = DagTable {
-    id: "workspace_create_gate",
-    title: "工作区与项目创建准入、路径隔离与幂等注册可执行 SESE DAG",
-    entry: WorkspaceCreateNode::AuthorizeWorkspaceRole,
-    exit: WorkspaceCreateNode::FinalizeWorkspaceCreate,
-    nodes: &[
-        DagNodeMeta::new(
-            WorkspaceCreateNode::AuthorizeWorkspaceRole,
-            "authorize_workspace_role",
-            "按 ROLE_SCOPE_AND_TOOL_TABLE 校验全局工作区管理权限（CEO）",
-        ),
-        DagNodeMeta::new(
-            WorkspaceCreateNode::ValidateWorkspacePath,
-            "validate_workspace_path",
-            "拦截内部运行态 data_root 目录误注册并校验/按需创建本地目录",
-        ),
-        DagNodeMeta::new(
-            WorkspaceCreateNode::DedupeOrRegisterWorkspace,
-            "dedupe_or_register_workspace",
-            "按 (cwd, machineId) 幂等复用既有工作区或创建新工作区与项目节点",
-        ),
-        DagNodeMeta::new(
-            WorkspaceCreateNode::FinalizeWorkspaceCreate,
-            "finalize_workspace_create",
-            "统一收敛返回工作区注册结果、远端同步计划或结构化拒绝（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            WorkspaceCreateNode::AuthorizeWorkspaceRole,
-            WorkspaceCreateBranch::Next,
-            WorkspaceCreateNode::ValidateWorkspacePath,
-            "具备全局工作区创建权限",
-        ),
-        DagEdge::new(
-            WorkspaceCreateNode::AuthorizeWorkspaceRole,
-            WorkspaceCreateBranch::Rejected,
-            WorkspaceCreateNode::FinalizeWorkspaceCreate,
-            "非 CEO 越权调用拒绝汇聚",
-        ),
-        DagEdge::new(
-            WorkspaceCreateNode::ValidateWorkspacePath,
-            WorkspaceCreateBranch::Next,
-            WorkspaceCreateNode::DedupeOrRegisterWorkspace,
-            "目录边界合法",
-        ),
-        DagEdge::new(
-            WorkspaceCreateNode::ValidateWorkspacePath,
-            WorkspaceCreateBranch::Rejected,
-            WorkspaceCreateNode::FinalizeWorkspaceCreate,
-            "内部目录污染或路径不存在拒绝汇聚",
-        ),
-        DagEdge::new(
-            WorkspaceCreateNode::DedupeOrRegisterWorkspace,
-            WorkspaceCreateBranch::ReusedExisting,
-            WorkspaceCreateNode::FinalizeWorkspaceCreate,
-            "命中既有工作区幂等复用",
-        ),
-        DagEdge::new(
-            WorkspaceCreateNode::DedupeOrRegisterWorkspace,
-            WorkspaceCreateBranch::CreatedNew,
-            WorkspaceCreateNode::FinalizeWorkspaceCreate,
-            "新工作区与项目创建完成",
-        ),
-    ],
-};
-
-// ---------------------------------------------------------------------------
-// 2h. Executable DAG Table: Watchdog 5-Phase Anomaly Sweep (`WATCHDOG_ANOMALY_SWEEP_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatchdogAnomalySweepNode {
-    ReconcileGlobalLedgers,
-    SweepMissingLivePoolOrphans,
-    AlertAbnormalChildrenImmediate,
-    WakeSettledChildWaves,
-    WakeReadyForReviewOwners,
-    SweepUnattendedTicketHolders,
-    PersistAndFinalizeSweep,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatchdogAnomalySweepBranch {
-    Next,
-}
-
-/// @table:dag object=WatchdogAnomalySweep module=watchdog
-pub const WATCHDOG_ANOMALY_SWEEP_DAG: DagTable<
-    WatchdogAnomalySweepNode,
-    WatchdogAnomalySweepBranch,
-> = DagTable {
-    id: "watchdog_anomaly_sweep",
-    title: "守护巡检 5 阶段状态异常、子任务波次收口与持票唤醒可执行 SESE DAG",
-    entry: WatchdogAnomalySweepNode::ReconcileGlobalLedgers,
-    exit: WatchdogAnomalySweepNode::PersistAndFinalizeSweep,
-    nodes: &[
-        DagNodeMeta::new(
-            WatchdogAnomalySweepNode::ReconcileGlobalLedgers,
-            "reconcile_global_ledgers",
-            "对齐全局 Ticket 与 Bug 台账守恒状态",
-        ),
-        DagNodeMeta::new(
-            WatchdogAnomalySweepNode::SweepMissingLivePoolOrphans,
-            "sweep_missing_live_pool_orphans",
-            "Phase 1：经 ORPHAN_LIVE_POOL_ANOMALY_TABLE 检测脱离活跃池的运行/排队任务",
-        ),
-        DagNodeMeta::new(
-            WatchdogAnomalySweepNode::AlertAbnormalChildrenImmediate,
-            "alert_abnormal_children_immediate",
-            "Phase 1.5：经 ABNORMAL_CHILD_ALERT_TABLE 即时上报单个失败/停止子任务",
-        ),
-        DagNodeMeta::new(
-            WatchdogAnomalySweepNode::WakeSettledChildWaves,
-            "wake_settled_child_waves",
-            "Phase 2：经 CHILD_WAVE_SETTLEMENT_TABLE 唤醒子任务波次已全部收口的父任务",
-        ),
-        DagNodeMeta::new(
-            WatchdogAnomalySweepNode::WakeReadyForReviewOwners,
-            "wake_ready_for_review_owners",
-            "Phase 3：经 REVIEW_WAKEUP_CANDIDATE_TABLE 唤醒待验收发起人或兜底显式入口",
-        ),
-        DagNodeMeta::new(
-            WatchdogAnomalySweepNode::SweepUnattendedTicketHolders,
-            "sweep_unattended_ticket_holders",
-            "Phase 4：经 TicketHolderWatchdog 合并唤醒闲置持票人或上报 Provider 熔断",
-        ),
-        DagNodeMeta::new(
-            WatchdogAnomalySweepNode::PersistAndFinalizeSweep,
-            "persist_and_finalize_sweep",
-            "按需持久化去重游标并统一输出巡检结果（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            WatchdogAnomalySweepNode::ReconcileGlobalLedgers,
-            WatchdogAnomalySweepBranch::Next,
-            WatchdogAnomalySweepNode::SweepMissingLivePoolOrphans,
-            "台账对齐完成",
-        ),
-        DagEdge::new(
-            WatchdogAnomalySweepNode::SweepMissingLivePoolOrphans,
-            WatchdogAnomalySweepBranch::Next,
-            WatchdogAnomalySweepNode::AlertAbnormalChildrenImmediate,
-            "Phase 1 完成",
-        ),
-        DagEdge::new(
-            WatchdogAnomalySweepNode::AlertAbnormalChildrenImmediate,
-            WatchdogAnomalySweepBranch::Next,
-            WatchdogAnomalySweepNode::WakeSettledChildWaves,
-            "Phase 1.5 完成",
-        ),
-        DagEdge::new(
-            WatchdogAnomalySweepNode::WakeSettledChildWaves,
-            WatchdogAnomalySweepBranch::Next,
-            WatchdogAnomalySweepNode::WakeReadyForReviewOwners,
-            "Phase 2 完成",
-        ),
-        DagEdge::new(
-            WatchdogAnomalySweepNode::WakeReadyForReviewOwners,
-            WatchdogAnomalySweepBranch::Next,
-            WatchdogAnomalySweepNode::SweepUnattendedTicketHolders,
-            "Phase 3 完成",
-        ),
-        DagEdge::new(
-            WatchdogAnomalySweepNode::SweepUnattendedTicketHolders,
-            WatchdogAnomalySweepBranch::Next,
-            WatchdogAnomalySweepNode::PersistAndFinalizeSweep,
-            "Phase 4 完成收敛",
-        ),
-    ],
-};
-
-// Review Acceptance, Escalation Triage, and Live Stream Step DAGs moved to S5/S6 typed chips.
-
-// ---------------------------------------------------------------------------
-// 2l. Executable DAG Table: Memory Approval & Doc Settlement (`MEMORY_APPROVAL_SETTLEMENT_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryApprovalSettlementNode {
-    ValidateApprovalTransition,
-    AppendPendingLedgerEvent,
-    SyncErpSkillLedgerAndDocs,
-    SyncStandardMemoryDoc,
-    FinalizeMemorySettlement,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryApprovalSettlementBranch {
-    Denied,
-    ValidTransition,
-    NoMatchingEntry,
-    ErpSkillScope,
-    StandardDocScope,
-    Next,
-}
-
-/// @table:dag object=MemoryApprovalSettlement module=memory_approval
-pub const MEMORY_APPROVAL_SETTLEMENT_DAG: DagTable<
-    MemoryApprovalSettlementNode,
-    MemoryApprovalSettlementBranch,
-> = DagTable {
-    id: "memory_approval_settlement",
-    title: "记忆提案人类审批、ERP Skill 文档同步与两层落盘可执行 SESE DAG",
-    entry: MemoryApprovalSettlementNode::ValidateApprovalTransition,
-    exit: MemoryApprovalSettlementNode::FinalizeMemorySettlement,
-    nodes: &[
-        DagNodeMeta::new(
-            MemoryApprovalSettlementNode::ValidateApprovalTransition,
-            "validate_approval_transition",
-            "加载活跃记忆条目并经 MemoryApprovalFSM 校验人类批准/拒绝合法性",
-        ),
-        DagNodeMeta::new(
-            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
-            "append_pending_ledger_event",
-            "追加 memory.approved / memory.removed 事件并按元复盘表打标 trackReflection",
-        ),
-        DagNodeMeta::new(
-            MemoryApprovalSettlementNode::SyncErpSkillLedgerAndDocs,
-            "sync_erp_skill_ledger_and_docs",
-            "原子更新或剥离 erp-improvements.md 与目标 SKILL.md 演进区块",
-        ),
-        DagNodeMeta::new(
-            MemoryApprovalSettlementNode::SyncStandardMemoryDoc,
-            "sync_standard_memory_doc",
-            "原子更新或剥离全局/偏好/项目 Markdown 记忆文件标记区块",
-        ),
-        DagNodeMeta::new(
-            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
-            "finalize_memory_settlement",
-            "统一收敛返回记忆结算落盘结果（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            MemoryApprovalSettlementNode::ValidateApprovalTransition,
-            MemoryApprovalSettlementBranch::Denied,
-            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
-            "状态机拒绝非法审批转移收敛",
-        ),
-        DagEdge::new(
-            MemoryApprovalSettlementNode::ValidateApprovalTransition,
-            MemoryApprovalSettlementBranch::ValidTransition,
-            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
-            "审批转移校验通过",
-        ),
-        DagEdge::new(
-            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
-            MemoryApprovalSettlementBranch::NoMatchingEntry,
-            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
-            "无活跃文档条目需同步直接收敛",
-        ),
-        DagEdge::new(
-            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
-            MemoryApprovalSettlementBranch::ErpSkillScope,
-            MemoryApprovalSettlementNode::SyncErpSkillLedgerAndDocs,
-            "命中 erp_skill 作用域同步 Skill 文档",
-        ),
-        DagEdge::new(
-            MemoryApprovalSettlementNode::AppendPendingLedgerEvent,
-            MemoryApprovalSettlementBranch::StandardDocScope,
-            MemoryApprovalSettlementNode::SyncStandardMemoryDoc,
-            "命中常规记忆作用域同步目标 Markdown",
-        ),
-        DagEdge::new(
-            MemoryApprovalSettlementNode::SyncErpSkillLedgerAndDocs,
-            MemoryApprovalSettlementBranch::Next,
-            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
-            "ERP 台账与 Skill 文档同步完成收敛",
-        ),
-        DagEdge::new(
-            MemoryApprovalSettlementNode::SyncStandardMemoryDoc,
-            MemoryApprovalSettlementBranch::Next,
-            MemoryApprovalSettlementNode::FinalizeMemorySettlement,
-            "常规记忆文档同步完成收敛",
-        ),
-    ],
-};
-
-// ---------------------------------------------------------------------------
-// 2m. Executable DAG Table: QQBot Inbound Dispatch (`QQBOT_INBOUND_DISPATCH_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QqbotInboundDispatchNode {
-    ResolveInboundTarget,
-    ReplyNotFoundAndAbort,
-    RelayRemoteHttpOrZterm,
-    AssembleLocalPromptAndMedia,
-    DeliverLocalChatAndBroadcast,
-    FinalizeQqInbound,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QqbotInboundDispatchBranch {
-    TargetNotFound,
-    RemoteTarget,
-    LocalTarget,
-    Next,
-}
-
-/// @table:dag object=QqbotInboundDispatch module=qqbot
-pub const QQBOT_INBOUND_DISPATCH_DAG: DagTable<
-    QqbotInboundDispatchNode,
-    QqbotInboundDispatchBranch,
-> = DagTable {
-    id: "qqbot_inbound_dispatch",
-    title: "QQBot 来信前缀/引用路由、跨机 HTTP/ZTerm 转发与本地多模态投递可执行 SESE DAG",
-    entry: QqbotInboundDispatchNode::ResolveInboundTarget,
-    exit: QqbotInboundDispatchNode::FinalizeQqInbound,
-    nodes: &[
-        DagNodeMeta::new(
-            QqbotInboundDispatchNode::ResolveInboundTarget,
-            "resolve_inbound_target",
-            "经 QQ_TARGET_ROUTE_DECISION_TABLE 解析 [project] / [machine.project] / 引用头",
-        ),
-        DagNodeMeta::new(
-            QqbotInboundDispatchNode::ReplyNotFoundAndAbort,
-            "reply_not_found_and_abort",
-            "显式目标不存在时原路提示 /list 并安全阻断错投",
-        ),
-        DagNodeMeta::new(
-            QqbotInboundDispatchNode::RelayRemoteHttpOrZterm,
-            "relay_remote_http_or_zterm",
-            "优先直连远端节点 HTTP /api/qqbot/inbound，失败回退 ZTerm 持久化队列",
-        ),
-        DagNodeMeta::new(
-            QqbotInboundDispatchNode::AssembleLocalPromptAndMedia,
-            "assemble_local_prompt_and_media",
-            "装配哪里入哪里出协议头、引用摘要与 <=4MB 图片 Base64 多模态附件",
-        ),
-        DagNodeMeta::new(
-            QqbotInboundDispatchNode::DeliverLocalChatAndBroadcast,
-            "deliver_local_chat_and_broadcast",
-            "投递本地 CEO / 项目显式 Agent 会话并广播 qqbot.inbound 事件",
-        ),
-        DagNodeMeta::new(
-            QqbotInboundDispatchNode::FinalizeQqInbound,
-            "finalize_qq_inbound",
-            "统一输出跨机/本地来信路由回执（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            QqbotInboundDispatchNode::ResolveInboundTarget,
-            QqbotInboundDispatchBranch::TargetNotFound,
-            QqbotInboundDispatchNode::ReplyNotFoundAndAbort,
-            "显式地址未命中已注册项目",
-        ),
-        DagEdge::new(
-            QqbotInboundDispatchNode::ResolveInboundTarget,
-            QqbotInboundDispatchBranch::RemoteTarget,
-            QqbotInboundDispatchNode::RelayRemoteHttpOrZterm,
-            "命中远端机器项目",
-        ),
-        DagEdge::new(
-            QqbotInboundDispatchNode::ResolveInboundTarget,
-            QqbotInboundDispatchBranch::LocalTarget,
-            QqbotInboundDispatchNode::AssembleLocalPromptAndMedia,
-            "命中本机 CEO 或项目显式 Agent",
-        ),
-        DagEdge::new(
-            QqbotInboundDispatchNode::ReplyNotFoundAndAbort,
-            QqbotInboundDispatchBranch::Next,
-            QqbotInboundDispatchNode::FinalizeQqInbound,
-            "目标缺失提示已回执收敛",
-        ),
-        DagEdge::new(
-            QqbotInboundDispatchNode::RelayRemoteHttpOrZterm,
-            QqbotInboundDispatchBranch::Next,
-            QqbotInboundDispatchNode::FinalizeQqInbound,
-            "跨机转发完成收敛",
-        ),
-        DagEdge::new(
-            QqbotInboundDispatchNode::AssembleLocalPromptAndMedia,
-            QqbotInboundDispatchBranch::Next,
-            QqbotInboundDispatchNode::DeliverLocalChatAndBroadcast,
-            "提示词与多模态图片装配就绪",
-        ),
-        DagEdge::new(
-            QqbotInboundDispatchNode::DeliverLocalChatAndBroadcast,
-            QqbotInboundDispatchBranch::Next,
-            QqbotInboundDispatchNode::FinalizeQqInbound,
-            "本地投递与事件广播完成收敛",
-        ),
-    ],
-};
+// All 9 Subjects (S1..S9) execute through compiled `TypedChip` / `CompositeChip` pipelines in
+// `crates/ha-operators/src/subjects/`; legacy `dag_engine` runtime tables have been removed.
 
 fn export_subject_chip_json(chip_name: &str, subject_id: &str, steps: &[ChipStepMeta]) -> Value {
     let mut mermaid = String::from("flowchart TD\n");
@@ -485,6 +70,7 @@ fn export_subject_chip_json(chip_name: &str, subject_id: &str, steps: &[ChipStep
 fn all_subject_chip_specs() -> Vec<(&'static str, &'static str, Vec<ChipStepMeta>)> {
     vec![
         (S1_POLICY_GOVERNANCE.name(), "S1_WORKSPACE_GOVERNANCE", S1_POLICY_GOVERNANCE.inspect()),
+        (S1_WORKSPACE_CREATE.name(), "S1_WORKSPACE_GOVERNANCE", S1_WORKSPACE_CREATE.inspect()),
         (S2_BUG_CREATE.name(), "S2_ARCHIVE", S2_BUG_CREATE.inspect()),
         (S2_BUG_TRANSITION.name(), "S2_ARCHIVE", S2_BUG_TRANSITION.inspect()),
         (S2_BUG_DISPATCH.name(), "S2_ARCHIVE", S2_BUG_DISPATCH.inspect()),
@@ -499,10 +85,16 @@ fn all_subject_chip_specs() -> Vec<(&'static str, &'static str, Vec<ChipStepMeta
         (S5_REVIEW_ACCEPTANCE.name(), "S5_TURN_VERIFICATION", S5_REVIEW_ACCEPTANCE.inspect()),
         (S6_ESCALATION_TRIAGE.name(), "S6_ESCALATION_INTAKE", S6_ESCALATION_TRIAGE.inspect()),
         (S6_INBOX_INTAKE.name(), "S6_ESCALATION_INTAKE", S6_INBOX_INTAKE.inspect()),
+        (S7_WATCHDOG_SWEEP.name(), "S7_PATROL_TELEMETRY", S7_WATCHDOG_SWEEP.inspect()),
+        (S7_PATROL_INGEST.name(), "S7_PATROL_TELEMETRY", S7_PATROL_INGEST.inspect()),
+        (S8_MEMORY_SETTLEMENT.name(), "S8_KNOWLEDGE_DESIGN", S8_MEMORY_SETTLEMENT.inspect()),
+        (S8_DESIGN_ADMISSION.name(), "S8_KNOWLEDGE_DESIGN", S8_DESIGN_ADMISSION.inspect()),
+        (S9_QQBOT_INBOUND.name(), "S9_EDGE_CHANNELS", S9_QQBOT_INBOUND.inspect()),
+        (S9_CLUSTER_ROUTE.name(), "S9_EDGE_CHANNELS", S9_CLUSTER_ROUTE.inspect()),
     ]
 }
 
-/// Exports remaining L0/L3 executable DAG tables and all `CompositeChip` pipelines (`S1..S6`).
+/// Exports the complete S1–S9 `CompositeChip` registry (`subjectChips`).
 pub fn export_runtime_dag_tables_json() -> Value {
     let subject_chips: Vec<Value> = all_subject_chip_specs()
         .into_iter()
@@ -510,13 +102,8 @@ pub fn export_runtime_dag_tables_json() -> Value {
         .collect();
     json!({
         "ok": true,
-        "engine": "dag_table_sese_v1",
-        "tables": [
-            export_dag_json(&WORKSPACE_CREATE_DAG),
-            export_dag_json(&WATCHDOG_ANOMALY_SWEEP_DAG),
-            export_dag_json(&MEMORY_APPROVAL_SETTLEMENT_DAG),
-            export_dag_json(&QQBOT_INBOUND_DISPATCH_DAG),
-        ],
+        "engine": "typed_composite_chip_sese_v2",
+        "tables": [],
         "subjectChips": subject_chips,
     })
 }
@@ -864,29 +451,20 @@ pub fn export_effective_policy_table_json(overrides: &RuntimePolicyTableOverride
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fsm::dag_engine::validate_dag_table;
 
     #[test]
     fn runtime_executable_dags_pass_sese_validation() {
-        validate_dag_table(&WORKSPACE_CREATE_DAG)
-            .expect("WORKSPACE_CREATE_DAG must be valid SESE");
-        validate_dag_table(&WATCHDOG_ANOMALY_SWEEP_DAG)
-            .expect("WATCHDOG_ANOMALY_SWEEP_DAG must be valid SESE");
-        validate_dag_table(&MEMORY_APPROVAL_SETTLEMENT_DAG)
-            .expect("MEMORY_APPROVAL_SETTLEMENT_DAG must be valid SESE");
-        validate_dag_table(&QQBOT_INBOUND_DISPATCH_DAG)
-            .expect("QQBOT_INBOUND_DISPATCH_DAG must be valid SESE");
-
         for (name, _subject, steps) in all_subject_chip_specs() {
             crate::chip::verify_port_wiring(&steps)
                 .unwrap_or_else(|e| panic!("subject chip {name} port wiring failed: {e}"));
         }
 
         let exported = export_runtime_dag_tables_json();
-        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(4));
+        assert_eq!(exported["engine"], "typed_composite_chip_sese_v2");
+        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(0));
         assert_eq!(
             exported["subjectChips"].as_array().map(|a| a.len()),
-            Some(15)
+            Some(22)
         );
     }
 

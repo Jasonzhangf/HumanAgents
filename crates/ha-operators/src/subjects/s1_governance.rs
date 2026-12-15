@@ -5,11 +5,12 @@
 //! decided by `authorize_policy_table_mutation` over `ROLE_SCOPE_AND_TOOL_TABLE`. Read-only
 //! `inspect` is not a mutation and does not enter this chip.
 
-use crate::chip::{Chain3, ChipEffect, ChipStepMeta, Composite, TypedChip};
+use crate::chip::{Chain2, Chain3, ChipEffect, ChipStepMeta, Composite, TypedChip};
 use crate::fsm::{authorize_policy_table_mutation, format_agent_error, AgentErrorCode, PolicyMutationScope};
 use ha_types::{
-    AuthorizedPolicyPlan, AuthorizedPolicyScope, PolicyActionKind, PolicyMutationRequest,
-    PolicyScope, ValidatedPolicyScope,
+    AdmittedWorkspaceCreate, AuthorizedPolicyPlan, AuthorizedPolicyScope, PolicyActionKind,
+    PolicyMutationRequest, PolicyScope, ValidatedPolicyScope, ValidatedWorkspaceRole,
+    WorkspaceCreateRequest,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +127,116 @@ pub static S1_POLICY_GOVERNANCE: S1PolicyGovernanceChip = Composite::new(
     Chain3::new(ValidateScope, AdjudicatePolicyAuthority, BuildPolicyAction),
 );
 
+/// Step 1 of `S1_WORKSPACE_CREATE`: enforces CEO-only global workspace management authority.
+pub struct AuthorizeWorkspaceRole;
+
+impl TypedChip<(), WorkspaceCreateRequest, ValidatedWorkspaceRole, String>
+    for AuthorizeWorkspaceRole
+{
+    fn run(&self, _: &(), request: WorkspaceCreateRequest) -> Result<ValidatedWorkspaceRole, String> {
+        if !request.can_manage_global_workspace {
+            return Err(format_agent_error(
+                AgentErrorCode::RoleToolNotAllowed,
+                &format!(
+                    "角色边界拒绝：仅本地 CEO（{}）有权调用 workspace.create 创建工作区。",
+                    request.ceo_agent_key
+                ),
+            ));
+        }
+        Ok(ValidatedWorkspaceRole { request })
+    }
+
+    fn steps(&self) -> Vec<ChipStepMeta> {
+        vec![ChipStepMeta::new(
+            "AuthorizeWorkspaceRole",
+            "workspace_create_request",
+            "validated_workspace_role",
+            ChipEffect::Pure,
+        )]
+    }
+}
+
+/// Step 2 of `S1_WORKSPACE_CREATE`: enforces non-empty cwd, data_root isolation, and local dir bounds.
+pub struct ValidateWorkspacePathSpec;
+
+impl TypedChip<(), ValidatedWorkspaceRole, AdmittedWorkspaceCreate, String>
+    for ValidateWorkspacePathSpec
+{
+    fn run(
+        &self,
+        _: &(),
+        validated: ValidatedWorkspaceRole,
+    ) -> Result<AdmittedWorkspaceCreate, String> {
+        let req = validated.request;
+        let raw_cwd = req.raw_cwd.trim().to_string();
+        if raw_cwd.is_empty() {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                "workspace.create 必须提供非空 cwd 目录路径。",
+            ));
+        }
+        let mut need_mkdir_local = false;
+        if req.machine_id.is_none() {
+            if req.is_inside_data_root {
+                return Err(format_agent_error(
+                    AgentErrorCode::SandboxPathOutsideWorkspace,
+                    &format!(
+                        "拒绝注册：路径「{raw_cwd}」位于 HumanAgent 内部运行态目录（{}）下，严禁将 task-notes/memory/tasks 等内部存储目录注册为用户工作区或项目。请直接读写文件，不要调用 workspace.create。",
+                        req.data_root_display
+                    ),
+                ));
+            }
+            if !req.path_exists {
+                if req.create_if_missing {
+                    need_mkdir_local = true;
+                } else {
+                    return Err(format_agent_error(
+                        AgentErrorCode::ResourceNotFound,
+                        &format!(
+                            "本地目录不存在：{raw_cwd}（如需自动建目录，请传 createIfMissing=true）"
+                        ),
+                    ));
+                }
+            } else if !req.path_is_dir {
+                return Err(format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!("指定路径不是目录：{raw_cwd}"),
+                ));
+            }
+        }
+        Ok(AdmittedWorkspaceCreate {
+            raw_cwd,
+            name: req.name.trim().to_string(),
+            project_name: req
+                .project_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            create_if_missing: req.create_if_missing,
+            need_mkdir_local,
+            machine_id: req.machine_id,
+            machine_name: req.machine_name,
+        })
+    }
+
+    fn steps(&self) -> Vec<ChipStepMeta> {
+        vec![ChipStepMeta::new(
+            "ValidateWorkspacePathSpec",
+            "validated_workspace_role",
+            "admitted_workspace_create",
+            ChipEffect::Pure,
+        )]
+    }
+}
+
+pub type S1WorkspaceCreateChip =
+    Composite<Chain2<AuthorizeWorkspaceRole, ValidateWorkspacePathSpec, ValidatedWorkspaceRole>>;
+
+/// S1 workspace creation admission chip (`AuthorizeWorkspaceRole -> ValidateWorkspacePathSpec`).
+pub static S1_WORKSPACE_CREATE: S1WorkspaceCreateChip = Composite::new(
+    "S1WorkspaceCreate",
+    Chain2::new(AuthorizeWorkspaceRole, ValidateWorkspacePathSpec),
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +322,53 @@ mod tests {
             .run(&(), request(ConsoleAgentRole::Implicit, Some("p1"), "project", Some("p1"), "drop_all"))
             .unwrap_err();
         assert!(err.contains("无动态修改权限策略表的权限"), "{err}");
+    }
+
+    #[test]
+    fn workspace_create_chip_wiring_and_admission_guards() {
+        let steps = S1_WORKSPACE_CREATE.inspect();
+        assert_eq!(
+            steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            ["AuthorizeWorkspaceRole", "ValidateWorkspacePathSpec"]
+        );
+        verify_port_wiring(&steps).unwrap();
+        assert_eq!(S1_WORKSPACE_CREATE.name(), "S1WorkspaceCreate");
+
+        let base = WorkspaceCreateRequest {
+            can_manage_global_workspace: true,
+            ceo_agent_key: "global:ceo".into(),
+            raw_cwd: "/tmp/ws-demo".into(),
+            name: "Demo".into(),
+            project_name: None,
+            create_if_missing: false,
+            machine_id: None,
+            machine_name: None,
+            is_inside_data_root: false,
+            data_root_display: "/Users/test/.humanagent".into(),
+            path_exists: true,
+            path_is_dir: true,
+        };
+
+        assert!(S1_WORKSPACE_CREATE.run(&(), base.clone()).is_ok());
+
+        let non_ceo = S1_WORKSPACE_CREATE
+            .run(&(), WorkspaceCreateRequest { can_manage_global_workspace: false, raw_cwd: "".into(), ..base.clone() })
+            .unwrap_err();
+        assert!(non_ceo.contains("仅本地 CEO"), "{non_ceo}");
+
+        let inside_root = S1_WORKSPACE_CREATE
+            .run(&(), WorkspaceCreateRequest { is_inside_data_root: true, ..base.clone() })
+            .unwrap_err();
+        assert!(inside_root.contains("内部运行态目录"), "{inside_root}");
+
+        let mkdir_plan = S1_WORKSPACE_CREATE
+            .run(&(), WorkspaceCreateRequest { path_exists: false, path_is_dir: false, create_if_missing: true, ..base.clone() })
+            .unwrap();
+        assert!(mkdir_plan.need_mkdir_local);
+
+        let missing_dir = S1_WORKSPACE_CREATE
+            .run(&(), WorkspaceCreateRequest { path_exists: false, path_is_dir: false, create_if_missing: false, ..base })
+            .unwrap_err();
+        assert!(missing_dir.contains("本地目录不存在"), "{missing_dir}");
     }
 }

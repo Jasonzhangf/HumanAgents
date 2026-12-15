@@ -117,6 +117,41 @@ pub struct AuthorizedPolicyPlan {
     pub target_project: Option<ProjectScopeId>,
 }
 
+/// Raw `workspace.create` input and local path facts collected at the tool boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceCreateRequest {
+    pub can_manage_global_workspace: bool,
+    pub ceo_agent_key: String,
+    pub raw_cwd: String,
+    pub name: String,
+    pub project_name: Option<String>,
+    pub create_if_missing: bool,
+    pub machine_id: Option<String>,
+    pub machine_name: Option<String>,
+    pub is_inside_data_root: bool,
+    pub data_root_display: String,
+    pub path_exists: bool,
+    pub path_is_dir: bool,
+}
+
+/// Role-authorized `workspace.create` request before directory boundary validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedWorkspaceRole {
+    pub request: WorkspaceCreateRequest,
+}
+
+/// Fully admitted `workspace.create` plan ready for optional directory creation and registry upsert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedWorkspaceCreate {
+    pub raw_cwd: String,
+    pub name: String,
+    pub project_name: Option<String>,
+    pub create_if_missing: bool,
+    pub need_mkdir_local: bool,
+    pub machine_id: Option<String>,
+    pub machine_name: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // L1 Ledger: S2 Archive (Bug / Feature)
 // ---------------------------------------------------------------------------

@@ -16,9 +16,9 @@ source_paths:
 | S4_EXECUTION | L2Execution | crates/ha-runtime/src/subjects/s4_execution.rs | Task execution goal, owner, admission and lifecycle |
 | S5_TURN_VERIFICATION | L2Execution | crates/ha-runtime/src/subjects/s5_turn_verification.rs | inference turns, tool steps and delivery review evidence |
 | S6_ESCALATION_INTAKE | L2Execution | crates/ha-runtime/src/subjects/s6_escalation_intake.rs | approvals, inbox intake and queued human/agent input |
-| S7_PATROL_TELEMETRY | L3Peripheral | crates/ha-runtime/src/patrol_jobs.rs | patrol jobs, timers, watchdogs and system telemetry |
-| S8_KNOWLEDGE_DESIGN | L3Peripheral | crates/ha-runtime/src/memory | memory, design sessions and code/error knowledge |
-| S9_EDGE_CHANNELS | L3Peripheral | crates/ha-runtime/src/cluster | cluster nodes, gateways, browser and remote edge channels |
+| S7_PATROL_TELEMETRY | L3Peripheral | crates/ha-runtime/src/subjects/s7_patrol_telemetry.rs | patrol jobs, timers, watchdogs and system telemetry |
+| S8_KNOWLEDGE_DESIGN | L3Peripheral | crates/ha-runtime/src/subjects/s8_knowledge_design.rs | memory, design sessions and code/error knowledge |
+| S9_EDGE_CHANNELS | L3Peripheral | crates/ha-runtime/src/subjects/s9_edge_channels.rs | cluster nodes, gateways, browser and remote edge channels |
 
 ## Objects
 
