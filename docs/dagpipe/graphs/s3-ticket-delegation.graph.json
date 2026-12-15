@@ -1,13 +1,8 @@
 {
   "edges": [
     {
-      "arc_id": "validated_ticket_scope",
-      "from": "validate_cross_project_scope",
-      "to": "adjudicate_dispatch_kind_and_archive"
-    },
-    {
       "arc_id": "admitted_ticket_dispatch",
-      "from": "adjudicate_dispatch_kind_and_archive",
+      "from": "admit_ticket_create",
       "to": "adjudicate_delegation_reuse"
     }
   ],
@@ -20,7 +15,7 @@
   ],
   "nodes": [
     {
-      "id": "validate_cross_project_scope",
+      "id": "admit_ticket_create",
       "input_selector": {
         "exclude": [],
         "include": [],
@@ -30,30 +25,7 @@
         "ticket_dispatch_request"
       ],
       "iterator": "Whole",
-      "operator": "humanagent-s3-validate-cross-project-scope",
-      "operator_version": "1",
-      "output": {
-        "id": "validated_ticket_scope",
-        "schema": "Object"
-      },
-      "output_selector": {
-        "exclude": [],
-        "include": [],
-        "predicate": null
-      }
-    },
-    {
-      "id": "adjudicate_dispatch_kind_and_archive",
-      "input_selector": {
-        "exclude": [],
-        "include": [],
-        "predicate": null
-      },
-      "inputs": [
-        "validated_ticket_scope"
-      ],
-      "iterator": "Whole",
-      "operator": "humanagent-s3-adjudicate-dispatch-kind-and-archive",
+      "operator": "humanagent-s3-admit-ticket-create",
       "operator_version": "1",
       "output": {
         "id": "admitted_ticket_dispatch",

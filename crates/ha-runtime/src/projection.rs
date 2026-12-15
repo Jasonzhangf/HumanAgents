@@ -1047,18 +1047,28 @@ impl KernelRuntime {
         } else {
             caller_agent_key.trim()
         };
-        let admitted = crate::subjects::s11_projection::admit_board_projection(
-            crate::subjects::s11_projection::build_board_projection_request(
-                self,
-                ha_types::BoardProjectionMode::ScopeStatus,
-                effective_caller,
-                project_id,
-                None,
-                false,
-                false,
-            ),
-        )
-        .expect("ScopeStatus projection admission must succeed for non-empty caller");
+        let (ctx, req) = crate::subjects::s11_projection::build_board_projection_inputs(
+            self,
+            ha_types::BoardProjectionMode::ScopeStatus,
+            effective_caller,
+            project_id,
+            None,
+            false,
+            false,
+        );
+        let admitted = crate::subjects::s11_projection::admit_board_projection(&ctx, req)
+            .expect("ScopeStatus projection admission must succeed for non-empty caller");
+        let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
+        let tasks = self.list_tasks(scoped_project_id);
+        self.render_scope_status_from_admitted(caller_agent_key, &admitted, &tasks)
+    }
+
+    fn render_scope_status_from_admitted(
+        &self,
+        caller_agent_key: &str,
+        admitted: &ha_types::AdmittedBoardProjection,
+        tasks: &[ProjectedTask],
+    ) -> Value {
         let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
         let caller_proj_id = ha_types::project_id_from_agent_key(admitted.scope.caller_agent_key());
         let s11_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
@@ -1066,7 +1076,6 @@ impl KernelRuntime {
             .iter()
             .map(|f| (f.task_id.as_str(), f))
             .collect();
-        let tasks = self.list_tasks(scoped_project_id);
         let (global_busy, active_snapshot, proj_meta, workspaces_snapshot) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let meta = scoped_project_id.and_then(|pid| {
@@ -1094,7 +1103,7 @@ impl KernelRuntime {
         let available_slots = global_free;
         let (mut running_count, mut queued_count, mut created_count, mut blocked_count, mut succeeded_count, mut stopped_count, mut failed_count) =
             (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-        for t in &tasks {
+        for t in tasks {
             let eff_status = s11_by_id
                 .get(t.snapshot.task_id.as_str())
                 .map(|f| f.effective_status)
@@ -1303,26 +1312,25 @@ impl KernelRuntime {
         } else {
             caller_agent_key.trim()
         };
-        let admitted = crate::subjects::s11_projection::admit_board_projection(
-            crate::subjects::s11_projection::build_board_projection_request(
-                self,
-                ha_types::BoardProjectionMode::UnifiedStateSnapshot,
-                effective_caller,
-                project_id,
-                None,
-                include_tickets,
-                false,
-            ),
-        )
-        .expect("UnifiedStateSnapshot projection admission must succeed");
+        let (ctx, req) = crate::subjects::s11_projection::build_board_projection_inputs(
+            self,
+            ha_types::BoardProjectionMode::UnifiedStateSnapshot,
+            effective_caller,
+            project_id,
+            None,
+            include_tickets,
+            false,
+        );
+        let admitted = crate::subjects::s11_projection::admit_board_projection(&ctx, req)
+            .expect("UnifiedStateSnapshot projection admission must succeed");
         let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
         let s11_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
             .projected_tasks
             .iter()
             .map(|f| (f.task_id.as_str(), f))
             .collect();
-        let scope = self.scope_status(caller_agent_key, scoped_project_id);
         let tasks = self.list_tasks(scoped_project_id);
+        let scope = self.render_scope_status_from_admitted(caller_agent_key, &admitted, &tasks);
         let tickets: Vec<Value> = if admitted.include_tickets {
             let raw_tickets = self.list_structured_tickets(scoped_project_id);
             let live_task_ids: HashSet<String> = tasks

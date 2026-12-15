@@ -161,21 +161,26 @@ pub enum ChatIntakeDispatchKind {
     ClassifyNewOrSteer,
 }
 
+/// Cold read-only task snapshots supplied to `S6_CHAT_INTAKE_ROUTE` via `&C`.
+#[derive(Debug, Clone, Default)]
+pub struct ChatIntakeContext {
+    pub target_task: Option<TaskSnapshot>,
+    pub active_tasks: Vec<TaskSnapshot>,
+    pub agent_live_tasks: Vec<TaskSnapshot>,
+}
+
 /// Raw request entering `S6_CHAT_INTAKE_ROUTE`.
 #[derive(Debug, Clone)]
 pub struct ChatIntakeRouteRequest {
     pub text: String,
     pub raw_agent_key: Option<String>,
     pub target_task_id: Option<String>,
-    pub target_task: Option<TaskSnapshot>,
     pub target_task_belongs_to_agent_project: bool,
     pub provider_id: Option<String>,
     pub mode: Option<String>,
     pub delivery_event_id: Option<String>,
     pub is_replay_cutoff: bool,
     pub allow_slash_commands: bool,
-    pub active_tasks: Vec<TaskSnapshot>,
-    pub agent_live_tasks: Vec<TaskSnapshot>,
 }
 
 /// Port emitted after validating target agent identity, task scope, and slash-command detection.
@@ -184,14 +189,11 @@ pub struct ValidatedChatIntake {
     pub agent: CanonicalAgentKey,
     pub text: String,
     pub target_task_id: Option<String>,
-    pub target_task: Option<TaskSnapshot>,
     pub chosen_provider: Option<String>,
     pub mode: Option<String>,
     pub delivery_event_id: Option<String>,
     pub is_replay_cutoff: bool,
     pub slash_command: Option<(ChatSlashCommandKind, &'static str, String)>,
-    pub active_tasks: Vec<TaskSnapshot>,
-    pub agent_live_tasks: Vec<TaskSnapshot>,
 }
 
 /// Admitted chat intake routing plan emitted by `S6_CHAT_INTAKE_ROUTE`.

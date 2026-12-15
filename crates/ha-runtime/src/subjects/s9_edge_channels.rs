@@ -11,7 +11,7 @@ use ha_operators::subjects::s9_edge_channels::{
     s9_cluster_route, s9_qqbot_inbound, ClusterRouteRequest, QqbotInboundAttachmentMeta,
     QqbotInboundRequest,
 };
-use ha_types::{AdmittedClusterRoute, AdmittedQqbotInbound, KernelError};
+use ha_types::{AdmittedClusterRoute, AdmittedQqbotInbound, KernelError, QqbotFailedAttachment};
 use pipeline_runtime::ontology::CompositeChip;
 
 /// Adjudicates one inbound QQ Bot payload through `S9_QQBOT_INBOUND`.
@@ -20,6 +20,15 @@ pub fn admit_qqbot_inbound(
     payload: &QqbotInboundPayload,
 ) -> Result<AdmittedQqbotInbound, KernelError> {
     let (local_node_id, workspaces, peer_ids) = rt.qqbot_route_views();
+    let failed_attachments = payload
+        .failed_attachments
+        .iter()
+        .map(|v| {
+            serde_json::from_value::<QqbotFailedAttachment>(v.clone()).map_err(|e| {
+                KernelError::Invalid(format!("invalid failedAttachments entry: {e}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let req = QqbotInboundRequest {
         channel: "qqbot".to_string(),
         batch_id: payload.batch_id.clone(),
@@ -35,7 +44,7 @@ pub fn admit_qqbot_inbound(
                 size: att.size,
             })
             .collect(),
-        failed_attachments: payload.failed_attachments.clone(),
+        failed_attachments,
         is_quote_reply: payload.is_quote_reply,
         quoted_address: payload.quoted_address.clone(),
         quoted_text: payload.quoted_text.clone(),

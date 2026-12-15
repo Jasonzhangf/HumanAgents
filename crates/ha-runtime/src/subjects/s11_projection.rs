@@ -9,32 +9,35 @@ use crate::{KernelRuntime, ProjectCenterOptions};
 use ha_operators::subjects::s11_projection::{s11_board_projection, s11_bug_view_projection};
 use ha_types::{
     ActiveIntakeProjectionInput, AdmittedBoardProjection, AdmittedBugViewProjection,
-    AuthoritativeStatusProjection, BoardProjectionMode, BoardProjectionRequest, BugKind,
-    BugViewProjectionRequest, DesignSessionStatus, KernelError, TaskSnapshot,
+    AuthoritativeStatusProjection, BoardProjectionContext, BoardProjectionMode,
+    BoardProjectionRequest, BugKind, BugViewProjectionContext, BugViewProjectionRequest,
+    DesignSessionStatus, KernelError, TaskSnapshot,
 };
 use pipeline_runtime::ontology::CompositeChip;
 
 /// Adjudicates a board/status read-model projection request through `S11_BOARD_PROJECTION`.
 pub fn admit_board_projection(
+    ctx: &BoardProjectionContext,
     req: BoardProjectionRequest,
 ) -> Result<AdmittedBoardProjection, KernelError> {
     s11_board_projection()
-        .run(&(), req)
+        .run(ctx, req)
         .map_err(KernelError::Invalid)
 }
 
 /// Adjudicates a Bug/Feature view projection request through `S11_BUG_VIEW_PROJECTION`.
 pub fn admit_bug_view_projection(
+    ctx: &BugViewProjectionContext,
     req: BugViewProjectionRequest,
 ) -> Result<AdmittedBugViewProjection, KernelError> {
     s11_bug_view_projection()
-        .run(&(), req)
+        .run(ctx, req)
         .map_err(KernelError::Invalid)
 }
 
-/// Captures a consistent read-only runtime snapshot into `BoardProjectionRequest`
+/// Captures a consistent read-only runtime snapshot into `(BoardProjectionContext, BoardProjectionRequest)`
 /// for `S11_BOARD_PROJECTION`.
-pub fn build_board_projection_request(
+pub fn build_board_projection_inputs(
     rt: &KernelRuntime,
     mode: BoardProjectionMode,
     caller_agent_key: &str,
@@ -42,7 +45,7 @@ pub fn build_board_projection_request(
     opts: Option<&ProjectCenterOptions<'_>>,
     include_tickets: bool,
     boot_check: bool,
-) -> BoardProjectionRequest {
+) -> (BoardProjectionContext, BoardProjectionRequest) {
     let tasks_version = rt.tasks_version();
     let (
         known_project_ids,
@@ -112,15 +115,7 @@ pub fn build_board_projection_request(
         0
     };
 
-    BoardProjectionRequest {
-        mode,
-        caller_agent_key: caller_agent_key.to_string(),
-        project_id: project_id.map(ToString::to_string),
-        root_task_id: opts.and_then(|o| o.root_task_id.map(ToString::to_string)),
-        viewer_agent_key: opts.and_then(|o| o.viewer_agent_key.map(ToString::to_string)),
-        section: opts.and_then(|o| o.section.map(ToString::to_string)),
-        boot_check,
-        include_tickets,
+    let ctx = BoardProjectionContext {
         tasks_version,
         known_project_ids,
         known_agent_keys,
@@ -131,17 +126,28 @@ pub fn build_board_projection_request(
         tasks,
         tickets,
         design_paused_count,
+    };
+    let req = BoardProjectionRequest {
+        mode,
+        caller_agent_key: caller_agent_key.to_string(),
+        project_id: project_id.map(ToString::to_string),
+        root_task_id: opts.and_then(|o| o.root_task_id.map(ToString::to_string)),
+        viewer_agent_key: opts.and_then(|o| o.viewer_agent_key.map(ToString::to_string)),
+        section: opts.and_then(|o| o.section.map(ToString::to_string)),
+        boot_check,
+        include_tickets,
         history_limit: opts.and_then(|o| o.history_limit),
         history_offset: opts.map(|o| o.history_offset).unwrap_or(0),
         done_limit: opts.and_then(|o| o.done_limit),
         done_offset: opts.map(|o| o.done_offset).unwrap_or(0),
         deliverables_limit: opts.and_then(|o| o.deliverables_limit),
-    }
+    };
+    (ctx, req)
 }
 
 /// Authoritative S11 runtime entrypoint for `authoritative_status_projection`.
 pub fn project_authoritative_status(rt: &KernelRuntime) -> AuthoritativeStatusProjection {
-    let req = build_board_projection_request(
+    let (ctx, req) = build_board_projection_inputs(
         rt,
         BoardProjectionMode::AuthoritativeStatus,
         "",
@@ -150,7 +156,7 @@ pub fn project_authoritative_status(rt: &KernelRuntime) -> AuthoritativeStatusPr
         false,
         false,
     );
-    admit_board_projection(req)
+    admit_board_projection(&ctx, req)
         .expect("AuthoritativeStatus projection admission must succeed")
         .authoritative_status
 }
@@ -168,18 +174,22 @@ pub fn project_bug_view(
     limit: Option<usize>,
     offset: usize,
 ) -> Result<AdmittedBugViewProjection, KernelError> {
-    let bugs = rt.list_bugs(None, None, true);
-    admit_bug_view_projection(BugViewProjectionRequest {
-        project_id: project_id.map(ToString::to_string),
-        kind_filter,
-        include_closed,
-        status_group: status_group.map(ToString::to_string),
-        query: query.to_string(),
-        limit,
-        offset,
-        bugs,
+    let ctx = BugViewProjectionContext {
+        bugs: rt.list_bugs(None, None, true),
         project_gates: Vec::new(),
-    })
+    };
+    admit_bug_view_projection(
+        &ctx,
+        BugViewProjectionRequest {
+            project_id: project_id.map(ToString::to_string),
+            kind_filter,
+            include_closed,
+            status_group: status_group.map(ToString::to_string),
+            query: query.to_string(),
+            limit,
+            offset,
+        },
+    )
 }
 
 #[cfg(test)]

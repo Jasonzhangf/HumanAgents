@@ -566,6 +566,17 @@ pub enum CloseTurnHybridHandoffAction {
     },
 }
 
+/// Cold read-only task snapshots and delegation match IDs supplied to `S4_TASK_CLOSE_TURN` via `&C`.
+#[derive(Debug, Clone, Default)]
+pub struct CloseTurnContext {
+    pub target_task: Option<TaskSnapshot>,
+    pub expected_turn_snapshot: Option<TaskSnapshot>,
+    pub live_child_ids: Vec<String>,
+    pub live_outgoing_ticket_ids: Vec<String>,
+    pub peer_reviewer_matches: Vec<String>,
+    pub peer_worker_matches: Vec<String>,
+}
+
 /// Raw request entering `S4_TASK_CLOSE_TURN`.
 #[derive(Debug, Clone)]
 pub struct CloseTurnRequest {
@@ -573,8 +584,6 @@ pub struct CloseTurnRequest {
     pub target_task_id: String,
     pub caller_task_id: String,
     pub holder: String,
-    pub target_task: Option<TaskSnapshot>,
-    pub expected_turn_snapshot: Option<TaskSnapshot>,
     pub outcome: String,
     pub raw_summary: Option<String>,
     pub user_reply: Option<String>,
@@ -590,15 +599,11 @@ pub struct CloseTurnRequest {
     pub is_shared_main_session: bool,
     pub target_belongs_to_holder_project: bool,
     pub unsettled_inbound_ticket_id: Option<String>,
-    pub live_child_ids: Vec<String>,
-    pub live_outgoing_ticket_ids: Vec<String>,
     pub has_inflight_delegations: bool,
     pub requires_engineering_review: bool,
     pub has_valid_review_escalation_recipient: bool,
     pub delivery_facts: Option<CloseTurnDeliveryFacts>,
     pub delivery_facts_error: Option<String>,
-    pub peer_reviewer_matches: Vec<String>,
-    pub peer_worker_matches: Vec<String>,
     pub parent_prior_valid_rejection_count: usize,
     pub has_committed_review_handoff: bool,
 }
@@ -611,7 +616,6 @@ pub struct ValidatedCloseTurnOwnership {
     pub task: TaskExecutionRef,
     pub closing_self: bool,
     pub holder: String,
-    pub target_task: TaskSnapshot,
     pub outcome: String,
     pub summary: String,
     pub user_summary: String,
@@ -628,15 +632,11 @@ pub struct ValidatedCloseTurnOwnership {
     pub is_shared_main_session: bool,
     pub close_roles: Vec<TaskAuthorityRole>,
     pub unsettled_inbound_ticket_id: Option<String>,
-    pub live_child_ids: Vec<String>,
-    pub live_outgoing_ticket_ids: Vec<String>,
     pub has_inflight_delegations: bool,
     pub requires_engineering_review: bool,
     pub has_valid_review_escalation_recipient: bool,
     pub delivery_facts: Option<CloseTurnDeliveryFacts>,
     pub delivery_facts_error: Option<String>,
-    pub peer_reviewer_matches: Vec<String>,
-    pub peer_worker_matches: Vec<String>,
     pub parent_prior_valid_rejection_count: usize,
 }
 
@@ -649,7 +649,6 @@ pub struct AdjudicatedCloseTurnConservation {
     pub task: TaskExecutionRef,
     pub closing_self: bool,
     pub holder: String,
-    pub target_task: TaskSnapshot,
     pub effect: CloseTurnEffectKind,
     pub outcome: String,
     pub summary: String,
@@ -667,8 +666,6 @@ pub struct AdjudicatedCloseTurnConservation {
     pub verified_review_receipt_id: Option<String>,
     pub wait_since_board_seq: Option<u64>,
     pub wake_on_board: Option<String>,
-    pub peer_reviewer_matches: Vec<String>,
-    pub peer_worker_matches: Vec<String>,
     pub parent_prior_valid_rejection_count: usize,
 }
 

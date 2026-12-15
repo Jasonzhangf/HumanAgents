@@ -18,9 +18,8 @@ use crate::qqbot_op::{
 };
 use ha_types::{
     AdmittedClusterRoute, AdmittedQqbotInbound, ClusterRouteRef, ClusterTransportPlan,
-    EdgeInboundRef, QqbotDispatchRoute, QqbotSlashCommand,
+    EdgeInboundRef, QqbotDispatchRoute, QqbotFailedAttachment, QqbotSlashCommand,
 };
-use serde_json::{json, Value};
 
 // ---------------------------------------------------------------------------
 // 1. S9QqbotInboundChip: ValidateQqbotInboundPayload -> ResolveQqbotInboundRoute
@@ -43,7 +42,7 @@ pub struct QqbotInboundRequest {
     pub sender_id: String,
     pub text: String,
     pub attachments: Vec<QqbotInboundAttachmentMeta>,
-    pub failed_attachments: Vec<Value>,
+    pub failed_attachments: Vec<QqbotFailedAttachment>,
     pub is_quote_reply: bool,
     pub quoted_address: Option<String>,
     pub quoted_text: Option<String>,
@@ -58,7 +57,7 @@ pub struct ValidatedQqbotInbound {
     pub inbound: EdgeInboundRef,
     pub text: String,
     pub attachments: Vec<QqbotInboundAttachmentMeta>,
-    pub failed_attachments: Vec<Value>,
+    pub failed_attachments: Vec<QqbotFailedAttachment>,
     pub is_quote_reply: bool,
     pub quoted_address: Option<String>,
     pub quoted_text: Option<String>,
@@ -157,7 +156,7 @@ fn assemble_local_qqbot_prompt(
     sender_header: &str,
     body: &str,
     validated: &ValidatedQqbotInbound,
-) -> String {
+) -> Result<String, String> {
     let mut lines = vec![format!(
         "[QQBot 用户来信 · 等价用户输入通道 · 哪里入哪里出：必须使用 qqbot.send 原路回复，正文第一行必须写 {sender_header}]"
     )];
@@ -180,12 +179,11 @@ fn assemble_local_qqbot_prompt(
         }
     }
     if !validated.failed_attachments.is_empty() {
-        lines.push(format!(
-            "部分附件下载失败：{}",
-            json!(validated.failed_attachments)
-        ));
+        let serialized = serde_json::to_string(&validated.failed_attachments)
+            .map_err(|e| format!("failed to serialize failedAttachments: {e}"))?;
+        lines.push(format!("部分附件下载失败：{serialized}"));
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
 /// Step 2 (`s9_qqbot_inbound`): resolves slash commands via `parse_qq_slash_command`, target
@@ -257,7 +255,7 @@ fn resolve_qqbot_inbound_route(
                 return Err("missing LocalAgent route resolution".to_string());
             };
             let assembled_prompt =
-                assemble_local_qqbot_prompt(&sender_header, &body, &validated);
+                assemble_local_qqbot_prompt(&sender_header, &body, &validated)?;
             QqbotDispatchRoute::LocalChatDeliver {
                 agent_key,
                 sender_header,
@@ -705,6 +703,12 @@ mod tests {
             content_type: "image/png".into(),
             size: 1024,
         });
+        local_req.failed_attachments.push(QqbotFailedAttachment {
+            ok: false,
+            filename: "bad.png".into(),
+            content_type: "image/png".into(),
+            error: "HTTP_404".into(),
+        });
         let local = s9_qqbot_inbound().run(&(), local_req).unwrap();
         match local.route {
             QqbotDispatchRoute::LocalChatDeliver {
@@ -723,6 +727,9 @@ mod tests {
                 assert!(assembled_prompt.contains("必须写 [humanagent]"));
                 assert!(assembled_prompt.contains("（引用消息：[humanagent] previous report）"));
                 assert!(assembled_prompt.contains("附件路径：/tmp/qq/snap.png"));
+                assert!(assembled_prompt.contains(
+                    r#"部分附件下载失败：[{"ok":false,"filename":"bad.png","contentType":"image/png","error":"HTTP_404"}]"#
+                ));
             }
             other => panic!("expected LocalChatDeliver, got {other:?}"),
         }

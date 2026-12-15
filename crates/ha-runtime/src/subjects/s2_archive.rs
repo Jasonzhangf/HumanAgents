@@ -229,16 +229,18 @@ fn update_bug_with_existing_and_ref(
         false
     };
 
-    let (admitted, plan) = run_bug_transition_with_plan(BugTransitionRequest {
-        existing: existing.clone(),
-        target_status: status,
-        discard,
-        resolution: resolution.map(str::to_string),
-        active_ticket_ids: active_tkt_ids,
-        live_task_ids: live_ticketless,
-        has_verified_delivery_after_reopen,
-        from_zombie_ticket_reject: false,
-    })
+    let (admitted, plan) = run_bug_transition_with_plan(
+        &existing,
+        BugTransitionRequest {
+            target_status: status,
+            discard,
+            resolution: resolution.map(str::to_string),
+            active_ticket_ids: active_tkt_ids,
+            live_task_ids: live_ticketless,
+            has_verified_delivery_after_reopen,
+            from_zombie_ticket_reject: false,
+        },
+    )
     .map_err(KernelError::Invalid)?;
 
     let mut data = BTreeMap::new();
@@ -285,12 +287,14 @@ pub fn dispatch_bug_via_chip(
                         .is_some_and(|tk| tk.linked_task_id.as_deref() == Some(&s.task_id)))
         });
 
-        let (admitted, plan) = run_bug_dispatch_with_plan(BugDispatchRequest {
-            bug: bug.clone(),
-            to_implicit,
-            has_active_ticket: ticket.is_some(),
-            has_existing_open_task: existing.is_some(),
-        })
+        let (admitted, plan) = run_bug_dispatch_with_plan(
+            &bug,
+            BugDispatchRequest {
+                to_implicit,
+                has_active_ticket: ticket.is_some(),
+                has_existing_open_task: existing.is_some(),
+            },
+        )
         .map_err(KernelError::Invalid)?;
 
         let bug_ref = admitted.bug;

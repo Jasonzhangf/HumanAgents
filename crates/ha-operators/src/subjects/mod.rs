@@ -59,3 +59,44 @@ pub mod s8_knowledge_design;
 pub mod s9_edge_channels;
 pub mod s10_provider_routing;
 pub mod s11_projection;
+
+#[cfg(test)]
+mod tests {
+    use core::mem::size_of;
+    use ha_types::{
+        BoardProjectionRequest, BugRecord, BugViewProjectionRequest, ChatIntakeRouteRequest,
+        CloseTurnRequest, ProviderFailoverRequest, ProviderSelectRequest, TaskSnapshot,
+        TicketRecord,
+    };
+
+    #[test]
+    fn chip_spec_hot_port_size_bounds() {
+        let task_sz = size_of::<TaskSnapshot>();
+        let bug_sz = size_of::<BugRecord>();
+        let ticket_sz = size_of::<TicketRecord>();
+
+        let sizes = [
+            ("BugTransitionRequest", size_of::<super::s2_archive::BugTransitionRequest>(), bug_sz.min(128)),
+            ("BugDispatchRequest", size_of::<super::s2_archive::BugDispatchRequest>(), bug_sz.min(32)),
+            ("TicketSettlementRequest", size_of::<super::s3_commitment::TicketSettlementRequest>(), ticket_sz.min(448)),
+            ("TaskWakeupRequest", size_of::<super::s4_execution::TaskWakeupRequest>(), 192),
+            ("TaskMutationRequest", size_of::<super::s4_execution::TaskMutationRequest>(), 256),
+            ("CloseTurnRequest", size_of::<CloseTurnRequest>(), task_sz.min(1152)),
+            ("EscalationTriageRequest", size_of::<super::s6_escalation_intake::EscalationTriageRequest>(), 384),
+            ("ChatIntakeRouteRequest", size_of::<ChatIntakeRouteRequest>(), 256),
+            ("QqbotInboundRequest", size_of::<super::s9_edge_channels::QqbotInboundRequest>(), 384),
+            ("ProviderSelectRequest", size_of::<ProviderSelectRequest>(), 384),
+            ("ProviderFailoverRequest", size_of::<ProviderFailoverRequest>(), 256),
+            ("BoardProjectionRequest", size_of::<BoardProjectionRequest>(), 256),
+            ("BugViewProjectionRequest", size_of::<BugViewProjectionRequest>(), 256),
+        ];
+
+        for (name, sz, ceiling) in sizes {
+            eprintln!("chip_spec_hot_port_size_bounds: {name} = {sz} bytes (ceiling <= {ceiling})");
+            assert!(
+                sz <= ceiling,
+                "{name} ({sz} bytes) exceeded compact hot-port ceiling ({ceiling} bytes); move heavy snapshots/collections into &C"
+            );
+        }
+    }
+}

@@ -2,6 +2,22 @@
 //! (QQ Bot inbound dispatch and cluster node routing).
 
 use super::non_empty;
+use serde::{Deserialize, Serialize};
+
+/// Strongly-typed failed inbound attachment record carried into `S9_QQBOT_INBOUND`,
+/// matching the camelCase wire JSON shape (`ok`, `filename`, `contentType`, `error`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QqbotFailedAttachment {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub filename: String,
+    #[serde(default, alias = "content_type")]
+    pub content_type: String,
+    #[serde(default)]
+    pub error: String,
+}
 
 /// Validated non-empty identity of one inbound edge-channel payload entering `S9_QQBOT_INBOUND`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -166,5 +182,22 @@ mod tests {
         assert_eq!(r.local_node_id(), "mac-studio");
         assert_eq!(r.target_node_id(), "homewrt");
         assert_eq!(r.topic(), "qqbot.inbound");
+    }
+
+    #[test]
+    fn qqbot_failed_attachment_preserves_camel_case_wire_json() {
+        let item = QqbotFailedAttachment {
+            ok: false,
+            filename: "shot.png".into(),
+            content_type: "image/png".into(),
+            error: "HTTP_404".into(),
+        };
+        let raw = serde_json::to_string(&item).unwrap();
+        assert_eq!(
+            raw,
+            r#"{"ok":false,"filename":"shot.png","contentType":"image/png","error":"HTTP_404"}"#
+        );
+        let roundtrip: QqbotFailedAttachment = serde_json::from_str(&raw).unwrap();
+        assert_eq!(roundtrip, item);
     }
 }

@@ -2,7 +2,7 @@
 //! (provider/model/protocol selection and failover/probe policy adjudication).
 
 use super::non_empty;
-use crate::{ModelEndpointConfig, ProviderProtocol, TaskSnapshot};
+use crate::{ModelEndpointConfig, ProviderProtocol};
 use serde::{Deserialize, Serialize};
 
 /// Transport adapter kind resolved from `ProviderPoolEntry.kind`.
@@ -80,21 +80,31 @@ pub struct RoleRoutingSpec {
     pub failover_strategy: Option<String>,
 }
 
+/// Cold read-only routing pool, role defaults, and precomputed task role key injected
+/// via `&ProviderRoutingContext` into `S10_PROVIDER_SELECT` and `S10_PROVIDER_FAILOVER`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderRoutingContext {
+    pub static_provider_ids: Vec<String>,
+    pub global_fallback_providers: Vec<String>,
+    pub role_defaults: Vec<RoleRoutingSpec>,
+    pub pool: Vec<ProviderCandidateSpec>,
+    pub task_role_key: Option<String>,
+}
+
 /// Raw request entering `S10_PROVIDER_SELECT`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderSelectRequest {
     pub mode: ProviderSelectMode,
-    pub task: Option<TaskSnapshot>,
+    pub is_subagent: bool,
+    pub task_provider_id: Option<String>,
+    pub task_model_override: Option<String>,
     pub agent_key: Option<String>,
     pub explicit_provider_id: Option<String>,
     pub explicit_model_override: Option<String>,
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
     pub default_endpoint: ModelEndpointConfig,
-    pub static_provider_ids: Vec<String>,
     pub provider_mode: String,
-    pub role_defaults: Vec<RoleRoutingSpec>,
-    pub pool: Vec<ProviderCandidateSpec>,
     pub allow_default_fallback: bool,
     pub require_enabled: bool,
     pub require_auth_and_circuit: bool,
@@ -112,10 +122,7 @@ pub struct ValidatedProviderSelect {
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
     pub default_endpoint: ModelEndpointConfig,
-    pub static_provider_ids: Vec<String>,
     pub provider_mode: String,
-    pub role_defaults: Vec<RoleRoutingSpec>,
-    pub pool: Vec<ProviderCandidateSpec>,
     pub allow_default_fallback: bool,
     pub require_enabled: bool,
     pub require_auth_and_circuit: bool,
@@ -167,22 +174,19 @@ pub struct ProviderFailoverCandidate {
 }
 
 /// Raw request entering `S10_PROVIDER_FAILOVER`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderFailoverRequest {
     pub mode: ProviderFailoverMode,
-    pub task: Option<TaskSnapshot>,
+    pub design_member_blocked: bool,
     pub agent_key: Option<String>,
     pub exclude_providers: Vec<String>,
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
-    pub global_fallback_providers: Vec<String>,
     pub provider_mode: String,
-    pub role_defaults: Vec<RoleRoutingSpec>,
-    pub pool: Vec<ProviderCandidateSpec>,
 }
 
 /// Port emitted by `ValidateProviderFailoverScope` after validating target scope and role key.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedProviderFailover {
     pub mode: ProviderFailoverMode,
     pub role_key: String,
@@ -190,10 +194,7 @@ pub struct ValidatedProviderFailover {
     pub exclude_providers: Vec<String>,
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
-    pub global_fallback_providers: Vec<String>,
     pub provider_mode: String,
-    pub role_defaults: Vec<RoleRoutingSpec>,
-    pub pool: Vec<ProviderCandidateSpec>,
 }
 
 /// Final admitted failover probe policy & ordered candidate list emitted by `S10_PROVIDER_FAILOVER`.
@@ -239,5 +240,21 @@ mod tests {
             serde_json::to_string(&ProviderFailoverMode::OrderedHealthyTaskChain).unwrap(),
             "\"ordered_healthy_task_chain\""
         );
+    }
+
+    #[test]
+    fn hot_ports_are_compact_without_heavy_context_collections() {
+        let sel_req = std::mem::size_of::<ProviderSelectRequest>();
+        let sel_val = std::mem::size_of::<ValidatedProviderSelect>();
+        let fb_req = std::mem::size_of::<ProviderFailoverRequest>();
+        let fb_val = std::mem::size_of::<ValidatedProviderFailover>();
+        let snap = std::mem::size_of::<crate::TaskSnapshot>();
+        println!(
+            "S10 sizes: ProviderSelectRequest={sel_req}, ValidatedProviderSelect={sel_val}, ProviderFailoverRequest={fb_req}, ValidatedProviderFailover={fb_val}, TaskSnapshot={snap}"
+        );
+        assert!(sel_req < snap);
+        assert!(sel_val < snap);
+        assert!(fb_req <= 128, "ProviderFailoverRequest={fb_req}");
+        assert!(fb_val <= 128, "ValidatedProviderFailover={fb_val}");
     }
 }

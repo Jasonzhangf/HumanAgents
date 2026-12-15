@@ -14,8 +14,8 @@ use ha_operators::subjects::s6_escalation_intake::{
 };
 use ha_types::{
     AdmittedChatIntakeRoute, AdmittedEscalationTriage, AdmittedInboxIntake, ApprovalKind,
-    BlockedCapability, ChatIntakeRouteRequest, ChatPreemptionDisposition, KernelError,
-    TaskSnapshot, DEFAULT_CEO_AGENT_KEY,
+    BlockedCapability, ChatIntakeContext, ChatIntakeRouteRequest, ChatPreemptionDisposition,
+    KernelError, TaskSnapshot, DEFAULT_CEO_AGENT_KEY,
 };
 use pipeline_runtime::ontology::CompositeChip;
 
@@ -45,7 +45,6 @@ pub fn admit_escalation_triage(
         .map_err(|e| e.to_string());
 
     let req = EscalationTriageRequest {
-        task: snap.clone(),
         kind,
         reason: reason.to_string(),
         options: options.to_vec(),
@@ -59,7 +58,7 @@ pub fn admit_escalation_triage(
     };
 
     s6_escalation_triage()
-        .run(&(), req)
+        .run(snap, req)
         .map_err(KernelError::Invalid)
 }
 
@@ -140,22 +139,25 @@ pub fn admit_chat_intake_route(
         _ => Vec::new(),
     };
 
+    let ctx = ChatIntakeContext {
+        target_task,
+        active_tasks,
+        agent_live_tasks,
+    };
+
     s6_chat_intake_route()
         .run(
-            &(),
+            &ctx,
             ChatIntakeRouteRequest {
                 text: text.to_string(),
                 raw_agent_key: agent_key.map(ToString::to_string),
                 target_task_id: task_id.map(ToString::to_string),
-                target_task,
                 target_task_belongs_to_agent_project,
                 provider_id: provider_id.map(ToString::to_string),
                 mode: mode.map(ToString::to_string),
                 delivery_event_id: delivery_event_id.map(ToString::to_string),
                 is_replay_cutoff,
                 allow_slash_commands,
-                active_tasks,
-                agent_live_tasks,
             },
         )
         .map_err(KernelError::Invalid)

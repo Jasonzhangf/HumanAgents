@@ -34,12 +34,12 @@ use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     default_explicit_agent_for_project, is_global_project, project_id_from_agent_key,
     AdmittedBoardProjection, AdmittedBugViewProjection, AgentRuntimeStatus, ApprovalKind,
-    BoardProjectionMode, BoardProjectionRequest, BoardScopeRef, BoardSectionFilter, BugRecord,
-    BugStatus, BugViewProjectionRequest, DeliveryOutcome, ProjectScopeId,
-    ProjectedBoardLaneCounts, ProjectedBoardLaneKind, ProjectedBugDispatchGateStatus,
-    ProjectedBugOpCapability, ProjectedBugViewCounts, ProjectedBugViewItem,
-    ProjectedCenterBoardCounts, ProjectedCenterColumnKind, ProjectedTaskBoardFacts,
-    ReasoningTarget, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
+    BoardProjectionContext, BoardProjectionMode, BoardProjectionRequest, BoardScopeRef,
+    BoardSectionFilter, BugRecord, BugStatus, BugViewProjectionContext, BugViewProjectionRequest,
+    DeliveryOutcome, ProjectScopeId, ProjectedBoardLaneCounts, ProjectedBoardLaneKind,
+    ProjectedBugDispatchGateStatus, ProjectedBugOpCapability, ProjectedBugViewCounts,
+    ProjectedBugViewItem, ProjectedCenterBoardCounts, ProjectedCenterColumnKind,
+    ProjectedTaskBoardFacts, ReasoningTarget, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
     ValidatedBoardProjectionScope, ValidatedBugViewInputs, DEFAULT_CEO_AGENT_KEY,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
@@ -269,7 +269,7 @@ fn resolve_section_routing(raw: Option<&str>) -> Result<BoardSectionRoutingRow, 
 /// Step 1 (`s11_board_projection`): validates caller scope, enforces cross-project
 /// visibility via `lookup_scope_visibility`, and resolves section + pagination bounds.
 fn validate_board_projection_scope(
-    _: &(),
+    _: &BoardProjectionContext,
     req: BoardProjectionRequest,
 ) -> Result<ValidatedBoardProjectionScope, String> {
     let requested_project = ProjectScopeId::parse_optional(req.project_id.as_deref());
@@ -344,16 +344,6 @@ fn validate_board_projection_scope(
         viewer_agent_key,
         boot_check: req.boot_check,
         include_tickets: req.include_tickets,
-        tasks_version: req.tasks_version,
-        known_project_ids: req.known_project_ids,
-        known_agent_keys: req.known_agent_keys,
-        active_task_ids: req.active_task_ids,
-        queued_task_ids: req.queued_task_ids,
-        pending_timer_task_ids: req.pending_timer_task_ids,
-        active_intakes: req.active_intakes,
-        tasks: req.tasks,
-        tickets: req.tickets,
-        design_paused_count: req.design_paused_count,
         history_limit: req.history_limit.unwrap_or(12).min(200),
         history_offset: req.history_offset,
         done_limit: req.done_limit.map(|v| v.min(500)).unwrap_or(usize::MAX),
@@ -365,18 +355,18 @@ fn validate_board_projection_scope(
 /// Step 2 (`s11_board_projection`): computes authoritative effective status, semantic stage,
 /// board lane, Project Center board column, goal stage, and global live/waiting counts.
 fn evaluate_board_projection(
-    _: &(),
+    ctx: &BoardProjectionContext,
     validated: ValidatedBoardProjectionScope,
 ) -> Result<AdmittedBoardProjection, String> {
-    let active_set: HashSet<String> = validated.active_task_ids.iter().cloned().collect();
-    let queued_set: HashSet<String> = validated.queued_task_ids.iter().cloned().collect();
-    let timer_set: HashSet<String> = validated.pending_timer_task_ids.iter().cloned().collect();
-    let known_projects: HashSet<String> = validated.known_project_ids.iter().cloned().collect();
-    let known_agents: HashSet<String> = validated.known_agent_keys.iter().cloned().collect();
+    let active_set: HashSet<String> = ctx.active_task_ids.iter().cloned().collect();
+    let queued_set: HashSet<String> = ctx.queued_task_ids.iter().cloned().collect();
+    let timer_set: HashSet<String> = ctx.pending_timer_task_ids.iter().cloned().collect();
+    let known_projects: HashSet<String> = ctx.known_project_ids.iter().cloned().collect();
+    let known_agents: HashSet<String> = ctx.known_agent_keys.iter().cloned().collect();
 
     // Precompute live child / reviewer flags per parent using effective task statuses.
     let mut live_children_flags: HashMap<&str, (bool, bool)> = HashMap::new();
-    for child in &validated.tasks {
+    for child in &ctx.tasks {
         if child.archived {
             continue;
         }
@@ -402,14 +392,13 @@ fn evaluate_board_projection(
         }
     }
 
-    let mut effective_snaps: Vec<TaskSnapshot> = Vec::with_capacity(validated.tasks.len());
-    let mut projected_tasks: Vec<ProjectedTaskBoardFacts> =
-        Vec::with_capacity(validated.tasks.len());
+    let mut effective_snaps: Vec<TaskSnapshot> = Vec::with_capacity(ctx.tasks.len());
+    let mut projected_tasks: Vec<ProjectedTaskBoardFacts> = Vec::with_capacity(ctx.tasks.len());
     let mut lane_counts = ProjectedBoardLaneCounts::default();
     let mut center_counts = ProjectedCenterBoardCounts::default();
     let mut in_flight_task_ids: HashSet<String> = HashSet::new();
 
-    for raw in &validated.tasks {
+    for raw in &ctx.tasks {
         let mut eff_snap = raw.clone();
         let eff = resolve_effective_task_status(
             raw.status,
@@ -532,9 +521,9 @@ fn evaluate_board_projection(
         &known_projects,
         &known_agents,
         &active_set,
-        validated.tasks_version,
+        ctx.tasks_version,
     );
-    for intake in &validated.active_intakes {
+    for intake in &ctx.active_intakes {
         auth_status.global.live_count += 1;
         let p = auth_status
             .projects
@@ -562,7 +551,7 @@ fn evaluate_board_projection(
         .filter(|p| p.live_count > 0)
         .count();
 
-    let has_needs_attention = validated.design_paused_count > 0
+    let has_needs_attention = ctx.design_paused_count > 0
         || projected_tasks.iter().any(|t| t.is_attention);
     let goal_stage = evaluate_project_goal_stage(ProjectGoalStageFacts {
         has_needs_attention,
@@ -573,7 +562,7 @@ fn evaluate_board_projection(
     })?
     .to_string();
 
-    let in_flight_ticket_ids: Vec<String> = validated
+    let in_flight_ticket_ids: Vec<String> = ctx
         .tickets
         .iter()
         .filter(|t| {
@@ -600,7 +589,7 @@ fn evaluate_board_projection(
         viewer_agent_key: validated.viewer_agent_key,
         boot_check: validated.boot_check,
         include_tickets: validated.include_tickets,
-        tasks_version: validated.tasks_version,
+        tasks_version: ctx.tasks_version,
         history_limit: validated.history_limit,
         history_offset: validated.history_offset,
         done_limit: validated.done_limit,
@@ -621,7 +610,7 @@ fn evaluate_board_projection(
 /// Single authoritative S11 read-model board projection chip (`S11BoardProjection`).
 #[compile_chips(typed)]
 pub fn s11_board_projection(
-) -> impl CompositeChip<(), BoardProjectionRequest, AdmittedBoardProjection> {
+) -> impl CompositeChip<BoardProjectionContext, BoardProjectionRequest, AdmittedBoardProjection> {
     StaticChain::bind_chips(
         "S11BoardProjection",
         "board_projection_request",
@@ -730,7 +719,7 @@ const BUG_VIEW_FILTER_POLICY_TABLE: &[BugViewFilterPolicyRow] = &[
 /// Step 1 (`s11_bug_view_projection`): validates project filter, normalizes query, and bounds pagination.
 /// Persisted `BugStatus` on every input `BugRecord` is preserved untouched.
 fn validate_bug_view_inputs(
-    _: &(),
+    _: &BugViewProjectionContext,
     req: BugViewProjectionRequest,
 ) -> Result<ValidatedBugViewInputs, String> {
     let project = ProjectScopeId::parse_optional(req.project_id.as_deref());
@@ -751,15 +740,13 @@ fn validate_bug_view_inputs(
         query,
         limit,
         offset: req.offset,
-        bugs: req.bugs,
-        project_gates: req.project_gates,
     })
 }
 
 /// Step 2 (`s11_bug_view_projection`): filters/ranks bugs, derives `BugFSM` capabilities,
 /// aggregates status counts, and evaluates per-project dispatch gates via `BUG_DISPATCH_GATE_TABLE`.
 fn evaluate_bug_view_projection(
-    _: &(),
+    ctx: &BugViewProjectionContext,
     validated: ValidatedBugViewInputs,
 ) -> Result<AdmittedBugViewProjection, String> {
     let has_query = !validated.query.is_empty();
@@ -769,9 +756,9 @@ fn evaluate_bug_view_projection(
     .map_err(str::to_string)?
     .ok_or_else(|| "BUG_VIEW_FILTER_POLICY_TABLE missing rule".to_string())?;
 
-    let mut filtered: Vec<BugRecord> = validated
+    let mut filtered: Vec<BugRecord> = ctx
         .bugs
-        .into_iter()
+        .iter()
         .filter(|b| {
             validated
                 .project
@@ -792,6 +779,7 @@ fn evaluate_bug_view_projection(
             Some("closed") => b.status.is_closed_like(),
             _ => true,
         })
+        .cloned()
         .collect();
 
     filtered.sort_by(|a, b| {
@@ -858,9 +846,9 @@ fn evaluate_bug_view_projection(
         })
         .collect();
 
-    let dispatch_gates: Vec<ProjectedBugDispatchGateStatus> = validated
+    let dispatch_gates: Vec<ProjectedBugDispatchGateStatus> = ctx
         .project_gates
-        .into_iter()
+        .iter()
         .map(|g| {
             let (phase, label) = evaluate_bug_dispatch_gate(&BugDispatchGateFacts {
                 enabled: g.enabled,
@@ -871,7 +859,7 @@ fn evaluate_bug_view_projection(
                 cooldown_remaining_secs: g.cooldown_remaining_secs,
             });
             ProjectedBugDispatchGateStatus {
-                project_id: g.project_id,
+                project_id: g.project_id.clone(),
                 phase: phase.as_str().to_string(),
                 label,
                 enabled: g.enabled,
@@ -900,7 +888,7 @@ fn evaluate_bug_view_projection(
 /// Single authoritative S11 Bug/Feature view projection chip (`S11BugViewProjection`).
 #[compile_chips(typed)]
 pub fn s11_bug_view_projection(
-) -> impl CompositeChip<(), BugViewProjectionRequest, AdmittedBugViewProjection> {
+) -> impl CompositeChip<BugViewProjectionContext, BugViewProjectionRequest, AdmittedBugViewProjection> {
     StaticChain::bind_chips(
         "S11BugViewProjection",
         "bug_view_projection_request",
@@ -1023,9 +1011,27 @@ mod tests {
         assert_eq!(ticket.status, TicketStatus::InProgress);
 
         // Explicit caller in `p-alpha` cannot hijack foreign project scope `p-other`.
+        let ctx = BoardProjectionContext {
+            tasks_version: 7,
+            known_project_ids: vec!["p-alpha".to_string()],
+            known_agent_keys: vec![
+                "p-alpha:explicit".to_string(),
+                "p-alpha:implicit".to_string(),
+            ],
+            active_task_ids: vec!["t-run".to_string()],
+            queued_task_ids: Vec::new(),
+            pending_timer_task_ids: Vec::new(),
+            active_intakes: vec![ha_types::ActiveIntakeProjectionInput {
+                project_id: "p-alpha".to_string(),
+                agent_key: "p-alpha:explicit".to_string(),
+            }],
+            tasks: vec![active_task, stale_running, review_task],
+            tickets: vec![ticket],
+            design_paused_count: 0,
+        };
         let out = s11_board_projection()
             .run(
-                &(),
+                &ctx,
                 BoardProjectionRequest {
                     mode: BoardProjectionMode::UnifiedStateSnapshot,
                     caller_agent_key: "p-alpha:explicit".to_string(),
@@ -1035,22 +1041,6 @@ mod tests {
                     section: Some("board".to_string()),
                     boot_check: false,
                     include_tickets: true,
-                    tasks_version: 7,
-                    known_project_ids: vec!["p-alpha".to_string()],
-                    known_agent_keys: vec![
-                        "p-alpha:explicit".to_string(),
-                        "p-alpha:implicit".to_string(),
-                    ],
-                    active_task_ids: vec!["t-run".to_string()],
-                    queued_task_ids: Vec::new(),
-                    pending_timer_task_ids: Vec::new(),
-                    active_intakes: vec![ha_types::ActiveIntakeProjectionInput {
-                        project_id: "p-alpha".to_string(),
-                        agent_key: "p-alpha:explicit".to_string(),
-                    }],
-                    tasks: vec![active_task, stale_running, review_task],
-                    tickets: vec![ticket],
-                    design_paused_count: 0,
                     history_limit: None,
                     history_offset: 0,
                     done_limit: None,
@@ -1092,9 +1082,13 @@ mod tests {
         assert_eq!(stale_facts.board_lane, ProjectedBoardLaneKind::Completed);
 
         // Blank caller on non-ProjectCenter mode is rejected fail-closed.
+        let empty_ctx = BoardProjectionContext {
+            tasks_version: 1,
+            ..Default::default()
+        };
         assert!(s11_board_projection()
             .run(
-                &(),
+                &empty_ctx,
                 BoardProjectionRequest {
                     mode: BoardProjectionMode::ScopeStatus,
                     caller_agent_key: "   ".to_string(),
@@ -1104,16 +1098,6 @@ mod tests {
                     section: None,
                     boot_check: false,
                     include_tickets: false,
-                    tasks_version: 1,
-                    known_project_ids: Vec::new(),
-                    known_agent_keys: Vec::new(),
-                    active_task_ids: Vec::new(),
-                    queued_task_ids: Vec::new(),
-                    pending_timer_task_ids: Vec::new(),
-                    active_intakes: Vec::new(),
-                    tasks: Vec::new(),
-                    tickets: Vec::new(),
-                    design_paused_count: 0,
                     history_limit: None,
                     history_offset: 0,
                     done_limit: None,
@@ -1131,9 +1115,21 @@ mod tests {
         let closed_p2 = mk_bug("BUG-p1-0003", "p1", BugStatus::Closed, Some("p2"));
         let foreign = mk_bug("BUG-p2-0001", "p2", BugStatus::Open, Some("p0"));
 
+        let ctx = BugViewProjectionContext {
+            bugs: vec![open_p1, in_prog_p0, closed_p2, foreign],
+            project_gates: vec![BugProjectDispatchGateInput {
+                project_id: "p1".to_string(),
+                enabled: true,
+                in_progress: 1,
+                open_count: 1,
+                pending_triage: 0,
+                effective_target: 4,
+                cooldown_remaining_secs: 0,
+            }],
+        };
         let out = s11_bug_view_projection()
             .run(
-                &(),
+                &ctx,
                 BugViewProjectionRequest {
                     project_id: Some(" p1 ".to_string()),
                     kind_filter: Some(BugKind::Bug),
@@ -1142,16 +1138,6 @@ mod tests {
                     query: String::new(),
                     limit: Some(10),
                     offset: 0,
-                    bugs: vec![open_p1, in_prog_p0, closed_p2, foreign],
-                    project_gates: vec![BugProjectDispatchGateInput {
-                        project_id: "p1".to_string(),
-                        enabled: true,
-                        in_progress: 1,
-                        open_count: 1,
-                        pending_triage: 0,
-                        effective_target: 4,
-                        cooldown_remaining_secs: 0,
-                    }],
                 },
             )
             .expect("valid bug view projection");
@@ -1175,9 +1161,16 @@ mod tests {
         assert_eq!(out.dispatch_gates[0].phase, "ready");
 
         // Verify `status_group: Some("closed")` filters to closed-like records cleanly.
+        let closed_ctx = BugViewProjectionContext {
+            bugs: vec![
+                mk_bug("BUG-p1-0001", "p1", BugStatus::Open, Some("p1")),
+                mk_bug("BUG-p1-0003", "p1", BugStatus::Closed, Some("p2")),
+            ],
+            project_gates: Vec::new(),
+        };
         let closed_out = s11_bug_view_projection()
             .run(
-                &(),
+                &closed_ctx,
                 BugViewProjectionRequest {
                     project_id: Some("p1".to_string()),
                     kind_filter: Some(BugKind::Bug),
@@ -1186,11 +1179,6 @@ mod tests {
                     query: String::new(),
                     limit: None,
                     offset: 0,
-                    bugs: vec![
-                        mk_bug("BUG-p1-0001", "p1", BugStatus::Open, Some("p1")),
-                        mk_bug("BUG-p1-0003", "p1", BugStatus::Closed, Some("p2")),
-                    ],
-                    project_gates: Vec::new(),
                 },
             )
             .expect("valid closed bug view projection");

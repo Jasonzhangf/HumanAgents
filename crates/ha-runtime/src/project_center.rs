@@ -630,18 +630,17 @@ impl KernelRuntime {
         } else {
             pid
         };
-        let admitted = crate::subjects::s11_projection::admit_board_projection(
-            crate::subjects::s11_projection::build_board_projection_request(
-                self,
-                ha_types::BoardProjectionMode::ProjectCenter,
-                opts.viewer_agent_key.unwrap_or(""),
-                Some(pid),
-                Some(&opts),
-                false,
-                boot_check,
-            ),
-        )
-        .expect("ProjectCenter projection admission must succeed");
+        let (ctx, req) = crate::subjects::s11_projection::build_board_projection_inputs(
+            self,
+            ha_types::BoardProjectionMode::ProjectCenter,
+            opts.viewer_agent_key.unwrap_or(""),
+            Some(pid),
+            Some(&opts),
+            false,
+            boot_check,
+        );
+        let admitted = crate::subjects::s11_projection::admit_board_projection(&ctx, req)
+            .expect("ProjectCenter projection admission must succeed");
         let root_filter = admitted.root_task_id.as_deref();
         let section_key = admitted.section.as_str();
         let need_overview = admitted.need_overview;

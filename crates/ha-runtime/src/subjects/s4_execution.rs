@@ -18,10 +18,11 @@ use ha_operators::subjects::s4_execution::{
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    AdmittedCloseTurn, AdmittedTaskCreate, CloseTurnDelegatedChildrenFact, CloseTurnDeliveryFacts,
-    CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest, CloseTurnReviewReportEvent,
-    ConsoleAgentRole, DeliveryOutcome, KernelError, ReviewAcceptanceFailureKind, SubagentRole,
-    TaskCreateTrust, TaskMutationMode, TaskSnapshot, TaskStage, TaskStatus,
+    AdmittedCloseTurn, AdmittedTaskCreate, CloseTurnContext, CloseTurnDelegatedChildrenFact,
+    CloseTurnDeliveryFacts, CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest,
+    CloseTurnReviewReportEvent, ConsoleAgentRole, DeliveryOutcome, KernelError,
+    ReviewAcceptanceFailureKind, SubagentRole, TaskCreateTrust, TaskMutationMode, TaskSnapshot,
+    TaskStage, TaskStatus,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
@@ -119,10 +120,9 @@ pub fn wake_task_via_chip(
 
     let admitted = s4_task_wakeup()
         .run(
-            &(),
+            &snapshot,
             TaskWakeupRequest {
                 task_id: task_id.to_string(),
-                snapshot,
                 is_active,
                 already_persisted_in_input,
                 reopen_reason: reopen_reason.to_string(),
@@ -171,12 +171,11 @@ pub async fn mutate_task_via_chip(
     });
 
     let admitted = s4_task_mutation().run(
-        &(),
+        &target_snapshot,
         TaskMutationRequest {
             target_task_id: target_task_id.to_string(),
             caller_task_id: caller_task_id.to_string(),
             caller_agent_key: caller_agent_key.to_string(),
-            target_snapshot: target_snapshot.clone(),
             origin_anchor,
             title: title.map(ToString::to_string),
             progress_note: progress_note.map(ToString::to_string),
@@ -571,6 +570,12 @@ pub fn admit_task_close_via_chip(
             (Vec::new(), Vec::new(), None, None)
         };
 
+    let ctx = CloseTurnContext {
+        target_task: Some(target_snap.clone()),
+        live_child_ids,
+        live_outgoing_ticket_ids,
+        ..Default::default()
+    };
     let req = CloseTurnRequest {
         mode: CloseTurnMode::AdmitClose,
         target_task_id: tid.to_string(),
@@ -580,8 +585,6 @@ pub fn admit_task_close_via_chip(
             String::new()
         },
         holder: String::new(),
-        target_task: Some(target_snap.clone()),
-        expected_turn_snapshot: None,
         outcome: outcome.to_string(),
         raw_summary: None,
         user_reply: None,
@@ -597,21 +600,17 @@ pub fn admit_task_close_via_chip(
         is_shared_main_session,
         target_belongs_to_holder_project: false,
         unsettled_inbound_ticket_id,
-        live_child_ids,
-        live_outgoing_ticket_ids,
         has_inflight_delegations: false,
         requires_engineering_review: false,
         has_valid_review_escalation_recipient: false,
         delivery_facts,
         delivery_facts_error,
-        peer_reviewer_matches: Vec::new(),
-        peer_worker_matches: Vec::new(),
         parent_prior_valid_rejection_count: 0,
         has_committed_review_handoff: false,
     };
 
     s4_task_close_turn()
-        .run(&(), req)
+        .run(&ctx, req)
         .map_err(KernelError::Invalid)?
 }
 
@@ -666,13 +665,17 @@ pub fn admit_task_close_tool_via_chip(
         (false, None, Vec::new(), Vec::new(), None, None)
     };
 
+    let mut ctx = CloseTurnContext {
+        target_task: target_snap,
+        live_child_ids,
+        live_outgoing_ticket_ids,
+        ..Default::default()
+    };
     let req = CloseTurnRequest {
         mode: CloseTurnMode::TaskClose,
         target_task_id: target_task_id.to_string(),
         caller_task_id: caller_task_id.to_string(),
         holder: holder.to_string(),
-        target_task: target_snap.clone(),
-        expected_turn_snapshot: None,
         outcome: outcome.to_string(),
         raw_summary: raw_summary.map(ToString::to_string),
         user_reply: user_reply.map(ToString::to_string),
@@ -688,23 +691,22 @@ pub fn admit_task_close_tool_via_chip(
         is_shared_main_session,
         target_belongs_to_holder_project,
         unsettled_inbound_ticket_id,
-        live_child_ids,
-        live_outgoing_ticket_ids,
         has_inflight_delegations: false,
         requires_engineering_review: false,
         has_valid_review_escalation_recipient: false,
         delivery_facts,
         delivery_facts_error,
-        peer_reviewer_matches: Vec::new(),
-        peer_worker_matches: Vec::new(),
         parent_prior_valid_rejection_count: 0,
         has_committed_review_handoff: false,
     };
 
     let admitted = s4_task_close_turn()
-        .run(&(), req)
+        .run(&ctx, req)
         .map_err(KernelError::Invalid)??;
-    let snap = target_snap.expect("target_snap validated by S4_TASK_CLOSE_TURN");
+    let snap = ctx
+        .target_task
+        .take()
+        .expect("target_snap validated by S4_TASK_CLOSE_TURN");
     Ok((snap, admitted))
 }
 
@@ -900,13 +902,19 @@ pub fn admit_turn_end_via_chip(
             (Vec::new(), Vec::new(), 0)
         };
 
+    let ctx = CloseTurnContext {
+        target_task: current_snap,
+        expected_turn_snapshot: Some(expected_snap.clone()),
+        live_child_ids,
+        live_outgoing_ticket_ids,
+        peer_reviewer_matches,
+        peer_worker_matches,
+    };
     let req = CloseTurnRequest {
         mode: CloseTurnMode::TurnEnd,
         target_task_id: tid.to_string(),
         caller_task_id: caller_task_id.to_string(),
         holder: holder.to_string(),
-        target_task: current_snap,
-        expected_turn_snapshot: Some(expected_snap.clone()),
         outcome: outcome.to_string(),
         raw_summary: raw_summary.map(ToString::to_string),
         user_reply: user_summary.map(ToString::to_string),
@@ -922,20 +930,16 @@ pub fn admit_turn_end_via_chip(
         is_shared_main_session,
         target_belongs_to_holder_project: false,
         unsettled_inbound_ticket_id,
-        live_child_ids,
-        live_outgoing_ticket_ids,
         has_inflight_delegations,
         requires_engineering_review,
         has_valid_review_escalation_recipient: has_valid_recipient,
         delivery_facts,
         delivery_facts_error,
-        peer_reviewer_matches,
-        peer_worker_matches,
         parent_prior_valid_rejection_count,
         has_committed_review_handoff,
     };
 
     s4_task_close_turn()
-        .run(&(), req)
+        .run(&ctx, req)
         .map_err(KernelError::Invalid)?
 }

@@ -18,8 +18,8 @@ use ha_operators::fsm::{
 };
 use ha_operators::review_op::AcceptanceConsumer;
 use ha_operators::subjects::s3_commitment::{
-    s3_ticket_dispatch, s3_ticket_settlement, TicketDelegationContext, TicketDelegationRequest,
-    TicketDispatchRequest, TicketKindArchiveFacts, TicketSettlementRequest,
+    s3_ticket_dispatch, s3_ticket_settlement, TicketDelegationContext, TicketDispatchRequest,
+    TicketKindArchiveFacts, TicketSettlementRequest,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use ha_operators::task_ops::TaskCreateInput;
@@ -239,13 +239,7 @@ pub fn create_ticket_via_chip(
         kind_archive,
     );
     let plan = s3_ticket_dispatch()
-        .run(
-            &(),
-            TicketDelegationRequest {
-                request: req,
-                delegation: delegation_ctx,
-            },
-        )
+        .run(&delegation_ctx, req)
         .map_err(KernelError::Invalid)?;
 
     let caller_proj_ref = ProjectScopeId::parse_optional(Some(caller_proj));
@@ -455,7 +449,6 @@ pub fn settle_ticket_via_chip(
     };
 
     let req = TicketSettlementRequest {
-        ticket: existing.clone(),
         actor: actor.to_string(),
         rejected,
         resolution: resolution.to_string(),
@@ -467,7 +460,7 @@ pub fn settle_ticket_via_chip(
         has_unresolved_linked_bug,
     };
     let admitted = s3_ticket_settlement()
-        .run(&(), req)
+        .run(&existing, req)
         .map_err(KernelError::Invalid)?;
 
     let settled_rejected = admitted.to == TicketStatus::Rejected;

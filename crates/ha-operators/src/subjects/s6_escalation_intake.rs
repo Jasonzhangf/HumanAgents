@@ -26,11 +26,11 @@ use crate::intake_op::{
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     is_design_agent_key, AdmittedChatIntakeRoute, AdmittedEscalationTriage, AdmittedInboxIntake,
-    ApprovalKind, BlockedCapability, ChatIntakeDispatchKind, ChatIntakeRouteRequest,
-    ChatPreemptionDisposition, ChatSlashCommandKind, ConsoleAgentRole, EscalationTargetRef,
-    InboxCategory, InboxIntakeAction, InboxItemStatus, InboxPriority, KernelError, PendingApproval,
-    ProjectScopeId, TaskSnapshot, TaskStage, TaskStatus, ValidatedChatIntake,
-    DEFAULT_CEO_AGENT_KEY,
+    ApprovalKind, BlockedCapability, ChatIntakeContext, ChatIntakeDispatchKind,
+    ChatIntakeRouteRequest, ChatPreemptionDisposition, ChatSlashCommandKind, ConsoleAgentRole,
+    EscalationTargetRef, InboxCategory, InboxIntakeAction, InboxItemStatus, InboxPriority,
+    KernelError, PendingApproval, ProjectScopeId, TaskSnapshot, TaskStage, TaskStatus,
+    ValidatedChatIntake, DEFAULT_CEO_AGENT_KEY,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
@@ -50,7 +50,6 @@ pub struct EscalationChainFacts {
 /// Raw request entering `S6_ESCALATION_TRIAGE`.
 #[derive(Debug, Clone)]
 pub struct EscalationTriageRequest {
-    pub task: TaskSnapshot,
     pub kind: ApprovalKind,
     pub reason: String,
     pub options: Vec<String>,
@@ -174,11 +173,11 @@ const ESCALATION_NOTIFICATION_TABLE: &[EscalationNotificationRule] = &[
 /// Step 1 (`s6_escalation_triage`): validates task target, non-empty requester/reason,
 /// and TaskFSM `AskUser` / `AskAgent` transition when no `BlockedCapability` overrides it.
 fn validate_escalation_transition(
-    _: &(),
+    task: &TaskSnapshot,
     req: EscalationTriageRequest,
 ) -> Result<ValidatedEscalationTransition, String> {
-    let project = ProjectScopeId::parse_optional(req.task.project_id.as_deref());
-    let target = EscalationTargetRef::new(&req.task.task_id, project)?;
+    let project = ProjectScopeId::parse_optional(task.project_id.as_deref());
+    let target = EscalationTargetRef::new(&task.task_id, project)?;
     let requested_by = req.requested_by.trim();
     if requested_by.is_empty() {
         return Err("requestedBy must not be empty".to_string());
@@ -201,7 +200,7 @@ fn validate_escalation_transition(
         .ok_or_else(|| "ESCALATION_ASK_OP_TABLE missing rule".to_string())?;
 
         evaluate_task_transition(
-            &req.task,
+            task,
             rule.op,
             &TaskOpContext {
                 caller_role: Some(requester_role),
@@ -230,7 +229,7 @@ fn validate_escalation_transition(
 /// `ESCALATION_APPROVER_DECISION_TABLE`, pass-through `normalize_approval_options`, and
 /// `lookup_approval_kind_event`.
 fn resolve_approver_and_options(
-    _: &(),
+    _: &TaskSnapshot,
     validated: ValidatedEscalationTransition,
 ) -> Result<ResolvedApproverAndOptions, String> {
     let chain_facts = validated.resolved_chain?;
@@ -271,7 +270,7 @@ fn resolve_approver_and_options(
 /// Step 3 (`s6_escalation_triage`): constructs the final `AdmittedEscalationTriage`
 /// and `PendingApproval` payload with zero fabricated defaults.
 fn build_pending_approval_plan(
-    _: &(),
+    _: &TaskSnapshot,
     resolved: ResolvedApproverAndOptions,
 ) -> Result<AdmittedEscalationTriage, String> {
     let approval_id = resolved.approval_id.trim();
@@ -324,7 +323,7 @@ fn build_pending_approval_plan(
 /// Compile-time wired S6 escalation triage chip (`S6EscalationTriage`).
 #[compile_chips(typed)]
 pub fn s6_escalation_triage(
-) -> impl CompositeChip<(), EscalationTriageRequest, AdmittedEscalationTriage> {
+) -> impl CompositeChip<TaskSnapshot, EscalationTriageRequest, AdmittedEscalationTriage> {
     StaticChain::bind_chips(
         "S6EscalationTriage",
         "escalation_triage_request",
@@ -630,7 +629,7 @@ fn map_slash_kind(kind: SessionSlashCommandKind) -> ChatSlashCommandKind {
 /// and delivery idempotency fields, detects session slash commands, and enforces target task
 /// existence and project scope.
 fn validate_chat_intake_input(
-    _: &(),
+    ctx: &ChatIntakeContext,
     req: ChatIntakeRouteRequest,
 ) -> Result<ValidatedChatIntake, String> {
     let agent = chat_agent(req.raw_agent_key.as_deref().unwrap_or(DEFAULT_CEO_AGENT_KEY))
@@ -656,7 +655,7 @@ fn validate_chat_intake_input(
     };
 
     if slash_command.is_none() && req.target_task_id.is_some() {
-        if req.target_task.is_none() || !req.target_task_belongs_to_agent_project {
+        if ctx.target_task.is_none() || !req.target_task_belongs_to_agent_project {
             return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
         }
     }
@@ -665,25 +664,22 @@ fn validate_chat_intake_input(
         agent,
         text: req.text,
         target_task_id: req.target_task_id,
-        target_task: req.target_task,
         chosen_provider,
         mode: req.mode,
         delivery_event_id,
         is_replay_cutoff: req.is_replay_cutoff,
         slash_command,
-        active_tasks: req.active_tasks,
-        agent_live_tasks: req.agent_live_tasks,
     })
 }
 
 /// Step 2 (`s6_chat_intake_route`): adjudicates slash commands vs control-plane preemption,
 /// waiting-approval resumption, FIFO queue admission, active-task steer, or fresh classification.
 fn adjudicate_chat_intake_dispatch(
-    _: &(),
+    ctx: &ChatIntakeContext,
     validated: ValidatedChatIntake,
 ) -> Result<AdmittedChatIntakeRoute, String> {
     let preemption =
-        evaluate_chat_preemption_for_agent(validated.agent.canonical.as_str(), &validated.active_tasks);
+        evaluate_chat_preemption_for_agent(validated.agent.canonical.as_str(), &ctx.active_tasks);
 
     if let Some((kind, command, args)) = validated.slash_command {
         if kind == ChatSlashCommandKind::Compact && preemption == ChatPreemptionDisposition::SerializeWait {
@@ -717,7 +713,7 @@ fn adjudicate_chat_intake_dispatch(
     if !validated.is_replay_cutoff {
         if let (Some(wtid), Some(ref snap)) = (
             validated.target_task_id.as_deref(),
-            validated.target_task.as_ref(),
+            ctx.target_task.as_ref(),
         ) {
             let waiting_on_human = is_task_op_enabled(
                 &enabled_task_operations(snap, &TaskOpContext::default()),
@@ -744,7 +740,7 @@ fn adjudicate_chat_intake_dispatch(
         }
 
         if route == ChatRoute::Queue {
-            if validated
+            if ctx
                 .target_task
                 .as_ref()
                 .is_some_and(|t| !can_steer(&validated.agent, t))
@@ -773,15 +769,14 @@ fn adjudicate_chat_intake_dispatch(
                 action: "steer".to_string(),
                 directive: validated.text,
             },
-            validated.target_task.as_ref(),
+            ctx.target_task.as_ref(),
             false,
             false,
         )
         .map_err(|e| KernelError::from(e).to_string())?;
         Some(tid)
     } else if route == ChatRoute::Steer {
-        validated
-            .agent_live_tasks
+        ctx.agent_live_tasks
             .iter()
             .find(|t| {
                 effective_runtime_slot(t) == validated.agent.canonical.as_str()
@@ -810,7 +805,7 @@ fn adjudicate_chat_intake_dispatch(
 /// Compile-time wired S6 chat intake routing chip (`S6ChatIntakeRoute`).
 #[compile_chips(typed)]
 pub fn s6_chat_intake_route(
-) -> impl CompositeChip<(), ChatIntakeRouteRequest, AdmittedChatIntakeRoute> {
+) -> impl CompositeChip<ChatIntakeContext, ChatIntakeRouteRequest, AdmittedChatIntakeRoute> {
     StaticChain::bind_chips(
         "S6ChatIntakeRoute",
         "chat_intake_route_request",
@@ -869,7 +864,7 @@ mod tests {
     }
 
     fn base_req(
-        task: TaskSnapshot,
+        task: &TaskSnapshot,
         kind: ApprovalKind,
         requested_by: &str,
         options: Vec<String>,
@@ -880,7 +875,6 @@ mod tests {
         let proj = task.project_id.as_deref().unwrap_or("proj-a");
         let explicit = default_explicit_agent_for_project(proj);
         EscalationTriageRequest {
-            task,
             kind,
             reason: "Need explicit decision".into(),
             options,
@@ -935,9 +929,9 @@ mod tests {
         ] {
             let admitted = s6_escalation_triage()
                 .run(
-                    &(),
+                    &task,
                     base_req(
-                        task.clone(),
+                        &task,
                         kind,
                         &imp,
                         vec![],
@@ -968,9 +962,9 @@ mod tests {
         // Explicit ask.user (agent_only=false) -> human + task.waiting + pass-through options only
         let ask_user = s6_escalation_triage()
             .run(
-                &(),
+                &task,
                 base_req(
-                    task.clone(),
+                    &task,
                     ApprovalKind::Feedback,
                     &exp,
                     vec!["  Proceed  ".into(), "".into(), "Proceed".into(), "Abort".into()],
@@ -989,9 +983,9 @@ mod tests {
         // Explicit ask.user with empty options must keep empty options (zero fabrication)
         let ask_user_no_opts = s6_escalation_triage()
             .run(
-                &(),
+                &task,
                 base_req(
-                    task.clone(),
+                    &task,
                     ApprovalKind::Feedback,
                     &exp,
                     vec!["  ".into()],
@@ -1006,9 +1000,9 @@ mod tests {
         // Explicit ask.agent (agent_only=true) -> global:ceo, requires_human = false
         let ask_agent = s6_escalation_triage()
             .run(
-                &(),
+                &task,
                 base_req(
-                    task,
+                    &task,
                     ApprovalKind::Feedback,
                     &exp,
                     vec![],
@@ -1032,9 +1026,9 @@ mod tests {
 
         let admitted = s6_escalation_triage()
             .run(
-                &(),
+                &task,
                 base_req(
-                    task,
+                    &task,
                     ApprovalKind::Permission,
                     &imp,
                     vec![],
@@ -1061,11 +1055,11 @@ mod tests {
         let closed_task = sample_task("proj-a", &exp, TaskStatus::Succeeded);
         let closed_err = s6_escalation_triage()
             .run(
-                &(),
+                &closed_task,
                 EscalationTriageRequest {
                     resolved_chain: Err("should not reach step 2".into()),
                     ..base_req(
-                        closed_task,
+                        &closed_task,
                         ApprovalKind::Feedback,
                         &exp,
                         vec![],
@@ -1081,11 +1075,11 @@ mod tests {
         let running_task = sample_task("proj-a", &exp, TaskStatus::Running);
         let missing_chain_err = s6_escalation_triage()
             .run(
-                &(),
+                &running_task,
                 EscalationTriageRequest {
                     resolved_chain: Err("缺少持久化责任归属事实".into()),
                     ..base_req(
-                        running_task,
+                        &running_task,
                         ApprovalKind::Feedback,
                         &exp,
                         vec![],
@@ -1220,24 +1214,22 @@ mod tests {
         let exp = default_explicit_agent_for_project("proj-a");
         let imp = default_implicit_agent_for_project("proj-a");
 
+        let empty_ctx = ChatIntakeContext::default();
         let base_req = |text: &str| ChatIntakeRouteRequest {
             text: text.into(),
             raw_agent_key: Some(exp.clone()),
             target_task_id: None,
-            target_task: None,
             target_task_belongs_to_agent_project: false,
             provider_id: Some("  prov-1 ".into()),
             mode: None,
             delivery_event_id: Some("  ev-1 ".into()),
             is_replay_cutoff: false,
             allow_slash_commands: true,
-            active_tasks: Vec::new(),
-            agent_live_tasks: Vec::new(),
         };
 
         // 1. Slash command parsing & busy /compact rejection
         let slash_new = s6_chat_intake_route()
-            .run(&(), base_req("/new  新会话 "))
+            .run(&empty_ctx, base_req("/new  新会话 "))
             .unwrap();
         assert_eq!(
             slash_new.dispatch,
@@ -1252,7 +1244,7 @@ mod tests {
 
         // Unix filesystem path is NOT mistaken for a slash command
         let unix_path = s6_chat_intake_route()
-            .run(&(), base_req("/Volumes/extension/code/humanagent"))
+            .run(&empty_ctx, base_req("/Volumes/extension/code/humanagent"))
             .unwrap();
         assert_eq!(
             unix_path.dispatch,
@@ -1264,11 +1256,11 @@ mod tests {
         active_human.last_input_is_human_origin = true;
         let compact_busy = s6_chat_intake_route()
             .run(
-                &(),
-                ChatIntakeRouteRequest {
+                &ChatIntakeContext {
                     active_tasks: vec![active_human.clone()],
-                    ..base_req("/compact")
+                    ..Default::default()
                 },
+                base_req("/compact"),
             )
             .unwrap_err();
         assert!(compact_busy.contains("/compact"), "{compact_busy}");
@@ -1285,10 +1277,12 @@ mod tests {
 
         let preempted = s6_chat_intake_route()
             .run(
-                &(),
+                &ChatIntakeContext {
+                    active_tasks: vec![active_bg, active_imp],
+                    ..Default::default()
+                },
                 ChatIntakeRouteRequest {
                     mode: Some("queue".into()),
-                    active_tasks: vec![active_bg, active_imp],
                     ..base_req("立即处理")
                 },
             )
@@ -1304,10 +1298,12 @@ mod tests {
 
         let queued = s6_chat_intake_route()
             .run(
-                &(),
+                &ChatIntakeContext {
+                    active_tasks: vec![active_human.clone()],
+                    ..Default::default()
+                },
                 ChatIntakeRouteRequest {
                     mode: Some("queue".into()),
-                    active_tasks: vec![active_human.clone()],
                     ..base_req("排队任务")
                 },
             )
@@ -1335,10 +1331,12 @@ mod tests {
         });
         let resumed = s6_chat_intake_route()
             .run(
-                &(),
+                &ChatIntakeContext {
+                    target_task: Some(waiting_human.clone()),
+                    ..Default::default()
+                },
                 ChatIntakeRouteRequest {
                     target_task_id: Some("task-wait".into()),
-                    target_task: Some(waiting_human.clone()),
                     target_task_belongs_to_agent_project: true,
                     ..base_req("继续")
                 },
@@ -1355,10 +1353,12 @@ mod tests {
         waiting_perm.pending_approval.as_mut().unwrap().kind = ApprovalKind::Permission;
         let perm_err = s6_chat_intake_route()
             .run(
-                &(),
+                &ChatIntakeContext {
+                    target_task: Some(waiting_perm),
+                    ..Default::default()
+                },
                 ChatIntakeRouteRequest {
                     target_task_id: Some("task-wait".into()),
-                    target_task: Some(waiting_perm),
                     target_task_belongs_to_agent_project: true,
                     ..base_req("批准")
                 },
@@ -1369,10 +1369,12 @@ mod tests {
         // 4. Active-task steer & replay cutoff bypass
         let steered = s6_chat_intake_route()
             .run(
-                &(),
+                &ChatIntakeContext {
+                    agent_live_tasks: vec![active_human],
+                    ..Default::default()
+                },
                 ChatIntakeRouteRequest {
                     mode: Some("steer".into()),
-                    agent_live_tasks: vec![active_human],
                     ..base_req("调整方案")
                 },
             )
@@ -1386,7 +1388,7 @@ mod tests {
 
         let replay = s6_chat_intake_route()
             .run(
-                &(),
+                &empty_ctx,
                 ChatIntakeRouteRequest {
                     is_replay_cutoff: true,
                     ..base_req("/clear")
@@ -1398,7 +1400,7 @@ mod tests {
         // 5. Internal role (:implicit) rejected at chat intake boundary
         let bad_agent = s6_chat_intake_route()
             .run(
-                &(),
+                &empty_ctx,
                 ChatIntakeRouteRequest {
                     raw_agent_key: Some(imp),
                     ..base_req("hi")

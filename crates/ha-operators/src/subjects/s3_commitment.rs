@@ -2,7 +2,7 @@
 //!
 //! - `s3_ticket_create_admission()`: `ValidateCrossProjectScope -> AdjudicateDispatchKindAndArchive`
 //!   (reusable pre-dispatch admission producing `AdmittedTicketDispatch`).
-//! - `s3_ticket_dispatch()`: `ValidateCrossProjectScope -> AdjudicateDispatchKindAndArchive ->
+//! - `s3_ticket_dispatch()`: `AdmitTicketCreate(s3_ticket_create_admission) ->
 //!   AdjudicateDelegationReuse` (graph `docs/dagpipe/graphs/s3-ticket-delegation.graph.json`).
 //! - `s3_ticket_settlement()`: `ValidateSettlementRequest -> VerifyDeliveryAcceptance ->
 //!   EvaluateSettlementTransition` (producing `AdmittedTicketSettlement`).
@@ -100,7 +100,8 @@ pub struct ValidatedTicketScope {
     pub kind_archive: TicketKindArchiveFacts,
 }
 
-/// Runtime commitment and parent-inheritance facts used by `AdjudicateDelegationReuse`.
+/// Runtime commitment and parent-inheritance facts used by `AdjudicateDelegationReuse`
+/// via `&TicketDelegationContext`.
 #[derive(Debug, Clone)]
 pub struct TicketDelegationContext {
     pub existing_commitment: ExistingTicketCommitmentState,
@@ -128,25 +129,6 @@ impl Default for TicketDelegationContext {
             },
         }
     }
-}
-
-/// Full S3 Ticket dispatch input carrying admission fields and delegation context.
-#[derive(Debug, Clone)]
-pub struct TicketDelegationRequest {
-    pub request: TicketDispatchRequest,
-    pub delegation: TicketDelegationContext,
-}
-
-#[derive(Debug, Clone)]
-pub struct ValidatedTicketDelegationScope {
-    pub scope: ValidatedTicketScope,
-    pub delegation: TicketDelegationContext,
-}
-
-#[derive(Debug, Clone)]
-pub struct AdmittedTicketDispatchWithContext {
-    pub dispatch: AdmittedTicketDispatch,
-    pub delegation: TicketDelegationContext,
 }
 
 /// Final S3 dispatch plan returned by `S3TicketDispatchChip`.
@@ -272,39 +254,11 @@ fn adjudicate_dispatch_kind_and_archive_step(
     adjudicate_kind_and_archive(scope)
 }
 
-/// Step 1 (full dispatch): validates cross-project scope while preserving delegation facts.
-fn validate_delegated_ticket_scope(
-    _: &(),
-    input: TicketDelegationRequest,
-) -> Result<ValidatedTicketDelegationScope, String> {
-    let scope = validate_cross_project_scope(input.request)?;
-    Ok(ValidatedTicketDelegationScope {
-        scope,
-        delegation: input.delegation,
-    })
-}
-
-/// Step 2 (full dispatch): evaluates kind and archive facts while carrying delegation context.
-fn adjudicate_delegated_kind_and_archive(
-    _: &(),
-    input: ValidatedTicketDelegationScope,
-) -> Result<AdmittedTicketDispatchWithContext, String> {
-    let dispatch = adjudicate_kind_and_archive(input.scope)?;
-    Ok(AdmittedTicketDispatchWithContext {
-        dispatch,
-        delegation: input.delegation,
-    })
-}
-
-/// Step 3 (full dispatch): adjudicates delegation reuse (`TICKET_REUSE_DELEGATION_TABLE`) and parent inheritance.
+/// Step 2 (full dispatch): adjudicates delegation reuse (`TICKET_REUSE_DELEGATION_TABLE`) and parent inheritance.
 fn adjudicate_delegation_reuse(
-    _: &(),
-    input: AdmittedTicketDispatchWithContext,
+    delegation: &TicketDelegationContext,
+    dispatch: AdmittedTicketDispatch,
 ) -> Result<AdmittedTicketDispatchPlan, String> {
-    let AdmittedTicketDispatchWithContext {
-        dispatch,
-        delegation,
-    } = input;
     let is_single_bug_archive = dispatch.bugs.len() == 1;
     let (delegation_identity, upgrade_kind_to_engineering) =
         if is_single_bug_archive && delegation.existing_commitment == ExistingTicketCommitmentState::Active {
@@ -373,27 +327,22 @@ pub fn s3_ticket_create_admission() -> impl CompositeChip<(), TicketDispatchRequ
     )
 }
 
-/// Full S3 Ticket dispatch chip (`S3TicketDispatch`).
+/// Full S3 Ticket dispatch chip (`S3TicketDispatch`), composing `s3_ticket_create_admission()`
+/// as a nested sub-chip followed by `AdjudicateDelegationReuse`.
 #[compile_chips(typed)]
-pub fn s3_ticket_dispatch() -> impl CompositeChip<(), TicketDelegationRequest, AdmittedTicketDispatchPlan> {
+pub fn s3_ticket_dispatch(
+) -> impl CompositeChip<TicketDelegationContext, TicketDispatchRequest, AdmittedTicketDispatchPlan> {
     StaticChain::bind_chips(
         "S3TicketDispatch",
         "ticket_dispatch_request",
         "admitted_ticket_dispatch_plan",
         [
             Chip::new(
-                "ValidateCrossProjectScope",
+                "AdmitTicketCreate",
                 "ticket_dispatch_request",
-                "validated_ticket_scope",
-                Effect::Pure,
-                validate_delegated_ticket_scope,
-            ),
-            Chip::new(
-                "AdjudicateDispatchKindAndArchive",
-                "validated_ticket_scope",
                 "admitted_ticket_dispatch",
                 Effect::Pure,
-                adjudicate_delegated_kind_and_archive,
+                |_, req| s3_ticket_create_admission().run(&(), req),
             ),
             Chip::new(
                 "AdjudicateDelegationReuse",
@@ -413,7 +362,6 @@ pub fn s3_ticket_dispatch() -> impl CompositeChip<(), TicketDelegationRequest, A
 /// Raw request entering S3 Ticket settlement adjudication.
 #[derive(Debug, Clone)]
 pub struct TicketSettlementRequest {
-    pub ticket: TicketRecord,
     pub actor: String,
     pub rejected: bool,
     pub resolution: String,
@@ -428,7 +376,6 @@ pub struct TicketSettlementRequest {
 #[derive(Debug, Clone)]
 pub struct ValidatedTicketSettlementRequest {
     pub ticket_ref: TicketCommitmentRef,
-    pub ticket: TicketRecord,
     pub actor: String,
     pub rejected: bool,
     pub resolution: String,
@@ -442,7 +389,6 @@ pub struct ValidatedTicketSettlementRequest {
 #[derive(Debug, Clone)]
 pub struct VerifiedTicketSettlementAcceptance {
     pub ticket_ref: TicketCommitmentRef,
-    pub ticket: TicketRecord,
     pub rejected: bool,
     pub resolution: String,
     pub delivery_outcome: DeliveryOutcome,
@@ -453,11 +399,11 @@ pub struct VerifiedTicketSettlementAcceptance {
 
 /// Settlement step 1: validates summary/resolution, remote idempotency key, and parses `TicketCommitmentRef`.
 fn validate_settlement_request(
-    _: &(),
+    ticket: &TicketRecord,
     req: TicketSettlementRequest,
 ) -> Result<ValidatedTicketSettlementRequest, String> {
-    let project = ProjectScopeId::parse(&req.ticket.project_id)?;
-    let ticket_ref = TicketCommitmentRef::new(&req.ticket.ticket_id, project)?;
+    let project = ProjectScopeId::parse(&ticket.project_id)?;
+    let ticket_ref = TicketCommitmentRef::new(&ticket.ticket_id, project)?;
     let resolution = req.resolution.trim().to_string();
     if resolution.is_empty() {
         return Err(format_agent_error(
@@ -472,7 +418,6 @@ fn validate_settlement_request(
     }
     Ok(ValidatedTicketSettlementRequest {
         ticket_ref,
-        ticket: req.ticket,
         actor: req.actor,
         rejected: req.rejected,
         resolution,
@@ -486,13 +431,12 @@ fn validate_settlement_request(
 
 /// Settlement step 2: verifies delivery acceptance (`resolve` vs `reject`) and Bug-Ticket conservation.
 fn verify_delivery_acceptance(
-    _: &(),
+    ticket: &TicketRecord,
     req: ValidatedTicketSettlementRequest,
 ) -> Result<VerifiedTicketSettlementAcceptance, String> {
     if req.rejected {
         return Ok(VerifiedTicketSettlementAcceptance {
             ticket_ref: req.ticket_ref,
-            ticket: req.ticket,
             rejected: true,
             resolution: req.resolution,
             delivery_outcome: DeliveryOutcome::Rejected,
@@ -512,7 +456,7 @@ fn verify_delivery_acceptance(
                 AgentErrorCode::ErpReviewReceiptMissing,
                 &format!(
                     "[ERP 工单状态机拒绝] Ticket `{}` 缺少工程交付验收裁决，禁止直接核销。",
-                    req.ticket.ticket_id
+                    ticket.ticket_id
                 ),
             ));
         }
@@ -522,11 +466,11 @@ fn verify_delivery_acceptance(
     if delivery_outcome == DeliveryOutcome::Rejected {
         return Err(format!(
             "Ticket {} 不能以 rejected 交付结果核销 resolve，请使用 ticket.reject。",
-            req.ticket.ticket_id
+            ticket.ticket_id
         ));
     }
 
-    if !req.ticket.bug_ids.is_empty() && req.actor != "system:reconcile" {
+    if !ticket.bug_ids.is_empty() && req.actor != "system:reconcile" {
         evaluate_bug_ticket_conservation(BugTicketConservationFacts {
             has_unresolved_linked_bug: req.has_unresolved_linked_bug,
             resolves_bug_with_delivery: delivery_outcome.resolves_business_archive(),
@@ -536,7 +480,6 @@ fn verify_delivery_acceptance(
 
     Ok(VerifiedTicketSettlementAcceptance {
         ticket_ref: req.ticket_ref,
-        ticket: req.ticket,
         rejected: false,
         resolution: req.resolution,
         delivery_outcome,
@@ -549,14 +492,14 @@ fn verify_delivery_acceptance(
 /// Settlement step 3: evaluates `evaluate_ticket_transition` / `evaluate_ticket_resolve_guard`
 /// and produces `AdmittedTicketSettlement`.
 fn evaluate_settlement_transition(
-    _: &(),
+    ticket: &TicketRecord,
     verified: VerifiedTicketSettlementAcceptance,
 ) -> Result<AdmittedTicketSettlement, String> {
     let next_status = if verified.rejected {
-        evaluate_ticket_transition(&verified.ticket, TicketStatus::Rejected, false)?
+        evaluate_ticket_transition(ticket, TicketStatus::Rejected, false)?
     } else {
         evaluate_ticket_resolve_guard(
-            &verified.ticket,
+            ticket,
             &TicketResolveGuardContext {
                 has_valid_ok_review: verified.has_valid_ok_review,
                 acceptance_denial_reason: None,
@@ -577,7 +520,7 @@ fn evaluate_settlement_transition(
 /// Full S3 Ticket settlement chip (`S3TicketSettlement`).
 #[compile_chips(typed)]
 pub fn s3_ticket_settlement(
-) -> impl CompositeChip<(), TicketSettlementRequest, AdmittedTicketSettlement> {
+) -> impl CompositeChip<TicketRecord, TicketSettlementRequest, AdmittedTicketSettlement> {
     StaticChain::bind_chips(
         "S3TicketSettlement",
         "ticket_settlement_request",
@@ -678,8 +621,7 @@ mod tests {
         assert_eq!(
             disp_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
             [
-                "ValidateCrossProjectScope",
-                "AdjudicateDispatchKindAndArchive",
+                "AdmitTicketCreate",
                 "AdjudicateDelegationReuse",
             ]
         );
@@ -704,11 +646,8 @@ mod tests {
         // Even with an invalid kind (`bogus`), step 1 rejects same-project before step 2 runs.
         let same_proj = s3_ticket_dispatch()
             .run(
-                &(),
-                TicketDelegationRequest {
-                    request: raw_req("proj-a", "proj-a:explicit", None, "bogus", "Local handoff", vec![]),
-                    delegation: TicketDelegationContext::default(),
-                },
+                &TicketDelegationContext::default(),
+                raw_req("proj-a", "proj-a:explicit", None, "bogus", "Local handoff", vec![]),
             )
             .unwrap_err();
         assert!(same_proj.contains("同项目执行须使用 task.create"), "{same_proj}");
@@ -716,18 +655,15 @@ mod tests {
         // Non-explicit assignee (`proj-b:implicit`) stops at step 1 before step 2 (`bogus`) runs.
         let implicit_err = s3_ticket_dispatch()
             .run(
-                &(),
-                TicketDelegationRequest {
-                    request: raw_req(
-                        "proj-b",
-                        "proj-a:explicit",
-                        Some("proj-b:implicit"),
-                        "bogus",
-                        "Bypass explicit",
-                        vec![],
-                    ),
-                    delegation: TicketDelegationContext::default(),
-                },
+                &TicketDelegationContext::default(),
+                raw_req(
+                    "proj-b",
+                    "proj-a:explicit",
+                    Some("proj-b:implicit"),
+                    "bogus",
+                    "Bypass explicit",
+                    vec![],
+                ),
             )
             .unwrap_err();
         assert!(implicit_err.contains("跨项目封装红线"), "{implicit_err}");
@@ -781,13 +717,7 @@ mod tests {
             },
         };
         let plan = s3_ticket_dispatch()
-            .run(
-                &(),
-                TicketDelegationRequest {
-                    request: req.clone(),
-                    delegation: reuse_ctx,
-                },
-            )
+            .run(&reuse_ctx, req.clone())
             .unwrap();
         assert_eq!(plan.reuse_action, TicketReuseDelegationAction::ReuseKeepKind);
         assert_eq!(plan.dispatch.project.as_str(), "proj-b");
@@ -809,13 +739,7 @@ mod tests {
             ..Default::default()
         };
         let conflict = s3_ticket_dispatch()
-            .run(
-                &(),
-                TicketDelegationRequest {
-                    request: req,
-                    delegation: conflict_ctx,
-                },
-            )
+            .run(&conflict_ctx, req)
             .unwrap_err();
         assert!(conflict.contains("different delegation"), "{conflict}");
     }
@@ -827,9 +751,8 @@ mod tests {
         // Blank resolution fails in step 1 even before delivery acceptance is checked.
         let blank = s3_ticket_settlement()
             .run(
-                &(),
+                &active_ticket,
                 TicketSettlementRequest {
-                    ticket: active_ticket.clone(),
                     actor: "proj-b:explicit".into(),
                     rejected: false,
                     resolution: "   ".into(),
@@ -847,9 +770,8 @@ mod tests {
         // Denied acceptance stops in step 2.
         let denied = s3_ticket_settlement()
             .run(
-                &(),
+                &active_ticket,
                 TicketSettlementRequest {
-                    ticket: active_ticket.clone(),
                     actor: "proj-b:explicit".into(),
                     rejected: false,
                     resolution: "fixed".into(),
@@ -870,9 +792,8 @@ mod tests {
         // Valid resolve produces AdmittedTicketSettlement(Resolved).
         let ok_resolve = s3_ticket_settlement()
             .run(
-                &(),
+                &active_ticket,
                 TicketSettlementRequest {
-                    ticket: active_ticket,
                     actor: "proj-b:explicit".into(),
                     rejected: false,
                     resolution: "verified and reviewed".into(),
@@ -895,9 +816,8 @@ mod tests {
         let resolved_ticket = sample_ticket("bug", TicketStatus::Resolved);
         let terminal_err = s3_ticket_settlement()
             .run(
-                &(),
+                &resolved_ticket,
                 TicketSettlementRequest {
-                    ticket: resolved_ticket,
                     actor: "proj-b:explicit".into(),
                     rejected: true,
                     resolution: "late reject".into(),

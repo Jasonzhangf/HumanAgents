@@ -189,17 +189,9 @@ impl BoardScopeRef {
     }
 }
 
-/// Raw read-model request entering `S11_BOARD_PROJECTION`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BoardProjectionRequest {
-    pub mode: BoardProjectionMode,
-    pub caller_agent_key: String,
-    pub project_id: Option<String>,
-    pub root_task_id: Option<String>,
-    pub viewer_agent_key: Option<String>,
-    pub section: Option<String>,
-    pub boot_check: bool,
-    pub include_tickets: bool,
+/// Cold read-only runtime state snapshot injected via `&BoardProjectionContext` into `S11_BOARD_PROJECTION`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BoardProjectionContext {
     pub tasks_version: u64,
     pub known_project_ids: Vec<String>,
     pub known_agent_keys: Vec<String>,
@@ -210,6 +202,19 @@ pub struct BoardProjectionRequest {
     pub tasks: Vec<TaskSnapshot>,
     pub tickets: Vec<TicketRecord>,
     pub design_paused_count: usize,
+}
+
+/// Raw read-model request entering `S11_BOARD_PROJECTION`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardProjectionRequest {
+    pub mode: BoardProjectionMode,
+    pub caller_agent_key: String,
+    pub project_id: Option<String>,
+    pub root_task_id: Option<String>,
+    pub viewer_agent_key: Option<String>,
+    pub section: Option<String>,
+    pub boot_check: bool,
+    pub include_tickets: bool,
     pub history_limit: Option<usize>,
     pub history_offset: usize,
     pub done_limit: Option<usize>,
@@ -219,7 +224,7 @@ pub struct BoardProjectionRequest {
 
 /// Port emitted by `ValidateBoardProjectionScope` after validating caller scope,
 /// visibility boundaries, section routing, and pagination bounds.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedBoardProjectionScope {
     pub mode: BoardProjectionMode,
     pub scope: BoardScopeRef,
@@ -235,16 +240,6 @@ pub struct ValidatedBoardProjectionScope {
     pub viewer_agent_key: String,
     pub boot_check: bool,
     pub include_tickets: bool,
-    pub tasks_version: u64,
-    pub known_project_ids: Vec<String>,
-    pub known_agent_keys: Vec<String>,
-    pub active_task_ids: Vec<String>,
-    pub queued_task_ids: Vec<String>,
-    pub pending_timer_task_ids: Vec<String>,
-    pub active_intakes: Vec<ActiveIntakeProjectionInput>,
-    pub tasks: Vec<TaskSnapshot>,
-    pub tickets: Vec<TicketRecord>,
-    pub design_paused_count: usize,
     pub history_limit: usize,
     pub history_offset: usize,
     pub done_limit: usize,
@@ -357,8 +352,15 @@ pub struct ProjectedBugDispatchGateStatus {
     pub cooldown_remaining_secs: u64,
 }
 
+/// Cold read-only Bug/Feature & gate snapshot injected via `&BugViewProjectionContext` into `S11_BUG_VIEW_PROJECTION`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BugViewProjectionContext {
+    pub bugs: Vec<BugRecord>,
+    pub project_gates: Vec<BugProjectDispatchGateInput>,
+}
+
 /// Raw read-model request entering `S11_BUG_VIEW_PROJECTION`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BugViewProjectionRequest {
     pub project_id: Option<String>,
     pub kind_filter: Option<BugKind>,
@@ -367,12 +369,10 @@ pub struct BugViewProjectionRequest {
     pub query: String,
     pub limit: Option<usize>,
     pub offset: usize,
-    pub bugs: Vec<BugRecord>,
-    pub project_gates: Vec<BugProjectDispatchGateInput>,
 }
 
 /// Port emitted by `ValidateBugViewInputs` after normalizing scope, query, and pagination.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedBugViewInputs {
     pub project: Option<ProjectScopeId>,
     pub kind_filter: Option<BugKind>,
@@ -381,8 +381,6 @@ pub struct ValidatedBugViewInputs {
     pub query: String,
     pub limit: Option<usize>,
     pub offset: usize,
-    pub bugs: Vec<BugRecord>,
-    pub project_gates: Vec<BugProjectDispatchGateInput>,
 }
 
 /// Read-model representation of one `BugOp` capability derived from `BugRecord`.
@@ -464,5 +462,20 @@ mod tests {
         assert_eq!(BoardSectionFilter::Graph.as_str(), "graph");
         assert_eq!(ProjectedBoardLaneKind::ReadyForReview.as_str(), "ready_for_review");
         assert_eq!(ProjectedCenterColumnKind::PendingReview.as_str(), "pending_review");
+    }
+
+    #[test]
+    fn hot_ports_are_compact_without_heavy_context_collections() {
+        let board_req = std::mem::size_of::<BoardProjectionRequest>();
+        let board_val = std::mem::size_of::<ValidatedBoardProjectionScope>();
+        let bug_req = std::mem::size_of::<BugViewProjectionRequest>();
+        let bug_val = std::mem::size_of::<ValidatedBugViewInputs>();
+        println!(
+            "S11 sizes: BoardProjectionRequest={board_req}, ValidatedBoardProjectionScope={board_val}, BugViewProjectionRequest={bug_req}, ValidatedBugViewInputs={bug_val}"
+        );
+        assert!(board_req <= 200, "BoardProjectionRequest={board_req}");
+        assert!(board_val <= 200, "ValidatedBoardProjectionScope={board_val}");
+        assert!(bug_req <= 128, "BugViewProjectionRequest={bug_req}");
+        assert!(bug_val <= 128, "ValidatedBugViewInputs={bug_val}");
     }
 }
