@@ -16,8 +16,9 @@ use ha_operators::subjects::s2_archive::{
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    default_explicit_agent_for_project, BugKind, BugRecord, BugStatus, KernelError, TaskStage,
-    TaskStatus, DEFAULT_GLOBAL_PROJECT_ID,
+    default_explicit_agent_for_project, BugArchiveRef, BugKind, BugRecord, BugStatus, KernelError,
+    ProjectScopeId, TaskExecutionRef, TaskStage, TaskStatus, TicketCommitmentRef,
+    DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
@@ -88,11 +89,76 @@ pub fn update_bug_via_chip(
             &format!("bug not found: {bug_id}"),
         )));
     };
+    let project = ProjectScopeId::parse(&existing.project_id).map_err(KernelError::Invalid)?;
+    let bug_ref = BugArchiveRef::new(&existing.bug_id, project).map_err(KernelError::Invalid)?;
+    update_bug_with_existing_and_ref(
+        rt,
+        existing,
+        &bug_ref,
+        status,
+        note,
+        evidence,
+        resolution,
+        linked_ticket_id,
+        discard,
+        actor_task_id,
+        updated_by,
+    )
+}
 
+/// Typed `BugArchiveRef` entrypoint for `S2_BUG_TRANSITION` used by internal S2/S3 ledger callers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn update_bug_via_chip_ref(
+    rt: &KernelRuntime,
+    bug: &BugArchiveRef,
+    status: Option<BugStatus>,
+    note: Option<&str>,
+    evidence: Option<&str>,
+    resolution: Option<&str>,
+    linked_ticket: Option<&TicketCommitmentRef>,
+    discard: bool,
+    actor_task: Option<&TaskExecutionRef>,
+    updated_by: &str,
+) -> Result<BugRecord, KernelError> {
+    let Some(existing) = rt.get_bug_by_ref(bug) else {
+        return Err(KernelError::Invalid(format_agent_error(
+            AgentErrorCode::ResourceNotFound,
+            &format!("bug not found: {bug}"),
+        )));
+    };
+    update_bug_with_existing_and_ref(
+        rt,
+        existing,
+        bug,
+        status,
+        note,
+        evidence,
+        resolution,
+        linked_ticket.map(TicketCommitmentRef::as_str),
+        discard,
+        actor_task.map(TaskExecutionRef::as_str),
+        updated_by,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_bug_with_existing_and_ref(
+    rt: &KernelRuntime,
+    existing: BugRecord,
+    bug_ref: &BugArchiveRef,
+    status: Option<BugStatus>,
+    note: Option<&str>,
+    evidence: Option<&str>,
+    resolution: Option<&str>,
+    linked_ticket_id: Option<&str>,
+    discard: bool,
+    actor_task_id: Option<&str>,
+    updated_by: &str,
+) -> Result<BugRecord, KernelError> {
     let closes_record = status.as_ref().is_some_and(|st| st.is_closed_like());
     let actor_tid = actor_task_id.map(str::trim).filter(|s| !s.is_empty());
     let proj_tasks = if closes_record && !discard {
-        rt.list_tasks(Some(&existing.project_id))
+        rt.list_tasks(Some(bug_ref.project().as_str()))
     } else {
         Vec::new()
     };
@@ -110,13 +176,13 @@ pub fn update_bug_via_chip(
         .map(|t| t.snapshot.task_id.clone())
         .collect();
     let active_tkt_ids: Vec<String> = if closes_record && !discard {
-        rt.list_structured_tickets(Some(&existing.project_id))
+        rt.list_structured_tickets_by_scope(Some(bug_ref.project()))
             .into_iter()
             .filter(|t| {
                 !t.status.is_terminal()
                     && t.bug_ids
                         .iter()
-                        .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
+                        .any(|b| b.eq_ignore_ascii_case(bug_ref.bug_id()))
                     && t.linked_task_id
                         .as_deref()
                         .is_some_and(|ltid| live_task_ids.contains(ltid))
@@ -138,7 +204,7 @@ pub fn update_bug_via_chip(
                 && t.snapshot
                     .bug_ids
                     .iter()
-                    .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
+                    .any(|b| b.eq_ignore_ascii_case(bug_ref.bug_id()))
         })
         .map(|t| t.snapshot.task_id.clone())
         .collect();
@@ -146,7 +212,7 @@ pub fn update_bug_via_chip(
         proj_tasks.iter().map(|t| &t.snapshot).any(|s| {
             is_task_eligible_for_bug_delivery_evidence(
                 s,
-                &existing.bug_id,
+                bug_ref.bug_id(),
                 existing.reopened_at.as_deref(),
             ) && s.delivery_outcome.is_some_and(|outcome| {
                 outcome.resolves_business_archive()
@@ -188,7 +254,7 @@ pub fn update_bug_via_chip(
     if plan.closes_record {
         data.insert("discarded".into(), json!(plan.discard));
     }
-    rt.append_bug_event_and_broadcast(existing, "bug.updated", data, updated_by)
+    rt.append_bug_event_and_broadcast(&admitted.bug, existing, "bug.updated", data, updated_by)
 }
 
 /// Adjudicates one Bug/Feature dispatch via `S2_BUG_DISPATCH` under `dispatch.lock`
@@ -227,9 +293,17 @@ pub fn dispatch_bug_via_chip(
         })
         .map_err(KernelError::Invalid)?;
 
-        let explicit = default_explicit_agent_for_project(&bug.project_id);
+        let bug_ref = admitted.bug;
+        let project_ref = bug_ref.project();
+        let explicit = default_explicit_agent_for_project(project_ref.as_str());
         let target = admitted.target_agent_key;
-        let bug_ids = vec![admitted.bug.bug_id().to_string()];
+        let ticket_ref = ticket
+            .as_ref()
+            .map(|t| TicketCommitmentRef::new(&t.ticket_id, project_ref.clone()))
+            .transpose()
+            .map_err(KernelError::Invalid)?;
+        let bug_context = rt.format_bugs_context_for_refs(std::slice::from_ref(&bug_ref));
+        let bug_ids = vec![bug_ref.to_string()];
         let kind = bug.kind.as_str();
 
         let (reused, task) = match plan.reuse_action {
@@ -239,32 +313,30 @@ pub fn dispatch_bug_via_chip(
                         "BUG_DISPATCH_REUSE_TABLE active ticket fact disappeared".into(),
                     )
                 })?;
+                let tkt_ref = ticket_ref.as_ref().ok_or_else(|| {
+                    KernelError::Invalid("active ticket commitment ref missing".into())
+                })?;
                 let task = rt.create_task(
                     TaskCreateInput {
                         title: ticket.title.clone(),
                         directive: format!(
-                            "继续处理已有外部委托 {}。用 task.create 绑定 ticketId 和 bugIds 派发隐式执行任务，完成真实验收后按原委托交回。\n{}",
-                            ticket.ticket_id,
-                            rt.format_bugs_context_for_ticket(&bug_ids)
+                            "继续处理已有外部委托 {tkt_ref}。用 task.create 绑定 ticketId 和 bugIds 派发隐式执行任务，完成真实验收后按原委托交回。\n{bug_context}"
                         ),
-                        project_id: Some(bug.project_id.clone()),
+                        project_id: Some(project_ref.to_string()),
                         creator_id: Some(ticket.from_agent_key.clone()),
                         agent_key: Some(explicit.clone()),
                         task_kind: Some(plan.task_kind),
-                        delivery_event_id: Some(format!(
-                            "event:ticket_received:{}",
-                            ticket.ticket_id
-                        )),
+                        delivery_event_id: Some(format!("event:ticket_received:{tkt_ref}")),
                         ..Default::default()
                     },
                     true,
                     CreateTrustLevel::Internal,
                 )?;
                 return Ok(json!({
-                    "bugId": bug.bug_id,
-                    "ticketId": ticket.ticket_id,
+                    "bugId": bug_ref,
+                    "ticketId": tkt_ref,
                     "taskId": task.snapshot.task_id,
-                    "projectId": bug.project_id,
+                    "projectId": project_ref,
                     "explicitAgent": explicit,
                     "reused": true
                 }));
@@ -279,24 +351,20 @@ pub fn dispatch_bug_via_chip(
             }
             BugDispatchReuseAction::CreateExplicitIntakeTask => {
                 let directive = format!(
-                    "来自 Bug 中心的处理请求（{actor}）：请作为项目显式 Agent 接单 {}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。",
-                    bug.bug_id, bug.bug_id
+                    "来自 Bug 中心的处理请求（{actor}）：请作为项目显式 Agent 接单 {bug_ref}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{bug_ref}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。"
                 );
                 let task = rt.create_task(
                     TaskCreateInput {
-                        title: format!("[{}] {}", bug.bug_id, bug.title),
-                        directive: format!(
-                            "{directive}\n\n{}",
-                            rt.format_bugs_context_for_ticket(&bug_ids)
-                        ),
-                        project_id: Some(bug.project_id.clone()),
+                        title: format!("[{bug_ref}] {}", bug.title),
+                        directive: format!("{directive}\n\n{bug_context}"),
+                        project_id: Some(project_ref.to_string()),
                         ticket_id: None,
                         bug_ids,
                         canonical_dispatch_kind: Some(plan.canonical_kind.to_string()),
                         creator_id: Some(actor.to_string()),
                         initial_owner: Some(target.clone()),
                         agent_key: Some(target),
-                        workspace_cwd: rt.find_project_cwd(&bug.project_id),
+                        workspace_cwd: rt.find_project_cwd(project_ref.as_str()),
                         task_kind: Some(plan.task_kind),
                         ..Default::default()
                     },
@@ -307,33 +375,28 @@ pub fn dispatch_bug_via_chip(
             }
             BugDispatchReuseAction::CreateImplicitExecutionTask => {
                 let directive = format!(
-                    "项目自动派单（{actor}）：处理 {}。在独立工作树完成根因修复、真实入口验证和独立审查，交回 {explicit} 验收。通过 task.close 与 bug.update 正式收口。",
-                    bug.bug_id
+                    "项目自动派单（{actor}）：处理 {bug_ref}。在独立工作树完成根因修复、真实入口验证和独立审查，交回 {explicit} 验收。通过 task.close 与 bug.update 正式收口。"
                 );
-                let ticket_instruction = ticket
+                let ticket_instruction = ticket_ref
                     .as_ref()
-                    .map(|t| {
+                    .map(|tkt| {
                         format!(
-                            "\n保留已有外部委托 {}，执行任务绑定该 ticketId，验收后按委托合同关闭该 Ticket。",
-                            t.ticket_id,
+                            "\n保留已有外部委托 {tkt}，执行任务绑定该 ticketId，验收后按委托合同关闭该 Ticket。"
                         )
                     })
                     .unwrap_or_default();
                 let task = rt.create_task(
                     TaskCreateInput {
-                        title: format!("[{}] {}", bug.bug_id, bug.title),
-                        directive: format!(
-                            "{directive}{ticket_instruction}\n\n{}",
-                            rt.format_bugs_context_for_ticket(&bug_ids)
-                        ),
-                        project_id: Some(bug.project_id.clone()),
-                        ticket_id: ticket.as_ref().map(|t| t.ticket_id.clone()),
+                        title: format!("[{bug_ref}] {}", bug.title),
+                        directive: format!("{directive}{ticket_instruction}\n\n{bug_context}"),
+                        project_id: Some(project_ref.to_string()),
+                        ticket_id: ticket_ref.as_ref().map(ToString::to_string),
                         bug_ids,
                         canonical_dispatch_kind: Some(plan.canonical_kind.to_string()),
                         creator_id: Some(explicit.clone()),
                         initial_owner: Some(target.clone()),
                         agent_key: Some(target),
-                        workspace_cwd: rt.find_project_cwd(&bug.project_id),
+                        workspace_cwd: rt.find_project_cwd(project_ref.as_str()),
                         task_kind: Some(plan.task_kind),
                         ..Default::default()
                     },
@@ -344,22 +407,23 @@ pub fn dispatch_bug_via_chip(
             }
         };
 
-        let tid = &task.snapshot.task_id;
+        let task_ref = TaskExecutionRef::new(&task.snapshot.task_id, Some(project_ref.clone()))
+            .map_err(KernelError::Invalid)?;
         if to_implicit && task.snapshot.ticket_id.is_some() {
-            if let Some(ticket) = &ticket {
-                rt.update_structured_ticket(
-                    &ticket.ticket_id,
+            if let Some(ref tkt_ref) = ticket_ref {
+                rt.update_structured_ticket_by_ref(
+                    tkt_ref,
                     &explicit,
                     Some(ha_types::TicketStatus::InProgress),
-                    Some(tid),
+                    Some(&task_ref),
                     None,
                 )?;
             }
         }
         if is_bug_op_enabled(bug.status, BugOp::StartProgress) {
-            update_bug_via_chip(
+            update_bug_via_chip_ref(
                 rt,
-                &bug.bug_id,
+                &bug_ref,
                 Some(BugStatus::InProgress),
                 None,
                 None,
@@ -371,13 +435,13 @@ pub fn dispatch_bug_via_chip(
             )?;
         }
         if task.snapshot.status == TaskStatus::Created {
-            rt.enqueue_created_task_verified(tid, &explicit)?;
+            rt.enqueue_created_task_verified(task_ref.as_str(), &explicit)?;
         }
         Ok(json!({
-            "bugId": bug.bug_id,
-            "taskId": tid,
-            "ticketId": ticket.as_ref().map(|t| &t.ticket_id),
-            "projectId": bug.project_id,
+            "bugId": bug_ref,
+            "taskId": task_ref,
+            "ticketId": ticket_ref,
+            "projectId": project_ref,
             "explicitAgent": explicit,
             "agentKey": task.snapshot.agent_key,
             "reused": reused,

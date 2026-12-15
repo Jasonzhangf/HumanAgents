@@ -1,0 +1,10 @@
+{
+  "graph": "s11-projection",
+  "labels": {
+    "validate_board_projection_scope": "校验 Board 与 Project Center 读模型投影范围与筛选器",
+    "evaluate_board_projection": "按状态与栏位映射表计算任务看板分组与计数投影",
+    "project_board_and_prepare_bug_view": "聚合运行态任务与 Bug 账本切片并准备问题视图输入",
+    "validate_bug_view_inputs": "校验 Bug 视图投影范围、归档过滤与自动派发门槛输入",
+    "evaluate_bug_view_projection": "按 Bug FSM 与权限操作表投影可执行动作与视图条目"
+  }
+}

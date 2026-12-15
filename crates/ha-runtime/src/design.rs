@@ -11,10 +11,13 @@ use ha_operators::design_op::{
     is_round_unanimously_approved, normalize_round_budget, parse_design_review_output,
     select_round_author_index, validate_and_normalize_participants,
 };
+use ha_operators::task_ops::task_create_op;
 use ha_operators::tool_ops::build_line_diff;
+use ha_store::write_file_atomic;
 use ha_types::{
-    DesignCreateInput, DesignHumanMessage, DesignParticipant, DesignReviewEntry, DesignRound,
-    DesignRoundStatus, DesignSession, DesignSessionStatus, DesignVerdict,
+    BugArchiveRef, DesignCreateInput, DesignHumanMessage, DesignParticipant, DesignReviewEntry,
+    DesignRound, DesignRoundStatus, DesignSession, DesignSessionRef, DesignSessionStatus,
+    DesignVerdict, ProjectScopeId,
 };
 use std::path::{Path, PathBuf};
 
@@ -41,14 +44,27 @@ fn sanitize_design_id(design_id: &str) -> Result<&str, KernelError> {
     Ok(trimmed)
 }
 
+fn design_session_ref(session: &DesignSession) -> Result<DesignSessionRef, KernelError> {
+    let project = ProjectScopeId::parse(&session.project_id).map_err(KernelError::Invalid)?;
+    DesignSessionRef::new(&session.design_id, project).map_err(KernelError::Invalid)
+}
+
 fn design_session_path(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
     let clean = sanitize_design_id(design_id)?;
     Ok(designs_dir(data_root).join(format!("{clean}.json")))
 }
 
+fn design_session_path_by_ref(data_root: &Path, session_ref: &DesignSessionRef) -> PathBuf {
+    designs_dir(data_root).join(format!("{session_ref}.json"))
+}
+
 fn design_workspace_dir(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
     let clean = sanitize_design_id(design_id)?;
     Ok(designs_dir(data_root).join(clean))
+}
+
+fn design_workspace_dir_by_ref(data_root: &Path, session_ref: &DesignSessionRef) -> PathBuf {
+    designs_dir(data_root).join(session_ref.as_str())
 }
 
 fn design_shared_doc_path(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
@@ -70,8 +86,12 @@ fn design_final_doc_path(data_root: &Path, design_id: &str) -> Result<PathBuf, K
     Ok(designs_dir(data_root).join(format!("{clean}-final.md")))
 }
 
-fn design_changelog_path(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
-    Ok(design_workspace_dir(data_root, design_id)?.join("changelog.md"))
+fn design_final_doc_path_by_ref(data_root: &Path, session_ref: &DesignSessionRef) -> PathBuf {
+    designs_dir(data_root).join(format!("{session_ref}-final.md"))
+}
+
+fn design_changelog_path_by_ref(data_root: &Path, session_ref: &DesignSessionRef) -> PathBuf {
+    design_workspace_dir_by_ref(data_root, session_ref).join("changelog.md")
 }
 
 fn save_design_session_to_disk(data_root: &Path, session: &DesignSession) -> Result<(), KernelError> {
@@ -81,16 +101,27 @@ fn save_design_session_to_disk(data_root: &Path, session: &DesignSession) -> Res
     write_file_atomic(&path, &body).map_err(|e| KernelError::Invalid(format!("write design: {e}")))
 }
 
-fn save_final_design_deliverable(
+fn save_design_session_to_disk_by_ref(
     data_root: &Path,
+    session_ref: &DesignSessionRef,
+    session: &DesignSession,
+) -> Result<(), KernelError> {
+    let path = design_session_path_by_ref(data_root, session_ref);
+    let body = serde_json::to_string_pretty(session)
+        .map_err(|e| KernelError::Invalid(format!("serialize design session: {e}")))?;
+    write_file_atomic(&path, &body).map_err(|e| KernelError::Invalid(format!("write design: {e}")))
+}
+
+fn save_final_design_deliverable_by_ref(
+    data_root: &Path,
+    session_ref: &DesignSessionRef,
     session: &DesignSession,
     final_body: &str,
 ) -> Result<String, KernelError> {
     let changelog = build_human_readable_changelog(session);
-    if let Ok(cl_path) = design_changelog_path(data_root, &session.design_id) {
-        let _ = write_file_atomic(&cl_path, &changelog);
-    }
-    let path = design_final_doc_path(data_root, &session.design_id)?;
+    let cl_path = design_changelog_path_by_ref(data_root, session_ref);
+    let _ = write_file_atomic(&cl_path, &changelog);
+    let path = design_final_doc_path_by_ref(data_root, session_ref);
     let mut doc = String::new();
     doc.push_str(&changelog);
     doc.push_str("\n---\n\n");
@@ -258,15 +289,22 @@ impl KernelRuntime {
             .map_err(|e| KernelError::Invalid(format!("解析 Design 会话失败: {e}")))
     }
 
-    pub(crate) fn persist_and_broadcast_design(&self, session: &DesignSession, event_type: &str) {
-        if let Err(err) = save_design_session_to_disk(&self.config.data_root, session) {
-            eprintln!("[design] failed to persist {}: {err}", session.design_id);
+    pub(crate) fn persist_and_broadcast_design(
+        &self,
+        session_ref: &DesignSessionRef,
+        session: &DesignSession,
+        event_type: &str,
+    ) {
+        if let Err(err) =
+            save_design_session_to_disk_by_ref(&self.config.data_root, session_ref, session)
+        {
+            eprintln!("[design] failed to persist {session_ref}: {err}");
         }
         self.broadcast_update(
             event_type,
             json!({
-                "designId": session.design_id,
-                "projectId": session.project_id,
+                "designId": session_ref,
+                "projectId": session_ref.project(),
                 "status": session.status,
                 "currentRound": session.current_round,
                 "roundBudget": session.round_budget,
@@ -274,6 +312,18 @@ impl KernelRuntime {
                 "updatedAt": session.updated_at,
             }),
         );
+    }
+
+    fn persist_and_broadcast_design_session(&self, session: &DesignSession, event_type: &str) {
+        match design_session_ref(session) {
+            Ok(session_ref) => self.persist_and_broadcast_design(&session_ref, session, event_type),
+            Err(err) => {
+                eprintln!(
+                    "[design] invalid session ref for {} ({}): {err}",
+                    session.design_id, session.project_id
+                );
+            }
+        }
     }
 
     pub fn create_design_session(
@@ -478,7 +528,7 @@ impl KernelRuntime {
         session.status_message = Some(
             "成员与模型配置已更新，下次继续讨论将立即按新模型推进。".to_string(),
         );
-        self.persist_and_broadcast_design(&session, "design.updated");
+        self.persist_and_broadcast_design_session(&session, "design.updated");
         Ok(session)
     }
 
@@ -500,7 +550,7 @@ impl KernelRuntime {
             created_at: now.clone(),
         });
         session.updated_at = now;
-        self.persist_and_broadcast_design(&session, "design.updated");
+        self.persist_and_broadcast_design_session(&session, "design.updated");
         Ok(session)
     }
 
@@ -609,8 +659,13 @@ impl KernelRuntime {
             })
             .ok_or_else(|| KernelError::Invalid("当前尚无已生成的设计方案草稿，无法定稿。".to_string()))?;
 
-        let final_path =
-            save_final_design_deliverable(&self.config.data_root, &session, &latest_draft)?;
+        let session_ref = design_session_ref(&session)?;
+        let final_path = save_final_design_deliverable_by_ref(
+            &self.config.data_root,
+            &session_ref,
+            &session,
+            &latest_draft,
+        )?;
         session.final_design_markdown = Some(latest_draft);
         session.final_design_path = Some(final_path);
         if session.status != DesignSessionStatus::Approved {
@@ -625,7 +680,7 @@ impl KernelRuntime {
         session.active_task_id = None;
         session.status_message = Some("已人工确认定稿并生成会签变更单与最终设计文档。".to_string());
         session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.persist_and_broadcast_design(&session, "design.approved");
+        self.persist_and_broadcast_design(&session_ref, &session, "design.approved");
         if session.delivered_bug_id.is_some() {
             let sync_kind = session
                 .delivered_bug_kind
@@ -664,28 +719,33 @@ impl KernelRuntime {
             })
             .ok_or_else(|| KernelError::Invalid("尚无设计方案内容可交付。".to_string()))?;
 
+        let session_ref = design_session_ref(&session)?;
         if session.final_design_path.is_none() {
-            let saved = save_final_design_deliverable(&self.config.data_root, &session, &final_md)?;
+            let saved = save_final_design_deliverable_by_ref(
+                &self.config.data_root,
+                &session_ref,
+                &session,
+                &final_md,
+            )?;
             session.final_design_path = Some(saved);
         }
         let doc_path = session.final_design_path.clone().unwrap_or_default();
         let ticket_title = format!("[Design 交付] {}", session.title);
         let excerpt: String = final_md.chars().take(1800).collect();
         let ticket_desc = format!(
-            "来自多模型协同设计会话 `{}`（共 {} 轮，{} 位模型成员）。\n\
+            "来自多模型协同设计会话 `{session_ref}`（共 {} 轮，{} 位模型成员）。\n\
              最终会签设计文档与变更单路径：{}\n\n\
              ## 原始目标\n{}\n\n\
              ## 最终设计案摘要\n{}",
-            session.design_id,
             session.rounds.len(),
             session.participants.len(),
             doc_path,
             session.goal,
             excerpt
         );
-        let target_explicit = ha_types::default_explicit_agent_for_project(&session.project_id);
+        let target_explicit = ha_types::default_explicit_agent_for_project(session_ref.project().as_str());
         let ticket = self.create_structured_ticket(
-            &session.project_id,
+            session_ref.project().as_str(),
             "feature",
             &ticket_title,
             &ticket_desc,
@@ -695,7 +755,7 @@ impl KernelRuntime {
         )?;
         session.delivered_ticket_id = Some(ticket.ticket_id.clone());
         session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.persist_and_broadcast_design(&session, "design.updated");
+        self.persist_and_broadcast_design(&session_ref, &session, "design.updated");
         Ok(json!({
             "ok": true,
             "design": session,
@@ -744,7 +804,13 @@ impl KernelRuntime {
             })
             .ok_or_else(|| KernelError::Invalid("尚无设计方案内容可转化为 Bug / Feature 需求。".to_string()))?;
 
-        let saved = save_final_design_deliverable(&self.config.data_root, &session, &final_md)?;
+        let session_ref = design_session_ref(&session)?;
+        let saved = save_final_design_deliverable_by_ref(
+            &self.config.data_root,
+            &session_ref,
+            &session,
+            &final_md,
+        )?;
         session.final_design_path = Some(saved.clone());
         session.final_design_markdown = Some(final_md.clone());
         let doc_path = saved;
@@ -765,11 +831,10 @@ impl KernelRuntime {
             ""
         };
         let bug_desc = format!(
-            "来自多模型群聊会审 `{}`（共 {} 轮，{} 位模型成员）。\n\
+            "来自多模型群聊会审 `{session_ref}`（共 {} 轮，{} 位模型成员）。\n\
              引用设计文档：{}\n\n\
              ## 原始目标\n{}\n\n\
              ## 最终方案摘要\n{}{}",
-            session.design_id,
             session.rounds.len(),
             session.participants.len(),
             doc_path,
@@ -778,49 +843,48 @@ impl KernelRuntime {
             suffix
         );
         if let Some(existing_bug_id) = session.delivered_bug_id.clone() {
-            if self.get_bug(&existing_bug_id).is_some() {
-                let version_note = format!(
-                    "设计方案 `{}` 已修订至第 {} 轮新版本，关联文档已同步更新：{}",
-                    session.design_id,
-                    session.rounds.len(),
-                    doc_path
-                );
-                let updated_bug = self.update_bug_spec(
-                    &existing_bug_id,
-                    Some(&bug_title),
-                    Some(&bug_desc),
-                    Some(&version_note),
-                    Some(&doc_path),
-                    "design-council",
-                )?;
-                let explicit_key = ha_types::default_explicit_agent_for_project(&session.project_id);
-                let _ = self.send_agent_comm(
-                    "design-council",
-                    &explicit_key,
-                    "关联设计方案已更新版本",
-                    &format!(
-                        "需求 {} 关联的设计方案 `{}` 已更新至第 {} 轮新版本，最新文档路径：{}。若已有在途开发任务，请按最新设计同步调整。",
-                        existing_bug_id,
-                        session.design_id,
+            if let Ok(bug_ref) = BugArchiveRef::new(&existing_bug_id, session_ref.project().clone()) {
+                if self.get_bug_by_ref(&bug_ref).is_some() {
+                    let version_note = format!(
+                        "设计方案 `{session_ref}` 已修订至第 {} 轮新版本，关联文档已同步更新：{}",
                         session.rounds.len(),
                         doc_path
-                    ),
-                );
-                session.updated_at = chrono::Utc::now().to_rfc3339();
-                self.persist_and_broadcast_design(&session, "design.updated");
-                return Ok(json!({
-                    "ok": true,
-                    "updated": true,
-                    "design": session,
-                    "bug": updated_bug,
-                    "docPath": doc_path,
-                }));
+                    );
+                    let updated_bug = self.update_bug_spec_by_ref(
+                        &bug_ref,
+                        Some(&bug_title),
+                        Some(&bug_desc),
+                        Some(&version_note),
+                        Some(&doc_path),
+                        "design-council",
+                    )?;
+                    let explicit_key = ha_types::default_explicit_agent_for_project(session_ref.project().as_str());
+                    let _ = self.send_agent_comm(
+                        "design-council",
+                        &explicit_key,
+                        "关联设计方案已更新版本",
+                        &format!(
+                            "需求 {bug_ref} 关联的设计方案 `{session_ref}` 已更新至第 {} 轮新版本，最新文档路径：{}。若已有在途开发任务，请按最新设计同步调整。",
+                            session.rounds.len(),
+                            doc_path
+                        ),
+                    );
+                    session.updated_at = chrono::Utc::now().to_rfc3339();
+                    self.persist_and_broadcast_design(&session_ref, &session, "design.updated");
+                    return Ok(json!({
+                        "ok": true,
+                        "updated": true,
+                        "design": session,
+                        "bug": updated_bug,
+                        "docPath": doc_path,
+                    }));
+                }
             }
         }
         let tags = vec![
             "design-deliverable".to_string(),
             kind_label.to_string(),
-            session.design_id.clone(),
+            session_ref.to_string(),
         ];
         let evidence = if doc_path.trim().is_empty() {
             Vec::new()
@@ -828,7 +892,7 @@ impl KernelRuntime {
             vec![doc_path.clone()]
         };
         let bug = self.create_bug(
-            Some(&session.project_id),
+            Some(session_ref.project().as_str()),
             kind,
             &bug_title,
             &bug_desc,
@@ -841,7 +905,7 @@ impl KernelRuntime {
         session.delivered_bug_id = Some(bug.bug_id.clone());
         session.delivered_bug_kind = Some(kind_label.to_string());
         session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.persist_and_broadcast_design(&session, "design.updated");
+        self.persist_and_broadcast_design(&session_ref, &session, "design.updated");
         Ok(json!({
             "ok": true,
             "updated": false,
@@ -1053,7 +1117,7 @@ impl KernelRuntime {
                 }
             }
             live.updated_at = chrono::Utc::now().to_rfc3339();
-            self.persist_and_broadcast_design(&live, "design.updated");
+            self.persist_and_broadcast_design_session(&live, "design.updated");
         }
 
         // Execute directly through the MAIN KernelRuntime `run_task` engine!
@@ -1214,7 +1278,7 @@ impl KernelRuntime {
                     r.reviews = preserved_reviews.clone();
                 }
                 session.updated_at = now.clone();
-                self.persist_and_broadcast_design(&session, "design.updated");
+                self.persist_and_broadcast_design_session(&session, "design.updated");
                 (
                     er.revision_summary.unwrap_or(er.draft_markdown),
                     er.diff_path,
@@ -1250,7 +1314,7 @@ impl KernelRuntime {
                     round_num, author.name, author.model
                 ));
                 session.updated_at = now;
-                self.persist_and_broadcast_design(&session, "design.updated");
+                self.persist_and_broadcast_design_session(&session, "design.updated");
 
                 let (sys_prompt, user_prompt) = build_author_prompts(&session, round_num, &author);
                 let author_res = self
@@ -1324,7 +1388,7 @@ impl KernelRuntime {
                         }
                         sess_after_author.active_task_id = None;
                         sess_after_author.updated_at = chrono::Utc::now().to_rfc3339();
-                        self.persist_and_broadcast_design(&sess_after_author, "design.updated");
+                        self.persist_and_broadcast_design_session(&sess_after_author, "design.updated");
                         (author_reply.trim().to_string(), diff_path_str, diff_preview)
                     }
                     Err(err_msg) => {
@@ -1398,7 +1462,7 @@ impl KernelRuntime {
                     reviewers.len()
                 ));
                 sess_before.updated_at = chrono::Utc::now().to_rfc3339();
-                self.persist_and_broadcast_design(&sess_before, "design.updated");
+                self.persist_and_broadcast_design_session(&sess_before, "design.updated");
 
                 let (r_sys, mut r_usr) = build_reviewer_prompts(
                     &sess_before,
@@ -1469,7 +1533,7 @@ impl KernelRuntime {
                                 r.reviews = reviews.clone();
                             }
                             live_sess.updated_at = created_at;
-                            self.persist_and_broadcast_design(&live_sess, "design.updated");
+                            self.persist_and_broadcast_design_session(&live_sess, "design.updated");
                         }
                     }
                     Err(err_msg) => {
@@ -1562,9 +1626,15 @@ impl KernelRuntime {
                     .ok()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(round_summary);
-                let final_path =
-                    save_final_design_deliverable(&self.config.data_root, &session, &final_doc_body)
-                        .ok();
+                let final_path = design_session_ref(&session).ok().and_then(|sref| {
+                    save_final_design_deliverable_by_ref(
+                        &self.config.data_root,
+                        &sref,
+                        &session,
+                        &final_doc_body,
+                    )
+                    .ok()
+                });
                 session.final_design_markdown = Some(final_doc_body);
                 session.final_design_path = final_path;
                 let msg = format!(
@@ -1613,7 +1683,7 @@ impl KernelRuntime {
                     round_num, next_author.name, next_author.model, next_round
                 ));
                 session.updated_at = now_done;
-                self.persist_and_broadcast_design(&session, "design.updated");
+                self.persist_and_broadcast_design_session(&session, "design.updated");
             }
         }
     }

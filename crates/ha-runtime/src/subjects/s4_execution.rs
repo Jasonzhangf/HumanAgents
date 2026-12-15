@@ -187,7 +187,7 @@ pub async fn mutate_task_via_chip(
         },
     )?;
 
-    let tid = admitted.task.task_id();
+    let task_ref = &admitted.task;
     match admitted.mode {
         TaskMutationMode::QueueFollowup => {
             let dir_text = admitted
@@ -214,7 +214,7 @@ pub async fn mutate_task_via_chip(
                     "updated": true,
                     "deduped": true,
                     "deliveryMode": "queue",
-                    "queuedAfterTaskId": tid,
+                    "queuedAfterTaskId": task_ref,
                     "taskId": dup_id,
                     "editableInQueue": true,
                 }));
@@ -234,7 +234,7 @@ pub async fn mutate_task_via_chip(
                         workspace_cwd: snap.workspace_cwd,
                         subagent_role: snap.subagent_role,
                         task_kind: snap.task_kind,
-                        depends_on: vec![tid.to_string()],
+                        depends_on: vec![task_ref.to_string()],
                         write_scope: snap.write_scope,
                         ..Default::default()
                     },
@@ -245,7 +245,7 @@ pub async fn mutate_task_via_chip(
             Ok(json!({
                 "updated": true,
                 "deliveryMode": "queue",
-                "queuedAfterTaskId": tid,
+                "queuedAfterTaskId": task_ref,
                 "taskId": created.snapshot.task_id,
                 "editableInQueue": true,
             }))
@@ -256,24 +256,24 @@ pub async fn mutate_task_via_chip(
                 .as_deref()
                 .ok_or_else(|| "missing aligned directive for steer".to_string())?;
             let steered = rt
-                .steer_task(tid, dir_text, Vec::new())
+                .steer_task(task_ref, dir_text, Vec::new())
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({
                 "updated": true,
                 "steered": true,
                 "deliveryMode": "steer",
-                "taskId": tid,
+                "taskId": task_ref,
                 "task": steered,
             }))
         }
         TaskMutationMode::PatchInPlace => {
             if admitted.unarchive_before_patch {
-                rt.set_task_archived(tid, false)
+                rt.set_task_archived(task_ref, false)
                     .map_err(|e| e.to_string())?;
             }
             if admitted.reopen_before_patch {
-                rt.reopen_task_by_actor(tid, caller_agent_key)
+                rt.reopen_task_by_actor(task_ref, caller_agent_key)
                     .map_err(|e| e.to_string())?;
             }
             let mut upd = BTreeMap::new();
@@ -289,12 +289,12 @@ pub async fn mutate_task_via_chip(
             if let Some(ref s) = admitted.patch_stage {
                 upd.insert("stage".into(), Value::String(s.clone()));
             }
-            rt.persist_task_update(tid, upd)
+            rt.persist_task_update(task_ref, upd)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
                 "updated": true,
                 "editedInQueue": admitted.edited_in_queue,
-                "taskId": tid,
+                "taskId": task_ref,
             }))
         }
     }

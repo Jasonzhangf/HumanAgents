@@ -15,14 +15,13 @@ use ha_operators::project_center_op::{
     evaluate_graph_critical_node_weight, evaluate_graph_edge_visual_kind,
     evaluate_graph_local_dep_status, evaluate_graph_socket_state,
     evaluate_graph_tree_global_status, evaluate_member_business_status,
-    evaluate_member_runtime_status, evaluate_project_center_board_column,
-    evaluate_project_goal_stage, evaluate_task_needs_attention, resolve_graph_semantic_role,
-    task_awaits_review, task_has_ever_run, GraphCriticalEdgeInput, GraphCriticalNodeInput,
-    GraphEdgeVisualFacts, GraphLocalDepStatusFacts, GraphSocketStateFacts,
-    GraphTreeGlobalStatusFacts, MemberBusinessStatus, MemberBusinessStatusFacts,
-    MemberRuntimeStatus, MemberRuntimeStatusFacts, ProjectCenterBoardColumn,
-    ProjectCenterBoardColumnFacts, ProjectGoalStageFacts, TaskNeedsAttentionFacts,
-    TaskNeedsAttentionKind,
+    evaluate_member_runtime_status, evaluate_project_goal_stage,
+    evaluate_task_needs_attention, resolve_graph_semantic_role, task_has_ever_run,
+    GraphCriticalEdgeInput, GraphCriticalNodeInput, GraphEdgeVisualFacts,
+    GraphLocalDepStatusFacts, GraphSocketStateFacts, GraphTreeGlobalStatusFacts,
+    MemberBusinessStatus, MemberBusinessStatusFacts, MemberRuntimeStatus,
+    MemberRuntimeStatusFacts, ProjectCenterBoardColumn, ProjectGoalStageFacts,
+    TaskNeedsAttentionFacts, TaskNeedsAttentionKind,
 };
 use ha_types::{ApprovalKind, DesignSessionStatus, SubagentRole};
 use std::collections::hash_map::DefaultHasher;
@@ -482,6 +481,7 @@ impl KernelRuntime {
 
         {
             let guard = self
+                .projection_caches
                 .deliverable_cache
                 .read()
                 .unwrap_or_else(|e| e.into_inner());
@@ -545,6 +545,7 @@ impl KernelRuntime {
         let full_content_available = real_report_exists || deliverable_content.is_some();
         {
             let mut guard = self
+                .projection_caches
                 .deliverable_cache
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
@@ -629,25 +630,30 @@ impl KernelRuntime {
         } else {
             pid
         };
-        let root_filter = opts.root_task_id.map(str::trim).filter(|s| !s.is_empty());
-        let viewer_agent_key = opts.viewer_agent_key;
-        let section_key = opts
-            .section
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| match s.to_ascii_lowercase().as_str() {
-                "overview" => "overview",
-                "board" => "board",
-                "members" => "members",
-                "graph" => "graph",
-                _ => "all",
-            })
-            .unwrap_or("all");
-        let need_overview = matches!(section_key, "all" | "overview");
-        let need_board = matches!(section_key, "all" | "board");
-        let need_members = matches!(section_key, "all" | "members");
-        let need_graph = matches!(section_key, "all" | "graph");
-        let tasks_version = self.tasks_version();
+        let admitted = crate::subjects::s11_projection::admit_board_projection(
+            crate::subjects::s11_projection::build_board_projection_request(
+                self,
+                ha_types::BoardProjectionMode::ProjectCenter,
+                opts.viewer_agent_key.unwrap_or(""),
+                Some(pid),
+                Some(&opts),
+                false,
+                boot_check,
+            ),
+        )
+        .expect("ProjectCenter projection admission must succeed");
+        let root_filter = admitted.root_task_id.as_deref();
+        let section_key = admitted.section.as_str();
+        let need_overview = admitted.need_overview;
+        let need_board = admitted.need_board;
+        let need_members = admitted.need_members;
+        let need_graph = admitted.need_graph;
+        let tasks_version = admitted.tasks_version;
+        let s11_facts_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
+            .projected_tasks
+            .iter()
+            .map(|f| (f.task_id.as_str(), f))
+            .collect();
         let unfinished = |stage: Option<TaskStage>, status: TaskStatus| {
             stage != Some(TaskStage::Closed) && !status.is_terminal()
         };
@@ -939,13 +945,16 @@ impl KernelRuntime {
             }
 
             let is_closed = s.stage == Some(TaskStage::Closed);
-            let awaits_review = task_awaits_review(s, has_live_reviewer_child);
-            let board_col = evaluate_project_center_board_column(ProjectCenterBoardColumnFacts {
-                is_closed,
-                status: s.status,
-                awaits_review,
-            })
-            .expect("PROJECT_CENTER_BOARD_COLUMN_TABLE covers every task state");
+            let s11_fact = s11_facts_by_id.get(tid);
+            let awaits_review = s11_fact.is_some_and(|f| f.awaits_review);
+            let board_col = s11_fact
+                .map(|f| match f.center_column {
+                    ha_types::ProjectedCenterColumnKind::Pending => ProjectCenterBoardColumn::Pending,
+                    ha_types::ProjectedCenterColumnKind::InProgress => ProjectCenterBoardColumn::InProgress,
+                    ha_types::ProjectedCenterColumnKind::PendingReview => ProjectCenterBoardColumn::PendingReview,
+                    ha_types::ProjectedCenterColumnKind::Done => ProjectCenterBoardColumn::Done,
+                })
+                .unwrap_or(ProjectCenterBoardColumn::Pending);
             let business_status = evaluate_member_business_status(MemberBusinessStatusFacts {
                 has_task: true,
                 is_closed,
@@ -1419,8 +1428,8 @@ impl KernelRuntime {
                 .take(12)
                 .map(|root| build_goal_card(root, true))
                 .collect();
-            let history_limit = opts.history_limit.unwrap_or(12).min(200);
-            let history_offset = opts.history_offset;
+            let history_limit = admitted.history_limit;
+            let history_offset = admitted.history_offset;
             let historical_total = historical_roots.len();
             let historical_goals: Vec<Value> = historical_roots
                 .iter()
@@ -1460,7 +1469,7 @@ impl KernelRuntime {
                     .then_with(|| a.snapshot.task_id.cmp(&b.snapshot.task_id))
             });
             let deliverables_total = deliverable_candidates.len();
-            let deliverables_limit = opts.deliverables_limit.unwrap_or(12).min(100);
+            let deliverables_limit = admitted.deliverables_limit;
             let recent_deliverables: Vec<Value> = deliverable_candidates
                 .into_iter()
                 .take(deliverables_limit)
@@ -1574,10 +1583,7 @@ impl KernelRuntime {
                 )
             };
 
-            let viewer = viewer_agent_key
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&default_explicit);
+            let viewer = admitted.viewer_agent_key.as_str();
 
             let build_board_item = |pt: &ProjectedTask,
                                     terminal_outcome: Option<&'static str>,
@@ -1729,8 +1735,8 @@ impl KernelRuntime {
                 b_ts.cmp(a_ts)
                     .then_with(|| a.snapshot.task_id.cmp(&b.snapshot.task_id))
             });
-            let done_offset = opts.done_offset;
-            let done_limit = opts.done_limit.map(|v| v.min(500)).unwrap_or(usize::MAX);
+            let done_offset = admitted.done_offset;
+            let done_limit = admitted.done_limit;
             let col_done: Vec<Value> = done_candidates
                 .into_iter()
                 .skip(done_offset)

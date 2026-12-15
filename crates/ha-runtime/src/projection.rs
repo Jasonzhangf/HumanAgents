@@ -208,7 +208,7 @@ impl KernelRuntime {
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
-        self.event_tx.subscribe()
+        self.relay_handles.event_tx.subscribe()
     }
 
     pub fn broadcast_update(&self, kind: &str, payload: Value) {
@@ -219,7 +219,10 @@ impl KernelRuntime {
         if ha_config::should_event_bump_tasks_version(kind) {
             self.bump_tasks_version();
         }
-        let _ = self.event_tx.send(json!({ "kind": kind, "data": payload }));
+        let _ = self
+            .relay_handles
+            .event_tx
+            .send(json!({ "kind": kind, "data": payload }));
     }
 
     /// Single Authoritative In-Memory Execution Truth (唯一内存态运行状态出口):
@@ -1039,17 +1042,30 @@ impl KernelRuntime {
         status
     }
     pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
-        let vis = ha_operators::fsm::lookup_scope_visibility(ConsoleAgentRole::from_agent_key(
-            caller_agent_key,
-        ));
-        let caller_proj_id = ha_types::project_id_from_agent_key(caller_agent_key);
-        let scoped_project_id = if vis.can_query_foreign_project_scope {
-            project_id
-        } else if !caller_proj_id.is_empty() {
-            Some(caller_proj_id)
+        let effective_caller = if caller_agent_key.trim().is_empty() {
+            DEFAULT_CEO_AGENT_KEY
         } else {
-            project_id
+            caller_agent_key.trim()
         };
+        let admitted = crate::subjects::s11_projection::admit_board_projection(
+            crate::subjects::s11_projection::build_board_projection_request(
+                self,
+                ha_types::BoardProjectionMode::ScopeStatus,
+                effective_caller,
+                project_id,
+                None,
+                false,
+                false,
+            ),
+        )
+        .expect("ScopeStatus projection admission must succeed for non-empty caller");
+        let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
+        let caller_proj_id = ha_types::project_id_from_agent_key(admitted.scope.caller_agent_key());
+        let s11_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
+            .projected_tasks
+            .iter()
+            .map(|f| (f.task_id.as_str(), f))
+            .collect();
         let tasks = self.list_tasks(scoped_project_id);
         let (global_busy, active_snapshot, proj_meta, workspaces_snapshot) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -1065,7 +1081,13 @@ impl KernelRuntime {
         };
         let project_busy = tasks
             .iter()
-            .filter(|t| t.runtime_status == AgentRuntimeStatus::Busy)
+            .filter(|t| {
+                s11_by_id
+                    .get(t.snapshot.task_id.as_str())
+                    .map(|f| f.runtime_status)
+                    .unwrap_or(t.runtime_status)
+                    == AgentRuntimeStatus::Busy
+            })
             .count();
         let global_max = self.effective_max_concurrency().max(2);
         let global_free = global_max.saturating_sub(global_busy);
@@ -1073,7 +1095,11 @@ impl KernelRuntime {
         let (mut running_count, mut queued_count, mut created_count, mut blocked_count, mut succeeded_count, mut stopped_count, mut failed_count) =
             (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         for t in &tasks {
-            match t.snapshot.status {
+            let eff_status = s11_by_id
+                .get(t.snapshot.task_id.as_str())
+                .map(|f| f.effective_status)
+                .unwrap_or(t.snapshot.status);
+            match eff_status {
                 TaskStatus::Running => running_count += 1,
                 TaskStatus::Queued => queued_count += 1,
                 TaskStatus::Created => created_count += 1,
@@ -1113,6 +1139,9 @@ impl KernelRuntime {
             .take(30)
             .map(|t| {
                 let s = &t.snapshot;
+                let s11 = s11_by_id.get(s.task_id.as_str());
+                let eff_status = s11.map(|f| f.effective_status).unwrap_or(s.status);
+                let rt_status = s11.map(|f| f.runtime_status).unwrap_or(t.runtime_status);
                 let brief: String = s
                     .checkpoint
                     .as_ref()
@@ -1125,9 +1154,9 @@ impl KernelRuntime {
                 json!({
                     "taskId": s.task_id,
                     "title": s.title,
-                    "status": s.status,
+                    "status": eff_status,
                     "semanticStage": t.semantic_stage,
-                    "runtimeStatus": t.runtime_status,
+                    "runtimeStatus": rt_status,
                     "agentKey": s.agent_key,
                     "projectId": s.project_id,
                     "currentOwner": s.current_owner,
@@ -1150,7 +1179,7 @@ impl KernelRuntime {
                     .projects
                     .iter()
                     .filter(|p| {
-                        vis.can_see_foreign_projects
+                        admitted.can_see_foreign_projects
                             || (!caller_proj_id.is_empty() && caller_proj_id == p.id)
                     })
                     .map(|p| {
@@ -1174,7 +1203,7 @@ impl KernelRuntime {
                         }
                     })
                     .collect();
-                if !vis.can_see_foreign_projects && projs.is_empty() {
+                if !admitted.can_see_foreign_projects && projs.is_empty() {
                     return None;
                 }
                 Some(json!({
@@ -1188,18 +1217,26 @@ impl KernelRuntime {
         let downstream_runtimes: Vec<Value> = tasks
             .iter()
             .filter(|t| {
+                let eff_status = s11_by_id
+                    .get(t.snapshot.task_id.as_str())
+                    .map(|f| f.effective_status)
+                    .unwrap_or(t.snapshot.status);
                 matches!(
-                    t.snapshot.status,
+                    eff_status,
                     TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created | TaskStatus::Waiting
                 )
             })
             .take(16)
             .map(|t| {
                 let s = &t.snapshot;
+                let eff_status = s11_by_id
+                    .get(s.task_id.as_str())
+                    .map(|f| f.effective_status)
+                    .unwrap_or(s.status);
                 json!({
                     "taskId": s.task_id,
                     "title": s.title,
-                    "status": s.status,
+                    "status": eff_status,
                     "agentKey": s.agent_key,
                     "subagentRole": s.subagent_role,
                     "writeScope": s.write_scope,
@@ -1207,12 +1244,12 @@ impl KernelRuntime {
                     "dependencyRequirements": s.dependency_requirements,
                     "deliveryEventId": s.checkpoint.as_ref().map(|checkpoint| checkpoint.checkpoint_id.as_str()),
                     "deliveryVersion": s.delivery_version,
-                    "editableInQueue": matches!(s.status, TaskStatus::Queued | TaskStatus::Created),
+                    "editableInQueue": matches!(eff_status, TaskStatus::Queued | TaskStatus::Created),
                 })
             })
             .collect();
         json!({
-            "scope": project_id.unwrap_or("global"),
+            "scope": scoped_project_id.unwrap_or("global"),
             "callerAgentKey": caller_agent_key,
             "project": proj_meta,
             "workspaces": workspaces_summary,
@@ -1261,16 +1298,39 @@ impl KernelRuntime {
         project_id: Option<&str>,
         include_tickets: bool,
     ) -> Value {
-        let scope = self.scope_status(caller_agent_key, project_id);
-        let tasks = self.list_tasks(project_id);
-        let tickets: Vec<Value> = if include_tickets {
-            let raw_tickets = self.list_structured_tickets(project_id);
+        let effective_caller = if caller_agent_key.trim().is_empty() {
+            DEFAULT_CEO_AGENT_KEY
+        } else {
+            caller_agent_key.trim()
+        };
+        let admitted = crate::subjects::s11_projection::admit_board_projection(
+            crate::subjects::s11_projection::build_board_projection_request(
+                self,
+                ha_types::BoardProjectionMode::UnifiedStateSnapshot,
+                effective_caller,
+                project_id,
+                None,
+                include_tickets,
+                false,
+            ),
+        )
+        .expect("UnifiedStateSnapshot projection admission must succeed");
+        let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
+        let s11_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
+            .projected_tasks
+            .iter()
+            .map(|f| (f.task_id.as_str(), f))
+            .collect();
+        let scope = self.scope_status(caller_agent_key, scoped_project_id);
+        let tasks = self.list_tasks(scoped_project_id);
+        let tickets: Vec<Value> = if admitted.include_tickets {
+            let raw_tickets = self.list_structured_tickets(scoped_project_id);
             let live_task_ids: HashSet<String> = tasks
                 .iter()
                 .filter(|t| {
-                    !t.snapshot.archived
-                        && t.snapshot.stage != Some(TaskStage::Closed)
-                        && t.snapshot.status.is_in_flight()
+                    s11_by_id
+                        .get(t.snapshot.task_id.as_str())
+                        .is_some_and(|f| f.is_in_flight)
                 })
                 .map(|t| t.snapshot.task_id.clone())
                 .collect();
@@ -1283,17 +1343,25 @@ impl KernelRuntime {
         };
         let approvals = self.list_pending_approvals_for_agent(Some(caller_agent_key));
         let mut lanes = serde_json::Map::new();
-        let lane = |target_lane: ha_operators::fsm::BoardLane| -> Vec<Value> {
+        let lane = |target_lane: ha_types::ProjectedBoardLaneKind| -> Vec<Value> {
             tasks
                 .iter()
-                .filter(|t| t.board_lane == target_lane)
+                .filter(|t| {
+                    s11_by_id
+                        .get(t.snapshot.task_id.as_str())
+                        .is_some_and(|f| f.board_lane == target_lane)
+                })
                 .map(|t| {
+                    let board_lane = s11_by_id
+                        .get(t.snapshot.task_id.as_str())
+                        .map(|f| f.board_lane)
+                        .unwrap_or(target_lane);
                     json!({
                         "taskId": t.snapshot.task_id,
                         "ticketId": t.snapshot.ticket_id,
                         "title": t.snapshot.title,
                         "status": t.snapshot.status,
-                        "boardLane": t.board_lane,
+                        "boardLane": board_lane,
                         "semanticStage": t.semantic_stage,
                         "agentKey": t.snapshot.agent_key,
                         "currentOwner": t.snapshot.current_owner,
@@ -1304,13 +1372,19 @@ impl KernelRuntime {
                 })
                 .collect()
         };
-        lanes.insert("running".into(), json!(lane(ha_operators::fsm::BoardLane::Running)));
-        lanes.insert("waiting".into(), json!(lane(ha_operators::fsm::BoardLane::Waiting)));
-        lanes.insert("readyForReview".into(), json!(lane(ha_operators::fsm::BoardLane::ReadyForReview)));
-        lanes.insert("completedRecent".into(), json!(lane(ha_operators::fsm::BoardLane::Completed).into_iter().take(12).collect::<Vec<_>>()));
+        lanes.insert("running".into(), json!(lane(ha_types::ProjectedBoardLaneKind::Running)));
+        lanes.insert("waiting".into(), json!(lane(ha_types::ProjectedBoardLaneKind::Waiting)));
+        lanes.insert("readyForReview".into(), json!(lane(ha_types::ProjectedBoardLaneKind::ReadyForReview)));
+        lanes.insert(
+            "completedRecent".into(),
+            json!(lane(ha_types::ProjectedBoardLaneKind::Completed)
+                .into_iter()
+                .take(12)
+                .collect::<Vec<_>>()),
+        );
 
         json!({
-            "projectId": project_id,
+            "projectId": scoped_project_id,
             "agentKey": caller_agent_key,
             "scope": scope,
             "board": Value::Object(lanes),
@@ -1646,7 +1720,11 @@ impl KernelRuntime {
             return Arc::new(FoldedChatSnapshot::default());
         };
         {
-            let guard = self.chat_cache.read().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .projection_caches
+                .chat_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some((cached_stamp, snap)) = guard.get(&path) {
                 if *cached_stamp == stamp {
                     return Arc::clone(snap);
@@ -1703,7 +1781,11 @@ impl KernelRuntime {
             entries_fingerprint_hash: hasher.finish(),
         });
         {
-            let mut guard = self.chat_cache.write().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .projection_caches
+                .chat_cache
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
             if guard.len() >= 128 && !guard.contains_key(&path) {
                 guard.clear();
             }
@@ -2210,70 +2292,11 @@ impl KernelRuntime {
     }
 
     /// Single-exit authoritative UI status projection computed under one read lock from
-    /// live `tasks`, `active` runtime status, and registered projects/agents.
+    /// live `tasks`, `active` runtime status, and registered projects/agents via `S11_BOARD_PROJECTION`.
     pub fn authoritative_status_projection(
         &self,
     ) -> ha_operators::status_projection_op::AuthoritativeStatusProjection {
-        let tasks_version = self.tasks_version();
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut known_projects = std::collections::HashSet::new();
-        let mut known_agents = std::collections::HashSet::new();
-        for p in st
-            .workspaces
-            .global_projects
-            .iter()
-            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-        {
-            known_projects.insert(p.id.clone());
-            for a in &p.agents {
-                known_agents.insert(a.key.clone());
-            }
-        }
-        let snaps: Vec<TaskSnapshot> = st
-            .tasks
-            .values()
-            .filter_map(|t| {
-                if t.archived {
-                    return None;
-                }
-                let eff = Self::effective_task_status_in_state(&st, t);
-                if eff.is_terminal() {
-                    return None;
-                }
-                let mut cloned = t.clone();
-                cloned.status = eff;
-                Some(cloned)
-            })
-            .collect();
-        let mut proj = ha_operators::status_projection_op::project_authoritative_status_snapshot_with_active(
-            &snaps,
-            &known_projects,
-            &known_agents,
-            &st.active,
-            tasks_version,
-        );
-        for intake in st.active_intakes.values() {
-            proj.global.live_count += 1;
-            let p = proj.projects.entry(intake.project_id.clone()).or_default();
-            p.reasoning_tasks.push(ha_operators::status_projection_op::ReasoningTarget {
-                agent_key: intake.agent_key.clone(),
-                task_id: None,
-                title: None,
-                subagent_role: None,
-            });
-            p.live_count += 1;
-            p.is_busy = true;
-            let a = proj.agents.entry(intake.agent_key.clone()).or_default();
-            a.live_count += 1;
-            a.reasoning_count += 1;
-            a.runtime_status = "busy".to_string();
-        }
-        proj.global.active_project_count = proj
-            .projects
-            .values()
-            .filter(|p| p.live_count > 0)
-            .count();
-        proj
+        crate::subjects::s11_projection::project_authoritative_status(self)
     }
 }
 

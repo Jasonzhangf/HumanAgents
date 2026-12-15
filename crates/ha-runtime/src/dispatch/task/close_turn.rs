@@ -103,19 +103,6 @@ impl crate::KernelRuntime {
         .map_err(|e| e.to_string())
     }
 
-
-
-    fn close_turn_at_epoch(
-        &self,
-        snap: &ha_types::TaskSnapshot,
-        actor: &str,
-        outcome: &str,
-        summary: &str,
-    ) -> Result<(), String> {
-        self.admit_task_close(snap, true, outcome, snap.delivery_outcome, false)?;
-        self.commit_admitted_close(snap, actor, outcome, summary)
-    }
-
     pub(crate) fn commit_admitted_close(
         &self,
         snap: &ha_types::TaskSnapshot,
@@ -152,7 +139,7 @@ fn close_task(
     let closed = ctx.rt.store.with_task_journal(tid, |journal| {
         let expected = if tid == ctx.task_id { ctx.snap } else { target_snap };
         let locked = ctx.rt.turn_return_snapshot(tid, expected)?;
-        let checkpoint = crate::KernelRuntime::commit_terminal_summary_with_detail(
+        let _checkpoint = crate::KernelRuntime::commit_terminal_summary_with_detail(
             journal,
             &locked,
             outcome,
@@ -161,7 +148,7 @@ fn close_task(
             "完成本轮收口校验并执行 task.close 交付关闭",
             fc,
         )?;
-        let closed = task_close_at_snapshot_op(
+        task_close_at_snapshot_op(
             journal,
             &locked,
             ctx.holder,
@@ -169,11 +156,10 @@ fn close_task(
             outcome,
             Some(raw_summary),
             admitted.effective_delivery_outcome,
-        )?;
-        Ok((closed, checkpoint.summary))
+        )
     }).flatten();
     match closed {
-        Ok((s, _summary)) => {
+        Ok(s) => {
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
             ctx.rt.emit_explicit_session_conclusion_if_top_level(
                 tid,
@@ -507,7 +493,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             eprintln!("checkpoint index {}: {err}", ctx.task_id);
         }
         if effect == CloseTurnEffectKind::Close {
-            ctx.rt.close_turn_at_epoch(&committed, "admin", outcome, user_summary)?;
+            ctx.rt.commit_admitted_close(&committed, "admin", outcome, user_summary)?;
         } else if admitted.check_board_lost_wakeup {
             if effect == CloseTurnEffectKind::Wait {
                 ctx.rt.broadcast_update(

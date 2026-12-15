@@ -16,11 +16,16 @@ pub mod s8_knowledge_design;
 pub use s8_knowledge_design::*;
 pub mod s10_provider_routing;
 pub use s10_provider_routing::*;
+pub mod s11_projection;
+pub use s11_projection::*;
 
 use crate::{
     BugKind, BugStatus, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt, SubagentRole,
     TaskAuthorityRole, TaskSnapshot, TaskStatus, TicketRecord, TicketStatus,
 };
+use serde::{Deserialize, Serialize, Serializer};
+use std::fmt;
+use std::ops::Deref;
 
 pub mod s5_turn_verification;
 pub use s5_turn_verification::*;
@@ -38,7 +43,8 @@ fn non_empty(raw: &str, what: &str) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 /// Non-empty, trimmed project identifier.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ProjectScopeId(String);
 
 impl ProjectScopeId {
@@ -53,6 +59,120 @@ impl ProjectScopeId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl fmt::Display for ProjectScopeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for ProjectScopeId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for ProjectScopeId {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<ProjectScopeId> for String {
+    fn from(value: ProjectScopeId) -> Self {
+        value.0
+    }
+}
+
+impl TryFrom<&str> for ProjectScopeId {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl TryFrom<String> for ProjectScopeId {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+macro_rules! impl_ontology_str_ref {
+    ($ty:ident, $accessor:ident) => {
+        impl $ty {
+            pub fn as_str(&self) -> &str {
+                self.$accessor()
+            }
+        }
+
+        impl fmt::Display for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.$accessor())
+            }
+        }
+
+        impl AsRef<str> for $ty {
+            fn as_ref(&self) -> &str {
+                self.$accessor()
+            }
+        }
+
+        impl Deref for $ty {
+            type Target = str;
+
+            fn deref(&self) -> &Self::Target {
+                self.$accessor()
+            }
+        }
+
+        impl From<$ty> for String {
+            fn from(value: $ty) -> Self {
+                value.$accessor().to_string()
+            }
+        }
+
+        impl Serialize for $ty {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.$accessor())
+            }
+        }
+    };
+}
+
+impl_ontology_str_ref!(TaskExecutionRef, task_id);
+impl_ontology_str_ref!(DesignSessionRef, design_id);
+impl_ontology_str_ref!(MemorySettlementRef, memory_id);
+impl_ontology_str_ref!(EscalationTargetRef, task_id);
+impl_ontology_str_ref!(PatrolSweepRef, sweep_id);
+
+impl fmt::Display for TurnStepRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.task_id(), self.step_index())
+    }
+}
+
+impl fmt::Display for EdgeInboundRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.channel(), self.sender_id())
+    }
+}
+
+impl fmt::Display for ClusterRouteRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}->{}({})",
+            self.local_node_id(),
+            self.target_node_id(),
+            self.topic()
+        )
     }
 }
 
@@ -182,6 +302,8 @@ impl BugArchiveRef {
     }
 }
 
+impl_ontology_str_ref!(BugArchiveRef, bug_id);
+
 /// Bug/Feature creation that passed boundary parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedBugCreate {
@@ -270,6 +392,8 @@ impl TicketCommitmentRef {
         &self.project
     }
 }
+
+impl_ontology_str_ref!(TicketCommitmentRef, ticket_id);
 
 /// Ticket dispatch admitted from one principal to another project's explicit agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -612,5 +736,62 @@ mod tests {
         assert_eq!(dispatch.bug.bug_id(), "bug-1");
         let ticket = TicketCommitmentRef::new("t-1", project).unwrap();
         assert_eq!(ticket.ticket_id(), "t-1");
+    }
+
+    #[test]
+    fn typed_ontology_refs_preserve_wire_json_and_ergonomic_traits() {
+        let project = ProjectScopeId::parse("proj-wire").unwrap();
+        assert_eq!(serde_json::to_string(&project).unwrap(), "\"proj-wire\"");
+        let parsed_proj: ProjectScopeId = serde_json::from_str("\"proj-wire\"").unwrap();
+        assert_eq!(parsed_proj, project);
+        assert_eq!(project.to_string(), "proj-wire");
+        assert_eq!(project.as_ref(), "proj-wire");
+        let proj_str: &str = &project;
+        assert_eq!(proj_str, "proj-wire");
+        let proj_owned: String = project.clone().into();
+        assert_eq!(proj_owned, "proj-wire");
+
+        let bug = BugArchiveRef::new("BUG-0001", project.clone()).unwrap();
+        assert_eq!(serde_json::to_string(&bug).unwrap(), "\"BUG-0001\"");
+        assert_eq!(bug.as_str(), "BUG-0001");
+        assert_eq!(format!("{bug}"), "BUG-0001");
+        assert_eq!(bug.as_ref(), "BUG-0001");
+        let bug_owned: String = bug.into();
+        assert_eq!(bug_owned, "BUG-0001");
+
+        let ticket = TicketCommitmentRef::new("tkt-1", project.clone()).unwrap();
+        assert_eq!(serde_json::to_string(&ticket).unwrap(), "\"tkt-1\"");
+        assert_eq!(format!("{ticket}"), "tkt-1");
+        assert_eq!(ticket.as_ref(), "tkt-1");
+
+        let task = TaskExecutionRef::new("task-1", Some(project.clone())).unwrap();
+        assert_eq!(serde_json::to_string(&task).unwrap(), "\"task-1\"");
+        assert_eq!(task.as_str(), "task-1");
+        assert_eq!(format!("{task}"), "task-1");
+
+        let design = DesignSessionRef::new("design-1", project.clone()).unwrap();
+        assert_eq!(serde_json::to_string(&design).unwrap(), "\"design-1\"");
+        assert_eq!(design.as_str(), "design-1");
+
+        let mem = MemorySettlementRef::new("mem-1", Some(project.clone())).unwrap();
+        assert_eq!(serde_json::to_string(&mem).unwrap(), "\"mem-1\"");
+        assert_eq!(mem.as_str(), "mem-1");
+
+        let esc = EscalationTargetRef::new("task-esc", Some(project.clone())).unwrap();
+        assert_eq!(serde_json::to_string(&esc).unwrap(), "\"task-esc\"");
+        assert_eq!(esc.as_str(), "task-esc");
+
+        let sweep = PatrolSweepRef::new("sweep-1", Some(project)).unwrap();
+        assert_eq!(serde_json::to_string(&sweep).unwrap(), "\"sweep-1\"");
+        assert_eq!(sweep.as_str(), "sweep-1");
+
+        let step = TurnStepRef::new("task-1", 2).unwrap();
+        assert_eq!(step.to_string(), "task-1:2");
+
+        let inbound = EdgeInboundRef::new("qqbot", "u-1", None).unwrap();
+        assert_eq!(inbound.to_string(), "qqbot:u-1");
+
+        let route = ClusterRouteRef::new("mac", "wrt", "qqbot.inbound").unwrap();
+        assert_eq!(route.to_string(), "mac->wrt(qqbot.inbound)");
     }
 }

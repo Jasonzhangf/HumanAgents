@@ -1070,29 +1070,6 @@ impl KernelRuntime {
         })?
     }
 
-    pub(crate) fn validate_turn_ownership(
-        current: &TaskSnapshot,
-        snap: &TaskSnapshot,
-    ) -> Result<(), KernelError> {
-        let task_id = current.task_id.as_str();
-        if snap.task_id != task_id {
-            return Err(KernelError::Invalid("turn snapshot belongs to another task".into()));
-        }
-        if current.owner_epoch != snap.owner_epoch {
-            return Err(KernelError::CasConflict {
-                task_id: task_id.into(),
-                expected: snap.owner_epoch,
-                actual: current.owner_epoch,
-            });
-        }
-        if current.current_owner != snap.current_owner {
-            return Err(KernelError::Invalid(format!(
-                "任务 {task_id} 的执行权已变更。"
-            )));
-        }
-        Ok(())
-    }
-
     pub(crate) fn turn_return_snapshot(
         &self,
         task_id: &str,
@@ -1102,7 +1079,22 @@ impl KernelRuntime {
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?;
-        Self::validate_turn_ownership(&current, snap)?;
+        let cur_id = current.task_id.as_str();
+        if snap.task_id != cur_id {
+            return Err(KernelError::Invalid("turn snapshot belongs to another task".into()));
+        }
+        if current.owner_epoch != snap.owner_epoch {
+            return Err(KernelError::CasConflict {
+                task_id: cur_id.into(),
+                expected: snap.owner_epoch,
+                actual: current.owner_epoch,
+            });
+        }
+        if current.current_owner != snap.current_owner {
+            return Err(KernelError::Invalid(format!(
+                "任务 {cur_id} 的执行权已变更。"
+            )));
+        }
         Ok(current)
     }
 
@@ -1168,9 +1160,9 @@ impl KernelRuntime {
                 return Ok(Some(target));
             }
         }
-        let effective_snap = &self.turn_return_snapshot(task_id, snap)?;
+        let effective_snap = self.turn_return_snapshot(task_id, snap)?;
         self.return_authorized_turn(
-            effective_snap, holder, outcome, explicit_verdict, summary_note, report_path,
+            &effective_snap, holder, outcome, explicit_verdict, summary_note, report_path,
             reviewed_delivery_version,
         )
     }

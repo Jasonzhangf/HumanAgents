@@ -1,0 +1,152 @@
+{
+  "edges": [
+    {
+      "arc_id": "validated_board_projection_scope",
+      "from": "validate_board_projection_scope",
+      "to": "evaluate_board_projection"
+    },
+    {
+      "arc_id": "admitted_board_projection",
+      "from": "evaluate_board_projection",
+      "to": "project_board_and_prepare_bug_view"
+    },
+    {
+      "arc_id": "bug_view_projection_request",
+      "from": "project_board_and_prepare_bug_view",
+      "to": "validate_bug_view_inputs"
+    },
+    {
+      "arc_id": "validated_bug_view_inputs",
+      "from": "validate_bug_view_inputs",
+      "to": "evaluate_bug_view_projection"
+    }
+  ],
+  "id": "s11-projection",
+  "inputs": [
+    {
+      "id": "board_projection_request",
+      "schema": "Object"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "validate_board_projection_scope",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "board_projection_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-validate-board-projection-scope",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_board_projection_scope",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "evaluate_board_projection",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_board_projection_scope"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-evaluate-board-projection",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_board_projection",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "project_board_and_prepare_bug_view",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_board_projection"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-project-board-and-prepare-bug-view",
+      "operator_version": "1",
+      "output": {
+        "id": "bug_view_projection_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "validate_bug_view_inputs",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "bug_view_projection_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-validate-bug-view-inputs",
+      "operator_version": "1",
+      "output": {
+        "id": "validated_bug_view_inputs",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "evaluate_bug_view_projection",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "validated_bug_view_inputs"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s11-evaluate-bug-view-projection",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_bug_view_projection",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    }
+  ],
+  "outputs": [
+    "admitted_bug_view_projection"
+  ],
+  "version": "1"
+}

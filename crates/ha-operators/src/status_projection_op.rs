@@ -2,8 +2,11 @@ use ha_types::{
     project_id_from_agent_key, AgentRuntimeStatus, SubagentRole, TaskSnapshot, TaskStage,
     TaskStatus, TicketStatus, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
+pub use ha_types::{
+    AgentStatusProjection, AuthoritativeStatusProjection, GlobalStatusProjection,
+    ProjectStatusProjection, ReasoningTarget,
+};
 pub use crate::stats_op::is_user_facing_role;
-use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::table_rows::{matching, ordered, select};
 
@@ -611,56 +614,6 @@ pub fn derive_agent_runtime_status(
     let has_active_inference = actively_reasoning_count > 0;
     select(AGENT_RUNTIME_STATUS_TABLE, |r| r.agent_live == agent_live && r.has_active_inference == has_active_inference)
         .expect("complete inference status table").status
-}
-
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GlobalStatusProjection {
-    pub live_count: usize,
-    pub waiting_count: usize,
-    pub active_project_count: usize,
-}
-
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectStatusProjection {
-    pub live_count: usize,
-    pub waiting_count: usize,
-    pub is_busy: bool,
-    pub reasoning_tasks: Vec<ReasoningTarget>,
-}
-
-/// Navigation for an active inference, independent of the bounded task list.
-/// An intake runs in the agent session before it has a task.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReasoningTarget {
-    pub agent_key: String,
-    pub task_id: Option<String>,
-    pub title: Option<String>,
-    pub subagent_role: Option<SubagentRole>,
-}
-
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentStatusProjection {
-    pub live_count: usize,
-    pub reasoning_count: usize,
-    pub waiting_count: usize,
-    pub runtime_status: String,
-    pub active_task_ids: Vec<String>,
-}
-
-/// Single-exit authoritative status projection emitted by the backend (`GET /api/state/snapshot`
-/// and embedded in `GET /api/liveness`). Sidebar, Header, Board, and Global Dashboard all consume
-/// this exact projection without client-side re-aggregation or secondary overrides.
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthoritativeStatusProjection {
-    pub tasks_version: u64,
-    pub global: GlobalStatusProjection,
-    pub projects: BTreeMap<String, ProjectStatusProjection>,
-    pub agents: BTreeMap<String, AgentStatusProjection>,
 }
 
 /// Pure zero-IO SESE operator: computes the complete authoritative UI status projection from

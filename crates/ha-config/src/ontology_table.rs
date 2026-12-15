@@ -182,9 +182,10 @@ const S7: OntologySubjectRow = subject("S7_PATROL_TELEMETRY", OntologyLayer::L3P
 const S8: OntologySubjectRow = subject("S8_KNOWLEDGE_DESIGN", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s8_knowledge_design.rs", "memory, design sessions and code/error knowledge");
 const S9: OntologySubjectRow = subject("S9_EDGE_CHANNELS", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s9_edge_channels.rs", "cluster nodes, gateways, browser and remote edge channels");
 const S10: OntologySubjectRow = subject("S10_PROVIDER_ROUTING", OntologyLayer::L0Base, "crates/ha-runtime/src/subjects/s10_provider_routing.rs", "provider pool selection, wire protocol routing, circuit-breaker and failover probe policy");
+const S11: OntologySubjectRow = subject("S11_PROJECTION", OntologyLayer::L3Peripheral, "crates/ha-runtime/src/subjects/s11_projection.rs", "read-model projection for board lanes, project center summaries and bug views");
 
 // @table:decisions module=objects object=OntologySubject
-pub static ONTOLOGY_SUBJECTS_TABLE: &[OntologySubjectRow] = &[S1, S2, S3, S4, S5, S6, S7, S8, S9, S10];
+pub static ONTOLOGY_SUBJECTS_TABLE: &[OntologySubjectRow] = &[S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11];
 
 // @table:decisions module=objects object=OntologyObject
 pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
@@ -730,7 +731,7 @@ mod tests {
                 s.owner_module
             );
         }
-        assert_eq!(subject_ids.len(), 10, "ontology baseline must declare all 10 Subjects");
+        assert_eq!(subject_ids.len(), 11, "ontology baseline must declare all 11 Subjects");
 
         let mut obj_names = BTreeSet::new();
         for r in ONTOLOGY_OBJECTS_TABLE {

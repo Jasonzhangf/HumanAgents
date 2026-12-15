@@ -25,8 +25,9 @@ use pipeline_runtime::ontology::CompositeChip;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     canonical_project_id, default_explicit_agent_for_project, project_id_from_agent_key,
-    ConsoleAgentRole, DeliveryOutcome, KernelError, RemoteTicketOrigin, TaskCategory, TaskStage,
-    TaskStatus, TicketCreationResult, TicketRecord, TicketStatus,
+    BugArchiveRef, ConsoleAgentRole, DeliveryOutcome, KernelError, ProjectScopeId,
+    RemoteTicketOrigin, TaskCategory, TaskExecutionRef, TaskStage, TaskStatus,
+    TicketCommitmentRef, TicketCreationResult, TicketRecord, TicketStatus,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -92,13 +93,19 @@ pub fn create_ticket_via_chip(
                 ));
             }
             if !existing.status.is_terminal() {
-                rt.link_bugs_to_ticket_and_advance(
-                    &existing.bug_ids,
-                    &existing.ticket_id,
-                    from_agent_key,
-                )?;
+                let existing_proj =
+                    ProjectScopeId::parse(&existing.project_id).map_err(KernelError::Invalid)?;
+                let ticket_ref = TicketCommitmentRef::new(&existing.ticket_id, existing_proj.clone())
+                    .map_err(KernelError::Invalid)?;
+                let bug_refs: Vec<BugArchiveRef> = existing
+                    .bug_ids
+                    .iter()
+                    .map(|bid| BugArchiveRef::new(bid, existing_proj.clone()))
+                    .collect::<Result<_, _>>()
+                    .map_err(KernelError::Invalid)?;
+                rt.link_bugs_to_ticket_and_advance(&bug_refs, &ticket_ref, from_agent_key)?;
                 if !suppress_explicit_wakeup {
-                    rt.wake_structured_ticket_receiver(&existing)?;
+                    rt.wake_structured_ticket_receiver(&existing, &ticket_ref)?;
                 }
             }
             return Ok(TicketCreationResult::Reused(existing));
@@ -241,12 +248,9 @@ pub fn create_ticket_via_chip(
         )
         .map_err(KernelError::Invalid)?;
 
-    let normalized_bug_ids: Vec<String> = plan
-        .dispatch
-        .bugs
-        .iter()
-        .map(|b| b.bug_id().to_string())
-        .collect();
+    let caller_proj_ref = ProjectScopeId::parse_optional(Some(caller_proj));
+    let from_task_ref = from_task_id
+        .and_then(|tid| TaskExecutionRef::new(tid, caller_proj_ref.clone()).ok());
 
     match plan.reuse_action {
         TicketReuseDelegationAction::RejectDistinctDelegation => Err(KernelError::Invalid(
@@ -257,41 +261,40 @@ pub fn create_ticket_via_chip(
             let mut existing_tkt = existing_tkt_opt.ok_or_else(|| {
                 KernelError::Invalid("TICKET_REUSE_DELEGATION_TABLE reuse fact disappeared".into())
             })?;
+            let ticket_ref =
+                TicketCommitmentRef::new(&existing_tkt.ticket_id, plan.dispatch.project.clone())
+                    .map_err(KernelError::Invalid)?;
             if plan.reuse_action == TicketReuseDelegationAction::ReuseUpgradeKind {
                 let mut up = BTreeMap::new();
-                up.insert(
-                    "ticketId".into(),
-                    Value::String(existing_tkt.ticket_id.clone()),
-                );
                 up.insert("kind".into(), Value::String(plan.dispatch.kind.clone()));
                 up.insert(
                     "updatedBy".into(),
                     Value::String(plan.dispatch.from_agent_key.clone()),
                 );
-                rt.append_ticket_journal_event("ticket.updated", up)?;
+                rt.append_ticket_journal_event(&ticket_ref, "ticket.updated", up)?;
                 existing_tkt.kind = plan.dispatch.kind.clone();
                 rt.broadcast_update(
                     "ticket.updated",
                     json!({
-                        "ticketId": existing_tkt.ticket_id,
+                        "ticketId": ticket_ref,
                         "kind": existing_tkt.kind,
                         "upgradedFromLightweight": true,
                     }),
                 );
             }
-            if let Some(first_bug) = normalized_bug_ids.first() {
-                if let Some(existing_bug) = rt.get_bug(first_bug) {
+            if let Some(first_bug) = plan.dispatch.bugs.first() {
+                if let Some(existing_bug) = rt.get_bug_by_ref(first_bug) {
                     if ha_operators::fsm::is_bug_op_enabled(
                         existing_bug.status,
                         ha_operators::fsm::BugOp::StartProgress,
                     ) {
-                        rt.update_bug(
-                            &existing_bug.bug_id,
+                        rt.update_bug_by_ref(
+                            first_bug,
                             Some(ha_types::BugStatus::InProgress),
                             None,
                             None,
                             None,
-                            Some(&existing_tkt.ticket_id),
+                            Some(&ticket_ref),
                             &plan.dispatch.from_agent_key,
                         )?;
                     }
@@ -301,10 +304,9 @@ pub fn create_ticket_via_chip(
                 let target_explicit =
                     default_explicit_agent_for_project(plan.dispatch.project.as_str());
                 let target_cwd = rt.find_project_cwd(plan.dispatch.project.as_str());
-                let bug_context_block = rt.format_bugs_context_for_ticket(&normalized_bug_ids);
-                let existing_id = existing_tkt.ticket_id.clone();
+                let bug_context_block = rt.format_bugs_context_for_refs(&plan.dispatch.bugs);
                 let resume_directive = format!(
-                    "[续办已有持久化 Ticket {existing_id} · 来自 {}]\n类型：{}\n标题：{}\n详情：{}{bug_context_block}\n\n该 Bug 已存在未关闭的持久化 Ticket（{existing_id}），请直接沿用此工单继续推进（严禁新建重复单据）：\n1. 若尚未派发独立隐式执行任务，请立即调用 task.create(ticketId=\"{existing_id}\", ...) 派发执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{existing_id}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{existing_id}\", reason=\"...\") 收口。",
+                    "[续办已有持久化 Ticket {ticket_ref} · 来自 {}]\n类型：{}\n标题：{}\n详情：{}{bug_context_block}\n\n该 Bug 已存在未关闭的持久化 Ticket（{ticket_ref}），请直接沿用此工单继续推进（严禁新建重复单据）：\n1. 若尚未派发独立隐式执行任务，请立即调用 task.create(ticketId=\"{ticket_ref}\", ...) 派发执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket_ref}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket_ref}\", reason=\"...\") 收口。",
                     plan.dispatch.from_agent_key,
                     existing_tkt.kind,
                     existing_tkt.title,
@@ -312,21 +314,18 @@ pub fn create_ticket_via_chip(
                 );
                 rt.create_task(
                     TaskCreateInput {
-                        title: format!("续办 Ticket [{existing_id}] {}", existing_tkt.title),
+                        title: format!("续办 Ticket [{ticket_ref}] {}", existing_tkt.title),
                         directive: resume_directive,
-                        project_id: Some(plan.dispatch.project.as_str().to_string()),
+                        project_id: Some(plan.dispatch.project.to_string()),
                         parent_task_id: None,
-                        ticket_id: Some(existing_id),
+                        ticket_id: Some(ticket_ref.to_string()),
                         creator_id: Some(plan.dispatch.from_agent_key.clone()),
                         initial_owner: Some(target_explicit.clone()),
                         agent_key: Some(target_explicit),
                         workspace_cwd: target_cwd,
                         task_kind: Some(plan.default_task_kind),
-                        delivery_event_id: Some(format!(
-                            "event:ticket_received:{}",
-                            existing_tkt.ticket_id
-                        )),
-                        bug_ids: normalized_bug_ids,
+                        delivery_event_id: Some(format!("event:ticket_received:{ticket_ref}")),
+                        bug_ids: plan.dispatch.bugs.iter().map(ToString::to_string).collect(),
                         ..Default::default()
                     },
                     true,
@@ -341,49 +340,22 @@ pub fn create_ticket_via_chip(
                 TicketParentInheritAction::ClearToRoot => None,
             };
             // Atomic Ticket Allocation & Write-Before-Dispatch Law (via sole ledger owner `tickets.rs`).
-            let caller_proj_opt = if caller_proj.is_empty() {
-                None
-            } else {
-                Some(caller_proj.to_string())
-            };
-            let rec = rt.allocate_and_append_ticket_created(
+            let (rec, ticket_ref) = rt.allocate_and_append_ticket_created(
+                &plan.dispatch,
                 effective_parent_ticket.as_deref(),
-                &plan.dispatch.from_agent_key,
-                |ticket_id, now| TicketRecord {
-                    ticket_id,
-                    parent_ticket_id: effective_parent_ticket.clone(),
-                    project_id: plan.dispatch.project.as_str().to_string(),
-                    kind: plan.dispatch.kind.clone(),
-                    title: plan.dispatch.title.clone(),
-                    description: plan.dispatch.description.clone(),
-                    status: TicketStatus::Open,
-                    assignee_agent_key: plan.dispatch.assignee_agent_key.clone(),
-                    from_agent_key: plan.dispatch.from_agent_key.clone(),
-                    from_project_id: caller_proj_opt,
-                    from_task_id: from_task_id.map(ToString::to_string),
-                    linked_task_id: None,
-                    remote_origin: remote_origin.clone(),
-                    bug_ids: normalized_bug_ids.clone(),
-                    review_receipts: Vec::new(),
-                    summary: None,
-                    resolution: None,
-                    remote_delivery_outcome: None,
-                    remote_report_idempotency_key: None,
-                    remote_report_summary: None,
-                    remote_delivery_proof: None,
-                    created_at: now.clone(),
-                    updated_at: now,
-                },
+                caller_proj_ref.as_ref(),
+                from_task_ref.as_ref(),
+                remote_origin.as_ref(),
             )?;
 
             rt.link_bugs_to_ticket_and_advance(
-                &normalized_bug_ids,
-                &rec.ticket_id,
+                &plan.dispatch.bugs,
+                &ticket_ref,
                 &plan.dispatch.from_agent_key,
             )?;
 
             if is_cross_project && !suppress_explicit_wakeup {
-                rt.wake_structured_ticket_receiver(&rec)?;
+                rt.wake_structured_ticket_receiver(&rec, &ticket_ref)?;
             }
 
             rt.broadcast_update("ticket.created", json!({ "ticket": rec }));
@@ -506,10 +478,6 @@ pub fn settle_ticket_via_chip(
         "ticket.resolved"
     };
     let mut data = BTreeMap::new();
-    data.insert(
-        "ticketId".into(),
-        Value::String(admitted.ticket.ticket_id().to_string()),
-    );
     data.insert("actor".into(), Value::String(actor.to_string()));
     data.insert("summary".into(), Value::String(trimmed_res.to_string()));
     data.insert(
@@ -536,9 +504,10 @@ pub fn settle_ticket_via_chip(
         "deliveryOutcome".into(),
         Value::String(admitted.delivery_outcome.as_str().to_string()),
     );
-    let ticket_event = rt.append_ticket_journal_event(kind, data)?;
+    let ticket_ref = &admitted.ticket;
+    let ticket_event = rt.append_ticket_journal_event(ticket_ref, kind, data)?;
     let updated = rt
-        .get_structured_ticket(admitted.ticket.ticket_id())
+        .get_structured_ticket_by_ref(ticket_ref)
         .unwrap_or(existing);
 
     // Update linked Bug/Feature records (never auto-resolving Bugs on Ticket closure).
@@ -560,13 +529,15 @@ pub fn settle_ticket_via_chip(
             .collect();
         let remaining_open_tickets = rt.list_structured_tickets(None);
         for bid in &updated.bug_ids {
+            let bug_ref = BugArchiveRef::new(bid, ticket_ref.project().clone())
+                .map_err(KernelError::Invalid)?;
             let has_other_active = remaining_open_tickets.iter().any(|t| {
-                t.ticket_id != ticket_id
+                t.ticket_id != ticket_ref.ticket_id()
                     && matches!(
                         t.status,
                         TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
                     )
-                    && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(bid))
+                    && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(bug_ref.bug_id()))
                     && t.linked_task_id
                         .as_deref()
                         .map(|tid| live_task_ids.contains(tid))
@@ -575,26 +546,34 @@ pub fn settle_ticket_via_chip(
             if !settled_rejected {
                 let preview: String = trimmed_res.chars().take(180).collect();
                 let note = if preview.is_empty() {
-                    format!("Ticket {ticket_id} 已收口（未自动关闭 Bug，待显式验收后调用 bug.update 结案）")
+                    format!("Ticket {ticket_ref} 已收口（未自动关闭 Bug，待显式验收后调用 bug.update 结案）")
                 } else {
-                    format!("Ticket {ticket_id} 已收口：{preview}")
+                    format!("Ticket {ticket_ref} 已收口：{preview}")
                 };
-                let _ = rt.update_bug(bid, None, Some(&note), None, None, Some(ticket_id), actor);
+                let _ = rt.update_bug_by_ref(
+                    &bug_ref,
+                    None,
+                    Some(&note),
+                    None,
+                    None,
+                    Some(ticket_ref),
+                    actor,
+                );
             } else {
-                let has_active_work = has_other_active || rt.has_open_task_for_bug(bid);
+                let has_active_work = has_other_active || rt.has_open_task_for_bug(&bug_ref);
                 rt.rollback_idle_bug_if_admitted(
-                    bid,
+                    &bug_ref,
                     has_active_work,
                     ha_operators::fsm::bug_fsm_op::BugRollbackTrigger::TicketRejected,
-                    &format!("Ticket {ticket_id} 已退回：{trimmed_res}"),
-                    Some(ticket_id),
+                    &format!("Ticket {ticket_ref} 已退回：{trimmed_res}"),
+                    Some(ticket_ref),
                     actor,
                 )?;
             }
         }
     }
 
-    rt.complete_inbox_items_by_ref(None, Some(ticket_id));
+    rt.complete_inbox_items_by_ref(None, Some(ticket_ref.as_str()));
 
     if !emit_callback {
         rt.broadcast_update("ticket.updated", json!({ "ticket": updated }));

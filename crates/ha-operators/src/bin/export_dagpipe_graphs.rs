@@ -1,4 +1,4 @@
-//! Exports compiler-backed S1–S10 SESE DAG JSON files into `docs/dagpipe/graphs/`.
+//! Exports compiler-backed S1–S11 SESE DAG JSON files into `docs/dagpipe/graphs/`.
 
 use ha_operators::fsm::runtime_policy_dag::{
     generate_subject_dagpipe_graph_json, SUBJECT_DAGPIPE_GRAPHS,

@@ -1,5 +1,8 @@
 use crate::KernelRuntime;
-use ha_types::{BugKind, BugRecord, BugStatus, KernelError, DEFAULT_GLOBAL_PROJECT_ID};
+use ha_types::{
+    BugArchiveRef, BugKind, BugRecord, BugStatus, KernelError, ProjectScopeId,
+    TicketCommitmentRef, DEFAULT_GLOBAL_PROJECT_ID,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -45,9 +48,18 @@ impl KernelRuntime {
             .unwrap_or_default()
     }
 
-    pub(crate) fn next_bug_id(&self, project_id: &str, kind: &BugKind) -> String {
+    pub(crate) fn list_bugs_by_scope(
+        &self,
+        project: Option<&ProjectScopeId>,
+        kind: Option<BugKind>,
+        include_closed: bool,
+    ) -> Vec<BugRecord> {
+        self.list_bugs_raw(project.map(ProjectScopeId::as_str), kind, include_closed)
+    }
+
+    pub(crate) fn next_bug_id(&self, project: &ProjectScopeId, kind: &BugKind) -> String {
         let existing = self.list_bugs_raw(None, None, true);
-        ha_operators::bug_op::next_bug_id(&existing, project_id, kind)
+        ha_operators::bug_op::next_bug_id(&existing, project.as_str(), kind)
     }
 
     /// Reads persisted Bug/Feature records from the Bug Journal (`bugs.jsonl`) truthfully,
@@ -63,6 +75,12 @@ impl KernelRuntime {
         self.list_bugs_raw(project_id, kind, include_closed)
     }
 
+    pub(crate) fn get_bug_by_ref(&self, bug: &BugArchiveRef) -> Option<BugRecord> {
+        self.list_bugs_by_scope(Some(bug.project()), None, true)
+            .into_iter()
+            .find(|b| b.bug_id.eq_ignore_ascii_case(bug.bug_id()))
+    }
+
     pub fn get_bug(&self, bug_id: &str) -> Option<BugRecord> {
         let needle = bug_id.trim();
         if needle.is_empty() {
@@ -75,11 +93,11 @@ impl KernelRuntime {
 
     /// Structured archive responsibility survives an idle Explicit turn and a paused
     /// Created task. Only formal task closure or archival releases that responsibility.
-    pub(crate) fn has_open_task_for_bug(&self, bug_id: &str) -> bool {
+    pub(crate) fn has_open_task_for_bug(&self, bug: &BugArchiveRef) -> bool {
         self.read_state().tasks.values().any(|task| {
             !task.archived && task.stage != Some(ha_types::TaskStage::Closed)
                 && task.task_category.is_standard()
-                && task.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(bug_id))
+                && task.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(bug.bug_id()))
         })
     }
 
@@ -92,6 +110,29 @@ impl KernelRuntime {
     ) -> Vec<BugRecord> {
         let all = self.list_bugs(project_id, kind, include_closed);
         ha_operators::bug_op::search_bugs_scored(all, query)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn project_bug_view(
+        &self,
+        project_id: Option<&str>,
+        kind_filter: Option<BugKind>,
+        include_closed: bool,
+        status_group: Option<&str>,
+        query: &str,
+        limit: Option<usize>,
+        offset: usize,
+    ) -> Result<ha_types::AdmittedBugViewProjection, KernelError> {
+        crate::subjects::s11_projection::project_bug_view(
+            self,
+            project_id,
+            kind_filter,
+            include_closed,
+            status_group,
+            query,
+            limit,
+            offset,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -142,12 +183,13 @@ impl KernelRuntime {
         let rec = self
             .store
             .with_path_lock(&alloc_lock, || -> Result<BugRecord, KernelError> {
-                let pid = admitted.project.as_str().to_string();
-                let bug_id = self.next_bug_id(&pid, &admitted.kind);
+                let bug_id = self.next_bug_id(&admitted.project, &admitted.kind);
+                let bug_ref = BugArchiveRef::new(&bug_id, admitted.project.clone())
+                    .map_err(KernelError::Invalid)?;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let rec = BugRecord {
-                    bug_id,
-                    project_id: pid,
+                    bug_id: bug_ref.into(),
+                    project_id: admitted.project.into(),
                     kind: admitted.kind,
                     title: admitted.title,
                     description: admitted.description,
@@ -201,15 +243,16 @@ impl KernelRuntime {
 
     pub(crate) fn append_bug_event_and_broadcast(
         &self,
-        existing: BugRecord,
+        bug: &BugArchiveRef,
+        fallback: BugRecord,
         event_type: &str,
         mut data: BTreeMap<String, Value>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        data.insert("bugId".into(), Value::String(existing.bug_id.clone()));
+        data.insert("bugId".into(), json!(bug));
         data.insert("updatedBy".into(), Value::String(updated_by.to_string()));
         self.store.append(&self.bugs_journal_path(), event_type, data)?;
-        let updated = self.get_bug(&existing.bug_id).unwrap_or(existing);
+        let updated = self.get_bug_by_ref(bug).unwrap_or(fallback);
         self.broadcast_update(event_type, json!({ "bug": updated }));
         Ok(updated)
     }
@@ -228,14 +271,49 @@ impl KernelRuntime {
                 &format!("bug not found: {bug_id}"),
             )));
         };
+        let project = ProjectScopeId::parse(&existing.project_id).map_err(KernelError::Invalid)?;
+        let bug_ref = BugArchiveRef::new(&existing.bug_id, project).map_err(KernelError::Invalid)?;
         if !ha_operators::fsm::is_bug_op_enabled(existing.status, ha_operators::fsm::BugOp::Reopen) {
-            return self.update_bug(&existing.bug_id, None, Some(reason), evidence, None, None, updated_by);
+            return self.update_bug_by_ref(
+                &bug_ref,
+                None,
+                Some(reason),
+                evidence,
+                None,
+                None,
+                updated_by,
+            );
         }
         let mut data = BTreeMap::new();
         data.insert("reason".into(), Value::String(reason.trim().to_string()));
         Self::insert_non_empty(&mut data, "evidence", evidence);
         Self::insert_non_empty(&mut data, "source", source);
-        self.append_bug_event_and_broadcast(existing, "bug.reopened", data, updated_by)
+        self.append_bug_event_and_broadcast(&bug_ref, existing, "bug.reopened", data, updated_by)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update_bug_by_ref(
+        &self,
+        bug: &BugArchiveRef,
+        status: Option<BugStatus>,
+        note: Option<&str>,
+        evidence: Option<&str>,
+        resolution: Option<&str>,
+        linked_ticket: Option<&TicketCommitmentRef>,
+        updated_by: &str,
+    ) -> Result<BugRecord, KernelError> {
+        crate::subjects::s2_archive::update_bug_via_chip_ref(
+            self,
+            bug,
+            status,
+            note,
+            evidence,
+            resolution,
+            linked_ticket,
+            false,
+            None,
+            updated_by,
+        )
     }
 
     pub fn update_bug(
@@ -339,18 +417,14 @@ impl KernelRuntime {
     /// supply ONLY active-work facts and never make local rollback decisions.
     pub(crate) fn rollback_idle_bug_if_admitted(
         &self,
-        bug_id: &str,
+        bug: &BugArchiveRef,
         has_active_work: bool,
         trigger: ha_operators::fsm::bug_fsm_op::BugRollbackTrigger,
         note: &str,
-        linked_ticket_id: Option<&str>,
+        linked_ticket: Option<&TicketCommitmentRef>,
         actor: &str,
     ) -> Result<Option<BugRecord>, KernelError> {
-        let Some(existing) = self
-            .list_bugs_raw(None, None, true)
-            .into_iter()
-            .find(|bug| bug.bug_id.eq_ignore_ascii_case(bug_id.trim()))
-        else {
+        let Some(existing) = self.get_bug_by_ref(bug) else {
             return Ok(None);
         };
         let action = ha_operators::fsm::bug_fsm_op::evaluate_bug_idle_rollback(
@@ -372,9 +446,34 @@ impl KernelRuntime {
         let mut data = BTreeMap::new();
         data.insert("status".into(), json!(next_status));
         Self::insert_non_empty(&mut data, "note", Some(note));
-        Self::insert_non_empty(&mut data, "linkedTicketId", linked_ticket_id);
-        let updated = self.append_bug_event_and_broadcast(existing, "bug.updated", data, actor)?;
+        Self::insert_non_empty(
+            &mut data,
+            "linkedTicketId",
+            linked_ticket.map(TicketCommitmentRef::as_str),
+        );
+        let updated =
+            self.append_bug_event_and_broadcast(bug, existing, "bug.updated", data, actor)?;
         Ok(Some(updated))
+    }
+
+    pub(crate) fn update_bug_spec_by_ref(
+        &self,
+        bug: &BugArchiveRef,
+        title: Option<&str>,
+        description: Option<&str>,
+        note: Option<&str>,
+        evidence: Option<&str>,
+        updated_by: &str,
+    ) -> Result<BugRecord, KernelError> {
+        let Some(existing) = self.get_bug_by_ref(bug) else {
+            return Err(KernelError::Invalid(format!("bug not found: {bug}")));
+        };
+        let mut data = BTreeMap::new();
+        Self::insert_non_empty(&mut data, "title", title);
+        Self::insert_non_empty(&mut data, "description", description);
+        Self::insert_non_empty(&mut data, "note", note);
+        Self::insert_non_empty(&mut data, "evidence", evidence);
+        self.append_bug_event_and_broadcast(bug, existing, "bug.updated", data, updated_by)
     }
 
     /// Updates a Bug/Feature record's title, description, evidence, and version note in-place
@@ -391,12 +490,35 @@ impl KernelRuntime {
         let Some(existing) = self.get_bug(bug_id) else {
             return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
         };
+        let project = ProjectScopeId::parse(&existing.project_id).map_err(KernelError::Invalid)?;
+        let bug_ref = BugArchiveRef::new(&existing.bug_id, project).map_err(KernelError::Invalid)?;
         let mut data = BTreeMap::new();
         Self::insert_non_empty(&mut data, "title", title);
         Self::insert_non_empty(&mut data, "description", description);
         Self::insert_non_empty(&mut data, "note", note);
         Self::insert_non_empty(&mut data, "evidence", evidence);
-        self.append_bug_event_and_broadcast(existing, "bug.updated", data, updated_by)
+        self.append_bug_event_and_broadcast(&bug_ref, existing, "bug.updated", data, updated_by)
+    }
+
+    /// Build a compact structured truth block from typed `BugArchiveRef`s to inject into a
+    /// dispatched Ticket/Task so agents pass `bugIds` instead of duplicating verbose prose.
+    pub(crate) fn format_bugs_context_for_refs(&self, bugs: &[BugArchiveRef]) -> String {
+        if bugs.is_empty() {
+            return String::new();
+        }
+        let all = self.list_bugs_raw(None, None, true);
+        let matched: Vec<BugRecord> = bugs
+            .iter()
+            .filter_map(|bug_ref| {
+                all.iter()
+                    .find(|b| {
+                        b.project_id == bug_ref.project().as_str()
+                            && b.bug_id.eq_ignore_ascii_case(bug_ref.bug_id())
+                    })
+                    .cloned()
+            })
+            .collect();
+        ha_operators::bug_op::format_bugs_context(&matched)
     }
 
     /// Build a compact structured truth block from `bug_ids` to inject into a dispatched Ticket

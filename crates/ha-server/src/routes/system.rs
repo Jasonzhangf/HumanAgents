@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(v["projectCenterTabs"][0]["id"], "overview");
         assert!(v["memberBusinessStatuses"]["waiting_dependency"].is_object());
         assert!(v["memberRuntimeStatuses"]["released"].is_object());
-        assert_eq!(v["ontology"]["subjects"].as_array().map(|a| a.len()), Some(10));
+        assert_eq!(v["ontology"]["subjects"].as_array().map(|a| a.len()), Some(11));
         assert_eq!(v["ontology"]["objects"][0]["subjectId"], "S2_ARCHIVE");
         assert_eq!(v["ontology"]["objects"][0]["layer"], "L1Ledger");
     }

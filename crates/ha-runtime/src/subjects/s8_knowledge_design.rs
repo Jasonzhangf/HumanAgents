@@ -50,7 +50,7 @@ pub fn settle_memory_via_chip(
     if !rt.persist_admitted_memory_settlement(&admitted) {
         return Err(KernelError::Invalid(format!(
             "failed to persist memory settlement for `{}`",
-            admitted.memory.memory_id()
+            admitted.memory
         )));
     }
     Ok(admitted)
@@ -91,7 +91,7 @@ pub(crate) fn apply_design_transition(
     }
     session.status_message = Some(status_message);
     session.updated_at = chrono::Utc::now().to_rfc3339();
-    rt.persist_and_broadcast_design(session, admitted.event_type);
+    rt.persist_and_broadcast_design(&admitted.session, session, admitted.event_type);
     Ok(admitted)
 }
 

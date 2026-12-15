@@ -464,24 +464,22 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .map(|t| ctx.rt.project_ticket_with_ops(&t, &live_task_ids))
                 .collect();
 
-            let mut raw_bugs = ctx.rt.list_bugs(pid, None, false);
-            raw_bugs.sort_by(|a, b| {
-                b.updated_at
-                    .cmp(&a.updated_at)
-                    .then_with(|| a.bug_id.cmp(&b.bug_id))
-            });
-            let bugs: Vec<Value> = raw_bugs
-                .into_iter()
-                .take(limit)
-                .map(|b| {
-                    let ops = ha_operators::fsm::enabled_bug_operations(&b);
-                    let mut bv = json!(b);
-                    if let Some(bobj) = bv.as_object_mut() {
-                        bobj.insert("availableOperations".into(), json!(ops));
-                    }
-                    bv
+            let bugs: Vec<Value> = ctx
+                .rt
+                .project_bug_view(pid, None, false, None, "", Some(limit), 0)
+                .map(|view| {
+                    view.items
+                        .into_iter()
+                        .map(|item| {
+                            let mut bv = json!(item.bug);
+                            if let Some(bobj) = bv.as_object_mut() {
+                                bobj.insert("availableOperations".into(), json!(item.operations));
+                            }
+                            bv
+                        })
+                        .collect()
                 })
-                .collect();
+                .unwrap_or_default();
             obj.insert("tickets".into(), json!(tickets));
             obj.insert("openBugs".into(), json!(bugs));
         }

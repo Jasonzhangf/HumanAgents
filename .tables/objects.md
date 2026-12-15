@@ -20,6 +20,7 @@ source_paths:
 | S8_KNOWLEDGE_DESIGN | L3Peripheral | crates/ha-runtime/src/subjects/s8_knowledge_design.rs | memory, design sessions and code/error knowledge |
 | S9_EDGE_CHANNELS | L3Peripheral | crates/ha-runtime/src/subjects/s9_edge_channels.rs | cluster nodes, gateways, browser and remote edge channels |
 | S10_PROVIDER_ROUTING | L0Base | crates/ha-runtime/src/subjects/s10_provider_routing.rs | provider pool selection, wire protocol routing, circuit-breaker and failover probe policy |
+| S11_PROJECTION | L3Peripheral | crates/ha-runtime/src/subjects/s11_projection.rs | read-model projection for board lanes, project center summaries and bug views |
 
 ## Objects
 

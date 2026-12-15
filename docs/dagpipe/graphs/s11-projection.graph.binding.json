@@ -1,0 +1,29 @@
+{
+  "graph": "s11-projection",
+  "operator": {
+    "operator": "humanagent-s11-projection",
+    "operator_version": "1"
+  },
+  "nodes": {
+    "validate_board_projection_scope": {
+      "ownerPath": "crates/ha-operators/src/subjects/s11_projection.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s11_projection.rs"
+    },
+    "evaluate_board_projection": {
+      "ownerPath": "crates/ha-operators/src/subjects/s11_projection.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s11_projection.rs"
+    },
+    "project_board_and_prepare_bug_view": {
+      "ownerPath": "crates/ha-runtime/src/subjects/s11_projection.rs",
+      "ownerRel": "crates/ha-runtime/src/subjects/s11_projection.rs"
+    },
+    "validate_bug_view_inputs": {
+      "ownerPath": "crates/ha-operators/src/subjects/s11_projection.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s11_projection.rs"
+    },
+    "evaluate_bug_view_projection": {
+      "ownerPath": "crates/ha-operators/src/subjects/s11_projection.rs",
+      "ownerRel": "crates/ha-operators/src/subjects/s11_projection.rs"
+    }
+  }
+}

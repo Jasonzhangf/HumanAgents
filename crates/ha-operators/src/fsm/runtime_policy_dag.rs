@@ -15,6 +15,7 @@ use super::approval_policy_op::{
 use crate::subjects::{
     s1_governance::{s1_policy_governance, s1_workspace_create},
     s10_provider_routing::{s10_provider_failover, s10_provider_select},
+    s11_projection::{s11_board_projection, s11_bug_view_projection},
     s2_archive::{s2_bug_create, s2_bug_dispatch, s2_bug_transition},
     s3_commitment::{s3_ticket_create_admission, s3_ticket_dispatch, s3_ticket_settlement},
     s4_execution::{
@@ -114,10 +115,12 @@ fn all_subject_chip_specs() -> Vec<(&'static str, Inspection)> {
         ("S9_EDGE_CHANNELS", s9_cluster_route().inspect()),
         ("S10_PROVIDER_ROUTING", s10_provider_select().inspect()),
         ("S10_PROVIDER_ROUTING", s10_provider_failover().inspect()),
+        ("S11_PROJECTION", s11_board_projection().inspect()),
+        ("S11_PROJECTION", s11_bug_view_projection().inspect()),
     ]
 }
 
-/// Exports the complete S1–S10 `CompositeChip` registry (`subjectChips`).
+/// Exports the complete S1–S11 `CompositeChip` registry (`subjectChips`).
 pub fn export_runtime_dag_tables_json() -> Value {
     let subject_chips: Vec<Value> = all_subject_chip_specs()
         .into_iter()
@@ -240,11 +243,20 @@ const DAGPIPE_GRAPH_SPECS: &[DagpipeGraphSpec] = &[
             DagpipeGraphSegment::Chip("S10ProviderFailover"),
         ],
     },
+    DagpipeGraphSpec {
+        subject_id: "S11_PROJECTION",
+        file_stem: "s11-projection",
+        segments: &[
+            DagpipeGraphSegment::Chip("S11BoardProjection"),
+            DagpipeGraphSegment::RuntimeBridge("project_board_and_prepare_bug_view"),
+            DagpipeGraphSegment::Chip("S11BugViewProjection"),
+        ],
+    },
 ];
 
-/// Canonical `(subject_id, file_stem)` mappings covering every registered S1–S10 subject.
-pub const SUBJECT_DAGPIPE_GRAPHS: [(&str, &str); 10] = {
-    let mut out = [("", ""); 10];
+/// Canonical `(subject_id, file_stem)` mappings covering every registered S1–S11 subject.
+pub const SUBJECT_DAGPIPE_GRAPHS: [(&str, &str); 11] = {
+    let mut out = [("", ""); 11];
     let mut i = 0;
     while i < DAGPIPE_GRAPH_SPECS.len() {
         out[i] = (
@@ -799,7 +811,7 @@ mod tests {
         assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(0));
         assert_eq!(
             exported["subjectChips"].as_array().map(|a| a.len()),
-            Some(26)
+            Some(28)
         );
     }
 
