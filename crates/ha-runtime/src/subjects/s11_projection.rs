@@ -1,12 +1,18 @@
 //! S11 Projection runtime Subject (`S11_PROJECTION`, layer `L3Peripheral` read-model).
 //!
 //! Orchestrates pure `ha_operators::subjects::s11_projection` chips (`S11_BOARD_PROJECTION`,
-//! `S11_BUG_VIEW_PROJECTION`) and drives read-model views in `projection.rs`,
+//! `S11_BUG_VIEW_PROJECTION`, `S11_PROJECT_OVERVIEW`, `S11_MEMBER_DUAL_STATUS`,
+//! `S11_EXECUTION_GRAPH`) and drives read-model views in `projection.rs`,
 //! `project_center.rs`, `bugs.rs`, `dispatch/context_memory.rs`, and `ha-server`
 //! without mutating durable ledgers.
 
 use crate::{KernelRuntime, ProjectCenterOptions};
-use ha_operators::subjects::s11_projection::{s11_board_projection, s11_bug_view_projection};
+use ha_operators::subjects::s11_projection::{
+    s11_board_projection, s11_bug_view_projection, s11_execution_graph, s11_member_dual_status,
+    s11_project_overview, AdmittedProjectExecutionGraph, AdmittedProjectMembers,
+    AdmittedProjectOverview, ProjectCenterReadContext, ProjectExecutionGraphRequest,
+    ProjectMemberStatusRequest, ProjectOverviewRequest,
+};
 use ha_types::{
     ActiveIntakeProjectionInput, AdmittedBoardProjection, AdmittedBugViewProjection,
     AuthoritativeStatusProjection, BoardProjectionContext, BoardProjectionMode,
@@ -35,8 +41,39 @@ pub fn admit_bug_view_projection(
         .map_err(KernelError::Invalid)
 }
 
+/// Runtime bridge (`prepare_project_overview_projection`) executing `S11_PROJECT_OVERVIEW`.
+pub fn admit_project_overview(
+    ctx: &ProjectCenterReadContext,
+    req: ProjectOverviewRequest,
+) -> Result<AdmittedProjectOverview, KernelError> {
+    s11_project_overview()
+        .run(ctx, req)
+        .map_err(KernelError::Invalid)
+}
+
+/// Runtime bridge (`prepare_member_dual_status_projection`) executing `S11_MEMBER_DUAL_STATUS`.
+pub fn admit_member_dual_status(
+    ctx: &ProjectCenterReadContext,
+    req: ProjectMemberStatusRequest,
+) -> Result<AdmittedProjectMembers, KernelError> {
+    s11_member_dual_status()
+        .run(ctx, req)
+        .map_err(KernelError::Invalid)
+}
+
+/// Runtime bridge (`prepare_execution_graph_projection`) executing `S11_EXECUTION_GRAPH`.
+pub fn admit_execution_graph(
+    ctx: &ProjectCenterReadContext,
+    req: ProjectExecutionGraphRequest,
+) -> Result<AdmittedProjectExecutionGraph, KernelError> {
+    s11_execution_graph()
+        .run(ctx, req)
+        .map_err(KernelError::Invalid)
+}
+
 /// Captures a consistent read-only runtime snapshot into `(BoardProjectionContext, BoardProjectionRequest)`
-/// for `S11_BOARD_PROJECTION`.
+/// for `S11_BOARD_PROJECTION`. In `ProjectCenter` mode, scopes task cloning strictly to `project_id`
+/// so foreign projects' task tables are never cloned or scanned.
 pub fn build_board_projection_inputs(
     rt: &KernelRuntime,
     mode: BoardProjectionMode,
@@ -59,17 +96,35 @@ pub fn build_board_projection_inputs(
         let st = rt.read_state();
         let mut known_projects = Vec::new();
         let mut known_agents = Vec::new();
-        for p in st
-            .workspaces
-            .global_projects
-            .iter()
-            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-        {
+        let mut scoped_proj_cwd: Option<String> = None;
+        let target_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+
+        for p in &st.workspaces.global_projects {
+            if Some(p.id.as_str()) == target_pid {
+                scoped_proj_cwd = Some(p.cwd.clone());
+            }
             known_projects.push(p.id.clone());
             for a in &p.agents {
                 known_agents.push(a.key.clone());
             }
         }
+        for w in &st.workspaces.workspaces {
+            for p in &w.projects {
+                if Some(p.id.as_str()) == target_pid {
+                    let cwd = if p.cwd.trim().is_empty() {
+                        w.cwd.clone()
+                    } else {
+                        p.cwd.clone()
+                    };
+                    scoped_proj_cwd = Some(cwd);
+                }
+                known_projects.push(p.id.clone());
+                for a in &p.agents {
+                    known_agents.push(a.key.clone());
+                }
+            }
+        }
+
         let active_ids: Vec<String> = st.active.iter().cloned().collect();
         let queued_ids: Vec<String> = st.queue.iter().cloned().collect();
         let timer_ids: Vec<String> = st
@@ -85,7 +140,33 @@ pub fn build_board_projection_inputs(
                 agent_key: intake.agent_key.clone(),
             })
             .collect();
-        let snaps: Vec<TaskSnapshot> = st.tasks.values().cloned().collect();
+
+        let snaps: Vec<TaskSnapshot> = if mode == BoardProjectionMode::ProjectCenter {
+            if let Some(pid) = target_pid {
+                let prefix = format!("{pid}:");
+                let cwd_opt = scoped_proj_cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                st.tasks
+                    .values()
+                    .filter(|snap| {
+                        KernelRuntime::task_matches_project_in_state(
+                            snap,
+                            Some(pid),
+                            Some(prefix.as_str()),
+                            cwd_opt,
+                        )
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                st.tasks.values().cloned().collect()
+            }
+        } else {
+            st.tasks.values().cloned().collect()
+        };
+
         (
             known_projects,
             known_agents,
@@ -296,7 +377,8 @@ mod tests {
         assert_eq!(scope["tasksSummary"]["total"], 1);
         assert_eq!(scope["tasks"][0]["taskId"], t_a.task_id);
 
-        let unified = rt.unified_state_snapshot_opts(&format!("{pid_a}:explicit"), Some(&pid_b), false);
+        let unified =
+            rt.unified_state_snapshot_opts(&format!("{pid_a}:explicit"), Some(&pid_b), false);
         assert_eq!(unified["scope"]["project"]["id"], pid_a);
         assert_eq!(unified["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(unified["tasks"][0]["taskId"], t_a.task_id);
@@ -306,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn project_center_board_section_uses_s11_board_projection() {
+    fn project_center_board_section_uses_s11_board_projection_and_short_circuits_since_version() {
         let (rt, dir) = isolated_runtime("pc-board");
         let ws = rt.create_workspace("pc-proj", dir.to_str().unwrap());
         let pid = ws.projects[0].id.clone();
@@ -352,6 +434,18 @@ mod tests {
             center["board"]["columns"]["pending_review"][0]["taskId"],
             t_review.task_id
         );
+
+        let ver = center["projectVersion"].as_str().unwrap().to_string();
+        let unchanged = rt.project_center_projection_with_options(
+            &pid,
+            ProjectCenterOptions {
+                section: Some("BOARD"),
+                since_version: Some(&ver),
+                ..Default::default()
+            },
+        );
+        assert_eq!(unchanged["unchanged"], true);
+        assert_eq!(unchanged["projectVersion"], ver);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -402,35 +496,172 @@ mod tests {
         )
         .unwrap();
 
-        let active_view = project_bug_view(
-            &rt,
-            Some(&pid),
-            None,
-            true,
-            Some("active"),
-            "",
-            None,
-            0,
-        )
-        .unwrap();
+        let active_view =
+            project_bug_view(&rt, Some(&pid), None, true, Some("active"), "", None, 0).unwrap();
         assert_eq!(active_view.total_matched, 1);
         assert_eq!(active_view.items[0].bug.bug_id, open_bug.bug_id);
         assert_eq!(active_view.items[0].bug.status, BugStatus::Open);
 
-        let closed_view = project_bug_view(
-            &rt,
-            Some(&pid),
-            None,
-            true,
-            Some("closed"),
-            "",
-            None,
-            0,
-        )
-        .unwrap();
+        let closed_view =
+            project_bug_view(&rt, Some(&pid), None, true, Some("closed"), "", None, 0).unwrap();
         assert_eq!(closed_view.total_matched, 1);
         assert_eq!(closed_view.items[0].bug.bug_id, closed_bug.bug_id);
         assert_eq!(closed_view.items[0].bug.status, BugStatus::Closed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_center_all_sections_unify_overview_members_graph_and_dead_upstream_audit() {
+        let (rt, dir) = isolated_runtime("pc-all-chips");
+        let ws = rt.create_workspace("pc-full", dir.to_str().unwrap());
+        let pid = ws.projects[0].id.clone();
+
+        let root = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Root delivery pipeline".into(),
+                    directive: "deliver milestone".into(),
+                    project_id: Some(pid.clone()),
+                    agent_key: Some(format!("{pid}:implicit")),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        let failed_upstream = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Upstream schema migration".into(),
+                    directive: "migrate schema".into(),
+                    project_id: Some(pid.clone()),
+                    parent_task_id: Some(root.task_id.clone()),
+                    agent_key: Some(format!("{pid}:worker")),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        let blocked_child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Downstream consumer".into(),
+                    directive: "consume schema".into(),
+                    project_id: Some(pid.clone()),
+                    parent_task_id: Some(root.task_id.clone()),
+                    depends_on: vec![failed_upstream.task_id.clone()],
+                    agent_key: Some(format!("{pid}:worker")),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        {
+            let mut st = rt.write_state();
+            if let Some(u) = st.tasks.get_mut(&failed_upstream.task_id) {
+                u.status = TaskStatus::Failed;
+                u.stage = Some(ha_types::TaskStage::Closed);
+            }
+            if let Some(b) = st.tasks.get_mut(&blocked_child.task_id) {
+                b.status = TaskStatus::Waiting;
+                b.stage = Some(ha_types::TaskStage::Executing);
+            }
+        }
+
+        let audit_res = rt
+            .dispatch_dead_upstream_audit(&pid, std::slice::from_ref(&blocked_child.task_id), None)
+            .unwrap();
+        assert_eq!(audit_res["ok"], true);
+        let audit_tid = audit_res["auditTaskId"].as_str().unwrap().to_string();
+
+        let full = rt.project_center_projection_with_options(
+            &pid,
+            ProjectCenterOptions {
+                section: Some("all"),
+                ..Default::default()
+            },
+        );
+        assert_eq!(full["ok"], true);
+        assert_eq!(full["unchanged"], false);
+        assert_eq!(full["section"], "all");
+        assert!(full["overview"]["goal"]["title"].is_string());
+        assert!(full["overview"]["kpis"]["waiting"].as_u64().unwrap() >= 1);
+        assert!(full["board"]["counts"]["all"].as_u64().unwrap() >= 3);
+        assert!(full["members"]["management"].is_array());
+        assert!(full["members"]["execution"].is_array());
+        assert!(full["graph"]["nodes"].as_array().unwrap().len() >= 3);
+        assert!(full["graph"]["edges"].as_array().unwrap().len() >= 2);
+        assert_eq!(full["graph"]["deadUpstreamAudit"]["auditTaskId"], audit_tid);
+
+        let blocked_node = full["graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["taskId"] == blocked_child.task_id)
+            .unwrap();
+        assert_eq!(blocked_node["deadProducer"], true);
+        assert_eq!(blocked_node["deadUpstreamAudit"]["auditTaskId"], audit_tid);
+
+        let ver = full["projectVersion"].as_str().unwrap().to_string();
+        let hit = rt.project_center_projection_with_options(
+            &pid,
+            ProjectCenterOptions {
+                section: Some("all"),
+                since_version: Some(&ver),
+                ..Default::default()
+            },
+        );
+        assert_eq!(hit["unchanged"], true);
+        assert_eq!(hit["projectVersion"], ver);
+
+        // Verify `S11ExecutionGraph` `boot_check` mode prunes finished siblings while keeping live blockers.
+        {
+            let mut st = rt.write_state();
+            let explicit = ha_types::default_explicit_agent_for_project(&pid);
+            for w in &mut st.workspaces.workspaces {
+                for p in &mut w.projects {
+                    if p.id == pid {
+                        for a in &mut p.agents {
+                            if a.key == explicit {
+                                a.live = true;
+                            }
+                        }
+                    }
+                }
+            }
+            let mut closed_child = root.clone();
+            closed_child.parent_task_id = Some(root.task_id.clone());
+            closed_child.status = TaskStatus::Succeeded;
+            closed_child.stage = Some(ha_types::TaskStage::Closed);
+            for i in 0..160 {
+                closed_child.task_id = format!("finished-boot-{i}");
+                st.tasks.insert(closed_child.task_id.clone(), closed_child.clone());
+            }
+        }
+        let boot_inputs = rt.boot_graph_inputs();
+        let (_, boot_facts) = boot_inputs
+            .iter()
+            .find(|(id, _)| id == &pid)
+            .expect("boot_graph_inputs includes active project");
+        assert!(!boot_facts.to_string().contains("finished-boot-"));
+        assert!(boot_facts.to_string().contains(&failed_upstream.task_id));
+        let boot_blocked = boot_facts["graphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["nodes"].as_array().unwrap())
+            .find(|n| n["taskId"] == blocked_child.task_id)
+            .unwrap();
+        assert_eq!(boot_blocked["deadProducer"], true);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

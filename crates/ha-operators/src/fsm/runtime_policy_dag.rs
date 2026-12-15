@@ -15,7 +15,10 @@ use super::approval_policy_op::{
 use crate::subjects::{
     s1_governance::{s1_policy_governance, s1_workspace_create},
     s10_provider_routing::{s10_provider_failover, s10_provider_select},
-    s11_projection::{s11_board_projection, s11_bug_view_projection},
+    s11_projection::{
+        s11_board_projection, s11_bug_view_projection, s11_execution_graph,
+        s11_member_dual_status, s11_project_overview,
+    },
     s2_archive::{s2_bug_create, s2_bug_dispatch, s2_bug_transition},
     s3_commitment::{s3_ticket_create_admission, s3_ticket_dispatch, s3_ticket_settlement},
     s4_execution::{
@@ -120,6 +123,9 @@ fn all_subject_chip_specs() -> Vec<(&'static str, Inspection)> {
         ("S10_PROVIDER_ROUTING", s10_provider_failover().inspect()),
         ("S11_PROJECTION", s11_board_projection().inspect()),
         ("S11_PROJECTION", s11_bug_view_projection().inspect()),
+        ("S11_PROJECTION", s11_project_overview().inspect()),
+        ("S11_PROJECTION", s11_member_dual_status().inspect()),
+        ("S11_PROJECTION", s11_execution_graph().inspect()),
     ]
 }
 
@@ -255,6 +261,12 @@ const DAGPIPE_GRAPH_SPECS: &[DagpipeGraphSpec] = &[
             DagpipeGraphSegment::Chip("S11BoardProjection"),
             DagpipeGraphSegment::RuntimeBridge("project_board_and_prepare_bug_view"),
             DagpipeGraphSegment::Chip("S11BugViewProjection"),
+            DagpipeGraphSegment::RuntimeBridge("prepare_project_overview_projection"),
+            DagpipeGraphSegment::Chip("S11ProjectOverview"),
+            DagpipeGraphSegment::RuntimeBridge("prepare_member_dual_status_projection"),
+            DagpipeGraphSegment::Chip("S11MemberDualStatus"),
+            DagpipeGraphSegment::RuntimeBridge("prepare_execution_graph_projection"),
+            DagpipeGraphSegment::Chip("S11ExecutionGraph"),
         ],
     },
 ];
@@ -816,7 +828,7 @@ mod tests {
         assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(0));
         assert_eq!(
             exported["subjectChips"].as_array().map(|a| a.len()),
-            Some(29)
+            Some(32)
         );
     }
 

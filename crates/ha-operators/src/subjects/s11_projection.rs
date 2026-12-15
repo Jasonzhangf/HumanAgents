@@ -42,17 +42,18 @@ use ha_types::{
     ProjectedTaskBoardFacts, ReasoningTarget, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
     ValidatedBoardProjectionScope, ValidatedBugViewInputs, DEFAULT_CEO_AGENT_KEY,
 };
+pub use super::s11_project_center::*;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BoardSectionRoutingRow {
-    wire: &'static str,
-    section: BoardSectionFilter,
-    need_overview: bool,
-    need_board: bool,
-    need_members: bool,
-    need_graph: bool,
+pub struct BoardSectionRoutingRow {
+    pub wire: &'static str,
+    pub section: BoardSectionFilter,
+    pub need_overview: bool,
+    pub need_board: bool,
+    pub need_members: bool,
+    pub need_graph: bool,
 }
 
 // @table:decisions module=s11_projection object=BoardSectionRouting
@@ -243,7 +244,7 @@ fn map_center_column(col: ProjectCenterBoardColumn) -> ProjectedCenterColumnKind
     }
 }
 
-fn resolve_section_routing(raw: Option<&str>) -> Result<BoardSectionRoutingRow, String> {
+pub fn resolve_section_routing(raw: Option<&str>) -> Result<BoardSectionRoutingRow, String> {
     let key = raw
         .map(str::trim)
         .filter(|s| !s.is_empty())

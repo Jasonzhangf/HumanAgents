@@ -735,7 +735,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     let subject_chips = dag_body["subjectChips"]
         .as_array()
         .expect("subjectChips array");
-    assert_eq!(subject_chips.len(), 29);
+    assert_eq!(subject_chips.len(), 32);
     for expected in [
         "S1PolicyGovernance",
         "S1WorkspaceCreate",
@@ -752,6 +752,9 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         "S10ProviderFailover",
         "S11BoardProjection",
         "S11BugViewProjection",
+        "S11ProjectOverview",
+        "S11MemberDualStatus",
+        "S11ExecutionGraph",
     ] {
         assert!(
             subject_chips.iter().any(|c| {

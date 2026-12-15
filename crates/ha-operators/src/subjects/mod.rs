@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 29 Subject chips are validated at compile time by
+//! All 32 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -59,6 +59,7 @@ pub mod s7_patrol_telemetry;
 pub mod s8_knowledge_design;
 pub mod s9_edge_channels;
 pub mod s10_provider_routing;
+pub mod s11_project_center;
 pub mod s11_projection;
 
 #[cfg(test)]
@@ -91,6 +92,9 @@ mod tests {
             ("ProviderFailoverRequest", size_of::<ProviderFailoverRequest>(), 256),
             ("BoardProjectionRequest", size_of::<BoardProjectionRequest>(), 256),
             ("BugViewProjectionRequest", size_of::<BugViewProjectionRequest>(), 256),
+            ("ProjectOverviewRequest", size_of::<super::s11_project_center::ProjectOverviewRequest>(), 64),
+            ("ProjectMemberStatusRequest", size_of::<super::s11_project_center::ProjectMemberStatusRequest>(), 64),
+            ("ProjectExecutionGraphRequest", size_of::<super::s11_project_center::ProjectExecutionGraphRequest>(), 64),
         ];
 
         for (name, sz, ceiling) in sizes {
