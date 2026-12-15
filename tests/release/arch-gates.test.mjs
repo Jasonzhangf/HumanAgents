@@ -909,6 +909,7 @@ test('gate_ui_status_meta_single_source_parity: status_projection_op.rs *_UI_STA
       waitingOrBlocked: boolField('waiting_or_blocked'),
       reopenable: boolField('reopenable'),
       terminal: boolField('terminal'),
+      modelSwitchable: boolField('model_switchable'),
     };
     const intCls = optStrField('internal_track_cls');
     const intTxt = optStrField('internal_track_text');

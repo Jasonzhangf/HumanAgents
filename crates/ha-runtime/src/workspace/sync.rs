@@ -285,11 +285,17 @@ impl KernelRuntime {
 
     pub fn list_agent_inbox(&self, agent_key: &str) -> Vec<serde_json::Value> {
         let inbox_path = self.agent_safe_dir(agent_key).join("inbox.jsonl");
-        self.store
-            .replay(&inbox_path)
+        let mut inbox_items: Vec<serde_json::Value> = self
+            .store
+            .replay_tail(&inbox_path, 120, 512 * 1024)
             .into_iter()
             .filter_map(|e| serde_json::to_value(e).ok())
-            .collect()
+            .collect();
+        if inbox_items.len() > 120 {
+            let drain_end = inbox_items.len() - 120;
+            inbox_items.drain(..drain_end);
+        }
+        inbox_items
     }
 
     /// Reads unread inbox messages for `agent_key` and advances the persistent read cursor.

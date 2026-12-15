@@ -193,8 +193,10 @@ function renderView() {
   els.debugPaneEl?.classList.toggle('collapsed', Boolean(state.debugCollapsed));
   if (els.debugToggleBtn) els.debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
   syncProviderSelector();
-  renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl });
-  renderTaskPills(els.taskPillBarEl);
+  if (shell?.showAgentSession) {
+    renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl });
+    renderTaskPills(els.taskPillBarEl);
+  }
   if (state.debug && agent && window.innerWidth > 960 && !els.debugPaneEl?.classList.contains('hidden')) {
     void lazyRenderDebugPane(els.debugPaneEl, agent, state.selectedTaskId);
   }
@@ -243,7 +245,11 @@ registerDomEvents({
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
   renderTaskPills: () => renderTaskPills(els.taskPillBarEl),
   openPanel: (kind, taskId) => lazyOpenPanel(kind, taskId, els),
-  closePanel: () => lazyClosePanel(els),
+  closePanel: async () => {
+    await lazyClosePanel(els);
+    runtimeSync.ensureSessionHydrated?.();
+    void appRenderer.schedule(['main'], { immediate: true });
+  },
   syncSplitShell: () => syncSplitShellVisibility(els),
   syncTabBar: () => syncProjectCenterTabBar(state.activePanel),
 });

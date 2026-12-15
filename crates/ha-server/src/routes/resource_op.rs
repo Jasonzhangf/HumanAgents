@@ -1288,6 +1288,7 @@ mod tests {
             runtime: Arc::clone(&rt),
             ui_root: None,
             auth: Arc::new(crate::auth::AllowAllPolicy),
+            ui_cache: Arc::new(crate::routes::ui::UiStaticCache::default()),
         };
 
         let (st_bad, _) = decode_resp(
@@ -1582,6 +1583,7 @@ mod tests {
             runtime: Arc::clone(&rt),
             ui_root: None,
             auth: Arc::new(crate::auth::AllowAllPolicy),
+            ui_cache: Arc::new(crate::routes::ui::UiStaticCache::default()),
         };
 
         // 1. Scenario 2 & bug_0024 HTTP guarantee: standalone Bug creation creates ZERO tasks/tickets,

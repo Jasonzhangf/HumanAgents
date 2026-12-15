@@ -508,6 +508,8 @@ export const API_REST_METHOD_TABLE = [
     ...(Number.isFinite(Number(opts?.ticketsLimit)) ? { ticketsLimit: Number(opts.ticketsLimit) } : {}),
     ...(Number.isFinite(Number(opts?.ticketsOffset)) && Number(opts.ticketsOffset) > 0 ? { ticketsOffset: Number(opts.ticketsOffset) } : {}),
     ...(opts?.includeClosedTickets !== undefined ? { includeClosedTickets: opts.includeClosedTickets ? 'true' : 'false' } : {}),
+    ...(opts?.includeInbox === false ? { includeInbox: 'false' } : {}),
+    ...(opts?.includeTickets === false ? { includeTickets: 'false' } : {}),
   })],
   ['getAgentDebugContext', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/debug-context`, (_k, taskId, reqIndex = null) => ({
     ...(taskId ? { taskId } : {}),

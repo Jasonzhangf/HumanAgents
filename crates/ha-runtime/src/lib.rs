@@ -238,8 +238,15 @@ pub struct KernelRuntime {
     pub(crate) live_turn_contexts: std::sync::Mutex<HashMap<String, LiveTurnContext>>,
     pub(crate) live_turn_cache_cap: usize,
     pub(crate) task_live_stats: RwLock<HashMap<String, TaskLiveStats>>,
-    pub(crate) tickets_cache: ha_store::StampedFileCache<Vec<ha_types::TicketRecord>>,
+    pub(crate) tickets_cache: ha_store::StampedFileCache<Arc<tickets::TicketLedgerIndex>>,
     pub(crate) bugs_cache: ha_store::StampedFileCache<Vec<ha_types::BugRecord>>,
+    pub(crate) chat_cache:
+        RwLock<HashMap<PathBuf, ((u64, u128), Arc<projection::FoldedChatSnapshot>)>>,
+    pub(crate) deliverable_cache: RwLock<HashMap<String, projection::DeliverableMemoEntry>>,
+    pub(crate) usage_ledger_cache: std::sync::Mutex<stats::UsageLedgerIncrementalCache>,
+    pub(crate) zterm_machines_cache: tokio::sync::Mutex<Option<(Instant, Value)>>,
+    pub(crate) candidate_endpoints_cache:
+        RwLock<Option<(Instant, Option<String>, u16, Vec<String>)>>,
     event_tx: broadcast::Sender<Value>,
     pub(crate) pending_http_tunnels: std::sync::Mutex<
         HashMap<String, tokio::sync::oneshot::Sender<ha_operators::zterm_bridge_op::ZTermHttpTunnelResponse>>,
@@ -353,6 +360,11 @@ impl KernelRuntime {
             task_live_stats: RwLock::new(HashMap::new()),
             tickets_cache: ha_store::StampedFileCache::new(),
             bugs_cache: ha_store::StampedFileCache::new(),
+            chat_cache: RwLock::new(HashMap::new()),
+            deliverable_cache: RwLock::new(HashMap::new()),
+            usage_ledger_cache: std::sync::Mutex::new(stats::UsageLedgerIncrementalCache::default()),
+            zterm_machines_cache: tokio::sync::Mutex::new(None),
+            candidate_endpoints_cache: RwLock::new(None),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
             sse_tunnel_tx,
@@ -399,6 +411,37 @@ impl KernelRuntime {
 
     pub fn uptime_secs(&self) -> u64 {
         self.started_at.elapsed().as_secs()
+    }
+
+    /// Instance-scoped 30s TTL cache for `ifconfig` / `ip` host candidate endpoint discovery.
+    pub fn cached_host_candidate_endpoints<F>(
+        &self,
+        advertise_url: Option<&str>,
+        port: u16,
+        detect: F,
+    ) -> Vec<String>
+    where
+        F: FnOnce(Option<&str>, u16) -> Vec<String>,
+    {
+        const TTL: std::time::Duration = std::time::Duration::from_secs(30);
+        let adv_owned = advertise_url.map(ToString::to_string);
+        {
+            let guard = self
+                .candidate_endpoints_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((at, ref cached_adv, cached_port, ref urls)) = *guard {
+                if at.elapsed() < TTL && *cached_adv == adv_owned && cached_port == port {
+                    return urls.clone();
+                }
+            }
+        }
+        let detected = detect(advertise_url, port);
+        *self
+            .candidate_endpoints_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), adv_owned, port, detected.clone()));
+        detected
     }
 
     pub fn active_intakes_list(&self) -> Vec<ActiveIntakeRecord> {

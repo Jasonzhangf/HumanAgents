@@ -248,27 +248,26 @@ const { UI_VIEW_SHELL_TABLE, resolveUiViewShell } = await import('../../docs/ui/
 const { renderTaskCardHtml } = await import('../../docs/ui/components/task-card.js');
 const { buildTaskJournalStreamView } = await import('../../docs/ui/views/session/message-list.js');
 
-const defaultOverviewSplitShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: false, centerExpanded: false });
-assert.equal(defaultOverviewSplitShell.shell, UI_VIEW_SHELL_TABLE.split_pane_interactive.shell);
-assert.equal(defaultOverviewSplitShell.showTabPanel, true, 'default Overview split-pane entry must show #agent-tab-panel');
-assert.equal(defaultOverviewSplitShell.showAgentSession, true, 'default Overview split-pane entry must keep #agent-session visible alongside Project Center');
-assert.equal(defaultOverviewSplitShell.showSplitResizer, true, 'desktop split-pane must show resizable handle between Session and Project Center');
-assert.equal(defaultOverviewSplitShell.showComposer, true, 'CEO/Explicit split-pane must keep interactive composer usable');
+const defaultOverviewFlatShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: false, centerExpanded: false });
+assert.equal(defaultOverviewFlatShell.shell, UI_VIEW_SHELL_TABLE.tab_panel_expanded.shell);
+assert.equal(defaultOverviewFlatShell.showTabPanel, true, 'default Overview flat 2-pane entry must show #agent-tab-panel');
+assert.equal(defaultOverviewFlatShell.showAgentSession, false, 'default Overview flat 2-pane entry must hide #agent-session (no 3-pane split)');
+assert.equal(defaultOverviewFlatShell.showSplitResizer, false, 'flat 2-pane UI has no split resizer');
 
 const expandedProjectCenterShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'board', agentRole: 'ceo', isMobile: false, centerExpanded: true });
 assert.equal(expandedProjectCenterShell.shell, UI_VIEW_SHELL_TABLE.tab_panel_expanded.shell);
-assert.equal(expandedProjectCenterShell.showTabPanel, true, 'expanded Project Center must show #agent-tab-panel');
-assert.equal(expandedProjectCenterShell.showAgentSession, false, 'expanded Project Center must hide #agent-session');
+assert.equal(expandedProjectCenterShell.showTabPanel, true, 'Project Center Board tab must show #agent-tab-panel');
+assert.equal(expandedProjectCenterShell.showAgentSession, false, 'Project Center Board tab must hide #agent-session');
 
 const mobileCenterShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: true, mobilePane: 'center' });
-assert.equal(mobileCenterShell.shell, UI_VIEW_SHELL_TABLE.mobile_center.shell);
+assert.equal(mobileCenterShell.shell, UI_VIEW_SHELL_TABLE.tab_panel_expanded.shell);
 assert.equal(mobileCenterShell.showTabPanel, true, 'mobile Project Center mode must show #agent-tab-panel');
 assert.equal(mobileCenterShell.showAgentSession, false, 'mobile Project Center mode must hide #agent-session');
 
-const mobileSessionShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'overview', agentRole: 'ceo', isMobile: true, mobilePane: 'session' });
-assert.equal(mobileSessionShell.shell, UI_VIEW_SHELL_TABLE.mobile_session_interactive.shell);
-assert.equal(mobileSessionShell.showAgentSession, true, 'mobile Session toggle must show #agent-session');
-assert.equal(mobileSessionShell.showTabPanel, false, 'mobile Session toggle must hide #agent-tab-panel');
+const sessionTabShell = resolveUiViewShell({ viewMode: 'agent', activePanel: 'session', agentRole: 'ceo', isMobile: true, mobilePane: 'session' });
+assert.equal(sessionTabShell.shell, UI_VIEW_SHELL_TABLE.agent_session_interactive.shell);
+assert.equal(sessionTabShell.showAgentSession, true, 'Session tab must show #agent-session');
+assert.equal(sessionTabShell.showTabPanel, false, 'Session tab must hide #agent-tab-panel');
 
 const interactiveSessionShell = resolveUiViewShell({ viewMode: 'agent', activePanel: null, agentRole: 'ceo' });
 assert.equal(interactiveSessionShell.shell, UI_VIEW_SHELL_TABLE.agent_session_interactive.shell);

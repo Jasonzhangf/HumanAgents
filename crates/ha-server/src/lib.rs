@@ -22,6 +22,7 @@ pub struct AppState {
     pub runtime: Arc<KernelRuntime>,
     pub ui_root: Option<PathBuf>,
     pub auth: Arc<dyn auth::AuthPolicy>,
+    pub ui_cache: Arc<routes::ui::UiStaticCache>,
 }
 
 pub fn build_router(runtime: Arc<KernelRuntime>, ui_root: PathBuf) -> Router {
@@ -173,6 +174,7 @@ pub fn build_router_with_options(
         runtime,
         ui_root,
         auth: auth_policy,
+        ui_cache: Arc::new(routes::ui::UiStaticCache::default()),
     };
     let mut app_router = Router::new();
     let mut narrow_router = Router::new();
@@ -929,6 +931,7 @@ mod tests {
             runtime: Arc::clone(&rt),
             ui_root: Some(ui_root),
             auth: Arc::new(auth::AllowAllPolicy),
+            ui_cache: Arc::new(routes::ui::UiStaticCache::default()),
         };
 
         // Host Mia Isolation: custom data_root must never inherit host ~/.zterm or host workspaces
@@ -1215,7 +1218,7 @@ mod tests {
             total_tokens: 300_010, latency_ms: 1,
         };
         rt.record_model_usage(&rec);
-        let st = AppState { runtime: Arc::clone(&rt), ui_root: None, auth: Arc::new(auth::AllowAllPolicy) };
+        let st = AppState { runtime: Arc::clone(&rt), ui_root: None, auth: Arc::new(auth::AllowAllPolicy), ui_cache: Arc::new(routes::ui::UiStaticCache::default()) };
         let Json(body) = routes::api::get_agent_debug_context(
             State(st.clone()), AxumPath(agent_key.into()), Query(Default::default()),
         ).await;

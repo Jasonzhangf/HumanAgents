@@ -10,6 +10,19 @@
   <link rel="icon" type="image/png" href="/favicon.png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/styles.css?v=1.3.2" />
+  <link rel="modulepreload" href="/app.js?v=1.3.2" />
+  <link rel="modulepreload" href="/api/client.js" />
+  <link rel="modulepreload" href="/state/store.js" />
+  <link rel="modulepreload" href="/operators/runtime-sync.js" />
+  <link rel="modulepreload" href="/operators/ui-route-table.js" />
+  <link rel="modulepreload" href="/operators/ui-state-dag.js" />
+  <link rel="modulepreload" href="/operators/op-table.js" />
+  <link rel="modulepreload" href="/operators/status-selector.js" />
+  <link rel="modulepreload" href="/views/sidebar-view.js" />
+  <link rel="modulepreload" href="/views/session-view.js" />
+  <link rel="modulepreload" href="/views/inspector-panels.js" />
+  <link rel="modulepreload" href="/views/project-overview.js" />
+  <link rel="modulepreload" href="/dom-events.js" />
 </head>
 <body>
   <aside class="sidebar" id="sidebar" aria-label="项目与工作区导航">
@@ -283,20 +296,22 @@
       }
       var pageRange = document.documentElement.getAttribute('data-api-range') || '';
       var pageApiVer = document.documentElement.getAttribute('data-api-version') || '';
-      fetch('/api/meta', { cache: 'no-store' })
-        .then(function (r) { return r.json(); })
-        .then(function (meta) {
-          var backendApi = meta && meta.apiSemver;
-          var backendRange = meta && meta.compatibleUiApiRange;
-          var uiOk = !backendApi || !pageRange || satisfiesRange(backendApi, pageRange);
-          var backendOk = !pageApiVer || !backendRange || satisfiesRange(pageApiVer, backendRange);
-          if (!uiOk || !backendOk) {
-            showBootBanner('前后端 API 版本不兼容（前端 ' + pageApiVer + ' [' + pageRange + ']，后端 ' + backendApi + ' [' + (backendRange || '-') + ']），请点击强制刷新');
-          } else if (meta && meta.uiBundle && meta.uiBundle.ok === false) {
-            showBootBanner('前端资源校验异常：' + (meta.uiBundle.reason || '资源不完整'));
-          }
-        })
-        .catch(function () {});
+      setTimeout(function () {
+        fetch('/api/meta', { cache: 'no-store' })
+          .then(function (r) { return r.json(); })
+          .then(function (meta) {
+            var backendApi = meta && meta.apiSemver;
+            var backendRange = meta && meta.compatibleUiApiRange;
+            var uiOk = !backendApi || !pageRange || satisfiesRange(backendApi, pageRange);
+            var backendOk = !pageApiVer || !backendRange || satisfiesRange(pageApiVer, backendRange);
+            if (!uiOk || !backendOk) {
+              showBootBanner('前后端 API 版本不兼容（前端 ' + pageApiVer + ' [' + pageRange + ']，后端 ' + backendApi + ' [' + (backendRange || '-') + ']），请点击强制刷新');
+            } else if (meta && meta.uiBundle && meta.uiBundle.ok === false) {
+              showBootBanner('前端资源校验异常：' + (meta.uiBundle.reason || '资源不完整'));
+            }
+          })
+          .catch(function () {});
+      }, 800);
       setTimeout(function () {
         if (!window.__HA_APP_BOOTED__) {
           showBootBanner('前端主模块未在 6 秒内完成启动（可能存在缺失的 JS 文件或旧缓存），请点击强制刷新');

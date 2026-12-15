@@ -638,7 +638,7 @@ button[data-set-button-style][aria-pressed="true"] {
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11px;
-  color: #93c5fd;
+  color: #bfdbfe;
   background: rgba(59, 130, 246, 0.14);
   border: 1px solid rgba(59, 130, 246, 0.3);
 }
@@ -689,7 +689,7 @@ button[data-set-button-style][aria-pressed="true"] {
   font-size: 12px;
 }
 .task-conclusion-summary-label {
-  color: #93c5fd;
+  color: #bfdbfe;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -4237,7 +4237,7 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12.5px;
   font-weight: 700;
-  color: #93c5fd;
+  color: #bfdbfe;
   white-space: nowrap;
 }
 .composer-slash-desc {
@@ -4264,7 +4264,7 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
-  color: #93c5fd;
+  color: #bfdbfe;
   background: rgba(59, 130, 246, 0.12);
   border: 1px solid rgba(59, 130, 246, 0.3);
   white-space: nowrap;
@@ -5951,7 +5951,7 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 .msg-history-toggle {
   cursor: pointer;
   font-size: 12px;
-  color: #93c5fd;
+  color: #bfdbfe;
   padding: 3px 0;
   user-select: none;
 }
@@ -6099,7 +6099,7 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   padding: 1px 6px;
   border-radius: 999px;
   background: rgba(59, 130, 246, 0.16);
-  color: #93c5fd;
+  color: #bfdbfe;
   font-size: 10.5px;
 }
 .swarm-board-msg-body {

@@ -807,6 +807,7 @@ pub struct TaskUiStatusMetaRow {
     pub waiting_or_blocked: bool,
     pub reopenable: bool,
     pub terminal: bool,
+    pub model_switchable: bool,
 }
 
 // @table:ui object=Task kind=task_ui_status_meta module=status-projection
@@ -834,6 +835,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         waiting_or_blocked: false,
         reopenable: false,
         terminal: false,
+        model_switchable: false,
     },
     TaskUiStatusMetaRow {
         key: "queued",
@@ -858,6 +860,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         waiting_or_blocked: false,
         reopenable: false,
         terminal: false,
+        model_switchable: false,
     },
     TaskUiStatusMetaRow {
         key: "created",
@@ -882,6 +885,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         waiting_or_blocked: false,
         reopenable: false,
         terminal: false,
+        model_switchable: true,
     },
     TaskUiStatusMetaRow {
         key: "waiting",
@@ -906,6 +910,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         waiting_or_blocked: true,
         reopenable: false,
         terminal: false,
+        model_switchable: true,
     },
     TaskUiStatusMetaRow {
         key: "blocked",
@@ -930,6 +935,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         waiting_or_blocked: true,
         reopenable: false,
         terminal: false,
+        model_switchable: true,
     },
     TaskUiStatusMetaRow {
         key: "ready_for_review",
@@ -954,6 +960,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         waiting_or_blocked: false,
         reopenable: false,
         terminal: false,
+        model_switchable: false,
     },
     TaskUiStatusMetaRow {
         key: "succeeded",
@@ -978,6 +985,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         waiting_or_blocked: false,
         reopenable: false,
         terminal: true,
+        model_switchable: true,
     },
     TaskUiStatusMetaRow {
         key: "failed",
@@ -1002,6 +1010,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         waiting_or_blocked: false,
         reopenable: true,
         terminal: true,
+        model_switchable: true,
     },
     TaskUiStatusMetaRow {
         key: "stopped",
@@ -1026,6 +1035,7 @@ pub const TASK_UI_STATUS_META_TABLE: &[TaskUiStatusMetaRow] = &[
         waiting_or_blocked: false,
         reopenable: true,
         terminal: true,
+        model_switchable: true,
     },
 ];
 
@@ -1191,6 +1201,7 @@ pub fn export_ui_status_schema_json() -> serde_json::Value {
         obj.insert("waitingOrBlocked".into(), Value::Bool(row.waiting_or_blocked));
         obj.insert("reopenable".into(), Value::Bool(row.reopenable));
         obj.insert("terminal".into(), Value::Bool(row.terminal));
+        obj.insert("modelSwitchable".into(), Value::Bool(row.model_switchable));
         task_statuses.insert(row.key.to_string(), Value::Object(obj));
     }
 

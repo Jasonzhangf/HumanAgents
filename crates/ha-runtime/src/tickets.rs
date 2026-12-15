@@ -185,7 +185,64 @@ impl KernelRuntime {
         self.tickets_journal_path()
     }
 
-    pub fn list_structured_tickets(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TicketLedgerIndex {
+    pub(crate) all: Vec<TicketRecord>,
+    pub(crate) by_id: HashMap<String, usize>,
+    pub(crate) by_project: HashMap<String, Vec<usize>>,
+    pub(crate) live_outgoing_by_from_task: HashMap<String, Vec<usize>>,
+}
+
+impl TicketLedgerIndex {
+    fn from_sorted_tickets(all: Vec<TicketRecord>) -> Self {
+        let mut by_id = HashMap::with_capacity(all.len());
+        let mut by_project: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut live_outgoing_by_from_task: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, t) in all.iter().enumerate() {
+            by_id.insert(t.ticket_id.clone(), idx);
+            by_project
+                .entry(t.project_id.clone())
+                .or_default()
+                .push(idx);
+            if ha_operators::status_projection_op::classify_ticket_status(t.status).is_live_outgoing
+            {
+                if let Some(from_tid) = t.from_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    live_outgoing_by_from_task
+                        .entry(from_tid.to_string())
+                        .or_default()
+                        .push(idx);
+                }
+            }
+        }
+        Self {
+            all,
+            by_id,
+            by_project,
+            live_outgoing_by_from_task,
+        }
+    }
+
+    pub(crate) fn get(&self, ticket_id: &str) -> Option<&TicketRecord> {
+        let idx = *self.by_id.get(ticket_id.trim())?;
+        self.all.get(idx)
+    }
+
+    pub(crate) fn filter_project(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
+        match project_id {
+            None => self.all.clone(),
+            Some(pid) => self
+                .by_project
+                .get(pid)
+                .map(|indices| indices.iter().filter_map(|&i| self.all.get(i).cloned()).collect())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl KernelRuntime {
+    pub(crate) fn load_ticket_ledger_index(&self) -> Arc<TicketLedgerIndex> {
         let path = self.tickets_journal_path();
         self.tickets_cache
             .read_or_load_map(
@@ -201,16 +258,15 @@ impl KernelRuntime {
                             .cmp(&a.updated_at)
                             .then_with(|| a.ticket_id.cmp(&b.ticket_id))
                     });
-                    all
+                    Arc::new(TicketLedgerIndex::from_sorted_tickets(all))
                 },
-                |all| {
-                    TicketProjection {
-                        tickets: all.clone(),
-                    }
-                    .filter_by_project(project_id)
-                },
+                Arc::clone,
             )
             .unwrap_or_default()
+    }
+
+    pub fn list_structured_tickets(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
+        self.load_ticket_ledger_index().filter_project(project_id)
     }
 
     pub(crate) fn get_structured_ticket(&self, ticket_id: &str) -> Option<TicketRecord> {
@@ -218,16 +274,7 @@ impl KernelRuntime {
         if needle.is_empty() {
             return None;
         }
-        let path = self.tickets_journal_path();
-        if let Some(hit) = self
-            .tickets_cache
-            .map_if_fresh(&path, |cached| cached.iter().find(|t| t.ticket_id == needle).cloned())
-        {
-            return hit;
-        }
-        self.list_structured_tickets(None)
-            .into_iter()
-            .find(|t| t.ticket_id == needle)
+        self.load_ticket_ledger_index().get(needle).cloned()
     }
 
     /// Generates the next monotonically increasing root ticket ID with origin prefix:

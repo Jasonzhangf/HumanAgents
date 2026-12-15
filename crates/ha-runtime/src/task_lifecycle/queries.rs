@@ -319,7 +319,7 @@ impl KernelRuntime {
         include_archived: bool,
     ) -> Vec<ProjectedTask> {
         let snaps: Vec<TaskSnapshot> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_state();
             let proj_cwd = project_id.and_then(|pid| {
                 st.workspaces
                     .global_projects
@@ -330,7 +330,8 @@ impl KernelRuntime {
                     .filter(|c| !c.is_empty())
             });
             let prefix = project_id.map(|pid| format!("{pid}:"));
-            st.tasks
+            let mut refs: Vec<&TaskSnapshot> = st
+                .tasks
                 .values()
                 .filter(|t| include_archived || !t.archived)
                 .filter(|t| {
@@ -341,8 +342,13 @@ impl KernelRuntime {
                         proj_cwd,
                     )
                 })
-                .cloned()
-                .collect()
+                .collect();
+            refs.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+            refs.into_iter().cloned().collect()
         };
         let mut out = self.project_tasks_batch(snaps);
         out.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
@@ -483,13 +489,9 @@ impl KernelRuntime {
                 tid,
             )
         };
+        let _ = root_project_id;
         let (anchor_title, anchor_body) = if let Some(ref tid) = ticket_id {
-            if let Some(tkt) = self
-                .list_structured_tickets(root_project_id.as_deref())
-                .into_iter()
-                .chain(self.list_structured_tickets(None))
-                .find(|t| t.ticket_id == *tid)
-            {
+            if let Some(tkt) = self.get_structured_ticket(tid) {
                 (
                     tkt.title.trim().to_string(),
                     tkt.description.trim().to_string(),

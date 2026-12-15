@@ -338,6 +338,111 @@ impl KernelRuntime {
         out
     }
 
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct UsageLedgerIncrementalCache {
+    pub(crate) file_len: u64,
+    pub(crate) head_hash: u64,
+    pub(crate) earliest_ms: i64,
+    pub(crate) records: std::sync::Arc<Vec<UsageLedgerRecord>>,
+}
+
+impl Default for UsageLedgerIncrementalCache {
+    fn default() -> Self {
+        Self {
+            file_len: 0,
+            head_hash: 0,
+            earliest_ms: i64::MAX,
+            records: std::sync::Arc::new(Vec::new()),
+        }
+    }
+}
+
+impl KernelRuntime {
+    fn load_usage_ledger_incremental(&self) -> (std::sync::Arc<Vec<UsageLedgerRecord>>, i64) {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        use std::io::{Read, Seek, SeekFrom};
+
+        let path = self.usage_ledger_path();
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            return (std::sync::Arc::new(Vec::new()), i64::MAX);
+        };
+        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if file_len == 0 {
+            return (std::sync::Arc::new(Vec::new()), i64::MAX);
+        }
+        let mut head_buf = [0u8; 256];
+        let head_n = file.read(&mut head_buf).unwrap_or(0);
+        let mut hasher = DefaultHasher::new();
+        head_buf[..head_n].hash(&mut hasher);
+        let head_hash = hasher.finish();
+
+        let mut cache = self
+            .usage_ledger_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.file_len == file_len && cache.head_hash == head_hash {
+            return (std::sync::Arc::clone(&cache.records), cache.earliest_ms);
+        }
+
+        let can_append =
+            cache.file_len > 0 && file_len > cache.file_len && cache.head_hash == head_hash;
+        let seek_offset = if can_append { cache.file_len } else { 0 };
+        if file.seek(SeekFrom::Start(seek_offset)).is_err() {
+            return (std::sync::Arc::clone(&cache.records), cache.earliest_ms);
+        }
+        let mut buf = Vec::with_capacity((file_len.saturating_sub(seek_offset)) as usize);
+        if file.read_to_end(&mut buf).is_err() {
+            return (std::sync::Arc::clone(&cache.records), cache.earliest_ms);
+        }
+        // Parse only complete newline-terminated lines so concurrent partial writes never corrupt offset.
+        let valid_end = buf
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map(|idx| idx + 1)
+            .unwrap_or(buf.len());
+        let consumed_len = seek_offset + valid_end as u64;
+        let text = String::from_utf8_lossy(&buf[..valid_end]);
+
+        if can_append {
+            let mut vec = (*cache.records).clone();
+            let mut earliest = cache.earliest_ms;
+            for line in text.lines() {
+                if let Ok(rec) = serde_json::from_str::<UsageLedgerRecord>(line) {
+                    if rec.ts_ms < earliest {
+                        earliest = rec.ts_ms;
+                    }
+                    vec.push(rec);
+                }
+            }
+            let arc = std::sync::Arc::new(vec);
+            cache.file_len = consumed_len;
+            cache.head_hash = head_hash;
+            cache.earliest_ms = earliest;
+            cache.records = std::sync::Arc::clone(&arc);
+            (arc, earliest)
+        } else {
+            let mut vec = Vec::new();
+            let mut earliest = i64::MAX;
+            for line in text.lines() {
+                if let Ok(rec) = serde_json::from_str::<UsageLedgerRecord>(line) {
+                    if rec.ts_ms < earliest {
+                        earliest = rec.ts_ms;
+                    }
+                    vec.push(rec);
+                }
+            }
+            let arc = std::sync::Arc::new(vec);
+            cache.file_len = consumed_len;
+            cache.head_hash = head_hash;
+            cache.earliest_ms = earliest;
+            cache.records = std::sync::Arc::clone(&arc);
+            (arc, earliest)
+        }
+    }
+
     pub fn query_usage_stats(&self, q: &UsageStatsQuery) -> Value {
         let effective_tz = if let Some(req_tz) = q.timezone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if q.save_timezone == Some(true) {
@@ -351,23 +456,24 @@ impl KernelRuntime {
         let (start_ms, end_ms, bucket_unit, tz_offset_secs) =
             parse_date_bounds(q.range.as_deref(), q.from.as_deref(), q.to.as_deref(), &effective_tz);
 
-        let mut records = Vec::<UsageLedgerRecord>::new();
-        let mut earliest_ledger_ms = i64::MAX;
-        if let Ok(raw) = std::fs::read_to_string(self.usage_ledger_path()) {
-            for line in raw.lines() {
-                if let Ok(rec) = serde_json::from_str::<UsageLedgerRecord>(line) {
-                    if rec.ts_ms < earliest_ledger_ms {
-                        earliest_ledger_ms = rec.ts_ms;
-                    }
-                    records.push(rec);
-                }
-            }
-        }
-        // Backfill older historical usage from debug traces strictly prior to ledger start
-        if start_ms < earliest_ledger_ms {
+        let (ledger_records, earliest_ledger_ms) = self.load_usage_ledger_incremental();
+        let owned_with_backfill: Option<Vec<UsageLedgerRecord>> = if start_ms < earliest_ledger_ms {
             let historical = self.load_historical_debug_records(earliest_ledger_ms);
-            records.extend(historical);
-        }
+            if historical.is_empty() {
+                None
+            } else {
+                let mut combined = Vec::with_capacity(ledger_records.len() + historical.len());
+                combined.extend_from_slice(&ledger_records);
+                combined.extend(historical);
+                Some(combined)
+            }
+        } else {
+            None
+        };
+        let records_slice: &[UsageLedgerRecord] = match owned_with_backfill.as_deref() {
+            Some(v) => v,
+            None => ledger_records.as_slice(),
+        };
 
         let mut project_names = BTreeMap::<String, String>::new();
         project_names.insert(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into(), ha_types::DEFAULT_GLOBAL_PROJECT_NAME.into());
@@ -395,7 +501,7 @@ impl KernelRuntime {
 
         let known_patterns = self.load_known_cache_patterns();
         let report = aggregate_usage_stats_with_known_patterns(
-            &records,
+            records_slice,
             &filter,
             &project_names,
             &known_patterns,

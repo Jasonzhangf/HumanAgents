@@ -8,11 +8,27 @@ import { state, findCurrentSelection, resolveProjectAgentKey, enforceExclusiveSp
 import { esc } from '../../operators/task-tree.js';
 import { renderMarkdown } from '../../operators/checkpoint-view.js';
 import { renderToolDiffHtml, renderTimingDetailPopoverHtml } from '../../operators/shell-tool.js';
-import { openChangesModal, selectChangesModalFile, closeChangesModal } from '../../components/changes-modal.js';
-import { closeWorkspaceModal } from '../../components/workspace-modal.js';
-import { openTaskDetailDrawer } from '../../components/task-detail-drawer.js';
 import { renderStepItem } from '../../components/task-card.js';
-import { renderDebugPane } from '../../views/debug-pane.js';
+
+const _lazyMods = new Map();
+function loadLazyMod(spec) {
+  if (!_lazyMods.has(spec)) _lazyMods.set(spec, import(spec));
+  return _lazyMods.get(spec);
+}
+const openChangesModal = async (...a) => (await loadLazyMod('../../components/changes-modal.js')).openChangesModal(...a);
+const selectChangesModalFile = async (...a) => (await loadLazyMod('../../components/changes-modal.js')).selectChangesModalFile(...a);
+const closeChangesModal = () => {
+  if (_lazyMods.has('../../components/changes-modal.js')) {
+    void _lazyMods.get('../../components/changes-modal.js').then((m) => m.closeChangesModal());
+  }
+};
+const closeWorkspaceModal = () => {
+  if (_lazyMods.has('../../components/workspace-modal.js') || document.querySelector('#ws-modal:not(.hidden)')) {
+    void loadLazyMod('../../components/workspace-modal.js').then((m) => m.closeWorkspaceModal());
+  }
+};
+const openTaskDetailDrawer = async (...a) => (await loadLazyMod('../../components/task-detail-drawer.js')).openTaskDetailDrawer(...a);
+const renderDebugPane = async (...a) => (await loadLazyMod('../../views/debug-pane.js')).renderDebugPane(...a);
 import { pushNavSnapshot } from '../../views/session-view.js';
 import { applyUiNavTransition, captureNavGuard, isNavGuardCurrent } from '../../operators/ui-route-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';

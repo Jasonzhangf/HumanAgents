@@ -363,6 +363,34 @@ impl KernelRuntime {
             )
         });
         let real_report_exists = real_report_file.is_some();
+        let report_stamp = real_report_file.as_ref().and_then(|p| ha_store::file_stamp(p));
+        let journal_path = self.store.journal_path(&snap.task_id);
+        let eligible_for_journal_fallback = matches!(
+            snap.status,
+            TaskStatus::Succeeded | TaskStatus::ReadyForReview
+        ) || snap.delivery_outcome
+            == Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+        let journal_stamp = if eligible_for_journal_fallback {
+            ha_store::file_stamp(&journal_path)
+        } else {
+            None
+        };
+
+        {
+            let guard = self
+                .deliverable_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = guard.get(&snap.task_id) {
+                if hit.updated_at == snap.updated_at
+                    && hit.owner_epoch == snap.owner_epoch
+                    && hit.report_stamp == report_stamp
+                    && hit.journal_stamp == journal_stamp
+                {
+                    return (hit.deliverable_content.clone(), hit.full_content_available);
+                }
+            }
+        }
 
         let from_report = real_report_file
             .as_ref()
@@ -387,9 +415,10 @@ impl KernelRuntime {
         let from_model_text = if from_report.is_none()
             && from_compressed.is_none()
             && from_output.is_none()
+            && eligible_for_journal_fallback
         {
             self.store
-                .replay(&self.store.journal_path(&snap.task_id))
+                .replay(&journal_path)
                 .into_iter()
                 .rev()
                 .filter(|e| e.kind == "model.text")
@@ -410,6 +439,26 @@ impl KernelRuntime {
             .or(from_output)
             .or(from_model_text);
         let full_content_available = real_report_exists || deliverable_content.is_some();
+        {
+            let mut guard = self
+                .deliverable_cache
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.len() >= 4_096 && !guard.contains_key(&snap.task_id) {
+                guard.clear();
+            }
+            guard.insert(
+                snap.task_id.clone(),
+                crate::projection::DeliverableMemoEntry {
+                    updated_at: snap.updated_at.clone(),
+                    owner_epoch: snap.owner_epoch,
+                    journal_stamp,
+                    report_stamp,
+                    deliverable_content: deliverable_content.clone(),
+                    full_content_available,
+                },
+            );
+        }
         (deliverable_content, full_content_available)
     }
 

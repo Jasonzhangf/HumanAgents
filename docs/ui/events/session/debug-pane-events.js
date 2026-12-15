@@ -4,7 +4,13 @@
  */
 
 import { state, findCurrentSelection, enforceExclusiveSpacePanel } from '../../state/store.js';
-import { renderDebugPane } from '../../views/debug-pane.js';
+
+let _debugPanePromise = null;
+async function renderDebugPane(...args) {
+  if (!_debugPanePromise) _debugPanePromise = import('../../views/debug-pane.js');
+  const mod = await _debugPanePromise;
+  return mod.renderDebugPane(...args);
+}
 
 export function registerDebugControls(ctx) {
   const { els: { debugToggleBtn }, renderView } = ctx;

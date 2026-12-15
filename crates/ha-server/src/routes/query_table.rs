@@ -198,7 +198,17 @@ fn q_project_overview(st: AppState, q: BTreeMap<String, String>) -> QueryFuture 
 }
 
 fn q_project_center(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
-    sync_json(|| {
+    sync_json(move || {
+        let tasks_version = st.runtime.tasks_version();
+        if let Some(since) = opt_q(&q, "sinceVersion").and_then(|s| s.parse::<u64>().ok()) {
+            if since == tasks_version {
+                return json!({
+                    "ok": true,
+                    "unchanged": true,
+                    "tasksVersion": tasks_version,
+                });
+            }
+        }
         let id = opt_q(&q, "id").unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
         let root_task_id = opt_q(&q, "rootTaskId");
         let viewer = opt_q(&q, "viewerAgentKey");
