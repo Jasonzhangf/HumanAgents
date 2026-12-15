@@ -5,7 +5,7 @@ pub use agent_inference_chips::context::budget::{
 };
 use crate::inference_bridge::{
     endpoint_to_chip, message_from_chip, message_to_chip, retry_error_from_step,
-    tool_schema_to_chip,
+    tool_schema_to_chip, HA_EXCERPT_MARKER, HA_STEP_BUDGET_POLICY,
 };
 use ha_types::{ModelEndpointConfig, ModelMessage, ToolDefinition};
 
@@ -75,7 +75,8 @@ impl Budget {
     ) -> Self {
         let ep = endpoint_to_chip(endpoint);
         let chip_tools: Vec<_> = tools.iter().map(tool_schema_to_chip).collect();
-        agent_inference_chips::context::budget::Budget::new_with_threshold(
+        agent_inference_chips::context::budget::Budget::new_with_policy(
+            &HA_STEP_BUDGET_POLICY,
             window,
             threshold_percent,
             &ep,
@@ -95,7 +96,8 @@ impl Budget {
         tools: &[ToolDefinition],
     ) -> Self {
         let chip_tools: Vec<_> = tools.iter().map(tool_schema_to_chip).collect();
-        agent_inference_chips::context::budget::Budget::for_window_with_threshold(
+        agent_inference_chips::context::budget::Budget::for_window_with_policy(
+            &HA_STEP_BUDGET_POLICY,
             window,
             threshold_percent,
             thinking,
@@ -110,7 +112,8 @@ impl Budget {
 
     pub fn tokens(&self, messages: &[ModelMessage]) -> usize {
         let chip_msgs: Vec<_> = messages.iter().map(message_to_chip).collect();
-        self.as_chip_budget().tokens(&chip_msgs)
+        self.as_chip_budget()
+            .tokens_with_prompt_and_policy(&HA_STEP_BUDGET_POLICY, &chip_msgs, None)
     }
 
     pub fn tokens_with_prompt(
@@ -120,8 +123,11 @@ impl Budget {
     ) -> usize {
         let chip_msgs: Vec<_> = messages.iter().map(message_to_chip).collect();
         let chip_prompt = prompt.map(message_to_chip);
-        self.as_chip_budget()
-            .tokens_with_prompt(&chip_msgs, chip_prompt.as_ref())
+        self.as_chip_budget().tokens_with_prompt_and_policy(
+            &HA_STEP_BUDGET_POLICY,
+            &chip_msgs,
+            chip_prompt.as_ref(),
+        )
     }
 
     pub fn require_final(&self, tokens: usize) -> Result<(), crate::retry_op::RetryError> {
@@ -137,7 +143,11 @@ impl Budget {
 
 pub fn excerpt_work(messages: &mut [ModelMessage], chars: usize) {
     let mut chip_msgs: Vec<_> = messages.iter().map(message_to_chip).collect();
-    agent_inference_chips::context::pairing::excerpt_messages(&mut chip_msgs, chars);
+    agent_inference_chips::context::pairing::excerpt_messages_with_marker(
+        &mut chip_msgs,
+        chars,
+        HA_EXCERPT_MARKER,
+    );
     for (dst, src) in messages.iter_mut().zip(chip_msgs.iter()) {
         *dst = message_from_chip(src);
     }

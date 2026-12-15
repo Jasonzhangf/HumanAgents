@@ -1,13 +1,11 @@
-//! Exportable AppSDK `CompositeChip` catalog for `agent-inference-chips` (all 13 typed chips).
+//! Exportable AppSDK `CompositeChip` catalog for `agent-inference-chips` (all 9 core typed chips).
 
 use crate::context::{checkpoint_rotate_chip, context_assemble_chip, step_budget_gate_chip};
 use crate::inference::{
-    model_error_adjudicate_chip, step_entry_route_chip, step_output_adjudicate_chip,
-    tool_batch_plan_chip, tool_result_reduce_chip, turn_finalize_chip,
+    model_error_adjudicate_chip, step_output_adjudicate_chip, tool_result_reduce_chip,
 };
 use crate::protocol::{
-    decode_sse_batch_chip, encode_anthropic_request_chip, encode_model_request_chip,
-    encode_responses_request_chip,
+    decode_sse_batch_chip, encode_anthropic_request_chip, encode_responses_request_chip,
 };
 use pipeline_runtime::ontology::{CompositeChip, Inspection};
 use serde_json::{json, Value};
@@ -18,7 +16,7 @@ pub struct ChipCatalogEntry {
     pub inspection: Inspection,
 }
 
-/// Returns all 13 `#[compile_chips(typed)]` chip inspections verified at compile time.
+/// Returns all 9 `#[compile_chips(typed)]` chip inspections verified at compile time.
 pub fn all_inference_chip_inspections() -> Vec<ChipCatalogEntry> {
     vec![
         ChipCatalogEntry {
@@ -43,15 +41,7 @@ pub fn all_inference_chip_inspections() -> Vec<ChipCatalogEntry> {
         },
         ChipCatalogEntry {
             category: "protocol",
-            inspection: encode_model_request_chip().inspect(),
-        },
-        ChipCatalogEntry {
-            category: "protocol",
             inspection: decode_sse_batch_chip().inspect(),
-        },
-        ChipCatalogEntry {
-            category: "inference",
-            inspection: step_entry_route_chip().inspect(),
         },
         ChipCatalogEntry {
             category: "inference",
@@ -63,15 +53,7 @@ pub fn all_inference_chip_inspections() -> Vec<ChipCatalogEntry> {
         },
         ChipCatalogEntry {
             category: "inference",
-            inspection: tool_batch_plan_chip().inspect(),
-        },
-        ChipCatalogEntry {
-            category: "inference",
             inspection: tool_result_reduce_chip().inspect(),
-        },
-        ChipCatalogEntry {
-            category: "inference",
-            inspection: turn_finalize_chip().inspect(),
         },
     ]
 }

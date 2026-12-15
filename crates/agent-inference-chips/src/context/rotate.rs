@@ -1,7 +1,9 @@
 //! Live-turn checkpoint rotation partitioning, summary request building, and `checkpoint_rotate_chip`.
 
-use crate::context::budget::{Budget, BudgetAction, BudgetStage, RotationReason};
-use crate::context::pairing::excerpt_messages;
+use crate::context::budget::{
+    Budget, BudgetAction, BudgetStage, RotationReason, StepBudgetPolicy, DEFAULT_STEP_BUDGET_POLICY,
+};
+use crate::context::pairing::{excerpt_messages_with_marker, DEFAULT_EXCERPT_MARKER};
 use crate::ports::{EndpointSpec, Message, Role};
 use crate::table_util::select;
 use appsdk_chip_compiler::compile_chips;
@@ -15,6 +17,46 @@ pub struct LiveStepSplit<'a> {
     pub retained_steps: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct MinStepsRule {
+    pub reason: RotationReason,
+    pub accepts: fn(usize, usize) -> bool,
+}
+
+pub const DEFAULT_MIN_STEPS_TABLE: &[MinStepsRule] = &[
+    MinStepsRule {
+        reason: RotationReason::PeriodicStepInterval,
+        accepts: |total, keep| total > keep,
+    },
+    MinStepsRule {
+        reason: RotationReason::ContextThresholdExceeded,
+        accepts: |total, _| total > 0,
+    },
+];
+
+pub const DEFAULT_EXCERPT_LADDER: &[usize] = &[8192, 4096, 2048, 1024, 512, 256, 128];
+
+/// Cold read-only policy controlling step split minimums, excerpt ladder, and error formatting.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckpointRotatePolicy {
+    pub min_steps_table: &'static [MinStepsRule],
+    pub excerpt_ladder: &'static [usize],
+    pub budget_policy: &'static StepBudgetPolicy,
+    pub excerpt_marker: &'static str,
+    pub no_compactable_steps_error: &'static str,
+    pub summary_overflow_error_prefix: &'static str,
+}
+
+pub const DEFAULT_CHECKPOINT_ROTATE_POLICY: CheckpointRotatePolicy = CheckpointRotatePolicy {
+    min_steps_table: DEFAULT_MIN_STEPS_TABLE,
+    excerpt_ladder: DEFAULT_EXCERPT_LADDER,
+    budget_policy: &DEFAULT_STEP_BUDGET_POLICY,
+    excerpt_marker: DEFAULT_EXCERPT_MARKER,
+    no_compactable_steps_error:
+        "context.budget: window cannot fit request and no prior assistant steps exist to compact",
+    summary_overflow_error_prefix: "context.budget: summary request exceeds hard limit",
+};
+
 /// Computes the exact split point inside `live` while preserving the last `keep` steps within `budget`.
 pub fn plan_live_step_split<'a>(
     live: &'a [Message],
@@ -23,20 +65,14 @@ pub fn plan_live_step_split<'a>(
     budget: &Budget,
     base_tokens: usize,
 ) -> Option<LiveStepSplit<'a>> {
-    const MIN_STEPS: &[(RotationReason, fn(usize, usize) -> bool)] = &[
-        (RotationReason::PeriodicStepInterval, |total, keep| {
-            total > keep
-        }),
-        (RotationReason::ContextThresholdExceeded, |total, _| {
-            total > 0
-        }),
-    ];
     let starts = live
         .iter()
         .enumerate()
         .filter(|(_, m)| m.role == Role::Assistant);
     let total = starts.clone().count();
-    select(MIN_STEPS, |row| row.0 == reason && (row.1)(total, keep))?;
+    select(DEFAULT_MIN_STEPS_TABLE, |row| {
+        row.reason == reason && (row.accepts)(total, keep)
+    })?;
     let mut boundary = live.len();
     let mut retained_steps = 0;
     let mut tokens = base_tokens;
@@ -59,7 +95,7 @@ pub fn plan_live_step_split<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// CheckpointRotateChip:
+// CheckpointRotateChip (moved in-place, boxed intermediate state):
 // PartitionLiveSteps -> BuildSummaryRequest -> TrimOversizedSummaryRequest
 // ---------------------------------------------------------------------------
 
@@ -85,7 +121,6 @@ pub struct PartitionedLiveSteps {
     pub frozen_prefix_len: usize,
     pub retained_steps: usize,
     pub summarized_steps: usize,
-    pub reason: RotationReason,
     pub summary_budget: Budget,
     pub compaction_instruction: String,
     pub skipped_periodic_noop: bool,
@@ -113,10 +148,11 @@ pub struct CheckpointRotatePlan {
 }
 
 fn partition_live_steps(
-    _: &(),
-    input: CheckpointRotateInput,
-) -> Result<PartitionedLiveSteps, String> {
-    let split_budget = Budget::new_with_threshold(
+    policy: &CheckpointRotatePolicy,
+    mut input: CheckpointRotateInput,
+) -> Result<Box<PartitionedLiveSteps>, String> {
+    let split_budget = Budget::new_with_policy(
+        policy.budget_policy,
         input.window_tokens,
         input.threshold_percent,
         &input.endpoint,
@@ -126,62 +162,90 @@ fn partition_live_steps(
     let live_end = input.live_base_len.min(input.messages.len()).max(frozen_len);
     let live_slice = &input.messages[frozen_len..live_end];
 
-    let Some(split) = plan_live_step_split(
-        live_slice,
-        input.keep_recent_steps,
-        input.reason,
-        &split_budget,
-        input.base_tokens_for_split,
-    ) else {
+    let starts = live_slice
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == Role::Assistant);
+    let total = starts.clone().count();
+    let split_admitted = select(policy.min_steps_table, |row| {
+        row.reason == input.reason && (row.accepts)(total, input.keep_recent_steps)
+    })
+    .is_some();
+
+    if !split_admitted {
         if input.reason == RotationReason::PeriodicStepInterval {
-            return Ok(PartitionedLiveSteps {
-                summary_messages: Vec::new(),
+            return Ok(Box::new(PartitionedLiveSteps {
+                summary_messages: input.messages,
                 retained_tail: Vec::new(),
                 frozen_prefix_len: frozen_len,
                 retained_steps: 0,
                 summarized_steps: 0,
-                reason: input.reason,
                 summary_budget: split_budget,
                 compaction_instruction: input.compaction_instruction,
                 skipped_periodic_noop: true,
-            });
+            }));
         }
-        return Err("context.budget: 窗口无法容纳请求，且没有可压缩的旧轮次".to_string());
-    };
+        return Err(policy.no_compactable_steps_error.to_string());
+    }
 
-    let summary_end = frozen_len + split.summary.len();
-    let retained_tail: Vec<Message> = split
-        .retained
-        .iter()
-        .enumerate()
-        .filter(|(i, m)| {
-            m.role != Role::User || input.directed_positions.contains(&(summary_end + i))
-        })
-        .map(|(_, m)| m.clone())
-        .collect();
-    let mut summary_messages = Vec::with_capacity(summary_end + 1);
-    summary_messages.extend_from_slice(&input.messages[..summary_end]);
+    let mut boundary = live_slice.len();
+    let mut retained_steps = 0;
+    let mut tokens = input.base_tokens_for_split;
+    let tool_cost = split_budget.tokens(&[]);
+    for (start, _) in starts
+        .rev()
+        .take(input.keep_recent_steps.min(total - 1))
+    {
+        tokens = tokens.saturating_add(
+            split_budget.tokens_with_prompt_and_policy(
+                policy.budget_policy,
+                &live_slice[start..boundary],
+                None,
+            ) - tool_cost,
+        );
+        if split_budget.decide_with_policy(policy.budget_policy, BudgetStage::Live, tokens)
+            != BudgetAction::Send
+        {
+            break;
+        }
+        boundary = start;
+        retained_steps += 1;
+    }
 
-    Ok(PartitionedLiveSteps {
-        summary_messages,
-        retained_tail,
+    let summary_end = frozen_len + boundary;
+    // Move tail in-place out of `input.messages` without cloning summary messages or retained tail.
+    let mut tail_all = input.messages.split_off(summary_end);
+    if live_end > summary_end {
+        tail_all.truncate(live_end - summary_end);
+    } else {
+        tail_all.clear();
+    }
+    let mut rel_idx = 0usize;
+    tail_all.retain(|m| {
+        let abs_idx = summary_end + rel_idx;
+        rel_idx += 1;
+        m.role != Role::User || input.directed_positions.contains(&abs_idx)
+    });
+
+    Ok(Box::new(PartitionedLiveSteps {
+        summary_messages: input.messages,
+        retained_tail: tail_all,
         frozen_prefix_len: frozen_len,
-        retained_steps: split.retained_steps,
-        summarized_steps: split.summarized_steps,
-        reason: input.reason,
+        retained_steps,
+        summarized_steps: total - retained_steps,
         summary_budget: split_budget,
         compaction_instruction: input.compaction_instruction,
         skipped_periodic_noop: false,
-    })
+    }))
 }
 
 fn build_summary_request(
-    _: &(),
-    mut partitioned: PartitionedLiveSteps,
-) -> Result<BuiltSummaryRequest, String> {
+    _: &CheckpointRotatePolicy,
+    mut partitioned: Box<PartitionedLiveSteps>,
+) -> Result<Box<BuiltSummaryRequest>, String> {
     if partitioned.skipped_periodic_noop {
-        return Ok(BuiltSummaryRequest {
-            summary_messages: Vec::new(),
+        return Ok(Box::new(BuiltSummaryRequest {
+            summary_messages: partitioned.summary_messages,
             retained_tail: Vec::new(),
             frozen_prefix_len: partitioned.frozen_prefix_len,
             live_end: 0,
@@ -189,13 +253,13 @@ fn build_summary_request(
             summarized_steps: 0,
             summary_budget: partitioned.summary_budget,
             skipped_periodic_noop: true,
-        });
+        }));
     }
     let live_end = partitioned.summary_messages.len();
     partitioned
         .summary_messages
         .push(Message::text(Role::User, partitioned.compaction_instruction));
-    Ok(BuiltSummaryRequest {
+    Ok(Box::new(BuiltSummaryRequest {
         summary_messages: partitioned.summary_messages,
         retained_tail: partitioned.retained_tail,
         frozen_prefix_len: partitioned.frozen_prefix_len,
@@ -204,39 +268,54 @@ fn build_summary_request(
         summarized_steps: partitioned.summarized_steps,
         summary_budget: partitioned.summary_budget,
         skipped_periodic_noop: false,
-    })
+    }))
 }
 
 fn trim_oversized_summary_request(
-    _: &(),
-    mut built: BuiltSummaryRequest,
+    policy: &CheckpointRotatePolicy,
+    mut built: Box<BuiltSummaryRequest>,
 ) -> Result<CheckpointRotatePlan, String> {
     if built.skipped_periodic_noop {
         return Ok(CheckpointRotatePlan {
             proceed_as_normal_step: true,
-            summary_messages: Vec::new(),
+            summary_messages: built.summary_messages,
             retained_tail: Vec::new(),
             retained_steps: 0,
             summarized_steps: 0,
         });
     }
-    if built.summary_budget.tokens(&built.summary_messages) > built.summary_budget.limit {
-        for cap in [8192usize, 4096, 2048, 1024, 512, 256, 128] {
-            if built.summary_budget.tokens(&built.summary_messages) <= built.summary_budget.limit {
+    if built.summary_budget.tokens_with_prompt_and_policy(
+        policy.budget_policy,
+        &built.summary_messages,
+        None,
+    ) > built.summary_budget.limit
+    {
+        for &cap in policy.excerpt_ladder {
+            if built.summary_budget.tokens_with_prompt_and_policy(
+                policy.budget_policy,
+                &built.summary_messages,
+                None,
+            ) <= built.summary_budget.limit
+            {
                 break;
             }
             if built.frozen_prefix_len <= built.live_end {
-                excerpt_messages(
+                excerpt_messages_with_marker(
                     &mut built.summary_messages[built.frozen_prefix_len..built.live_end],
                     cap,
+                    policy.excerpt_marker,
                 );
             }
         }
-        let final_cost = built.summary_budget.tokens(&built.summary_messages);
+        let final_cost = built.summary_budget.tokens_with_prompt_and_policy(
+            policy.budget_policy,
+            &built.summary_messages,
+            None,
+        );
         if final_cost > built.summary_budget.limit {
             return Err(format!(
-                "context.budget: 轮内总结请求预计 {} tokens，仍超过硬上限 {}",
-                final_cost, built.summary_budget.limit
+                "{}: estimated {} tokens exceeds hard limit {}",
+                policy.summary_overflow_error_prefix, final_cost, built.summary_budget.limit
             ));
         }
     }
@@ -249,10 +328,10 @@ fn trim_oversized_summary_request(
     })
 }
 
-/// Compile-time wired chip for checkpoint rotation split, summary prompt framing, and safe excerpting.
+/// Compile-time wired chip for zero-clone in-place checkpoint rotation and safe excerpting.
 #[compile_chips(typed)]
 pub fn checkpoint_rotate_chip(
-) -> impl CompositeChip<(), CheckpointRotateInput, CheckpointRotatePlan> {
+) -> impl CompositeChip<CheckpointRotatePolicy, CheckpointRotateInput, CheckpointRotatePlan> {
     StaticChain::bind_chips(
         "CheckpointRotate",
         "checkpoint_rotate_input",

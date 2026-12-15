@@ -255,16 +255,23 @@ pub struct ModelStepOutput {
 }
 
 /// Pure wire HTTP request ready for host HTTP transport execution.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodedHttpRequest {
     pub protocol: Protocol,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Value,
+    pub body_bytes: Vec<u8>,
     pub stream: bool,
     pub timeout_ms: u64,
     pub wire_to_internal_tools: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticky_session_id: Option<String>,
+}
+
+impl EncodedHttpRequest {
+    /// Parses `body_bytes` into a `serde_json::Value` for diagnostics or cold sample capture only.
+    pub fn body_json_value(&self) -> Result<Value, serde_json::Error> {
+        serde_json::from_slice(&self.body_bytes)
+    }
 }

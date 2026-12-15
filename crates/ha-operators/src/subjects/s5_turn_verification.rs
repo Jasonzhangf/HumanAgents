@@ -457,21 +457,12 @@ fn route_backend_or_model_step(
         agy_prepared,
     } = guarded.stage
     {
-        use agent_inference_chips::inference::{
-            step_entry_route_chip, BackendKind, StepEntryInput, StepEntryPlan,
-        };
-        let plan = step_entry_route_chip().run(
-            &(),
-            StepEntryInput {
-                phase: crate::fsm::turn_fsm_op::phase_to_chip(guarded.phase),
-                backend: if is_agy_backend {
-                    BackendKind::ExternalRunner
-                } else {
-                    BackendKind::HttpProtocol
-                },
-                external_prepared: agy_prepared,
-                aborted: guarded.aborted,
-            },
+        use agent_inference_chips::inference::{route_step_entry, StepEntryPlan};
+        let plan = route_step_entry(
+            crate::fsm::turn_fsm_op::phase_to_chip(guarded.phase),
+            is_agy_backend,
+            agy_prepared,
+            guarded.aborted,
         )?;
         let (route, continue_loop) = match plan {
             StepEntryPlan::Abort => (StreamStepRoute::Abort, false),

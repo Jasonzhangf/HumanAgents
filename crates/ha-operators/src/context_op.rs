@@ -52,10 +52,10 @@ pub fn render_handoff(checkpoints: &[CheckpointData], current: &CheckpointData) 
         .map(crate::inference_bridge::checkpoint_to_history_item)
         .collect();
     let cur = crate::inference_bridge::checkpoint_to_history_item(current);
-    agent_inference_chips::context::assemble::render_handoff_reference(
+    agent_inference_chips::context::assemble::render_handoff_reference_with_policy(
+        &crate::inference_bridge::HA_CONTEXT_ASSEMBLE_POLICY,
         &items,
         &cur,
-        layers::HISTORY,
     )
 }
 
@@ -68,11 +68,11 @@ fn render_references<'a>(
         .into_iter()
         .map(crate::inference_bridge::checkpoint_to_history_item)
         .collect();
-    agent_inference_chips::context::assemble::render_history_items(
+    agent_inference_chips::context::assemble::render_history_items_with_policy(
+        &crate::inference_bridge::HA_CONTEXT_ASSEMBLE_POLICY,
         &items,
         boundary,
         index_only,
-        layers::HISTORY,
     )
 }
 
@@ -138,7 +138,10 @@ pub fn sanitize_tool_call_pairing(messages: &mut Vec<ModelMessage>) -> (usize, u
         .iter()
         .map(crate::inference_bridge::message_to_chip)
         .collect();
-    let res = agent_inference_chips::context::pairing::sanitize_tool_call_pairing(&mut chip_msgs);
+    let res = agent_inference_chips::context::pairing::sanitize_tool_call_pairing_with_note(
+        &mut chip_msgs,
+        crate::inference_bridge::HA_CONTEXT_ASSEMBLE_POLICY.missing_tool_note,
+    );
     *messages = chip_msgs
         .iter()
         .map(crate::inference_bridge::message_from_chip)
@@ -469,7 +472,10 @@ pub fn build_checkpoints_reference_message(checkpoints: &[CheckpointData]) -> Op
 }
 
 pub fn wrap_history(ckpt_ctx: String) -> Option<String> {
-    agent_inference_chips::context::assemble::wrap_history_reference(ckpt_ctx)
+    agent_inference_chips::context::assemble::wrap_history_reference_with_policy(
+        &crate::inference_bridge::HA_CONTEXT_ASSEMBLE_POLICY,
+        ckpt_ctx,
+    )
 }
 
 /// Pure historical reference message builder (Memory + Checkpoints) kept for compatibility.
@@ -519,8 +525,14 @@ pub fn prune_tool_result_head_tail(
     max_chars: usize,
     spill_path: Option<&str>,
 ) -> String {
-    agent_inference_chips::context::pairing::prune_tool_result_head_tail(
-        tool_name, ok, duration_ms, output, max_chars, spill_path,
+    agent_inference_chips::context::pairing::prune_tool_result_with_policy(
+        &crate::inference_bridge::HA_TOOL_PRUNE_POLICY,
+        tool_name,
+        ok,
+        duration_ms,
+        output,
+        max_chars,
+        spill_path,
     )
 }
 

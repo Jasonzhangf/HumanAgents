@@ -59,26 +59,31 @@ pub(crate) async fn invoke(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
+    let chip_ep = crate::inference_bridge::endpoint_to_chip(&req.endpoint);
+    let chip_msgs: Vec<_> = req
+        .messages
+        .iter()
+        .map(crate::inference_bridge::message_to_chip)
+        .collect();
+    let chip_tools: Vec<_> = req
+        .tools
+        .iter()
+        .map(crate::inference_bridge::tool_schema_to_chip)
+        .collect();
     let encode_input = ModelRequestEncodeInput {
-        endpoint: crate::inference_bridge::endpoint_to_chip(&req.endpoint),
-        messages: req
-            .messages
-            .iter()
-            .map(crate::inference_bridge::message_to_chip)
-            .collect(),
-        tools: req
-            .tools
-            .iter()
-            .map(crate::inference_bridge::tool_schema_to_chip)
-            .collect(),
+        endpoint: &chip_ep,
+        messages: &chip_msgs,
+        tools: &chip_tools,
         stream: req.stream,
-        cache_key: req.cache_key.clone(),
-        session_id: req.session_id.clone(),
+        cache_key: req.cache_key.as_deref(),
+        session_id: req.session_id.as_deref(),
         sticky_turn_state: None,
-        codex_instructions: Some("You are HumanAgent.".to_string()),
+        codex_instructions: Some("You are HumanAgent."),
         anthropic_version: None,
     };
-    let encoded = match encode_responses_request_chip().run(&(), encode_input) {
+    let encoded = match encode_responses_request_chip()
+        .run(&crate::inference_bridge::HA_RESPONSES_ENCODE_POLICY, encode_input)
+    {
         Ok(e) => e,
         Err(msg) => {
             on_event(ModelEvent::Error {
@@ -91,9 +96,14 @@ pub(crate) async fn invoke(
     };
     let wire_to_internal = encoded.wire_to_internal_tools;
     let url = encoded.url;
-    let body = encoded.body;
+    let sticky_id = encoded.sticky_session_id;
+    let sample_body = if crate::model_sample_op::is_sample_capture_enabled() {
+        serde_json::from_slice::<Value>(&encoded.body_bytes).ok()
+    } else {
+        None
+    };
+    let body_bytes = encoded.body_bytes;
     let mut sent_headers = encoded.headers;
-    let sticky_id = encoded.sticky_session_id.clone();
     if let Some(sid) = sticky_id.as_deref() {
         if let Some(state) = session.sticky.as_ref().filter(|state| {
             state.sid == sid
@@ -129,24 +139,26 @@ pub(crate) async fn invoke(
         "responses"
     };
 
-    let resp = match tokio::time::timeout(header_timeout, builder.json(&body).send()).await {
+    let resp = match tokio::time::timeout(header_timeout, builder.body(body_bytes).send()).await {
         Ok(Ok(r)) => r,
         Ok(Err(err)) => {
-            crate::model_sample_op::capture_model_sample_if_enabled(
-                proto_label,
-                &url,
-                &req.endpoint.model,
-                req.cache_key.as_deref(),
-                &sent_headers,
-                &body,
-                crate::model_sample_op::ModelSampleResponse {
-                    status: 0,
-                    response_turn_state: None,
-                    usage: None,
-                    finish_reason: None,
-                    error: Some(err.to_string()),
-                },
-            );
+            if let Some(ref sample_val) = sample_body {
+                crate::model_sample_op::capture_model_sample_if_enabled(
+                    proto_label,
+                    &url,
+                    &req.endpoint.model,
+                    req.cache_key.as_deref(),
+                    &sent_headers,
+                    sample_val,
+                    crate::model_sample_op::ModelSampleResponse {
+                        status: 0,
+                        response_turn_state: None,
+                        usage: None,
+                        finish_reason: None,
+                        error: Some(err.to_string()),
+                    },
+                );
+            }
             on_event(ModelEvent::Error {
                 code: "provider.network".into(),
                 message: err.to_string(),
@@ -159,21 +171,23 @@ pub(crate) async fn invoke(
                 "Responses HTTP header timeout after {}ms before response started",
                 header_timeout.as_millis()
             );
-            crate::model_sample_op::capture_model_sample_if_enabled(
-                proto_label,
-                &url,
-                &req.endpoint.model,
-                req.cache_key.as_deref(),
-                &sent_headers,
-                &body,
-                crate::model_sample_op::ModelSampleResponse {
-                    status: 0,
-                    response_turn_state: None,
-                    usage: None,
-                    finish_reason: None,
-                    error: Some(msg.clone()),
-                },
-            );
+            if let Some(ref sample_val) = sample_body {
+                crate::model_sample_op::capture_model_sample_if_enabled(
+                    proto_label,
+                    &url,
+                    &req.endpoint.model,
+                    req.cache_key.as_deref(),
+                    &sent_headers,
+                    sample_val,
+                    crate::model_sample_op::ModelSampleResponse {
+                        status: 0,
+                        response_turn_state: None,
+                        usage: None,
+                        finish_reason: None,
+                        error: Some(msg.clone()),
+                    },
+                );
+            }
             on_event(ModelEvent::Error {
                 code: "provider.header_timeout".into(),
                 message: msg,
@@ -200,21 +214,23 @@ pub(crate) async fn invoke(
         } else {
             text
         };
-        crate::model_sample_op::capture_model_sample_if_enabled(
-            proto_label,
-            &url,
-            &req.endpoint.model,
-            req.cache_key.as_deref(),
-            &sent_headers,
-            &body,
-            crate::model_sample_op::ModelSampleResponse {
-                status: code,
-                response_turn_state,
-                usage: None,
-                finish_reason: None,
-                error: Some(msg.clone()),
-            },
-        );
+        if let Some(ref sample_val) = sample_body {
+            crate::model_sample_op::capture_model_sample_if_enabled(
+                proto_label,
+                &url,
+                &req.endpoint.model,
+                req.cache_key.as_deref(),
+                &sent_headers,
+                sample_val,
+                crate::model_sample_op::ModelSampleResponse {
+                    status: code,
+                    response_turn_state,
+                    usage: None,
+                    finish_reason: None,
+                    error: Some(msg.clone()),
+                },
+            );
+        }
         on_event(ModelEvent::Error {
             code: format!("provider.{code}"),
             message: msg,
@@ -282,21 +298,23 @@ pub(crate) async fn invoke(
         },
         Err(err) => ("error", None, Some(err.message.clone())),
     };
-    crate::model_sample_op::capture_model_sample_if_enabled(
-        proto_label,
-        &url,
-        &req.endpoint.model,
-        req.cache_key.as_deref(),
-        &sent_headers,
-        &body,
-        crate::model_sample_op::ModelSampleResponse {
-            status: status.as_u16(),
-            response_turn_state: response_turn_state.clone(),
-            usage,
-            finish_reason: Some(finish_reason.into()),
-            error,
-        },
-    );
+    if let Some(ref sample_val) = sample_body {
+        crate::model_sample_op::capture_model_sample_if_enabled(
+            proto_label,
+            &url,
+            &req.endpoint.model,
+            req.cache_key.as_deref(),
+            &sent_headers,
+            sample_val,
+            crate::model_sample_op::ModelSampleResponse {
+                status: status.as_u16(),
+                response_turn_state: response_turn_state.clone(),
+                usage,
+                finish_reason: Some(finish_reason.into()),
+                error,
+            },
+        );
+    }
     match result {
         Ok(events) => {
             if let (Some(sid), Some(value)) = (sticky_id.as_deref(), response_turn_state) {

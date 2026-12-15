@@ -1,26 +1,85 @@
-//! Pure wire request encoders for Responses, Codex-Responses, and Anthropic Messages APIs.
-//! Zero HTTP client (`reqwest`) or filesystem coupling.
+//! Pure borrowed wire request encoders for Responses, Codex-Responses, and Anthropic Messages APIs.
+//! Zero HTTP client (`reqwest`), zero intermediate DOM construction, and zero host-proprietary defaults.
 
-use crate::context::budget::{map_anthropic_thinking_budget, map_responses_reasoning_effort};
-use crate::context::pairing::{has_unpaired_tool_calls, sanitize_tool_call_pairing};
+use crate::context::budget::{
+    map_anthropic_thinking_budget_with_policy, map_responses_reasoning_effort_with_policy,
+    StepBudgetPolicy, DEFAULT_STEP_BUDGET_POLICY,
+};
+use crate::context::pairing::{
+    has_unpaired_tool_calls, sanitize_tool_call_pairing_with_note, DEFAULT_MISSING_TOOL_NOTE,
+};
 use crate::ports::{EncodedHttpRequest, EndpointSpec, Message, Protocol, Role, ToolSchema};
 use crate::protocol::tool_wire::{build_wire_tool_name_map, encode_wire_tool_name};
-use crate::table_util::{ordered, select};
+use crate::table_util::{select, select_strict};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 pub const CODEX_DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
 pub const DEFAULT_CODEX_INSTRUCTIONS: &str = "You are a helpful coding assistant.";
 
-pub fn resolve_codex_responses_url(base_url: &str) -> String {
+/// Cold read-only policy for `encode_responses_request_chip` (injects static headers & instructions).
+#[derive(Debug, Clone, Copy)]
+pub struct ResponsesEncodePolicy {
+    pub default_codex_base_url: &'static str,
+    pub default_codex_instructions: &'static str,
+    pub default_timeout_ms: u64,
+    pub codex_static_headers: &'static [(&'static str, &'static str)],
+    pub session_header_name: Option<&'static str>,
+    pub sticky_turn_state_header: &'static str,
+    pub budget_policy: &'static StepBudgetPolicy,
+    pub missing_tool_note: &'static str,
+}
+
+pub const DEFAULT_RESPONSES_ENCODE_POLICY: ResponsesEncodePolicy = ResponsesEncodePolicy {
+    default_codex_base_url: CODEX_DEFAULT_BASE_URL,
+    default_codex_instructions: DEFAULT_CODEX_INSTRUCTIONS,
+    default_timeout_ms: 120_000,
+    codex_static_headers: &[("OpenAI-Beta", "responses=experimental")],
+    session_header_name: None,
+    sticky_turn_state_header: "x-codex-turn-state",
+    budget_policy: &DEFAULT_STEP_BUDGET_POLICY,
+    missing_tool_note: DEFAULT_MISSING_TOOL_NOTE,
+};
+
+/// Cold read-only policy for `encode_anthropic_request_chip`.
+#[derive(Debug, Clone, Copy)]
+pub struct AnthropicEncodePolicy {
+    pub default_anthropic_version: &'static str,
+    pub default_max_tokens: u64,
+    pub default_timeout_ms: u64,
+    pub static_headers: &'static [(&'static str, &'static str)],
+    pub budget_policy: &'static StepBudgetPolicy,
+    pub missing_tool_note: &'static str,
+}
+
+pub const DEFAULT_ANTHROPIC_ENCODE_POLICY: AnthropicEncodePolicy = AnthropicEncodePolicy {
+    default_anthropic_version: "2023-06-01",
+    default_max_tokens: 4096,
+    default_timeout_ms: 120_000,
+    static_headers: &[],
+    budget_policy: &DEFAULT_STEP_BUDGET_POLICY,
+    missing_tool_note: DEFAULT_MISSING_TOOL_NOTE,
+};
+
+/// Unified cold policy bundle for table-driven `encode_model_request`.
+#[derive(Debug, Clone, Copy)]
+pub struct ProtocolEncodePolicy {
+    pub responses: &'static ResponsesEncodePolicy,
+    pub anthropic: &'static AnthropicEncodePolicy,
+}
+
+pub const DEFAULT_PROTOCOL_ENCODE_POLICY: ProtocolEncodePolicy = ProtocolEncodePolicy {
+    responses: &DEFAULT_RESPONSES_ENCODE_POLICY,
+    anthropic: &DEFAULT_ANTHROPIC_ENCODE_POLICY,
+};
+
+pub fn resolve_codex_responses_url_with_default(base_url: &str, default_base: &str) -> String {
     let raw = base_url.trim();
-    let base = if raw.is_empty() {
-        CODEX_DEFAULT_BASE_URL
-    } else {
-        raw
-    };
+    let base = if raw.is_empty() { default_base } else { raw };
     let normalized = base.trim_end_matches('/');
     if normalized.ends_with("/codex/responses") {
         normalized.to_string()
@@ -31,30 +90,39 @@ pub fn resolve_codex_responses_url(base_url: &str) -> String {
     }
 }
 
+pub fn resolve_codex_responses_url(base_url: &str) -> String {
+    resolve_codex_responses_url_with_default(base_url, CODEX_DEFAULT_BASE_URL)
+}
+
 #[derive(Clone, Copy)]
-enum ResponsesBasePath {
+enum BasePathKind {
     Keep,
     Versioned,
     Api,
 }
 
-const RESPONSES_BASE_PATH: &[(fn(&str) -> bool, ResponsesBasePath)] = &[
-    (|base| base.ends_with("/responses"), ResponsesBasePath::Keep),
-    (|base| base.ends_with("/v1"), ResponsesBasePath::Versioned),
-    (|_| true, ResponsesBasePath::Api),
+const RESPONSES_BASE_PATH: &[(fn(&str) -> bool, BasePathKind)] = &[
+    (|base| base.ends_with("/responses"), BasePathKind::Keep),
+    (
+        |base| !base.ends_with("/responses") && base.ends_with("/v1"),
+        BasePathKind::Versioned,
+    ),
+    (
+        |base| !base.ends_with("/responses") && !base.ends_with("/v1"),
+        BasePathKind::Api,
+    ),
 ];
 
-#[derive(Clone, Copy)]
-enum AnthropicBasePath {
-    Keep,
-    Versioned,
-    Api,
-}
-
-const ANTHROPIC_BASE_PATH: &[(fn(&str) -> bool, AnthropicBasePath)] = &[
-    (|base| base.ends_with("/messages"), AnthropicBasePath::Keep),
-    (|base| base.ends_with("/v1"), AnthropicBasePath::Versioned),
-    (|_| true, AnthropicBasePath::Api),
+const ANTHROPIC_BASE_PATH: &[(fn(&str) -> bool, BasePathKind)] = &[
+    (|base| base.ends_with("/messages"), BasePathKind::Keep),
+    (
+        |base| !base.ends_with("/messages") && base.ends_with("/v1"),
+        BasePathKind::Versioned,
+    ),
+    (
+        |base| !base.ends_with("/messages") && !base.ends_with("/v1"),
+        BasePathKind::Api,
+    ),
 ];
 
 const RESPONSE_ROLE_NAMES: &[(Role, &'static str)] = &[
@@ -71,28 +139,30 @@ const ANTHROPIC_ROLE_NAMES: &[(Role, &'static str)] = &[
     (Role::Tool, "user"),
 ];
 
+/// Zero-copy borrowed hot input for protocol request encoding.
 #[derive(Debug, Clone)]
-pub struct ModelRequestEncodeInput {
-    pub endpoint: EndpointSpec,
-    pub messages: Vec<Message>,
-    pub tools: Vec<ToolSchema>,
+pub struct ModelRequestEncodeInput<'a> {
+    pub endpoint: &'a EndpointSpec,
+    pub messages: &'a [Message],
+    pub tools: &'a [ToolSchema],
     pub stream: bool,
-    pub cache_key: Option<String>,
-    pub session_id: Option<String>,
-    pub sticky_turn_state: Option<String>,
-    pub codex_instructions: Option<String>,
-    pub anthropic_version: Option<String>,
+    pub cache_key: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub sticky_turn_state: Option<&'a str>,
+    pub codex_instructions: Option<&'a str>,
+    pub anthropic_version: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
-pub struct SanitizedEncodeInput {
-    pub input: ModelRequestEncodeInput,
+pub struct SanitizedEncodeInput<'a> {
+    pub raw: ModelRequestEncodeInput<'a>,
+    pub messages: Cow<'a, [Message]>,
     pub wire_to_internal: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
-pub struct ResolvedProtocolEndpoint {
-    pub sanitized: SanitizedEncodeInput,
+pub struct ResolvedProtocolEndpoint<'a> {
+    pub sanitized: SanitizedEncodeInput<'a>,
     pub url: String,
     pub is_codex: bool,
     pub timeout_ms: u64,
@@ -100,50 +170,70 @@ pub struct ResolvedProtocolEndpoint {
     pub sticky_session_id: Option<String>,
 }
 
-fn sanitize_pairing_and_wire_tools(
-    _: &(),
-    mut input: ModelRequestEncodeInput,
-) -> Result<SanitizedEncodeInput, String> {
-    if has_unpaired_tool_calls(&input.messages) {
-        let _ = sanitize_tool_call_pairing(&mut input.messages);
-    }
-    let wire_to_internal = build_wire_tool_name_map(&input.tools, &input.messages);
+fn sanitize_pairing_and_wire_tools_inner<'a>(
+    input: ModelRequestEncodeInput<'a>,
+    missing_tool_note: &str,
+) -> Result<SanitizedEncodeInput<'a>, String> {
+    let messages = if has_unpaired_tool_calls(input.messages) {
+        let mut owned = input.messages.to_vec();
+        let _ = sanitize_tool_call_pairing_with_note(&mut owned, missing_tool_note);
+        Cow::Owned(owned)
+    } else {
+        Cow::Borrowed(input.messages)
+    };
+    let wire_to_internal = build_wire_tool_name_map(input.tools, messages.as_ref());
     Ok(SanitizedEncodeInput {
-        input,
+        raw: input,
+        messages,
         wire_to_internal,
     })
 }
 
-fn resolve_responses_endpoint(
-    _: &(),
-    sanitized: SanitizedEncodeInput,
-) -> Result<ResolvedProtocolEndpoint, String> {
-    let ep = &sanitized.input.endpoint;
+fn sanitize_responses_pairing<'a>(
+    policy: &ResponsesEncodePolicy,
+    input: ModelRequestEncodeInput<'a>,
+) -> Result<SanitizedEncodeInput<'a>, String> {
+    sanitize_pairing_and_wire_tools_inner(input, policy.missing_tool_note)
+}
+
+fn sanitize_anthropic_pairing<'a>(
+    policy: &AnthropicEncodePolicy,
+    input: ModelRequestEncodeInput<'a>,
+) -> Result<SanitizedEncodeInput<'a>, String> {
+    sanitize_pairing_and_wire_tools_inner(input, policy.missing_tool_note)
+}
+
+fn resolve_responses_endpoint<'a>(
+    policy: &ResponsesEncodePolicy,
+    sanitized: SanitizedEncodeInput<'a>,
+) -> Result<ResolvedProtocolEndpoint<'a>, String> {
+    let ep = sanitized.raw.endpoint;
     let is_codex = ep.protocol == Protocol::CodexResponses;
     if ep.protocol == Protocol::Anthropic {
         return Err("Responses encoder cannot handle Anthropic protocol".to_string());
     }
     let base = ep.base_url.trim_end_matches('/');
     let url = if is_codex {
-        resolve_codex_responses_url(base)
+        resolve_codex_responses_url_with_default(base, policy.default_codex_base_url)
     } else {
-        match ordered(RESPONSES_BASE_PATH, |r| (r.0)(base))
-            .expect("Responses path table is total")
+        match select(RESPONSES_BASE_PATH, |r| (r.0)(base))
+            .expect("Responses path table is mutually exclusive")
             .1
         {
-            ResponsesBasePath::Keep => base.to_string(),
-            ResponsesBasePath::Versioned => format!("{base}/responses"),
-            ResponsesBasePath::Api => format!("{base}/v1/responses"),
+            BasePathKind::Keep => base.to_string(),
+            BasePathKind::Versioned => format!("{base}/responses"),
+            BasePathKind::Api => format!("{base}/v1/responses"),
         }
     };
     let mut headers: Vec<(String, String)> =
         vec![("content-type".into(), "application/json".into())];
-    if sanitized.input.stream || is_codex {
+    if sanitized.raw.stream || is_codex {
         headers.push(("accept".into(), "text/event-stream".into()));
     }
     if is_codex {
-        headers.push(("OpenAI-Beta".into(), "responses=experimental".into()));
-        headers.push(("originator".into(), "pi".into()));
+        for &(k, v) in policy.codex_static_headers {
+            headers.push((k.into(), v.into()));
+        }
     }
     if let Some(key) = &ep.api_key {
         headers.push(("authorization".into(), format!("Bearer {key}")));
@@ -152,10 +242,9 @@ fn resolve_responses_endpoint(
         headers.push((hk.clone(), hv.clone()));
     }
     let sticky_session_id = sanitized
-        .input
+        .raw
         .session_id
-        .as_deref()
-        .or(sanitized.input.cache_key.as_deref())
+        .or(sanitized.raw.cache_key)
         .map(ToString::to_string);
     if let Some(sid) = sticky_session_id.as_deref() {
         if is_codex {
@@ -163,20 +252,22 @@ fn resolve_responses_endpoint(
             headers.push(("thread-id".into(), sid.to_string()));
             headers.push(("x-client-request-id".into(), sid.to_string()));
         } else {
-            let rcc_sid = sanitized.input.cache_key.as_deref().unwrap_or(sid);
             headers.push(("session-id".into(), sid.to_string()));
             headers.push(("x-session-id".into(), sid.to_string()));
-            headers.push(("x-routecodex-session-id".into(), rcc_sid.to_string()));
+            if let Some(hdr) = policy.session_header_name {
+                let extra_sid = sanitized.raw.cache_key.unwrap_or(sid);
+                headers.push((hdr.into(), extra_sid.to_string()));
+            }
         }
-        if let Some(state_val) = sanitized.input.sticky_turn_state.as_ref().filter(|_| {
+        if let Some(state_val) = sanitized.raw.sticky_turn_state.filter(|_| {
             !ep.extra_headers
                 .keys()
-                .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"))
+                .any(|key| key.eq_ignore_ascii_case(policy.sticky_turn_state_header))
         }) {
-            headers.push(("x-codex-turn-state".into(), state_val.clone()));
+            headers.push((policy.sticky_turn_state_header.into(), state_val.to_string()));
         }
     }
-    let timeout_ms = ep.timeout_ms.unwrap_or(120_000);
+    let timeout_ms = ep.timeout_ms.unwrap_or(policy.default_timeout_ms);
     Ok(ResolvedProtocolEndpoint {
         sanitized,
         url,
@@ -187,144 +278,228 @@ fn resolve_responses_endpoint(
     })
 }
 
-fn build_responses_payload(
-    _: &(),
-    resolved: ResolvedProtocolEndpoint,
+// Direct-write Responses wire serialization structs (zero Value DOM allocation).
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ResponsesInputItem<'a> {
+    FunctionCallOutput {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        call_id: &'a str,
+        output: &'a str,
+    },
+    FunctionCall {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        call_id: &'a str,
+        name: String,
+        arguments: String,
+    },
+    TextMessage {
+        role: &'static str,
+        content: &'a str,
+    },
+    MultipartUser {
+        role: &'static str,
+        content: Vec<ResponsesPart<'a>>,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum ResponsesPart<'a> {
+    #[serde(rename = "input_text")]
+    InputText { text: &'a str },
+    #[serde(rename = "input_image")]
+    InputImage { image_url: &'a str },
+}
+
+#[derive(Serialize)]
+struct ResponsesReasoning<'a> {
+    effort: &'a str,
+}
+
+#[derive(Serialize)]
+struct ResponsesToolWire<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    name: String,
+    description: &'a str,
+    parameters: &'a Value,
+}
+
+#[derive(Serialize)]
+struct ResponsesWireBody<'a> {
+    model: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    store: Option<bool>,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instructions: Option<&'a str>,
+    input: Vec<ResponsesInputItem<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parallel_tool_calls: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<ResponsesReasoning<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<ResponsesToolWire<'a>>>,
+}
+
+fn build_responses_payload<'a>(
+    policy: &ResponsesEncodePolicy,
+    resolved: ResolvedProtocolEndpoint<'a>,
 ) -> Result<EncodedHttpRequest, String> {
-    let input_req = &resolved.sanitized.input;
-    let mut input: Vec<Value> = Vec::new();
-    for m in &input_req.messages {
+    let raw = &resolved.sanitized.raw;
+    let msgs = resolved.sanitized.messages.as_ref();
+    let mut input: Vec<ResponsesInputItem<'_>> = Vec::with_capacity(msgs.len());
+
+    for m in msgs {
         match m.role {
             Role::Tool => {
-                input.push(json!({
-                    "type": "function_call_output",
-                    "call_id": m.tool_call_id.as_deref().unwrap_or(""),
-                    "output": m.content,
-                }));
+                input.push(ResponsesInputItem::FunctionCallOutput {
+                    kind: "function_call_output",
+                    call_id: m.tool_call_id.as_deref().unwrap_or(""),
+                    output: m.content.as_str(),
+                });
             }
             Role::Assistant if !m.tool_calls.is_empty() => {
                 if !m.content.is_empty() {
-                    input.push(json!({ "role": "assistant", "content": m.content }));
+                    input.push(ResponsesInputItem::TextMessage {
+                        role: "assistant",
+                        content: m.content.as_str(),
+                    });
                 }
                 for c in &m.tool_calls {
                     let args_str =
                         serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into());
-                    input.push(json!({
-                        "type": "function_call",
-                        "call_id": c.call_id,
-                        "name": encode_wire_tool_name(&c.name),
-                        "arguments": args_str,
-                    }));
+                    input.push(ResponsesInputItem::FunctionCall {
+                        kind: "function_call",
+                        call_id: c.call_id.as_str(),
+                        name: encode_wire_tool_name(&c.name),
+                        arguments: args_str,
+                    });
                 }
             }
             Role::User if !m.images.is_empty() => {
-                let mut parts: Vec<Value> = Vec::new();
+                let mut parts = Vec::with_capacity(m.images.len() + 1);
                 if !m.content.is_empty() {
-                    parts.push(json!({ "type": "input_text", "text": m.content }));
+                    parts.push(ResponsesPart::InputText {
+                        text: m.content.as_str(),
+                    });
                 }
                 for img in &m.images {
                     if !img.data_url.is_empty() {
-                        parts.push(json!({ "type": "input_image", "image_url": img.data_url }));
+                        parts.push(ResponsesPart::InputImage {
+                            image_url: img.data_url.as_str(),
+                        });
                     }
                 }
-                input.push(json!({ "role": "user", "content": parts }));
+                input.push(ResponsesInputItem::MultipartUser {
+                    role: "user",
+                    content: parts,
+                });
             }
             _ => {
                 let role_str = select(RESPONSE_ROLE_NAMES, |r| r.0 == m.role)
                     .expect("every message role has one Responses mapping")
                     .1;
-                input.push(json!({ "role": role_str, "content": m.content }));
+                input.push(ResponsesInputItem::TextMessage {
+                    role: role_str,
+                    content: m.content.as_str(),
+                });
             }
         }
     }
 
-    let mut body = if resolved.is_codex {
-        let instructions = input_req
-            .codex_instructions
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(DEFAULT_CODEX_INSTRUCTIONS);
-        json!({
-            "model": input_req.endpoint.model,
-            "store": false,
-            "stream": true,
-            "instructions": instructions,
-            "input": input,
-            "tool_choice": "auto",
-            "parallel_tool_calls": true,
-        })
+    let reasoning = raw.endpoint.reasoning_effort.as_deref().and_then(|eff| {
+        map_responses_reasoning_effort_with_policy(
+            policy.budget_policy,
+            raw.endpoint.protocol,
+            &raw.endpoint.model,
+            eff,
+        )
+        .map(|effort| ResponsesReasoning { effort })
+    });
+    let tools = if raw.tools.is_empty() {
+        None
     } else {
-        json!({
-            "model": input_req.endpoint.model,
-            "stream": input_req.stream,
-            "input": input,
-        })
-    };
-    if let Some(ck) = &input_req.cache_key {
-        body["prompt_cache_key"] = Value::String(ck.clone());
-    }
-    if let Some(eff) = input_req.endpoint.reasoning_effort.as_deref() {
-        if let Some(mapped) =
-            map_responses_reasoning_effort(input_req.endpoint.protocol, &input_req.endpoint.model, eff)
-        {
-            body["reasoning"] = json!({ "effort": mapped });
-        }
-    }
-    if !input_req.tools.is_empty() {
-        let tools_json: Vec<Value> = input_req
-            .tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "name": encode_wire_tool_name(&t.name),
-                    "description": t.description,
-                    "parameters": t.parameters,
+        Some(
+            raw.tools
+                .iter()
+                .map(|t| ResponsesToolWire {
+                    kind: "function",
+                    name: encode_wire_tool_name(&t.name),
+                    description: t.description.as_str(),
+                    parameters: &t.parameters,
                 })
-            })
-            .collect();
-        body["tools"] = Value::Array(tools_json);
-    }
+                .collect(),
+        )
+    };
+    let wire = ResponsesWireBody {
+        model: raw.endpoint.model.as_str(),
+        store: resolved.is_codex.then_some(false),
+        stream: raw.stream || resolved.is_codex,
+        instructions: resolved.is_codex.then(|| {
+            raw.codex_instructions
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(policy.default_codex_instructions)
+        }),
+        input,
+        tool_choice: resolved.is_codex.then_some("auto"),
+        parallel_tool_calls: resolved.is_codex.then_some(true),
+        prompt_cache_key: raw.cache_key,
+        reasoning,
+        tools,
+    };
+    let body_bytes =
+        serde_json::to_vec(&wire).map_err(|e| format!("responses direct serialize: {e}"))?;
 
     Ok(EncodedHttpRequest {
-        protocol: input_req.endpoint.protocol,
+        protocol: raw.endpoint.protocol,
         url: resolved.url,
         headers: resolved.headers,
-        body,
-        stream: input_req.stream || resolved.is_codex,
+        body_bytes,
+        stream: raw.stream || resolved.is_codex,
         timeout_ms: resolved.timeout_ms,
         wire_to_internal_tools: resolved.sanitized.wire_to_internal,
         sticky_session_id: resolved.sticky_session_id,
     })
 }
 
-fn resolve_anthropic_endpoint(
-    _: &(),
-    sanitized: SanitizedEncodeInput,
-) -> Result<ResolvedProtocolEndpoint, String> {
-    let ep = &sanitized.input.endpoint;
+fn resolve_anthropic_endpoint<'a>(
+    policy: &AnthropicEncodePolicy,
+    sanitized: SanitizedEncodeInput<'a>,
+) -> Result<ResolvedProtocolEndpoint<'a>, String> {
+    let ep = sanitized.raw.endpoint;
     if ep.protocol != Protocol::Anthropic {
         return Err("Anthropic encoder requires Anthropic protocol".to_string());
     }
     let base = ep.base_url.trim_end_matches('/');
-    let url = match ordered(ANTHROPIC_BASE_PATH, |r| (r.0)(base))
-        .expect("Anthropic path table is total")
+    let url = match select(ANTHROPIC_BASE_PATH, |r| (r.0)(base))
+        .expect("Anthropic path table is mutually exclusive")
         .1
     {
-        AnthropicBasePath::Keep => base.to_string(),
-        AnthropicBasePath::Versioned => format!("{base}/messages"),
-        AnthropicBasePath::Api => format!("{base}/v1/messages"),
+        BasePathKind::Keep => base.to_string(),
+        BasePathKind::Versioned => format!("{base}/messages"),
+        BasePathKind::Api => format!("{base}/v1/messages"),
     };
     let version = sanitized
-        .input
+        .raw
         .anthropic_version
-        .as_deref()
-        .unwrap_or("2023-06-01");
+        .unwrap_or(policy.default_anthropic_version);
     let mut headers: Vec<(String, String)> = vec![
         ("content-type".into(), "application/json".into()),
         ("anthropic-version".into(), version.to_string()),
     ];
-    if sanitized.input.stream {
+    for &(hk, hv) in policy.static_headers {
+        headers.push((hk.into(), hv.into()));
+    }
+    if sanitized.raw.stream {
         headers.push(("accept".into(), "text/event-stream".into()));
     }
     if let Some(key) = &ep.api_key {
@@ -333,7 +508,7 @@ fn resolve_anthropic_endpoint(
     for (hk, hv) in &ep.extra_headers {
         headers.push((hk.clone(), hv.clone()));
     }
-    let timeout_ms = ep.timeout_ms.unwrap_or(120_000);
+    let timeout_ms = ep.timeout_ms.unwrap_or(policy.default_timeout_ms);
     Ok(ResolvedProtocolEndpoint {
         sanitized,
         url,
@@ -344,76 +519,187 @@ fn resolve_anthropic_endpoint(
     })
 }
 
-fn build_anthropic_payload(
-    _: &(),
-    resolved: ResolvedProtocolEndpoint,
-) -> Result<EncodedHttpRequest, String> {
-    let input_req = &resolved.sanitized.input;
-    let system_text = input_req
-        .messages
-        .iter()
-        .filter(|m| m.role == Role::System)
-        .map(|m| m.content.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
+// Direct-write Anthropic wire serialization structs (zero Value DOM allocation).
 
-    let mut non_system: Vec<Value> = Vec::new();
-    for m in &input_req.messages {
+#[derive(Clone, Copy, Serialize)]
+struct EphemeralCacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+const EPHEMERAL_CACHE: EphemeralCacheControl = EphemeralCacheControl { kind: "ephemeral" };
+
+#[derive(Serialize)]
+struct ImageSourceWire<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    media_type: &'a str,
+    data: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum AnthropicBlockWire<'a> {
+    #[serde(rename = "text")]
+    Text {
+        text: Cow<'a, str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<EphemeralCacheControl>,
+    },
+    #[serde(rename = "tool_result")]
+    ToolResult {
+        tool_use_id: &'a str,
+        content: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<EphemeralCacheControl>,
+    },
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: &'a str,
+        name: String,
+        input: &'a BTreeMap<String, Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<EphemeralCacheControl>,
+    },
+    #[serde(rename = "image")]
+    Image {
+        source: ImageSourceWire<'a>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<EphemeralCacheControl>,
+    },
+}
+
+impl<'a> AnthropicBlockWire<'a> {
+    fn set_cache(&mut self) {
+        match self {
+            Self::Text { cache_control, .. }
+            | Self::ToolResult { cache_control, .. }
+            | Self::ToolUse { cache_control, .. }
+            | Self::Image { cache_control, .. } => *cache_control = Some(EPHEMERAL_CACHE),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum AnthropicContentWire<'a> {
+    Text(&'a str),
+    Blocks(Vec<AnthropicBlockWire<'a>>),
+}
+
+#[derive(Serialize)]
+struct AnthropicMsgWire<'a> {
+    role: &'static str,
+    content: AnthropicContentWire<'a>,
+    #[serde(skip)]
+    all_tool_results: bool,
+}
+
+impl<'a> AnthropicMsgWire<'a> {
+    fn mark_ephemeral(&mut self) {
+        match &mut self.content {
+            AnthropicContentWire::Text(text) if !text.is_empty() => {
+                let s = *text;
+                self.content = AnthropicContentWire::Blocks(vec![AnthropicBlockWire::Text {
+                    text: Cow::Borrowed(s),
+                    cache_control: Some(EPHEMERAL_CACHE),
+                }]);
+            }
+            AnthropicContentWire::Blocks(blocks) => {
+                if let Some(last) = blocks.last_mut() {
+                    last.set_cache();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct AnthropicThinkingWire {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    budget_tokens: u64,
+}
+
+#[derive(Serialize)]
+struct AnthropicToolWire<'a> {
+    name: String,
+    description: &'a str,
+    input_schema: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<EphemeralCacheControl>,
+}
+
+#[derive(Serialize)]
+struct AnthropicWireBody<'a> {
+    model: &'a str,
+    max_tokens: u64,
+    stream: bool,
+    messages: Vec<AnthropicMsgWire<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<AnthropicThinkingWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<[AnthropicBlockWire<'a>; 1]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<AnthropicToolWire<'a>>>,
+}
+
+fn build_anthropic_payload<'a>(
+    policy: &AnthropicEncodePolicy,
+    resolved: ResolvedProtocolEndpoint<'a>,
+) -> Result<EncodedHttpRequest, String> {
+    let raw = &resolved.sanitized.raw;
+    let msgs = resolved.sanitized.messages.as_ref();
+
+    let mut system_parts: Vec<&str> = Vec::new();
+    let mut non_system: Vec<AnthropicMsgWire<'_>> = Vec::with_capacity(msgs.len());
+
+    for m in msgs {
         match m.role {
-            Role::System => continue,
+            Role::System => system_parts.push(m.content.as_str()),
             Role::Tool => {
-                let block = json!({
-                    "type": "tool_result",
-                    "tool_use_id": m.tool_call_id.as_deref().unwrap_or("tool"),
-                    "content": m.content,
-                });
-                let can_merge = non_system
-                    .last()
-                    .and_then(|prev| {
-                        let is_user = prev.get("role").and_then(|r| r.as_str()) == Some("user");
-                        let all_tool = prev
-                            .get("content")
-                            .and_then(|c| c.as_array())
-                            .map(|arr| {
-                                !arr.is_empty()
-                                    && arr.iter().all(|b| {
-                                        b.get("type").and_then(|t| t.as_str())
-                                            == Some("tool_result")
-                                    })
-                            })
-                            .unwrap_or(false);
-                        Some(is_user && all_tool)
-                    })
-                    .unwrap_or(false);
-                if can_merge {
-                    if let Some(arr) = non_system
-                        .last_mut()
-                        .and_then(|p| p.get_mut("content"))
-                        .and_then(|c| c.as_array_mut())
-                    {
+                let block = AnthropicBlockWire::ToolResult {
+                    tool_use_id: m.tool_call_id.as_deref().unwrap_or("tool"),
+                    content: m.content.as_str(),
+                    cache_control: None,
+                };
+                if let Some(prev) = non_system.last_mut().filter(|p| p.all_tool_results) {
+                    if let AnthropicContentWire::Blocks(ref mut arr) = prev.content {
                         arr.push(block);
                     }
                 } else {
-                    non_system.push(json!({ "role": "user", "content": [block] }));
+                    non_system.push(AnthropicMsgWire {
+                        role: "user",
+                        content: AnthropicContentWire::Blocks(vec![block]),
+                        all_tool_results: true,
+                    });
                 }
             }
             Role::Assistant if !m.tool_calls.is_empty() => {
-                let mut blocks: Vec<Value> = Vec::new();
+                let mut blocks = Vec::with_capacity(m.tool_calls.len() + 1);
                 if !m.content.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": m.content }));
+                    blocks.push(AnthropicBlockWire::Text {
+                        text: Cow::Borrowed(m.content.as_str()),
+                        cache_control: None,
+                    });
                 }
                 for tc in &m.tool_calls {
-                    blocks.push(json!({
-                        "type": "tool_use",
-                        "id": tc.call_id,
-                        "name": encode_wire_tool_name(&tc.name),
-                        "input": tc.arguments,
-                    }));
+                    blocks.push(AnthropicBlockWire::ToolUse {
+                        id: tc.call_id.as_str(),
+                        name: encode_wire_tool_name(&tc.name),
+                        input: &tc.arguments,
+                        cache_control: None,
+                    });
                 }
-                non_system.push(json!({ "role": "assistant", "content": blocks }));
+                non_system.push(AnthropicMsgWire {
+                    role: "assistant",
+                    content: AnthropicContentWire::Blocks(blocks),
+                    all_tool_results: false,
+                });
             }
             Role::User if !m.images.is_empty() => {
-                let mut blocks: Vec<Value> = Vec::new();
+                let mut blocks = Vec::with_capacity(m.images.len() + 1);
                 for img in &m.images {
                     if img.data_url.is_empty() {
                         continue;
@@ -423,127 +709,135 @@ fn build_anthropic_payload(
                         .split_once(',')
                         .map(|(_, b)| b)
                         .unwrap_or(img.data_url.as_str());
-                    blocks.push(json!({
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": if img.mime_type.is_empty() { "image/png" } else { img.mime_type.as_str() },
-                            "data": base64,
-                        }
-                    }));
+                    blocks.push(AnthropicBlockWire::Image {
+                        source: ImageSourceWire {
+                            kind: "base64",
+                            media_type: if img.mime_type.is_empty() {
+                                "image/png"
+                            } else {
+                                img.mime_type.as_str()
+                            },
+                            data: base64,
+                        },
+                        cache_control: None,
+                    });
                 }
                 if !m.content.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": m.content }));
+                    blocks.push(AnthropicBlockWire::Text {
+                        text: Cow::Borrowed(m.content.as_str()),
+                        cache_control: None,
+                    });
                 }
-                non_system.push(json!({ "role": "user", "content": blocks }));
+                non_system.push(AnthropicMsgWire {
+                    role: "user",
+                    content: AnthropicContentWire::Blocks(blocks),
+                    all_tool_results: false,
+                });
             }
             _ => {
                 let role_str = select(ANTHROPIC_ROLE_NAMES, |r| r.0 == m.role)
                     .expect("every message role has one Anthropic mapping")
                     .1;
-                non_system.push(json!({ "role": role_str, "content": m.content }));
+                non_system.push(AnthropicMsgWire {
+                    role: role_str,
+                    content: AnthropicContentWire::Text(m.content.as_str()),
+                    all_tool_results: false,
+                });
             }
         }
     }
 
-    let mark_ephemeral_cache = |msg: &mut Value| {
-        if let Some(text) = msg
-            .get("content")
-            .and_then(|c| c.as_str())
-            .map(str::to_string)
-        {
-            if !text.is_empty() {
-                msg["content"] = json!([{
-                    "type": "text",
-                    "text": text,
-                    "cache_control": { "type": "ephemeral" }
-                }]);
-            }
-        } else if let Some(arr) = msg.get_mut("content").and_then(|c| c.as_array_mut()) {
-            if let Some(last_block) = arr.last_mut() {
-                last_block["cache_control"] = json!({ "type": "ephemeral" });
-            }
-        }
-    };
+    let system_joined = system_parts.join("\n\n");
 
     // Anthropic 4-breakpoint KV cache: 1=system, 2=tools, 3=last leading user, 4=latest tail.
     let anchor_idx_opt = non_system
         .iter()
-        .take_while(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+        .take_while(|m| m.role == "user")
         .count()
         .checked_sub(1);
     if let Some(anchor_idx) = anchor_idx_opt {
         if let Some(anchor_msg) = non_system.get_mut(anchor_idx) {
-            mark_ephemeral_cache(anchor_msg);
+            anchor_msg.mark_ephemeral();
         }
     }
     if let Some(tail_idx) = non_system.len().checked_sub(1) {
         if anchor_idx_opt.map(|a| tail_idx > a).unwrap_or(true) {
             if let Some(tail_msg) = non_system.get_mut(tail_idx) {
-                mark_ephemeral_cache(tail_msg);
+                tail_msg.mark_ephemeral();
             }
         }
     }
 
-    let mut body = json!({
-        "model": input_req.endpoint.model,
-        "max_tokens": 4096,
-        "stream": input_req.stream,
-        "messages": non_system,
+    let thinking = raw.endpoint.reasoning_effort.as_deref().and_then(|eff| {
+        map_anthropic_thinking_budget_with_policy(
+            policy.budget_policy,
+            &raw.endpoint.model,
+            eff,
+        )
+        .map(|budget_tokens| AnthropicThinkingWire {
+            kind: "enabled",
+            budget_tokens,
+        })
     });
-    if let Some(eff) = input_req.endpoint.reasoning_effort.as_deref() {
-        if let Some(budget) = map_anthropic_thinking_budget(&input_req.endpoint.model, eff) {
-            body["thinking"] = json!({
-                "type": "enabled",
-                "budget_tokens": budget,
-            });
-            body["max_tokens"] = Value::from(budget.saturating_add(4096));
-        }
-    }
-    if !system_text.is_empty() {
-        body["system"] = json!([{
-            "type": "text",
-            "text": system_text,
-            "cache_control": { "type": "ephemeral" },
-        }]);
-    }
-    if !input_req.tools.is_empty() {
-        let last_idx = input_req.tools.len() - 1;
-        let tools_json: Vec<Value> = input_req
-            .tools
-            .iter()
-            .enumerate()
-            .map(|(idx, t)| {
-                let mut obj = json!({
-                    "name": encode_wire_tool_name(&t.name),
-                    "description": t.description,
-                    "input_schema": t.parameters,
-                });
-                if idx == last_idx {
-                    obj["cache_control"] = json!({ "type": "ephemeral" });
-                }
-                obj
-            })
-            .collect();
-        body["tools"] = Value::Array(tools_json);
-    }
+    let max_tokens = match &thinking {
+        Some(t) => t.budget_tokens.saturating_add(policy.default_max_tokens),
+        None => policy.default_max_tokens,
+    };
+    let system = if system_joined.is_empty() {
+        None
+    } else {
+        Some([AnthropicBlockWire::Text {
+            text: Cow::Owned(system_joined),
+            cache_control: Some(EPHEMERAL_CACHE),
+        }])
+    };
+    let tools = if raw.tools.is_empty() {
+        None
+    } else {
+        let last_idx = raw.tools.len() - 1;
+        Some(
+            raw.tools
+                .iter()
+                .enumerate()
+                .map(|(idx, t)| AnthropicToolWire {
+                    name: encode_wire_tool_name(&t.name),
+                    description: t.description.as_str(),
+                    input_schema: &t.parameters,
+                    cache_control: (idx == last_idx).then_some(EPHEMERAL_CACHE),
+                })
+                .collect(),
+        )
+    };
+
+    let wire = AnthropicWireBody {
+        model: raw.endpoint.model.as_str(),
+        max_tokens,
+        stream: raw.stream,
+        messages: non_system,
+        thinking,
+        system,
+        tools,
+    };
+    let body_bytes =
+        serde_json::to_vec(&wire).map_err(|e| format!("anthropic direct serialize: {e}"))?;
 
     Ok(EncodedHttpRequest {
         protocol: Protocol::Anthropic,
         url: resolved.url,
         headers: resolved.headers,
-        body,
-        stream: input_req.stream,
+        body_bytes,
+        stream: raw.stream,
         timeout_ms: resolved.timeout_ms,
         wire_to_internal_tools: resolved.sanitized.wire_to_internal,
         sticky_session_id: None,
     })
 }
 
-/// Compile-time wired Responses / Codex-Responses HTTP request encoder chip.
+/// Compile-time wired Responses / Codex-Responses HTTP request encoder chip with cold policy `&ResponsesEncodePolicy`.
 #[compile_chips(typed)]
-pub fn encode_responses_request_chip(
-) -> impl CompositeChip<(), ModelRequestEncodeInput, EncodedHttpRequest> {
+pub fn encode_responses_request_chip<'a>(
+) -> impl CompositeChip<ResponsesEncodePolicy, ModelRequestEncodeInput<'a>, EncodedHttpRequest> + 'a
+{
     StaticChain::bind_chips(
         "EncodeResponsesRequest",
         "model_request_encode_input",
@@ -554,7 +848,7 @@ pub fn encode_responses_request_chip(
                 "model_request_encode_input",
                 "sanitized_encode_input",
                 Effect::Pure,
-                sanitize_pairing_and_wire_tools,
+                sanitize_responses_pairing,
             ),
             Chip::new(
                 "ResolveResponsesEndpoint",
@@ -574,10 +868,11 @@ pub fn encode_responses_request_chip(
     )
 }
 
-/// Compile-time wired Anthropic Messages HTTP request encoder chip.
+/// Compile-time wired Anthropic Messages HTTP request encoder chip with cold policy `&AnthropicEncodePolicy`.
 #[compile_chips(typed)]
-pub fn encode_anthropic_request_chip(
-) -> impl CompositeChip<(), ModelRequestEncodeInput, EncodedHttpRequest> {
+pub fn encode_anthropic_request_chip<'a>(
+) -> impl CompositeChip<AnthropicEncodePolicy, ModelRequestEncodeInput<'a>, EncodedHttpRequest> + 'a
+{
     StaticChain::bind_chips(
         "EncodeAnthropicRequest",
         "model_request_encode_input",
@@ -588,7 +883,7 @@ pub fn encode_anthropic_request_chip(
                 "model_request_encode_input",
                 "sanitized_encode_input",
                 Effect::Pure,
-                sanitize_pairing_and_wire_tools,
+                sanitize_anthropic_pairing,
             ),
             Chip::new(
                 "ResolveAnthropicEndpoint",
@@ -608,55 +903,36 @@ pub fn encode_anthropic_request_chip(
     )
 }
 
-fn validate_protocol_encode_input(
-    _: &(),
-    input: ModelRequestEncodeInput,
-) -> Result<ModelRequestEncodeInput, String> {
-    if input.endpoint.model.trim().is_empty() {
-        return Err("encode_model_request_chip: endpoint.model must not be empty".to_string());
-    }
-    if input.endpoint.base_url.trim().is_empty() && input.endpoint.protocol != Protocol::CodexResponses
-    {
-        return Err("encode_model_request_chip: endpoint.base_url must not be empty".to_string());
-    }
-    Ok(input)
-}
+type ProtocolEncoderFn =
+    for<'a> fn(&ProtocolEncodePolicy, ModelRequestEncodeInput<'a>) -> Result<EncodedHttpRequest, String>;
 
-fn dispatch_protocol_encoder(
-    _: &(),
-    input: ModelRequestEncodeInput,
+const PROTOCOL_ENCODE_DISPATCH_TABLE: &[(Protocol, ProtocolEncoderFn)] = &[
+    (Protocol::Anthropic, |policy, input| {
+        encode_anthropic_request_chip().run(policy.anthropic, input)
+    }),
+    (Protocol::Responses, |policy, input| {
+        encode_responses_request_chip().run(policy.responses, input)
+    }),
+    (Protocol::CodexResponses, |policy, input| {
+        encode_responses_request_chip().run(policy.responses, input)
+    }),
+];
+
+/// Table-driven protocol dispatcher replacing the retired micro-wrapper chip.
+pub fn encode_model_request(
+    policy: &ProtocolEncodePolicy,
+    input: ModelRequestEncodeInput<'_>,
 ) -> Result<EncodedHttpRequest, String> {
-    match input.endpoint.protocol {
-        Protocol::Anthropic => encode_anthropic_request_chip().run(&(), input),
-        Protocol::Responses | Protocol::CodexResponses => {
-            encode_responses_request_chip().run(&(), input)
-        }
+    if input.endpoint.model.trim().is_empty() {
+        return Err("encode_model_request: endpoint.model must not be empty".to_string());
     }
-}
-
-/// Compile-time wired protocol-dispatching request encoder chip supporting Responses, Codex, and Anthropic.
-#[compile_chips(typed)]
-pub fn encode_model_request_chip(
-) -> impl CompositeChip<(), ModelRequestEncodeInput, EncodedHttpRequest> {
-    StaticChain::bind_chips(
-        "EncodeModelRequest",
-        "model_request_encode_input",
-        "encoded_http_request",
-        [
-            Chip::new(
-                "ValidateProtocolEncodeInput",
-                "model_request_encode_input",
-                "validated_encode_input",
-                Effect::Pure,
-                validate_protocol_encode_input,
-            ),
-            Chip::new(
-                "DispatchProtocolEncoder",
-                "validated_encode_input",
-                "encoded_http_request",
-                Effect::Pure,
-                dispatch_protocol_encoder,
-            ),
-        ],
-    )
+    if input.endpoint.base_url.trim().is_empty()
+        && input.endpoint.protocol != Protocol::CodexResponses
+    {
+        return Err("encode_model_request: endpoint.base_url must not be empty".to_string());
+    }
+    let (_, encoder) =
+        select_strict(PROTOCOL_ENCODE_DISPATCH_TABLE, |r| r.0 == input.endpoint.protocol)
+            .map_err(|e| format!("encode_model_request dispatch error: {e}"))?;
+    encoder(policy, input)
 }

@@ -34,26 +34,31 @@ pub(crate) async fn anthropic_codec_op(
     first_response: crate::first_response_timeout_op::FirstResponseSignal,
     mut on_event: impl FnMut(ModelEvent),
 ) {
+    let chip_ep = crate::inference_bridge::endpoint_to_chip(&req.endpoint);
+    let chip_msgs: Vec<_> = req
+        .messages
+        .iter()
+        .map(crate::inference_bridge::message_to_chip)
+        .collect();
+    let chip_tools: Vec<_> = req
+        .tools
+        .iter()
+        .map(crate::inference_bridge::tool_schema_to_chip)
+        .collect();
     let encode_input = ModelRequestEncodeInput {
-        endpoint: crate::inference_bridge::endpoint_to_chip(&req.endpoint),
-        messages: req
-            .messages
-            .iter()
-            .map(crate::inference_bridge::message_to_chip)
-            .collect(),
-        tools: req
-            .tools
-            .iter()
-            .map(crate::inference_bridge::tool_schema_to_chip)
-            .collect(),
+        endpoint: &chip_ep,
+        messages: &chip_msgs,
+        tools: &chip_tools,
         stream: req.stream,
-        cache_key: req.cache_key.clone(),
-        session_id: req.session_id.clone(),
+        cache_key: req.cache_key.as_deref(),
+        session_id: req.session_id.as_deref(),
         sticky_turn_state: None,
         codex_instructions: None,
-        anthropic_version: Some("2023-06-01".to_string()),
+        anthropic_version: Some("2023-06-01"),
     };
-    let encoded = match encode_anthropic_request_chip().run(&(), encode_input) {
+    let encoded = match encode_anthropic_request_chip()
+        .run(&crate::inference_bridge::HA_ANTHROPIC_ENCODE_POLICY, encode_input)
+    {
         Ok(e) => e,
         Err(msg) => {
             on_event(ModelEvent::Error {
@@ -66,7 +71,7 @@ pub(crate) async fn anthropic_codec_op(
     };
     let wire_to_internal = encoded.wire_to_internal_tools;
     let url = encoded.url;
-    let body = encoded.body;
+    let body_bytes = encoded.body_bytes;
     let header_timeout = Duration::from_millis(encoded.timeout_ms);
     let mut builder = client.post(&url);
     for (hk, hv) in &encoded.headers {
@@ -77,7 +82,7 @@ pub(crate) async fn anthropic_codec_op(
         builder = builder.timeout(header_timeout);
     }
 
-    let resp = match tokio::time::timeout(header_timeout, builder.json(&body).send()).await {
+    let resp = match tokio::time::timeout(header_timeout, builder.body(body_bytes).send()).await {
         Ok(Ok(r)) => r,
         Ok(Err(err)) => {
             on_event(ModelEvent::Error {

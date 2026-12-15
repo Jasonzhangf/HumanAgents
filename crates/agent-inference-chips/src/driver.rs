@@ -2,23 +2,28 @@
 
 use crate::context::{
     checkpoint_rotate_chip, context_assemble_chip, step_budget_gate_chip, AssembledContext,
-    Budget, CheckpointRotateInput, ContextAssembleInput, RotationReason, StepBudgetInput,
-    StepBudgetOutcome,
+    Budget, CheckpointRotateInput, CheckpointRotatePolicy, ContextAssembleInput,
+    ContextAssemblePolicy, RotationReason, StepBudgetInput, StepBudgetOutcome, StepBudgetPolicy,
+    DEFAULT_CHECKPOINT_ROTATE_POLICY, DEFAULT_CONTEXT_ASSEMBLE_POLICY, DEFAULT_STEP_BUDGET_POLICY,
 };
 use crate::inference::{
-    model_error_adjudicate_chip, step_entry_route_chip, step_output_adjudicate_chip,
-    tool_batch_plan_chip, tool_result_reduce_chip, turn_finalize_chip, BackendKind,
-    ExitContractPolicy, ExecutedToolItem, FinalDisposition, ModelErrorAdjudicateInput,
-    ModelErrorDecision, StepEntryInput, StepEntryPlan, StepOutputAdjudicateInput,
-    StepOutputDecision, ToolBatchCandidate, ToolBatchExecutionMode, ToolBatchPlanInput,
-    ToolResultReduceInput, TurnCounters, TurnFinalizeInput, TurnFinalizePlan, TurnOp,
+    model_error_adjudicate_chip, plan_tool_batch, route_step_entry, step_output_adjudicate_chip,
+    tool_result_reduce_chip, ErrorAdjudicatePolicy, ExecutedToolItem, ExitContractPolicy,
+    ModelErrorAdjudicateInput, ModelErrorDecision, OutputAdjudicatePolicy, StepEntryPlan,
+    StepOutputAdjudicateInput, StepOutputDecision, ToolBatchCandidate, ToolBatchExecutionMode,
+    ToolReducePolicy, ToolResultReduceInput, TurnCounters, TurnOp, TurnPhase,
+    DEFAULT_ERROR_ADJUDICATE_POLICY, DEFAULT_OUTPUT_ADJUDICATE_POLICY, DEFAULT_TOOL_REDUCE_POLICY,
 };
 use crate::ports::{
     EncodedHttpRequest, EndpointSpec, Message, ModelStepOutput, Role, StepError, ToolCall,
     ToolResult, ToolSchema, TransientPromptSpec,
 };
-use crate::protocol::{encode_model_request_chip, ModelRequestEncodeInput};
+use crate::protocol::{
+    encode_model_request, ModelRequestEncodeInput, ProtocolEncodePolicy,
+    DEFAULT_PROTOCOL_ENCODE_POLICY,
+};
 use pipeline_runtime::ontology::CompositeChip;
+use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -26,6 +31,93 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StepError>> + Send + 'a>>;
+
+/// Final disposition produced when a turn completes, aborts, or fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FinalDisposition {
+    Completed,
+    Aborted,
+    Failed,
+}
+
+/// Summary outcome produced when `InferenceEngine::run_turn` exits its step loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFinalizePlan {
+    pub disposition: FinalDisposition,
+    pub retain_warm_context: bool,
+    pub step_count: usize,
+    pub tool_trace: Vec<String>,
+    pub final_text: String,
+    pub failure_reason: Option<String>,
+}
+
+fn default_retain_warm_context(is_shared_main_session: bool, retain_on_shared_idle: bool) -> bool {
+    !is_shared_main_session || retain_on_shared_idle
+}
+
+fn finalize_turn_outcome(
+    policies: &InferenceEnginePolicies,
+    final_phase: TurnPhase,
+    target_closed_or_terminal: bool,
+    cfg: &TurnRunConfig,
+    step_count: usize,
+    tool_trace: Vec<String>,
+    final_text: String,
+    failure_reason: Option<String>,
+) -> TurnFinalizePlan {
+    let disposition = if final_phase == TurnPhase::Aborted {
+        FinalDisposition::Aborted
+    } else if failure_reason.is_some()
+        || final_phase == TurnPhase::Failed
+        || !target_closed_or_terminal
+    {
+        FinalDisposition::Failed
+    } else {
+        FinalDisposition::Completed
+    };
+    let retain_warm_context =
+        (policies.retain_shared_idle)(cfg.is_shared_main_session, cfg.retain_on_shared_idle);
+    TurnFinalizePlan {
+        disposition,
+        retain_warm_context,
+        step_count,
+        tool_trace,
+        final_text,
+        failure_reason,
+    }
+}
+
+/// Bundled cold read-only policies consumed by `InferenceEngine`.
+#[derive(Debug, Clone, Copy)]
+pub struct InferenceEnginePolicies {
+    pub context_assemble: &'static ContextAssemblePolicy,
+    pub step_budget: &'static StepBudgetPolicy,
+    pub checkpoint_rotate: &'static CheckpointRotatePolicy,
+    pub protocol_encode: &'static ProtocolEncodePolicy,
+    pub output_adjudicate: &'static OutputAdjudicatePolicy,
+    pub error_adjudicate: &'static ErrorAdjudicatePolicy,
+    pub tool_reduce: &'static ToolReducePolicy,
+    pub checkpoint_handoff_open: &'static str,
+    pub checkpoint_handoff_close: &'static str,
+    pub retain_shared_idle: fn(bool, bool) -> bool,
+}
+
+impl Default for InferenceEnginePolicies {
+    fn default() -> Self {
+        Self {
+            context_assemble: &DEFAULT_CONTEXT_ASSEMBLE_POLICY,
+            step_budget: &DEFAULT_STEP_BUDGET_POLICY,
+            checkpoint_rotate: &DEFAULT_CHECKPOINT_ROTATE_POLICY,
+            protocol_encode: &DEFAULT_PROTOCOL_ENCODE_POLICY,
+            output_adjudicate: &DEFAULT_OUTPUT_ADJUDICATE_POLICY,
+            error_adjudicate: &DEFAULT_ERROR_ADJUDICATE_POLICY,
+            tool_reduce: &DEFAULT_TOOL_REDUCE_POLICY,
+            checkpoint_handoff_open: "<current-checkpoint-handoff>\n",
+            checkpoint_handoff_close: "\n</current-checkpoint-handoff>",
+            retain_shared_idle: default_retain_warm_context,
+        }
+    }
+}
 
 /// Turn-level configuration parameters supplied by the host for a single `InferenceEngine::run_turn`.
 #[derive(Debug, Clone)]
@@ -88,16 +180,14 @@ pub enum EngineEvent {
     },
     ToolBatchCompleted {
         step_index: usize,
-        results: Vec<ExecutedToolItem>,
         trace_labels: Vec<String>,
     },
     TurnEnded {
         plan: TurnFinalizePlan,
-        messages: Vec<Message>,
     },
 }
 
-/// Minimal host capability boundary (only 7 narrow callbacks; zero god-object coupling).
+/// Minimal host capability boundary (only narrow callbacks; zero god-object coupling).
 pub trait InferenceHost: Send + Sync {
     /// Load initial slot & history inputs for `context_assemble_chip`.
     fn load_context(&self) -> HostFuture<'_, ContextAssembleInput>;
@@ -131,7 +221,7 @@ pub trait InferenceHost: Send + Sync {
 
     /// Optional hook to build host-specific compaction instructions when checkpoint rotation triggers.
     fn build_compaction_instruction(&self, _reason: RotationReason) -> String {
-        "正在执行上下文轮内压缩（Compaction）。请总结截至目前的事实、精确路径、命令与未完成下一步，不得调用工具。".to_string()
+        "Context compaction triggered. Summarize verified facts, exact paths, commands, and pending next steps without calling tools.".to_string()
     }
 
     /// Observe/persist engine milestones (stream completion, checkpoint rotation, tool results, turn finish).
@@ -151,21 +241,35 @@ pub struct TurnRunOutcome {
 /// Generic multi-step inference turn driver backed by compiled pure Chips.
 pub struct InferenceEngine<H> {
     host: Arc<H>,
+    policies: InferenceEnginePolicies,
 }
 
 impl<H: InferenceHost + 'static> InferenceEngine<H> {
     pub fn new(host: H) -> Self {
+        Self::with_policies(host, InferenceEnginePolicies::default())
+    }
+
+    pub fn with_policies(host: H, policies: InferenceEnginePolicies) -> Self {
         Self {
             host: Arc::new(host),
+            policies,
         }
     }
 
     pub fn from_arc(host: Arc<H>) -> Self {
-        Self { host }
+        Self::from_arc_with_policies(host, InferenceEnginePolicies::default())
+    }
+
+    pub fn from_arc_with_policies(host: Arc<H>, policies: InferenceEnginePolicies) -> Self {
+        Self { host, policies }
     }
 
     pub fn host(&self) -> &H {
         &self.host
+    }
+
+    pub fn policies(&self) -> &InferenceEnginePolicies {
+        &self.policies
     }
 
     pub async fn run_turn(
@@ -179,7 +283,7 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
             frozen_prefix_len,
             ..
         } = context_assemble_chip()
-            .run(&(), assemble_input)
+            .run(self.policies.context_assemble, assemble_input)
             .map_err(|e| StepError::new("context.assemble", e, false))?;
 
         let mut tried_endpoints: Vec<String> = Vec::new();
@@ -201,16 +305,7 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
 
         'turn_loop: loop {
             let mut turn = committed;
-            let entry = step_entry_route_chip()
-                .run(
-                    &(),
-                    StepEntryInput {
-                        phase: turn.phase,
-                        backend: BackendKind::HttpProtocol,
-                        external_prepared: false,
-                        aborted: *abort_rx.borrow(),
-                    },
-                )
+            let entry = route_step_entry(turn.phase, false, false, *abort_rx.borrow())
                 .map_err(|e| StepError::new("turn.entry", e, false))?;
 
             if matches!(entry, StepEntryPlan::Abort) {
@@ -226,7 +321,8 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
                 .iter()
                 .filter(|m| m.role == Role::Assistant)
                 .count();
-            let budget = Budget::new_with_threshold(
+            let budget = Budget::new_with_policy(
+                self.policies.step_budget,
                 cfg.window_tokens,
                 cfg.threshold_percent,
                 &endpoint,
@@ -235,35 +331,42 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
             let reminder = transient_prompt.as_ref().map(TransientPromptSpec::to_message);
             let budget_plan = step_budget_gate_chip()
                 .run(
-                    &(),
+                    self.policies.step_budget,
                     StepBudgetInput {
                         budget,
-                        messages: messages.clone(),
-                        extra_prompt: reminder.clone(),
+                        messages: &messages,
+                        extra_prompt: reminder.as_ref(),
                         resume_prompt: None,
                         deferred_tokens: 0,
                         already_folded_tokens: None,
                         steps_since_checkpoint: steps_since_ckpt,
                         interval_steps: cfg.checkpoint_interval_steps,
+                        premeasured_tokens: None,
                     },
                 )
                 .map_err(|e| StepError::new("context.budget", e, false))?;
 
-            let (outgoing_messages, outgoing_tools, rotation_meta) = match budget_plan.outcome {
+            let mut rotation_meta: Option<(Vec<Message>, Vec<Message>, usize, usize)> = None;
+            let encoded = match budget_plan.outcome {
                 StepBudgetOutcome::RotateCheckpoint(_)
                 | StepBudgetOutcome::NeedsFoldThenRecheck => {
                     let eff_reason = match budget_plan.outcome {
                         StepBudgetOutcome::RotateCheckpoint(r) => r,
                         _ => RotationReason::ContextThresholdExceeded,
                     };
-                    let base_tokens = budget.tokens(&messages[..frozen_prefix_len.min(messages.len())]);
+                    let base_tokens = budget.tokens_with_prompt_and_policy(
+                        self.policies.step_budget,
+                        &messages[..frozen_prefix_len.min(messages.len())],
+                        None,
+                    );
+                    let live_base_len = messages.len();
                     let rot_plan = checkpoint_rotate_chip()
                         .run(
-                            &(),
+                            self.policies.checkpoint_rotate,
                             CheckpointRotateInput {
-                                messages: messages.clone(),
+                                messages: std::mem::take(&mut messages),
                                 frozen_prefix_len,
-                                live_base_len: messages.len(),
+                                live_base_len,
                                 keep_recent_steps: cfg.keep_recent_steps,
                                 reason: eff_reason,
                                 window_tokens: cfg.window_tokens,
@@ -271,49 +374,56 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
                                 endpoint: endpoint.clone(),
                                 base_tokens_for_split: base_tokens,
                                 directed_positions: Vec::new(),
-                                compaction_instruction: self.host.build_compaction_instruction(eff_reason),
+                                compaction_instruction: self
+                                    .host
+                                    .build_compaction_instruction(eff_reason),
                             },
                         )
                         .map_err(|e| StepError::new("context.rotate", e, false))?;
                     if rot_plan.proceed_as_normal_step {
-                        let mut m = messages.clone();
-                        m.extend(reminder);
-                        (m, tools.clone(), None)
+                        messages = rot_plan.summary_messages;
+                        encode_with_optional_reminder(
+                            self.policies.protocol_encode,
+                            &endpoint,
+                            &mut messages,
+                            &tools,
+                            reminder,
+                            cfg,
+                        )?
                     } else {
-                        (
-                            rot_plan.summary_messages,
-                            Vec::new(),
-                            Some((
-                                rot_plan.retained_tail,
-                                rot_plan.retained_steps,
-                                rot_plan.summarized_steps,
-                            )),
+                        let enc = encode_model_request(
+                            self.policies.protocol_encode,
+                            ModelRequestEncodeInput {
+                                endpoint: &endpoint,
+                                messages: &rot_plan.summary_messages,
+                                tools: &[],
+                                stream: true,
+                                cache_key: cfg.cache_key.as_deref(),
+                                session_id: cfg.session_id.as_deref(),
+                                sticky_turn_state: None,
+                                codex_instructions: cfg.codex_instructions.as_deref(),
+                                anthropic_version: None,
+                            },
                         )
+                        .map_err(|e| StepError::new("protocol.encode", e, false))?;
+                        rotation_meta = Some((
+                            rot_plan.summary_messages,
+                            rot_plan.retained_tail,
+                            rot_plan.retained_steps,
+                            rot_plan.summarized_steps,
+                        ));
+                        enc
                     }
                 }
-                StepBudgetOutcome::Proceed { .. } => {
-                    let mut m = messages.clone();
-                    m.extend(reminder);
-                    (m, tools.clone(), None)
-                }
+                StepBudgetOutcome::Proceed { .. } => encode_with_optional_reminder(
+                    self.policies.protocol_encode,
+                    &endpoint,
+                    &mut messages,
+                    &tools,
+                    reminder,
+                    cfg,
+                )?,
             };
-
-            let encoded = encode_model_request_chip()
-                .run(
-                    &(),
-                    ModelRequestEncodeInput {
-                        endpoint: endpoint.clone(),
-                        messages: outgoing_messages,
-                        tools: outgoing_tools,
-                        stream: true,
-                        cache_key: cfg.cache_key.clone(),
-                        session_id: cfg.session_id.clone(),
-                        sticky_turn_state: None,
-                        codex_instructions: cfg.codex_instructions.clone(),
-                        anthropic_version: None,
-                    },
-                )
-                .map_err(|e| StepError::new("protocol.encode", e, false))?;
 
             turn.transition(TurnOp::CallModel)
                 .map_err(|e| StepError::new("turn.fsm", e, false))?;
@@ -324,6 +434,11 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
                 .await?;
 
             if *abort_rx.borrow() {
+                restore_rotated_messages_on_interrupt(
+                    &mut messages,
+                    rotation_meta,
+                    frozen_prefix_len,
+                );
                 let _ = turn.transition(TurnOp::Abort);
                 committed = turn;
                 break 'turn_loop;
@@ -333,9 +448,14 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
             let step_out = match step_res {
                 Ok(out) => out,
                 Err(err) => {
+                    restore_rotated_messages_on_interrupt(
+                        &mut messages,
+                        rotation_meta,
+                        frozen_prefix_len,
+                    );
                     let err_dec = model_error_adjudicate_chip()
                         .run(
-                            &(),
+                            self.policies.error_adjudicate,
                             ModelErrorAdjudicateInput {
                                 counters: turn,
                                 error_code: err.code.clone(),
@@ -405,7 +525,9 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
                 .await?;
 
             // If this step executed a compaction summary request, rotate prefix & tail cleanly.
-            if let Some((retained_tail, retained_steps, summarized_steps)) = rotation_meta {
+            if let Some((mut summary_messages, retained_tail, retained_steps, summarized_steps)) =
+                rotation_meta
+            {
                 self.host
                     .on_event(EngineEvent::CheckpointRotated {
                         summary_text: step_out.text.clone(),
@@ -413,17 +535,20 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
                         summarized_steps,
                     })
                     .await?;
-                messages.truncate(frozen_prefix_len.min(messages.len()));
+                summary_messages.truncate(frozen_prefix_len.min(summary_messages.len()));
                 if !step_out.text.trim().is_empty() {
-                    messages.push(Message::text(
+                    summary_messages.push(Message::text(
                         Role::User,
                         format!(
-                            "<current-checkpoint-handoff>\n{}\n</current-checkpoint-handoff>",
-                            step_out.text
+                            "{}{}{}",
+                            self.policies.checkpoint_handoff_open,
+                            step_out.text,
+                            self.policies.checkpoint_handoff_close,
                         ),
                     ));
                 }
-                messages.extend(retained_tail);
+                summary_messages.extend(retained_tail);
+                messages = summary_messages;
                 turn.transition(TurnOp::RotateCheckpoint)
                     .map_err(|e| StepError::new("turn.rotate", e, false))?;
                 transient_prompt = None;
@@ -433,7 +558,7 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
 
             let out_dec = step_output_adjudicate_chip()
                 .run(
-                    &(),
+                    self.policies.output_adjudicate,
                     StepOutputAdjudicateInput {
                         counters: turn,
                         has_tool_calls: !step_out.tool_calls.is_empty(),
@@ -528,32 +653,30 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
                     transient_prompt = None;
                     turn.transition(TurnOp::ExecuteTools)
                         .map_err(|e| StepError::new("turn.tools", e, false))?;
-                    messages.push(Message {
-                        role: Role::Assistant,
-                        content: step_out.text,
-                        images: Vec::new(),
-                        tool_calls: step_out.tool_calls.clone(),
-                        tool_call_id: None,
-                    });
-
                     let candidates: Vec<ToolBatchCandidate> = step_out
                         .tool_calls
-                        .into_iter()
+                        .iter()
                         .enumerate()
                         .map(|(index, call)| {
-                            let auth = self.host.authorize_tool(&call);
+                            let auth = self.host.authorize_tool(call);
                             ToolBatchCandidate {
                                 index,
-                                call,
+                                call: call.clone(),
                                 allowed: auth.allowed,
                                 readonly: auth.readonly,
                                 denial_message: auth.denial_message,
                             }
                         })
                         .collect();
+                    messages.push(Message {
+                        role: Role::Assistant,
+                        content: step_out.text,
+                        images: Vec::new(),
+                        tool_calls: step_out.tool_calls,
+                        tool_call_id: None,
+                    });
 
-                    let batch_plan = tool_batch_plan_chip()
-                        .run(&(), ToolBatchPlanInput { candidates })
+                    let batch_plan = plan_tool_batch(candidates)
                         .map_err(|e| StepError::new("tool.plan", e, false))?;
 
                     let mut raw_items: Vec<ExecutedToolItem> = batch_plan
@@ -657,26 +780,25 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
 
                     let reduced = tool_result_reduce_chip()
                         .run(
-                            &(),
+                            self.policies.tool_reduce,
                             ToolResultReduceInput {
-                                results: raw_items.clone(),
-                                prev_failed_tool: last_failed_tool.clone(),
+                                results: raw_items,
+                                prev_failed_tool: last_failed_tool.take(),
                                 prev_consecutive_failures: consecutive_tool_failures,
-                                max_model_chars: cfg.max_tool_output_chars,
-                                spin_failure_threshold: cfg.spin_failure_threshold,
+                                max_model_chars: Some(cfg.max_tool_output_chars),
+                                spin_failure_threshold: Some(cfg.spin_failure_threshold),
                             },
                         )
                         .map_err(|e| StepError::new("tool.reduce", e, false))?;
 
                     last_failed_tool = reduced.last_failed_tool;
                     consecutive_tool_failures = reduced.consecutive_failures;
-                    tool_trace.extend(reduced.trace_labels.clone());
+                    tool_trace.extend(reduced.trace_labels.iter().cloned());
                     messages.extend(reduced.paired_messages);
 
                     self.host
                         .on_event(EngineEvent::ToolBatchCompleted {
                             step_index: turn.step_index,
-                            results: raw_items,
                             trace_labels: reduced.trace_labels,
                         })
                         .await?;
@@ -699,27 +821,19 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
             }
         }
 
-        let plan = turn_finalize_chip()
-            .run(
-                &(),
-                TurnFinalizeInput {
-                    final_phase: committed.phase,
-                    target_closed_or_terminal: target_closed,
-                    is_shared_main_session: cfg.is_shared_main_session,
-                    retain_on_shared_idle: cfg.retain_on_shared_idle,
-                    step_count: committed.step_index,
-                    tool_trace,
-                    final_text,
-                    failure_reason: failure_reason.clone(),
-                },
-            )
-            .map_err(|e| StepError::new("turn.finalize", e, false))?;
+        let plan = finalize_turn_outcome(
+            &self.policies,
+            committed.phase,
+            target_closed,
+            cfg,
+            committed.step_index,
+            tool_trace,
+            final_text,
+            failure_reason.clone(),
+        );
 
         self.host
-            .on_event(EngineEvent::TurnEnded {
-                plan: plan.clone(),
-                messages: messages.clone(),
-            })
+            .on_event(EngineEvent::TurnEnded { plan: plan.clone() })
             .await?;
 
         if plan.disposition == FinalDisposition::Failed {
@@ -733,6 +847,53 @@ impl<H: InferenceHost + 'static> InferenceEngine<H> {
             messages,
             counters: committed,
         })
+    }
+}
+
+fn encode_with_optional_reminder(
+    policy: &ProtocolEncodePolicy,
+    endpoint: &EndpointSpec,
+    messages: &mut Vec<Message>,
+    tools: &[ToolSchema],
+    reminder: Option<Message>,
+    cfg: &TurnRunConfig,
+) -> Result<EncodedHttpRequest, StepError> {
+    let pushed = reminder.is_some();
+    if let Some(msg) = reminder {
+        messages.push(msg);
+    }
+    let res = encode_model_request(
+        policy,
+        ModelRequestEncodeInput {
+            endpoint,
+            messages,
+            tools,
+            stream: true,
+            cache_key: cfg.cache_key.as_deref(),
+            session_id: cfg.session_id.as_deref(),
+            sticky_turn_state: None,
+            codex_instructions: cfg.codex_instructions.as_deref(),
+            anthropic_version: None,
+        },
+    )
+    .map_err(|e| StepError::new("protocol.encode", e, false));
+    if pushed {
+        let _ = messages.pop();
+    }
+    res
+}
+
+fn restore_rotated_messages_on_interrupt(
+    messages: &mut Vec<Message>,
+    rotation_meta: Option<(Vec<Message>, Vec<Message>, usize, usize)>,
+    frozen_prefix_len: usize,
+) {
+    if let Some((mut summary_messages, retained_tail, _, _)) = rotation_meta {
+        if summary_messages.len() > frozen_prefix_len {
+            let _ = summary_messages.pop();
+        }
+        summary_messages.extend(retained_tail);
+        *messages = summary_messages;
     }
 }
 

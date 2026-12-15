@@ -304,7 +304,7 @@ pub fn evaluate_empty_response_retry(counters: &TurnStepCounters) -> TurnStepDec
     chip_counters.used_failover = true;
     match step_output_adjudicate_chip()
         .run(
-            &(),
+            &crate::inference_bridge::HA_OUTPUT_ADJUDICATE_POLICY,
             StepOutputAdjudicateInput {
                 counters: chip_counters,
                 has_tool_calls: false,
@@ -357,7 +357,7 @@ pub fn evaluate_turn_model_output(
                 } else {
                     EXPLICIT_EXIT_NUDGE_TEXT.to_string()
                 },
-                for_worker: worker,
+                contract_tag: u8::from(worker),
             },
             None,
         ),
@@ -370,7 +370,7 @@ pub fn evaluate_turn_model_output(
 
     let decision = step_output_adjudicate_chip()
         .run(
-            &(),
+            &crate::inference_bridge::HA_OUTPUT_ADJUDICATE_POLICY,
             StepOutputAdjudicateInput {
                 counters: counters_to_chip(counters),
                 has_tool_calls: ctx.has_tool_calls,
@@ -403,20 +403,23 @@ pub fn evaluate_turn_model_output(
         }
         StepOutputDecision::NudgeExitContract {
             next_authority_count,
-            for_worker,
+            contract_tag,
             ..
-        } => TurnStepDecision::NudgeExitContract {
-            next_authority_count,
-            for_non_explicit: for_worker,
-            nudge_text: if for_worker {
-                NON_EXPLICIT_EXIT_NUDGE_TEXT
-            } else {
-                EXPLICIT_EXIT_NUDGE_TEXT
-            },
-        },
-        StepOutputDecision::FailMissingExitContract { for_worker } => {
-            TurnStepDecision::FailMissingExitContract {
+        } => {
+            let for_worker = contract_tag != 0;
+            TurnStepDecision::NudgeExitContract {
+                next_authority_count,
                 for_non_explicit: for_worker,
+                nudge_text: if for_worker {
+                    NON_EXPLICIT_EXIT_NUDGE_TEXT
+                } else {
+                    EXPLICIT_EXIT_NUDGE_TEXT
+                },
+            }
+        }
+        StepOutputDecision::FailMissingExitContract { contract_tag } => {
+            TurnStepDecision::FailMissingExitContract {
+                for_non_explicit: contract_tag != 0,
             }
         }
         StepOutputDecision::CompletePlainText => TurnStepDecision::CompletePlainText(
@@ -508,7 +511,7 @@ impl TurnStepCounters {
         let error_code = error_kind_to_probe_code(kind);
         let without_backup = model_error_adjudicate_chip()
             .run(
-                &(),
+                &crate::inference_bridge::HA_ERROR_ADJUDICATE_POLICY,
                 ModelErrorAdjudicateInput {
                     counters: counters_to_chip(self),
                     error_code: error_code.into(),
@@ -525,7 +528,7 @@ impl TurnStepCounters {
         }
         let with_backup = model_error_adjudicate_chip()
             .run(
-                &(),
+                &crate::inference_bridge::HA_ERROR_ADJUDICATE_POLICY,
                 ModelErrorAdjudicateInput {
                     counters: counters_to_chip(self),
                     error_code: error_code.into(),

@@ -614,7 +614,7 @@ impl KernelRuntime {
                 chip_call.name = operation.to_owned();
                 let batch = tool_result_reduce_chip()
                     .run(
-                        &(),
+                        &ha_operators::inference_bridge::HA_TOOL_REDUCE_POLICY,
                         ToolResultReduceInput {
                             results: vec![ExecutedToolItem {
                                 index: idx,
@@ -634,8 +634,8 @@ impl KernelRuntime {
                             }],
                             prev_failed_tool: state.last_failed_tool.take(),
                             prev_consecutive_failures: state.consecutive_tool_failures,
-                            max_model_chars: MAX_TOOL_MODEL_CHARS,
-                            spin_failure_threshold: 0,
+                            max_model_chars: Some(MAX_TOOL_MODEL_CHARS),
+                            spin_failure_threshold: Some(0),
                         },
                     )
                     .expect("single-item tool result reduce is total");

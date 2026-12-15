@@ -48,13 +48,35 @@ pub fn has_unpaired_tool_calls(messages: &[Message]) -> bool {
     false
 }
 
-/// Guarantees strict 1:1 pairing between every `Assistant` `ToolCall.call_id` and its
-/// corresponding `Role::Tool` (`tool_call_id`) immediately following it.
-/// - Zero-mutation no-op when `messages` is already balanced (preserves KV cache byte-for-byte).
-/// - Synthesizes missing `Tool` results for interrupted/skipped calls.
-/// - Drops orphan `Tool` messages with no preceding matching `Assistant` `ToolCall`.
-/// Returns `(synthesized_outputs, dropped_orphans)`.
-pub fn sanitize_tool_call_pairing(messages: &mut Vec<Message>) -> (usize, usize) {
+/// Cold policy controlling Unicode-safe head-tail tool result pruning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolPrunePolicy {
+    pub min_prune_threshold: usize,
+    pub head_percent: usize,
+    pub omission_prefix: &'static str,
+    pub omission_suffix: &'static str,
+    pub spill_note_prefix: &'static str,
+    pub spill_note_suffix: &'static str,
+}
+
+pub const DEFAULT_TOOL_PRUNE_POLICY: ToolPrunePolicy = ToolPrunePolicy {
+    min_prune_threshold: 64,
+    head_percent: 40,
+    omission_prefix: "\n\n... [omitted ",
+    omission_suffix: " middle chars] ...\n\n",
+    spill_note_prefix: "; full output saved to: ",
+    spill_note_suffix: "",
+};
+
+pub const DEFAULT_MISSING_TOOL_NOTE: &str =
+    "skipped or interrupted before tool output was recorded";
+pub const DEFAULT_EXCERPT_MARKER: &str = "\n[...omitted...]\n";
+
+/// Deterministic pairing repair with configurable synthetic tool-output note.
+pub fn sanitize_tool_call_pairing_with_note(
+    messages: &mut Vec<Message>,
+    missing_tool_note: &str,
+) -> (usize, usize) {
     if !has_unpaired_tool_calls(messages) {
         return (0, 0);
     }
@@ -99,9 +121,7 @@ pub fn sanitize_tool_call_pairing(messages: &mut Vec<Message>) -> (usize, usize)
                     synthesized += 1;
                     out.push(Message {
                         role: Role::Tool,
-                        content: format!(
-                            "[tool={name} ok=false] skipped or interrupted before tool output was recorded"
-                        ),
+                        content: format!("[tool={name} ok=false] {missing_tool_note}"),
                         images: Vec::new(),
                         tool_calls: Vec::new(),
                         tool_call_id: Some(cid),
@@ -124,9 +144,14 @@ pub fn sanitize_tool_call_pairing(messages: &mut Vec<Message>) -> (usize, usize)
     (synthesized, dropped)
 }
 
-/// Deterministic Unicode-safe head (40%) + tail (60%) tool-result pruner with structured header
-/// and optional spill file reference.
-pub fn prune_tool_result_head_tail(
+/// Guarantees strict 1:1 pairing with the neutral default synthetic note.
+pub fn sanitize_tool_call_pairing(messages: &mut Vec<Message>) -> (usize, usize) {
+    sanitize_tool_call_pairing_with_note(messages, DEFAULT_MISSING_TOOL_NOTE)
+}
+
+/// Policy-driven Unicode-safe head/tail tool-result pruner.
+pub fn prune_tool_result_with_policy(
+    policy: &ToolPrunePolicy,
     tool_name: &str,
     ok: bool,
     duration_ms: u128,
@@ -135,25 +160,74 @@ pub fn prune_tool_result_head_tail(
     spill_path: Option<&str>,
 ) -> String {
     let header = format!("[tool={tool_name} ok={ok} duration={duration_ms}ms]");
-    let chars: Vec<char> = output.chars().collect();
-    if chars.len() <= max_chars || max_chars < 64 {
+    let total_chars = output.chars().count();
+    if total_chars <= max_chars || max_chars < policy.min_prune_threshold {
         return format!("{header}\n{output}");
     }
-    let head_len = (max_chars * 4) / 10;
+    let head_len = (max_chars.saturating_mul(policy.head_percent.min(99))) / 100;
     let tail_len = max_chars.saturating_sub(head_len);
-    let omitted = chars.len().saturating_sub(head_len + tail_len);
-    let head: String = chars[..head_len].iter().collect();
-    let tail: String = chars[chars.len() - tail_len..].iter().collect();
-    let spill_note = spill_path
-        .map(|p| format!("; 完整输出已落盘: {p}（可用 read_file 分段读取）"))
-        .unwrap_or_default();
-    format!(
-        "{header}\n{head}\n\n... [已按保头保尾策略省略中间 {omitted} 字符{spill_note}] ...\n\n{tail}"
+    let omitted = total_chars.saturating_sub(head_len + tail_len);
+    let head_end = output
+        .char_indices()
+        .nth(head_len)
+        .map_or(output.len(), |(idx, _)| idx);
+    let tail_start = if tail_len == 0 {
+        output.len()
+    } else {
+        output
+            .char_indices()
+            .rev()
+            .nth(tail_len - 1)
+            .map_or(0, |(idx, _)| idx)
+    };
+    let head = &output[..head_end];
+    let tail = &output[tail_start..];
+    let mut out = String::with_capacity(
+        header.len()
+            + 1
+            + head.len()
+            + tail.len()
+            + policy.omission_prefix.len()
+            + policy.omission_suffix.len()
+            + 64,
+    );
+    out.push_str(&header);
+    out.push('\n');
+    out.push_str(head);
+    out.push_str(policy.omission_prefix);
+    out.push_str(&omitted.to_string());
+    if let Some(p) = spill_path {
+        out.push_str(policy.spill_note_prefix);
+        out.push_str(p);
+        out.push_str(policy.spill_note_suffix);
+    }
+    out.push_str(policy.omission_suffix);
+    out.push_str(tail);
+    out
+}
+
+/// Deterministic Unicode-safe head/tail tool-result pruner with neutral default policy.
+pub fn prune_tool_result_head_tail(
+    tool_name: &str,
+    ok: bool,
+    duration_ms: u128,
+    output: &str,
+    max_chars: usize,
+    spill_path: Option<&str>,
+) -> String {
+    prune_tool_result_with_policy(
+        &DEFAULT_TOOL_PRUNE_POLICY,
+        tool_name,
+        ok,
+        duration_ms,
+        output,
+        max_chars,
+        spill_path,
     )
 }
 
-/// Keeps user/system messages untouched while bounding only assistant/tool text bodies.
-pub fn excerpt_messages(messages: &mut [Message], chars: usize) {
+/// Excerpting helper with configurable omission marker.
+pub fn excerpt_messages_with_marker(messages: &mut [Message], chars: usize, marker: &str) {
     if chars < 2 {
         return;
     }
@@ -171,9 +245,14 @@ pub fn excerpt_messages(messages: &mut [Message], chars: usize) {
                 .nth(chars / 2 - 1)
                 .unwrap()
                 .0;
-            msg.content = format!("{head}\n[…中间内容省略…]\n{}", &msg.content[tail..]);
+            msg.content = format!("{head}{marker}{}", &msg.content[tail..]);
         }
     }
+}
+
+/// Keeps user/system messages untouched while bounding only assistant/tool text bodies.
+pub fn excerpt_messages(messages: &mut [Message], chars: usize) {
+    excerpt_messages_with_marker(messages, chars, DEFAULT_EXCERPT_MARKER);
 }
 
 /// Clamps any prompt-cache key cleanly to `<= 64` characters while preserving uniqueness via 16-hex-char SHA-256 tail.

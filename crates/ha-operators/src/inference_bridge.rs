@@ -175,3 +175,195 @@ pub fn checkpoint_to_history_item(c: &CheckpointData) -> HistoryItem {
         detail: c.detail.clone(),
     }
 }
+
+// ---------------------------------------------------------------------------
+// HumanAgent Domain Cold Policy Constants (&C injected into generic Chips)
+// ---------------------------------------------------------------------------
+
+use agent_inference_chips::context::budget::is_gpt_or_o_family;
+use agent_inference_chips::context::{
+    CheckpointRotatePolicy, ContextAssemblePolicy, ReasoningCapabilityRule,
+    StepBudgetPolicy, ToolPrunePolicy, DEFAULT_CHECKPOINT_ROTATE_POLICY,
+    DEFAULT_CONTEXT_ASSEMBLE_POLICY, DEFAULT_STEP_BUDGET_POLICY, DEFAULT_TOOL_PRUNE_POLICY,
+};
+use agent_inference_chips::inference::{
+    ErrorAdjudicatePolicy, OutputAdjudicatePolicy, ToolReducePolicy,
+    DEFAULT_ERROR_ADJUDICATE_POLICY, DEFAULT_OUTPUT_ADJUDICATE_POLICY, DEFAULT_TOOL_REDUCE_POLICY,
+};
+use agent_inference_chips::ports::{Protocol as ChipProtocol, Role as ChipRole, SlotSpec};
+use agent_inference_chips::protocol::{
+    AnthropicEncodePolicy, ProtocolDecodePolicy, ProtocolEncodePolicy, ResponsesEncodePolicy,
+    DEFAULT_ANTHROPIC_ENCODE_POLICY, DEFAULT_PROTOCOL_DECODE_POLICY,
+    DEFAULT_RESPONSES_ENCODE_POLICY,
+};
+
+pub const HA_EXCERPT_MARKER: &str = "\n[…中间内容省略…]\n";
+
+pub const HA_TOOL_PRUNE_POLICY: ToolPrunePolicy = ToolPrunePolicy {
+    omission_prefix: "\n\n... [已按保头保尾策略省略中间 ",
+    omission_suffix: " 字符] ...\n\n",
+    spill_note_prefix: "; 完整输出已落盘: ",
+    spill_note_suffix: "（可用 read_file 分段读取）",
+    ..DEFAULT_TOOL_PRUNE_POLICY
+};
+
+fn ha_supports_xhigh_model(lower: &str) -> bool {
+    lower.contains("codex")
+        || lower.contains("gpt-6")
+        || lower.contains("gpt-5.2")
+        || lower.contains("gpt-5.3")
+        || lower.contains("gpt-5.4")
+}
+
+pub const HA_REASONING_CAPABILITY_TABLE: &[ReasoningCapabilityRule] = &[
+    ReasoningCapabilityRule {
+        matches: |proto, _| proto == ChipProtocol::CodexResponses,
+        supports_xhigh: true,
+    },
+    ReasoningCapabilityRule {
+        matches: |proto, lower| {
+            proto != ChipProtocol::CodexResponses
+                && is_gpt_or_o_family(lower)
+                && ha_supports_xhigh_model(lower)
+        },
+        supports_xhigh: true,
+    },
+    ReasoningCapabilityRule {
+        matches: |proto, lower| {
+            proto != ChipProtocol::CodexResponses
+                && is_gpt_or_o_family(lower)
+                && !ha_supports_xhigh_model(lower)
+        },
+        supports_xhigh: false,
+    },
+];
+
+pub const HA_STEP_BUDGET_POLICY: StepBudgetPolicy = StepBudgetPolicy {
+    reasoning_capabilities: HA_REASONING_CAPABILITY_TABLE,
+    ..DEFAULT_STEP_BUDGET_POLICY
+};
+
+pub const HA_CONTEXT_SLOTS: &[SlotSpec] = &[
+    SlotSpec {
+        slot_id: "system",
+        role: ChipRole::System,
+        dedup_tail: 0,
+        in_frozen_prefix: true,
+    },
+    SlotSpec {
+        slot_id: "memory",
+        role: ChipRole::User,
+        dedup_tail: 0,
+        in_frozen_prefix: true,
+    },
+    SlotSpec {
+        slot_id: "persona",
+        role: ChipRole::User,
+        dedup_tail: 0,
+        in_frozen_prefix: true,
+    },
+    SlotSpec {
+        slot_id: "directive",
+        role: ChipRole::User,
+        dedup_tail: 0,
+        in_frozen_prefix: true,
+    },
+    SlotSpec {
+        slot_id: "checkpoints",
+        role: ChipRole::User,
+        dedup_tail: 0,
+        in_frozen_prefix: true,
+    },
+    SlotSpec {
+        slot_id: "active",
+        role: ChipRole::User,
+        dedup_tail: 0,
+        in_frozen_prefix: false,
+    },
+    SlotSpec {
+        slot_id: "internal",
+        role: ChipRole::User,
+        dedup_tail: 0,
+        in_frozen_prefix: false,
+    },
+    SlotSpec {
+        slot_id: "followup",
+        role: ChipRole::User,
+        dedup_tail: 0,
+        in_frozen_prefix: false,
+    },
+    SlotSpec {
+        slot_id: "executor",
+        role: ChipRole::User,
+        dedup_tail: 8,
+        in_frozen_prefix: false,
+    },
+    SlotSpec {
+        slot_id: "provider",
+        role: ChipRole::User,
+        dedup_tail: 8,
+        in_frozen_prefix: false,
+    },
+    SlotSpec {
+        slot_id: "diagnosis",
+        role: ChipRole::User,
+        dedup_tail: 0,
+        in_frozen_prefix: false,
+    },
+    SlotSpec {
+        slot_id: "inbox",
+        role: ChipRole::User,
+        dedup_tail: 0,
+        in_frozen_prefix: false,
+    },
+];
+
+pub const HA_CONTEXT_ASSEMBLE_POLICY: ContextAssemblePolicy = ContextAssemblePolicy {
+    slot_specs: HA_CONTEXT_SLOTS,
+    active_slot_id: "active",
+    history_slot_id: "checkpoints",
+    history_policy: crate::context_op::layers::HISTORY,
+    history_header: "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。",
+    handoff_preamble: "\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n",
+    missing_tool_note: "skipped or interrupted before tool output was recorded",
+    ..DEFAULT_CONTEXT_ASSEMBLE_POLICY
+};
+
+pub const HA_CHECKPOINT_ROTATE_POLICY: CheckpointRotatePolicy = CheckpointRotatePolicy {
+    budget_policy: &HA_STEP_BUDGET_POLICY,
+    excerpt_marker: HA_EXCERPT_MARKER,
+    ..DEFAULT_CHECKPOINT_ROTATE_POLICY
+};
+
+pub const HA_RESPONSES_ENCODE_POLICY: ResponsesEncodePolicy = ResponsesEncodePolicy {
+    default_codex_instructions: "You are HumanAgent.",
+    codex_static_headers: &[("OpenAI-Beta", "responses=experimental"), ("originator", "pi")],
+    session_header_name: Some("x-routecodex-session-id"),
+    budget_policy: &HA_STEP_BUDGET_POLICY,
+    ..DEFAULT_RESPONSES_ENCODE_POLICY
+};
+
+pub const HA_ANTHROPIC_ENCODE_POLICY: AnthropicEncodePolicy = AnthropicEncodePolicy {
+    budget_policy: &HA_STEP_BUDGET_POLICY,
+    ..DEFAULT_ANTHROPIC_ENCODE_POLICY
+};
+
+pub const HA_PROTOCOL_ENCODE_POLICY: ProtocolEncodePolicy = ProtocolEncodePolicy {
+    responses: &HA_RESPONSES_ENCODE_POLICY,
+    anthropic: &HA_ANTHROPIC_ENCODE_POLICY,
+};
+
+pub const HA_PROTOCOL_DECODE_POLICY: ProtocolDecodePolicy = DEFAULT_PROTOCOL_DECODE_POLICY;
+
+pub const HA_OUTPUT_ADJUDICATE_POLICY: OutputAdjudicatePolicy = OutputAdjudicatePolicy {
+    default_empty_nudge: "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用合法结束工具收口。",
+    default_exit_contract_nudge: "当前任务尚未通过合法工具收口，不能仅靠纯文本停下来。请继续调用工具完成目标或调用合法收口工具。",
+    ..DEFAULT_OUTPUT_ADJUDICATE_POLICY
+};
+
+pub const HA_ERROR_ADJUDICATE_POLICY: ErrorAdjudicatePolicy = DEFAULT_ERROR_ADJUDICATE_POLICY;
+
+pub const HA_TOOL_REDUCE_POLICY: ToolReducePolicy = ToolReducePolicy {
+    prune_policy: &HA_TOOL_PRUNE_POLICY,
+    ..DEFAULT_TOOL_REDUCE_POLICY
+};

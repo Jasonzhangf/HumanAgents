@@ -1,8 +1,9 @@
 //! Pure Responses & Anthropic SSE/JSON response decoders, timing computation, and `decode_sse_batch_chip`.
 
+use crate::context::budget::estimate_json_value_chars;
 use crate::ports::{ModelEvent, ModelStepOutput, ModelTiming, Protocol, StepError, ToolCall, Usage};
 use crate::protocol::tool_wire::decode_wire_tool_name;
-use crate::table_util::{ordered, select};
+use crate::table_util::select;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde_json::Value;
@@ -121,14 +122,28 @@ enum TerminalRead {
 const TERMINAL_READ: &[(fn(&Value, &str, bool) -> bool, TerminalRead)] = &[
     (|v, _, _| !v.is_object(), TerminalRead::RejectObject),
     (
-        |v, _, _| !v["error"].is_null() || v["type"] == "error",
+        |v, _, _| v.is_object() && (!v["error"].is_null() || v["type"] == "error"),
         TerminalRead::Failure,
     ),
     (
-        |v, key, optional| optional && v.get(key).is_none(),
+        |v, key, optional| {
+            v.is_object()
+                && v["error"].is_null()
+                && v["type"] != "error"
+                && optional
+                && v.get(key).is_none()
+        },
         TerminalRead::ExplicitCompletion,
     ),
-    (|_, _, _| true, TerminalRead::ReadStatus),
+    (
+        |v, key, optional| {
+            v.is_object()
+                && v["error"].is_null()
+                && v["type"] != "error"
+                && (!optional || v.get(key).is_some())
+        },
+        TerminalRead::ReadStatus,
+    ),
 ];
 
 fn validate_terminal(
@@ -137,8 +152,8 @@ fn validate_terminal(
     table: &[(&str, TerminalKind)],
     optional: bool,
 ) -> Result<Option<TerminalKind>, StepError> {
-    let row = ordered(TERMINAL_READ, |r| r.0(data, field, optional))
-        .expect("terminal read includes unconditional status validation");
+    let row = select(TERMINAL_READ, |r| r.0(data, field, optional))
+        .expect("terminal read includes mutually-exclusive partition");
     match row.1 {
         TerminalRead::RejectObject => return Err(invalid("expected terminal object")),
         TerminalRead::Failure => return Err(provider_failure(data)),
@@ -450,11 +465,15 @@ impl AnthropicStreamDecoder {
                 || incomplete("unfinished content block"),
             ),
             (
-                |s| matches!(s.stop, Some(TerminalKind::ToolUse)) && s.output.calls.is_empty(),
+                |s| {
+                    s.block.is_none()
+                        && matches!(s.stop, Some(TerminalKind::ToolUse))
+                        && s.output.calls.is_empty()
+                },
                 || invalid("tool_use stop without a tool call"),
             ),
         ];
-        if let Some((_, error)) = ordered(DENIALS, |r| r.0(self)) {
+        if let Some((_, error)) = select(DENIALS, |r| r.0(self)) {
             return Err(error());
         }
         self.output.advance(StreamFrame::Complete)
@@ -689,7 +708,7 @@ enum TextSelection {
 const RESPONSE_TEXT: &[(fn(&str, &str, Option<&str>) -> bool, TextSelection)] = &[
     (|declared, all, _| declared == all, TextSelection::All),
     (
-        |declared, _, last| !declared.is_empty() && Some(declared) == last,
+        |declared, all, last| declared != all && !declared.is_empty() && Some(declared) == last,
         TextSelection::LastMessage,
     ),
 ];
@@ -808,7 +827,7 @@ impl ResponsesStreamDecoder {
                 let declared = string(data, "output_text")?;
                 let all = self.output.text.as_str();
                 let last = last_message.map(|(start, _)| &all[start..]);
-                let (_, selection) = ordered(RESPONSE_TEXT, |r| r.0(declared, all, last))
+                let (_, selection) = select(RESPONSE_TEXT, |r| r.0(declared, all, last))
                     .ok_or_else(|| invalid("output_text conflicts with response messages"))?;
                 if let TextSelection::LastMessage = selection {
                     let (start, index) = last_message.expect("selected message has text boundary");
@@ -975,8 +994,21 @@ impl ResponsesStreamDecoder {
     }
 }
 
-/// Computes normalized throughput & cache hit timing for a model response.
-pub fn compute_model_timing(
+/// Cold read-only policy configuring protocol batch stream decoding & throughput estimation.
+#[derive(Debug, Clone, Copy)]
+pub struct ProtocolDecodePolicy {
+    pub chars_per_estimated_token_x10: u64,
+    pub min_stream_window_ms: u64,
+}
+
+pub const DEFAULT_PROTOCOL_DECODE_POLICY: ProtocolDecodePolicy = ProtocolDecodePolicy {
+    chars_per_estimated_token_x10: 35, // 3.5 chars/token
+    min_stream_window_ms: 250,
+};
+
+/// Computes normalized throughput & cache hit timing with zero JSON re-serialization.
+pub fn compute_model_timing_with_policy(
+    policy: &ProtocolDecodePolicy,
     model: &str,
     text: &str,
     tool_calls: &[ToolCall],
@@ -987,21 +1019,27 @@ pub fn compute_model_timing(
     let u_out = usage.and_then(|u| u.output_tokens).unwrap_or(0);
     let ttft_ms = first_token_ms.unwrap_or(duration_ms);
     let stream_ms = duration_ms.saturating_sub(ttft_ms);
+    let chars_per_tok = (policy.chars_per_estimated_token_x10.max(1) as f64) / 10.0;
     let (output_tokens, estimated) = if u_out > 0 {
         (u_out, false)
     } else {
         let mut gen_chars = text.chars().count();
         for tc in tool_calls {
-            gen_chars += tc.name.len()
-                + serde_json::to_string(&tc.arguments)
-                    .map(|s| s.chars().count())
-                    .unwrap_or(0);
+            let arg_chars: usize = tc
+                .arguments
+                .iter()
+                .map(|(k, v)| k.chars().count() + 3 + estimate_json_value_chars(v))
+                .sum::<usize>()
+                + 2
+                + tc.arguments.len().saturating_sub(1);
+            gen_chars += tc.name.len() + arg_chars;
         }
-        let est = ((gen_chars as f64 / 3.5).ceil() as u64).max(if gen_chars > 0 { 1 } else { 0 });
+        let est = ((gen_chars as f64 / chars_per_tok).ceil() as u64)
+            .max(if gen_chars > 0 { 1 } else { 0 });
         (est, true)
     };
     let tokens_per_sec = if output_tokens > 0 {
-        let denom_ms = if stream_ms >= 250 {
+        let denom_ms = if stream_ms >= policy.min_stream_window_ms {
             stream_ms
         } else {
             duration_ms.max(1)
@@ -1032,16 +1070,37 @@ pub fn compute_model_timing(
     }
 }
 
+/// Computes normalized throughput & cache hit timing using `DEFAULT_PROTOCOL_DECODE_POLICY`.
+pub fn compute_model_timing(
+    model: &str,
+    text: &str,
+    tool_calls: &[ToolCall],
+    usage: Option<&Usage>,
+    duration_ms: u64,
+    first_token_ms: Option<u64>,
+) -> ModelTiming {
+    compute_model_timing_with_policy(
+        &DEFAULT_PROTOCOL_DECODE_POLICY,
+        model,
+        text,
+        tool_calls,
+        usage,
+        duration_ms,
+        first_token_ms,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // DecodeSseBatchChip: FeedSseFrames -> FinalizeStreamOutcome -> ComputeModelTiming
 // ---------------------------------------------------------------------------
 
+/// Borrowed zero-copy batch input for `decode_sse_batch_chip`.
 #[derive(Debug, Clone)]
-pub struct SseDecodeBatchInput {
+pub struct SseDecodeBatchInput<'a> {
     pub protocol: Protocol,
-    pub model: String,
-    pub sse_data_lines: Vec<String>,
-    pub wire_to_internal_tools: BTreeMap<String, String>,
+    pub model: &'a str,
+    pub sse_data_lines: &'a [&'a str],
+    pub wire_to_internal_tools: &'a BTreeMap<String, String>,
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
 }
@@ -1067,18 +1126,18 @@ pub struct FinalizedStreamData {
 }
 
 fn feed_sse_frames(
-    _: &(),
-    input: SseDecodeBatchInput,
-) -> Result<FoldedStreamEvents, String> {
+    _: &ProtocolDecodePolicy,
+    input: SseDecodeBatchInput<'_>,
+) -> Result<Box<FoldedStreamEvents>, String> {
     let mut reasoning = String::new();
     let completed = match input.protocol {
         Protocol::Anthropic => {
             let mut dec = AnthropicStreamDecoder::new();
-            for line in &input.sse_data_lines {
+            for line in input.sse_data_lines {
                 let evt: Value = serde_json::from_str(line)
                     .map_err(|e| format!("provider.parse: {e}"))?;
                 for ev in dec
-                    .fold_sse_event(&evt, &input.wire_to_internal_tools)
+                    .fold_sse_event(&evt, input.wire_to_internal_tools)
                     .map_err(|e| e.to_string())?
                 {
                     if let ModelEvent::ReasoningDelta { delta } = ev {
@@ -1090,9 +1149,9 @@ fn feed_sse_frames(
         }
         Protocol::Responses | Protocol::CodexResponses => {
             let mut dec = ResponsesStreamDecoder::new();
-            for line in &input.sse_data_lines {
+            for line in input.sse_data_lines {
                 for ev in dec
-                    .fold_sse_raw_line(line, &input.wire_to_internal_tools)
+                    .fold_sse_raw_line(line, input.wire_to_internal_tools)
                     .map_err(|e| e.to_string())?
                 {
                     if let ModelEvent::ReasoningDelta { delta } = ev {
@@ -1103,25 +1162,25 @@ fn feed_sse_frames(
             dec.into_completed_event().map_err(|e| e.to_string())?
         }
     };
-    Ok(FoldedStreamEvents {
-        model: input.model,
+    Ok(Box::new(FoldedStreamEvents {
+        model: input.model.to_string(),
         duration_ms: input.duration_ms,
         first_token_ms: input.first_token_ms,
         reasoning,
         completed,
-    })
+    }))
 }
 
 fn finalize_stream_outcome(
-    _: &(),
-    folded: FoldedStreamEvents,
-) -> Result<FinalizedStreamData, String> {
+    _: &ProtocolDecodePolicy,
+    folded: Box<FoldedStreamEvents>,
+) -> Result<Box<FinalizedStreamData>, String> {
     match folded.completed {
         ModelEvent::Completed {
             text,
             tool_calls,
             usage,
-        } => Ok(FinalizedStreamData {
+        } => Ok(Box::new(FinalizedStreamData {
             model: folded.model,
             duration_ms: folded.duration_ms,
             first_token_ms: folded.first_token_ms,
@@ -1129,17 +1188,18 @@ fn finalize_stream_outcome(
             reasoning: folded.reasoning,
             tool_calls,
             usage,
-        }),
+        })),
         ModelEvent::Error { code, message, .. } => Err(format!("{code}: {message}")),
         other => Err(format!("provider.parse: unexpected terminal event {other:?}")),
     }
 }
 
 fn compute_decoded_timing(
-    _: &(),
-    finalized: FinalizedStreamData,
+    policy: &ProtocolDecodePolicy,
+    finalized: Box<FinalizedStreamData>,
 ) -> Result<ModelStepOutput, String> {
-    let timing = compute_model_timing(
+    let timing = compute_model_timing_with_policy(
+        policy,
         &finalized.model,
         &finalized.text,
         &finalized.tool_calls,
@@ -1156,9 +1216,10 @@ fn compute_decoded_timing(
     })
 }
 
-/// Compile-time wired SSE batch decoder chip producing a complete `ModelStepOutput` + timing.
+/// Compile-time wired borrowed SSE batch decoder chip producing `ModelStepOutput` + timing.
 #[compile_chips(typed)]
-pub fn decode_sse_batch_chip() -> impl CompositeChip<(), SseDecodeBatchInput, ModelStepOutput> {
+pub fn decode_sse_batch_chip<'a>(
+) -> impl CompositeChip<ProtocolDecodePolicy, SseDecodeBatchInput<'a>, ModelStepOutput> + 'a {
     StaticChain::bind_chips(
         "DecodeSseBatch",
         "sse_decode_batch_input",

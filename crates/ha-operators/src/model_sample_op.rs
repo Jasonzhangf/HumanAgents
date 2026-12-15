@@ -179,6 +179,11 @@ pub fn write_model_sample(
     Some(path)
 }
 
+/// Returns `true` when redacted wire-level model sample capture is enabled by env vars.
+pub fn is_sample_capture_enabled() -> bool {
+    resolve_sample_capture_dir().is_some()
+}
+
 /// Captures a redacted wire-level model sample ONLY when explicitly enabled by env vars.
 pub fn capture_model_sample_if_enabled(
     protocol: &str,

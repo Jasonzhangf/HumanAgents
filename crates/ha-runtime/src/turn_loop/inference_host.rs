@@ -2,23 +2,27 @@
 //! `agent_inference_chips::InferenceEngine` to HumanAgent storage, tool sandbox, and telemetry.
 
 use crate::KernelRuntime;
-use agent_inference_chips::context::{ContextAssembleInput, HistoryPolicy};
+use agent_inference_chips::context::ContextAssembleInput;
 use agent_inference_chips::inference::ExitContractPolicy;
 use agent_inference_chips::ports::{
     EncodedHttpRequest, EndpointSpec, ModelEvent as ChipModelEvent, ModelStepOutput, Protocol,
-    Role, SlotContent, SlotSpec, StepError, ToolCall as ChipToolCall, ToolResult as ChipToolResult,
+    Role, SlotContent, StepError, ToolCall as ChipToolCall, ToolResult as ChipToolResult,
     ToolSchema,
 };
 use agent_inference_chips::protocol::decode::{
-    compute_model_timing, decode_anthropic_json_response, decode_responses_json_response,
+    compute_model_timing_with_policy, decode_anthropic_json_response, decode_responses_json_response,
     decode_sse_batch_chip, SseDecodeBatchInput,
 };
-use agent_inference_chips::{EngineEvent, HostFuture, HostToolAuth, InferenceHost};
+use agent_inference_chips::{
+    EngineEvent, HostFuture, HostToolAuth, InferenceEnginePolicies, InferenceHost,
+};
 use pipeline_runtime::ontology::CompositeChip;
 use ha_operators::fsm::{authorize_turn_tool_calls, TurnToolAuthDecision, TurnToolPolicy};
 use ha_operators::inference_bridge::{
     checkpoint_to_history_item, endpoint_to_chip, image_to_chip, tool_call_from_chip,
-    tool_schema_to_chip,
+    tool_schema_to_chip, HA_CHECKPOINT_ROTATE_POLICY, HA_CONTEXT_ASSEMBLE_POLICY,
+    HA_ERROR_ADJUDICATE_POLICY, HA_OUTPUT_ADJUDICATE_POLICY, HA_PROTOCOL_DECODE_POLICY,
+    HA_PROTOCOL_ENCODE_POLICY, HA_STEP_BUDGET_POLICY, HA_TOOL_REDUCE_POLICY,
 };
 use ha_operators::tool_ops::{is_pure_readonly_tool, run_tool_operator_with_cancel, ToolContext};
 use ha_types::{ConsoleAgentRole, ModelEndpointConfig, SandboxConfig};
@@ -28,38 +32,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-const KERNEL_HOST_SLOTS: &[SlotSpec] = &[
-    SlotSpec {
-        slot_id: "system",
-        role: Role::System,
-        dedup_tail: 0,
-        in_frozen_prefix: true,
-    },
-    SlotSpec {
-        slot_id: "memory",
-        role: Role::User,
-        dedup_tail: 0,
-        in_frozen_prefix: true,
-    },
-    SlotSpec {
-        slot_id: "directive",
-        role: Role::User,
-        dedup_tail: 0,
-        in_frozen_prefix: true,
-    },
-    SlotSpec {
-        slot_id: "checkpoints",
-        role: Role::User,
-        dedup_tail: 0,
-        in_frozen_prefix: true,
-    },
-    SlotSpec {
-        slot_id: "active",
-        role: Role::User,
-        dedup_tail: 0,
-        in_frozen_prefix: false,
-    },
-];
+/// HumanAgent cold policy bundle for `agent_inference_chips::InferenceEngine`.
+pub fn ha_inference_engine_policies() -> InferenceEnginePolicies {
+    InferenceEnginePolicies {
+        context_assemble: &HA_CONTEXT_ASSEMBLE_POLICY,
+        step_budget: &HA_STEP_BUDGET_POLICY,
+        checkpoint_rotate: &HA_CHECKPOINT_ROTATE_POLICY,
+        protocol_encode: &HA_PROTOCOL_ENCODE_POLICY,
+        output_adjudicate: &HA_OUTPUT_ADJUDICATE_POLICY,
+        error_adjudicate: &HA_ERROR_ADJUDICATE_POLICY,
+        tool_reduce: &HA_TOOL_REDUCE_POLICY,
+        ..InferenceEnginePolicies::default()
+    }
+}
 
 /// Concrete HumanAgent host adapter allowing `agent_inference_chips::InferenceEngine` to run
 /// directly over `KernelRuntime`.
@@ -125,15 +110,11 @@ impl InferenceHost for KernelInferenceHost {
                 .map(checkpoint_to_history_item)
                 .collect();
             Ok(ContextAssembleInput {
-                slot_specs: KERNEL_HOST_SLOTS.to_vec(),
-                active_slot_id: "active".into(),
-                history_slot_id: "checkpoints".into(),
                 prefix_slots,
                 tail_slots: vec![],
                 history_items,
                 folded_boundary: 0,
                 active_handoff_id: None,
-                history_policy: HistoryPolicy::default(),
                 is_terminal_or_closed: snap.status.is_terminal(),
                 archived: snap.archived,
                 cached_live: None,
@@ -173,7 +154,7 @@ impl InferenceHost for KernelInferenceHost {
             for (k, v) in &encoded.headers {
                 builder = builder.header(k, v);
             }
-            let send_fut = tokio::time::timeout(timeout, builder.json(&encoded.body).send());
+            let send_fut = tokio::time::timeout(timeout, builder.body(encoded.body_bytes).send());
             let resp = tokio::select! {
                 biased;
                 _ = abort_rx.wait_for(|v| *v) => {
@@ -212,20 +193,19 @@ impl InferenceHost for KernelInferenceHost {
             let duration_ms = started.elapsed().as_millis() as u64;
 
             if content_type.contains("text/event-stream") {
-                let sse_data_lines: Vec<String> = raw_body
+                let sse_data_lines: Vec<&str> = raw_body
                     .lines()
                     .filter_map(|line| line.strip_prefix("data:").map(str::trim))
                     .filter(|data| !data.is_empty() && *data != "[DONE]")
-                    .map(ToString::to_string)
                     .collect();
                 return decode_sse_batch_chip()
                     .run(
-                        &(),
+                        &HA_PROTOCOL_DECODE_POLICY,
                         SseDecodeBatchInput {
                             protocol: encoded.protocol,
-                            model: self.endpoint.model.clone(),
-                            sse_data_lines,
-                            wire_to_internal_tools: encoded.wire_to_internal_tools,
+                            model: &self.endpoint.model,
+                            sse_data_lines: &sse_data_lines,
+                            wire_to_internal_tools: &encoded.wire_to_internal_tools,
                             duration_ms,
                             first_token_ms: Some(duration_ms),
                         },
@@ -280,7 +260,8 @@ impl InferenceHost for KernelInferenceHost {
                     _ => {}
                 }
             }
-            let timing = compute_model_timing(
+            let timing = compute_model_timing_with_policy(
+                &HA_PROTOCOL_DECODE_POLICY,
                 &self.endpoint.model,
                 &text,
                 &tool_calls,
@@ -376,8 +357,7 @@ impl InferenceHost for KernelInferenceHost {
 mod tests {
     use super::*;
     use crate::CreateTrustLevel;
-    use agent_inference_chips::inference::FinalDisposition;
-    use agent_inference_chips::{InferenceEngine, TurnRunConfig};
+    use agent_inference_chips::{FinalDisposition, InferenceEngine, TurnRunConfig};
     use ha_operators::fsm::{resolve_turn_tool_policy, TurnToolPolicyInput};
     use ha_operators::task_ops::TaskCreateInput;
     use ha_types::{ProviderProtocol, SandboxMode, TaskKind};
@@ -508,7 +488,7 @@ mod tests {
             exit_policy: ExitContractPolicy::AllowPlainText,
         };
 
-        let engine = InferenceEngine::new(host);
+        let engine = InferenceEngine::with_policies(host, ha_inference_engine_policies());
         let (_tx, mut rx) = watch::channel(false);
         let out = engine
             .run_turn(&TurnRunConfig::default(), &mut rx)
@@ -516,7 +496,7 @@ mod tests {
             .expect("KernelInferenceHost turn via InferenceEngine must succeed");
         assert_eq!(out.plan.disposition, FinalDisposition::Completed);
         assert_eq!(out.counters.step_index, 2);
-        assert!(out.plan.summary.contains("KERNEL_CHIP_TOKEN_99"));
+        assert!(out.plan.final_text.contains("KERNEL_CHIP_TOKEN_99"));
         assert!(
             out.messages
                 .iter()

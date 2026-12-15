@@ -1,25 +1,22 @@
-//! Thin adapters over public `appsdk_table_engine` decision and selection APIs.
+//! Zero-allocation adapters over public `appsdk_table_engine::find_rule`.
+//!
+//! Every rule table evaluated through this module must form a mutually-exclusive partition
+//! so `appsdk_table_engine::find_rule` unambiguously selects at most one matching row
+//! with zero heap allocation.
 
-use appsdk_table_engine::{decide, find_rule, Mode};
+use appsdk_table_engine::find_rule;
 
-pub(crate) fn select<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> Option<&R> {
-    find_rule(rows, accepts).unwrap_or(None)
+/// Selects the unique matching row in a mutually-exclusive slice, or `None` when uncovered.
+#[inline]
+pub(crate) fn select<R>(rows: &[R], accepts: impl FnMut(&R) -> bool) -> Option<&R> {
+    find_rule(rows, accepts).expect("mutually-exclusive rule table must not contain ambiguity")
 }
 
-pub(crate) fn ordered<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> Option<&R> {
-    let refs: Vec<_> = rows.iter().collect();
-    match decide(&refs, Mode::Ordered, |r| accepts(*r), |r| Ok(*r)) {
-        Ok(mut plans) => plans.pop(),
-        Err("TABLE_NO_MATCH") => None,
-        Err(code) => panic!("infallible ordered rule selection failed: {code}"),
-    }
-}
-
-pub(crate) fn matching<R>(rows: &[R], accepts: impl Fn(&R) -> bool) -> std::vec::IntoIter<&R> {
-    let refs: Vec<_> = rows.iter().collect();
-    match decide(&refs, Mode::All, |r| accepts(*r), |r| Ok(*r)) {
-        Ok(plans) => plans.into_iter(),
-        Err("TABLE_NO_MATCH") => Vec::new().into_iter(),
-        Err(code) => panic!("infallible matching rule selection failed: {code}"),
-    }
+/// Strictly selects the unique matching row in a mutually-exclusive slice, surfacing engine errors.
+#[inline]
+pub(crate) fn select_strict<R>(
+    rows: &[R],
+    accepts: impl FnMut(&R) -> bool,
+) -> Result<&R, &'static str> {
+    find_rule(rows, accepts)?.ok_or("TABLE_NO_MATCH")
 }

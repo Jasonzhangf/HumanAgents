@@ -1,6 +1,6 @@
-//! Table-driven inference turn FSM, retry/error classification, and step adjudication chips.
+//! Table-driven inference turn FSM, cold-policy retry/error classification, and adjudication chips.
 
-use crate::table_util::select;
+use crate::table_util::{select, select_strict};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde::{Deserialize, Serialize};
@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
 pub const MAX_TRANSIENT_RETRIES: usize = 10;
 pub const TRANSIENT_RETRIES_BEFORE_FAILOVER: usize = 3;
-pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = EMPTY_RETRIES.len() as u8;
+pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = 5;
 pub const MAX_AUTHORITY_NUDGES: u8 = 2;
 
-pub const DEFAULT_EMPTY_RESPONSE_NUDGE: &str = "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用合法结束工具收口。";
-pub const DEFAULT_EXIT_CONTRACT_NUDGE: &str = "当前任务尚未通过合法工具收口，不能仅靠纯文本停下来。请继续调用工具完成目标或调用合法收口工具。";
+pub const DEFAULT_EMPTY_RESPONSE_NUDGE: &str =
+    "The previous response was empty (no text and no tool calls). Call a tool to make progress or invoke a valid completion tool.";
+pub const DEFAULT_EXIT_CONTRACT_NUDGE: &str =
+    "A plain-text response cannot terminate this turn. Continue executing tools or call a valid terminal tool.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -209,85 +211,9 @@ impl TurnCounters {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ErrorKind {
-    Aborted,
-    Transient,
-    RateLimit,
-    Client4xx,
-    NonRetryableConfig,
-    ToolFailure,
-}
-
-pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
-    let c = code.trim().to_ascii_lowercase();
-    let m = message.trim().to_ascii_lowercase();
-    if c == "task.aborted" || c.contains("abort") {
-        return ErrorKind::Aborted;
-    }
-    if c == "provider.429" || m.contains("rate limit") || m.contains("429") {
-        return ErrorKind::RateLimit;
-    }
-    if c == "provider.401"
-        || c == "provider.403"
-        || c == "provider.404"
-        || c == "context.budget"
-        || c == "provider.config"
-    {
-        return ErrorKind::NonRetryableConfig;
-    }
-    if c.starts_with("provider.4") {
-        return ErrorKind::Client4xx;
-    }
-    if c.starts_with("tool.") {
-        return ErrorKind::ToolFailure;
-    }
-    ErrorKind::Transient
-}
-
-const EMPTY_RETRIES: &[(usize, (u64, bool))] = &[
-    (0, (1, true)),
-    (1, (2, false)),
-    (2, (4, true)),
-    (3, (6, false)),
-    (4, (8, false)),
-];
-
-/// Host-supplied exit contract policy evaluated when the model returns plain text without tool calls.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExitContractPolicy {
-    AllowPlainText,
-    RequireContract {
-        nudge_text: String,
-        for_worker: bool,
-    },
-}
-
 // ---------------------------------------------------------------------------
-// 1. StepEntryRouteChip: ValidateTurnEntryGuard -> ResolveStepEntryRoute
+// Table-Driven Step Entry Router (folded from retired `step_entry_route_chip`)
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackendKind {
-    HttpProtocol,
-    ExternalRunner,
-}
-
-#[derive(Debug, Clone)]
-pub struct StepEntryInput {
-    pub phase: TurnPhase,
-    pub backend: BackendKind,
-    pub external_prepared: bool,
-    pub aborted: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct ValidatedTurnEntry {
-    pub phase: TurnPhase,
-    pub backend: BackendKind,
-    pub external_prepared: bool,
-    pub aborted: bool,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepEntryPlan {
@@ -297,61 +223,175 @@ pub enum StepEntryPlan {
     ExternalRunPrepared,
 }
 
-fn validate_turn_entry_guard(_: &(), input: StepEntryInput) -> Result<ValidatedTurnEntry, String> {
+#[derive(Debug, Clone, Copy)]
+pub struct StepEntryRouteRule {
+    pub aborted: Option<bool>,
+    pub is_external: Option<bool>,
+    pub external_prepared: Option<bool>,
+    pub plan: StepEntryPlan,
+}
+
+pub const STEP_ENTRY_ROUTE_TABLE: &[StepEntryRouteRule] = &[
+    StepEntryRouteRule {
+        aborted: Some(true),
+        is_external: None,
+        external_prepared: None,
+        plan: StepEntryPlan::Abort,
+    },
+    StepEntryRouteRule {
+        aborted: Some(false),
+        is_external: Some(false),
+        external_prepared: None,
+        plan: StepEntryPlan::PrepareHttpAndCallModel,
+    },
+    StepEntryRouteRule {
+        aborted: Some(false),
+        is_external: Some(true),
+        external_prepared: Some(false),
+        plan: StepEntryPlan::ExternalPrepareAndRun,
+    },
+    StepEntryRouteRule {
+        aborted: Some(false),
+        is_external: Some(true),
+        external_prepared: Some(true),
+        plan: StepEntryPlan::ExternalRunPrepared,
+    },
+];
+
+/// Pure table-driven step entry router replacing the retired `step_entry_route_chip`.
+pub fn route_step_entry(
+    phase: TurnPhase,
+    is_external: bool,
+    external_prepared: bool,
+    aborted: bool,
+) -> Result<StepEntryPlan, String> {
     if matches!(
-        input.phase,
+        phase,
         TurnPhase::Done | TurnPhase::Failed | TurnPhase::Aborted | TurnPhase::Unknown
     ) {
-        return Err(format!("cannot enter step in terminal phase {:?}", input.phase));
+        return Err(format!("cannot enter step in terminal phase {phase:?}"));
     }
-    Ok(ValidatedTurnEntry {
-        phase: input.phase,
-        backend: input.backend,
-        external_prepared: input.external_prepared,
-        aborted: input.aborted,
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = select_strict(STEP_ENTRY_ROUTE_TABLE, |r| {
+        m(r.aborted, aborted)
+            && m(r.is_external, is_external)
+            && m(r.external_prepared, external_prepared)
     })
-}
-
-fn resolve_step_entry_route(_: &(), entry: ValidatedTurnEntry) -> Result<StepEntryPlan, String> {
-    if entry.aborted {
-        return Ok(StepEntryPlan::Abort);
-    }
-    match (entry.backend, entry.external_prepared) {
-        (BackendKind::HttpProtocol, _) => Ok(StepEntryPlan::PrepareHttpAndCallModel),
-        (BackendKind::ExternalRunner, false) => Ok(StepEntryPlan::ExternalPrepareAndRun),
-        (BackendKind::ExternalRunner, true) => Ok(StepEntryPlan::ExternalRunPrepared),
-    }
-}
-
-/// Compile-time wired step entry router chip.
-#[compile_chips(typed)]
-pub fn step_entry_route_chip() -> impl CompositeChip<(), StepEntryInput, StepEntryPlan> {
-    StaticChain::bind_chips(
-        "StepEntryRoute",
-        "step_entry_input",
-        "step_entry_plan",
-        [
-            Chip::new(
-                "ValidateTurnEntryGuard",
-                "step_entry_input",
-                "validated_turn_entry",
-                Effect::Pure,
-                validate_turn_entry_guard,
-            ),
-            Chip::new(
-                "ResolveStepEntryRoute",
-                "validated_turn_entry",
-                "step_entry_plan",
-                Effect::Pure,
-                resolve_step_entry_route,
-            ),
-        ],
-    )
+    .map_err(|e| format!("STEP_ENTRY_ROUTE_TABLE: {e}"))?;
+    Ok(rule.plan)
 }
 
 // ---------------------------------------------------------------------------
-// 2. StepOutputAdjudicateChip: ClassifyModelOutput -> EvaluateExitAndRetryPolicy
+// 1. StepOutputAdjudicateChip: ClassifyModelOutput -> EvaluateExitAndRetryPolicy
 // ---------------------------------------------------------------------------
+
+/// Host-supplied exit contract policy evaluated when the model returns plain text without tool calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExitContractPolicy {
+    AllowPlainText,
+    RequireContract {
+        nudge_text: String,
+        contract_tag: u8,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawOutputKind {
+    HasToolCalls,
+    EmptyTryFailover,
+    EmptyRetry,
+    PlainText,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EmptyRetryRule {
+    pub attempt: usize,
+    pub delay_secs: u64,
+    pub append_nudge: bool,
+}
+
+pub const DEFAULT_EMPTY_RETRIES: &[EmptyRetryRule] = &[
+    EmptyRetryRule {
+        attempt: 0,
+        delay_secs: 1,
+        append_nudge: true,
+    },
+    EmptyRetryRule {
+        attempt: 1,
+        delay_secs: 2,
+        append_nudge: false,
+    },
+    EmptyRetryRule {
+        attempt: 2,
+        delay_secs: 4,
+        append_nudge: true,
+    },
+    EmptyRetryRule {
+        attempt: 3,
+        delay_secs: 6,
+        append_nudge: false,
+    },
+    EmptyRetryRule {
+        attempt: 4,
+        delay_secs: 8,
+        append_nudge: false,
+    },
+];
+
+#[derive(Clone, Copy, Debug)]
+pub struct OutputClassificationRule {
+    pub matches: fn(&OutputAdjudicatePolicy, &StepOutputAdjudicateInput) -> bool,
+    pub kind: RawOutputKind,
+}
+
+pub const DEFAULT_OUTPUT_CLASSIFICATION_RULES: &[OutputClassificationRule] = &[
+    OutputClassificationRule {
+        matches: |_, inp| inp.has_tool_calls,
+        kind: RawOutputKind::HasToolCalls,
+    },
+    OutputClassificationRule {
+        matches: |pol, inp| {
+            !inp.has_tool_calls
+                && !inp.has_text
+                && inp.counters.empty_nudge_count >= pol.empty_failover_threshold
+                && inp.allow_failover_switch
+        },
+        kind: RawOutputKind::EmptyTryFailover,
+    },
+    OutputClassificationRule {
+        matches: |pol, inp| {
+            !inp.has_tool_calls
+                && !inp.has_text
+                && !(inp.counters.empty_nudge_count >= pol.empty_failover_threshold
+                    && inp.allow_failover_switch)
+        },
+        kind: RawOutputKind::EmptyRetry,
+    },
+    OutputClassificationRule {
+        matches: |_, inp| !inp.has_tool_calls && inp.has_text,
+        kind: RawOutputKind::PlainText,
+    },
+];
+
+/// Cold read-only policy for `step_output_adjudicate_chip`.
+#[derive(Clone, Copy, Debug)]
+pub struct OutputAdjudicatePolicy {
+    pub classification_rules: &'static [OutputClassificationRule],
+    pub empty_retry_schedule: &'static [EmptyRetryRule],
+    pub empty_failover_threshold: u8,
+    pub max_authority_nudges: u8,
+    pub default_empty_nudge: &'static str,
+    pub default_exit_contract_nudge: &'static str,
+}
+
+pub const DEFAULT_OUTPUT_ADJUDICATE_POLICY: OutputAdjudicatePolicy = OutputAdjudicatePolicy {
+    classification_rules: DEFAULT_OUTPUT_CLASSIFICATION_RULES,
+    empty_retry_schedule: DEFAULT_EMPTY_RETRIES,
+    empty_failover_threshold: 2,
+    max_authority_nudges: MAX_AUTHORITY_NUDGES,
+    default_empty_nudge: DEFAULT_EMPTY_RESPONSE_NUDGE,
+    default_exit_contract_nudge: DEFAULT_EXIT_CONTRACT_NUDGE,
+};
 
 #[derive(Debug, Clone)]
 pub struct StepOutputAdjudicateInput {
@@ -361,14 +401,6 @@ pub struct StepOutputAdjudicateInput {
     pub allow_failover_switch: bool,
     pub exit_policy: ExitContractPolicy,
     pub empty_nudge_text: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RawOutputKind {
-    HasToolCalls,
-    EmptyTryFailover,
-    EmptyRetry,
-    PlainText,
 }
 
 #[derive(Debug, Clone)]
@@ -392,36 +424,27 @@ pub enum StepOutputDecision {
     },
     NudgeExitContract {
         next_authority_count: u8,
-        for_worker: bool,
+        contract_tag: u8,
         nudge_text: String,
     },
     FailMissingExitContract {
-        for_worker: bool,
+        contract_tag: u8,
     },
     CompletePlainText,
 }
 
 fn classify_model_output(
-    _: &(),
+    policy: &OutputAdjudicatePolicy,
     input: StepOutputAdjudicateInput,
 ) -> Result<ClassifiedModelOutput, String> {
-    let kind = if input.has_tool_calls {
-        RawOutputKind::HasToolCalls
-    } else if !input.has_text
-        && input.counters.empty_nudge_count >= 2
-        && input.allow_failover_switch
-    {
-        RawOutputKind::EmptyTryFailover
-    } else if !input.has_text {
-        RawOutputKind::EmptyRetry
-    } else {
-        RawOutputKind::PlainText
-    };
+    let kind = select_strict(policy.classification_rules, |r| (r.matches)(policy, &input))
+        .map_err(|e| format!("output classification table: {e}"))?
+        .kind;
     Ok(ClassifiedModelOutput { input, kind })
 }
 
 fn evaluate_exit_and_retry_policy(
-    _: &(),
+    policy: &OutputAdjudicatePolicy,
     classified: ClassifiedModelOutput,
 ) -> Result<StepOutputDecision, String> {
     let inp = classified.input;
@@ -432,20 +455,18 @@ fn evaluate_exit_and_retry_policy(
             let nudge_text = inp
                 .empty_nudge_text
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_EMPTY_RESPONSE_NUDGE.to_string());
-            match select(EMPTY_RETRIES, |r| {
-                r.0 == inp.counters.empty_nudge_count as usize
-            })
-            .map(|r| r.1)
-            {
-                Some((delay_secs, append_nudge)) => Ok(StepOutputDecision::RetryEmptyResponse {
+                .unwrap_or_else(|| policy.default_empty_nudge.to_string());
+            match select(policy.empty_retry_schedule, |r| {
+                r.attempt == inp.counters.empty_nudge_count as usize
+            }) {
+                Some(rule) => Ok(StepOutputDecision::RetryEmptyResponse {
                     next_empty_count: inp.counters.empty_nudge_count + 1,
-                    delay_secs,
-                    append_nudge,
+                    delay_secs: rule.delay_secs,
+                    append_nudge: rule.append_nudge,
                     nudge_text,
                 }),
                 None => Ok(StepOutputDecision::FailTerminalEmptyResponse {
-                    max_retries: MAX_EMPTY_RESPONSE_RETRIES,
+                    max_retries: policy.empty_retry_schedule.len() as u8,
                 }),
             }
         }
@@ -453,16 +474,16 @@ fn evaluate_exit_and_retry_policy(
             ExitContractPolicy::AllowPlainText => Ok(StepOutputDecision::CompletePlainText),
             ExitContractPolicy::RequireContract {
                 nudge_text,
-                for_worker,
+                contract_tag,
             } => {
-                if inp.counters.authority_nudge_count >= MAX_AUTHORITY_NUDGES {
-                    Ok(StepOutputDecision::FailMissingExitContract { for_worker })
+                if inp.counters.authority_nudge_count >= policy.max_authority_nudges {
+                    Ok(StepOutputDecision::FailMissingExitContract { contract_tag })
                 } else {
                     Ok(StepOutputDecision::NudgeExitContract {
                         next_authority_count: inp.counters.authority_nudge_count + 1,
-                        for_worker,
+                        contract_tag,
                         nudge_text: if nudge_text.trim().is_empty() {
-                            DEFAULT_EXIT_CONTRACT_NUDGE.to_string()
+                            policy.default_exit_contract_nudge.to_string()
                         } else {
                             nudge_text
                         },
@@ -473,10 +494,10 @@ fn evaluate_exit_and_retry_policy(
     }
 }
 
-/// Compile-time wired chip for adjudicating model outputs (tools vs empty retry vs failover vs exit contract).
+/// Compile-time wired chip for adjudicating model outputs with injected cold `OutputAdjudicatePolicy`.
 #[compile_chips(typed)]
 pub fn step_output_adjudicate_chip(
-) -> impl CompositeChip<(), StepOutputAdjudicateInput, StepOutputDecision> {
+) -> impl CompositeChip<OutputAdjudicatePolicy, StepOutputAdjudicateInput, StepOutputDecision> {
     StaticChain::bind_chips(
         "StepOutputAdjudicate",
         "step_output_adjudicate_input",
@@ -501,8 +522,231 @@ pub fn step_output_adjudicate_chip(
 }
 
 // ---------------------------------------------------------------------------
-// 3. ModelErrorAdjudicateChip: ClassifyModelError -> EvaluateRetryAndFailoverPolicy
+// 2. ModelErrorAdjudicateChip: ClassifyModelError -> EvaluateRetryAndFailoverPolicy
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    Aborted,
+    Transient,
+    RateLimit,
+    Client4xx,
+    NonRetryableConfig,
+    ToolFailure,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ErrorClassificationRule {
+    pub matches: fn(&str, &str) -> bool,
+    pub kind: ErrorKind,
+}
+
+pub const DEFAULT_ERROR_CLASSIFICATION_RULES: &[ErrorClassificationRule] = &[
+    ErrorClassificationRule {
+        matches: |c, _| c == "task.aborted" || c.contains("abort"),
+        kind: ErrorKind::Aborted,
+    },
+    ErrorClassificationRule {
+        matches: |c, m| {
+            !(c == "task.aborted" || c.contains("abort"))
+                && (c == "provider.429" || m.contains("rate limit") || m.contains("429"))
+        },
+        kind: ErrorKind::RateLimit,
+    },
+    ErrorClassificationRule {
+        matches: |c, m| {
+            !(c == "task.aborted" || c.contains("abort"))
+                && !(c == "provider.429" || m.contains("rate limit") || m.contains("429"))
+                && matches!(
+                    c,
+                    "provider.401"
+                        | "provider.403"
+                        | "provider.404"
+                        | "context.budget"
+                        | "provider.config"
+                )
+        },
+        kind: ErrorKind::NonRetryableConfig,
+    },
+    ErrorClassificationRule {
+        matches: |c, m| {
+            !(c == "task.aborted" || c.contains("abort"))
+                && !(c == "provider.429" || m.contains("rate limit") || m.contains("429"))
+                && !matches!(
+                    c,
+                    "provider.401"
+                        | "provider.403"
+                        | "provider.404"
+                        | "context.budget"
+                        | "provider.config"
+                )
+                && c.starts_with("provider.4")
+        },
+        kind: ErrorKind::Client4xx,
+    },
+    ErrorClassificationRule {
+        matches: |c, m| {
+            !(c == "task.aborted" || c.contains("abort"))
+                && !(c == "provider.429" || m.contains("rate limit") || m.contains("429"))
+                && !c.starts_with("provider.4")
+                && c != "context.budget"
+                && c.starts_with("tool.")
+        },
+        kind: ErrorKind::ToolFailure,
+    },
+    ErrorClassificationRule {
+        matches: |c, m| {
+            !(c == "task.aborted" || c.contains("abort"))
+                && !(c == "provider.429" || m.contains("rate limit") || m.contains("429"))
+                && !matches!(
+                    c,
+                    "provider.401"
+                        | "provider.403"
+                        | "provider.404"
+                        | "context.budget"
+                        | "provider.config"
+                )
+                && !c.starts_with("provider.4")
+                && !c.starts_with("tool.")
+        },
+        kind: ErrorKind::Transient,
+    },
+];
+
+pub fn classify_error_kind_with_policy(
+    rules: &[ErrorClassificationRule],
+    code: &str,
+    message: &str,
+) -> ErrorKind {
+    let c = code.trim().to_ascii_lowercase();
+    let m = message.trim().to_ascii_lowercase();
+    select(rules, |r| (r.matches)(&c, &m))
+        .expect("mutually-exclusive error classification rules cover all errors")
+        .kind
+}
+
+pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
+    classify_error_kind_with_policy(DEFAULT_ERROR_CLASSIFICATION_RULES, code, message)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ErrorDecisionFacts {
+    pub cancelled: bool,
+    pub terminal_kind_or_exhausted: bool,
+    pub switch_due: bool,
+    pub effective_retryable: bool,
+    pub has_backup: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ErrorActionKind {
+    Abort,
+    FailTerminal,
+    Failover,
+    Retry,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ErrorDecisionRule {
+    pub aborted: Option<bool>,
+    pub terminal: Option<bool>,
+    pub switch_due: Option<bool>,
+    pub retryable: Option<bool>,
+    pub has_backup: Option<bool>,
+    pub action: ErrorActionKind,
+}
+
+/// Complete mutually-exclusive decision partition evaluated via `appsdk_table_engine::find_rule`.
+pub const DEFAULT_ERROR_DECISION_RULES: &[ErrorDecisionRule] = &[
+    ErrorDecisionRule {
+        aborted: Some(true),
+        terminal: None,
+        switch_due: None,
+        retryable: None,
+        has_backup: None,
+        action: ErrorActionKind::Abort,
+    },
+    ErrorDecisionRule {
+        aborted: Some(false),
+        terminal: Some(true),
+        switch_due: None,
+        retryable: None,
+        has_backup: None,
+        action: ErrorActionKind::FailTerminal,
+    },
+    ErrorDecisionRule {
+        aborted: Some(false),
+        terminal: Some(false),
+        switch_due: Some(true),
+        retryable: None,
+        has_backup: Some(true),
+        action: ErrorActionKind::Failover,
+    },
+    ErrorDecisionRule {
+        aborted: Some(false),
+        terminal: Some(false),
+        switch_due: Some(true),
+        retryable: Some(true),
+        has_backup: Some(false),
+        action: ErrorActionKind::Retry,
+    },
+    ErrorDecisionRule {
+        aborted: Some(false),
+        terminal: Some(false),
+        switch_due: Some(true),
+        retryable: Some(false),
+        has_backup: Some(false),
+        action: ErrorActionKind::FailTerminal,
+    },
+    ErrorDecisionRule {
+        aborted: Some(false),
+        terminal: Some(false),
+        switch_due: Some(false),
+        retryable: Some(true),
+        has_backup: None,
+        action: ErrorActionKind::Retry,
+    },
+    ErrorDecisionRule {
+        aborted: Some(false),
+        terminal: Some(false),
+        switch_due: Some(false),
+        retryable: Some(false),
+        has_backup: Some(true),
+        action: ErrorActionKind::Failover,
+    },
+    ErrorDecisionRule {
+        aborted: Some(false),
+        terminal: Some(false),
+        switch_due: Some(false),
+        retryable: Some(false),
+        has_backup: Some(false),
+        action: ErrorActionKind::FailTerminal,
+    },
+];
+
+/// Cold read-only policy for `model_error_adjudicate_chip`.
+#[derive(Clone, Copy, Debug)]
+pub struct ErrorAdjudicatePolicy {
+    pub classification_rules: &'static [ErrorClassificationRule],
+    pub decision_rules: &'static [ErrorDecisionRule],
+    pub transient_retries_before_failover: usize,
+    pub max_transient_retries: usize,
+    pub client_4xx_retry_limit: usize,
+    pub failover_delay_secs: u64,
+    pub base_retry_delay_secs: u64,
+    pub max_retry_delay_secs: u64,
+}
+
+pub const DEFAULT_ERROR_ADJUDICATE_POLICY: ErrorAdjudicatePolicy = ErrorAdjudicatePolicy {
+    classification_rules: DEFAULT_ERROR_CLASSIFICATION_RULES,
+    decision_rules: DEFAULT_ERROR_DECISION_RULES,
+    transient_retries_before_failover: TRANSIENT_RETRIES_BEFORE_FAILOVER,
+    max_transient_retries: MAX_TRANSIENT_RETRIES,
+    client_4xx_retry_limit: TRANSIENT_RETRIES_BEFORE_FAILOVER,
+    failover_delay_secs: 2,
+    base_retry_delay_secs: 2,
+    max_retry_delay_secs: 30,
+};
 
 #[derive(Debug, Clone)]
 pub struct ModelErrorAdjudicateInput {
@@ -530,57 +774,70 @@ pub enum ModelErrorDecision {
 }
 
 fn classify_model_error_step(
-    _: &(),
+    policy: &ErrorAdjudicatePolicy,
     input: ModelErrorAdjudicateInput,
 ) -> Result<ClassifiedModelError, String> {
-    let kind = classify_error_kind(&input.error_code, &input.error_message);
+    let kind = classify_error_kind_with_policy(
+        policy.classification_rules,
+        &input.error_code,
+        &input.error_message,
+    );
     Ok(ClassifiedModelError { input, kind })
 }
 
 fn evaluate_retry_and_failover_policy(
-    _: &(),
+    policy: &ErrorAdjudicatePolicy,
     classified: ClassifiedModelError,
 ) -> Result<ModelErrorDecision, String> {
     let inp = &classified.input;
-    if inp.cancelled || classified.kind == ErrorKind::Aborted {
-        return Ok(ModelErrorDecision::Abort);
-    }
-    if inp.counters.retry_budget.exhausted()
-        || matches!(
-            classified.kind,
-            ErrorKind::NonRetryableConfig | ErrorKind::ToolFailure
-        )
-    {
-        return Ok(ModelErrorDecision::FailTerminal);
-    }
     let switch_threshold = if inp.counters.used_failover {
-        MAX_TRANSIENT_RETRIES
+        policy.max_transient_retries
     } else {
-        TRANSIENT_RETRIES_BEFORE_FAILOVER
+        policy.transient_retries_before_failover
     };
-    let switch_due = inp.counters.step_retries >= switch_threshold;
     let client_4xx_retryable = inp.allow_client_4xx_retry
         && classified.kind == ErrorKind::Client4xx
-        && inp.counters.step_retries < TRANSIENT_RETRIES_BEFORE_FAILOVER;
-    let effective_retryable = inp.retryable || client_4xx_retryable;
-    if switch_due && inp.has_backup_provider {
-        return Ok(ModelErrorDecision::Failover { delay_secs: 2 });
-    }
-    if effective_retryable {
-        let shift = (inp.counters.retry_budget.used as u32).min(4);
-        let delay_secs = (2u64.saturating_mul(1u64 << shift)).min(30);
-        return Ok(ModelErrorDecision::Retry { delay_secs });
-    }
-    if inp.has_backup_provider {
-        return Ok(ModelErrorDecision::Failover { delay_secs: 2 });
-    }
-    Ok(ModelErrorDecision::FailTerminal)
+        && inp.counters.step_retries < policy.client_4xx_retry_limit;
+    let facts = ErrorDecisionFacts {
+        cancelled: inp.cancelled || classified.kind == ErrorKind::Aborted,
+        terminal_kind_or_exhausted: inp.counters.retry_budget.exhausted()
+            || matches!(
+                classified.kind,
+                ErrorKind::NonRetryableConfig | ErrorKind::ToolFailure
+            ),
+        switch_due: inp.counters.step_retries >= switch_threshold,
+        effective_retryable: inp.retryable || client_4xx_retryable,
+        has_backup: inp.has_backup_provider,
+    };
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = select_strict(policy.decision_rules, |r| {
+        m(r.aborted, facts.cancelled)
+            && m(r.terminal, facts.terminal_kind_or_exhausted)
+            && m(r.switch_due, facts.switch_due)
+            && m(r.retryable, facts.effective_retryable)
+            && m(r.has_backup, facts.has_backup)
+    })
+    .map_err(|e| format!("error decision table: {e}"))?;
+
+    Ok(match rule.action {
+        ErrorActionKind::Abort => ModelErrorDecision::Abort,
+        ErrorActionKind::FailTerminal => ModelErrorDecision::FailTerminal,
+        ErrorActionKind::Failover => ModelErrorDecision::Failover {
+            delay_secs: policy.failover_delay_secs,
+        },
+        ErrorActionKind::Retry => {
+            let shift = (inp.counters.retry_budget.used as u32).min(4);
+            let delay_secs = (policy.base_retry_delay_secs.saturating_mul(1u64 << shift))
+                .min(policy.max_retry_delay_secs);
+            ModelErrorDecision::Retry { delay_secs }
+        }
+    })
 }
 
 /// Compile-time wired chip for model error classification, backoff retry, and backup provider failover.
 #[compile_chips(typed)]
 pub fn model_error_adjudicate_chip(
-) -> impl CompositeChip<(), ModelErrorAdjudicateInput, ModelErrorDecision> {
+) -> impl CompositeChip<ErrorAdjudicatePolicy, ModelErrorAdjudicateInput, ModelErrorDecision> {
     StaticChain::bind_chips(
         "ModelErrorAdjudicate",
         "model_error_adjudicate_input",

@@ -115,33 +115,72 @@ impl KernelRuntime {
                 || status_row.ended_terminally_by_status;
             let is_shared_main = Self::is_shared_main_session_task(&rebuilt);
             let retain_warm_main_ctx = {
-                use agent_inference_chips::inference::{
-                    turn_finalize_chip, TurnFinalizeInput, TurnPhase,
-                };
-                use pipeline_runtime::ontology::CompositeChip;
-                let final_phase = if rebuilt.status == ha_types::TaskStatus::Failed {
-                    TurnPhase::Failed
-                } else if rebuilt.status == ha_types::TaskStatus::Stopped {
-                    TurnPhase::Aborted
-                } else {
-                    TurnPhase::Done
-                };
-                turn_finalize_chip()
-                    .run(
-                        &(),
-                        TurnFinalizeInput {
-                            final_phase,
-                            target_closed_or_terminal: ended_terminally,
-                            is_shared_main_session: is_shared_main,
-                            retain_on_shared_idle: !rebuilt.archived,
-                            step_count: rebuilt.turn_count as usize,
-                            tool_trace: Vec::new(),
-                            final_text: String::new(),
-                            failure_reason: None,
-                        },
-                    )
-                    .map(|plan| plan.retain_warm_context)
-                    .unwrap_or(false)
+                #[derive(Clone, Copy)]
+                struct WarmRetentionRule {
+                    shared_main: bool,
+                    archived: bool,
+                    failed: bool,
+                    retain: bool,
+                }
+                const WARM_CONTEXT_RETENTION_TABLE: &[WarmRetentionRule] = &[
+                    WarmRetentionRule {
+                        shared_main: true,
+                        archived: false,
+                        failed: false,
+                        retain: true,
+                    },
+                    WarmRetentionRule {
+                        shared_main: true,
+                        archived: false,
+                        failed: true,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: true,
+                        archived: true,
+                        failed: false,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: true,
+                        archived: true,
+                        failed: true,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: false,
+                        archived: false,
+                        failed: false,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: false,
+                        archived: false,
+                        failed: true,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: false,
+                        archived: true,
+                        failed: false,
+                        retain: false,
+                    },
+                    WarmRetentionRule {
+                        shared_main: false,
+                        archived: true,
+                        failed: true,
+                        retain: false,
+                    },
+                ];
+                let failed = rebuilt.status == ha_types::TaskStatus::Failed;
+                appsdk_table_engine::find_rule(WARM_CONTEXT_RETENTION_TABLE, |r| {
+                    r.shared_main == is_shared_main
+                        && r.archived == rebuilt.archived
+                        && r.failed == failed
+                })
+                .expect("WARM_CONTEXT_RETENTION_TABLE is mutually exclusive and total")
+                .map(|r| r.retain)
+                .expect("WARM_CONTEXT_RETENTION_TABLE covers all combinations")
             };
             // Result producers own the commit. Cleanup must never manufacture
             // a result for a wait, rollback, interrupted or already closed turn.

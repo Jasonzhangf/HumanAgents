@@ -258,10 +258,8 @@ pub fn plan_tool_batch_execution(
     authorized: &[(usize, ToolCall)],
 ) -> Result<ha_types::ToolBatchExecutionMode, String> {
     use agent_inference_chips::inference::{
-        tool_batch_plan_chip, ToolBatchCandidate, ToolBatchExecutionMode as ChipMode,
-        ToolBatchPlanInput,
+        plan_tool_batch, ToolBatchCandidate, ToolBatchExecutionMode as ChipMode,
     };
-    use pipeline_runtime::ontology::CompositeChip;
 
     let candidates = authorized
         .iter()
@@ -273,7 +271,7 @@ pub fn plan_tool_batch_execution(
             denial_message: None,
         })
         .collect();
-    let plan = tool_batch_plan_chip().run(&(), ToolBatchPlanInput { candidates })?;
+    let plan = plan_tool_batch(candidates)?;
     Ok(match plan.mode {
         ChipMode::AllDenied => ha_types::ToolBatchExecutionMode::AllDenied,
         ChipMode::ParallelReadonly => ha_types::ToolBatchExecutionMode::ParallelReadonly,

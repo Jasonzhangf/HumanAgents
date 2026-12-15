@@ -52,6 +52,7 @@
 
 pub mod catalog;
 pub mod context;
+#[cfg(feature = "async-driver")]
 pub mod driver;
 pub mod inference;
 pub mod ports;
@@ -59,8 +60,9 @@ pub mod protocol;
 mod table_util;
 
 pub use catalog::{all_inference_chip_inspections, export_inference_chip_catalog_json};
+#[cfg(feature = "async-driver")]
 pub use driver::{
-    EngineEvent, HostFuture, HostToolAuth, InferenceEngine, InferenceHost, TurnRunConfig,
-    TurnRunOutcome,
+    EngineEvent, FinalDisposition, HostFuture, HostToolAuth, InferenceEngine,
+    InferenceEnginePolicies, InferenceHost, TurnFinalizePlan, TurnRunConfig, TurnRunOutcome,
 };
 pub use ports::*;

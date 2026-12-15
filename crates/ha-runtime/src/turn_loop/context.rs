@@ -1482,7 +1482,10 @@ impl KernelRuntime {
             StepBudgetOutcome,
         };
         use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
-        use ha_operators::inference_bridge::{endpoint_to_chip, message_from_chip, message_to_chip};
+        use ha_operators::inference_bridge::{
+            endpoint_to_chip, message_from_chip, message_to_chip, HA_CHECKPOINT_ROTATE_POLICY,
+            HA_STEP_BUDGET_POLICY,
+        };
         use pipeline_runtime::ontology::CompositeChip;
 
         let budget = Budget::new_with_threshold(
@@ -1503,19 +1506,21 @@ impl KernelRuntime {
         let steps_since_ckpt = layout.steps_since_checkpoint(&request.messages[..base_len]);
         let chip_prompt = prompt.map(message_to_chip);
         let chip_resume = layout.resume_message().map(message_to_chip);
+        let chip_msgs: Vec<_> = request.messages.iter().map(message_to_chip).collect();
 
         let initial_plan = step_budget_gate_chip()
             .run(
-                &(),
+                &HA_STEP_BUDGET_POLICY,
                 StepBudgetInput {
                     budget: budget.as_chip_budget(),
-                    messages: request.messages.iter().map(message_to_chip).collect(),
-                    extra_prompt: chip_prompt.clone(),
-                    resume_prompt: chip_resume.clone(),
+                    messages: &chip_msgs,
+                    extra_prompt: chip_prompt.as_ref(),
+                    resume_prompt: chip_resume.as_ref(),
                     deferred_tokens: deferred,
                     already_folded_tokens: None,
                     steps_since_checkpoint: steps_since_ckpt,
                     interval_steps: self.config.checkpoint_interval_steps,
+                    premeasured_tokens: None,
                 },
             )
             .map_err(|msg| context_error("context.budget", msg))?;
@@ -1533,18 +1538,20 @@ impl KernelRuntime {
                     deferred = append_inputs(&mut prepared, &mut request.messages)?;
                 }
                 let after_fold_base = budget.tokens_with_prompt(&request.messages, prompt);
+                let folded_chip_msgs: Vec<_> = request.messages.iter().map(message_to_chip).collect();
                 let recheck = step_budget_gate_chip()
                     .run(
-                        &(),
+                        &HA_STEP_BUDGET_POLICY,
                         StepBudgetInput {
                             budget: budget.as_chip_budget(),
-                            messages: request.messages.iter().map(message_to_chip).collect(),
-                            extra_prompt: chip_prompt,
-                            resume_prompt: chip_resume,
+                            messages: &folded_chip_msgs,
+                            extra_prompt: chip_prompt.as_ref(),
+                            resume_prompt: chip_resume.as_ref(),
                             deferred_tokens: deferred,
                             already_folded_tokens: Some(after_fold_base),
                             steps_since_checkpoint: steps_since_ckpt,
                             interval_steps: self.config.checkpoint_interval_steps,
+                            premeasured_tokens: None,
                         },
                     )
                     .map_err(|msg| context_error("context.budget", msg))?;
@@ -1580,7 +1587,7 @@ impl KernelRuntime {
                 + deferred;
         let rot_plan = checkpoint_rotate_chip()
             .run(
-                &(),
+                &HA_CHECKPOINT_ROTATE_POLICY,
                 CheckpointRotateInput {
                     messages: request.messages.iter().map(message_to_chip).collect(),
                     frozen_prefix_len: layout.frozen_len,

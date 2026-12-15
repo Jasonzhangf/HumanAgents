@@ -5,11 +5,15 @@ edition = "2021"
 license = "MIT"
 description = "Domain-agnostic, compile-time-typed Chip pipelines for agent context assembly, model protocol codecs, and turn inference orchestration."
 
+[features]
+default = []
+async-driver = ["dep:tokio"]
+
 [dependencies]
 appsdk-table-engine.workspace = true
 pipeline_runtime.workspace = true
 appsdk-chip-compiler.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, optional = true }
 sha2 = "0.10"

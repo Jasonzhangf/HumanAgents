@@ -1,7 +1,10 @@
-//! Tool batch execution planning, head-tail result reduction, runaway-spin detection, and 1:1 pairing chips.
+//! Table-driven tool batch execution planning, head-tail result reduction, runaway-spin detection, and 1:1 pairing chips.
 
-use crate::context::pairing::prune_tool_result_head_tail;
+use crate::context::pairing::{
+    prune_tool_result_with_policy, ToolPrunePolicy, DEFAULT_TOOL_PRUNE_POLICY,
+};
 use crate::ports::{Message, Role, ToolCall, ToolResult};
+use crate::table_util::select_strict;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde::{Deserialize, Serialize};
@@ -24,17 +27,6 @@ pub struct ToolBatchCandidate {
     pub denial_message: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ToolBatchPlanInput {
-    pub candidates: Vec<ToolBatchCandidate>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PartitionedToolCalls {
-    pub authorized_calls: Vec<(usize, ToolCall, bool)>,
-    pub denied_results: Vec<(usize, ToolResult)>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedToolBatchPlan {
     pub mode: ToolBatchExecutionMode,
@@ -42,15 +34,51 @@ pub struct AdmittedToolBatchPlan {
     pub denied_results: Vec<(usize, ToolResult)>,
 }
 
-fn partition_authorized_calls(
-    _: &(),
-    input: ToolBatchPlanInput,
-) -> Result<PartitionedToolCalls, String> {
-    let mut authorized_calls = Vec::new();
+#[derive(Debug, Clone, Copy)]
+pub struct ToolBatchModeRule {
+    pub has_authorized: Option<bool>,
+    pub multiple_calls: Option<bool>,
+    pub all_readonly: Option<bool>,
+    pub mode: ToolBatchExecutionMode,
+}
+
+pub const TOOL_BATCH_MODE_TABLE: &[ToolBatchModeRule] = &[
+    ToolBatchModeRule {
+        has_authorized: Some(false),
+        multiple_calls: None,
+        all_readonly: None,
+        mode: ToolBatchExecutionMode::AllDenied,
+    },
+    ToolBatchModeRule {
+        has_authorized: Some(true),
+        multiple_calls: Some(true),
+        all_readonly: Some(true),
+        mode: ToolBatchExecutionMode::ParallelReadonly,
+    },
+    ToolBatchModeRule {
+        has_authorized: Some(true),
+        multiple_calls: Some(false),
+        all_readonly: None,
+        mode: ToolBatchExecutionMode::Sequential,
+    },
+    ToolBatchModeRule {
+        has_authorized: Some(true),
+        multiple_calls: Some(true),
+        all_readonly: Some(false),
+        mode: ToolBatchExecutionMode::Sequential,
+    },
+];
+
+/// Table-driven batch planner replacing the retired `tool_batch_plan_chip` micro-wrapper.
+pub fn plan_tool_batch(candidates: Vec<ToolBatchCandidate>) -> Result<AdmittedToolBatchPlan, String> {
+    let mut authorized_calls = Vec::with_capacity(candidates.len());
     let mut denied_results = Vec::new();
-    for item in input.candidates {
+    let mut all_readonly = true;
+
+    for item in candidates {
         if item.allowed {
-            authorized_calls.push((item.index, item.call, item.readonly));
+            all_readonly &= item.readonly;
+            authorized_calls.push((item.index, item.call));
         } else {
             let err_msg = item
                 .denial_message
@@ -66,67 +94,44 @@ fn partition_authorized_calls(
             ));
         }
     }
-    Ok(PartitionedToolCalls {
+
+    let has_authorized = !authorized_calls.is_empty();
+    let multiple_calls = authorized_calls.len() > 1;
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = select_strict(TOOL_BATCH_MODE_TABLE, |r| {
+        m(r.has_authorized, has_authorized)
+            && m(r.multiple_calls, multiple_calls)
+            && m(r.all_readonly, all_readonly)
+    })
+    .map_err(|e| format!("TOOL_BATCH_MODE_TABLE: {e}"))?;
+
+    Ok(AdmittedToolBatchPlan {
+        mode: rule.mode,
         authorized_calls,
         denied_results,
     })
-}
-
-fn decide_batch_execution_mode(
-    _: &(),
-    partitioned: PartitionedToolCalls,
-) -> Result<AdmittedToolBatchPlan, String> {
-    let mode = if partitioned.authorized_calls.is_empty() {
-        ToolBatchExecutionMode::AllDenied
-    } else if partitioned.authorized_calls.len() > 1
-        && partitioned.authorized_calls.iter().all(|(_, _, ro)| *ro)
-    {
-        ToolBatchExecutionMode::ParallelReadonly
-    } else {
-        ToolBatchExecutionMode::Sequential
-    };
-    let authorized_calls = partitioned
-        .authorized_calls
-        .into_iter()
-        .map(|(idx, call, _)| (idx, call))
-        .collect();
-    Ok(AdmittedToolBatchPlan {
-        mode,
-        authorized_calls,
-        denied_results: partitioned.denied_results,
-    })
-}
-
-/// Compile-time wired chip for authorizing & scheduling tool batches (parallel readonly vs sequential vs all denied).
-#[compile_chips(typed)]
-pub fn tool_batch_plan_chip() -> impl CompositeChip<(), ToolBatchPlanInput, AdmittedToolBatchPlan> {
-    StaticChain::bind_chips(
-        "ToolBatchPlan",
-        "tool_batch_plan_input",
-        "admitted_tool_batch_plan",
-        [
-            Chip::new(
-                "PartitionAuthorizedCalls",
-                "tool_batch_plan_input",
-                "partitioned_tool_calls",
-                Effect::Pure,
-                partition_authorized_calls,
-            ),
-            Chip::new(
-                "DecideBatchExecutionMode",
-                "partitioned_tool_calls",
-                "admitted_tool_batch_plan",
-                Effect::Pure,
-                decide_batch_execution_mode,
-            ),
-        ],
-    )
 }
 
 // ---------------------------------------------------------------------------
 // ToolResultReduceChip:
 // TruncateOutputsAndTrackStreak -> DetectRunawaySpin -> BuildPairedToolMessages
 // ---------------------------------------------------------------------------
+
+/// Cold read-only policy configuring head-tail truncation and consecutive failure spin breaker.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolReducePolicy {
+    pub prune_policy: &'static ToolPrunePolicy,
+    pub default_max_model_chars: usize,
+    pub default_spin_failure_threshold: u8,
+    pub spin_error_prefix: &'static str,
+}
+
+pub const DEFAULT_TOOL_REDUCE_POLICY: ToolReducePolicy = ToolReducePolicy {
+    prune_policy: &DEFAULT_TOOL_PRUNE_POLICY,
+    default_max_model_chars: 24_000,
+    default_spin_failure_threshold: 4,
+    spin_error_prefix: "runaway spin breaker tripped",
+};
 
 #[derive(Debug, Clone)]
 pub struct ExecutedToolItem {
@@ -142,8 +147,8 @@ pub struct ToolResultReduceInput {
     pub results: Vec<ExecutedToolItem>,
     pub prev_failed_tool: Option<String>,
     pub prev_consecutive_failures: u8,
-    pub max_model_chars: usize,
-    pub spin_failure_threshold: u8,
+    pub max_model_chars: Option<usize>,
+    pub spin_failure_threshold: Option<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -172,15 +177,14 @@ pub struct ReducedToolBatch {
 }
 
 fn truncate_outputs_and_track_streak(
-    _: &(),
+    policy: &ToolReducePolicy,
     mut input: ToolResultReduceInput,
 ) -> Result<TruncatedToolOutputs, String> {
     input.results.sort_by_key(|item| item.index);
-    let max_chars = if input.max_model_chars == 0 {
-        24_000
-    } else {
-        input.max_model_chars
-    };
+    let max_chars = input
+        .max_model_chars
+        .filter(|&n| n > 0)
+        .unwrap_or(policy.default_max_model_chars);
     let mut last_failed_tool = input.prev_failed_tool;
     let mut streak = input.prev_consecutive_failures;
     let mut out = Vec::with_capacity(input.results.len());
@@ -204,7 +208,8 @@ fn truncate_outputs_and_track_streak(
             last_failed_tool = Some(track_key);
             streak = 1;
         }
-        let formatted = prune_tool_result_head_tail(
+        item.result.output = prune_tool_result_with_policy(
+            policy.prune_policy,
             &item.result.name,
             item.result.ok,
             item.duration_ms,
@@ -212,7 +217,6 @@ fn truncate_outputs_and_track_streak(
             max_chars,
             item.spill_path.as_deref(),
         );
-        item.result.output = formatted;
         let label = format!(
             "{}({})",
             item.result.name,
@@ -225,18 +229,23 @@ fn truncate_outputs_and_track_streak(
         items: out,
         last_failed_tool,
         consecutive_failures: streak,
-        spin_failure_threshold: input.spin_failure_threshold,
+        spin_failure_threshold: input
+            .spin_failure_threshold
+            .unwrap_or(policy.default_spin_failure_threshold),
     })
 }
 
-fn detect_runaway_spin(_: &(), truncated: TruncatedToolOutputs) -> Result<CheckedToolSpin, String> {
+fn detect_runaway_spin(
+    policy: &ToolReducePolicy,
+    truncated: TruncatedToolOutputs,
+) -> Result<CheckedToolSpin, String> {
     let runaway_spin_reason = if truncated.spin_failure_threshold > 0
         && truncated.consecutive_failures >= truncated.spin_failure_threshold
     {
         truncated.last_failed_tool.as_ref().map(|tool| {
             format!(
-                "tool `{tool}` failed {} consecutive times; runaway spin breaker tripped",
-                truncated.consecutive_failures
+                "{}: tool `{tool}` failed {} consecutive times",
+                policy.spin_error_prefix, truncated.consecutive_failures
             )
         })
     } else {
@@ -251,7 +260,7 @@ fn detect_runaway_spin(_: &(), truncated: TruncatedToolOutputs) -> Result<Checke
 }
 
 fn build_paired_tool_messages(
-    _: &(),
+    _: &ToolReducePolicy,
     checked: CheckedToolSpin,
 ) -> Result<ReducedToolBatch, String> {
     let mut paired_messages = Vec::with_capacity(checked.items.len());
@@ -278,7 +287,7 @@ fn build_paired_tool_messages(
 /// Compile-time wired chip reducing raw tool results into pruned, spin-checked, 1:1 paired `Role::Tool` messages.
 #[compile_chips(typed)]
 pub fn tool_result_reduce_chip(
-) -> impl CompositeChip<(), ToolResultReduceInput, ReducedToolBatch> {
+) -> impl CompositeChip<ToolReducePolicy, ToolResultReduceInput, ReducedToolBatch> {
     StaticChain::bind_chips(
         "ToolResultReduce",
         "tool_result_reduce_input",

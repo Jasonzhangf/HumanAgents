@@ -285,7 +285,7 @@ impl Layers {
         let chip_live: Vec<_> = live.iter().map(message_to_chip).collect();
         agent_inference_chips::context::compose_ordered_slots(
             &specs,
-            &slots,
+            slots,
             Layer::Active.slot_id(),
             chip_live,
         )

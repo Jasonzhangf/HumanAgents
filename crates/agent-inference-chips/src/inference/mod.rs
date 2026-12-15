@@ -1,21 +1,23 @@
-//! Inference turn orchestration chips: entry routing, output/error adjudication, tool batching, and finalize.
+//! Inference turn orchestration chips: table-driven entry/batch planning, output/error adjudication, and tool reduction.
 
-pub mod finalize;
 pub mod tools;
 pub mod turn_fsm;
 
-pub use finalize::{turn_finalize_chip, FinalDisposition, TurnFinalizeInput, TurnFinalizePlan};
 pub use tools::{
-    tool_batch_plan_chip, tool_result_reduce_chip, AdmittedToolBatchPlan, ExecutedToolItem,
-    ReducedToolBatch, ToolBatchCandidate, ToolBatchExecutionMode, ToolBatchPlanInput,
-    ToolResultReduceInput,
+    plan_tool_batch, tool_result_reduce_chip, AdmittedToolBatchPlan, ExecutedToolItem,
+    ReducedToolBatch, ToolBatchCandidate, ToolBatchExecutionMode, ToolBatchModeRule,
+    ToolReducePolicy, ToolResultReduceInput, DEFAULT_TOOL_REDUCE_POLICY, TOOL_BATCH_MODE_TABLE,
 };
 pub use turn_fsm::{
-    classify_error_kind, compute_backoff_delay_ms, evaluate_turn_transition,
-    model_error_adjudicate_chip, step_entry_route_chip, step_output_adjudicate_chip,
-    BackendKind, ErrorKind, ExitContractPolicy, ModelErrorAdjudicateInput, ModelErrorDecision,
-    RetryBudget, StepEntryInput, StepEntryPlan, StepOutputAdjudicateInput, StepOutputDecision,
-    TurnCounters, TurnOp, TurnPhase, DEFAULT_EMPTY_RESPONSE_NUDGE, DEFAULT_EXIT_CONTRACT_NUDGE,
-    DEFAULT_MAX_BACKOFF_MS, MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
-    MAX_TRANSIENT_RETRIES, TRANSIENT_RETRIES_BEFORE_FAILOVER, TURN_TRANSITIONS,
+    classify_error_kind, classify_error_kind_with_policy, compute_backoff_delay_ms,
+    evaluate_turn_transition, model_error_adjudicate_chip, route_step_entry,
+    step_output_adjudicate_chip, EmptyRetryRule, ErrorActionKind, ErrorAdjudicatePolicy,
+    ErrorClassificationRule, ErrorDecisionRule, ErrorKind, ExitContractPolicy,
+    ModelErrorAdjudicateInput, ModelErrorDecision, OutputAdjudicatePolicy,
+    OutputClassificationRule, RawOutputKind, RetryBudget, StepEntryPlan, StepEntryRouteRule,
+    StepOutputAdjudicateInput, StepOutputDecision, TurnCounters, TurnOp, TurnPhase,
+    DEFAULT_EMPTY_RESPONSE_NUDGE, DEFAULT_ERROR_ADJUDICATE_POLICY, DEFAULT_EXIT_CONTRACT_NUDGE,
+    DEFAULT_MAX_BACKOFF_MS, DEFAULT_OUTPUT_ADJUDICATE_POLICY, MAX_AUTHORITY_NUDGES,
+    MAX_EMPTY_RESPONSE_RETRIES, MAX_TRANSIENT_RETRIES, STEP_ENTRY_ROUTE_TABLE,
+    TRANSIENT_RETRIES_BEFORE_FAILOVER, TURN_TRANSITIONS,
 };
