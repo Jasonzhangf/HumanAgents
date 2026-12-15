@@ -1032,21 +1032,6 @@ impl KernelRuntime {
         }
     }
 
-    /// Admission reads related tasks before taking the Journal lock. Neither a
-    /// same-epoch review update nor a lease replacement may inherit that decision.
-    pub(crate) fn require_admitted_snapshot(
-        journal: &dyn ha_types::JournalSink,
-        admitted: &TaskSnapshot,
-    ) -> Result<(), KernelError> {
-        let id = &admitted.task_id;
-        let current = journal.rebuild_task_snapshot(id)
-            .ok_or_else(|| KernelError::UnknownTask(id.clone()))?;
-        if &current != admitted {
-            return Err(KernelError::Invalid(format!("任务 {id} 已在准入后变化，本次提交失效。")));
-        }
-        Ok(())
-    }
-
     pub(crate) fn record_authorized_failure(
         &self,
         authority: TurnFailureAuthority<'_>,
@@ -1065,9 +1050,10 @@ impl KernelRuntime {
                         return Ok(false);
                     }
                 }
-                Checkpoint(committed) => {
-                    Self::require_admitted_snapshot(journal, committed)?;
-                    if committed.stage == Some(TaskStage::Closed) {
+                Checkpoint(_) => {
+                    let current = self.store.rebuild_task_snapshot(id)
+                        .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+                    if current.stage == Some(TaskStage::Closed) {
                         return Ok(false);
                     }
                 }
@@ -1082,59 +1068,44 @@ impl KernelRuntime {
         })?
     }
 
+    pub(crate) fn validate_turn_ownership(
+        current: &TaskSnapshot,
+        snap: &TaskSnapshot,
+        _holder: &str,
+    ) -> Result<(), KernelError> {
+        let task_id = current.task_id.as_str();
+        if snap.task_id != task_id {
+            return Err(KernelError::Invalid("turn snapshot belongs to another task".into()));
+        }
+        if current.owner_epoch != snap.owner_epoch {
+            return Err(KernelError::CasConflict {
+                task_id: task_id.into(),
+                expected: snap.owner_epoch,
+                actual: current.owner_epoch,
+            });
+        }
+        if current.current_owner != snap.current_owner {
+            return Err(KernelError::Invalid(format!(
+                "任务 {task_id} 的执行权已变更。"
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn turn_return_snapshot(
         &self,
         task_id: &str,
         snap: &TaskSnapshot,
         holder: &str,
     ) -> Result<TaskSnapshot, KernelError> {
-        let current = self.store.rebuild_task_snapshot(task_id)
+        let current = self
+            .store
+            .rebuild_task_snapshot(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?;
-        Self::validate_turn_authority(&current, snap, holder)?;
+        Self::validate_turn_ownership(&current, snap, holder)?;
         Ok(current)
     }
 
-    pub(crate) fn validate_turn_authority(
-        current: &TaskSnapshot,
-        snap: &TaskSnapshot,
-        holder: &str,
-    ) -> Result<(), KernelError> {
-        let task_id = current.task_id.as_str();
-        if snap.task_id != task_id {
-            return Err(KernelError::Invalid("turn snapshot belongs to another task".into()));
-        }
-        // Outside a live lease the responsibility owner can be the reviewer
-        // or dispatcher. It is not necessarily the execution slot.
-        if snap.active_lease.is_some() && current.active_lease != snap.active_lease {
-            return Err(KernelError::Invalid(format!("任务 {task_id} 的原执行租约已释放或更换。")));
-        }
-        if current.active_lease.as_ref().is_some_and(|lease| {
-            lease.holder != holder || current.current_owner.as_deref() != Some(holder)
-        }) {
-            return Err(KernelError::Invalid(format!("任务 {task_id} 的执行权不属于 {holder}。")));
-        }
-        // The turn loop passes its pre-acquisition snapshot. Only the lease
-        // acquired for that start may advance the caller's epoch.
-        let acquired_for_turn = snap.active_lease.is_none()
-            && snap.owner_epoch.checked_add(1) == Some(current.owner_epoch)
-            && ha_operators::fsm::effective_execution_holder(snap) == holder
-            && current.active_lease.as_ref().is_some_and(|lease| {
-                lease.turn_count_at_start == snap.turn_count
-                    && snap.turn_count.checked_add(1) == Some(current.turn_count)
-            });
-        if current.turn_count != snap.turn_count && !acquired_for_turn {
-            return Err(KernelError::Invalid(format!("任务 {task_id} 的执行轮次已更换。")));
-        }
-        if current.owner_epoch != snap.owner_epoch && !acquired_for_turn {
-            return Err(KernelError::CasConflict {
-                task_id: task_id.into(), expected: snap.owner_epoch, actual: current.owner_epoch,
-            });
-        }
-        Ok(())
-    }
-
-    /// A retry may have the original pre-start snapshot, the leased snapshot
-    /// or the rebuilt post-handoff snapshot. Never replay across a later epoch.
     pub(crate) fn resume_review_return(
         &self,
         snap: &TaskSnapshot,
@@ -1151,8 +1122,6 @@ impl KernelRuntime {
         let current = self.store.rebuild_task_snapshot(id)
             .ok_or_else(|| KernelError::UnknownTask(id.clone()))?;
         let Some(event) = self.store.replay(&self.store.journal_path(id)).into_iter().rev()
-            // A reopened reviewer can start a new round without changing owner.
-            // Earlier handoffs cannot publish a receipt for this round.
             .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
             .find(|e| e.kind == "task.handoff"
                 && e.data.get("ownerEpoch").and_then(Value::as_u64) == Some(current.owner_epoch))
@@ -1161,13 +1130,7 @@ impl KernelRuntime {
         let receipt: ha_types::ReviewReceipt = serde_json::from_value(data.clone())?;
         let target = event.data.get("toOwner").and_then(Value::as_str)
             .ok_or_else(|| KernelError::Invalid("review handoff missing receiver".into()))?;
-        let same_turn = match current.owner_epoch.checked_sub(snap.owner_epoch) {
-            Some(0 | 1) => snap.turn_count == current.turn_count,
-            Some(2) => snap.active_lease.is_none()
-                && snap.turn_count.checked_add(1) == Some(current.turn_count),
-            _ => false,
-        };
-        if !same_turn || current.current_owner.as_deref() != Some(target)
+        if current.current_owner.as_deref() != Some(target)
             || receipt.reviewer_agent_key != holder || receipt.reviewer_task_id != *id
             || receipt.reviewed_task_id != current.parent_task_id
             || receipt.reviewed_delivery_version != version
@@ -1778,43 +1741,6 @@ mod contract_gate_tests {
             .unwrap();
         assert!(dispatched.ok, "{}", dispatched.output);
         rt.get_structured_ticket(&ticket.ticket_id).unwrap()
-    }
-
-    #[tokio::test]
-    async fn old_output_failure_never_clears_a_replacement_lease() {
-        use ha_operators::task_ops::{task_create_op, task_acquire_lease_op, TaskCreateInput};
-        use TurnFailureAuthority::{Checkpoint, Running};
-        struct Root(std::path::PathBuf);
-        impl Drop for Root {
-            fn drop(&mut self) { std::fs::remove_dir_all(&self.0).unwrap(); }
-        }
-        let root = Root(std::env::temp_dir().join(format!("ha-failure-{}", uuid::Uuid::new_v4())));
-        let rt = KernelRuntime::new(resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(root.0.clone()), provider: Some("fake".into()), ..Default::default()
-        })), true);
-        let holder = "test:implicit";
-        for (replacement, after_checkpoint) in [("test:explicit", false), (holder, false), (holder, true)] {
-            let task = task_create_op(&rt.store, TaskCreateInput {
-                title: "test".into(), directive: "test".into(), initial_owner: Some(holder.into()), ..Default::default()
-            }).unwrap();
-            let id = &task.task_id;
-            let path = rt.store.journal_path(id);
-            task_acquire_lease_op(&rt.store, id, holder, task.owner_epoch, false).unwrap();
-            rt.store.append(&path, "task.started", [("holder".into(), json!(holder))].into()).unwrap();
-            let started = rt.store.rebuild_task_snapshot(id).unwrap();
-            let authorized = rt.turn_return_snapshot(id, &started, holder).unwrap();
-            if after_checkpoint {
-                KernelRuntime::commit_terminal_summary(&rt.store, &authorized, "succeeded", "done", "test", &[]).unwrap();
-            }
-            let previous = rt.store.rebuild_task_snapshot(id).unwrap();
-            task_acquire_lease_op(&rt.store, id, replacement, previous.owner_epoch, true).unwrap();
-            rt.store.append(&path, "task.started", [("holder".into(), json!(replacement))].into()).unwrap();
-            let before = std::fs::read(&path).unwrap();
-            let authority = if after_checkpoint { Checkpoint(&previous) } else { Running(&authorized, holder) };
-            let attempted = rt.record_authorized_failure(authority, "task.close_failed", "late");
-            assert!(!matches!(attempted, Ok(true)));
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-        }
     }
 
     #[tokio::test]
@@ -3204,7 +3130,7 @@ mod contract_gate_tests {
                 )
                 .expect_err("non-writer role with write_scope must be rejected");
             assert!(
-                err.to_string().contains("租约写域一致性拒绝"),
+                err.to_string().contains("写域一致性拒绝"),
                 "unexpected error: {err}"
             );
         }
@@ -3258,29 +3184,30 @@ mod contract_gate_tests {
                 .insert(tid.clone(), handed_snap.clone());
         }
 
-        let auth = ha_operators::fsm::resolve_and_validate_execution_lease(&handed_snap)
-            .expect("lease resolver must pick implicit agent_key");
+        let auth = ha_operators::fsm::resolve_execution_holder_authority(&handed_snap)
+            .expect("execution holder resolver must pick implicit agent_key");
         assert_eq!(auth.holder, implicit_key.as_str());
 
-        // Wake & execute in fake mode -> verify journal `task.lease_acquired` holder is `implicit_key`.
+        // Wake & execute in fake mode -> verify journal `task.started` holder is `implicit_key`.
         rt.wake_task_with_input(&tid, "继续执行修复", "resume_after_handoff", None)
             .unwrap();
         for _ in 0..40 {
             let entries = rt.store.replay(&rt.store.journal_path(&tid));
-            if entries.iter().any(|e| e.kind == "task.lease_acquired") {
+            if entries.iter().filter(|e| e.kind == "task.started").count() >= 2 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         let entries = rt.store.replay(&rt.store.journal_path(&tid));
-        let lease_entry = entries
+        let start_entry = entries
             .iter()
-            .find(|e| e.kind == "task.lease_acquired")
-            .expect("task.lease_acquired must be recorded");
+            .rev()
+            .find(|e| e.kind == "task.started")
+            .expect("task.started must be recorded");
         assert_eq!(
-            lease_entry.data.get("holder").and_then(|v| v.as_str()),
+            start_entry.data.get("holder").and_then(|v| v.as_str()),
             Some(implicit_key.as_str()),
-            "activeLease.holder MUST be implicit, never explicit"
+            "execution holder MUST be implicit, never explicit"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -552,14 +552,14 @@ pub fn project_registry_status(
     known_project_ids: &HashSet<String>,
     known_agent_keys: &HashSet<String>,
 ) -> RegistryStatusSummary {
-    let active_from_leases: HashSet<String> = matching(tasks, |t| !t.archived && !t.status.is_terminal() && t.active_lease.is_some())
+    let active_running: HashSet<String> = matching(tasks, |t| !t.archived && t.status == ha_types::TaskStatus::Running)
         .map(|t| t.task_id.clone())
         .collect();
     project_registry_status_with_active(
         tasks,
         known_project_ids,
         known_agent_keys,
-        &active_from_leases,
+        &active_running,
     )
 }
 
@@ -659,14 +659,14 @@ pub fn project_authoritative_status_snapshot(
     known_agent_keys: &HashSet<String>,
     tasks_version: u64,
 ) -> AuthoritativeStatusProjection {
-    let active_from_leases: HashSet<String> = matching(tasks, |t| !t.archived && !t.status.is_terminal() && t.active_lease.is_some())
+    let active_running: HashSet<String> = matching(tasks, |t| !t.archived && t.status == ha_types::TaskStatus::Running)
         .map(|t| t.task_id.clone())
         .collect();
     project_authoritative_status_snapshot_with_active(
         tasks,
         known_project_ids,
         known_agent_keys,
-        &active_from_leases,
+        &active_running,
         tasks_version,
     )
 }

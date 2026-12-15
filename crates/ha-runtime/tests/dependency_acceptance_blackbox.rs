@@ -787,9 +787,19 @@ async fn boot_recovers_a_durable_rejection_that_crashed_before_queue_admission()
     drop(rt);
 
     let recovered = KernelRuntime::new(cfg(), false);
+    let boot_journal = recovered.store.replay(&recovered.store.journal_path(&worker.task_id));
+    assert!(!boot_journal.iter().any(|e| e.seq > rejection_seq && e.kind == "task.queued"),
+        "running-only boot must NOT auto-enqueue non-running tasks");
+    let pre_enqueue_snap = recovered.store.rebuild_task_snapshot(&worker.task_id).unwrap();
+    assert!(pre_enqueue_snap.delivery_version >= delivery_version + 1);
+    assert_eq!(pre_enqueue_snap.manager_rejection_reason.as_deref(), Some("Resume from the recorded result"));
+    assert!(pre_enqueue_snap.checkpoints.iter().any(|checkpoint| checkpoint.checkpoint_id == delivery_event_id),
+        "boot must retain the rejected checkpoint in the same task history");
+
+    recovered.enqueue(&worker.task_id).unwrap();
     let recovered_journal = recovered.store.replay(&recovered.store.journal_path(&worker.task_id));
     assert!(recovered_journal.iter().any(|e| e.seq > rejection_seq && e.kind == "task.queued"),
-        "boot must durably admit a rejected task when the crash happened before enqueue");
+        "explicit enqueue must durably admit the rejected task");
     for _ in 0..256 {
         if recovered.store.replay(&recovered.store.journal_path(&worker.task_id))
             .iter().any(|e| e.seq > rejection_seq && e.kind == "task.started") {
@@ -799,7 +809,7 @@ async fn boot_recovers_a_durable_rejection_that_crashed_before_queue_admission()
     }
     let recovered_journal = recovered.store.replay(&recovered.store.journal_path(&worker.task_id));
     assert!(recovered_journal.iter().any(|e| e.seq > rejection_seq && e.kind == "task.started"),
-        "boot must start the same original task after recovering queue admission");
+        "explicit enqueue must start the same original task");
     let recovered_snapshot = recovered.store.rebuild_task_snapshot(&worker.task_id).unwrap();
     assert!(recovered_snapshot.delivery_version >= delivery_version + 1);
     assert!(recovered_snapshot.checkpoints.iter().any(|checkpoint| checkpoint.checkpoint_id == delivery_event_id),

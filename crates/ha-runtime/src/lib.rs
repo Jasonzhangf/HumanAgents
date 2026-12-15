@@ -915,11 +915,7 @@ impl KernelRuntime {
             let was_interrupted = !skip_recovery
                 && !snap.archived
                 && snap.stage != Some(TaskStage::Closed)
-                && !snap.status.is_terminal()
-                && snap.status != TaskStatus::Waiting
-                && snap.status != TaskStatus::ReadyForReview
-                && (snap.active_lease.is_some()
-                    || matches!(snap.status, TaskStatus::Running | TaskStatus::Queued));
+                && snap.status == TaskStatus::Running;
             if was_interrupted {
                 let mut sm = BTreeMap::new();
                 sm.insert(
@@ -1120,9 +1116,9 @@ impl KernelRuntime {
             }
         }
         // Single-Owner Boot Reconciliation:
-        // Run `inspect_task_anomalies()` once to reconcile stale dead `linked_task_id` pointers,
-        // and release any stale `Claimed` inbox items whose claiming task is no longer live.
-        let _ = self.inspect_task_anomalies();
+        // Run `reconcile_global_ticket_and_bug_states()` once to reconcile stale dead `linked_task_id` pointers
+        // without triggering watchdog wakeups for non-running tasks, and release stale `Claimed` inbox items.
+        let _ = self.reconcile_global_ticket_and_bug_states();
         let _ = self.reclaim_stale_claimed_inbox_items();
     }
 
@@ -1590,7 +1586,6 @@ mod tests {
         assert_eq!(rejected.snapshot.status, TaskStatus::Failed);
         assert_eq!(rejected.snapshot.stage, Some(TaskStage::Closed));
         assert!(rejected.snapshot.pending_approval.is_none());
-        assert!(rejected.snapshot.active_lease.is_none());
 
         // Approving a blocked task resumes & succeeds on the same taskId
         let approve_task = rt
@@ -4571,31 +4566,85 @@ mod tests {
         }
         assert!(!rt1.enqueue_without_drain(&arch_tid).unwrap());
 
-        // 2) Simulate 4 consecutive planned OTA restarts via `freeze_for_graceful_restart`:
-        //    `startup_inference_gate.paused` must stay FALSE on every single boot!
-        for _ in 0..4 {
-            let _ = rt1.freeze_for_graceful_restart("ota_test", 100).await;
-            let rt_next = KernelRuntime::new(cfg(), false);
-            assert!(
-                !rt_next.get_startup_inference_gate().paused,
-                "planned OTA restart must never trigger crash-storm inference gate"
-            );
-            // Holder `<proj>:explicit` must have received a deduplicated P1 inbox item for the Open Ticket
-            let inbox = rt_next.list_inbox_items(Some(&explicit_key), None, true);
-            assert!(
-                inbox.iter().any(|it| it.dedupe_key.as_deref() == Some(&format!("ticket:{}", tkt.ticket_id))),
-                "Open Ticket holder must be woken with P1 inbox item on boot"
-            );
-            // MemoryAudit task must NEVER be re-enqueued on boot
-            let mem_queued_or_active = {
-                let st = rt_next.read_state();
-                st.active.contains(&mem_tid) || st.queue.iter().any(|q| q == &mem_tid)
-            };
-            assert!(
-                !mem_queued_or_active,
-                "MemoryAudit task must never be auto-resumed on boot"
-            );
-        }
+        // 1.5) Seed an active `Running` implicit task with persisted `LiveTurnContext` so we
+        //      verify running tasks resume from persisted context while un-dispatched Open tickets
+        //      and non-running tasks wake NOTHING on boot.
+        let running_task = rt1
+            .create_task(
+                TaskCreateInput {
+                    title: "重启前正在运行的任务".into(),
+                    directive: "resume from persisted point".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    agent_key: Some(format!("{proj_id}:implicit")),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let running_tid = running_task.snapshot.task_id.clone();
+        rt1.store
+            .append(
+                &rt1.store.journal_path(&running_tid),
+                "task.started",
+                BTreeMap::from([("holder".into(), json!(format!("{proj_id}:implicit")))]),
+            )
+            .unwrap();
+        rt1.save_live_turn_context(
+            &running_tid,
+            LiveTurnContext {
+                holder: format!("{proj_id}:implicit"),
+                role: ConsoleAgentRole::Implicit,
+                workspace_cwd: Some(dir.display().to_string()),
+                checkpoint_count: 0,
+                seen_journal_len: 2,
+                messages: vec![ha_types::ModelMessage {
+                    role: ha_types::MessageRole::Assistant,
+                    content: "persisted-mid-turn-step".into(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    images: Vec::new(),
+                }],
+            },
+        );
+
+        // 2) Simulate planned OTA restart via `freeze_for_graceful_restart`:
+        //    - Open Ticket with no running task must NOT wake `<proj>:explicit`.
+        //    - Previously `Running` task MUST resume with its persisted `LiveTurnContext` intact.
+        //    - `MemoryAudit` must NEVER be re-enqueued.
+        let _ = rt1.freeze_for_graceful_restart("ota_test", 100).await;
+        let rt_next = KernelRuntime::new(cfg(), false);
+        assert!(
+            !rt_next.get_startup_inference_gate().paused,
+            "planned OTA restart must never trigger crash-storm inference gate"
+        );
+        let inbox = rt_next.list_inbox_items(Some(&explicit_key), None, true);
+        assert!(
+            !inbox.iter().any(|it| it.dedupe_key.as_deref() == Some(&format!("ticket:{}", tkt.ticket_id))),
+            "un-dispatched Open Ticket must NOT wake holder on boot"
+        );
+        let running_resumed = {
+            let st = rt_next.read_state();
+            st.active.contains(&running_tid) || st.queue.iter().any(|q| q == &running_tid)
+        };
+        assert!(
+            running_resumed,
+            "previously Running task must be queued/resumed on boot"
+        );
+        let recovered_ctx = rt_next.take_live_turn_context(&running_tid);
+        assert!(
+            recovered_ctx.is_some_and(|c| c.messages.iter().any(|m| m.content == "persisted-mid-turn-step")),
+            "persisted mid-turn LiveTurnContext must be preserved across restart for continuation"
+        );
+        let mem_queued_or_active = {
+            let st = rt_next.read_state();
+            st.active.contains(&mem_tid) || st.queue.iter().any(|q| q == &mem_tid)
+        };
+        assert!(
+            !mem_queued_or_active,
+            "MemoryAudit task must never be auto-resumed on boot"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,8 +1,7 @@
 use crate::JsonlStore;
 use ha_types::{
     CheckpointData, DeliveryOutcome, ImageAttachment, JournalEntry, SubagentRole,
-    TaskAuthorityRole, TaskErrorInfo, TaskLease, TaskParticipant, TaskSnapshot, TaskStage,
-    TaskStatus,
+    TaskAuthorityRole, TaskErrorInfo, TaskParticipant, TaskSnapshot, TaskStage, TaskStatus,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -50,7 +49,6 @@ impl TaskSnapshotAcc {
                 owner_epoch: 0,
                 stage: None,
                 resume_checkpoint_id: None,
-                active_lease: None,
                 participants: Vec::new(),
                 progress_note: None,
                 closed_by: None,
@@ -455,7 +453,6 @@ fn reduce_handoff(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(v) = str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()) {
         s.leader_agent_key = Some(v);
     }
-    s.active_lease = None;
     match s.stage {
         Some(TaskStage::ReadyForReview) => {
             s.status = TaskStatus::ReadyForReview;
@@ -482,29 +479,15 @@ fn reduce_handoff(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
 }
 
-fn reduce_lease_acquired(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
-    let d = &entry.data;
-    let s = &mut acc.snap;
-    if let Some(h) = str_field(d, "holder") {
-        s.current_owner = Some(h);
+fn reduce_legacy_lease_acquired(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    // Legacy journal compatibility: preserve owner attribution without synthesizing a lease.
+    if let Some(h) = str_field(&entry.data, "holder") {
+        acc.snap.current_owner = Some(h);
+        acc.snap.proxy_agent = None;
     }
-    s.proxy_agent = None;
-    s.stage = Some(TaskStage::Executing);
-    s.status = TaskStatus::Running;
-    s.active_lease = Some(TaskLease {
-        run_id: str_field(d, "runId").unwrap_or_else(|| format!("run-{}", entry.seq)),
-        holder: str_field(d, "holder")
-            .or_else(|| s.current_owner.clone())
-            .unwrap_or_else(|| "kernel".to_string()),
-        pid: d.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32,
-        acquired_at: entry.ts.clone(),
-        turn_count_at_start: s.turn_count,
-    });
 }
 
-fn reduce_lease_released(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
-    acc.snap.active_lease = None;
-}
+fn reduce_legacy_lease_released(_acc: &mut TaskSnapshotAcc, _: &JournalEntry) {}
 
 fn reduce_queued(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
     let s = &mut acc.snap;
@@ -516,9 +499,13 @@ fn reduce_queued(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
     }
 }
 
-fn reduce_started(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
+fn reduce_started(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     acc.has_started = true;
     let s = &mut acc.snap;
+    if let Some(h) = str_field(&entry.data, "holder") {
+        s.current_owner = Some(h);
+        s.proxy_agent = None;
+    }
     s.turn_count = s.turn_count.saturating_add(1);
     s.status = TaskStatus::Running;
     s.stage = Some(TaskStage::Executing);
@@ -570,7 +557,6 @@ fn reduce_blocked(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             s.current_owner = Some(pa.clone());
         }
     }
-    s.active_lease = None;
 }
 
 fn reduce_waiting(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -639,7 +625,6 @@ fn reduce_waiting(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             }
         }
     }
-    s.active_lease = None;
 }
 
 fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -654,7 +639,6 @@ fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         "rejected" | "reject" => {
             s.status = TaskStatus::Failed;
             s.stage = Some(TaskStage::Closed);
-            s.active_lease = None;
             s.error = Some(TaskErrorInfo {
                 code: "approval_rejected".to_string(),
                 message: str_field(d, "note")
@@ -757,7 +741,6 @@ fn reduce_failed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
     s.status = TaskStatus::Failed;
-    s.active_lease = None;
     s.error = Some(TaskErrorInfo {
         code: str_field(d, "code").unwrap_or_else(|| entry.kind.clone()),
         message: str_field(d, "message")
@@ -818,7 +801,6 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         CheckpointEffect::Yield => {
             let status = result.expect("yield requires a task result");
             s.status = status;
-            s.active_lease = None;
             s.manager_rejection_reason = None;
             if status == TaskStatus::ReadyForReview {
                 s.stage = Some(TaskStage::ReadyForReview);
@@ -871,7 +853,6 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         .and_then(|v| serde_json::from_value(v.clone()).ok())
     {
         s.status = status;
-        s.active_lease = None;
         s.manager_rejection_reason = None;
         if status == TaskStatus::ReadyForReview {
             s.stage = Some(TaskStage::ReadyForReview);
@@ -973,7 +954,6 @@ fn reduce_closed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         s.current_owner = Some(cb.clone());
     }
     s.proxy_agent = None;
-    s.active_lease = None;
     s.waiting_question = None;
     s.pending_ask = None;
 }
@@ -1012,9 +992,9 @@ pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
     reducer_row("task.resumed", reduce_resumed_entry),
     reducer_row("task.updated", reduce_updated),
     reducer_row("task.handoff", reduce_handoff),
-    reducer_row("task.lease_acquired", reduce_lease_acquired),
-    reducer_row("task.lease_recovered", reduce_lease_acquired),
-    reducer_row("task.lease_released", reduce_lease_released),
+    reducer_row("task.lease_acquired", reduce_legacy_lease_acquired),
+    reducer_row("task.lease_recovered", reduce_legacy_lease_acquired),
+    reducer_row("task.lease_released", reduce_legacy_lease_released),
     reducer_row("task.queued", reduce_queued),
     reducer_row("task.started", reduce_started),
     reducer_row("model.text", reduce_model_text),
@@ -1058,7 +1038,6 @@ fn reduce_manager_accepted(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     s.manager_rejection_reason = None;
     s.status = TaskStatus::Succeeded;
     s.stage = Some(TaskStage::Executing);
-    s.active_lease = None;
     s.proxy_agent = None;
     s.waiting_question = None;
     s.pending_ask = None;
@@ -1077,7 +1056,6 @@ fn reduce_manager_rejected(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         .and_then(Value::as_u64)
         .unwrap_or(s.delivery_version);
     s.delivery_outcome = None;
-    s.active_lease = None;
     s.proxy_agent = None;
     s.waiting_question = None;
     s.pending_ask = None;
@@ -1486,7 +1464,6 @@ mod reducer_tests {
         assert!(rebuilt.accepted_delivery_event_id.is_none());
         assert!(rebuilt.accepted_delivery_version.is_none());
         assert!(rebuilt.delivery_outcome.is_none());
-        assert!(rebuilt.active_lease.is_none());
         assert!(rebuilt.proxy_agent.is_none());
         assert!(rebuilt.waiting_question.is_none());
         assert!(rebuilt.pending_ask.is_none());

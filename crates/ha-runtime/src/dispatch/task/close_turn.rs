@@ -34,12 +34,8 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             &format!("unknown task: {tid}"),
         )
     })?;
-    // A standalone task.close has its own actor authority. A close from a
-    // leased turn must also belong to that turn, including after release.
-    if tid == ctx.task_id && (ctx.snap.active_lease.is_some()
-        || current.active_lease.is_some() || ctx.snap.owner_epoch != current.owner_epoch)
-    {
-        crate::KernelRuntime::validate_turn_authority(&current, ctx.snap, ctx.holder)
+    if tid == ctx.task_id && ctx.snap.owner_epoch != current.owner_epoch {
+        crate::KernelRuntime::validate_turn_ownership(&current, ctx.snap, ctx.holder)
             .map_err(|e| e.to_string())?;
     }
     let target_snap = &current;
@@ -231,7 +227,6 @@ impl crate::KernelRuntime {
     ) -> Result<(), String> {
         let tid = &snap.task_id;
         self.commit_turn_transition(tid, |journal| {
-            Self::require_admitted_snapshot(journal, snap)?;
             ha_operators::task_ops::task_close_at_snapshot_op(
                 journal, snap, actor, &[], outcome, Some(summary), snap.delivery_outcome,
             )
@@ -287,7 +282,6 @@ fn close_task(
         .filter(|s| !s.is_empty())
         .unwrap_or(raw_summary);
     let closed = ctx.rt.store.with_task_journal(tid, |journal| {
-        crate::KernelRuntime::require_admitted_snapshot(journal, target_snap)?;
         let checkpoint = crate::KernelRuntime::commit_terminal_summary_with_detail(
             journal,
             target_snap,
@@ -725,8 +719,6 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             }));
         }
     }
-    // Use the same lock order as queue/start admission. A checkpoint may
-    // release the lease, so carry this locked epoch into any following CAS.
     let mut st = ctx.rt.write_state();
     let committed = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
         let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap, ctx.holder)

@@ -735,7 +735,6 @@ async fn sample_05_and_07_parallel_workers_keep_write_scope_advisory_and_handoff
         "completed Worker handoff must transition out of active status, got {:?}",
         w1_after.status
     );
-    assert!(w1_after.active_lease.is_none(), "w1 active lease must be released");
     assert_eq!(
         w1_after.checkpoint.as_ref().map(|c| c.summary.as_str()),
         Some("已完成 crates/mod_a 无锁重构并通过单测")
@@ -2052,9 +2051,12 @@ async fn remediation_3_same_collab_event_redelivered_across_long_window_and_rest
     // A running target takes the steer branch. Redelivery after the first steer
     // changes its state must still resolve to the same durable event.
     let journal = rt2.store.journal_path(&imp_tid);
-    rt2.store.append(&journal, "task.started", BTreeMap::new()).unwrap();
-    let running = rt2.commit_task_state_and_broadcast(&imp_tid, "task.started", json!({})).unwrap();
-    assert_eq!(running.status, TaskStatus::Running);
+    rt2.store.append(&journal, "task.waiting", BTreeMap::from([
+        ("askedBy".into(), json!(explicit_key)),
+        ("question".into(), json!("awaiting steer")),
+    ])).unwrap();
+    let waiting = rt2.commit_task_state_and_broadcast(&imp_tid, "task.updated", json!({})).unwrap();
+    assert_eq!(waiting.status, TaskStatus::Waiting);
     for call in ["steer-first", "steer-retry"] {
         let reply = rt2.handle_kernel_tool(&exp_tid, &exp_snap2, &explicit_key, &ToolCall {
             call_id: call.into(),

@@ -59,8 +59,6 @@ async fn scheduled_child_return_wakes_once_without_dag_inbox_duplicate() {
     let inputs = rt.store.replay(&rt.store.journal_path(&parent.task_id)).into_iter()
         .filter(|event| event.kind == "task.input").collect::<Vec<_>>();
     assert_eq!(inputs.len(), 1, "one child delivery must create one parent input");
-    assert!(rt.get_task(&child.task_id).unwrap().snapshot.active_lease.is_none(),
-        "the child must release its runtime slot before the parent consumes the returned delivery");
     let returned_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
     assert_eq!(inputs[0].data.get("deliveryEventId").and_then(Value::as_str),
         Some(returned_child.checkpoint.as_ref().unwrap().checkpoint_id.as_str()));
@@ -149,7 +147,6 @@ async fn automatic_successor_consumes_intermediate_result_without_manager_wake()
         worker_snapshot.checkpoint.as_ref().map(|checkpoint| checkpoint.checkpoint_id.as_str()),
         "the intermediate checkpoint must not wake the Manager"
     );
-    assert!(rt.get_task(&worker.task_id).unwrap().snapshot.active_lease.is_none());
 }
 
 // The live trace showed a parent reporting success while its Worker was still
@@ -194,7 +191,6 @@ async fn delegated_turn_end_keeps_parent_live_until_worker_returns() {
     assert_eq!(waiting.status, ha_types::TaskStatus::Waiting,
         "delegated standby must not become a successful task or emit a completion notification");
     assert_eq!(waiting.current_owner.as_deref(), Some(implicit.as_str()));
-    assert!(waiting.active_lease.is_none());
     assert!(waiting.pending_approval.is_none());
     assert_ne!(waiting.stage, Some(ha_types::TaskStage::Closed));
     drop(rt);
@@ -283,7 +279,6 @@ async fn stopped_delegated_standby_rejects_late_delivery(cancel_session: bool) {
         assert_eq!(stopped.status, ha_types::TaskStatus::Stopped);
         assert_eq!(stopped.stage, Some(ha_types::TaskStage::Closed),
             "stop must persist the authoritative Stop transition, not only a stopped turn");
-        assert!(stopped.active_lease.is_none());
         assert_eq!(stopped.checkpoint.as_ref().unwrap().outcome, "stopped");
         assert!(stopped.checkpoint.as_ref().unwrap().summary.contains("standby"));
         let inspected = rt.handle_kernel_tool(id, &stopped, &implicit, &ToolCall {

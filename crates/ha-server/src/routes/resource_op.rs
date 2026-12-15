@@ -1702,7 +1702,6 @@ mod tests {
         let stopped_proj = rt.get_task(&live_task.task_id).unwrap();
         assert_eq!(stopped_proj.snapshot.status, ha_types::TaskStatus::Stopped);
         assert!(stopped_proj.snapshot.checkpoint.is_some(), "Scenario 15: stop must commit checkpoint");
-        assert!(stopped_proj.snapshot.active_lease.is_none(), "Scenario 15: stop must release lease");
 
         let (st_res_refused, _) = decode_resp(
             post_resource_op(

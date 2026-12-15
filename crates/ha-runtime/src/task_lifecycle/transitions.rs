@@ -48,7 +48,6 @@ impl KernelRuntime {
         ) {
             snap.status = plan.next_status;
         }
-        snap.active_lease = None;
     }
 
     /// Appends `task.queued`, refreshes snapshot in RAM, and pushes `task_id` into `st.queue`
@@ -1052,12 +1051,16 @@ impl KernelRuntime {
         task_id: &str,
         actor: &str,
     ) -> Result<ProjectedTask, KernelError> {
-        let snap = self
-            .read_state()
-            .tasks
-            .get(task_id)
-            .cloned()
-            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        let snap = {
+            let st = self.read_state();
+            let mut s = st
+                .tasks
+                .get(task_id)
+                .cloned()
+                .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+            s.status = Self::effective_task_status_in_state(&st, &s);
+            s
+        };
         let plan = ha_operators::fsm::evaluate_task_transition(
             &snap,
             ha_operators::fsm::TaskOp::Reopen,

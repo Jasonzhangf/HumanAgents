@@ -58,7 +58,6 @@ impl KernelRuntime {
         )).transpose();
         let outcome = if admission.is_ok() { "succeeded" } else { "failed" };
         let result = self.store.with_task_journal(id, |journal| {
-            Self::require_admitted_snapshot(journal, &authorized)?;
             commit_checkpoint(journal, id, CommitCheckpointInput {
                 outcome: outcome.into(),
                 summary: summary.clone(),

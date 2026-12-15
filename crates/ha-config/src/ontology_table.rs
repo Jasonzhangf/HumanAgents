@@ -133,7 +133,7 @@ pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("Bug", "bugId", "~/.humanagent/bugs.jsonl", "ProjectedBug, Board, API /api/bugs (invalidate on bug.*)", "crates/ha-runtime/src/bugs.rs", true),
     obj("Ticket", "ticketId", "~/.humanagent/tickets.jsonl", "AgentState.tickets, Board (invalidate on ticket.*)", "crates/ha-runtime/src/tickets.rs", true),
     obj("Task", "taskId", "~/.humanagent/tasks/<id>/journal.jsonl", "RuntimeState.tasks, st.queue, st.active, tasks_version (invalidate on task.*)", "crates/ha-runtime/src/task_lifecycle", true),
-    obj("Turn", "turnId", "~/.humanagent/tasks/<id>/trace.jsonl & live-turn-context.json", "LiveTurnContext, agy-session.json, active_lease (finalize_turn releases st.active)", "crates/ha-runtime/src/turn_loop", true),
+    obj("Turn", "turnId", "~/.humanagent/tasks/<id>/trace.jsonl & live-turn-context.json", "LiveTurnContext, agy-session.json (finalize_turn releases st.active)", "crates/ha-runtime/src/turn_loop", true),
     obj("ReviewReceipt", "receiptId", "~/.humanagent/tasks/<id>/journal.jsonl & ~/.humanagent/reviews/*.md", "TaskSnapshot.review_receipts, TicketRecord.review_receipts", "crates/ha-runtime/src/review_gate.rs", false),
     obj("Approval", "approvalId", "task journal pendingApproval", "/api/approvals/inbox, TaskSnapshot.pending_approval", "crates/ha-runtime/src/escalation", true),
     obj("InboxItem", "itemId", "~/.humanagent/agent-inbox.json", "RuntimeState.agent_inbox (invalidate on inbox.*)", "crates/ha-runtime/src/inbox.rs", true),

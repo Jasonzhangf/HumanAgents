@@ -281,7 +281,7 @@ pub struct TaskTransitionPlan {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AutomaticWake {
     Pending { shared: bool, unread: bool },
-    Boot { linked: bool, has_lease: bool },
+    Boot,
 }
 
 type TaskEdge = TransitionRule<TaskLifecycleState, TaskOp>;
@@ -298,7 +298,7 @@ const fn wake_rule(from: TaskLifecycleState, accepts: fn(AutomaticWake) -> bool,
 }
 
 const PENDING: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Pending { .. });
-const BOOT: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Boot { .. });
+const BOOT: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Boot);
 
 // @table:decisions module=task-lifecycle object=AutomaticWake
 const AUTOMATIC_WAKE: &[WakeRule] = &[
@@ -314,10 +314,7 @@ const AUTOMATIC_WAKE: &[WakeRule] = &[
         op: TaskOp::Reopen,
         transitions: &[TransitionRule::new(TaskLifecycleState::ClosedSucceeded, TaskOp::Reopen, TaskLifecycleState::Queued)],
     },
-    wake_rule(TaskLifecycleState::Created, |w| matches!(w, AutomaticWake::Boot { has_lease: true, .. }), TaskOp::Enqueue),
-    wake_rule(TaskLifecycleState::Queued, BOOT, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Running, BOOT, TaskOp::Enqueue),
-    wake_rule(TaskLifecycleState::Stopped, |w| matches!(w, AutomaticWake::Boot { linked: true, .. }), TaskOp::Enqueue),
 ];
 
 pub(super) fn automatic_wake_plan(
@@ -660,7 +657,7 @@ pub fn effective_runtime_slot(snap: &TaskSnapshot) -> &str {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LeaseAuthorization<'a> {
+pub struct ExecutionHolderAuthority<'a> {
     pub holder: &'a str,
     pub holder_role: ConsoleAgentRole,
     pub profile: super::approval_policy_op::RoleProfileId,
@@ -673,18 +670,16 @@ pub enum StartFailure {
     Admission,
     Authority,
     Spin,
-    Lease,
     Started,
     Requeue,
 }
 
 // @table:decisions module=task-lifecycle object=StartFailure
 const START_FAILURES: &[(StartFailure, &str, bool)] = &[
-    (StartFailure::Conflict, "runtime.lease_conflict", false),
+    (StartFailure::Conflict, "runtime.start_conflict", false),
     (StartFailure::Admission, "runtime.start_denied", false),
-    (StartFailure::Authority, "runtime.lease_write_authority_denied", true),
+    (StartFailure::Authority, "runtime.write_authority_denied", true),
     (StartFailure::Spin, "runtime.anti_spin_breaker", true),
-    (StartFailure::Lease, "runtime.lease_commit_failed", false),
     (StartFailure::Started, "runtime.start_commit_failed", false),
     (StartFailure::Requeue, "runtime.requeue_failed", false),
 ];
@@ -697,14 +692,14 @@ impl StartFailure {
     }
 }
 
-const LEASE_WRITE: &[(bool, bool, Result<(), super::error_catalog::AgentErrorCode>)] = &[
+const WRITE_SCOPE_AUTHORITY: &[(bool, bool, Result<(), super::error_catalog::AgentErrorCode>)] = &[
     (false, false, Ok(())),
     (false, true, Ok(())),
     (true, false, Err(super::error_catalog::AgentErrorCode::WriteScopeLeaseDenied)),
     (true, true, Ok(())),
 ];
 
-pub fn validate_lease_write_authority(
+pub fn validate_write_scope_authority(
     holder: &str,
     subagent_role: Option<SubagentRole>,
     is_design_agent: bool,
@@ -719,28 +714,28 @@ pub fn validate_lease_write_authority(
         has_write_scope,
     );
     let rule = super::approval_policy_op::lookup_role_scope_and_tool(profile);
-    select(LEASE_WRITE, |row| row.0 == has_write_scope && row.1 == rule.can_hold_write_scope_lease)
-        .ok_or("missing or ambiguous lease authority policy")?
+    select(WRITE_SCOPE_AUTHORITY, |row| row.0 == has_write_scope && row.1 == rule.can_hold_write_scope_lease)
+        .ok_or("missing or ambiguous write authority policy")?
         .2.map_err(|code| super::error_catalog::format_agent_error(
             code,
             &format!(
-                "[租约写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 不具备写域（writeScope={write_scope:?}）的写权限，拒绝授予执行租约。"
+                "[写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 不具备写域（writeScope={write_scope:?}）的写权限，拒绝启动执行。"
             ),
         ))?;
     Ok((holder_role, profile))
 }
 
-pub fn resolve_and_validate_execution_lease<'a>(
+pub fn resolve_execution_holder_authority<'a>(
     snap: &'a TaskSnapshot,
-) -> Result<LeaseAuthorization<'a>, String> {
+) -> Result<ExecutionHolderAuthority<'a>, String> {
     let holder = effective_execution_holder(snap);
-    let (holder_role, profile) = validate_lease_write_authority(
+    let (holder_role, profile) = validate_write_scope_authority(
         holder,
         snap.subagent_role,
         snap.is_design_member(),
         &snap.write_scope,
     )?;
-    Ok(LeaseAuthorization {
+    Ok(ExecutionHolderAuthority {
         holder,
         holder_role,
         profile,
@@ -1388,12 +1383,12 @@ mod tests {
     }
 
     #[test]
-    fn execution_lease_uses_agent_key_and_enforces_write_domain_authority_table() {
+    fn execution_holder_uses_agent_key_and_enforces_write_domain_authority_table() {
         let mut s = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
         s.agent_key = Some("proj-a:implicit".into());
         s.current_owner = Some("proj-a:explicit".into());
         s.write_scope = vec!["src/lib.rs".into()];
-        let auth = resolve_and_validate_execution_lease(&s).unwrap();
+        let auth = resolve_execution_holder_authority(&s).unwrap();
         assert_eq!(auth.holder, "proj-a:implicit");
         assert_eq!(auth.holder_role, ConsoleAgentRole::Implicit);
         assert!(auth.requires_write_domain);
@@ -1402,7 +1397,7 @@ mod tests {
         worker.agent_key = Some("proj-a:implicit".into());
         worker.subagent_role = Some(SubagentRole::Worker);
         worker.write_scope = vec!["crates/ha-runtime/src/lib.rs".into()];
-        assert!(resolve_and_validate_execution_lease(&worker).is_ok());
+        assert!(resolve_execution_holder_authority(&worker).is_ok());
 
         for (agent_key, sub_role) in [
             ("proj-a:explicit", None),
@@ -1418,8 +1413,8 @@ mod tests {
             denied.current_owner = Some(agent_key.into());
             denied.subagent_role = sub_role;
             denied.write_scope = vec!["src/main.rs".into()];
-            let err = resolve_and_validate_execution_lease(&denied).unwrap_err();
-            assert!(err.contains("租约写域一致性拒绝"), "unexpected error: {err}");
+            let err = resolve_execution_holder_authority(&denied).unwrap_err();
+            assert!(err.contains("写域一致性拒绝"), "unexpected error: {err}");
         }
     }
 

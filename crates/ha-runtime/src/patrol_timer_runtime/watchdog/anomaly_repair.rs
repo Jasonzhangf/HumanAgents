@@ -291,12 +291,23 @@ impl KernelRuntime {
                     .map(|k| format!("{}:{:?}:{}", k.task_id, k.status, k.owner_epoch))
                     .collect::<Vec<_>>()
                     .join("|");
+                let all_deliveries_already_consumed = !kids.is_empty()
+                    && kids.iter().all(|k| {
+                        k.checkpoint.as_ref().is_some_and(|c| {
+                            !c.checkpoint_id.is_empty()
+                                && parent
+                                    .consumed_delivery_ids
+                                    .iter()
+                                    .any(|id| id == &c.checkpoint_id)
+                        })
+                    });
                 let action = evaluate_child_wave_settlement(ChildWaveSettlementFacts {
                     parent_eligible,
                     all_children_settled,
                     within_freshness_window,
                     wave_already_woken: st.patrol_woken_parents.get(&pid).map(String::as_str)
-                        == Some(sig.as_str()),
+                        == Some(sig.as_str())
+                        || all_deliveries_already_consumed,
                     parent_in_active: st.active.contains(&pid),
                     parent_in_queue: st.queue.iter().any(|q| q == &pid),
                 });

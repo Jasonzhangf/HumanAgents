@@ -13,7 +13,7 @@ source_paths:
 | Bug | bugId | ~/.humanagent/bugs.jsonl | ProjectedBug, Board, API /api/bugs (invalidate on bug.*) | crates/ha-runtime/src/bugs.rs | yes |
 | Ticket | ticketId | ~/.humanagent/tickets.jsonl | AgentState.tickets, Board (invalidate on ticket.*) | crates/ha-runtime/src/tickets.rs | yes |
 | Task | taskId | ~/.humanagent/tasks/<id>/journal.jsonl | RuntimeState.tasks, st.queue, st.active, tasks_version (invalidate on task.*) | crates/ha-runtime/src/task_lifecycle | yes |
-| Turn | turnId | ~/.humanagent/tasks/<id>/trace.jsonl & live-turn-context.json | LiveTurnContext, agy-session.json, active_lease (finalize_turn releases st.active) | crates/ha-runtime/src/turn_loop | yes |
+| Turn | turnId | ~/.humanagent/tasks/<id>/trace.jsonl & live-turn-context.json | LiveTurnContext, agy-session.json (finalize_turn releases st.active) | crates/ha-runtime/src/turn_loop | yes |
 | ReviewReceipt | receiptId | ~/.humanagent/tasks/<id>/journal.jsonl & ~/.humanagent/reviews/*.md | TaskSnapshot.review_receipts, TicketRecord.review_receipts | crates/ha-runtime/src/review_gate.rs | no |
 | Approval | approvalId | task journal pendingApproval | /api/approvals/inbox, TaskSnapshot.pending_approval | crates/ha-runtime/src/escalation | yes |
 | InboxItem | itemId | ~/.humanagent/agent-inbox.json | RuntimeState.agent_inbox (invalidate on inbox.*) | crates/ha-runtime/src/inbox.rs | yes |

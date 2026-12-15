@@ -170,16 +170,6 @@ pub struct TaskParticipant {
     pub joined_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskLease {
-    pub run_id: String,
-    pub holder: String,
-    pub pid: u32,
-    pub acquired_at: String,
-    pub turn_count_at_start: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompressedCheckpoint {
@@ -572,8 +562,6 @@ pub struct TaskSnapshot {
     pub stage: Option<TaskStage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_checkpoint_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_lease: Option<TaskLease>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub participants: Vec<TaskParticipant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

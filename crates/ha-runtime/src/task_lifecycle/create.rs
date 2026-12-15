@@ -664,7 +664,7 @@ impl KernelRuntime {
                             let is_design =
                                 effective_category == ha_types::TaskCategory::DesignMember
                                     || ha_types::is_design_agent_key(eff_holder);
-                            if let Err(msg) = ha_operators::fsm::validate_lease_write_authority(
+                            if let Err(msg) = ha_operators::fsm::validate_write_scope_authority(
                                 eff_holder,
                                 inp.subagent_role,
                                 is_design,

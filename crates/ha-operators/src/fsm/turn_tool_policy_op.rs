@@ -135,11 +135,9 @@ impl ToolJournalFailure {
     }
 }
 
-/// The caller has already fenced the turn's epoch and holder. A checkpoint
-/// or a wait can release the lease without changing the epoch.
+/// Checks whether a tool-calling turn is still in the active `Running` FSM state.
 pub fn tool_turn_still_running(current: &ha_types::TaskSnapshot) -> bool {
     super::classify_task_lifecycle_state(current) == super::TaskLifecycleState::Running
-        && current.active_lease.is_some()
 }
 
 /// Resolves model-visible `ToolDefinition`s directly from `OPERATION_CONTRACT_TABLE`.

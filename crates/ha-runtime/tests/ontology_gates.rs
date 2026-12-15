@@ -3179,15 +3179,13 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
         )
         .unwrap();
 
-    // 1. Strict Inference-Only Busy Law: ANY agent NOT actively reasoning (no active_lease /
-    //    not in `st.active`) MUST show Idle (0 reasoning), even if it delegated a child task
-    //    or holds a Waiting ticket.
+    // 1. Strict Inference-Only Busy Law: ANY agent NOT actively reasoning (`active_task_ids`
+    //    empty, or status != Running) MUST show Idle (0 reasoning), even if it delegated a child
+    //    task or holds a Waiting ticket.
     let mut p_snap = parent.snapshot.clone();
-    p_snap.status = ha_types::TaskStatus::Running;
-    p_snap.active_lease = None;
+    p_snap.status = ha_types::TaskStatus::Waiting;
     let mut c_snap = child.snapshot.clone();
     c_snap.status = ha_types::TaskStatus::Waiting;
-    c_snap.active_lease = None;
     let known_projects: std::collections::HashSet<String> = [proj_id.clone()].into_iter().collect();
     let known_agents: std::collections::HashSet<String> =
         [explicit_key.clone(), implicit_key.clone()].into_iter().collect();
@@ -3200,15 +3198,9 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
     assert_eq!(summary.agent_reasoning_counts.get(&implicit_key).copied().unwrap_or(0), 0, "implicit Waiting without active inference must be Idle");
     assert_eq!(summary.agent_live_counts.get(&explicit_key).copied().unwrap_or(0), 0);
 
-    // 1b. When Explicit parent IS actively reasoning (active_lease is Some), it shows Busy (1 reasoning)
+    // 1b. When Explicit parent IS actively reasoning (`status == TaskStatus::Running`), it shows Busy (1 reasoning)
     let mut p_reasoning = p_snap.clone();
-    p_reasoning.active_lease = Some(ha_types::TaskLease {
-        run_id: "run-1".into(),
-        holder: explicit_key.clone(),
-        pid: 1234,
-        acquired_at: "2026-12-04T00:00:00Z".into(),
-        turn_count_at_start: 1,
-    });
+    p_reasoning.status = ha_types::TaskStatus::Running;
     let summary_reasoning = ha_operators::status_projection_op::project_registry_status(
         &[p_reasoning, c_snap],
         &known_projects,
@@ -4296,10 +4288,6 @@ async fn gate_acp_external_reject_terminates_task_not_resumes() {
         assert!(
             res.task.snapshot.pending_approval.is_none(),
             "channel {channel:?} actor {actor}: the approval must be resolved, not left pending for a retry"
-        );
-        assert!(
-            res.task.snapshot.active_lease.is_none(),
-            "channel {channel:?} actor {actor}: a terminated task must release its lease"
         );
 
         let journal = std::fs::read_to_string(rt.store.journal_path(&tid)).unwrap_or_default();

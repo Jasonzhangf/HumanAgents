@@ -2539,12 +2539,12 @@ mod tests {
             !rt_restarted.get_startup_inference_gate().paused,
             "single restart must not trigger storm gate"
         );
-        // Under Ticket-Holder Conservation Law, Phase-A Open tickets held by Explicit wake
-        // Explicit cleanly on boot (merged into a single wakeup), while Phase-B InProgress
-        // tickets recover their exact original Implicit tasks in-place without duplicating tickets.
+        // Under running-only boot continuation, un-dispatched Phase-A Open tickets must NOT wake
+        // Explicit when no Explicit task was running before restart, while Phase-B Running tasks
+        // recover in-place without duplicating tickets.
         assert!(
-            rt_restarted.is_project_explicit_session_live(&proj_id),
-            "boot recovery must wake active ticket holder (Explicit) for Phase-A Open tickets"
+            !rt_restarted.is_project_explicit_session_live(&proj_id),
+            "boot recovery must NOT wake Explicit for un-dispatched Phase-A Open tickets when no Explicit task was running before restart"
         );
 
         let tickets = rt_restarted.list_structured_tickets(Some(&proj_id));

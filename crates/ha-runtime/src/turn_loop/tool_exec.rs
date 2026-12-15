@@ -552,8 +552,6 @@ impl KernelRuntime {
                         .unwrap_or(task_id)
                         == task_id;
                     if ha_config::should_tool_end_turn(&call.name, target_is_self) {
-                        // A handoff can commit before publication of its receipt fails.
-                        // Only a rejection with a live original lease may continue.
                         turn_ended = kernel_tr.ok || !self.turn_return_snapshot(task_id, snap, holder)
                             .is_ok_and(|current| tool_turn_still_running(&current));
                     }
@@ -801,7 +799,7 @@ mod tests {
         })
     }
 
-    async fn lost_receipt(name: &str, replace_lease: bool) {
+    async fn lost_receipt(name: &str) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         struct Root(PathBuf);
         impl Drop for Root {
@@ -852,7 +850,7 @@ mod tests {
         let mut events = rt.subscribe_events();
         FAIL_RESULT.set(Some(path.clone()));
         rt.enqueue(id).unwrap();
-        let replacement = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
             let (socket, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(socket);
             let mut size = None;
@@ -865,14 +863,6 @@ mod tests {
                 }
             }
             stream.read_exact(&mut vec![0; size.unwrap()]).await.unwrap();
-            // A second execution by the same holder is still a different lease.
-            let replacement = replace_lease.then(|| {
-                let started = rt.store.rebuild_task_snapshot(id).unwrap();
-                assert!(started.active_lease.is_some());
-                ha_operators::task_ops::task_acquire_lease_op(
-                    &rt.store, id, &owner, started.owner_epoch, true,
-                ).unwrap()
-            });
             let call = |id: &str, tool: &str, args: Value| json!({
                 "type":"function_call","call_id":id,"name":tool,"arguments":args.to_string()
             });
@@ -898,7 +888,6 @@ mod tests {
                 }
                 if anomaly && event["kind"] == "task.updated" { break; }
             }
-            replacement
         }).await.unwrap();
         let entries = rt.store.replay(&path);
         assert_eq!(entries.iter().filter(|e| e.kind == "tool.call").count(), 1);
@@ -906,14 +895,6 @@ mod tests {
         assert!(!entries.iter().any(|e| e.kind == "tool.result"));
         assert!(!marker.exists());
         let snap = rt.store.rebuild_task_snapshot(id).unwrap();
-        if let Some(replacement) = replacement {
-            assert_eq!(snap.owner_epoch, replacement.owner_epoch);
-            assert_eq!(snap.active_lease, replacement.active_lease);
-            assert_eq!(snap.status, TaskStatus::Running);
-            assert!(!entries.iter().any(|e| e.kind == "task.failed"));
-            return;
-        }
-        assert!(snap.active_lease.is_none());
         if name == "read_file" {
             assert_eq!(snap.status, TaskStatus::Failed);
             assert_eq!(snap.error.unwrap().code, "tool.result.write_failed");
@@ -941,23 +922,19 @@ mod tests {
 
     #[tokio::test]
     async fn lost_receipt_after_handoff() {
-        lost_receipt("task.handoff", false).await;
+        lost_receipt("task.handoff").await;
     }
     #[tokio::test]
     async fn lost_receipt_after_return() {
-        lost_receipt("turn.end", false).await;
+        lost_receipt("turn.end").await;
     }
     #[tokio::test]
     async fn lost_receipt_after_close() {
-        lost_receipt("task.close", false).await;
+        lost_receipt("task.close").await;
     }
     #[tokio::test]
-    async fn lost_receipt_with_live_lease() {
-        lost_receipt("read_file", false).await;
-    }
-    #[tokio::test]
-    async fn lost_receipt_with_replacement_lease() {
-        lost_receipt("read_file", true).await;
+    async fn lost_receipt_with_failed_tool_journal() {
+        lost_receipt("read_file").await;
     }
 
     #[test]

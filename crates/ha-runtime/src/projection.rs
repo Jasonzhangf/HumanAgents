@@ -331,10 +331,8 @@ impl KernelRuntime {
                             .unwrap_or(true)
                     {
                         effective.current_owner = effective
-                            .active_lease
-                            .as_ref()
-                            .map(|l| l.holder.clone())
-                            .or_else(|| effective.agent_key.clone())
+                            .agent_key
+                            .clone()
                             .or_else(|| effective.creator_id.clone())
                             .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
                     }

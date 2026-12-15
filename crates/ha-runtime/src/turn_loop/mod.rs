@@ -7,7 +7,7 @@ use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
 use ha_operators::retry_op::{run_with_retry_budget, RetryBudget, RetryError};
 use ha_operators::fsm::task_fsm_op::StartFailure;
-use ha_operators::fsm::{evaluate_task_transition, resolve_and_validate_execution_lease, TaskOp, TaskOpContext};
+use ha_operators::fsm::{evaluate_task_transition, resolve_execution_holder_authority, TaskOp, TaskOpContext};
 use ha_operators::task_ops::{task_start_op, task_close_op};
 use ha_operators::tool_ops::{
     parse_shell_tool_call, run_tool_operator, ToolContext,
@@ -65,7 +65,7 @@ impl KernelRuntime {
         let mut history = st.recent_turn_starts.get(id).cloned().unwrap_or_default();
         let live = self.config.provider_mode != "fake";
         let result = self.store.with_task_journal(id, |journal| {
-            let mut current = journal.rebuild_task_snapshot(id)
+            let current = journal.rebuild_task_snapshot(id)
                 .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
             if current.owner_epoch != epoch {
                 return Err((StartFailure::Conflict, KernelError::CasConflict {
@@ -89,7 +89,7 @@ impl KernelRuntime {
             };
             let plan = evaluate_task_transition(&current, TaskOp::StartExecution, &ctx)
                 .map_err(|reason| (StartFailure::Admission, KernelError::Invalid(reason)))?;
-            let holder = resolve_and_validate_execution_lease(&current)
+            let holder = resolve_execution_holder_authority(&current)
                 .map_err(|reason| (StartFailure::Authority, KernelError::Invalid(reason)))?
                 .holder.to_owned();
             if *abort.borrow() {
@@ -97,18 +97,18 @@ impl KernelRuntime {
             }
             // Design additional paths are scoped to the in-memory task. The
             // stream clock consumes the pre-start ordinal, the cache the receipt.
-            current.approved_extra_paths.clone_from(&cached.approved_extra_paths);
-            let started = task_start_op(journal, &current, &holder, &plan)?;
-            Ok(Some((current, holder, started)))
-        }).map_err(|err| (StartFailure::Lease, err))?;
+            let mut started = task_start_op(journal, &current, &holder, &plan)?;
+            started.approved_extra_paths.clone_from(&cached.approved_extra_paths);
+            Ok(Some((holder, started)))
+        }).map_err(|err| (StartFailure::Started, err))?;
         match result {
-            Ok(Some((current, holder, started))) => {
-                st.tasks.insert(id.into(), started);
+            Ok(Some((holder, started))) => {
+                st.tasks.insert(id.into(), started.clone());
                 if live {
                     st.recent_turn_starts.insert(id.into(), history);
                 }
                 self.broadcast_update("task.started", json!({ "taskId": id }));
-                Ok(Some((current, holder)))
+                Ok(Some((started, holder)))
             }
             Ok(None) => Ok(None),
             Err((failure, err)) => {
@@ -386,78 +386,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_lease_epoch_does_not_persist_start_or_run_fake_turn() {
-        use crate::{CreateTrustLevel, KernelRuntime};
-        use ha_config::{resolve_kernel_config, ConfigOverrides};
-        use ha_operators::task_ops::{task_acquire_lease_op, TaskCreateInput};
-
-        struct TestDataDir(PathBuf);
-        impl Drop for TestDataDir {
-            fn drop(&mut self) {
-                std::fs::remove_dir_all(&self.0).unwrap();
-            }
-        }
-
-        let data_dir = TestDataDir(std::env::temp_dir().join(format!(
-            "ha-lease-conflict-{}",
-            uuid::Uuid::new_v4().simple()
-        )));
-        let rt = KernelRuntime::new(
-            resolve_kernel_config(Some(ConfigOverrides {
-                data_root: Some(data_dir.0.clone()),
-                provider: Some("fake".into()),
-                ..Default::default()
-            })),
-            false,
-        );
-        let created = rt
-            .create_task(
-                TaskCreateInput {
-                    title: "stale lease must not start".into(),
-                    directive: "must not execute after a lease conflict".into(),
-                    project_id: Some("p-lease".into()),
-                    agent_key: Some("p-lease:implicit".into()),
-                    ..Default::default()
-                },
-                false,
-                CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot;
-        rt.enqueue_without_drain(&created.task_id).unwrap();
-        let queued = rt.get_task(&created.task_id).unwrap().snapshot;
-        task_acquire_lease_op(
-            &rt.store,
-            &created.task_id,
-            "p-lease:implicit",
-            queued.owner_epoch,
-            false,
-        )
-        .unwrap();
-
-        let (_guard, reservation_epoch, abort_rx) = rt
-            .reserve_direct_turn(&created.task_id)
-            .expect("the current scheduler reservation must be present before admission");
-        rt.write_state()
-            .queue
-            .retain(|queued| queued != &created.task_id);
-        assert_eq!(reservation_epoch, queued.owner_epoch);
-        rt.run_task_with_abort(&created.task_id, reservation_epoch, abort_rx).await;
-        drop(_guard);
-
-        let journal = rt.store.replay(&rt.store.journal_path(&created.task_id));
-        assert_eq!(journal.iter().filter(|e| e.kind == "task.lease_acquired").count(), 1);
-        assert!(!journal.iter().any(|e| e.kind == "task.started"));
-        assert!(!journal.iter().any(|e| e.kind == "model.text" || e.kind == "checkpoint"));
-        assert_eq!(
-            rt.get_task(&created.task_id).unwrap().snapshot.owner_epoch,
-            queued.owner_epoch + 1,
-            "the already-persisted lease remains the current recovery fact"
-        );
-    }
-
-    #[tokio::test]
-    async fn lease_journal_write_failure_releases_reservation_and_surfaces_recovery_fact() {
+    async fn start_journal_write_failure_releases_reservation_and_surfaces_recovery_fact() {
         use crate::{CreateTrustLevel, KernelRuntime};
         use ha_config::{resolve_kernel_config, ConfigOverrides};
         use ha_operators::task_ops::TaskCreateInput;
@@ -533,7 +462,7 @@ mod tests {
         let mut saw_started_broadcast = false;
         while let Ok(event) = events.try_recv() {
             saw_start_failure |= event["kind"] == "task.state_anomaly"
-                && event["data"]["reason"] == "runtime.lease_commit_failed";
+                && event["data"]["reason"] == "runtime.start_commit_failed";
             saw_started_broadcast |= event["kind"] == "task.started";
         }
         assert!(saw_start_failure, "startup persistence failure must be visible to observers");

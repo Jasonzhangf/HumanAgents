@@ -213,8 +213,8 @@ pub use table_engine::{
 pub use task_fsm_op::{
     classify_task_lifecycle_state, effective_execution_holder, effective_runtime_slot,
     enabled_task_operations, evaluate_task_stage_update, evaluate_task_transition,
-    is_task_op_enabled, resolve_and_validate_execution_lease, validate_lease_write_authority,
-    LeaseAuthorization, TaskLifecycleState, TaskOp, TaskOpContext, TaskTransitionPlan,
+    is_task_op_enabled, resolve_execution_holder_authority, validate_write_scope_authority,
+    ExecutionHolderAuthority, TaskLifecycleState, TaskOp, TaskOpContext, TaskTransitionPlan,
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,

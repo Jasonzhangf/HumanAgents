@@ -1,5 +1,5 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
-use ha_operators::task_ops::{task_acquire_lease_op, task_handoff_op, TaskCreateInput};
+use ha_operators::task_ops::{task_handoff_op, TaskCreateInput};
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{TaskKind, TaskSnapshot, TaskStage, ToolCall, DEFAULT_CEO_AGENT_KEY};
 use serde_json::{json, Value};
@@ -402,38 +402,6 @@ async fn reviewer_losing_handoff_cas_cannot_publish_a_verdict() {
 }
 
 #[tokio::test]
-async fn released_wait_cannot_rewrite_the_same_turn() {
-    let root = Root::new();
-    let rt = root.runtime(None);
-    let owner = "test:implicit";
-    let task = create(&rt, owner, TaskCreateInput {
-        creator_id: Some(DEFAULT_CEO_AGENT_KEY.into()), ..Default::default()
-    });
-    let id = &task.task_id;
-    create(&rt, "child:implicit", TaskCreateInput {
-        parent_task_id: Some(id.clone()), creator_id: Some(owner.into()), ..Default::default()
-    });
-    let path = rt.store.journal_path(id);
-    task_acquire_lease_op(&rt.store, id, owner, task.owner_epoch, false).unwrap();
-    rt.store.append(&path, "task.started", [("holder".into(), json!(owner))].into()).unwrap();
-    let leased = rt.store.rebuild_task_snapshot(id).unwrap();
-    assert!(leased.active_lease.is_some());
-    let end = |result: &str| ToolCall {
-        call_id: result.into(), name: "turn.end".into(),
-        arguments: [("summary".into(), json!("waiting")), ("deliveryOutcome".into(), json!(result))].into(),
-    };
-    let first = rt.handle_kernel_tool(id, &leased, owner, &end("handed_off"), &[]).await.unwrap();
-    assert!(first.ok, "{}", first.output);
-    let released = rt.store.rebuild_task_snapshot(id).unwrap();
-    assert_eq!(released.owner_epoch, leased.owner_epoch);
-    assert!(released.active_lease.is_none());
-    let before = fs::read(&path).unwrap();
-    let retry = rt.handle_kernel_tool(id, &leased, owner, &end("verified_delivered"), &[]).await.unwrap();
-    assert!(!retry.ok, "{}", retry.output);
-    assert_eq!(fs::read(path).unwrap(), before);
-}
-
-#[tokio::test]
 async fn approved_version_cannot_cover_new_self_edits() {
     let root = Root::new();
     let rt = root.runtime(None);
@@ -456,67 +424,7 @@ async fn approved_version_cannot_cover_new_self_edits() {
 }
 
 #[tokio::test]
-async fn stale_self_close() {
-    stale_effect("design:closure:member", false, false).await;
-}
-
-#[tokio::test]
-async fn stale_rollback() {
-    stale_effect("test:implicit", true, false).await;
-}
-
-#[tokio::test]
-async fn stale_wait() {
-    stale_effect("test:implicit", false, true).await;
-}
-
-#[tokio::test]
-async fn stale_idle() {
-    stale_effect("test:explicit", false, false).await;
-}
-
-async fn stale_effect(owner: &str, rollback: bool, waiting: bool) {
-    let root = Root::new();
-    let rt = root.runtime(None);
-    let task = create(&rt, owner, TaskCreateInput {
-        creator_id: Some(DEFAULT_CEO_AGENT_KEY.into()),
-        ..Default::default()
-    });
-    let id = &task.task_id;
-    if waiting {
-        create(&rt, "child:implicit", TaskCreateInput {
-            parent_task_id: Some(id.clone()),
-            creator_id: Some(owner.into()),
-            ..Default::default()
-        });
-    }
-    let old = task_acquire_lease_op(&rt.store, id, owner, task.owner_epoch, false).unwrap();
-    let next = task_acquire_lease_op(&rt.store, id, owner, old.owner_epoch, true).unwrap();
-    let path = rt.store.journal_path(id);
-    let before = fs::read(&path).unwrap();
-    let result = rt.handle_kernel_tool(id, &old, owner, &ToolCall {
-        call_id: "late".into(),
-        name: "turn.end".into(),
-        arguments: [
-            ("summary".into(), json!("late response")),
-            ("shouldRollback".into(), json!(rollback)),
-            ("deliveryOutcome".into(), json!("investigated_only")),
-        ].into(),
-    }, &[]).await.unwrap();
-    assert!(!result.ok, "stale turn accepted: {}", result.output);
-    let after = rt.store.rebuild_task_snapshot(id).unwrap();
-    assert_eq!(after.active_lease, next.active_lease);
-    assert_eq!(after.owner_epoch, next.owner_epoch);
-    assert_eq!(after.current_owner, next.current_owner);
-    assert_eq!(after.stage, next.stage);
-    assert_eq!(after.status, next.status);
-    assert_eq!(after.checkpoint, next.checkpoint);
-    assert_eq!(after.delivery_outcome, next.delivery_outcome);
-    assert_eq!(fs::read(path).unwrap(), before);
-}
-
-#[tokio::test]
-async fn stale_return_cannot_reclaim_another_owners_lease() {
+async fn stale_return_cannot_reclaim_another_owners_responsibility() {
     let root = Root::new();
     let rt = root.runtime(None);
     let owner = "test:implicit";
@@ -573,62 +481,6 @@ async fn stale_return_cannot_reclaim_another_owners_lease() {
     assert_eq!(after.current_owner, next.current_owner);
     assert_eq!(after.owner_epoch, next.owner_epoch);
     assert_eq!(after.checkpoint, next.checkpoint);
-}
-
-#[tokio::test]
-async fn turn_end_accepts_its_start_but_rejects_a_replacement_lease() {
-    let root = Root::new();
-    let rt = root.runtime(None);
-    let owner = "test:implicit";
-    for replace in [true, false] {
-        let task = create(
-            &rt,
-            owner,
-            TaskCreateInput {
-                creator_id: Some(DEFAULT_CEO_AGENT_KEY.into()),
-                ..Default::default()
-            },
-        );
-        let id = &task.task_id;
-        let leased = task_acquire_lease_op(&rt.store, id, owner, task.owner_epoch, false).unwrap();
-        rt.store
-            .append(
-                &rt.store.journal_path(id),
-                "task.started",
-                [("holder".into(), json!(owner))].into(),
-            )
-            .unwrap();
-        let current = if replace {
-            task_acquire_lease_op(&rt.store, id, owner, leased.owner_epoch, true).unwrap()
-        } else {
-            leased
-        };
-        let result = rt
-            .handle_kernel_tool(
-                id,
-                &task,
-                owner,
-                &ToolCall {
-                    call_id: "end".into(),
-                    name: "turn.end".into(),
-                    arguments: [("summary".into(), json!("done"))].into(),
-                },
-                &[],
-            )
-            .await
-            .unwrap();
-        let after = rt.store.rebuild_task_snapshot(id).unwrap();
-        if replace {
-            assert!(!result.ok, "replacement lease accepted: {}", result.output);
-            assert_eq!(after.active_lease, current.active_lease);
-            assert_eq!(after.owner_epoch, current.owner_epoch);
-            assert!(after.checkpoint.is_none());
-        } else {
-            assert!(result.ok, "legitimate start rejected: {}", result.output);
-            assert_eq!(after.current_owner.as_deref(), Some(DEFAULT_CEO_AGENT_KEY));
-            assert!(after.checkpoint.is_some());
-        }
-    }
 }
 
 #[tokio::test]
