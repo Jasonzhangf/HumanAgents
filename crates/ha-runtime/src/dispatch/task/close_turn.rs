@@ -2,7 +2,7 @@ use super::{ok_json, KernelToolCtx};
 use ha_operators::{
     checkpoint_op::{commit_checkpoint_with_task_status, CommitCheckpointInput},
     fsm::object_coupling_table::TurnEndEffect,
-    task_ops::task_close_with_delivery_op,
+    task_ops::task_close_at_snapshot_op,
 };
 use ha_types::{CompressedCheckpoint, TaskStage};
 use serde_json::{json, Value};
@@ -34,10 +34,6 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             &format!("unknown task: {tid}"),
         )
     })?;
-    if tid == ctx.task_id && ctx.snap.owner_epoch != current.owner_epoch {
-        crate::KernelRuntime::validate_turn_ownership(&current, ctx.snap, ctx.holder)
-            .map_err(|e| e.to_string())?;
-    }
     let target_snap = &current;
     let parsed_delivery_outcome = parse_delivery_outcome(ctx.args.trimmed("deliveryOutcome"))?;
     let effective_delivery_outcome = if outcome == "succeeded" {
@@ -45,9 +41,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     } else {
         Some(ha_types::DeliveryOutcome::Rejected)
     };
-    let is_internal_ticket_task = target_snap.ticket_id.is_some()
-        || target_snap.title.starts_with("Ticket [")
-        || target_snap.title.starts_with("[记忆审计:");
+    let is_internal_ticket_task = target_snap.is_internal_ticket_task();
     let has_parent = target_snap
         .parent_task_id
         .as_deref()
@@ -282,17 +276,19 @@ fn close_task(
         .filter(|s| !s.is_empty())
         .unwrap_or(raw_summary);
     let closed = ctx.rt.store.with_task_journal(tid, |journal| {
+        let expected = if tid == ctx.task_id { ctx.snap } else { target_snap };
+        let locked = ctx.rt.turn_return_snapshot(tid, expected)?;
         let checkpoint = crate::KernelRuntime::commit_terminal_summary_with_detail(
             journal,
-            target_snap,
+            &locked,
             outcome,
             raw_summary,
             effective_user_delivery,
             "完成本轮收口校验并执行 task.close 交付关闭",
             fc,
         )?;
-        let closed = task_close_with_delivery_op(
-            journal, tid, ctx.holder, close_roles, outcome, Some(raw_summary), effective_delivery_outcome,
+        let closed = task_close_at_snapshot_op(
+            journal, &locked, ctx.holder, close_roles, outcome, Some(raw_summary), effective_delivery_outcome,
         )?;
         Ok((closed, checkpoint.summary))
     }).flatten();
@@ -721,7 +717,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     }
     let mut st = ctx.rt.write_state();
     let committed = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
-        let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap, ctx.holder)
+        let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap)
             .map_err(operation_error)?;
         if effect == TurnEndEffect::Rollback {
             let mut rb = BTreeMap::from([

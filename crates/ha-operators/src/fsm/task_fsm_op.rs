@@ -721,12 +721,12 @@ pub fn validate_write_scope_authority(
         has_write_scope,
     );
     let rule = super::approval_policy_op::lookup_role_scope_and_tool(profile);
-    select(WRITE_SCOPE_AUTHORITY, |row| row.0 == has_write_scope && row.1 == rule.can_hold_write_scope_lease)
+    select(WRITE_SCOPE_AUTHORITY, |row| row.0 == has_write_scope && row.1 == rule.execution_scope.allows_write_authority())
         .ok_or("missing or ambiguous write authority policy")?
         .2.map_err(|code| super::error_catalog::format_agent_error(
             code,
             &format!(
-                "[写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 不具备写域（writeScope={write_scope:?}）的写权限，拒绝启动执行。"
+                "[写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 为只读或非代码写域角色，不具备写域（writeScope={write_scope:?}）的写权限，拒绝启动执行。"
             ),
         ))?;
     Ok((holder_role, profile))
@@ -1403,12 +1403,24 @@ mod tests {
         let mut worker = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
         worker.agent_key = Some("proj-a:implicit".into());
         worker.subagent_role = Some(SubagentRole::Worker);
+        assert!(resolve_execution_holder_authority(&worker).is_ok());
         worker.write_scope = vec!["crates/ha-runtime/src/lib.rs".into()];
         assert!(resolve_execution_holder_authority(&worker).is_ok());
 
         for (agent_key, sub_role) in [
             ("proj-a:explicit", None),
             ("global:ceo", None),
+        ] {
+            let mut writable = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
+            writable.agent_key = Some(agent_key.into());
+            writable.current_owner = Some(agent_key.into());
+            writable.subagent_role = sub_role;
+            assert!(resolve_execution_holder_authority(&writable).is_ok());
+            writable.write_scope = vec!["src/main.rs".into()];
+            assert!(resolve_execution_holder_authority(&writable).is_ok());
+        }
+
+        for (agent_key, sub_role) in [
             ("proj-a:memory", None),
             ("proj-a:auditor", None),
             ("proj-a:implicit", Some(SubagentRole::Planner)),

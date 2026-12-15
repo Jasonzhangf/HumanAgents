@@ -72,9 +72,9 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         code: AgentErrorCode::WriteScopeLeaseDenied,
         code_str: "HA-ERR-PERM-003",
         category: AgentErrorCategory::WriteScope,
-        title: "租约写域一致性拒绝",
-        why: "当前任务的执行 holder 角色在 SWARM_ROLE_POLICY_TABLE 中不具备持有 writeScope 写域租约的权限",
-        next_step: "仅将非空 writeScope 派发给具备写域权限的 Worker / Sub-Leader(role=\"lead\") / Patrol / DesignAuthor；只读角色（Planner / Reviewer / Auditor）与主 Leader（Explicit / CEO）请保持自身 writeScope 为空",
+        title: "只读角色写域拒绝",
+        why: "当前任务的执行 holder 角色在 SWARM_ROLE_POLICY_TABLE 中为只读或非代码写域角色，不允许携带代码 writeScope",
+        next_step: "只读角色（Planner / Reviewer / Auditor / Memory）请保持 writeScope 为空；需要改代码请派发 Worker / Implicit / Explicit / CEO 等可写角色",
     },
     AgentErrorSpec {
         code: AgentErrorCode::SandboxBulkDeleteDenied,

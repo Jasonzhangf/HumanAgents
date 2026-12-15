@@ -247,7 +247,6 @@ impl KernelRuntime {
     fn stop_tool_batch(
         &self,
         snap: &TaskSnapshot,
-        holder: &str,
         phase: ToolJournalFailure,
         err: ha_types::KernelError,
         pending: &[ToolCall],
@@ -258,7 +257,7 @@ impl KernelRuntime {
         let mut message = format!("{description}，本轮已中止：{err}");
         if may_fail {
             let write = self.record_authorized_failure(
-                crate::review_gate::TurnFailureAuthority::Running(snap, holder), code, &message,
+                crate::review_gate::TurnFailureAuthority::Running(snap), code, &message,
             );
             match write {
                 Ok(true) => {}
@@ -416,7 +415,6 @@ impl KernelRuntime {
                 if let Err(err) = self.record_tool_call(task_id, call) {
                     return self.stop_tool_batch(
                         snap,
-                        holder,
                         ToolJournalFailure::Call,
                         err,
                         &tool_calls,
@@ -513,7 +511,6 @@ impl KernelRuntime {
                 if let Err(err) = self.record_tool_call(task_id, call) {
                     return self.stop_tool_batch(
                         snap,
-                        holder,
                         ToolJournalFailure::Call,
                         err,
                         &tool_calls[idx..],
@@ -552,7 +549,7 @@ impl KernelRuntime {
                         .unwrap_or(task_id)
                         == task_id;
                     if ha_config::should_tool_end_turn(&call.name, target_is_self) {
-                        turn_ended = kernel_tr.ok || !self.turn_return_snapshot(task_id, snap, holder)
+                        turn_ended = kernel_tr.ok || !self.turn_return_snapshot(task_id, snap)
                             .is_ok_and(|current| tool_turn_still_running(&current));
                     }
                     kernel_tr
@@ -617,7 +614,6 @@ impl KernelRuntime {
             if let Err(err) = receipt {
                 return self.stop_tool_batch(
                     snap,
-                    holder,
                     ToolJournalFailure::Result,
                     err,
                     &tool_calls[idx..],
@@ -729,7 +725,6 @@ impl KernelRuntime {
             if let Err(err) = self.store.append(&journal_path, "task.failed", fm) {
                 return self.stop_tool_batch(
                     snap,
-                    holder,
                     ToolJournalFailure::TaskFailure,
                     err,
                     &[],

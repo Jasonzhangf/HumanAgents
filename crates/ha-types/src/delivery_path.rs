@@ -80,6 +80,59 @@ mod tests {
             assert!(!delivery_path_included(Path::new(rejected)), "{rejected}");
         }
     }
+
+    #[test]
+    fn structured_change_fact_and_legacy_sha_records_deserialize_and_gate_delivery() {
+        use crate::provider::ByteChangeEvidence;
+
+        let changed = ByteChangeEvidence { changed: true };
+        assert_eq!(serde_json::to_string(&changed).unwrap(), r#"{"changed":true}"#);
+        assert!(changed.proves_change());
+
+        let unchanged = ByteChangeEvidence { changed: false };
+        assert!(!unchanged.proves_change());
+
+        // Legacy journals carrying beforeSha256/afterSha256 still deserialize cleanly.
+        let legacy_changed: ByteChangeEvidence = serde_json::from_str(&format!(
+            r#"{{"beforeSha256":"{}","afterSha256":"{}"}}"#,
+            "a".repeat(64),
+            "b".repeat(64)
+        ))
+        .unwrap();
+        assert!(legacy_changed.proves_change());
+
+        let legacy_same: ByteChangeEvidence = serde_json::from_str(&format!(
+            r#"{{"beforeSha256":"{}","afterSha256":"{}"}}"#,
+            "a".repeat(64),
+            "a".repeat(64)
+        ))
+        .unwrap();
+        assert!(!legacy_same.proves_change());
+
+        let mk = |path: &str, byte_evidence: Option<ByteChangeEvidence>| FileChangeRecord {
+            path: path.into(),
+            added: 1,
+            removed: 0,
+            diff: None,
+            byte_evidence,
+        };
+        assert!(file_changes_prove_delivery(
+            &[mk("crates/ha-types/src/lib.rs", Some(changed))],
+            DeliveryPolicyVersion::Current
+        ));
+        assert!(!file_changes_prove_delivery(
+            &[mk("crates/ha-types/src/lib.rs", Some(unchanged))],
+            DeliveryPolicyVersion::Current
+        ));
+        assert!(!file_changes_prove_delivery(
+            &[mk("crates/ha-types/src/lib.rs", None)],
+            DeliveryPolicyVersion::Current
+        ));
+        assert!(!file_changes_prove_delivery(
+            &[mk("target/debug/app", Some(changed))],
+            DeliveryPolicyVersion::Current
+        ));
+    }
 }
 
 /// Wire format of the delivery evidence policy. Only absent keys predate versioning.

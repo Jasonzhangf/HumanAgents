@@ -63,9 +63,8 @@ fn commit_queue_transition(
         }
     }
     let queued = rt.store.with_task_journal(id, |journal| {
-        let snapshot = || journal.rebuild_task_snapshot(id)
-            .ok_or_else(|| KernelError::UnknownTask(id.into()));
-        let current = snapshot()?;
+        let current = journal.rebuild_task_snapshot(id)
+            .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
         if current.owner_epoch != cached.owner_epoch {
             return Err(KernelError::CasConflict {
                 task_id: id.into(), expected: cached.owner_epoch, actual: current.owner_epoch,

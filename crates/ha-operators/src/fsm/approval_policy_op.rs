@@ -38,6 +38,23 @@ pub enum ExecutionScopeKind {
     ReadOnly,
 }
 
+const EXECUTION_SCOPE_WRITE_AUTHORITY: &[(ExecutionScopeKind, bool)] = &[
+    (ExecutionScopeKind::Global, true),
+    (ExecutionScopeKind::ProjectWorkspace, true),
+    (ExecutionScopeKind::WriteScopeOrWorkspace, true),
+    (ExecutionScopeKind::DesignDocOnly, true),
+    (ExecutionScopeKind::MemoryRootOnly, false),
+    (ExecutionScopeKind::ReadOnly, false),
+];
+
+impl ExecutionScopeKind {
+    pub fn allows_write_authority(self) -> bool {
+        crate::table_rows::select(EXECUTION_SCOPE_WRITE_AUTHORITY, |r| r.0 == self)
+            .expect("EXECUTION_SCOPE_WRITE_AUTHORITY covers every ExecutionScopeKind")
+            .1
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolConfigAuthority {
@@ -171,7 +188,6 @@ pub struct RoleScopeAndToolRule {
     pub execution_scope: ExecutionScopeKind,
     pub external_inbound_allowed: bool,
     pub write_scope_extends_sandbox: bool,
-    pub can_hold_write_scope_lease: bool,
     pub can_ask_user: bool,
     pub can_approve_internal: bool,
     pub can_approve_human: bool,
@@ -330,7 +346,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::Global,
             external_inbound_allowed: true,
             write_scope_extends_sandbox: true,
-            can_hold_write_scope_lease: false,
             can_ask_user: true,
             can_approve_internal: true,
             can_approve_human: false,
@@ -370,7 +385,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ProjectWorkspace,
             external_inbound_allowed: true,
             write_scope_extends_sandbox: true,
-            can_hold_write_scope_lease: false,
             can_ask_user: true,
             can_approve_internal: true,
             can_approve_human: false,
@@ -410,7 +424,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::WriteScopeOrWorkspace,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: true,
-            can_hold_write_scope_lease: true,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -450,7 +463,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ProjectWorkspace,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: true,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -480,7 +492,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ReadOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -510,7 +521,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ReadOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -540,7 +550,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ReadOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: true,
             can_approve_internal: false,
             can_approve_human: false,
@@ -570,7 +579,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ReadOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -600,7 +608,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::MemoryRootOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -630,7 +637,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ProjectWorkspace,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: true,
-            can_hold_write_scope_lease: true,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -670,7 +676,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::DesignDocOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: true,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,
@@ -700,7 +705,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             execution_scope: ExecutionScopeKind::ReadOnly,
             external_inbound_allowed: false,
             write_scope_extends_sandbox: false,
-            can_hold_write_scope_lease: false,
             can_ask_user: false,
             can_approve_internal: false,
             can_approve_human: false,

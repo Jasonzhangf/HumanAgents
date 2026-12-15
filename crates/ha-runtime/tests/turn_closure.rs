@@ -439,7 +439,7 @@ async fn approved_version_cannot_cover_new_self_edits() {
         call_id: "close".into(), name: "task.close".into(),
         arguments: [("summary".into(), json!("done")), ("deliveryOutcome".into(), json!("verified_delivered"))].into(),
     };
-    let changes = [ha_types::FileChangeRecord {path: "src/lib.rs".into(), added: 1, removed: 0, diff: None, byte_evidence: Some(ha_types::ByteChangeEvidence { before_sha256: Some("a".repeat(64)), after_sha256: Some("b".repeat(64)) })}];
+    let changes = [ha_types::FileChangeRecord {path: "src/lib.rs".into(), added: 1, removed: 0, diff: None, byte_evidence: Some(ha_types::ByteChangeEvidence { changed: true })}];
     let result = rt.handle_kernel_tool(id, &approved, "test:explicit", &close, &changes).await.unwrap();
     assert!(!result.ok, "{}", result.output);
     let current = rt.store.rebuild_task_snapshot(id).unwrap();
@@ -501,10 +501,104 @@ async fn stale_return_cannot_reclaim_another_owners_responsibility() {
         .await
         .unwrap();
     assert!(!result.ok, "stale turn.end accepted: {}", result.output);
+    let stale_close = rt
+        .handle_kernel_tool(
+            id,
+            &task,
+            owner,
+            &ToolCall {
+                call_id: "stale-close".into(),
+                name: "task.close".into(),
+                arguments: [("summary".into(), json!("late close"))].into(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!stale_close.ok, "stale task.close accepted: {}", stale_close.output);
     let after = rt.store.rebuild_task_snapshot(id).unwrap();
     assert_eq!(after.current_owner, next.current_owner);
     assert_eq!(after.owner_epoch, next.owner_epoch);
     assert_eq!(after.checkpoint, next.checkpoint);
+}
+
+#[tokio::test]
+async fn real_file_change_advances_delivery_version_and_unchanged_bytes_do_not() {
+    let root = Root::new();
+    let rt = root.runtime(None);
+    let ws_dir = root.0.join("ws-bytes");
+    fs::create_dir_all(&ws_dir).unwrap();
+    let owner = "test:implicit";
+    let task = create_in_workspace(
+        &rt,
+        owner,
+        &ws_dir,
+        TaskCreateInput {
+            task_kind: Some(TaskKind::Work),
+            creator_id: Some("test:explicit".into()),
+            ..Default::default()
+        },
+    );
+    let id = &task.task_id;
+    let unchanged = [ha_types::FileChangeRecord {
+        path: "src/lib.rs".into(),
+        added: 0,
+        removed: 0,
+        diff: None,
+        byte_evidence: Some(ha_types::ByteChangeEvidence { changed: false }),
+    }];
+    let no_change_turn = rt
+        .handle_kernel_tool(
+            id,
+            &task,
+            owner,
+            &ToolCall {
+                call_id: "no-change".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("summary".into(), json!("no byte delta")),
+                    ("deliveryOutcome".into(), json!("investigated_only")),
+                ]
+                .into(),
+            },
+            &unchanged,
+        )
+        .await
+        .unwrap();
+    assert!(no_change_turn.ok, "{}", no_change_turn.output);
+    let after_unchanged = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert_eq!(after_unchanged.delivery_version, 0);
+    assert!(after_unchanged.accounted_delivery_sources.is_empty());
+
+    let changed = [ha_types::FileChangeRecord {
+        path: "src/lib.rs".into(),
+        added: 1,
+        removed: 0,
+        diff: None,
+        byte_evidence: Some(ha_types::ByteChangeEvidence { changed: true }),
+    }];
+    let changed_turn = rt
+        .handle_kernel_tool(
+            id,
+            &after_unchanged,
+            owner,
+            &ToolCall {
+                call_id: "real-change".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("summary".into(), json!("real byte delta")),
+                    ("deliveryOutcome".into(), json!("executed_pending_review")),
+                ]
+                .into(),
+            },
+            &changed,
+        )
+        .await
+        .unwrap();
+    assert!(changed_turn.ok, "{}", changed_turn.output);
+    let after_changed = rt.store.rebuild_task_snapshot(id).unwrap();
+    assert_eq!(after_changed.delivery_version, 1);
+    assert_eq!(after_changed.accounted_delivery_sources.len(), 1);
 }
 
 #[tokio::test]

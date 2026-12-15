@@ -1,7 +1,7 @@
 use super::*;
 
 pub(crate) enum TurnFailureAuthority<'a> {
-    Running(&'a TaskSnapshot, &'a str),
+    Running(&'a TaskSnapshot),
     Checkpoint(&'a TaskSnapshot),
 }
 
@@ -239,9 +239,7 @@ impl KernelRuntime {
             .or(snap.current_owner.as_deref())
             .unwrap_or("");
         let task_role = ha_types::ConsoleAgentRole::from_agent_key(task_owner_key);
-        let is_internal_ticket_task = snap.ticket_id.is_some()
-            || snap.title.starts_with("Ticket [")
-            || snap.title.starts_with("[记忆审计:");
+        let is_internal_ticket_task = snap.is_internal_ticket_task();
         let chat_source = ha_operators::fsm::classify_task_conclusion_chat_source(
             task_role,
             snap.subagent_role.is_some(),
@@ -1040,12 +1038,12 @@ impl KernelRuntime {
     ) -> Result<bool, KernelError> {
         use TurnFailureAuthority::*;
         let id = match authority {
-            Running(snap, _) | Checkpoint(snap) => &snap.task_id,
+            Running(snap) | Checkpoint(snap) => &snap.task_id,
         };
         self.store.with_task_journal(id, |journal| {
             match authority {
-                Running(snap, holder) => {
-                    let current = self.turn_return_snapshot(id, snap, holder)?;
+                Running(snap) => {
+                    let current = self.turn_return_snapshot(id, snap)?;
                     if !ha_operators::fsm::turn_tool_policy_op::tool_turn_still_running(&current) {
                         return Ok(false);
                     }
@@ -1071,7 +1069,6 @@ impl KernelRuntime {
     pub(crate) fn validate_turn_ownership(
         current: &TaskSnapshot,
         snap: &TaskSnapshot,
-        _holder: &str,
     ) -> Result<(), KernelError> {
         let task_id = current.task_id.as_str();
         if snap.task_id != task_id {
@@ -1096,13 +1093,12 @@ impl KernelRuntime {
         &self,
         task_id: &str,
         snap: &TaskSnapshot,
-        holder: &str,
     ) -> Result<TaskSnapshot, KernelError> {
         let current = self
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?;
-        Self::validate_turn_ownership(&current, snap, holder)?;
+        Self::validate_turn_ownership(&current, snap)?;
         Ok(current)
     }
 
@@ -1168,7 +1164,7 @@ impl KernelRuntime {
                 return Ok(Some(target));
             }
         }
-        let effective_snap = &self.turn_return_snapshot(task_id, snap, holder)?;
+        let effective_snap = &self.turn_return_snapshot(task_id, snap)?;
         self.return_authorized_turn(
             effective_snap, holder, outcome, explicit_verdict, summary_note, report_path,
             reviewed_delivery_version,
@@ -3089,12 +3085,18 @@ mod contract_gate_tests {
         let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
         let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
 
-        // 1) Non-writing roles (`Explicit`, `Planner`, `Reviewer`) with non-empty `writeScope`
-        //    MUST be rejected fail-closed at task creation.
+        let auditor_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Auditor);
+        let memory_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+
+        // 1) Read-only roles (`Planner`, `Reviewer`, `Auditor`, `Memory`) with non-empty `writeScope`
+        //    MUST still be rejected fail-closed at task creation, while writable roles (`Explicit`, `CEO`)
+        //    can pass or omit `writeScope` as soft coordination metadata.
         for (agent_key, sub_role) in [
-            (explicit_key.clone(), None),
             (implicit_key.clone(), Some(ha_types::SubagentRole::Planner)),
             (implicit_key.clone(), Some(ha_types::SubagentRole::Reviewer)),
+            (implicit_key.clone(), Some(ha_types::SubagentRole::Auditor)),
+            (auditor_key, None),
+            (memory_key, None),
         ] {
             let err = rt
                 .create_task(
@@ -3115,6 +3117,21 @@ mod contract_gate_tests {
                 err.to_string().contains("写域一致性拒绝"),
                 "unexpected error: {err}"
             );
+        }
+        for agent_key in [explicit_key.clone(), ha_types::DEFAULT_CEO_AGENT_KEY.to_string()] {
+            rt.create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "可写角色软写域".into(),
+                    directive: "允许携带 writeScope".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(agent_key),
+                    write_scope: vec!["src/main.rs".into()],
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("writable role with writeScope must be allowed");
         }
 
         // 2) Implicit task handed off to Explicit (`current_owner = explicit`, `agent_key = implicit`):

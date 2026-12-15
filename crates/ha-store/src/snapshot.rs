@@ -1130,7 +1130,11 @@ mod reducer_tests {
             ("compressed".into(), serde_json::json!({"summary":"check", "fileChanges":[change]})),
         ]);
         let hint = checkpoint("hint", serde_json::json!({"path":"src/file", "added":0,"removed":0}));
+        let unchanged = checkpoint("unchanged", serde_json::json!({"path":"src/file", "added":0,"removed":0,
+            "byteEvidence":{"changed":false}}));
         let changed = checkpoint("changed", serde_json::json!({"path":"src/file", "added":0,"removed":0,
+            "byteEvidence":{"changed":true}}));
+        let legacy_sha = checkpoint("legacy-sha", serde_json::json!({"path":"src/file", "added":1,"removed":0,
             "byteEvidence":{"beforeSha256":"a".repeat(64), "afterSha256":"b".repeat(64)}}));
         for (i, version) in [serde_json::json!(2), Value::Null, serde_json::json!("1"), serde_json::json!({})].into_iter().enumerate() {
             let mut invalid = changed.clone();
@@ -1139,12 +1143,14 @@ mod reducer_tests {
             store.append(&path, "checkpoint", invalid).unwrap();
         }
         store.append(&path, "checkpoint", hint).unwrap();
+        store.append(&path, "checkpoint", unchanged).unwrap();
         store.append(&path, "checkpoint", changed.clone()).unwrap();
         store.append(&path, "checkpoint", changed).unwrap();
+        store.append(&path, "checkpoint", legacy_sha).unwrap();
         drop(store);
         let replay = JsonlStore::new(&dir).rebuild_task_snapshot(tid).unwrap();
-        assert_eq!(replay.delivery_version, 1);
-        assert_eq!(replay.accounted_delivery_sources, ["self:changed"]);
+        assert_eq!(replay.delivery_version, 2);
+        assert_eq!(replay.accounted_delivery_sources, ["self:changed", "self:legacy-sha"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

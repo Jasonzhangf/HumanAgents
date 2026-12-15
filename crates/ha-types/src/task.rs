@@ -699,6 +699,13 @@ impl TaskSnapshot {
             })
     }
 
+    pub fn is_internal_ticket_task(&self) -> bool {
+        self.ticket_id.is_some()
+            || self.is_memory_background()
+            || self.subagent_role.is_some()
+            || self.task_category != TaskCategory::Standard
+    }
+
     pub fn skips_memory_curation(&self) -> bool {
         if self.task_category != TaskCategory::Standard {
             return true;
@@ -763,5 +770,33 @@ mod tests {
             .is_system_wakeup_or_diagnostic());
         assert!(!mk("Ticket [tkt-1] 修复登录框", TaskCategory::Standard, Some("proj:explicit"))
             .is_system_wakeup_or_diagnostic());
+    }
+
+    #[test]
+    fn internal_ticket_task_uses_structured_fields_not_title_prefixes() {
+        let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "t-1",
+            "title": "Ticket [tkt-1] [记忆审计:x] user title",
+            "directive": "d",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-14T00:00:00Z",
+            "updatedAt": "2026-12-14T00:00:00Z"
+        }))
+        .expect("valid test snapshot");
+        assert!(!snap.is_internal_ticket_task());
+
+        snap.ticket_id = Some("tkt-1".into());
+        assert!(snap.is_internal_ticket_task());
+        snap.ticket_id = None;
+
+        snap.subagent_role = Some(SubagentRole::Worker);
+        assert!(snap.is_internal_ticket_task());
+        snap.subagent_role = None;
+
+        snap.task_category = TaskCategory::MemoryAudit;
+        assert!(snap.is_internal_ticket_task());
+        snap.task_category = TaskCategory::DeepAudit;
+        assert!(snap.is_internal_ticket_task());
     }
 }

@@ -16,7 +16,7 @@ impl KernelRuntime {
         if effect == RecordOnly {
             return;
         }
-        let authorized = match self.turn_return_snapshot(id, snap, holder) {
+        let authorized = match self.turn_return_snapshot(id, snap) {
             Ok(current) => current,
             Err(err) => {
                 self.broadcast_update("task.state_anomaly", json!({
@@ -41,12 +41,12 @@ impl KernelRuntime {
                 if let Err(err) = self.finish_delegated_turn(
                     &authorized, holder, &summary, text, process, changes,
                 ) {
-                    report(Running(&authorized, holder), "turn.return_failed", &err);
+                    report(Running(&authorized), "turn.return_failed", &err);
                 }
                 return;
             }
             RequireExit { .. } => {
-                report(Running(&authorized, holder), "missing_exit_contract", "输出缺少执行权接收方。");
+                report(Running(&authorized), "missing_exit_contract", "输出缺少执行权接收方。");
                 return;
             }
             CloseAsHolder => Some(holder),
@@ -79,7 +79,7 @@ impl KernelRuntime {
         let committed = match result {
             Ok(value) => value,
             Err(err) => {
-                report(Running(&authorized, holder), "checkpoint.write_failed", &err.to_string());
+                report(Running(&authorized), "checkpoint.write_failed", &err.to_string());
                 return;
             }
         };

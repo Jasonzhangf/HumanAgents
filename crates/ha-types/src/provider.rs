@@ -293,19 +293,32 @@ pub struct FileChangeRecord {
     pub byte_evidence: Option<ByteChangeEvidence>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ByteChangeEvidence {
-    pub before_sha256: Option<String>,
-    pub after_sha256: Option<String>,
+    pub changed: bool,
+}
+
+impl<'de> Deserialize<'de> for ByteChangeEvidence {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            changed: Option<bool>,
+            before_sha256: Option<String>,
+            after_sha256: Option<String>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let changed = wire
+            .changed
+            .unwrap_or_else(|| wire.before_sha256 != wire.after_sha256);
+        Ok(Self { changed })
+    }
 }
 
 impl ByteChangeEvidence {
-    pub fn proves_change(&self) -> bool {
-        let valid = |hash: &str| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
-        self.before_sha256 != self.after_sha256
-            && self.before_sha256.as_deref().map_or(true, valid)
-            && self.after_sha256.as_deref().map_or(true, valid)
+    pub const fn proves_change(&self) -> bool {
+        self.changed
     }
 }
 

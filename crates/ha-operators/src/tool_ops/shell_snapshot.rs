@@ -86,9 +86,7 @@ fn visit(
 }
 
 pub fn byte_change_evidence(before: Option<&[u8]>, after: Option<&[u8]>) -> ha_types::ByteChangeEvidence {
-    use sha2::{Digest, Sha256};
-    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-    ha_types::ByteChangeEvidence { before_sha256: before.map(hash), after_sha256: after.map(hash) }
+    ha_types::ByteChangeEvidence { changed: before != after }
 }
 
 pub(super) fn byte_record(name: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> FileChangeRecord {
@@ -168,6 +166,7 @@ mod tests {
                 assert!(changes.iter().all(|c| c.byte_evidence.is_none()));
             } else {
                 assert_eq!(changes.len(), 1);
+                assert_eq!(changes[0].byte_evidence, Some(ha_types::ByteChangeEvidence { changed: true }));
                 assert_eq!(changes[0].byte_evidence, Some(byte_change_evidence(old, Some(content.as_bytes()))));
                 if path == "blob" { assert!(changes[0].diff.is_none()); }
             }
