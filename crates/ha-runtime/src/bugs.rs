@@ -15,7 +15,7 @@ struct AutoDispatchProjectState {
 }
 
 impl KernelRuntime {
-    fn bugs_journal_path(&self) -> PathBuf {
+    pub(crate) fn bugs_journal_path(&self) -> PathBuf {
         self.config.data_root.join("bugs.jsonl")
     }
 
@@ -45,7 +45,7 @@ impl KernelRuntime {
             .unwrap_or_default()
     }
 
-    fn next_bug_id(&self, project_id: &str, kind: &BugKind) -> String {
+    pub(crate) fn next_bug_id(&self, project_id: &str, kind: &BugKind) -> String {
         let existing = self.list_bugs_raw(None, None, true);
         ha_operators::bug_op::next_bug_id(&existing, project_id, kind)
     }
@@ -107,89 +107,31 @@ impl KernelRuntime {
         evidence: Vec<String>,
         created_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        let title_trimmed = title.trim();
-        let desc_trimmed = description.trim();
-        if title_trimmed.is_empty() {
-            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                "title is required for bug.create（请提供非空标题）",
-            )));
-        }
-        let pid = project_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
-            .to_string();
-        if !ha_types::is_global_project(&pid) && !self.project_exists(&pid) {
-            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                &format!("目标项目不存在：{pid}，无法创建 Bug/Feature"),
-            )));
-        }
-        let alloc_lock = self.bugs_journal_path().with_extension("alloc.lock");
-        let rec = self.store.with_path_lock(&alloc_lock, || -> Result<BugRecord, KernelError> {
-            let bug_id = self.next_bug_id(&pid, &kind);
-            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let rec = BugRecord {
-                bug_id: bug_id.clone(),
-                project_id: pid,
-                kind,
-                title: title_trimmed.to_string(),
-                description: if desc_trimmed.is_empty() {
-                    title_trimmed.to_string()
-                } else {
-                    desc_trimmed.to_string()
-                },
-                status: BugStatus::Open,
-                severity: Some(ha_operators::bug_op::normalize_bug_severity(
-                    severity,
-                    title_trimmed,
-                )),
-                source: source
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("agent")
-                    .to_string(),
-                reopen_count: 0,
-                reopened_at: None,
-                discarded: false,
-                tags: tags
-                    .into_iter()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect(),
-                evidence: evidence
-                    .into_iter()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect(),
-                linked_ticket_ids: Vec::new(),
-                resolution: None,
-                created_by: created_by.to_string(),
-                created_at: now.clone(),
-                updated_at: now,
-            };
-            let obj = serde_json::to_value(&rec)?;
-            let data: BTreeMap<String, Value> = obj
-                .as_object()
-                .cloned()
-                .map(|m| m.into_iter().collect())
-                .unwrap_or_default();
-            self.store
-                .append(&self.bugs_journal_path(), "bug.created", data)?;
-            Ok(rec)
-        })?;
-        self.broadcast_update("bug.created", json!({ "bug": rec }));
-        Ok(rec)
+        crate::subjects::s2_archive::create_bug_via_chip(
+            self,
+            project_id,
+            kind,
+            title,
+            description,
+            severity,
+            source,
+            tags,
+            evidence,
+            created_by,
+        )
     }
 
-    fn insert_non_empty(data: &mut BTreeMap<String, Value>, key: &str, val: Option<&str>) {
+    pub(crate) fn insert_non_empty(
+        data: &mut BTreeMap<String, Value>,
+        key: &str,
+        val: Option<&str>,
+    ) {
         if let Some(clean) = val.map(str::trim).filter(|s| !s.is_empty()) {
             data.insert(key.into(), Value::String(clean.to_string()));
         }
     }
 
-    fn append_bug_event_and_broadcast(
+    pub(crate) fn append_bug_event_and_broadcast(
         &self,
         existing: BugRecord,
         event_type: &str,
@@ -366,166 +308,18 @@ impl KernelRuntime {
         actor_task_id: Option<&str>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        // Status writes are adjudicated against the journal's persisted state (`bugs.jsonl`).
-        let Some(existing) = self
-            .list_bugs_raw(None, None, true)
-            .into_iter()
-            .find(|bug| bug.bug_id.eq_ignore_ascii_case(bug_id.trim()))
-        else {
-            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                &format!("bug not found: {bug_id}"),
-            )));
-        };
-        let closes_record = status.as_ref().is_some_and(|st| st.is_closed_like());
-        let mut transition_plan = None;
-        let actor_tid = actor_task_id.map(str::trim).filter(|s| !s.is_empty());
-        let proj_tasks = if closes_record && !discard {
-            self.list_tasks(Some(&existing.project_id))
-        } else {
-            Vec::new()
-        };
-        // Exclude the calling `actor_task_id` itself so a task closing its own Bug with
-        // verified delivery does not self-block; OTHER distinct in-flight tasks still block.
-        let live_task_ids: std::collections::HashSet<String> = proj_tasks
-            .iter()
-            .filter(|t| {
-                actor_tid != Some(t.snapshot.task_id.as_str())
-                    && !t.snapshot.archived
-                    && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
-                    && t.snapshot.status.is_in_flight()
-                    && t.snapshot.status != ha_types::TaskStatus::ReadyForReview
-            })
-            .map(|t| t.snapshot.task_id.clone())
-            .collect();
-        let active_tkt_ids: Vec<String> = if closes_record && !discard {
-            self.list_structured_tickets(Some(&existing.project_id))
-                .into_iter()
-                .filter(|t| {
-                    !t.status.is_terminal()
-                        && t.bug_ids
-                            .iter()
-                            .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
-                        && t.linked_task_id
-                            .as_deref()
-                            .is_some_and(|ltid| live_task_ids.contains(ltid))
-                })
-                .map(|t| t.ticket_id)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let live_ticketless: Vec<String> = proj_tasks
-            .iter()
-            .filter(|t| {
-                actor_tid != Some(t.snapshot.task_id.as_str())
-                    && !t.snapshot.archived
-                    && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
-                    && !Self::is_shared_main_session_task(&t.snapshot)
-                    && t.snapshot.status.is_in_flight()
-                    && t.snapshot.status != ha_types::TaskStatus::ReadyForReview
-                    && t.snapshot
-                        .bug_ids
-                        .iter()
-                        .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
-            })
-            .map(|t| t.snapshot.task_id.clone())
-            .collect();
-        let has_verified_delivery_after_reopen = if closes_record && !discard {
-            proj_tasks.iter().map(|t| &t.snapshot).any(|s| {
-                ha_operators::fsm::bug_fsm_op::is_task_eligible_for_bug_delivery_evidence(
-                    s,
-                    &existing.bug_id,
-                    existing.reopened_at.as_deref(),
-                ) && s.delivery_outcome.is_some_and(|outcome| {
-                    outcome.resolves_business_archive()
-                        && self
-                            .evaluate_task_delivery_acceptance(
-                                &s.task_id,
-                                ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
-                                Some(outcome),
-                            )
-                            .is_allowed()
-                })
-            })
-        } else {
-            false
-        };
-        let close_action = ha_operators::fsm::bug_fsm_op::adjudicate_bug_close(
-            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationFacts {
-                target_kind: ha_operators::fsm::bug_fsm_op::BugCloseTargetKind::from_status(status),
-                discard,
-                has_active_tickets: !active_tkt_ids.is_empty(),
-                has_live_tasks: !live_ticketless.is_empty(),
-                has_verified_delivery_after_reopen,
-            },
+        crate::subjects::s2_archive::update_bug_via_chip(
+            self,
+            bug_id,
+            status,
+            note,
+            evidence,
+            resolution,
+            linked_ticket_id,
+            discard,
+            actor_task_id,
+            updated_by,
         )
-        .map_err(KernelError::Invalid)?;
-        match close_action {
-            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::DenyDiscardRequiresClosed => {
-                return Err(KernelError::Invalid(
-                    "explicit discard requires status=\"closed\"".into(),
-                ));
-            }
-            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::DenyActiveTickets => {
-                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ActiveTicketBlocksTurnEnd,
-                    &format!(
-                        "[ERP Bug 状态机拒绝] Bug/Feature `{}` 下仍有 {} 张未结案活跃 Ticket（{}），请先调用 ticket.resolve / ticket.reject 结案所有活跃 Ticket 后再关闭 Bug/Feature。",
-                        existing.bug_id,
-                        active_tkt_ids.len(),
-                        active_tkt_ids.join(", ")
-                    ),
-                )));
-            }
-            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::DenyLiveTasks => {
-                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::LiveChildrenBlockClose,
-                    &format!(
-                        "拒绝过早关闭业务档案 `{}`：仍有在途工程任务（{}）正在处理该档案。",
-                        existing.bug_id,
-                        live_ticketless.join(", ")
-                    ),
-                )));
-            }
-            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::DenyMissingVerifiedDelivery => {
-                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
-                    &format!(
-                        "拒绝将业务档案 `{}` 标为已解决/关闭：关联工程任务的结构化结果尚未取得 verified_delivered 验收交付。",
-                        existing.bug_id
-                    ),
-                )));
-            }
-            ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::AllowNonClosing
-            | ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::AllowDiscardClose
-            | ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::AllowVerifiedClose => {}
-        }
-        if let Some(ref st) = status {
-            transition_plan = Some(
-                ha_operators::fsm::evaluate_bug_transition(&existing, st.clone(), false)
-                    .map_err(KernelError::Invalid)?,
-            );
-        }
-        let mut data = BTreeMap::new();
-        if let Some(plan) = &transition_plan {
-            data.insert("status".into(), json!(plan.next_status));
-        }
-        Self::insert_non_empty(&mut data, "note", note);
-        Self::insert_non_empty(&mut data, "evidence", evidence);
-        if close_action
-            != ha_operators::fsm::bug_fsm_op::BugCloseAdjudicationAction::AllowDiscardClose
-            && !transition_plan
-                .as_ref()
-                .is_some_and(|plan| plan.clear_resolution)
-        {
-            Self::insert_non_empty(&mut data, "resolution", resolution);
-        }
-        Self::insert_non_empty(&mut data, "linkedTicketId", linked_ticket_id);
-        if closes_record {
-            data.insert("discarded".into(), json!(discard));
-        }
-        self.append_bug_event_and_broadcast(existing, "bug.updated", data, updated_by)
     }
 
     /// Updates a Bug/Feature record's title, description, evidence, and version note in-place
@@ -606,150 +400,8 @@ impl KernelRuntime {
         let mut dispatched = Vec::new();
         let mut errors = Vec::new();
         for bid in unique_ids {
-            // Serialize the read/create/receive sequence for this archive, including retries
-            // after a durable task was written but its later projection update failed.
-            let lock = self.bugs_journal_path().with_extension("dispatch.lock");
-            let result = self.store.with_path_lock(&lock, || -> Result<Value, KernelError> {
-                let bug = self.get_bug(&bid)
-                    .ok_or_else(|| KernelError::Invalid(format!("未找到 Bug：{bid}")))?;
-                if !ha_operators::fsm::is_bug_op_enabled(bug.status, ha_operators::fsm::BugOp::DispatchTicket) {
-                    return Err(KernelError::Invalid("该单据已关闭/解决，请先重新打开后再派发".into()));
-                }
-                let kind = bug.kind.as_str();
-                let policy = ha_operators::fsm::classify_ticket_dispatch_kind(kind)
-                    .map_err(KernelError::Invalid)?;
-                let admission = policy.admission;
-                let bug_ids = ha_operators::fsm::validate_dispatch_archive_facts(
-                    &bug.project_id,
-                    admission,
-                    &[ha_operators::fsm::DispatchBugFact {
-                        bug_id: bug.bug_id.clone(),
-                        project_id: bug.project_id.clone(),
-                        kind: bug.kind,
-                        is_closed_like: bug.status.is_closed_like(),
-                    }],
-                    &[],
-                )
-                .map_err(KernelError::Invalid)?;
-                let explicit = ha_types::default_explicit_agent_for_project(&bug.project_id);
-                let target = if to_implicit {
-                    ha_types::default_implicit_agent_for_project(&bug.project_id)
-                } else {
-                    explicit.clone()
-                };
-                // Existing external/legacy commitments retain their identity. This entry
-                // never mints a Ticket; dispatch/reuse is adjudicated by `BUG_DISPATCH_REUSE_TABLE`.
-                let ticket = self.find_active_ticket_for_bug(&bug.project_id, &bug.bug_id);
-                let existing = self.list_tasks(Some(&bug.project_id)).into_iter().find(|t| {
-                    let s = &t.snapshot;
-                    !s.archived
-                        && s.stage != Some(ha_types::TaskStage::Closed)
-                        && s.task_category.is_standard()
-                        && s.subagent_role.is_none()
-                        && (s
-                            .bug_ids
-                            .iter()
-                            .any(|id| id.eq_ignore_ascii_case(&bug.bug_id))
-                            || ticket
-                                .as_ref()
-                                .is_some_and(|tk| tk.linked_task_id.as_deref() == Some(&s.task_id)))
-                });
-                let dispatch_action = ha_operators::fsm::bug_fsm_op::evaluate_bug_dispatch_reuse(
-                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseFacts {
-                        to_implicit,
-                        has_active_ticket: ticket.is_some(),
-                        has_existing_open_task: existing.is_some(),
-                    },
-                )
-                .map_err(KernelError::Invalid)?;
-                let (reused, task) = match dispatch_action {
-                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseAction::WakeExplicitForExistingTicket => {
-                        let ticket = ticket.as_ref().ok_or_else(|| {
-                            KernelError::Invalid("BUG_DISPATCH_REUSE_TABLE active ticket fact disappeared".into())
-                        })?;
-                        let task = self.create_task(ha_operators::task_ops::TaskCreateInput {
-                            title: ticket.title.clone(),
-                            directive: format!("继续处理已有外部委托 {}。用 task.create 绑定 ticketId 和 bugIds 派发隐式执行任务，完成真实验收后按原委托交回。\n{}", ticket.ticket_id, self.format_bugs_context_for_ticket(&bug_ids)),
-                            project_id: Some(bug.project_id.clone()),
-                            creator_id: Some(ticket.from_agent_key.clone()),
-                            agent_key: Some(explicit.clone()),
-                            task_kind: Some(admission.task_kind),
-                            delivery_event_id: Some(format!("event:ticket_received:{}", ticket.ticket_id)),
-                            ..Default::default()
-                        }, true, crate::CreateTrustLevel::Internal)?;
-                        return Ok(json!({"bugId": bug.bug_id, "ticketId": ticket.ticket_id,
-                            "taskId": task.snapshot.task_id, "projectId": bug.project_id,
-                            "explicitAgent": explicit, "reused": true}));
-                    }
-                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseAction::ReuseExistingTask => {
-                        let task = existing.ok_or_else(|| {
-                            KernelError::Invalid("BUG_DISPATCH_REUSE_TABLE open task fact disappeared".into())
-                        })?;
-                        (true, task)
-                    }
-                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseAction::CreateExplicitIntakeTask => {
-                        let directive = format!("来自 Bug 中心的处理请求（{actor}）：请作为项目显式 Agent 接单 {}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。", bug.bug_id, bug.bug_id);
-                        let task = self.create_task(ha_operators::task_ops::TaskCreateInput {
-                            title: format!("[{}] {}", bug.bug_id, bug.title),
-                            directive: format!("{directive}\n\n{}", self.format_bugs_context_for_ticket(&bug_ids)),
-                            project_id: Some(bug.project_id.clone()),
-                            ticket_id: None,
-                            bug_ids,
-                            canonical_dispatch_kind: Some(admission.canonical_kind.as_str().to_string()),
-                            creator_id: Some(actor.to_string()),
-                            initial_owner: Some(target.clone()),
-                            agent_key: Some(target.clone()),
-                            workspace_cwd: self.find_project_cwd(&bug.project_id),
-                            task_kind: Some(admission.task_kind),
-                            ..Default::default()
-                        }, false, crate::CreateTrustLevel::Internal)?;
-                        (false, task)
-                    }
-                    ha_operators::fsm::bug_fsm_op::BugDispatchReuseAction::CreateImplicitExecutionTask => {
-                        let directive = format!("项目自动派单（{actor}）：处理 {}。在独立工作树完成根因修复、真实入口验证和独立审查，交回 {explicit} 验收。通过 task.close 与 bug.update 正式收口。", bug.bug_id);
-                        let ticket_instruction = ticket.as_ref().map(|t| format!(
-                            "\n保留已有外部委托 {}，执行任务绑定该 ticketId，验收后按委托合同关闭该 Ticket。", t.ticket_id,
-                        )).unwrap_or_default();
-                        let task = self.create_task(ha_operators::task_ops::TaskCreateInput {
-                            title: format!("[{}] {}", bug.bug_id, bug.title),
-                            directive: format!("{directive}{ticket_instruction}\n\n{}", self.format_bugs_context_for_ticket(&bug_ids)),
-                            project_id: Some(bug.project_id.clone()),
-                            ticket_id: ticket.as_ref().map(|t| t.ticket_id.clone()),
-                            bug_ids,
-                            canonical_dispatch_kind: Some(admission.canonical_kind.as_str().to_string()),
-                            creator_id: Some(explicit.clone()),
-                            initial_owner: Some(target.clone()),
-                            agent_key: Some(target.clone()),
-                            workspace_cwd: self.find_project_cwd(&bug.project_id),
-                            task_kind: Some(admission.task_kind),
-                            ..Default::default()
-                        }, false, crate::CreateTrustLevel::Internal)?;
-                        (false, task)
-                    }
-                };
-                let tid = &task.snapshot.task_id;
-                if to_implicit && task.snapshot.ticket_id.is_some() {
-                    if let Some(ticket) = &ticket {
-                        self.update_structured_ticket(&ticket.ticket_id, &explicit,
-                            Some(ha_types::TicketStatus::InProgress), Some(tid), None)?;
-                    }
-                }
-                if ha_operators::fsm::is_bug_op_enabled(bug.status, ha_operators::fsm::BugOp::StartProgress) {
-                    self.update_bug(&bug.bug_id, Some(BugStatus::InProgress), None, None, None, None, actor)?;
-                }
-                // Created is the durable retry anchor. Waiting/Blocked/ReadyForReview are
-                // owned states and must not be unblocked by a duplicate dispatch request.
-                if task.snapshot.status == ha_types::TaskStatus::Created {
-                    self.enqueue_created_task_verified(tid, &explicit)?;
-                }
-                Ok(json!({
-                    "bugId": bug.bug_id, "taskId": tid,
-                    "ticketId": ticket.as_ref().map(|t| &t.ticket_id),
-                    "projectId": bug.project_id, "explicitAgent": explicit,
-                    "agentKey": task.snapshot.agent_key, "reused": reused,
-                }))
-            });
-            match result {
+            match crate::subjects::s2_archive::dispatch_bug_via_chip(self, &bid, actor, to_implicit)
+            {
                 Ok(receipt) => dispatched.push(receipt),
                 Err(error) => errors.push(json!({"bugId": bid, "error": error.to_string()})),
             }
