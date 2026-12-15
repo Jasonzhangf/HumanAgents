@@ -1766,7 +1766,9 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
     // Pause project inference so the created audit task stays non-terminal across both clicks
     let _ = rt.pause_project(&project).await;
 
-    // 3. First audit dispatch creates an Explicit audit task covering downstream + dead upstream
+    // 3. First audit dispatch creates a dedicated <project>:auditor DeepAudit task
+    let auditor_key = ha_types::agent_key_for_project(&project, ha_types::ConsoleAgentRole::Auditor);
+    let explicit_key = ha_types::default_explicit_agent_for_project(&project);
     let r1 = client
         .post(format!("{base}/api/op/project/{project}"))
         .json(&json!({ "op": "audit_dead_upstream", "taskIds": [downstream.task_id.clone()] }))
@@ -1780,13 +1782,44 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
     assert_eq!(j1["auditedCount"], 1);
     assert_eq!(j1["auditedTaskIds"][0].as_str(), Some(downstream.task_id.as_str()));
     assert_eq!(j1["deadUpstreamIds"][0].as_str(), Some(upstream.task_id.as_str()));
+    assert_eq!(j1["auditAgentKey"].as_str(), Some(auditor_key.as_str()));
+    assert_eq!(j1["phase"].as_str(), Some("audit_queued"));
+    assert_eq!(j1["isLive"], true);
     let audit_tid = j1["task"]["taskId"].as_str().unwrap().to_string();
+    assert!(
+        audit_tid.starts_with("audit-"),
+        "dead-upstream audit taskId should carry audit- prefix, got {audit_tid}"
+    );
+    assert_eq!(j1["task"]["agentKey"].as_str(), Some(auditor_key.as_str()));
+    assert_eq!(j1["task"]["subagentRole"].as_str(), Some("auditor"));
+    assert_eq!(j1["task"]["taskCategory"].as_str(), Some("deep_audit"));
+
+    // Verify Graph center projection surfaces deadUpstreamAudit at project & node levels
+    let center_live: Value = client
+        .get(format!("{base}/api/projects/{project}/center?section=graph"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let graph_audit = &center_live["graph"]["deadUpstreamAudit"];
+    assert_eq!(graph_audit["auditTaskId"].as_str(), Some(audit_tid.as_str()));
+    assert_eq!(graph_audit["auditAgentKey"].as_str(), Some(auditor_key.as_str()));
+    assert_eq!(graph_audit["phase"].as_str(), Some("audit_queued"));
+    assert_eq!(graph_audit["isLive"], true);
+    let ds_node = center_live["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["taskId"].as_str() == Some(downstream.task_id.as_str()))
+        .expect("downstream node in graph projection");
     assert_eq!(
-        j1["task"]["agentKey"].as_str(),
-        Some(ha_types::default_explicit_agent_for_project(&project).as_str())
+        ds_node["deadUpstreamAudit"]["auditTaskId"].as_str(),
+        Some(audit_tid.as_str())
     );
 
-    // 4. Second click reuses the in-flight audit task instead of spawning duplicates
+    // 4. Second click reuses the in-flight Auditor task instead of spawning duplicates
     let r2 = client
         .post(format!("{base}/api/op/project/{project}"))
         .json(&json!({ "op": "audit_dead_upstream" }))
@@ -1797,6 +1830,53 @@ async fn blackbox_project_audit_dead_upstream_dispatches_explicit_and_dedupes() 
     let j2: Value = r2.json().await.unwrap();
     assert_eq!(j2["reused"], true);
     assert_eq!(j2["task"]["taskId"].as_str(), Some(audit_tid.as_str()));
+
+    // 5. Resume project so fake provider completes Auditor task and Stage-2 Explicit cleanup handoff runs
+    let _ = rt.resume_project(&project);
+    let audit_done = await_terminal_task(&client, &base, &audit_tid).await;
+    assert_eq!(audit_done["status"].as_str(), Some("succeeded"));
+
+    let expected_cleanup_marker =
+        ha_operators::project_center_op::format_dead_upstream_cleanup_event_id(&audit_tid);
+    let cleanup_task = rt
+        .list_tasks(Some(&project))
+        .into_iter()
+        .find(|t| {
+            t.snapshot
+                .consumed_delivery_ids
+                .iter()
+                .any(|x| x == &expected_cleanup_marker)
+                || t.snapshot.directive.contains(&expected_cleanup_marker)
+        })
+        .expect("Stage-2 cleanup handoff task created for completed Auditor audit");
+    assert_eq!(
+        cleanup_task.snapshot.agent_key.as_deref(),
+        Some(explicit_key.as_str())
+    );
+    assert!(
+        !cleanup_task.snapshot.is_system_wakeup_or_diagnostic(),
+        "Stage-2 cleanup handoff task must be a user-visible Explicit task, not a WakeupRelay"
+    );
+
+    let cleanup_done = await_terminal_task(&client, &base, &cleanup_task.snapshot.task_id).await;
+    assert_eq!(cleanup_done["status"].as_str(), Some("succeeded"));
+
+    let center_done: Value = client
+        .get(format!("{base}/api/projects/{project}/center?section=graph"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let done_audit = &center_done["graph"]["deadUpstreamAudit"];
+    assert_eq!(done_audit["auditTaskId"].as_str(), Some(audit_tid.as_str()));
+    assert_eq!(
+        done_audit["cleanupTaskId"].as_str(),
+        Some(cleanup_task.snapshot.task_id.as_str())
+    );
+    assert_eq!(done_audit["phase"].as_str(), Some("completed"));
+    assert_eq!(done_audit["isLive"], false);
 
     handle.abort();
     let _ = handle.await;

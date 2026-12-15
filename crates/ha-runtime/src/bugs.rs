@@ -586,7 +586,7 @@ impl KernelRuntime {
             .unwrap_or_default()
     }
 
-    fn resolve_auditor_agent_key(project_id: Option<&str>) -> String {
+    pub(crate) fn resolve_auditor_agent_key(project_id: Option<&str>) -> String {
         let pid = project_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -594,13 +594,13 @@ impl KernelRuntime {
         ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Auditor)
     }
 
-    fn new_audit_task_id() -> String {
+    pub(crate) fn new_audit_task_id() -> String {
         format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
     }
 
     /// Launches an independent read-only Deep Audit Agent (`<projectId>:auditor`, `[subagents.auditor]`)
     /// to audit whether a closed/resolved Bug's fix and evidence actually hold in the codebase.
-    fn spawn_deep_audit_task(
+    pub(crate) fn spawn_deep_audit_task(
         self: &std::sync::Arc<Self>,
         task_id: Option<String>,
         title: String,

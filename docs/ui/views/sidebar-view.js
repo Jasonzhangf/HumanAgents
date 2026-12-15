@@ -197,7 +197,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                   const isQueue = isTaskQueued(rt);
                   const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
                   const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
-                  const stText = isRun ? '运行中' : (isQueue ? '排队中' : (isTaskSucceeded(rt) ? '已完成' : '已结束'));
+                  const stText = isRun ? '运行中' : (isQueue ? '排队中' : resolveSidebarChildStatusLabel(rt));
                   const cleanTitle = String(rt.title || rt.taskId)
                     .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
                     .trim();
@@ -252,7 +252,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
               const isQueue = isTaskQueued(rt);
               const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
               const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
-              const stText = isRun ? '运行中' : (isQueue ? '排队中' : (isTaskSucceeded(rt) ? '已完成' : '已结束'));
+              const stText = isRun ? '运行中' : (isQueue ? '排队中' : resolveSidebarChildStatusLabel(rt));
               const cleanTitle = String(rt.title || rt.taskId)
                 .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
                 .trim();

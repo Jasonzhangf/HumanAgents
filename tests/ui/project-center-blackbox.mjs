@@ -858,10 +858,83 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
 {
   const graphHtmlWithDead = renderGraphViewHtml(SAMPLE_CENTER.graph);
   assert.ok(
-    graphHtmlWithDead.includes('data-graph-audit-dead-upstream="1"')
-      && graphHtmlWithDead.includes('data-graph-audit-dead-node="task-wait-dead"'),
-    'Graph alert banner must expose both project-wide and per-node dead-upstream audit buttons',
+    graphHtmlWithDead.includes('pc-dead-alert-banner')
+      && graphHtmlWithDead.includes('pc-dead-audit-cta')
+      && graphHtmlWithDead.includes('data-graph-audit-dead-upstream="1"')
+      && graphHtmlWithDead.includes('data-graph-audit-dead-node="task-wait-dead"')
+      && graphHtmlWithDead.includes('pc-dead-node-audit-btn'),
+    'Graph alert banner must expose prominent CTA and both project-wide and per-node dead-upstream audit buttons',
   );
+
+  const liveDeadAuditGraph = {
+    ...SAMPLE_CENTER.graph,
+    nodes: SAMPLE_CENTER.graph.nodes.map((n) => (
+      n.taskId === 'task-wait-dead'
+        ? {
+          ...n,
+          deadUpstreamAudit: {
+            auditTaskId: 'audit-live-1',
+            auditAgentKey: 'proj-alpha:auditor',
+            auditOwnerLabel: '深度审计 Auditor',
+            phase: 'audit_running',
+            phaseLabel: 'Auditor 正在深度审计',
+            badgeCls: 'pc-biz-executing',
+            ctaLabel: 'Auditor 正在核查 · 进入深度审计会话 →',
+            isLive: true,
+            auditSummary: '深度审计 Auditor 正在只读核查 1 个死上游节点。',
+          },
+        }
+        : n
+    )),
+    deadUpstreamAudit: {
+      auditTaskId: 'audit-live-1',
+      auditAgentKey: 'proj-alpha:auditor',
+      auditOwnerLabel: '深度审计 Auditor',
+      phase: 'audit_running',
+      phaseLabel: 'Auditor 正在深度审计',
+      badgeCls: 'pc-biz-executing',
+      ctaLabel: 'Auditor 正在核查 · 进入深度审计会话 →',
+      isLive: true,
+      auditSummary: '深度审计 Auditor 正在只读核查 1 个死上游节点。',
+      coveredDeadTaskIds: ['task-wait-dead'],
+    },
+  };
+  const graphHtmlLiveAudit = renderGraphViewHtml(liveDeadAuditGraph);
+  assert.ok(
+    graphHtmlLiveAudit.includes('pc-dead-audit-status-bar')
+      && graphHtmlLiveAudit.includes('pc-dead-audit-step is-active')
+      && graphHtmlLiveAudit.includes('pc-dead-audit-summary')
+      && graphHtmlLiveAudit.includes('pc-dead-audit-cta is-live')
+      && graphHtmlLiveAudit.includes('pc-dead-node-audit-btn is-live')
+      && graphHtmlLiveAudit.includes('audit-live-1')
+      && graphHtmlLiveAudit.includes('深度审计 Auditor')
+      && graphHtmlLiveAudit.includes('Auditor 正在深度审计')
+      && graphHtmlLiveAudit.includes('data-graph-open-agent-session="proj-alpha:auditor"')
+      && graphHtmlLiveAudit.includes('进入深度审计会话 →'),
+    'Live dead-upstream audit state must render stage pipeline, Auditor badge, live CTA, and direct session navigation',
+  );
+
+  const stage2CleanupGraph = {
+    ...liveDeadAuditGraph,
+    deadUpstreamAudit: {
+      ...liveDeadAuditGraph.deadUpstreamAudit,
+      phase: 'cleanup_running',
+      phaseLabel: '显式 Agent 正在清理死上游',
+      badgeCls: 'pc-biz-executing',
+      cleanupTaskId: 'task-cleanup-2',
+      cleanupAgentKey: 'proj-alpha:explicit',
+      cleanupOwnerLabel: '显式 Agent',
+      summary: 'Auditor 已完成核查，已交接显式 Agent 执行清理。',
+    },
+  };
+  const graphHtmlStage2 = renderGraphViewHtml(stage2CleanupGraph);
+  assert.ok(
+    graphHtmlStage2.includes('显式 Agent 正在清理死上游')
+      && graphHtmlStage2.includes('task-cleanup-2')
+      && graphHtmlStage2.includes('查看清理执行 →'),
+    'Stage-2 cleanup handoff state must surface cleanup task and direct cleanup link',
+  );
+
   const cleanGraph = {
     ...SAMPLE_CENTER.graph,
     nodes: SAMPLE_CENTER.graph.nodes.map((n) => ({ ...n, deadProducer: false })),

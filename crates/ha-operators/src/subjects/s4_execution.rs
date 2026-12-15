@@ -396,6 +396,9 @@ fn resolve_task_create_route(
         if target_policy.is_control_plane_slot {
             let is_for_target = |t: &&TaskSnapshot| {
                 !t.archived
+                    && !t.is_design_member()
+                    && !t.is_memory_background()
+                    && !t.is_system_wakeup_or_diagnostic()
                     && t.agent_key.as_deref() == Some(target_key)
                     && target_proj
                         .map(|p| t.project_id.as_deref() == Some(p))

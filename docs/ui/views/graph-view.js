@@ -588,6 +588,7 @@ export function renderGraphViewHtml(graphData, opts = {}) {
   const visibleTrees = showHistorical ? allTrees : activeTrees;
 
   const deadProducerNodes = filtered.nodes.filter((n) => n?.deadProducer === true);
+  const deadAudit = graphData?.deadUpstreamAudit || filtered?.deadUpstreamAudit || null;
   const blockedNodes = filtered.nodes.filter((n) => Boolean(n?.waitingReason));
   const decompCount = filtered.edges.filter((e) => e?.kind === 'decomposition').length;
   const depCount = filtered.edges.filter((e) => e?.kind === 'dependency').length;
@@ -657,22 +658,89 @@ export function renderGraphViewHtml(graphData, opts = {}) {
       <span class="pc-legend-item"><span class="pc-legend-socket"></span>左入 / 右出 Socket</span>
     </div>`;
 
-  const deadAlertBannerHtml = deadProducerNodes.length > 0
-    ? `<div class="pc-graph-dead-box" data-graph-dead-producer-alert="1" style="padding:10px 12px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span>⚠ 项目存在 ${deadProducerNodes.length} 个死上游阻塞节点（上游已终止但下游仍在等待）：</span>
-          <button type="button" class="subtle-btn danger-btn" data-graph-audit-dead-upstream="1" style="font-size:11.5px;padding:3px 10px;">一键审计并清理死上游 (${deadProducerNodes.length})</button>
+  const renderDeadAuditStatusHtml = (audit) => {
+    if (!audit || !audit.auditTaskId) return '';
+    const step1Cls = audit.phase === 'audit_running' || audit.phase === 'audit_queued'
+      ? 'is-active'
+      : (audit.phase === 'failed' && !audit.cleanupTaskId ? 'is-failed' : 'is-done');
+    const step2Cls = audit.phase === 'cleanup_running'
+      ? 'is-active'
+      : (audit.phase === 'completed' && audit.cleanupTaskId
+        ? 'is-done'
+        : (audit.phase === 'failed' && audit.cleanupTaskId ? 'is-failed' : ''));
+    const liveDot = audit.isLive ? '<span class="pc-live-pulse-dot" aria-hidden="true"></span>' : '';
+    return `
+      <div class="pc-dead-audit-status-bar" data-graph-dead-audit-status="1" data-audit-phase="${esc(audit.phase || 'idle')}">
+        <div class="pc-dead-audit-status-top">
+          <div class="pc-dead-audit-status-meta">
+            <span class="pc-status-badge ${esc(audit.badgeCls || 'pc-biz-idle')}">${liveDot}${esc(audit.phaseLabel || '已派发')}</span>
+            <span class="pc-scope-chip">责任人：${esc(audit.auditOwnerLabel || '深度审计 Auditor')}</span>
+            <span class="pc-scope-chip">${esc(audit.auditTaskId)}</span>
+          </div>
+          <div class="pc-dead-alert-cta-group">
+            ${audit.auditAgentKey
+              ? `<button type="button" class="pc-dead-node-audit-btn${audit.phase === 'audit_running' || audit.phase === 'audit_queued' ? ' is-live' : ''}" data-graph-open-agent-session="${esc(audit.auditAgentKey)}" data-graph-session-task="${esc(audit.auditTaskId)}">进入深度审计会话 →</button>`
+              : ''}
+            <button type="button" class="subtle-btn" data-graph-open-node="${esc(audit.auditTaskId)}" style="font-size:11.5px;padding:4px 8px;">查看任务详情</button>
+            ${audit.cleanupTaskId && audit.cleanupAgentKey
+              ? `<button type="button" class="pc-dead-node-audit-btn${audit.phase === 'cleanup_running' ? ' is-live' : ''}" data-graph-open-agent-session="${esc(audit.cleanupAgentKey)}" data-graph-session-task="${esc(audit.cleanupTaskId)}">查看清理执行 →</button>`
+              : ''}
+          </div>
         </div>
-        <div data-graph-dead-audit-feedback="1" style="display:none;margin-top:6px;font-size:11.5px;"></div>
-        <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;font-weight:400;">
-          ${deadProducerNodes.map((n) => `
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="subtle-btn danger-btn" data-graph-open-node="${esc(n.taskId)}" data-graph-focus-tab="dependencies" style="font-size:11.5px;padding:2px 8px;">${esc(n.semanticTitle || n.title || n.taskId)}</button>
-              <button type="button" class="subtle-btn" data-graph-audit-dead-node="${esc(n.taskId)}" style="font-size:11px;padding:2px 7px;">审计此节点</button>
-              <span>原因：${esc(n.waitingReason || '上游任务异常终止')}</span>
-              <span>· 恢复负责人：<strong>${esc(formatOwnerLabel(n.recoveryOwner || '未指定'))}</strong></span>
-            </div>`).join('')}
+        <div class="pc-dead-audit-steps">
+          <span class="pc-dead-audit-step ${step1Cls}">① 深度审计 Auditor 只读核查</span>
+          <span aria-hidden="true">→</span>
+          <span class="pc-dead-audit-step ${step2Cls}">② 显式 Agent 执行清理</span>
         </div>
+        ${audit.auditSummary ? `<div class="pc-dead-audit-summary">${esc(audit.auditSummary)}</div>` : ''}
+      </div>`;
+  };
+
+  const uncoveredDeadCount = (() => {
+    if (!deadAudit?.isLive) return deadProducerNodes.length;
+    const cov = new Set(Array.isArray(deadAudit.coveredTaskIds) ? deadAudit.coveredTaskIds : []);
+    return deadProducerNodes.filter((n) => !cov.has(n.taskId)).length;
+  })();
+
+  const deadAlertBannerHtml = (deadProducerNodes.length > 0 || Boolean(deadAudit))
+    ? `<div class="pc-dead-alert-banner${deadProducerNodes.length === 0 && deadAudit?.phase === 'completed' ? ' is-resolved' : ''}" data-graph-dead-producer-alert="1">
+        <div class="pc-dead-alert-head">
+          <div class="pc-dead-alert-title-col">
+            <div class="pc-dead-alert-title">${deadProducerNodes.length > 0
+              ? `⚠ 项目存在 ${deadProducerNodes.length} 个死上游阻塞节点（上游已终止但下游仍在等待）`
+              : '✓ 死上游阻塞节点深度审计与清理状态'}</div>
+            <div class="pc-dead-alert-sub">点击派发独立「深度审计 Auditor」逐项核查是否过时或已被接替，完成后自动交显式 Agent 执行清理。</div>
+          </div>
+          <div class="pc-dead-alert-cta-group">
+            ${deadAudit?.isLive && deadAudit.auditAgentKey
+              ? `<button type="button" class="pc-dead-audit-cta is-live" data-graph-open-agent-session="${esc(deadAudit.phase === 'cleanup_running' && deadAudit.cleanupAgentKey ? deadAudit.cleanupAgentKey : deadAudit.auditAgentKey)}" data-graph-session-task="${esc(deadAudit.phase === 'cleanup_running' && deadAudit.cleanupTaskId ? deadAudit.cleanupTaskId : deadAudit.auditTaskId)}"><span class="pc-live-pulse-dot" aria-hidden="true"></span><span>${esc(deadAudit.ctaLabel || '深度审计进行中 · 查看进度 →')}</span></button>`
+              : ''}
+            ${deadProducerNodes.length > 0 && (!deadAudit?.isLive || uncoveredDeadCount > 0)
+              ? `<button type="button" class="${deadAudit?.isLive ? 'pc-dead-node-audit-btn' : 'pc-dead-audit-cta'}" data-graph-audit-dead-upstream="1">⚡ ${esc(!deadAudit?.isLive ? (deadAudit?.ctaLabel || '一键派发深度审计并清理死上游') : '补充审计全部')} (${deadProducerNodes.length})</button>`
+              : ''}
+          </div>
+        </div>
+        <div data-graph-dead-audit-feedback="1" style="display:none;"></div>
+        ${renderDeadAuditStatusHtml(deadAudit)}
+        ${deadProducerNodes.length > 0
+          ? `<div class="pc-dead-node-list">
+              ${deadProducerNodes.map((n) => {
+                const nodeAudit = n.deadUpstreamAudit || null;
+                const nodeBtnHtml = nodeAudit?.isLive && nodeAudit.auditAgentKey
+                  ? `<button type="button" class="pc-dead-node-audit-btn is-live" data-graph-open-agent-session="${esc(nodeAudit.auditAgentKey)}" data-graph-session-task="${esc(nodeAudit.auditTaskId)}"><span class="pc-live-pulse-dot" aria-hidden="true"></span><span>${esc(nodeAudit.phaseLabel || '审计中')} · 查看 →</span></button>`
+                  : `<button type="button" class="pc-dead-node-audit-btn" data-graph-audit-dead-node="${esc(n.taskId)}">⚡ 派 Auditor 审计</button>`;
+                return `
+                  <div class="pc-dead-node-row" data-graph-dead-node-row="${esc(n.taskId)}">
+                    <div class="pc-dead-node-info">
+                      <button type="button" class="subtle-btn danger-btn" data-graph-open-node="${esc(n.taskId)}" data-graph-focus-tab="dependencies" style="font-size:11.5px;padding:3px 9px;">${esc(n.semanticTitle || n.title || n.taskId)}</button>
+                      <span>原因：${esc(n.waitingReason || '上游任务异常终止')}</span>
+                      <span>· 恢复负责人：<strong>${esc(formatOwnerLabel(n.recoveryOwner || '未指定'))}</strong></span>
+                    </div>
+                    <div class="pc-dead-node-actions">${nodeBtnHtml}</div>
+                  </div>`;
+              }).join('')}
+            </div>`
+          : ''}
       </div>`
     : '';
 
@@ -847,6 +915,14 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
           });
         }
       }],
+      ['[data-graph-open-agent-session]', (el, ev) => {
+        ev.preventDefault();
+        const agentKey = el.getAttribute('data-graph-open-agent-session') || '';
+        const sessionTaskId = el.getAttribute('data-graph-session-task') || null;
+        const ctx = container._graphCtx;
+        if (!agentKey || !ctx) return;
+        ctx.callbacks?.openAgentSession?.(agentKey, sessionTaskId);
+      }],
       ['[data-graph-audit-dead-upstream], [data-graph-audit-dead-node]', async (el, ev) => {
         ev.preventDefault();
         const ctx = container._graphCtx;
@@ -858,30 +934,48 @@ export function renderGraphView(containerOrArgs, maybeData = {}, maybeCallbacks 
         const taskIds = singleTid ? [singleTid] : allDeadIds;
         const projectId = ctx.data?.projectId || ctx.center?.projectId || '';
         const feedbackEl = container.querySelector('[data-graph-dead-audit-feedback]');
-        const origLabel = el.textContent;
+        const origHtml = el.innerHTML;
         el.disabled = true;
-        el.textContent = '派发审计中…';
+        el.textContent = '派发深度审计中…';
         if (feedbackEl) {
           feedbackEl.style.display = 'block';
-          feedbackEl.textContent = '正在向项目显式 Agent 派发死上游审计任务…';
+          feedbackEl.innerHTML = '<div class="pc-dead-audit-status-bar"><div class="pc-dead-audit-status-top"><span class="pc-status-badge pc-biz-waiting"><span class="pc-live-pulse-dot" aria-hidden="true"></span>正在向「深度审计 Auditor」派发任务…</span></div></div>';
         }
         try {
           const res = await ctx.onAuditDeadUpstream({ projectId, taskIds });
-          const auditTid = res?.task?.snapshot?.taskId || res?.task?.taskId || '';
-          if (feedbackEl) {
-            feedbackEl.style.display = 'block';
-            feedbackEl.textContent = res?.reused
-              ? `已复用进行中的死上游审计任务：${auditTid || '（已创建）'}`
-              : `已派发死上游审计与清理任务：${auditTid || '（已提交）'}（覆盖 ${res?.auditedCount ?? taskIds.length} 个阻塞节点）`;
+          const auditProj = res?.deadUpstreamAudit || {};
+          const auditTid = res?.auditTaskId || auditProj.auditTaskId || res?.task?.snapshot?.taskId || res?.task?.taskId || '';
+          const auditAgent = res?.auditAgentKey || auditProj.auditAgentKey || res?.task?.snapshot?.agentKey || '';
+          const badgeCls = res?.badgeCls || auditProj.badgeCls || 'pc-biz-waiting';
+          const phaseLabel = res?.phaseLabel || auditProj.phaseLabel || (res?.reused ? '深度审计进行中' : '审计已派发');
+          const ownerLabel = res?.auditOwnerLabel || auditProj.auditOwnerLabel || '深度审计 Auditor';
+          const freshFeedbackEl = container.querySelector('[data-graph-dead-audit-feedback]');
+          if (freshFeedbackEl) {
+            freshFeedbackEl.style.display = 'block';
+            freshFeedbackEl.innerHTML = `
+              <div class="pc-dead-audit-status-bar">
+                <div class="pc-dead-audit-status-top">
+                  <div class="pc-dead-audit-status-meta">
+                    <span class="pc-status-badge ${esc(badgeCls)}"><span class="pc-live-pulse-dot" aria-hidden="true"></span>${esc(res?.reused ? `已复用 · ${phaseLabel}` : phaseLabel)}</span>
+                    <span class="pc-scope-chip">责任人：${esc(ownerLabel)}</span>
+                    <span class="pc-scope-chip">${esc(auditTid || '已创建')}（覆盖 ${Number(res?.auditedCount ?? taskIds.length)} 个节点）</span>
+                  </div>
+                  <div class="pc-dead-alert-cta-group">
+                    ${auditAgent ? `<button type="button" class="pc-dead-node-audit-btn is-live" data-graph-open-agent-session="${esc(auditAgent)}" data-graph-session-task="${esc(auditTid)}">进入深度审计会话 →</button>` : ''}
+                    ${auditTid ? `<button type="button" class="subtle-btn" data-graph-open-node="${esc(auditTid)}" style="font-size:11.5px;padding:4px 8px;">查看任务详情</button>` : ''}
+                  </div>
+                </div>
+              </div>`;
           }
         } catch (err) {
-          if (feedbackEl) {
-            feedbackEl.style.display = 'block';
-            feedbackEl.textContent = `死上游审计派发失败：${err?.message || String(err)}`;
+          const freshFeedbackEl = container.querySelector('[data-graph-dead-audit-feedback]');
+          if (freshFeedbackEl) {
+            freshFeedbackEl.style.display = 'block';
+            freshFeedbackEl.innerHTML = `<div class="pc-graph-dead-box">死上游深度审计派发失败：${esc(err?.message || String(err))}</div>`;
           }
         } finally {
           el.disabled = false;
-          el.textContent = origLabel;
+          el.innerHTML = origHtml;
         }
       }],
     ]);
