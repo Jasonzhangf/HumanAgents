@@ -512,16 +512,21 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
             }
         });
     }
-    let qqbot_rt = Arc::clone(&runtime);
     let qqbot_port = cfg.port;
     let effective_ui_root = if cfg.headless { None } else { Some(ui_root) };
-    let app = build_router_with_options(runtime, effective_ui_root, Arc::new(AllowAllPolicy));
+    let app = build_router_with_options(Arc::clone(&runtime), effective_ui_root, Arc::new(AllowAllPolicy));
     let bind_addr = format!("{}:{}", cfg.host, cfg.port);
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await
         .expect("failed to bind TCP listener");
     let local = listener.local_addr().unwrap();
-    if qqbot_rt.is_active_ceo_node() {
+    // Decide before serving the gate resolution endpoint. A paused boot is
+    // checked by the recovery path only if the user subsequently allows it.
+    if !runtime.get_startup_inference_gate().paused {
+        tokio::spawn(Arc::clone(&runtime).check_boot_projects());
+    }
+    if runtime.is_active_ceo_node() {
+        let qqbot_rt = runtime;
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             let st = qqbot_rt.qqbot_status().await;

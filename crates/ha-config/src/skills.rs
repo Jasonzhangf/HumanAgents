@@ -140,6 +140,9 @@ pub fn routed_skills_for_agent(
     crate::prompt_table::routed_skills_for_role(prompt_profile(role, subagent_role).id)
 }
 
+/// Separate one-shot inspection, never composed into ordinary role contexts.
+pub const BOOT_GRAPH_CHECK_PROMPT: &str = include_str!("../prompts/boot_graph_check.md");
+
 const COMPILED_PROMPT_CEO: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/ceo.md"));
 const COMPILED_PROMPT_EXPLICIT: &str =

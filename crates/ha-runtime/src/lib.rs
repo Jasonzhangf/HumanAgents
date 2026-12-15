@@ -6,6 +6,7 @@ mod agy_backend;
 use std::path::PathBuf;
 pub mod gateway;
 pub use gateway::OrchestrationGateway;
+mod boot_graph;
 mod bugs;
 mod checkpoint_mgmt;
 pub mod cluster;
@@ -1404,6 +1405,9 @@ impl KernelRuntime {
     ) -> StartupInferenceGateState {
         let pending_ids = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if !st.startup_inference_gate.paused {
+                return st.startup_inference_gate.clone();
+            }
             let ids = std::mem::take(&mut st.startup_inference_gate.pending_task_ids);
             st.startup_inference_gate.paused = false;
             st.startup_inference_gate.reason = None;
@@ -1415,7 +1419,7 @@ impl KernelRuntime {
         if let Err(e) = ha_store::write_json_document(&path, &vec![chrono::Utc::now().timestamp()]) {
             eprintln!("[ha-runtime] reset startup-history.json failed: {e}");
         }
-        if allow_inference && !pending_ids.is_empty() {
+        if allow_inference {
             let rt = Arc::clone(self);
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
@@ -1423,6 +1427,7 @@ impl KernelRuntime {
                         let _ = rt.enqueue_without_drain(&tid);
                     }
                     rt.drain_queue();
+                    rt.check_boot_projects().await;
                 });
             } else {
                 for tid in pending_ids {

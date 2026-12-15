@@ -490,6 +490,41 @@ impl KernelRuntime {
         project_id: &str,
         opts: ProjectCenterOptions<'_>,
     ) -> Value {
+        self.project_center_data(project_id, opts, false)
+    }
+
+    pub(crate) fn boot_graph_inputs(&self) -> Vec<(String, Value)> {
+        let local = self.local_node_id();
+        let projects: std::collections::BTreeSet<String> = self
+            .read_state()
+            .workspaces
+            .workspaces
+            .iter()
+            .filter(|w| w.machine_id.as_ref().is_none_or(|id| id == &local))
+            .flat_map(|w| &w.projects)
+            .filter(|p| {
+                let explicit = ha_types::default_explicit_agent_for_project(&p.id);
+                !ha_types::is_global_project(&p.id)
+                    && p.agents.iter().any(|a| a.live && a.key == explicit)
+            })
+            .map(|p| p.id.clone())
+            .collect();
+        projects
+            .into_iter()
+            .filter_map(|id| {
+                let opts = ProjectCenterOptions { section: Some("graph"), ..Default::default() };
+                let facts = self.project_center_data(&id, opts, true);
+                (!facts.is_null()).then_some((id, facts))
+            })
+            .collect()
+    }
+
+    fn project_center_data(
+        &self,
+        project_id: &str,
+        opts: ProjectCenterOptions<'_>,
+        boot_check: bool,
+    ) -> Value {
         let pid = project_id.trim();
         let pid = if pid.is_empty() {
             ha_types::DEFAULT_GLOBAL_PROJECT_ID
@@ -515,6 +550,9 @@ impl KernelRuntime {
         let need_members = matches!(section_key, "all" | "members");
         let need_graph = matches!(section_key, "all" | "graph");
         let tasks_version = self.tasks_version();
+        let unfinished = |stage: Option<TaskStage>, status: TaskStatus| {
+            stage != Some(TaskStage::Closed) && !status.is_terminal()
+        };
 
         let (project_name, project_cwd, registered_agents, active_set, mut project_hasher, board_hint_root_id) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -563,7 +601,7 @@ impl KernelRuntime {
 
             let prefix = format!("{pid}:");
             let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd.as_str());
-            let mut matched_snaps: Vec<&TaskSnapshot> = st
+            let mut matching = st
                 .tasks
                 .values()
                 .filter(|snap| {
@@ -572,8 +610,17 @@ impl KernelRuntime {
                         && !snap.is_design_member()
                         && !snap.is_memory_background()
                         && !snap.is_system_wakeup_or_diagnostic()
-                })
-                .collect();
+                });
+            // Skip the UI version scan on boot and avoid projecting an entire history
+            // for an idle project. The same predicate selects unfinished graph roots.
+            let mut matched_snaps: Vec<&TaskSnapshot> = if boot_check {
+                if !matching.any(|s| unfinished(s.stage, Self::effective_task_status_in_state(&st, s))) {
+                    return Value::Null;
+                }
+                Vec::new()
+            } else {
+                matching.collect()
+            };
             matched_snaps.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
             let matched_ids: HashSet<&str> = matched_snaps
@@ -615,8 +662,7 @@ impl KernelRuntime {
                         .map(|p| !matched_ids.contains(p))
                         .unwrap_or(true);
                     if is_root {
-                        let active =
-                            snap.stage != Some(TaskStage::Closed) && !snap.status.is_terminal();
+                        let active = unfinished(snap.stage, snap.status);
                         let replace = match board_hint {
                             None => true,
                             Some((prev, prev_act)) => {
@@ -810,7 +856,11 @@ impl KernelRuntime {
                         }
                     }
                     Err(err) => {
-                        let msg = format!("依赖状态异常：{err}");
+                        let msg = if boot_check {
+                            "依赖状态异常".to_owned()
+                        } else {
+                            format!("依赖状态异常：{err}")
+                        };
                         dep_edges_meta.insert((dep_id.as_str(), tid), (false, Some(msg.clone())));
                         if downstream_awaits_upstream {
                             has_unsatisfied_dep = true;
@@ -970,7 +1020,7 @@ impl KernelRuntime {
         };
 
         let is_node_active = |pt: &ProjectedTask| -> bool {
-            pt.snapshot.stage != Some(TaskStage::Closed) && !pt.snapshot.status.is_terminal()
+            unfinished(pt.snapshot.stage, pt.snapshot.status)
         };
         let is_root_active = |root: &ProjectedTask| -> bool {
             collect_subtree_ids(&root.snapshot.task_id)
@@ -1004,6 +1054,80 @@ impl KernelRuntime {
             .copied()
             .filter(|r| is_root_active(r))
             .collect();
+        // Share the Project Center's graph scope, including closed parents with unfinished
+        // descendants. Keep reports, approval text, directives and checkpoint bodies out.
+        if boot_check {
+            if active_roots.is_empty() {
+                return Value::Null;
+            }
+            let graphs: Vec<_> = active_roots.iter().map(|root| {
+                let nodes: Vec<_> = collect_subtree_ids(&root.snapshot.task_id)
+                    .into_iter()
+                    .filter(|id| is_node_active(by_id[id.as_str()]))
+                    .map(|id| {
+                        let pt = by_id[id.as_str()];
+                        let s = &pt.snapshot;
+                        let cf = &computed[id.as_str()];
+                        // Keep the result of each unresolved edge, grouped by the scheduler's
+                        // reason. A fan-in of historical producers need not occupy a whole request.
+                        let mut waits: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+                        for dep in &s.depends_on {
+                            let (satisfied, reason) = &dep_edges_meta[&(dep.as_str(), id.as_str())];
+                            if !satisfied {
+                                waits.entry(reason.as_deref().unwrap_or_default()).or_default().push(dep);
+                            }
+                        }
+                        let dependencies: Vec<_> = waits.into_iter().map(|(reason, ids)| {
+                            json!({ "reason": reason, "count": ids.len(), "examples": ids.iter().take(4).collect::<Vec<_>>() })
+                        }).collect();
+                        let paused = Self::is_task_inference_paused_in_state(&self.read_state(), s);
+                        let approval = s.pending_approval.as_ref().map(|a| {
+                            let key = &a.current_approver;
+                            let live = self.read_state().workspaces.global_projects.iter()
+                                .flat_map(|p| &p.agents)
+                                .find(|agent| &agent.key == key)
+                                .map(|agent| agent.live)
+                                .or_else(|| agent_live_map.get(key).copied());
+                            json!({
+                                "approver": key,
+                                "requiresHuman": a.requires_human,
+                                "live": live,
+                                "paused": self.is_agent_paused(key),
+                            })
+                        });
+                        json!({
+                            "taskId": id,
+                            "title": s.title.chars().take(72).collect::<String>(),
+                            "parentTaskId": s.parent_task_id,
+                            "parentStatus": s.parent_task_id.as_deref().and_then(|p| by_id.get(p)).map(|p| p.snapshot.status),
+                            "owner": s.current_owner,
+                            "role": role_label_for_task(s),
+                            "status": s.status,
+                            "stage": s.stage,
+                            "active": pt.runtime_status == AgentRuntimeStatus::Busy,
+                            "paused": paused,
+                            "businessStatus": cf.business_status,
+                            "runtimeStatus": cf.runtime_status,
+                            "dependencyCount": s.depends_on.len(),
+                            "unmetDependencies": dependencies,
+                            "waitingOnTimer": pt.waiting_on_timer,
+                            "pendingAsk": s.pending_ask.is_some(),
+                            "approval": approval,
+                            "deadProducer": cf.dead_producer,
+                            "recoveryOwner": cf.recovery_owner,
+                            "resumeCheckpointId": s.resume_checkpoint_id,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "rootTaskId": root.snapshot.task_id,
+                    "rootStatus": root.snapshot.status,
+                    "leader": resolve_leader_for_root(root),
+                    "nodes": nodes,
+                })
+            }).collect();
+            return json!({ "projectId": pid, "projectName": project_name, "graphs": graphs });
+        }
         let historical_roots: Vec<&ProjectedTask> = root_tasks
             .iter()
             .copied()
@@ -2405,4 +2529,65 @@ impl KernelRuntime {
         }
         Value::Object(resp)
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn boot_graph_keeps_live_branches_and_blockers_in_small_window() {
+    use ha_operators::context_op::budget::{Action, Budget, Stage};
+    struct Root(std::path::PathBuf);
+    impl Drop for Root {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let dir = Root(std::env::temp_dir().join(format!("ha-boot-history-{}", uuid::Uuid::new_v4())));
+    let rt = KernelRuntime::new(ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    })), true);
+    let ws = rt.create_workspace("history", dir.0.to_str().unwrap());
+    let pid = &ws.projects[0].id;
+    let root = rt.create_task(TaskCreateInput {
+        title: "Long-running root".into(),
+        directive: "business input".into(),
+        project_id: Some(pid.clone()),
+        agent_key: Some(format!("{pid}:implicit")),
+        ..Default::default()
+    }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+    {
+        let mut st = rt.write_state();
+        let mut sibling = root.clone();
+        sibling.task_id = "second-root".into();
+        st.tasks.insert(sibling.task_id.clone(), sibling);
+        let mut child = root.clone();
+        child.parent_task_id = Some(root.task_id.clone());
+        child.status = TaskStatus::Succeeded;
+        child.stage = Some(TaskStage::Closed);
+        for i in 0..160 {
+            child.task_id = format!("finished-{i}");
+            st.tasks.insert(child.task_id.clone(), child.clone());
+        }
+        child.task_id = "failed-upstream".into();
+        child.status = TaskStatus::Failed;
+        st.tasks.insert(child.task_id.clone(), child.clone());
+        child.task_id = "blocked".into();
+        child.stage = Some(TaskStage::Executing);
+        child.status = TaskStatus::Waiting;
+        child.depends_on = vec!["failed-upstream".into()];
+        st.tasks.insert(child.task_id.clone(), child);
+    }
+    let inputs = rt.boot_graph_inputs();
+    let facts = &inputs[0].1;
+    let budget = Budget::for_window(16_384, 0, &[]);
+    let cost = budget.tokens(&crate::boot_graph::boot_messages(facts));
+    assert_eq!(budget.decide(Stage::Auxiliary, cost), Action::Send, "{cost} tokens");
+    assert_eq!(facts["graphs"].as_array().unwrap().len(), 2);
+    assert!(!facts.to_string().contains("finished-"));
+    assert!(facts.to_string().contains("failed-upstream"));
+    let blocked = facts["graphs"].as_array().unwrap().iter()
+        .flat_map(|g| g["nodes"].as_array().unwrap())
+        .find(|n| n["taskId"] == "blocked").unwrap();
+    assert_eq!(blocked["deadProducer"], true);
 }
