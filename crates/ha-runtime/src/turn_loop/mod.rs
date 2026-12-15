@@ -25,7 +25,6 @@ use tokio::sync::watch;
 
 mod context;
 mod finalize;
-pub mod inference_host;
 mod stream;
 mod tool_exec;
 

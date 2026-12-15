@@ -253,30 +253,57 @@ pub fn authorize_turn_tool_calls(
         .collect()
 }
 
-/// Pure chip-backed batch execution planner operating ONLY on already-authorized tool calls.
+/// Pure table-driven batch execution planner operating ONLY on already-authorized tool calls.
 pub fn plan_tool_batch_execution(
     authorized: &[(usize, ToolCall)],
 ) -> Result<ha_types::ToolBatchExecutionMode, String> {
-    use agent_inference_chips::inference::{
-        plan_tool_batch, ToolBatchCandidate, ToolBatchExecutionMode as ChipMode,
-    };
-
-    let candidates = authorized
+    #[derive(Clone, Copy)]
+    struct BatchModeRule {
+        has_authorized: Option<bool>,
+        multiple_calls: Option<bool>,
+        all_readonly: Option<bool>,
+        mode: ha_types::ToolBatchExecutionMode,
+    }
+    const TOOL_BATCH_MODE_TABLE: &[BatchModeRule] = &[
+        BatchModeRule {
+            has_authorized: Some(false),
+            multiple_calls: None,
+            all_readonly: None,
+            mode: ha_types::ToolBatchExecutionMode::AllDenied,
+        },
+        BatchModeRule {
+            has_authorized: Some(true),
+            multiple_calls: Some(false),
+            all_readonly: None,
+            mode: ha_types::ToolBatchExecutionMode::Sequential,
+        },
+        BatchModeRule {
+            has_authorized: Some(true),
+            multiple_calls: Some(true),
+            all_readonly: Some(true),
+            mode: ha_types::ToolBatchExecutionMode::ParallelReadonly,
+        },
+        BatchModeRule {
+            has_authorized: Some(true),
+            multiple_calls: Some(true),
+            all_readonly: Some(false),
+            mode: ha_types::ToolBatchExecutionMode::Sequential,
+        },
+    ];
+    let has_authorized = !authorized.is_empty();
+    let multiple_calls = authorized.len() > 1;
+    let all_readonly = authorized
         .iter()
-        .map(|(index, call)| ToolBatchCandidate {
-            index: *index,
-            call: crate::inference_bridge::tool_call_to_chip(call),
-            allowed: true,
-            readonly: crate::tool_ops::is_pure_readonly_tool(&call.name),
-            denial_message: None,
-        })
-        .collect();
-    let plan = plan_tool_batch(candidates)?;
-    Ok(match plan.mode {
-        ChipMode::AllDenied => ha_types::ToolBatchExecutionMode::AllDenied,
-        ChipMode::ParallelReadonly => ha_types::ToolBatchExecutionMode::ParallelReadonly,
-        ChipMode::Sequential => ha_types::ToolBatchExecutionMode::Sequential,
+        .all(|(_, call)| crate::tool_ops::is_pure_readonly_tool(&call.name));
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(TOOL_BATCH_MODE_TABLE, |r| {
+        m(r.has_authorized, has_authorized)
+            && m(r.multiple_calls, multiple_calls)
+            && m(r.all_readonly, all_readonly)
     })
+    .map_err(str::to_string)?
+    .map(|r| r.mode)
+    .ok_or_else(|| "TOOL_BATCH_MODE_TABLE matched no rule".to_string())
 }
 
 #[cfg(test)]

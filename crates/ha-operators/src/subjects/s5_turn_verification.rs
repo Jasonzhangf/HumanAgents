@@ -228,7 +228,7 @@ struct StreamStepRouteRule {
 
 // @table:decisions object=StreamStepRoute module=s5_turn_verification
 // Mutually-exclusive routing partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-// Entry stage routes directly through `agent_inference_chips::inference::step_entry_route_chip`.
+// Entry stage routes through `TURN_ENTRY_STAGE_TABLE`.
 const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
     // Prepared: aborted -> Abort
     StreamStepRouteRule {
@@ -446,7 +446,7 @@ fn evaluate_turn_step_guard(
     })
 }
 
-/// Step 2: routes `Entry` via `agent_inference_chips::inference::step_entry_route_chip`
+/// Step 2: routes `Entry` via `TURN_ENTRY_STAGE_TABLE`
 /// and `Prepared`/`PostStep` via `S5_STREAM_STEP_ROUTE_TABLE`.
 fn route_backend_or_model_step(
     _: &(),
@@ -457,29 +457,54 @@ fn route_backend_or_model_step(
         agy_prepared,
     } = guarded.stage
     {
-        use agent_inference_chips::inference::{route_step_entry, StepEntryPlan};
-        let plan = route_step_entry(
-            crate::fsm::turn_fsm_op::phase_to_chip(guarded.phase),
-            is_agy_backend,
-            agy_prepared,
-            guarded.aborted,
-        )?;
-        let (route, continue_loop) = match plan {
-            StepEntryPlan::Abort => (StreamStepRoute::Abort, false),
-            StepEntryPlan::PrepareHttpAndCallModel => (StreamStepRoute::PrepareAndCompact, true),
-            StepEntryPlan::ExternalPrepareAndRun => (
-                StreamStepRoute::AgyBranch {
-                    needs_prepare: true,
-                },
-                true,
-            ),
-            StepEntryPlan::ExternalRunPrepared => (
-                StreamStepRoute::AgyBranch {
-                    needs_prepare: false,
-                },
-                true,
-            ),
-        };
+        if matches!(
+            guarded.phase,
+            TurnLoopState::Done | TurnLoopState::Failed | TurnLoopState::Aborted | TurnLoopState::Unknown
+        ) {
+            return Err(format!("cannot enter step in terminal phase {:?}", guarded.phase));
+        }
+        #[derive(Clone, Copy)]
+        struct EntryRouteRule {
+            aborted: Option<bool>,
+            is_agy_backend: Option<bool>,
+            agy_prepared: Option<bool>,
+            route: fn() -> (StreamStepRoute, bool),
+        }
+        const STEP_ENTRY_ROUTE_TABLE: &[EntryRouteRule] = &[
+            EntryRouteRule {
+                aborted: Some(true),
+                is_agy_backend: None,
+                agy_prepared: None,
+                route: || (StreamStepRoute::Abort, false),
+            },
+            EntryRouteRule {
+                aborted: Some(false),
+                is_agy_backend: Some(false),
+                agy_prepared: None,
+                route: || (StreamStepRoute::PrepareAndCompact, true),
+            },
+            EntryRouteRule {
+                aborted: Some(false),
+                is_agy_backend: Some(true),
+                agy_prepared: Some(false),
+                route: || (StreamStepRoute::AgyBranch { needs_prepare: true }, true),
+            },
+            EntryRouteRule {
+                aborted: Some(false),
+                is_agy_backend: Some(true),
+                agy_prepared: Some(true),
+                route: || (StreamStepRoute::AgyBranch { needs_prepare: false }, true),
+            },
+        ];
+        let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+        let rule = appsdk_table_engine::find_rule(STEP_ENTRY_ROUTE_TABLE, |r| {
+            m(r.aborted, guarded.aborted)
+                && m(r.is_agy_backend, is_agy_backend)
+                && m(r.agy_prepared, agy_prepared)
+        })
+        .map_err(str::to_string)?
+        .ok_or_else(|| "STEP_ENTRY_ROUTE_TABLE matched no rule".to_string())?;
+        let (route, continue_loop) = (rule.route)();
         return Ok(AdmittedStreamStepRoute {
             turn_step: guarded.turn_step,
             route,

@@ -1963,19 +1963,16 @@ pub fn compute_round_model_timing(
     model_duration_ms: u64,
     first_token_ms: Option<u64>,
 ) -> serde_json::Value {
-    let chip_calls: Vec<_> = tool_calls
-        .iter()
-        .map(crate::inference_bridge::tool_call_to_chip)
-        .collect();
-    let chip_usage = usage.map(crate::inference_bridge::usage_to_chip);
-    let timing = agent_inference_chips::protocol::compute_model_timing(
-        model,
+    let model_key = if model.trim().is_empty() { "unknown" } else { model };
+    let timing = crate::wasm_chips::sse_decode::compute_model_timing_wasm(
+        model_key,
         text,
-        &chip_calls,
-        chip_usage.as_ref(),
+        tool_calls,
+        usage,
         model_duration_ms,
         first_token_ms,
-    );
+    )
+    .expect("sealed WASM timing computation succeeds for valid inputs");
     let ttft_ms = timing.first_token_ms.unwrap_or(timing.duration_ms);
     let stream_ms = timing.duration_ms.saturating_sub(ttft_ms);
     serde_json::json!({
@@ -1986,6 +1983,6 @@ pub fn compute_round_model_timing(
         "tokensPerSec": timing.tokens_per_sec,
         "estimated": timing.estimated,
         "cacheHitRate": timing.cache_hit_rate,
-        "model": timing.model,
+        "model": model,
     })
 }

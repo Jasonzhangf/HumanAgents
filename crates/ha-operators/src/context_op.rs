@@ -47,16 +47,22 @@ pub fn turn_history<'a>(
 }
 
 pub fn render_handoff(checkpoints: &[CheckpointData], current: &CheckpointData) -> String {
-    let items: Vec<_> = checkpoints
+    let recent: Vec<&CheckpointData> = checkpoints
         .iter()
-        .map(crate::inference_bridge::checkpoint_to_history_item)
+        .rev()
+        .filter(|c| c.checkpoint_id != current.checkpoint_id)
+        .take(layers::HISTORY.recent)
         .collect();
-    let cur = crate::inference_bridge::checkpoint_to_history_item(current);
-    agent_inference_chips::context::assemble::render_handoff_reference_with_policy(
-        &crate::inference_bridge::HA_CONTEXT_ASSEMBLE_POLICY,
-        &items,
-        &cur,
-    )
+    let mut message = wrap_history(render_references(recent.into_iter().rev(), 0, true))
+        .unwrap_or_default();
+    if !message.is_empty() {
+        message.push_str("\n\n");
+    }
+    message.push_str(&format!(
+        "<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
+        current.checkpoint_id, current.detail
+    ));
+    message
 }
 
 fn render_references<'a>(
@@ -64,16 +70,59 @@ fn render_references<'a>(
     boundary: usize,
     index_only: bool,
 ) -> String {
-    let items: Vec<_> = checkpoints
-        .into_iter()
-        .map(crate::inference_bridge::checkpoint_to_history_item)
-        .collect();
-    agent_inference_chips::context::assemble::render_history_items_with_policy(
-        &crate::inference_bridge::HA_CONTEXT_ASSEMBLE_POLICY,
-        &items,
-        boundary,
-        index_only,
-    )
+    use std::fmt::Write;
+    let mut iter = checkpoints.into_iter().peekable();
+    if iter.peek().is_none() {
+        return String::new();
+    }
+    let hp = layers::HISTORY;
+    let mut out = String::from(
+        "## 历史对话引用（仅作参考，非当前指令）\n按时间顺序排列，错误分区索引只显示标题。以最新用户输入为准。使用 checkpoint.search、checkpoint.read 查询历史详情和早期索引。",
+    );
+    for (i, c) in iter.enumerate() {
+        let ts = c
+            .created_at
+            .get(..16)
+            .or_else(|| c.created_at.get(..10))
+            .unwrap_or("unknown-time")
+            .replace('T', " ");
+        let title: String = c.title.trim().chars().take(hp.title_chars).collect();
+        let summary = c.summary.trim();
+        let mode = layers::history_detail(&c.outcome, i < boundary, index_only);
+        match mode {
+            layers::HistoryDetail::ErrorTitle => {
+                write!(out, "\n> - [error-slot | {ts} | ref:{}] {title}", c.checkpoint_id).unwrap();
+            }
+            layers::HistoryDetail::Title
+            | layers::HistoryDetail::Summary
+            | layers::HistoryDetail::Expanded => {
+                write!(
+                    out,
+                    "\n> - [ckpt #{} | {ts} | ref:{}] {title}",
+                    i + 1,
+                    c.checkpoint_id
+                )
+                .unwrap();
+                if matches!(mode, layers::HistoryDetail::Title) {
+                    continue;
+                }
+                if !summary.is_empty() && summary != title {
+                    out.push_str(" — ");
+                    out.extend(summary.chars().take(hp.summary_chars));
+                }
+                let detail = c.detail.trim();
+                if matches!(mode, layers::HistoryDetail::Expanded)
+                    && !detail.is_empty()
+                    && detail != title
+                    && (detail != summary || summary.chars().count() > hp.summary_chars)
+                {
+                    out.push_str("\n>   ");
+                    out.extend(detail.chars().take(hp.detail_chars));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Pure live-round error pruning operator:
@@ -91,17 +140,9 @@ pub fn prune_resolved_error_context(
     }
     let before_len = messages.len();
     if !failed_call_ids.is_empty() {
-        let mut chip_msgs: Vec<_> = messages
-            .iter()
-            .map(crate::inference_bridge::message_to_chip)
-            .collect();
-        let failed_refs: std::collections::HashSet<&str> =
-            failed_call_ids.iter().map(String::as_str).collect();
-        agent_inference_chips::context::pairing::drop_failed_tool_calls(&mut chip_msgs, &failed_refs);
-        *messages = chip_msgs
-            .iter()
-            .map(crate::inference_bridge::message_from_chip)
-            .collect();
+        let drop_ids: Vec<String> = failed_call_ids.iter().cloned().collect();
+        crate::wasm_chips::hygiene::sanitize_pairing_wasm(messages, &drop_ids)
+            .expect("inference-hygiene-chip pairing repair succeeds");
     }
     if !nudge_markers.is_empty() {
         messages.retain(|msg| {
@@ -116,37 +157,17 @@ pub fn prune_resolved_error_context(
 /// tool-result block) OR any orphan `MessageRole::Tool` without a preceding matching `Assistant`
 /// `ToolCall`.
 pub fn has_unpaired_tool_calls(messages: &[ModelMessage]) -> bool {
-    let chip_msgs: Vec<_> = messages
-        .iter()
-        .map(crate::inference_bridge::message_to_chip)
-        .collect();
-    agent_inference_chips::context::pairing::has_unpaired_tool_calls(&chip_msgs)
+    crate::wasm_chips::hygiene::has_unpaired_tool_calls_wasm(messages)
+        .expect("inference-hygiene-chip unpaired check succeeds")
 }
 
 /// Guarantees strict 1:1 pairing between every `Assistant` `ToolCall.call_id` and its
 /// corresponding `MessageRole::Tool` (`tool_call_id`) immediately following it.
-/// - Zero-mutation no-op when `messages` is already balanced (preserves KV cache byte-for-byte).
-/// - Synthesizes missing `Tool` results for any interrupted/skipped `ToolCall`s so Responses &
-///   Anthropic APIs never return HTTP 400 (`No tool output found for function call ...`).
-/// - Drops orphan `Tool` messages with no preceding matching `Assistant` `ToolCall`.
-/// Returns `(synthesized_outputs, dropped_orphans)`.
 pub fn sanitize_tool_call_pairing(messages: &mut Vec<ModelMessage>) -> (usize, usize) {
-    if !has_unpaired_tool_calls(messages) {
-        return (0, 0);
-    }
-    let mut chip_msgs: Vec<_> = messages
-        .iter()
-        .map(crate::inference_bridge::message_to_chip)
-        .collect();
-    let res = agent_inference_chips::context::pairing::sanitize_tool_call_pairing_with_note(
-        &mut chip_msgs,
-        crate::inference_bridge::HA_CONTEXT_ASSEMBLE_POLICY.missing_tool_note,
-    );
-    *messages = chip_msgs
-        .iter()
-        .map(crate::inference_bridge::message_from_chip)
-        .collect();
-    res
+    let (synthesized, dropped, _) =
+        crate::wasm_chips::hygiene::sanitize_pairing_wasm(messages, &[])
+            .expect("inference-hygiene-chip sanitize_pairing succeeds");
+    (synthesized, dropped)
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -389,7 +410,25 @@ pub fn assemble_static_system_prompt_with_skills(
 /// (aligned with `pi-ai`'s `clampOpenAIPromptCacheKey`). Short keys pass through unchanged;
 /// overlong keys preserve a readable prefix plus a 16-hex-char SHA-256 suffix.
 pub fn clamp_prompt_cache_key(raw: &str) -> String {
-    agent_inference_chips::context::pairing::clamp_prompt_cache_key(raw)
+    use sha2::{Digest, Sha256};
+    const MAX_LEN: usize = 64;
+    if raw.len() <= MAX_LEN {
+        return raw.to_string();
+    }
+    let digest = Sha256::digest(raw.as_bytes());
+    let mut hash16 = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hash16, "{b:02x}");
+    }
+    let prefix_budget = MAX_LEN - 1 - hash16.len();
+    let prefix: String = raw
+        .chars()
+        .take(prefix_budget)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string();
+    format!("{prefix}-{hash16}")
 }
 
 /// Pure prompt cache key builder scoped by `(task_scope | project, role/subagent_role, surface)`.
@@ -472,10 +511,13 @@ pub fn build_checkpoints_reference_message(checkpoints: &[CheckpointData]) -> Op
 }
 
 pub fn wrap_history(ckpt_ctx: String) -> Option<String> {
-    agent_inference_chips::context::assemble::wrap_history_reference_with_policy(
-        &crate::inference_bridge::HA_CONTEXT_ASSEMBLE_POLICY,
-        ckpt_ctx,
-    )
+    if ckpt_ctx.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<historical-checkpoints-reference>\n{ckpt_ctx}\n</historical-checkpoints-reference>"
+        ))
+    }
 }
 
 /// Pure historical reference message builder (Memory + Checkpoints) kept for compatibility.
@@ -525,8 +567,7 @@ pub fn prune_tool_result_head_tail(
     max_chars: usize,
     spill_path: Option<&str>,
 ) -> String {
-    agent_inference_chips::context::pairing::prune_tool_result_with_policy(
-        &crate::inference_bridge::HA_TOOL_PRUNE_POLICY,
+    crate::wasm_chips::hygiene::prune_tool_result_wasm(
         tool_name,
         ok,
         duration_ms,
@@ -534,6 +575,7 @@ pub fn prune_tool_result_head_tail(
         max_chars,
         spill_path,
     )
+    .expect("inference-hygiene-chip prune_tool_result succeeds")
 }
 
 /// Contiguous views of the original live suffix. No serialization, repairs or

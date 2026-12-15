@@ -6,7 +6,6 @@ edition.workspace = true
 [dependencies]
 appsdk-table-engine.workspace = true
 pipeline_runtime.workspace = true
-agent-inference-chips = { workspace = true, features = ["async-driver"] }
 ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
 ha-store = { path = "../ha-store" }

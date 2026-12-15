@@ -1,10 +1,8 @@
-use agent_inference_chips::protocol::{encode_responses_request_chip, ModelRequestEncodeInput};
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
-use pipeline_runtime::ontology::CompositeChip;
 use reqwest::Client;
 use crate::table_rows::{ordered, select};
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) struct TurnState {
     url: String,
@@ -20,15 +18,8 @@ pub(crate) fn build_wire_tool_name_map(
     tools: &[ha_types::ToolDefinition],
     messages: &[ha_types::ModelMessage],
 ) -> std::collections::BTreeMap<String, String> {
-    let chip_tools: Vec<_> = tools
-        .iter()
-        .map(crate::inference_bridge::tool_schema_to_chip)
-        .collect();
-    let chip_msgs: Vec<_> = messages
-        .iter()
-        .map(crate::inference_bridge::message_to_chip)
-        .collect();
-    agent_inference_chips::protocol::tool_wire::build_wire_tool_name_map(&chip_tools, &chip_msgs)
+    crate::wasm_chips::wire_encode::build_wire_tool_name_map_wasm(tools, messages)
+        .expect("build_wire_tool_name_map_wasm")
 }
 
 #[cfg(test)]
@@ -37,7 +28,7 @@ pub(crate) fn decode_wire_tool_name(
     wire_to_internal: &std::collections::BTreeMap<String, String>,
     allow_double_underscore_fallback: bool,
 ) -> String {
-    agent_inference_chips::protocol::tool_wire::decode_wire_tool_name(
+    crate::wasm_chips::sse_decode::decode_wire_tool_name_host(
         wire,
         wire_to_internal,
         allow_double_underscore_fallback,
@@ -59,36 +50,42 @@ pub(crate) async fn invoke(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
-    let chip_ep = crate::inference_bridge::endpoint_to_chip(&req.endpoint);
-    let chip_msgs: Vec<_> = req
-        .messages
-        .iter()
-        .map(crate::inference_bridge::message_to_chip)
-        .collect();
-    let chip_tools: Vec<_> = req
-        .tools
-        .iter()
-        .map(crate::inference_bridge::tool_schema_to_chip)
-        .collect();
-    let encode_input = ModelRequestEncodeInput {
-        endpoint: &chip_ep,
-        messages: &chip_msgs,
-        tools: &chip_tools,
-        stream: req.stream,
-        cache_key: req.cache_key.as_deref(),
-        session_id: req.session_id.as_deref(),
-        sticky_turn_state: None,
-        codex_instructions: Some("You are HumanAgent."),
-        anthropic_version: None,
+    let sticky_id = req.session_id.clone().or_else(|| req.cache_key.clone());
+    let expected_url = crate::wasm_chips::wire_encode::encode_wire_request_wasm(
+        req,
+        None,
+        Some("You are HumanAgent."),
+    )
+    .map(|e| e.url);
+    let active_turn_state = match (sticky_id.as_deref(), expected_url.as_deref()) {
+        (Some(sid), Ok(target_url)) => session
+            .sticky
+            .as_ref()
+            .filter(|state| {
+                state.sid == sid
+                    && state.url == target_url
+                    && state.protocol == req.endpoint.protocol
+                    && state.explicit_session == req.session_id.is_some()
+                    && state.model == req.endpoint.model
+                    && !req
+                        .endpoint
+                        .extra_headers
+                        .keys()
+                        .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"))
+            })
+            .map(|state| state.value.as_str()),
+        _ => None,
     };
-    let encoded = match encode_responses_request_chip()
-        .run(&crate::inference_bridge::HA_RESPONSES_ENCODE_POLICY, encode_input)
-    {
+    let encoded = match crate::wasm_chips::wire_encode::encode_wire_request_wasm(
+        req,
+        active_turn_state,
+        Some("You are HumanAgent."),
+    ) {
         Ok(e) => e,
-        Err(msg) => {
+        Err(err) => {
             on_event(ModelEvent::Error {
                 code: "provider.encode".into(),
-                message: msg,
+                message: err.to_string(),
                 retryable: false,
             });
             return;
@@ -96,32 +93,16 @@ pub(crate) async fn invoke(
     };
     let wire_to_internal = encoded.wire_to_internal_tools;
     let url = encoded.url;
-    let sticky_id = encoded.sticky_session_id;
+    let raw_json = encoded.body.get();
     let sample_body = if crate::model_sample_op::is_sample_capture_enabled() {
-        serde_json::from_slice::<Value>(&encoded.body_bytes).ok()
+        serde_json::from_str::<Value>(raw_json).ok()
     } else {
         None
     };
-    let body_bytes = encoded.body_bytes;
-    let mut sent_headers = encoded.headers;
-    if let Some(sid) = sticky_id.as_deref() {
-        if let Some(state) = session.sticky.as_ref().filter(|state| {
-            state.sid == sid
-                && state.url == url
-                && state.protocol == req.endpoint.protocol
-                && state.explicit_session == req.session_id.is_some()
-                && state.model == req.endpoint.model
-                && !req
-                    .endpoint
-                    .extra_headers
-                    .keys()
-                    .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"))
-        }) {
-            sent_headers.push(("x-codex-turn-state".into(), state.value.clone()));
-        }
-    }
+    let body_bytes = raw_json.as_bytes().to_vec();
+    let sent_headers = encoded.headers;
 
-    let header_timeout = Duration::from_millis(encoded.timeout_ms);
+    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
     let mut builder = client.post(&url);
     for (hk, hv) in &sent_headers {
         builder = builder.header(hk, hv);
@@ -246,40 +227,71 @@ pub(crate) async fn invoke(
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|s| s.contains("application/json"));
+    let started = Instant::now();
     let result = if json {
         match resp.json::<Value>().await {
-            Ok(data) => {
-                crate::stream_fold_op::fold_responses_json_response(&data, &wire_to_internal)
-            }
-            Err(e) => Err(crate::stream_fold_op::invalid(e.to_string())),
+            Ok(data) => crate::wasm_chips::sse_decode::decode_json_response_via_wasm(
+                req.endpoint.protocol,
+                &req.endpoint.model,
+                &data,
+                &wire_to_internal,
+            ),
+            Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
         }
     } else {
-        let mut acc = crate::stream_fold_op::ResponsesStreamAccumulator::new();
-        crate::read_sse(
+        let mut lines: Vec<String> = Vec::new();
+        let mut text_chunks: Vec<String> = Vec::new();
+        let mut emitted_first_token = false;
+        let read_res = crate::read_sse(
             resp,
             req,
             &first_response,
             |raw| {
+                let mut out = Vec::new();
+                if let Ok(event) = serde_json::from_str::<Value>(raw) {
+                    if event.get("type").and_then(Value::as_str)
+                        == Some("response.output_text.delta")
+                    {
+                        if let Some(delta) = event
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            text_chunks.push(delta.to_string());
+                        }
+                    }
+                }
                 if raw_responses_event_is_heartbeat(raw) {
                     first_response.heartbeat();
                 } else if raw_responses_event_is_first_response(raw) {
                     first_response.notify();
+                    if !emitted_first_token {
+                        emitted_first_token = true;
+                        out.push(ModelEvent::FirstToken);
+                    }
                 }
-                let events = acc.fold_sse_raw_line(raw, &wire_to_internal)?;
-                if events
-                    .iter()
-                    .any(crate::first_response_timeout_op::is_valid_first_response)
-                {
-                    first_response.notify();
-                }
-                Ok(events)
+                lines.push(raw.to_string());
+                Ok(out)
             },
             &mut on_event,
         )
-        .await
-        .and_then(|mut events| {
-            events.push(acc.into_completed_event()?);
-            Ok(events)
+        .await;
+        read_res.and_then(|_| {
+            let dur = started.elapsed().as_millis() as u64;
+            let decoded = crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
+                req.endpoint.protocol,
+                &req.endpoint.model,
+                &lines,
+                &wire_to_internal,
+                dur,
+                Some(dur),
+            )?;
+            Ok(
+                crate::wasm_chips::sse_decode::decoded_to_model_events_with_chunks(
+                    decoded,
+                    &text_chunks,
+                ),
+            )
         })
     };
 
@@ -346,8 +358,8 @@ fn raw_responses_event_is_heartbeat(raw: &str) -> bool {
 fn responses_item_is_nonempty_first_response(item: &Value) -> bool {
     match item.get("type").and_then(Value::as_str) {
         Some("function_call") => {
-            item.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
-                && item.get("call_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+            (item.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                || item.get("call_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty()))
                 && item.get("name").and_then(Value::as_str).is_some_and(|name| !name.is_empty())
         }
         Some("message") => item
@@ -390,6 +402,18 @@ fn raw_responses_event_is_first_response(raw: &str) -> bool {
             .get("item")
             .filter(|item| item.get("type").and_then(Value::as_str) == Some("function_call"))
             .is_some_and(responses_item_is_nonempty_first_response),
+        Some("response.function_call_arguments.done") => event
+            .get("arguments")
+            .and_then(Value::as_str)
+            .is_some()
+            || event
+                .get("call_id")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+            || event
+                .get("item_id")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()),
         Some("response.output_item.done") => event
             .get("item")
             .is_some_and(responses_item_is_nonempty_first_response),

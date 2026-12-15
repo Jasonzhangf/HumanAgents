@@ -1,11 +1,12 @@
-//! Single-Source Stream Event Fold delegating Anthropic & Responses SSE/JSON folding
-//! to `agent_inference_chips::protocol::decode` while retaining AGY CLI subprocess policy tables.
+//! AGY CLI subprocess policy tables plus WASM-backed SSE/JSON response folding helpers.
 
-use crate::inference_bridge::{event_from_chip, retry_error_from_step, usage_from_chip};
 use crate::retry_op::RetryError;
 use crate::table_rows::{ordered, position, select};
-use agent_inference_chips::protocol::decode as shared;
-use ha_types::{ConsoleAgentRole, ModelEvent, ModelUsage, SubagentRole};
+use crate::wasm_chips::sse_decode::{
+    decode_json_response_via_wasm, decode_sse_batch_wasm, decoded_to_model_events,
+    invalid as sse_invalid,
+};
+use ha_types::{ConsoleAgentRole, ModelEvent, ProviderProtocol, SubagentRole};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -16,93 +17,81 @@ fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
     select(table, |(k, _)| *k == key).map(|(_, v)| *v)
 }
 
-pub use shared::{
-    AnthropicContentBlockKind, AnthropicDeltaKind, AnthropicSseEventKind, ResponsesOutputItemKind,
-    ResponsesSseEventKind, ANTHROPIC_CONTENT_BLOCK_TABLE, ANTHROPIC_DELTA_KIND_TABLE,
-    ANTHROPIC_SSE_EVENT_TABLE, RESPONSES_OUTPUT_ITEM_TABLE, RESPONSES_SSE_EVENT_TABLE,
-};
-
 pub(crate) fn invalid(message: impl Into<String>) -> RetryError {
-    retry_error_from_step(shared::invalid(message))
-}
-
-pub fn parse_anthropic_usage(u: Option<&Value>) -> Option<ModelUsage> {
-    shared::parse_anthropic_usage(u).map(usage_from_chip)
+    sse_invalid(message)
 }
 
 pub fn fold_anthropic_json_response(
     data: &Value,
     names: &BTreeMap<String, String>,
 ) -> Result<Vec<ModelEvent>, RetryError> {
-    shared::decode_anthropic_json_response(data, names)
-        .map(|evs| evs.into_iter().map(event_from_chip).collect())
-        .map_err(retry_error_from_step)
+    decode_json_response_via_wasm(ProviderProtocol::Anthropic, "anthropic", data, names)
 }
 
 #[derive(Default)]
-pub struct AnthropicStreamAccumulator(shared::AnthropicStreamDecoder);
+pub struct AnthropicStreamAccumulator {
+    frames: Vec<String>,
+}
 
 impl AnthropicStreamAccumulator {
     pub fn new() -> Self {
-        Self(shared::AnthropicStreamDecoder::new())
+        Self::default()
     }
 
-    pub fn fold_sse_event(
-        &mut self,
-        evt: &Value,
+    pub fn push_event(&mut self, evt: &Value) {
+        self.frames.push(evt.to_string());
+    }
+
+    pub fn finish_via_wasm(
+        self,
         names: &BTreeMap<String, String>,
     ) -> Result<Vec<ModelEvent>, RetryError> {
-        self.0
-            .fold_sse_event(evt, names)
-            .map(|evs| evs.into_iter().map(event_from_chip).collect())
-            .map_err(retry_error_from_step)
+        let decoded = decode_sse_batch_wasm(
+            ProviderProtocol::Anthropic,
+            "anthropic",
+            &self.frames,
+            names,
+            1,
+            Some(1),
+        )?;
+        Ok(decoded_to_model_events(decoded))
     }
-
-    pub fn into_completed_event(self) -> Result<ModelEvent, RetryError> {
-        self.0
-            .into_completed_event()
-            .map(event_from_chip)
-            .map_err(retry_error_from_step)
-    }
-}
-
-pub fn parse_responses_usage(u: Option<&Value>) -> Option<ModelUsage> {
-    shared::parse_responses_usage(u).map(usage_from_chip)
 }
 
 pub fn fold_responses_json_response(
     data: &Value,
     names: &BTreeMap<String, String>,
 ) -> Result<Vec<ModelEvent>, RetryError> {
-    shared::decode_responses_json_response(data, names)
-        .map(|evs| evs.into_iter().map(event_from_chip).collect())
-        .map_err(retry_error_from_step)
+    decode_json_response_via_wasm(ProviderProtocol::Responses, "responses", data, names)
 }
 
 #[derive(Default)]
-pub struct ResponsesStreamAccumulator(shared::ResponsesStreamDecoder);
+pub struct ResponsesStreamAccumulator {
+    frames: Vec<String>,
+}
 
 impl ResponsesStreamAccumulator {
     pub fn new() -> Self {
-        Self(shared::ResponsesStreamDecoder::new())
+        Self::default()
     }
 
-    pub fn fold_sse_raw_line(
-        &mut self,
-        raw: &str,
+    pub fn push_raw_line(&mut self, raw: &str) {
+        self.frames.push(raw.to_string());
+    }
+
+    pub fn finish_via_wasm(
+        self,
         names: &BTreeMap<String, String>,
     ) -> Result<Vec<ModelEvent>, RetryError> {
-        self.0
-            .fold_sse_raw_line(raw, names)
-            .map(|evs| evs.into_iter().map(event_from_chip).collect())
-            .map_err(retry_error_from_step)
-    }
-
-    pub fn into_completed_event(self) -> Result<ModelEvent, RetryError> {
-        self.0
-            .into_completed_event()
-            .map(event_from_chip)
-            .map_err(retry_error_from_step)
+        let decoded = decode_sse_batch_wasm(
+            ProviderProtocol::Responses,
+            "responses",
+            &self.frames,
+            names,
+            1,
+            Some(1),
+        )?;
+        Ok(decoded_to_model_events(decoded))
     }
 }
 
@@ -773,48 +762,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn anthropic_and_responses_accumulators_fold_sse_events_via_tables() {
+    fn anthropic_and_responses_accumulators_fold_sse_events_via_wasm() {
         let wire_map = BTreeMap::new();
         let mut ant = AnthropicStreamAccumulator::new();
-        let e1 = ant.fold_sse_event(
-            &json!({"type":"content_block_start","content_block":{"type":"tool_use","id":"tu1","name":"code.search"}}),
-            &wire_map,
-        );
-        assert!(e1
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e, ModelEvent::FirstToken)));
-        ant.fold_sse_event(
-            &json!({"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"q\":\"ok\"}"}}),
-            &wire_map,
-        ).unwrap();
-        let e3 = ant
-            .fold_sse_event(&json!({"type":"content_block_stop"}), &wire_map)
-            .unwrap();
-        assert!(e3
+        ant.push_event(&json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu1","name":"code.search"}}));
+        ant.push_event(&json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"q\":\"ok\"}"}}));
+        ant.push_event(&json!({"type":"content_block_stop","index":0}));
+        ant.push_event(&json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}));
+        ant.push_event(&json!({"type":"message_stop"}));
+        let evs = ant.finish_via_wasm(&wire_map).unwrap();
+        assert!(evs
             .iter()
             .any(|e| matches!(e, ModelEvent::ToolCall { call } if call.name == "code.search")));
-        ant.fold_sse_event(&json!({"type":"message_stop"}), &wire_map)
-            .unwrap();
-        assert!(matches!(
-            ant.into_completed_event().unwrap(),
-            ModelEvent::Completed { .. }
-        ));
+        assert!(matches!(evs.last(), Some(ModelEvent::Completed { .. })));
 
         let mut resp = ResponsesStreamAccumulator::new();
-        let r1 = resp
-            .fold_sse_raw_line(
-                r#"{"type":"response.output_text.delta","delta":"hello "}"#,
-                &wire_map,
-            )
-            .unwrap();
-        assert!(r1.iter().any(|e| matches!(e, ModelEvent::FirstToken)));
-        let err = resp
-            .fold_sse_raw_line(
-                r#"{"type":"response.failed","response":{"error":{"message":"quota exceeded"}}}"#,
-                &wire_map,
-            )
-            .unwrap_err();
+        resp.push_raw_line(r#"{"type":"response.output_text.delta","delta":"hello "}"#);
+        resp.push_raw_line(
+            r#"{"type":"response.failed","response":{"error":{"message":"quota exceeded"}}}"#,
+        );
+        let err = resp.finish_via_wasm(&wire_map).unwrap_err();
         assert!(err.message.contains("quota exceeded") && err.message.contains("[sse_tail:"));
     }
 

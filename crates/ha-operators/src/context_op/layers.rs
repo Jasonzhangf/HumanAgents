@@ -26,7 +26,28 @@ impl TransientPrompt {
 
 }
 
-pub use agent_inference_chips::context::{HistoryDetail, HistoryPolicy, ResumeMode as Resume};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoryPolicy {
+    pub recent: usize,
+    pub detail_chars: usize,
+    pub title_chars: usize,
+    pub summary_chars: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryDetail {
+    ErrorTitle,
+    Title,
+    Summary,
+    Expanded,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Resume {
+    Rebuild,
+    Refresh,
+    Continue,
+}
 
 pub const HISTORY: HistoryPolicy = HistoryPolicy {
     recent: 100,
@@ -36,7 +57,31 @@ pub const HISTORY: HistoryPolicy = HistoryPolicy {
 };
 
 pub fn history_detail(outcome: &str, folded: bool, index_only: bool) -> HistoryDetail {
-    agent_inference_chips::context::history_detail(outcome, folded, index_only)
+    struct Row {
+        matches: fn(&str, bool, bool) -> bool,
+        detail: HistoryDetail,
+    }
+    const RULES: &[Row] = &[
+        Row {
+            matches: |o, _, _| o == "failed",
+            detail: HistoryDetail::ErrorTitle,
+        },
+        Row {
+            matches: |o, _, idx| o != "failed" && (idx || o == "continued"),
+            detail: HistoryDetail::Title,
+        },
+        Row {
+            matches: |o, f, idx| o != "failed" && !idx && o != "continued" && f,
+            detail: HistoryDetail::Summary,
+        },
+        Row {
+            matches: |o, f, idx| o != "failed" && !idx && o != "continued" && !f,
+            detail: HistoryDetail::Expanded,
+        },
+    ];
+    select(RULES, |r| (r.matches)(outcome, folded, index_only))
+        .expect("complete mutually-exclusive history visibility")
+        .detail
 }
 
 /// Only committed fold events advance this boundary. A 100-row search index,
@@ -257,41 +302,24 @@ impl Layers {
         rules: &[LayerRule],
         live: Vec<ModelMessage>,
     ) -> Vec<ModelMessage> {
-        use crate::inference_bridge::{
-            image_to_chip, message_from_chip, message_to_chip, role_to_chip,
-        };
-        use agent_inference_chips::ports::{SlotContent, SlotSpec};
-
-        let specs: Vec<SlotSpec> = rules
-            .iter()
-            .map(|r| SlotSpec {
-                slot_id: r.layer.slot_id(),
-                role: role_to_chip(r.role),
-                dedup_tail: r.dedup_tail,
-                in_frozen_prefix: false,
-            })
-            .collect();
-        let taken = std::mem::take(&mut self.0);
-        let slots: Vec<SlotContent> = taken
-            .into_iter()
-            .map(|(layer, msg)| SlotContent {
-                slot_id: layer.slot_id().to_string(),
-                role: role_to_chip(msg.role),
-                content: msg.content,
-                images: msg.images.iter().map(image_to_chip).collect(),
-                dedup_tail: 0,
-            })
-            .collect();
-        let chip_live: Vec<_> = live.iter().map(message_to_chip).collect();
-        agent_inference_chips::context::compose_ordered_slots(
-            &specs,
-            slots,
-            Layer::Active.slot_id(),
-            chip_live,
-        )
-        .iter()
-        .map(message_from_chip)
-        .collect()
+        let mut live = live;
+        let mut messages = Vec::new();
+        for rule in rules {
+            if rule.layer == Active {
+                messages.append(&mut live);
+            } else if let Some(mut msg) = self.0.remove(&rule.layer) {
+                msg.role = rule.role;
+                if !messages
+                    .iter()
+                    .rev()
+                    .take(rule.dedup_tail)
+                    .any(|old| *old == msg)
+                {
+                    messages.push(msg);
+                }
+            }
+        }
+        messages
     }
 }
 
@@ -305,13 +333,41 @@ pub fn resume(
     completed: bool,
     prefix_matches: bool,
 ) -> Resume {
-    agent_inference_chips::context::select_resume_mode(
+    struct Facts {
+        identity_matches: bool,
+        archived: bool,
+        completed: bool,
+        terminal: bool,
+        prefix_matches: bool,
+    }
+    struct Rule {
+        matches: fn(&Facts) -> bool,
+        mode: Resume,
+    }
+    const RULES: &[Rule] = &[
+        Rule {
+            matches: |f| !f.identity_matches || f.archived || f.completed || f.terminal,
+            mode: Resume::Rebuild,
+        },
+        Rule {
+            matches: |f| f.identity_matches && !f.archived && !f.completed && !f.terminal && !f.prefix_matches,
+            mode: Resume::Refresh,
+        },
+        Rule {
+            matches: |f| f.identity_matches && !f.archived && !f.completed && !f.terminal && f.prefix_matches,
+            mode: Resume::Continue,
+        },
+    ];
+    let facts = Facts {
         identity_matches,
-        stage == Some(TaskStage::Closed) || status.is_terminal(),
         archived,
         completed,
+        terminal: stage == Some(TaskStage::Closed) || status.is_terminal(),
         prefix_matches,
-    )
+    };
+    select(RULES, |r| (r.matches)(&facts))
+        .expect("exhaustive mutually-exclusive resume policy")
+        .mode
 }
 
 pub const RECENT_INPUTS: usize = 8;

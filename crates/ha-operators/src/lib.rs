@@ -20,7 +20,6 @@ pub mod escalation_op;
 mod first_response_timeout_op;
 pub mod fsm;
 pub mod inbox_op;
-pub mod inference_bridge;
 pub mod intake_op;
 pub mod memory_lifecycle_op;
 pub mod model_sample_op;
@@ -43,6 +42,7 @@ mod table_rows;
 pub mod task_ops;
 pub mod tool_ops;
 pub mod vault_op;
+pub mod wasm_chips;
 pub mod web_search_op;
 pub mod zterm_bridge_op;
 
@@ -103,6 +103,11 @@ impl ModelCodecSession {
             invoke_model_codec_inner(self, client, req, crate::first_response_timeout_op::first_response_signal().0, on_event).await;
             return;
         }
+        // Ensure one-time WASM chip JIT compilation does not consume the HTTP
+        // first-response deadline before the outbound request is even sent.
+        let _ = wasm_chips::hygiene::HYGIENE_CHIP_HOST.module();
+        let _ = wasm_chips::wire_encode::WIRE_ENCODE_CHIP_HOST.module();
+        let _ = wasm_chips::sse_decode::SSE_DECODE_CHIP_HOST.module();
         let (signal, receiver) = crate::first_response_timeout_op::first_response_signal();
         let mut on_event = on_event;
         let request = invoke_model_codec_inner(self, client, req, signal.clone(), |event| {

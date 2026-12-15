@@ -602,49 +602,44 @@ impl KernelRuntime {
                 None
             };
             {
-                use agent_inference_chips::inference::{
-                    tool_result_reduce_chip, ExecutedToolItem, ToolResultReduceInput,
+                use ha_operators::wasm_chips::hygiene::{
+                    reduce_tool_batch_wasm, to_model_message, ToolBatchItem,
                 };
-                use agent_inference_chips::ports::{ToolCall as ChipToolCall, ToolResult as ChipToolResult};
-                use pipeline_runtime::ontology::CompositeChip;
 
                 let operation = ha_config::lookup_op_contract(&call.name)
                     .map_or(call.name.as_str(), |row| row.name);
-                let mut chip_call = ha_operators::inference_bridge::tool_call_to_chip(call);
-                chip_call.name = operation.to_owned();
-                let batch = tool_result_reduce_chip()
-                    .run(
-                        &ha_operators::inference_bridge::HA_TOOL_REDUCE_POLICY,
-                        ToolResultReduceInput {
-                            results: vec![ExecutedToolItem {
-                                index: idx,
-                                call: ChipToolCall {
-                                    call_id: chip_call.call_id,
-                                    name: chip_call.name,
-                                    arguments: chip_call.arguments,
-                                },
-                                result: ChipToolResult {
-                                    call_id: tr.call_id.clone(),
-                                    name: tr.name.clone(),
-                                    ok: tr.ok,
-                                    output: tr.output.clone(),
-                                },
-                                duration_ms,
-                                spill_path,
-                            }],
-                            prev_failed_tool: state.last_failed_tool.take(),
-                            prev_consecutive_failures: state.consecutive_tool_failures,
-                            max_model_chars: Some(MAX_TOOL_MODEL_CHARS),
-                            spin_failure_threshold: Some(0),
-                        },
-                    )
-                    .expect("single-item tool result reduce is total");
+                let batch = match reduce_tool_batch_wasm(
+                    vec![ToolBatchItem {
+                        index: idx,
+                        call_id: tr.call_id.clone(),
+                        name: operation.to_owned(),
+                        ok: tr.ok,
+                        output: tr.output.clone(),
+                        duration_ms,
+                        spill_path,
+                    }],
+                    state.last_failed_tool.take(),
+                    state.consecutive_tool_failures,
+                    MAX_TOOL_MODEL_CHARS,
+                    0,
+                ) {
+                    Ok(batch) => batch,
+                    Err(err) => {
+                        return self.stop_tool_batch(
+                            snap,
+                            ToolJournalFailure::Result,
+                            KernelError::Invalid(format!(
+                                "inference-hygiene-chip failed: {err}"
+                            )),
+                            &tool_calls[idx..],
+                            state,
+                        );
+                    }
+                };
                 state.last_failed_tool = batch.last_failed_tool;
                 state.consecutive_tool_failures = batch.consecutive_failures;
                 for msg in batch.paired_messages {
-                    state
-                        .messages
-                        .push(ha_operators::inference_bridge::message_from_chip(&msg));
+                    state.messages.push(to_model_message(msg, Vec::new()));
                 }
             }
         }

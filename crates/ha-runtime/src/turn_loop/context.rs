@@ -12,6 +12,7 @@ pub(crate) struct TurnLayout {
     pub frozen_len: usize,
     pub history_boundary: usize,
     pub has_handoff: bool,
+    pub token_cursor: ha_operators::context_op::budget::TokenCursor,
     retained_steps: usize,
     resume_prompt: Option<(String, ModelMessage)>,
     pub latest_instruction: String,
@@ -904,6 +905,7 @@ impl KernelRuntime {
             frozen_len: messages.len(),
             history_boundary,
             has_handoff,
+            token_cursor: Default::default(),
             retained_steps: 0,
             resume_prompt: None,
             latest_instruction: directive.to_owned(),
@@ -1477,16 +1479,7 @@ impl KernelRuntime {
         prompt: Option<&ModelMessage>,
         keep: usize,
     ) -> Result<StepBudgetPlan, RetryError> {
-        use agent_inference_chips::context::{
-            checkpoint_rotate_chip, step_budget_gate_chip, CheckpointRotateInput, StepBudgetInput,
-            StepBudgetOutcome,
-        };
         use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
-        use ha_operators::inference_bridge::{
-            endpoint_to_chip, message_from_chip, message_to_chip, HA_CHECKPOINT_ROTATE_POLICY,
-            HA_STEP_BUDGET_POLICY,
-        };
-        use pipeline_runtime::ontology::CompositeChip;
 
         let budget = Budget::new_with_threshold(
             self.config.context_window_tokens,
@@ -1494,6 +1487,7 @@ impl KernelRuntime {
             &request.endpoint,
             &request.tools,
         );
+        let policy = budget.policy(self.config.checkpoint_interval_steps, keep);
         let append_inputs = |layout: &mut TurnLayout, messages: &mut Vec<ModelMessage>| {
             self.append_pending_swarm_inputs(task_id, layout, messages, &budget, prompt)
                 .map_err(|err| context_error("context.input_source", err.to_string()))
@@ -1504,32 +1498,29 @@ impl KernelRuntime {
         let mut prepared = layout.clone();
         let mut deferred = append_inputs(&mut prepared, &mut request.messages)?;
         let steps_since_ckpt = layout.steps_since_checkpoint(&request.messages[..base_len]);
-        let chip_prompt = prompt.map(message_to_chip);
-        let chip_resume = layout.resume_message().map(message_to_chip);
-        let chip_msgs: Vec<_> = request.messages.iter().map(message_to_chip).collect();
+        let resume_tokens = layout
+            .resume_message()
+            .map_or(0, |m| budget.tokens_with_prompt(&[], Some(m)) - budget.tokens(&[]));
 
-        let initial_plan = step_budget_gate_chip()
-            .run(
-                &HA_STEP_BUDGET_POLICY,
-                StepBudgetInput {
-                    budget: budget.as_chip_budget(),
-                    messages: &chip_msgs,
-                    extra_prompt: chip_prompt.as_ref(),
-                    resume_prompt: chip_resume.as_ref(),
-                    deferred_tokens: deferred,
-                    already_folded_tokens: None,
-                    steps_since_checkpoint: steps_since_ckpt,
-                    interval_steps: self.config.checkpoint_interval_steps,
-                    premeasured_tokens: None,
-                },
-            )
-            .map_err(|msg| context_error("context.budget", msg))?;
-        let before = initial_plan.estimated_before;
+        let initial_plan = eval_messages_with_cursor(
+            &policy,
+            Stage::Live,
+            prepared.token_cursor,
+            false,
+            prepared.frozen_len,
+            steps_since_ckpt,
+            budget.tools_tokens() + deferred + resume_tokens,
+            &request.messages,
+            prompt,
+        )
+        .map_err(|err| context_error("context.budget", err.to_string()))?;
+        let before = initial_plan.estimated_tokens;
+        prepared.token_cursor = initial_plan.next_cursor;
         let mut folded = false;
         let mut through: Option<String> = None;
 
-        let final_plan = match initial_plan.outcome {
-            StepBudgetOutcome::NeedsFoldThenRecheck => {
+        let final_plan = match initial_plan.action {
+            PlanAction::FoldHistory => {
                 through = layout
                     .fold_history(snap, &mut request.messages)
                     .map(str::to_string);
@@ -1537,32 +1528,27 @@ impl KernelRuntime {
                 if deferred > 0 {
                     deferred = append_inputs(&mut prepared, &mut request.messages)?;
                 }
-                let after_fold_base = budget.tokens_with_prompt(&request.messages, prompt);
-                let folded_chip_msgs: Vec<_> = request.messages.iter().map(message_to_chip).collect();
-                let recheck = step_budget_gate_chip()
-                    .run(
-                        &HA_STEP_BUDGET_POLICY,
-                        StepBudgetInput {
-                            budget: budget.as_chip_budget(),
-                            messages: &folded_chip_msgs,
-                            extra_prompt: chip_prompt.as_ref(),
-                            resume_prompt: chip_resume.as_ref(),
-                            deferred_tokens: deferred,
-                            already_folded_tokens: Some(after_fold_base),
-                            steps_since_checkpoint: steps_since_ckpt,
-                            interval_steps: self.config.checkpoint_interval_steps,
-                            premeasured_tokens: None,
-                        },
-                    )
-                    .map_err(|msg| context_error("context.budget", msg))?;
-                if matches!(recheck.outcome, StepBudgetOutcome::Proceed { .. }) {
+                let recheck = eval_messages_with_cursor(
+                    &policy,
+                    Stage::Folded,
+                    TokenCursor::default(),
+                    true,
+                    prepared.frozen_len,
+                    steps_since_ckpt,
+                    budget.tools_tokens() + deferred + resume_tokens,
+                    &request.messages,
+                    prompt,
+                )
+                .map_err(|err| context_error("context.budget", err.to_string()))?;
+                prepared.token_cursor = recheck.next_cursor;
+                if recheck.action == PlanAction::Send {
                     self.commit_fold(
                         task_id,
                         snap,
                         layout,
                         &budget,
                         before,
-                        recheck.effective_tokens,
+                        recheck.estimated_tokens,
                         through.as_deref(),
                     )?;
                 }
@@ -1571,52 +1557,108 @@ impl KernelRuntime {
             _ => initial_plan,
         };
 
-        let rotation_reason = match final_plan.outcome {
-            StepBudgetOutcome::Proceed { .. } => {
+        let rotation_reason = match final_plan.action {
+            PlanAction::Send => {
                 *layout = prepared;
                 return Ok(StepBudgetPlan::Normal { folded });
             }
-            StepBudgetOutcome::RotateCheckpoint(reason) => reason,
-            StepBudgetOutcome::NeedsFoldThenRecheck => {
-                RotationReason::ContextThresholdExceeded
+            PlanAction::RotateCheckpoint => final_plan
+                .reason
+                .unwrap_or(RotationReason::ContextThresholdExceeded),
+            PlanAction::Reject => {
+                return Err(context_error(
+                    "context.budget",
+                    final_plan
+                        .message
+                        .unwrap_or_else(|| "context budget rejected".into()),
+                ));
+            }
+            PlanAction::FoldHistory => {
+                return Err(context_error(
+                    "context.budget",
+                    "unexpected fold action after folded stage evaluation",
+                ));
             }
         };
 
-        let base_tokens =
-            layout.request_tokens(&budget, &request.messages[..layout.frozen_len], prompt)
-                + deferred;
-        let rot_plan = checkpoint_rotate_chip()
-            .run(
-                &HA_CHECKPOINT_ROTATE_POLICY,
-                CheckpointRotateInput {
-                    messages: request.messages.iter().map(message_to_chip).collect(),
-                    frozen_prefix_len: layout.frozen_len,
-                    live_base_len: base_len,
-                    keep_recent_steps: keep,
-                    reason: rotation_reason,
-                    window_tokens: self.config.context_window_tokens,
-                    threshold_percent: self.config.compact_threshold_percent,
-                    endpoint: endpoint_to_chip(&request.endpoint),
-                    base_tokens_for_split: base_tokens,
-                    directed_positions: layout.inbox.directed_positions.clone(),
-                    compaction_instruction: build_live_turn_compaction_instruction(
-                        &layout.latest_instruction,
-                        &snap.checkpoints,
-                    ),
-                },
-            )
-            .map_err(|msg| context_error("context.budget", msg))?;
+        let live_end = base_len.max(layout.frozen_len).min(request.messages.len());
+        let summary_end = final_plan
+            .retain_from_idx
+            .unwrap_or(live_end)
+            .max(layout.frozen_len)
+            .min(live_end);
 
-        if rot_plan.proceed_as_normal_step {
-            *layout = prepared;
-            return Ok(StepBudgetPlan::Normal { folded });
+        let mut tail = request.messages.split_off(summary_end);
+        tail.truncate(live_end - summary_end);
+        let retained_steps = tail
+            .iter()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .count();
+        let retained: Vec<ModelMessage> = tail
+            .into_iter()
+            .enumerate()
+            .filter(|(offset, msg)| {
+                msg.role != MessageRole::User
+                    || layout
+                        .inbox
+                        .directed_positions
+                        .contains(&(summary_end + offset))
+            })
+            .map(|(_, msg)| msg)
+            .collect();
+
+        request.messages.push(ModelMessage {
+            role: MessageRole::User,
+            content: build_live_turn_compaction_instruction(
+                &layout.latest_instruction,
+                &snap.checkpoints,
+            ),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        });
+
+        let aux_policy = budget.policy(0, keep);
+        let mut aux_plan = eval_messages_with_cursor(
+            &aux_policy,
+            Stage::Auxiliary,
+            TokenCursor::default(),
+            true,
+            layout.frozen_len,
+            0,
+            0,
+            &request.messages,
+            None,
+        )
+        .map_err(|err| context_error("context.budget", err.to_string()))?;
+
+        for chars in [8192usize, 4096, 2048, 1024, 512, 256, 128] {
+            if aux_plan.action != PlanAction::Reject {
+                break;
+            }
+            excerpt_work(&mut request.messages[layout.frozen_len..summary_end], chars);
+            aux_plan = eval_messages_with_cursor(
+                &aux_policy,
+                Stage::Auxiliary,
+                TokenCursor::default(),
+                true,
+                layout.frozen_len,
+                0,
+                0,
+                &request.messages,
+                None,
+            )
+            .map_err(|err| context_error("context.budget", err.to_string()))?;
+        }
+        if aux_plan.action == PlanAction::Reject {
+            return Err(context_error(
+                "context.budget",
+                aux_plan
+                    .message
+                    .unwrap_or_else(|| "auxiliary summary exceeds context budget".into()),
+            ));
         }
 
-        request.messages = rot_plan
-            .summary_messages
-            .iter()
-            .map(message_from_chip)
-            .collect();
         request.stream = true;
         request.tools.clear();
 
@@ -1624,12 +1666,8 @@ impl KernelRuntime {
             before,
             through,
             reason: rotation_reason,
-            retained: rot_plan
-                .retained_tail
-                .iter()
-                .map(message_from_chip)
-                .collect(),
-            retained_steps: rot_plan.retained_steps,
+            retained_steps,
+            retained,
         }))
     }
 

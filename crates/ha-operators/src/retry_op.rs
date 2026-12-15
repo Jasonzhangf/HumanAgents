@@ -17,10 +17,57 @@ impl std::fmt::Display for RetryError {
 
 impl std::error::Error for RetryError {}
 
-pub use agent_inference_chips::inference::{
-    compute_backoff_delay_ms, RetryBudget, DEFAULT_MAX_BACKOFF_MS, MAX_TRANSIENT_RETRIES,
-    TRANSIENT_RETRIES_BEFORE_FAILOVER,
-};
+pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
+pub const MAX_TRANSIENT_RETRIES: usize = 10;
+pub const TRANSIENT_RETRIES_BEFORE_FAILOVER: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RetryBudget {
+    max: usize,
+    used: usize,
+}
+
+impl Default for RetryBudget {
+    fn default() -> Self {
+        Self::new(MAX_TRANSIENT_RETRIES)
+    }
+}
+
+impl RetryBudget {
+    pub const fn new(max: usize) -> Self {
+        Self { max, used: 0 }
+    }
+
+    pub const fn used(&self) -> usize {
+        self.used
+    }
+
+    pub const fn exhausted(&self) -> bool {
+        self.used >= self.max
+    }
+
+    pub fn admit(&mut self, retryable: bool) -> Option<usize> {
+        if !retryable || self.used >= self.max {
+            return None;
+        }
+        self.used += 1;
+        Some(self.used)
+    }
+}
+
+pub fn compute_backoff_delay_ms(
+    attempt: usize,
+    base_delay_ms: u64,
+    max_delay_ms: u64,
+    jitter_seed: u64,
+) -> u64 {
+    let shift = attempt.saturating_sub(1).min(6) as u32;
+    let raw_ms = base_delay_ms
+        .saturating_mul(1u64 << shift)
+        .min(max_delay_ms.max(1));
+    let jitter_pct = 80 + (jitter_seed % 41);
+    (raw_ms.saturating_mul(jitter_pct) / 100).max(1)
+}
 
 pub fn retry_delay_ms(attempt: usize, base_delay_ms: u64) -> u64 {
     let seed = std::time::SystemTime::now()

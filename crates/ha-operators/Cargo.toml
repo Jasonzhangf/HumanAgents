@@ -7,7 +7,7 @@ edition.workspace = true
 appsdk-table-engine.workspace = true
 pipeline_runtime.workspace = true
 appsdk-chip-compiler.workspace = true
-agent-inference-chips.workspace = true
+wasmtime.workspace = true
 ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
 ha-code-intel = { path = "../ha-code-intel" }

@@ -1,10 +1,8 @@
-use agent_inference_chips::protocol::{encode_anthropic_request_chip, ModelRequestEncodeInput};
-use ha_types::{ModelEvent, ModelRequest};
-use pipeline_runtime::ontology::CompositeChip;
+use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
 use crate::table_rows::ordered;
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ANTHROPIC_HTTP_RETRY: &[(fn(u16) -> bool, bool)] =
     &[(|code| code == 429 || code >= 500, true), (|_| true, false)];
@@ -34,36 +32,12 @@ pub(crate) async fn anthropic_codec_op(
     first_response: crate::first_response_timeout_op::FirstResponseSignal,
     mut on_event: impl FnMut(ModelEvent),
 ) {
-    let chip_ep = crate::inference_bridge::endpoint_to_chip(&req.endpoint);
-    let chip_msgs: Vec<_> = req
-        .messages
-        .iter()
-        .map(crate::inference_bridge::message_to_chip)
-        .collect();
-    let chip_tools: Vec<_> = req
-        .tools
-        .iter()
-        .map(crate::inference_bridge::tool_schema_to_chip)
-        .collect();
-    let encode_input = ModelRequestEncodeInput {
-        endpoint: &chip_ep,
-        messages: &chip_msgs,
-        tools: &chip_tools,
-        stream: req.stream,
-        cache_key: req.cache_key.as_deref(),
-        session_id: req.session_id.as_deref(),
-        sticky_turn_state: None,
-        codex_instructions: None,
-        anthropic_version: Some("2023-06-01"),
-    };
-    let encoded = match encode_anthropic_request_chip()
-        .run(&crate::inference_bridge::HA_ANTHROPIC_ENCODE_POLICY, encode_input)
-    {
+    let encoded = match crate::wasm_chips::wire_encode::encode_wire_request_wasm(req, None, None) {
         Ok(e) => e,
-        Err(msg) => {
+        Err(err) => {
             on_event(ModelEvent::Error {
                 code: "provider.encode".into(),
-                message: msg,
+                message: err.to_string(),
                 retryable: false,
             });
             return;
@@ -71,8 +45,8 @@ pub(crate) async fn anthropic_codec_op(
     };
     let wire_to_internal = encoded.wire_to_internal_tools;
     let url = encoded.url;
-    let body_bytes = encoded.body_bytes;
-    let header_timeout = Duration::from_millis(encoded.timeout_ms);
+    let body_bytes = encoded.body.get().as_bytes().to_vec();
+    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
     let mut builder = client.post(&url);
     for (hk, hv) in &encoded.headers {
         builder = builder.header(hk, hv);
@@ -128,10 +102,13 @@ pub(crate) async fn anthropic_codec_op(
 
     if !content_type.contains("text/event-stream") {
         let result = match resp.json::<Value>().await {
-            Ok(data) => {
-                crate::stream_fold_op::fold_anthropic_json_response(&data, &wire_to_internal)
-            }
-            Err(e) => Err(crate::stream_fold_op::invalid(e.to_string())),
+            Ok(data) => crate::wasm_chips::sse_decode::decode_json_response_via_wasm(
+                ProviderProtocol::Anthropic,
+                &req.endpoint.model,
+                &data,
+                &wire_to_internal,
+            ),
+            Err(e) => Err(crate::wasm_chips::sse_decode::invalid(e.to_string())),
         };
         match result {
             Ok(events) => events.into_iter().for_each(on_event),
@@ -140,36 +117,65 @@ pub(crate) async fn anthropic_codec_op(
         return;
     }
 
-    let mut acc = crate::stream_fold_op::AnthropicStreamAccumulator::new();
+    let started = Instant::now();
+    let mut lines: Vec<String> = Vec::new();
+    let mut text_chunks: Vec<String> = Vec::new();
+    let mut emitted_first_token = false;
     let result = crate::read_sse(
         resp,
         req,
         &first_response,
         |raw| {
-            let evt: Value = serde_json::from_str(raw)
-                .map_err(|e| crate::stream_fold_op::invalid(e.to_string()))?;
-            if evt.get("type").and_then(Value::as_str) == Some("ping") {
-                first_response.heartbeat();
-            } else if raw_anthropic_event_is_first_response(&evt) {
-                first_response.notify();
+            let mut out = Vec::new();
+            if let Ok(evt) = serde_json::from_str::<Value>(raw) {
+                if evt.get("type").and_then(Value::as_str) == Some("content_block_delta") {
+                    if let Some(delta) = evt.get("delta") {
+                        if delta.get("type").and_then(Value::as_str) == Some("text_delta") {
+                            if let Some(text) = delta
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                text_chunks.push(text.to_string());
+                            }
+                        }
+                    }
+                }
+                if evt.get("type").and_then(Value::as_str) == Some("ping") {
+                    first_response.heartbeat();
+                } else if raw_anthropic_event_is_first_response(&evt) {
+                    first_response.notify();
+                    if !emitted_first_token {
+                        emitted_first_token = true;
+                        out.push(ModelEvent::FirstToken);
+                    }
+                }
             }
-            let events = acc.fold_sse_event(&evt, &wire_to_internal)?;
-            if events
-                .iter()
-                .any(crate::first_response_timeout_op::is_valid_first_response)
-            {
-                first_response.notify();
-            }
-            Ok(events)
+            lines.push(raw.to_string());
+            Ok(out)
         },
         &mut on_event,
     )
-    .await;
-    match result.and_then(|events| Ok((events, acc.into_completed_event()?))) {
-        Ok((events, completed)) => {
-            events.into_iter().for_each(&mut on_event);
-            on_event(completed);
-        }
+    .await
+    .and_then(|_| {
+        let dur = started.elapsed().as_millis() as u64;
+        let decoded = crate::wasm_chips::sse_decode::decode_sse_batch_wasm(
+            ProviderProtocol::Anthropic,
+            &req.endpoint.model,
+            &lines,
+            &wire_to_internal,
+            dur,
+            Some(dur),
+        )?;
+        Ok(
+            crate::wasm_chips::sse_decode::decoded_to_model_events_with_chunks(
+                decoded,
+                &text_chunks,
+            ),
+        )
+    });
+    match result {
+        Ok(events) => events.into_iter().for_each(&mut on_event),
         Err(err) => crate::emit_error(err, on_event),
     }
 }
