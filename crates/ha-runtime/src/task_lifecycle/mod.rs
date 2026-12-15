@@ -72,7 +72,7 @@ fn commit_queue_transition(
             });
         }
         let paused = KernelRuntime::is_task_inference_paused_in_state(st, &current);
-        let mut plan = if pending {
+        let plan = if pending {
             let Some(plan) = pending_wake_plan(
                 &current,
                 KernelRuntime::is_shared_main_session_task(&current),
@@ -89,27 +89,41 @@ fn commit_queue_transition(
             };
             plan
         };
-        let path = journal.journal_path(id);
-        if plan.op == TaskOp::Reopen {
-            let reason = BTreeMap::from([("reason".into(), json!("pending_requeue_after_turn"))]);
-            journal.append(&path, plan.event_kind, reason)?;
-            plan = evaluate_task_transition(&snapshot()?, TaskOp::Enqueue, &TaskOpContext::default())
-                .map_err(KernelError::Invalid)?;
-        }
-        journal.append(&path, plan.event_kind, BTreeMap::new())?;
-        let queued = snapshot()?;
-        if queued.status != plan.next_status {
-            return Err(KernelError::Invalid(format!("unconfirmed queue transition for {id}")));
-        }
-        Ok::<_, KernelError>(Some(queued))
+        append_queue_plan(journal, id, plan, "pending_requeue_after_turn").map(Some)
     })??;
     st.pending_requeue.remove(id);
     let Some(queued) = queued else { return Ok(false) };
+    publish_queued(st, id, queued);
+    Ok(true)
+}
+
+fn append_queue_plan(
+    journal: &dyn ha_types::JournalSink,
+    id: &str,
+    mut plan: ha_operators::fsm::TaskTransitionPlan,
+    reason: &str,
+) -> Result<TaskSnapshot, KernelError> {
+    let path = journal.journal_path(id);
+    let snapshot = || journal.rebuild_task_snapshot(id)
+        .ok_or_else(|| KernelError::UnknownTask(id.into()));
+    if plan.op == TaskOp::Reopen {
+        journal.append(&path, plan.event_kind, BTreeMap::from([("reason".into(), json!(reason))]))?;
+        plan = evaluate_task_transition(&snapshot()?, TaskOp::Enqueue, &TaskOpContext::default())
+            .map_err(KernelError::Invalid)?;
+    }
+    journal.append(&path, plan.event_kind, BTreeMap::new())?;
+    let queued = snapshot()?;
+    if queued.status != plan.next_status {
+        return Err(KernelError::Invalid(format!("unconfirmed queue transition for {id}")));
+    }
+    Ok(queued)
+}
+
+fn publish_queued(st: &mut RuntimeState, id: &str, queued: TaskSnapshot) {
     st.tasks.insert(id.into(), queued);
     if !st.queue.iter().any(|queued_id| queued_id == id) {
         st.queue.push_back(id.into());
     }
-    Ok(true)
 }
 
 impl Drop for ActiveTaskGuard {

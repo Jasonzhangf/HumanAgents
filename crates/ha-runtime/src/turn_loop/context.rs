@@ -472,7 +472,7 @@ impl KernelRuntime {
         if !resumed_live && ha_config::prompt_profile(role, snap.subagent_role).manager_diagnosis {
             let diag = self.diagnose_project_scope(snap.project_id.as_deref());
             if !diag.anomalies.is_empty()
-                || (snap.turn_count > 0 && !diag.prioritized_runnable.is_empty())
+                || (snap.turn_count > 1 && !diag.prioritized_runnable.is_empty())
             {
                 let anom_lines: Vec<String> = diag
                     .anomalies

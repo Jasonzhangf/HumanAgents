@@ -280,6 +280,7 @@ pub struct TaskTransitionPlan {
 /// a ticket cannot bypass the shared-session unfinished-input requirement.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AutomaticWake {
+    Timer { awaits_reply: bool },
     Pending { shared: bool, unread: bool },
     Boot,
 }
@@ -297,7 +298,7 @@ const fn wake_rule(from: TaskLifecycleState, accepts: fn(AutomaticWake) -> bool,
     WakeRule { from, accepts, op, transitions: TASK_TRANSITIONS }
 }
 
-const PENDING: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Pending { .. });
+const PENDING: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Pending { .. } | AutomaticWake::Timer { .. });
 const BOOT: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Boot);
 
 // @table:decisions module=task-lifecycle object=AutomaticWake
@@ -305,7 +306,8 @@ const AUTOMATIC_WAKE: &[WakeRule] = &[
     wake_rule(TaskLifecycleState::Created, PENDING, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Queued, PENDING, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Running, PENDING, TaskOp::Enqueue),
-    wake_rule(TaskLifecycleState::Stopped, PENDING, TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::Stopped, |w| matches!(w, AutomaticWake::Pending { .. }), TaskOp::Enqueue),
+    wake_rule(TaskLifecycleState::Waiting, |w| matches!(w, AutomaticWake::Timer { awaits_reply: false }), TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::IdleYielded, PENDING, TaskOp::Reopen),
     // This edge is private to a pending wake with evidence, never to manual Reopen.
     WakeRule {
@@ -330,6 +332,11 @@ pub(super) fn automatic_wake_plan(
 
 pub fn automatic_wake_op(snap: &TaskSnapshot, wake: AutomaticWake, paused: bool) -> Option<TaskOp> {
     automatic_wake_plan(snap, wake, paused).ok().flatten().map(|plan| plan.op)
+}
+
+pub fn timer_wake_plan(snap: &TaskSnapshot) -> Result<Option<TaskTransitionPlan>, String> {
+    let awaits_reply = task_waits_for_approval(snap) || snap.stage == Some(TaskStage::WaitingUser);
+    automatic_wake_plan(snap, AutomaticWake::Timer { awaits_reply }, false)
 }
 
 pub fn pending_wake_plan(

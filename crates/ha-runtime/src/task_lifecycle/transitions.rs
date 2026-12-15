@@ -1,6 +1,69 @@
 use super::*;
 
+fn task_input_fields(
+    text: &str,
+    source: &str,
+    use_directive_field: bool,
+    delivery_id: Option<&str>,
+) -> Result<(BTreeMap<String, Value>, bool), KernelError> {
+    let spec = ha_operators::fsm::classify_task_input_source(
+        Some(source), source == "steer", source == "answer",
+    )?;
+    let text_key = if use_directive_field { "directive" } else { "text" };
+    let mut fields = BTreeMap::from([
+        (text_key.into(), json!(text)),
+        ("source".into(), json!(spec.source)),
+        ("isHumanOrigin".into(), json!(spec.is_human_origin)),
+    ]);
+    if let Some(id) = delivery_id {
+        fields.insert("deliveryEventId".into(), json!(id));
+    }
+    if spec.source == "steer" {
+        fields.insert("isSteer".into(), json!(true));
+    } else if spec.source == "answer" {
+        fields.insert("isAnswer".into(), json!(true));
+    }
+    Ok((fields, spec.mirror_to_chat))
+}
+
 impl KernelRuntime {
+    /// Lock in scheduler order. An ask, stop, replacement timer or pause cannot
+    /// slip between reading the persisted Task and committing its wake.
+    pub(crate) fn commit_timer_wake(
+        &self, id: &str, timer_id: &str, notice: &str,
+    ) -> Result<PatrolTickOutcome, KernelError> {
+        use PatrolTickOutcome::*;
+        let mut st = self.write_state();
+        if !st.pending_timers.contains_key(timer_id) {
+            return Ok(Inactive);
+        }
+        // The write lock opens its journal with create=true. A timer is never a Task creator.
+        if !self.store.journal_path(id).try_exists()? {
+            return Err(KernelError::UnknownTask(id.into()));
+        }
+        self.store.with_task_journal(id, |journal| {
+            let task = journal.rebuild_task_snapshot(id)
+                .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+            if st.active.contains(id) || Self::is_task_inference_paused_in_state(&st, &task) {
+                return Ok(DeferredBusy);
+            }
+            let Some(plan) = ha_operators::fsm::task_fsm_op::timer_wake_plan(&task)
+                .map_err(KernelError::Invalid)? else { return Ok(Inactive) };
+            if task.consumed_delivery_ids.iter().any(|ev| ev == timer_id) {
+                if !self.has_unconsumed_midturn_input(id) {
+                    return Ok(Inactive);
+                }
+            } else {
+                let (input, _) = task_input_fields(notice, "timer", false, Some(timer_id))?;
+                journal.append(&journal.journal_path(id), "task.input", input)?;
+            }
+            let queued = append_queue_plan(journal, id, plan, timer_id)?;
+            publish_queued(&mut st, id, queued);
+            st.pending_timers.remove(timer_id);
+            Ok(Sent)
+        })?
+    }
+
     /// Re-evaluates queued successors after a prerequisite Journal fact changes. Queue admission
     /// remains the single readiness gate; duplicate queue entries are coalesced by
     /// `enqueue_without_drain`.
@@ -187,24 +250,7 @@ impl KernelRuntime {
                 return Ok(None);
             }
         }
-        let spec = ha_operators::fsm::classify_task_input_source(
-            Some(source),
-            source == "steer",
-            source == "answer",
-        )?;
-        let mut inp = BTreeMap::new();
-        let text_key = if use_directive_field { "directive" } else { "text" };
-        inp.insert(text_key.into(), Value::String(text.to_string()));
-        inp.insert("source".into(), Value::String(spec.source.to_string()));
-        inp.insert("isHumanOrigin".into(), Value::Bool(spec.is_human_origin));
-        if let Some(ev_id) = clean_ev {
-            inp.insert("deliveryEventId".into(), Value::String(ev_id.to_string()));
-        }
-        if spec.source == "steer" {
-            inp.insert("isSteer".into(), Value::Bool(true));
-        } else if spec.source == "answer" {
-            inp.insert("isAnswer".into(), Value::Bool(true));
-        }
+        let (mut inp, mirror_to_chat) = task_input_fields(text, source, use_directive_field, clean_ev)?;
         if let Some(raw) = raw_user_text.map(str::trim).filter(|s| !s.is_empty()) {
             inp.insert("rawUserText".into(), Value::String(raw.to_string()));
         }
@@ -216,7 +262,7 @@ impl KernelRuntime {
         let entry = self
             .store
             .append(&self.store.journal_path(task_id), "task.input", inp)?;
-        if spec.mirror_to_chat {
+        if mirror_to_chat {
             let mirror_text = raw_user_text
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -1384,6 +1430,192 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timer_wakes_parked_task_without_answering_a_question_or_bypassing_block() {
+        let (rt, dir) = isolated_runtime();
+        for id in ["parked", "human", "blocked", "stopped"] {
+            install_task(&rt, id, TaskStatus::Waiting, Some(TaskStage::Executing));
+            let path = rt.store.journal_path(id);
+            rt.store.append(&path, "task.started", BTreeMap::new()).unwrap();
+            // The journal may already reflect a new decision while the cache still says standby.
+            match id {
+                "human" | "blocked" => rt.store.append(&path, "task.waiting", BTreeMap::from([
+                    ("askedBy".into(), json!(if id == "human" { "p-gate:explicit" } else { "p-gate:implicit" })),
+                    ("question".into(), json!("Approve?")),
+                ])),
+                "stopped" => rt.store.append(&path, "task.closed", BTreeMap::from([
+                    ("outcome".into(), json!("stopped")),
+                ])),
+                _ => rt.store.append(&path, "checkpoint", BTreeMap::from([
+                    ("checkpointId".into(), json!("wait")),
+                    ("outcome".into(), json!("succeeded")),
+                    ("summary".into(), json!("waiting for timer")),
+                    ("taskStatus".into(), json!("waiting")),
+                ])),
+            }.unwrap();
+            rt.schedule_timer("p-gate:implicit", Some(id.into()), 5, "timer test");
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(std::time::Duration::from_secs(6)).await;
+        tokio::task::yield_now().await;
+        assert!(rt.read_task_journal_tail("parked", 20).iter().any(|e| e.kind == "task.queued"));
+        assert!(!rt.has_pending_timer("parked"));
+        for id in ["parked", "human", "blocked", "stopped"] {
+            let inputs = rt.read_task_journal_tail(id, 20).into_iter()
+                .filter(|e| e.kind == "task.input").count();
+            assert_eq!(inputs, usize::from(id == "parked"), "{id}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn park_for_timer(rt: &Arc<KernelRuntime>, id: &str) -> TimerScheduleRecord {
+        let path = rt.store.journal_path(id);
+        rt.store.append(&path, "task.created", BTreeMap::from([
+            ("title".into(), json!(id)),
+            ("directive".into(), json!("wait for timer")),
+            ("projectId".into(), json!("p-gate")),
+            ("agentKey".into(), json!("p-gate:implicit")),
+            ("currentOwner".into(), json!("p-gate:implicit")),
+        ])).unwrap();
+        rt.store.append(&path, "task.started", BTreeMap::new()).unwrap();
+        rt.store.append(&path, "checkpoint", BTreeMap::from([
+            ("checkpointId".into(), json!("wait")),
+            ("outcome".into(), json!("succeeded")),
+            ("summary".into(), json!("waiting for timer")),
+            ("taskStatus".into(), json!("waiting")),
+        ])).unwrap();
+        let snap = rt.store.rebuild_task_snapshot(id).unwrap();
+        assert_eq!(snap.status, TaskStatus::Waiting);
+        rt.write_state().tasks.insert(id.into(), snap);
+        rt.schedule_timer("p-gate:implicit", Some(id.into()), 5, "retry")
+    }
+
+    async fn advance_timer(seconds: u64) {
+        tokio::task::yield_now().await;
+        tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+        tokio::task::yield_now().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timer_wakes_before_queued_dependent_on_same_agent() {
+        let (rt, dir) = isolated_runtime();
+        let id = "timer-upstream";
+        let timer = park_for_timer(&rt, id);
+        let downstream = rt.create_task(ha_operators::task_ops::TaskCreateInput {
+            title: "dependent".into(),
+            directive: "consume upstream result".into(),
+            project_id: Some("p-gate".into()),
+            agent_key: Some(timer.holder_agent.clone()),
+            initial_owner: Some(timer.holder_agent.clone()),
+            task_kind: Some(ha_types::TaskKind::Fast),
+            depends_on: vec![id.into()],
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot.task_id;
+        rt.enqueue(&downstream).unwrap();
+        assert!(rt.read_state().queue.contains(&downstream));
+        assert!(rt.is_agent_busy(&timer.holder_agent));
+        let mut events = rt.subscribe_events();
+        advance_timer(6).await;
+        let starts = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut starts = Vec::new();
+            while starts.len() < 2 {
+                let event = events.recv().await.unwrap();
+                if event["kind"] == "task.started" {
+                    starts.push(event["data"]["taskId"].clone());
+                }
+            }
+            starts
+        }).await;
+        let upstream = rt.read_task_journal_tail(id, 30);
+        let dependent = rt.read_task_journal_tail(&downstream, 30);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(starts.unwrap(), [json!(id), json!(downstream)]);
+        let wake = upstream.iter().position(|e| e.kind == "task.input" && e.data["deliveryEventId"] == timer.timer_id).unwrap();
+        assert_eq!(upstream[wake..].iter().filter(|e| e.kind == "task.started").count(), 1);
+        let done = upstream.iter().find(|e| e.kind == "task.closed").unwrap();
+        let start = dependent.iter().find(|e| e.kind == "task.started").unwrap();
+        assert!(done.ts <= start.ts);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timer_retains_waiting_task_across_pause() {
+        let (rt, dir) = isolated_runtime();
+        let id = "timer-paused";
+        let rec = park_for_timer(&rt, id);
+        rt.pause_project("p-gate").await;
+        advance_timer(6).await;
+        assert!(rt.has_pending_timer(id));
+        assert!(!rt.read_task_journal_tail(id, 20).iter().any(|e| e.kind == "task.input"));
+        rt.resume_project("p-gate");
+        advance_timer(16).await;
+        let journal = rt.read_task_journal_tail(id, 20);
+        assert!(journal.iter().any(|e| e.kind == "task.input" && e.data["deliveryEventId"] == rec.timer_id));
+        assert_eq!(journal.iter().filter(|e| e.kind == "task.queued").count(), 1);
+        assert!(!rt.has_pending_timer(id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timer_retries_failed_queue_write_without_repeating_input() {
+        let (rt, dir) = isolated_runtime();
+        let id = "timer-recovery";
+        let rec = park_for_timer(&rt, id);
+        let events = |kind: &str| rt.read_task_journal_tail(id, 20).into_iter()
+            .filter(|e| e.kind == kind).count();
+        // Reproduce interruption after input persisted but before queue commit.
+        rt.record_task_input_with_delivery_id(id, "retry", "timer", None, &[], false, Some(&rec.timer_id)).unwrap();
+        let path = rt.store.journal_path(id);
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&path, readonly).unwrap();
+        advance_timer(6).await;
+        std::fs::set_permissions(&path, original).unwrap();
+        assert!(rt.read_state().pending_timers.contains_key(&rec.timer_id));
+        assert_eq!(events("task.queued"), 0);
+        advance_timer(16).await;
+        assert_eq!(events("task.input"), 1);
+        assert_eq!(events("task.queued"), 1);
+        assert!(!rt.read_state().pending_timers.contains_key(&rec.timer_id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timer_missing_task_emits_error_without_creating_task() {
+        let (rt, dir) = isolated_runtime();
+        let mut events = rt.subscribe_events();
+        rt.schedule_timer("p-gate:implicit", Some("missing".into()), 5, "missing task");
+        advance_timer(6).await;
+        assert!(!rt.store.task_dir("missing").exists());
+        assert!(!rt.has_pending_timer("missing"));
+        assert_eq!(events.try_recv().unwrap()["data"]["reason"], "runtime.requeue_failed");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timer_exhausted_io_is_visible_and_task_can_resume() {
+        let (rt, dir) = isolated_runtime();
+        let id = "timer-failed";
+        park_for_timer(&rt, id);
+        let path = rt.store.journal_path(id);
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&path, readonly).unwrap();
+        let mut events = rt.subscribe_events();
+        // Wait for the failure receipt, allowing the virtual clock to cover retry jitter.
+        let event = tokio::time::timeout(std::time::Duration::from_secs(900), events.recv()).await;
+        std::fs::set_permissions(&path, original).unwrap();
+        assert!(!rt.has_pending_timer(id));
+        assert_eq!(event.unwrap().unwrap()["data"]["reason"], "runtime.requeue_failed");
+        let chat = rt.read_chat_history(Some("p-gate:explicit"));
+        assert!(chat.iter().any(|e| e.data["taskId"] == id && e.data["eventCard"]["status"] == "failed"));
+        assert!(!rt.read_task_journal_tail(id, 20).iter().any(|e| e.kind == "task.queued"));
+        rt.resume_task_by_actor(id, "user").unwrap();
+        assert!(rt.read_task_journal_tail(id, 20).iter().any(|e| e.kind == "task.queued"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

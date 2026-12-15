@@ -134,7 +134,7 @@ impl KernelRuntime {
                             let step_iso = chrono::Utc::now()
                                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                             let anchor = ha_operators::context_op::build_step_clock_anchor(
-                                snap.turn_count + 1,
+                                snap.turn_count,
                                 step_index,
                                 &step_iso,
                                 Some(last_clock_at.elapsed().as_secs()),

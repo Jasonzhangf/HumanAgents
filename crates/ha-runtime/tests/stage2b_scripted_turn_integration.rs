@@ -196,7 +196,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     )
     .await;
 
-    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+    let load_config = || resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("rcc".into()),
         rcc_base_url: Some(base_url.clone()),
@@ -204,7 +204,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         ..Default::default()
     }));
     // The fixture drives the only scheduled task. Boot patrol must not consume scripted responses.
-    let rt = KernelRuntime::new(cfg.clone(), true);
+    let rt = KernelRuntime::new(load_config(), true);
     rt.upsert_provider_pool_entry(ProviderPoolEntry {
         id: "retry-fallback".into(),
         kind: "http".into(),
@@ -314,7 +314,13 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     rt.store
         .append(&path, "task.reopened", Default::default())
         .unwrap();
-    rt.enqueue(&task_id).unwrap();
+    // Interrupt a started turn, then drive the real model/tool path on boot.
+    rt.store.append(&path, "task.started", [
+        ("holder".into(), json!(created.snapshot.agent_key)),
+    ].into()).unwrap();
+    assert_eq!(rt.store.rebuild_task_snapshot(&task_id).unwrap().status, TaskStatus::Running);
+    drop(rt);
+    let rt = KernelRuntime::new(load_config(), false);
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
     let result = loop {
@@ -347,6 +353,9 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         result.snapshot.stage
     );
 
+    assert!(rt.store.replay(&path).iter().any(|e| e.kind == "tool.result"
+        && e.data["name"] == "turn.end" && e.data["ok"] == true),
+        "the resumed execution must be able to commit its own turn");
     // Verify round 2 model request actually received BOTH parallel tool outputs in original order!
     let bodies = seen_bodies.lock().unwrap().clone();
     assert!(
@@ -410,7 +419,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
     );
 
     // Verify restart recovery: a fresh KernelRuntime on the same data_root recovers the task & journal cleanly
-    let rt_restarted = KernelRuntime::new(cfg, false);
+    let rt_restarted = KernelRuntime::new(load_config(), false);
     let recovered = rt_restarted
         .get_task(&task_id)
         .expect("restarted runtime must recover persisted task");

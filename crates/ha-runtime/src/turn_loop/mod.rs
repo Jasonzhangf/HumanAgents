@@ -95,8 +95,7 @@ impl KernelRuntime {
             if *abort.borrow() {
                 return Ok(None);
             }
-            // Design additional paths are scoped to the in-memory task. The
-            // stream clock consumes the pre-start ordinal, the cache the receipt.
+            // The stream clock and cache both use the persisted start.
             let mut started = task_start_op(journal, &current, &holder, &plan)?;
             started.approved_extra_paths.clone_from(&cached.approved_extra_paths);
             Ok(Some((holder, started)))
