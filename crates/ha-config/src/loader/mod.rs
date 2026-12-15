@@ -69,6 +69,7 @@ struct ScalarConfigState {
     context_window_tokens: usize,
     compact_threshold_percent: usize,
     checkpoint_interval_steps: usize,
+    compact_keep_recent_steps: usize,
     default_project_high_concurrency: bool,
     default_project_max_concurrency: usize,
     sandbox: SandboxConfig,
@@ -211,6 +212,8 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         |s, v, _| if let Some(p) = val_as_usize(v) { s.compact_threshold_percent = p.clamp(50, 95); }, NO_OV),
     cfg_row(&[], &["execution", ""], &["checkpoint_interval_steps", "checkpointIntervalSteps"],
         |s, v, _| if let Some(n) = val_as_usize(v) { s.checkpoint_interval_steps = n; }, NO_OV),
+    cfg_row(&[], &["execution", ""], &["compact_keep_recent_steps", "compactKeepRecentSteps"],
+        |s, v, _| if let Some(n) = val_as_usize(v) { s.compact_keep_recent_steps = n; }, NO_OV),
     cfg_row(&[], &["execution"], &["default_high_concurrency", "high_concurrency"],
         |s, v, _| if let Some(b) = val_as_bool(v, false) { s.default_project_high_concurrency = b; }, NO_OV),
     cfg_row(&[], &["execution"], &["default_project_max_concurrency", "project_max_concurrency"],
@@ -312,6 +315,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         context_window_tokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
         compact_threshold_percent: DEFAULT_COMPACT_THRESHOLD_PERCENT,
         checkpoint_interval_steps: DEFAULT_CHECKPOINT_INTERVAL_STEPS,
+        compact_keep_recent_steps: DEFAULT_COMPACT_KEEP_RECENT_STEPS,
         default_project_high_concurrency: DEFAULT_PROJECT_HIGH_CONCURRENCY,
         default_project_max_concurrency: DEFAULT_PROJECT_MAX_CONCURRENCY,
         sandbox: SandboxConfig::default(),
@@ -492,6 +496,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         context_window_tokens: st.context_window_tokens,
         compact_threshold_percent: st.compact_threshold_percent,
         checkpoint_interval_steps: st.checkpoint_interval_steps,
+        compact_keep_recent_steps: st.compact_keep_recent_steps,
         default_project_high_concurrency: st.default_project_high_concurrency,
         default_project_max_concurrency: st
             .default_project_max_concurrency

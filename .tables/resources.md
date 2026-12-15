@@ -24,4 +24,5 @@ source_paths:
 | context_window_tokens | usize | config.toml > default | 262144 | yes | no | crates/ha-config/src/schema.rs |
 | compact_threshold_percent | usize | config.toml > default | 90 | yes | no | crates/ha-config/src/schema.rs |
 | checkpoint_interval_steps | usize | config.toml > default | 100 | yes | no | crates/ha-config/src/schema.rs |
+| compact_keep_recent_steps | usize | config.toml > default | 20 | no | no | crates/ha-config/src/schema.rs |
 | provider_pool | BTreeMap<String, ProviderPoolEntry> | config.toml + oauth_store | empty | yes | api_key / oauth_token | crates/ha-config/src/schema.rs |

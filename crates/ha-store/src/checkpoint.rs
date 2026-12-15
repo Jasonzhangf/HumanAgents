@@ -1,12 +1,102 @@
 use crate::JsonlStore;
 use chrono::Utc;
-use ha_types::{CheckpointData, CheckpointIndexLayer, IndexCompressionTrigger, KernelError, TimeRange};
+use ha_types::{CheckpointData, CheckpointIndexLayer, IndexCompressionTrigger, JournalEntry, KernelError, ModelMessage, TimeRange};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+/// Only the active handoff's tail is materialized, never an entire task history.
+pub struct CheckpointTail {
+    pub checkpoint_id: String,
+    pub retained_steps: usize,
+    pub tail: Vec<ModelMessage>,
+    pub prompt_pending: bool,
+}
+
+pub(super) const PROMPT_PRESENTED: &str = "checkpoint.prompt_presented";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TailRef {
+    retained_steps: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact_id: Option<String>,
+}
+
 impl JsonlStore {
+    fn tail_path(&self, task_id: &str, artifact_id: &str) -> Result<PathBuf, KernelError> {
+        let id = Uuid::parse_str(artifact_id)
+            .map_err(|err| KernelError::Invalid(format!("invalid checkpoint tail reference: {err}")))?;
+        Ok(self.task_dir(task_id).join("checkpoint-tails").join(format!("{id}.json")))
+    }
+
+    /// Write once before publishing the checkpoint. The Journal only carries the
+    /// reference, so snapshots, search results and checkpoint history stay small.
+    pub fn persist_checkpoint_tail(
+        &self, task_id: &str, retained_steps: usize, tail: &[ModelMessage],
+    ) -> Result<Value, KernelError> {
+        let artifact_id = if tail.is_empty() {
+            None
+        } else {
+            let id = Uuid::new_v4().to_string();
+            crate::write_json_document(&self.tail_path(task_id, &id)?, tail)?;
+            Some(id)
+        };
+        Ok(serde_json::json!({"compactTail": TailRef { retained_steps, artifact_id }}))
+    }
+
+    /// A failed fsync can still leave a visible checkpoint. Never discard a
+    /// referenced tail, even if the publishing call returned an error.
+    pub fn discard_checkpoint_tail(&self, task_id: &str, recovery: &Value) -> Result<(), KernelError> {
+        let Some(id) = recovery.pointer("/compactTail/artifactId").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let path = self.tail_path(task_id, id)?;
+        // Crash-tolerant replay may skip an unreadable record. Removal requires
+        // positive evidence that publication did not reach the Journal.
+        let journal = std::io::BufReader::new(std::fs::File::open(self.journal_path(task_id))?);
+        for entry in serde_json::Deserializer::from_reader(journal).into_iter::<JournalEntry>() {
+            let entry = entry?;
+            if entry.kind == "checkpoint" && entry.data.get("recoveryState") == Some(recovery) {
+                return Ok(());
+            }
+        }
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    pub fn checkpoint_tail(
+        &self, task_id: &str, checkpoint: &CheckpointData, entries: &[JournalEntry], include_tail: bool,
+    ) -> Result<Option<CheckpointTail>, KernelError> {
+        let Some(value) = checkpoint.recovery_state.as_ref().and_then(|v| v.get("compactTail")) else {
+            return Ok(None);
+        };
+        let reference: TailRef = serde_json::from_value(value.clone())?;
+        if reference.retained_steps > 0 && reference.artifact_id.is_none() {
+            return Err(KernelError::Invalid(format!("missing checkpoint tail reference for {task_id}")));
+        }
+        let tail = match reference.artifact_id.as_deref().filter(|_| include_tail) {
+            Some(id) => crate::read_json_document(&self.tail_path(task_id, id)?)?
+                .ok_or_else(|| KernelError::Invalid(format!("missing checkpoint tail {id} for {task_id}")))?,
+            None => Vec::new(),
+        };
+        Ok(Some(CheckpointTail {
+            checkpoint_id: checkpoint.checkpoint_id.clone(),
+            retained_steps: reference.retained_steps,
+            tail,
+            prompt_pending: !entries.iter().rev().any(|e| e.kind == PROMPT_PRESENTED
+                && e.data.get("checkpointId").and_then(Value::as_str) == Some(&checkpoint.checkpoint_id)),
+        }))
+    }
+
+    pub fn confirm_checkpoint_prompt(&self, task_id: &str, checkpoint_id: &str) -> Result<(), KernelError> {
+        self.append(&self.journal_path(task_id), PROMPT_PRESENTED, BTreeMap::from([
+            ("checkpointId".into(), Value::String(checkpoint_id.to_owned())),
+        ]))?;
+        Ok(())
+    }
+
     pub fn checkpoint_index_path(&self, task_id: &str) -> PathBuf {
         let safe: String = task_id
             .chars()
@@ -110,5 +200,56 @@ impl JsonlStore {
             write_batch(&remaining[..remaining.len() - 10], IndexCompressionTrigger::Context80pct)?;
         }
         Ok(layers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn checkpoint_tail_round_trips_without_copying_payload_into_history() {
+        struct Root(PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) { std::fs::remove_dir_all(&self.0).unwrap(); }
+        }
+        let dir = Root(std::env::temp_dir().join(format!("ha-tail-{}", Uuid::new_v4())));
+        let store = JsonlStore::new(&dir.0);
+        let path = store.journal_path("child");
+        let tail: Vec<ModelMessage> = serde_json::from_value(json!([
+            {"role":"assistant","content":"private work","toolCalls":[{"callId":"a","name":"read_file","arguments":{"path":"file"}}]},
+            {"role":"tool","content":"private result","toolCallId":"a"}
+        ])).unwrap();
+        let recovery = store.persist_checkpoint_tail("child", 1, &tail).unwrap();
+        let checkpoint: CheckpointData = serde_json::from_value(json!({
+            "checkpointId":"cp-1","outcome":"continued","summary":"handoff","recoveryState":recovery
+        })).unwrap();
+        let data = serde_json::from_value(serde_json::to_value(&checkpoint).unwrap()).unwrap();
+        store.append(&path, "checkpoint", data).unwrap();
+        store.discard_checkpoint_tail("child", &recovery).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("private"));
+        drop(store);
+        let store = JsonlStore::new(&dir.0);
+        let entries = store.replay(&path);
+        let restored = store.checkpoint_tail("child", &checkpoint, &entries, true).unwrap().unwrap();
+        assert!(restored.prompt_pending);
+        assert_eq!(restored.retained_steps, 1);
+        assert_eq!(restored.tail, tail);
+        store.confirm_checkpoint_prompt("child", "cp-1").unwrap();
+        let entries = store.replay(&path);
+        let warm = store.checkpoint_tail("child", &checkpoint, &entries, false).unwrap().unwrap();
+        assert!(warm.tail.is_empty() && !warm.prompt_pending);
+        let mut next = checkpoint.clone();
+        next.checkpoint_id = "cp-2".into();
+        next.recovery_state = Some(store.persist_checkpoint_tail("child", 0, &[]).unwrap());
+        let empty = store.checkpoint_tail("child", &next, &entries, true).unwrap().unwrap();
+        assert!(empty.tail.is_empty() && empty.prompt_pending);
+        let unpublished = store.persist_checkpoint_tail("child", 1, &tail).unwrap();
+        store.discard_checkpoint_tail("child", &unpublished).unwrap();
+        next.recovery_state = Some(unpublished);
+        assert!(store.checkpoint_tail("child", &next, &entries, true).is_err());
+        next.recovery_state = Some(json!({"compactTail":{"retainedSteps":1}}));
+        assert!(store.checkpoint_tail("child", &next, &entries, true).is_err());
     }
 }

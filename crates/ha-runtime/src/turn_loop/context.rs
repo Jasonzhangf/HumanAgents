@@ -7,10 +7,13 @@ use ha_operators::fsm::object_coupling_table::SWARM_BOARD_INPUT;
 pub(crate) struct TurnLayout {
     pub inbox: crate::inbox::InboxNotices,
     pub journal_len: usize,
+    pub checkpoint_count: usize,
     input_scan_seq: u64,
     pub frozen_len: usize,
     pub history_boundary: usize,
     pub has_handoff: bool,
+    retained_steps: usize,
+    resume_prompt: Option<(String, ModelMessage)>,
     pub latest_instruction: String,
 }
 
@@ -18,6 +21,8 @@ pub(super) struct PendingCheckpointRotation {
     pub(super) before: usize,
     pub(super) through: Option<String>,
     pub(super) reason: ha_operators::context_op::budget::RotationReason,
+    pub(super) retained_steps: usize,
+    retained: Vec<ModelMessage>,
 }
 
 pub(super) enum StepBudgetPlan {
@@ -25,7 +30,35 @@ pub(super) enum StepBudgetPlan {
     RotateCheckpoint(PendingCheckpointRotation),
 }
 
+pub(super) enum RotationResult {
+    ExpandSummary(PendingCheckpointRotation),
+    Published(Vec<ModelMessage>, TurnLayout),
+}
+
 impl TurnLayout {
+    fn steps_since_checkpoint(&self, messages: &[ModelMessage]) -> usize {
+        messages[self.frozen_len..].iter().filter(|m| m.role == MessageRole::Assistant)
+            .count().saturating_sub(self.retained_steps)
+    }
+
+    pub(super) fn resume_message(&self) -> Option<&ModelMessage> {
+        self.resume_prompt.as_ref().map(|(_, message)| message)
+    }
+
+    fn request_tokens(&self, budget: &Budget, messages: &[ModelMessage], prompt: Option<&ModelMessage>) -> usize {
+        // Both prompts are transient. Neither may shift live delivery positions.
+        let resume = budget.tokens_with_prompt(&[], self.resume_message()) - budget.tokens(&[]);
+        budget.tokens_with_prompt(messages, prompt) + resume
+    }
+
+    pub(super) fn confirm_resume(&mut self, rt: &KernelRuntime, task_id: &str) -> Result<(), String> {
+        if let Some((id, _)) = &self.resume_prompt {
+            rt.store.confirm_checkpoint_prompt(task_id, id).map_err(|err| err.to_string())?;
+            self.resume_prompt = None;
+        }
+        Ok(())
+    }
+
     fn fold_history<'a>(
         &self,
         snap: &'a TaskSnapshot,
@@ -172,7 +205,7 @@ fn append_swarm_inputs(
             layers.put(Layer::Internal, format!("<task-inputs>\n[{} @ {}]\n{content}\n</task-inputs>", spec.model_tag_zh, entry.ts), vec![]);
             let row = layers.compose(TURN_LAYERS, vec![]);
             let cost = budget.tokens(&row) - budget.tokens(&[]);
-            let total = used.get_or_insert_with(|| budget.tokens_with_prompt(messages, prompt));
+            let total = used.get_or_insert_with(|| layout.request_tokens(budget, messages, prompt));
             if budget.decide(Stage::Live, *total + cost) != Action::Send {
                 // Resume this event, skipping only individual Board items already
                 // presented. Never advance past an unpresented item.
@@ -183,6 +216,9 @@ fn append_swarm_inputs(
                 layout.inbox.prepare_board(&root, seq);
             } else {
                 layout.inbox.pending_task_inputs = true;
+                if spec.source == ha_operators::fsm::object_coupling_table::SWARM_DIRECTED_INPUT {
+                    layout.inbox.directed_positions.push(messages.len());
+                }
             }
             if *leading.get_or_insert_with(|| !messages.iter().any(|m| m.role == MessageRole::Assistant)) {
                 layout.inbox.leading.push(messages.len());
@@ -294,11 +330,17 @@ mod manager_rejection_context_tests {
         });
         rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
             snap.workspace_cwd.as_deref(), snap.checkpoints.len(), layout.journal_len, &messages);
+        let retained = ModelMessage {
+            role: MessageRole::Assistant, content: "retained work".into(),
+            images: vec![], tool_calls: vec![], tool_call_id: None,
+        };
+        let recovery = rt.store.persist_checkpoint_tail(tid, 1, std::slice::from_ref(&retained)).unwrap();
         let append = |rt: &KernelRuntime, id: &str, outcome: &str, detail: &str| {
             rt.store.append(&rt.store.journal_path(tid), "checkpoint", BTreeMap::from([
                 ("checkpointId".into(), json!(id)), ("outcome".into(), json!(outcome)),
                 ("title".into(), json!(id)), ("summary".into(), json!("brief")),
                 ("detail".into(), json!(detail)),
+                ("recoveryState".into(), if id == "second" { recovery.clone() } else { Value::Null }),
             ])).unwrap();
         };
         let result = format!("{}NEXT-HANDOFF-STEP", "HANDOFF-EVIDENCE ".repeat(2000));
@@ -317,6 +359,29 @@ mod manager_rejection_context_tests {
         let (active, current) = read(&rt);
         assert!(current && active.contains("ref:first"));
         assert_eq!(active.matches(&result).count(), 1);
+        rt.store.append(&rt.store.journal_path(tid), "task.input", BTreeMap::from([
+            ("text".into(), json!("new requirement")),
+            ("source".into(), json!("user")),
+            ("images".into(), json!([{"mimeType":"image/png","dataUrl":"data:image/png;base64,AQ=="}])),
+        ])).unwrap();
+        let fresh = rt.store.rebuild_task_snapshot(tid).unwrap();
+        let (mut warm, layout) = rt.assemble_turn_context(tid, &fresh, &holder, role).unwrap();
+        assert_eq!(layout.steps_since_checkpoint(&warm), 0);
+        assert_eq!(warm.iter().filter(|m| **m == retained).count(), 1);
+        warm.push(ModelMessage { content: "new work".into(), ..retained.clone() });
+        rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
+            fresh.workspace_cwd.as_deref(), fresh.checkpoints.len(), layout.journal_len, &warm);
+        let (restored, layout) = rt.assemble_turn_context(tid, &fresh, &holder, role).unwrap();
+        assert_eq!(layout.steps_since_checkpoint(&restored), 1);
+        assert_eq!(restored.iter().filter(|m| **m == retained).count(), 1);
+        warm[0].content.push_str("stale profile");
+        rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
+            fresh.workspace_cwd.as_deref(), fresh.checkpoints.len(), layout.journal_len, &warm);
+        let (refreshed, layout) = rt.assemble_turn_context(tid, &fresh, &holder, role).unwrap();
+        assert_eq!(refreshed.iter().filter(|m| m.content.contains("new requirement")).count(), 1);
+        assert_eq!(refreshed.iter().map(|m| m.images.len()).sum::<usize>(), 1);
+        assert_eq!(layout.steps_since_checkpoint(&refreshed), 1);
+        assert_eq!(refreshed.iter().filter(|m| **m == retained).count(), 1);
         append(&rt, "provider-outage", "failed", "private diagnostic");
         rt.store.append(&rt.store.journal_path(tid), "task.failed", BTreeMap::new()).unwrap();
         rt.clear_live_turn_context(tid);
@@ -761,6 +826,17 @@ impl KernelRuntime {
         holder: &String,
         role: ConsoleAgentRole,
     ) -> Result<(Vec<ModelMessage>, TurnLayout), ha_types::KernelError> {
+        self.assemble_context(task_id, snap, holder, role, None)
+    }
+
+    fn assemble_context(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &String,
+        role: ConsoleAgentRole,
+        candidate: Option<ha_store::CheckpointTail>,
+    ) -> Result<(Vec<ModelMessage>, TurnLayout), ha_types::KernelError> {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
         let recipient = snap.agent_key.as_deref().unwrap_or(holder);
         let mail = std::cell::OnceCell::new();
@@ -809,7 +885,13 @@ impl KernelRuntime {
         );
         let history_boundary =
             ha_operators::context_op::committed_boundary(&snap.checkpoints, &journal_entries);
-        let (history, has_handoff) = turn_history(&snap.checkpoints, history_boundary, &journal_entries);
+        let (history, handoff) = if candidate.is_some() {
+            let current = snap.checkpoint.as_ref().expect("prepared handoff");
+            (Some(ha_operators::context_op::render_handoff(&snap.checkpoints, current)), Some(current))
+        } else {
+            turn_history(&snap.checkpoints, history_boundary, &journal_entries)
+        };
+        let has_handoff = handoff.is_some();
         if let Some(message) = history {
             layers.put(Layer::Checkpoints, message, vec![]);
         }
@@ -817,16 +899,19 @@ impl KernelRuntime {
         let mut layout = TurnLayout {
             inbox: crate::inbox::InboxNotices::from_journal(&journal_entries, holder)?,
             journal_len: journal_len_at_start,
+            checkpoint_count: snap.checkpoints.len(),
             input_scan_seq: 0,
             frozen_len: messages.len(),
             history_boundary,
             has_handoff,
+            retained_steps: 0,
+            resume_prompt: None,
             latest_instruction: directive.to_owned(),
         };
         let mut journal_scan_start = 0;
         let mut live = vec![];
         let mut resumed_live = false;
-        if let Some(mut ctx) = self.take_live_turn_context(task_id) {
+        if let Some(mut ctx) = candidate.is_none().then(|| self.take_live_turn_context(task_id)).flatten() {
             let seen = ctx.seen_journal_len;
             let valid = ctx.holder == *holder
                 && ctx.role == role
@@ -865,20 +950,38 @@ impl KernelRuntime {
                         .position(|m| m.role == MessageRole::Assistant)
                         .unwrap_or(ctx.messages.len());
                     if let Some(inbox) = &mut ctx.inbox {
+                        let mut directed = Vec::new();
                         inbox.leading.retain_mut(|position| {
                             let Some(notice) = ctx.messages[..first_assistant].get(*position) else {
                                 return false;
                             };
-                            if notice.role != MessageRole::User || !(notice.content.starts_with("<unread-inbox>\n")
-                                || notice.content.starts_with("<task-inputs>\n")) {
+                            if notice.role != MessageRole::User {
                                 return false;
                             }
-                            *position = messages.len() + live.len();
+                            let next = messages.len() + live.len();
+                            if inbox.directed_positions.contains(position) {
+                                directed.push(next);
+                            }
+                            *position = next;
                             live.push(notice.clone());
                             true
                         });
+                        // User layers can follow retained assistant/tool pairs.
+                        // Replay those layers from their sources exactly once.
+                        for (index, message) in ctx.messages.into_iter().enumerate().skip(first_assistant) {
+                            if inbox.rebuilt_positions.contains(&index) {
+                                continue;
+                            }
+                            if inbox.directed_positions.contains(&index) {
+                                directed.push(messages.len() + live.len());
+                            }
+                            live.push(message);
+                        }
+                        inbox.directed_positions = directed;
+                        inbox.rebuilt_positions.clear();
+                    } else {
+                        live.extend(ctx.messages.into_iter().skip(first_assistant));
                     }
-                    live.extend(ctx.messages.into_iter().skip(first_assistant));
                 }
                 Resume::Rebuild => {}
             }
@@ -890,6 +993,32 @@ impl KernelRuntime {
                 live.retain(|msg| !legacy_inbox_notice(msg));
             }
             ha_operators::context_op::sanitize_tool_call_pairing(&mut live);
+        }
+        if let Some(checkpoint) = handoff {
+            let restore_tail = !live.iter().any(|m| m.role == MessageRole::Assistant);
+            let saved = match candidate {
+                Some(tail) => Some(tail),
+                None => self.store.checkpoint_tail(task_id, checkpoint, &journal_entries, restore_tail)?,
+            };
+            if let Some(saved) = saved {
+                layout.retained_steps = saved.retained_steps;
+                if saved.prompt_pending {
+                    let content = ha_operators::context_op::build_compaction_resume_instruction(
+                        &saved.checkpoint_id, saved.retained_steps,
+                    );
+                    layout.resume_prompt = Some((saved.checkpoint_id, ModelMessage {
+                        role: MessageRole::User, content, images: vec![], tool_calls: vec![], tool_call_id: None,
+                    }));
+                }
+                // A warm transcript already contains this tail. Only directed work is
+                // persisted as User here; user replies are reconstructed by the Journal.
+                for message in saved.tail {
+                    if message.role == MessageRole::User {
+                        layout.inbox.directed_positions.push(messages.len() + live.len());
+                    }
+                    live.push(message);
+                }
+            }
         }
         let mut followup_inputs = Vec::new();
         let mut internal_inputs = Vec::new();
@@ -1129,7 +1258,11 @@ impl KernelRuntime {
             }
         }
 
+        // Active is the first tail layer. All following projections are rebuilt
+        // from authoritative input on Refresh, unlike incremental tool results.
+        let projected_start = messages.len() + live.len();
         messages.extend(layers.compose(tail_rules, live));
+        layout.inbox.rebuilt_positions.extend(projected_start..messages.len());
         Ok((messages, layout))
     }
 
@@ -1214,7 +1347,7 @@ impl KernelRuntime {
             .provider_pool
             .get(provider)
             .and_then(|e| e.custom_system_prompt.clone());
-        let session_path = match agy_session_policy(prompt.is_some()) {
+        let session_path = match agy_session_policy(prompt.is_some() || layout.resume_message().is_some()) {
             AgySessionPolicy::Reusable => {
                 let scope = resolve_agy_session_scope(
                     holder, task_id, snap.parent_task_id.is_some(), snap.subagent_role,
@@ -1242,9 +1375,11 @@ impl KernelRuntime {
             })?
             .flatten();
         let reminder = prompt.map(|p| p.message());
-        let render = |rows: &[ModelMessage]| {
+        let resume = layout.resume_message().cloned();
+        let render = |rows: &[ModelMessage], launch: Option<&ModelMessage>| {
             let join = |system| {
                 rows.iter()
+                    .chain(launch)
                     .chain(reminder.as_ref())
                     .filter(|m| (m.role == MessageRole::System) == system)
                     .map(|m| m.content.as_str())
@@ -1265,7 +1400,7 @@ impl KernelRuntime {
             )
         };
         let envelope = ModelMessage {
-            content: render(&[]), role: MessageRole::System, images: vec![],
+            content: render(&[], None), role: MessageRole::System, images: vec![],
             tool_calls: vec![], tool_call_id: None,
         };
         let append_inputs = |layout: &mut TurnLayout, messages: &mut Vec<ModelMessage>| {
@@ -1304,16 +1439,16 @@ impl KernelRuntime {
             }
             pressure = (rec.cumulative_tokens as usize).saturating_add(estimate(&delta));
         }
-        let mut payload = render(messages);
+        let mut payload = render(messages, resume.as_ref());
         let before = pressure.max(estimate(&payload)).max(
-            if deferred > 0 { budget.tokens_with_prompt(messages, Some(&envelope)) + deferred } else { 0 }
+            if deferred > 0 { layout.request_tokens(&budget, messages, Some(&envelope)) + deferred } else { 0 }
         );
         if budget.decide(Stage::Live, before) == Action::Fold {
             let through = layout.fold_history(snap, messages);
             if deferred > 0 && append_inputs(layout, messages)? > 0 {
                 return Err(context_error("context.budget", "当前窗口无法完整容纳下一条协作输入"));
             }
-            payload = render(messages);
+            payload = render(messages, resume.as_ref());
             self.commit_fold(
                 task_id,
                 snap,
@@ -1340,7 +1475,7 @@ impl KernelRuntime {
         layout: &mut TurnLayout,
         request: &mut ModelRequest,
         prompt: Option<&ModelMessage>,
-        steps_since_checkpoint: usize,
+        keep: usize,
     ) -> Result<StepBudgetPlan, RetryError> {
         use ha_operators::context_op::{
             budget::*,
@@ -1361,7 +1496,7 @@ impl KernelRuntime {
         let base_len = request.messages.len();
         let mut prepared = layout.clone();
         let mut deferred = append_inputs(&mut prepared, &mut request.messages)?;
-        let before = budget.tokens_with_prompt(&request.messages, prompt) + deferred;
+        let before = layout.request_tokens(&budget, &request.messages, prompt) + deferred;
         let live_action = budget.decide(Stage::Live, before);
         let mut folded = false;
         let mut through: Option<String> = None;
@@ -1371,7 +1506,7 @@ impl KernelRuntime {
             if deferred > 0 {
                 deferred = append_inputs(&mut prepared, &mut request.messages)?;
             }
-            let after_fold = budget.tokens_with_prompt(&request.messages, prompt) + deferred;
+            let after_fold = layout.request_tokens(&budget, &request.messages, prompt) + deferred;
             let next_action = budget.decide(Stage::Folded, after_fold);
             if next_action == Action::Send {
                 self.commit_fold(task_id, snap, layout, &budget, before, after_fold, through.as_deref())?;
@@ -1383,7 +1518,7 @@ impl KernelRuntime {
 
         let rotation_reason = match decide_checkpoint_rotation(
             budget_action,
-            steps_since_checkpoint,
+            layout.steps_since_checkpoint(&request.messages[..base_len]),
             self.config.checkpoint_interval_steps,
         ) {
             RotationDecision::NormalStep => {
@@ -1392,26 +1527,26 @@ impl KernelRuntime {
             }
             RotationDecision::SummaryCheckpoint(reason) => reason,
         };
-        request.messages.truncate(base_len);
-
-        let live_tail_has_assistant = request.messages[layout.frozen_len..]
-            .iter()
-            .any(|m| m.role == MessageRole::Assistant);
-        let after_fold_tokens = budget.tokens_with_prompt(&request.messages, prompt);
-        if deferred > 0 && !live_tail_has_assistant {
-            return Err(context_error("context.budget", "当前窗口无法完整容纳下一条协作输入"));
-        }
-        if budget.tokens(&request.messages[..layout.frozen_len]) >= budget.limit
-            || (after_fold_tokens >= budget.limit && !live_tail_has_assistant)
-        {
-            return Err(context_error(
-                "context.budget",
-                format!(
-                    "固定上下文已达到硬上限 {}，无法进入 Checkpoint 总结压缩",
-                    budget.limit
-                ),
-            ));
-        }
+        let base_tokens = layout.request_tokens(&budget, &request.messages[..layout.frozen_len], prompt) + deferred;
+        let Some(split) = ha_operators::context_op::plan_live_step_split(
+            &request.messages[layout.frozen_len..base_len], keep,
+            rotation_reason, &budget, base_tokens,
+        ) else {
+            if rotation_reason == RotationReason::PeriodicStepInterval {
+                *layout = prepared;
+                return Ok(StepBudgetPlan::Normal { folded });
+            }
+            return Err(context_error("context.budget", "窗口无法容纳请求，且没有可压缩的旧轮次"));
+        };
+        let summary_end = layout.frozen_len + split.summary.len();
+        let retained_steps = split.retained_steps;
+        // Task input positions are typed at dispatch. Do not treat an inbox
+        // title, clock or a reassembled human reply as an execution step.
+        let retained = split.retained.iter().enumerate()
+            .filter(|(i, m)| m.role != MessageRole::User
+                || layout.inbox.directed_positions.contains(&(summary_end + i)))
+            .map(|(_, m)| m.clone()).collect();
+        request.messages.truncate(summary_end);
 
         // Single main-turn streaming summary step: forbid tool calls, force stream=true,
         // and only excerpt oversized history if the message list already exceeds 100% hard window.
@@ -1453,6 +1588,8 @@ impl KernelRuntime {
             before,
             through,
             reason: rotation_reason,
+            retained,
+            retained_steps,
         }))
     }
 
@@ -1499,11 +1636,11 @@ impl KernelRuntime {
         endpoint: &ha_types::ModelEndpointConfig,
         tools: &[ToolDefinition],
         turn_file_changes: &[FileChangeRecord],
-        rot: PendingCheckpointRotation,
+        mut rot: PendingCheckpointRotation,
         summary_text: &str,
         prompt: Option<&ha_operators::context_op::layers::TransientPrompt>,
-    ) -> Result<(Vec<ModelMessage>, TurnLayout), RetryError> {
-        use ha_operators::context_op::budget::{estimate, Budget, RotationReason};
+    ) -> Result<RotationResult, RetryError> {
+        use ha_operators::context_op::budget::{estimate, Action, Budget, RotationReason, Stage};
         let trimmed = summary_text.trim();
         if trimmed.is_empty() {
             return Err(context_error(
@@ -1538,9 +1675,7 @@ impl KernelRuntime {
             s.push('…');
             s
         };
-        commit_checkpoint(
-            &self.store,
-            task_id,
+        let mut draft = ha_operators::checkpoint_op::prepare_checkpoint(
             CommitCheckpointInput {
                 outcome: "continued".into(),
                 summary: short_summary.clone(),
@@ -1556,8 +1691,45 @@ impl KernelRuntime {
                 }),
                 recovery_state: None,
             },
-        )
-        .map_err(|err| context_error("context.checkpoint", format!("写入 Checkpoint 失败：{err}")))?;
+        );
+        let mut candidate = self.store.rebuild_task_snapshot(task_id)
+            .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
+        candidate.checkpoints.push(draft.data().clone());
+        candidate.checkpoint = Some(draft.data().clone());
+        let tail = ha_store::CheckpointTail {
+            checkpoint_id: draft.data().checkpoint_id.clone(),
+            retained_steps: rot.retained_steps,
+            tail: rot.retained.clone(),
+            prompt_pending: true,
+        };
+        let (mut next_messages, mut next_layout) = self
+            .assemble_context(task_id, &candidate, holder, role, Some(tail))
+            .map_err(|err| context_error("context.assemble", format!("重建上下文失败：{err}")))?;
+        self.append_inbox_notices(holder, tools, &mut next_layout.inbox, &mut next_messages);
+        let reminder = prompt.map(|p| p.message());
+        let after = next_layout.request_tokens(&budget, &next_messages, reminder.as_ref());
+        if rot.retained_steps > 0 && budget.decide(Stage::Final, after) == Action::Reject {
+            // The actual handoff may cost more than the replaced prefix. Reuse
+            // the original transcript and include every displaced batch in the
+            // next summary. The strictly smaller ceiling bounds this retry.
+            let fixed = after - (budget.tokens(&rot.retained) - budget.tokens(&[]));
+            let split = ha_operators::context_op::plan_live_step_split(
+                &rot.retained, rot.retained_steps - 1,
+                RotationReason::ContextThresholdExceeded, &budget, fixed,
+            ).ok_or_else(|| context_error("context.budget", "没有可继续压缩的完整步骤"))?;
+            rot.retained_steps = split.retained_steps;
+            rot.retained.clear();
+            return Ok(RotationResult::ExpandSummary(rot));
+        }
+        let recovery = self.store.persist_checkpoint_tail(task_id, rot.retained_steps, &rot.retained)
+            .map_err(|err| context_error("context.checkpoint", format!("保存保留轮次失败：{err}")))?;
+        draft.set_recovery_state(recovery.clone());
+        if let Err(err) = draft.commit(&self.store, task_id, None) {
+            self.store.discard_checkpoint_tail(task_id, &recovery).map_err(|cleanup| {
+                context_error("context.checkpoint", format!("写入 Checkpoint 失败：{err}，清理保留轮次失败：{cleanup}"))
+            })?;
+            return Err(context_error("context.checkpoint", format!("写入 Checkpoint 失败：{err}")));
+        }
 
         let fresh_snap = self
             .store
@@ -1566,13 +1738,6 @@ impl KernelRuntime {
         self.write_state()
             .tasks
             .insert(task_id.to_string(), fresh_snap.clone());
-        let (next_messages, next_layout) = self
-            .assemble_turn_context(task_id, &fresh_snap, holder, role)
-            .map_err(|err| context_error("context.assemble", format!("重建上下文失败：{err}")))?;
-        // Admit the actual next request. Omitting an unsent reminder here can
-        // immediately trigger a second rotation with no intervening work.
-        let reminder = prompt.map(|p| p.message());
-        let after = budget.tokens_with_prompt(&next_messages, reminder.as_ref());
         self.commit_fold(
             task_id,
             &fresh_snap,
@@ -1583,7 +1748,7 @@ impl KernelRuntime {
             rot.through.as_deref(),
         )?;
         self.clear_live_turn_context(task_id);
-        Ok((next_messages, next_layout))
+        Ok(RotationResult::Published(next_messages, next_layout))
     }
 
     /// Computes the next safe `seen_journal_len` cursor when persisting `LiveTurnContext`:

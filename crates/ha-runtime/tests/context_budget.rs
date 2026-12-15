@@ -621,6 +621,196 @@ fn threshold_90_percent_never_compacts_at_153k_tokens_on_256k_window() {
     assert_eq!(decide_checkpoint_rotation(Action::Send, 12, 100), RotationDecision::NormalStep);
 }
 
+fn paired_step(step: usize) -> Value {
+    json!({"status":"completed","output":[
+        {"type":"message","content":[{"type":"output_text","text":format!("STEP-{step:03}#")}]},
+        call(&format!("a-{step}"), "read_file", json!({"path":"alpha.txt"})),
+        call(&format!("b-{step}"), "read_file", json!({"path":"beta.txt"}))
+    ]})
+}
+
+fn assert_steps(request: &Value, steps: std::ops::RangeInclusive<usize>) {
+    let items = request["input"].as_array().unwrap();
+    let text = request["input"].to_string();
+    assert!(text.contains("NEW_GOAL"));
+    let markers = text.split("STEP-").skip(1)
+        .map(|s| s.split_once('#').unwrap().0.parse::<usize>().unwrap()).collect::<Vec<_>>();
+    assert_eq!(markers, steps.clone().collect::<Vec<_>>());
+    let expected = steps.flat_map(|n| [format!("a-{n}"), format!("b-{n}")]).collect::<Vec<_>>();
+    for kind in ["function_call", "function_call_output"] {
+        let ids = items.iter().filter(|item| item["type"] == kind)
+            .map(|item| item["call_id"].as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids, expected, "{kind}");
+    }
+}
+
+fn assert_resume_notice(request: &Value, cp: &str, retained: usize) {
+    let marker = format!(r#"<checkpoint-resume checkpointId="{cp}" retainedSteps="{retained}">"#);
+    let input = request["input"].as_array().unwrap();
+    let count = input.iter().filter_map(|item| item["content"].as_str())
+        .map(|body| body.matches(&marker).count()).sum::<usize>();
+    assert_eq!(count, 1, "expected one {marker}");
+}
+
+#[tokio::test]
+async fn retained_steps_do_not_advance_the_next_period() {
+    let (_root, listener, rt, id) = http_task(262_144, false).await;
+    let mut cfg = rt.config.clone();
+    cfg.checkpoint_interval_steps = 4;
+    cfg.compact_keep_recent_steps = 2;
+    drop(rt);
+    let rt = KernelRuntime::new(cfg, true);
+    let mut restore = rt.config.clone();
+    restore.data_root = rt.config.data_root.join("after-step-five");
+    let mut step = 0;
+    let (requests, _, _) = drive_http(&listener, &rt, &id, |r| {
+        if is_summary_rotation(r) {
+            return response(&format!("HANDOFF-{step}"));
+        }
+        step += 1;
+        // One instruction belongs to retained history, the other arrives
+        // after the final model request but before the rotation.
+        if matches!(step, 3 | 4) {
+            rt.store.append(&rt.store.journal_path(&id), "task.input", [
+                ("source".into(), json!("swarm_directed")),
+                ("text".into(), json!(format!("DIRECTED-{step}"))),
+            ].into()).unwrap();
+        }
+        if step == 6 {
+            let source = rt.store.task_dir(&id);
+            let target = restore.data_root.join(source.strip_prefix(&rt.config.data_root).unwrap());
+            copy_task_state(&source, &target);
+            assert!(target.join("live-turn-context.json").is_file());
+        }
+        if step <= 8 { paired_step(step) } else { close_after_handoff() }
+    }).await;
+    assert_eq!(requests.len(), 11);
+    let checkpoints = rt.search_checkpoints(None, Some("HANDOFF-"), None, None, true);
+    assert_eq!(checkpoints.len(), 2);
+    assert_ne!(checkpoints[0]["checkpointId"], checkpoints[1]["checkpointId"]);
+    for (index, old, retained, label) in [(4, 1..=2, 3..=4, "HANDOFF-4"), (9, 3..=6, 7..=8, "HANDOFF-8")] {
+        let summary = &requests[index];
+        assert!(is_summary_rotation(summary));
+        assert_steps(summary, old);
+        let resumed = &requests[index + 1];
+        assert_steps(resumed, retained);
+        let checkpoint = checkpoints.iter().find(|c| c["summary"].as_str().unwrap().contains(label)).unwrap();
+        let cp = checkpoint["checkpointId"].as_str().unwrap();
+        assert!(resumed["input"].to_string().contains(label));
+        assert_resume_notice(resumed, cp, 2);
+    }
+    assert!(requests[9]["input"].to_string().contains("HANDOFF-4"));
+    for (i, request) in requests.iter().enumerate() {
+        let input = request["input"].to_string();
+        assert_eq!(input.matches("<checkpoint-resume").count(), usize::from(matches!(i, 5 | 10)));
+        assert_eq!(input.matches("DIRECTED-3").count(), usize::from(matches!(i, 3 | 5..=9)), "request {i}");
+        assert_eq!(input.matches("DIRECTED-4").count(), usize::from(matches!(i, 5..=9)), "request {i}");
+    }
+    drop(rt);
+    let cold = KernelRuntime::new(restore, true);
+    let mut step = 5;
+    let (recovered, _, _) = drive_http(&listener, &cold, &id, |request| {
+        if is_summary_rotation(request) {
+            return response(&format!("HANDOFF-{step}"));
+        }
+        step += 1;
+        if step <= 8 { paired_step(step) } else { close_after_handoff() }
+    }).await;
+    for request in recovered.iter().take(3) {
+        let input = request["input"].to_string();
+        for instruction in ["NEW_GOAL", "DIRECTED-3", "DIRECTED-4"] {
+            assert_eq!(input.matches(instruction).count(), 1, "{instruction} after disk recovery");
+        }
+        assert!(!input.contains("<checkpoint-resume"));
+    }
+    assert_steps(&recovered[0], 3..=5);
+    assert_eq!(recovered.len(), 5, "steps 6–8, summary and next normal request");
+    assert!(is_summary_rotation(&recovered[3]));
+    assert_steps(&recovered[3], 3..=6);
+    assert_steps(&recovered[4], 7..=8);
+}
+
+fn copy_task_state(source: &std::path::Path, target: &std::path::Path) {
+    std::fs::create_dir_all(target).unwrap();
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let dest = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_task_state(&entry.path(), &dest);
+        } else {
+            std::fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn hundred_steps_rotate_only_eighty_and_resume_twenty_intact() {
+    let (root, listener, rt, id) = http_task(262_144, false).await;
+    let path = rt.store.journal_path(&id);
+    let mut cold_starts = Vec::new();
+    let mut step = 0;
+    let (requests, _, _) = drive_http(&listener, &rt, &id, |request| {
+        assert_eq!(request["stream"], true);
+        if is_summary_rotation(request) {
+            assert_eq!(step, 100);
+            return response("PERIODIC-HANDOFF");
+        }
+        step += 1;
+        // Capture actual durable state on either side of the first successful
+        // response. No synthetic reopen or checkpoint-consumption event.
+        if matches!(step, 101 | 103) {
+            let mut cfg = rt.config.clone();
+            cfg.data_root = root.0.join(format!("recovery-{step}"));
+            let target = cfg.data_root.join(path.strip_prefix(&root.0).unwrap());
+            let tails = target.parent().unwrap().join("checkpoint-tails");
+            std::fs::create_dir_all(&tails).unwrap();
+            std::fs::copy(&path, target).unwrap();
+            let source = path.parent().unwrap().join("checkpoint-tails");
+            if source.exists() {
+                for entry in std::fs::read_dir(source).unwrap() {
+                    let entry = entry.unwrap();
+                    std::fs::copy(entry.path(), tails.join(entry.file_name())).unwrap();
+                }
+            }
+            cold_starts.push(cfg);
+        }
+        match step {
+            101 => Value::Null,
+            103 => close_after_handoff(),
+            _ => paired_step(step),
+        }
+    }).await;
+    assert_eq!(requests.len(), 104);
+    let summary = &requests[100];
+    assert!(is_summary_rotation(summary));
+    let resumed = &requests[101];
+    let checkpoint = rt.store.replay(&path).into_iter()
+        .find(|e| e.kind == "checkpoint" && e.data["outcome"] == "continued").unwrap();
+    let cp = checkpoint.data["checkpointId"].as_str().unwrap();
+    assert_steps(summary, 1..=80);
+    assert_steps(resumed, 81..=100);
+    assert!(resumed["input"] == requests[102]["input"]);
+    assert_resume_notice(resumed, cp, 20);
+    assert!(resumed["input"].to_string().contains("PERIODIC-HANDOFF"));
+    assert!(!requests[103]["input"].to_string().contains("<checkpoint-resume"));
+    drop(rt);
+    for (i, cfg) in cold_starts.into_iter().enumerate() {
+        let cold = KernelRuntime::new(cfg, true);
+        let (recovered, _, _) = drive_http(&listener, &cold, &id, |_| close_after_handoff()).await;
+        assert_eq!(recovered.len(), 1);
+        let input = &recovered[0]["input"];
+        if i == 0 {
+            assert_resume_notice(&recovered[0], cp, 20);
+            assert_steps(&recovered[0], 81..=100);
+        }
+        assert_eq!(input.to_string().matches("<checkpoint-resume").count(), usize::from(i == 0));
+        assert!(input.to_string().contains("PERIODIC-HANDOFF"));
+        let calls = |value: &Value| value.as_array().unwrap().iter()
+            .filter(|item| item["call_id"].is_string()).cloned().collect::<Vec<_>>();
+        assert!(calls(input).starts_with(&calls(&resumed["input"])));
+    }
+}
+
 #[tokio::test]
 async fn periodic_checkpoint_interval_rotates_via_streaming_summary_checkpoint() {
     let root = Root(std::env::temp_dir().join(format!("ha-periodic-ckpt-{}", uuid::Uuid::new_v4())));
@@ -634,6 +824,8 @@ async fn periodic_checkpoint_interval_rotates_via_streaming_summary_checkpoint()
         ..Default::default()
     }));
     cfg.checkpoint_interval_steps = 2;
+    // Explicitly opt out of retention in this legacy two-step rotation case.
+    cfg.compact_keep_recent_steps = 0;
     let rt = KernelRuntime::new(cfg, true);
     let cwd = root.0.to_str().unwrap();
     let ws = rt.create_workspace("periodic", cwd);

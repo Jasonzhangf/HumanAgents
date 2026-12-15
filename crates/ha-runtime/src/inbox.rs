@@ -43,6 +43,12 @@ pub(crate) struct InboxNotices {
     /// live suffix too, even if a refreshed prompt changes the prefix length.
     #[serde(default)]
     pub(crate) leading: Vec<usize>,
+    /// Live message indices for directed instructions, distinct from notices.
+    #[serde(default)]
+    pub(crate) directed_positions: Vec<usize>,
+    /// Live-only positions reconstructed from Journal/snapshot on prefix refresh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) rebuilt_positions: Vec<usize>,
 }
 
 impl InboxNotices {
@@ -76,6 +82,8 @@ impl InboxNotices {
 
     pub(crate) fn merge_live(&mut self, live: Self) {
         self.leading = live.leading;
+        self.directed_positions = live.directed_positions;
+        self.rebuilt_positions = live.rebuilt_positions;
         self.pending = live.pending;
         self.pending_task_inputs = live.pending_task_inputs;
         self.task_input_seq = self.task_input_seq.max(live.task_input_seq);
@@ -742,21 +750,26 @@ mod tests {
         let mut seen = InboxNotices::default();
         assert!(seen.prepare_board("root", 3));
         assert!(!seen.prepare_board("root", 3));
-        let stale = serde_json::to_value(&seen).unwrap();
+        let mut stale = serde_json::to_value(&seen).unwrap();
+        stale.as_object_mut().unwrap().remove("directed_positions");
         rt.confirm_inbox_notices("child", "owner", &mut seen).unwrap();
         let path = rt.store.journal_path("child");
         let mut resumed = InboxNotices::from_journal(&rt.store.replay(&path), "new-owner").unwrap();
         assert!(!resumed.prepare_board("root", 3));
         resumed.merge_live(serde_json::from_value(stale).unwrap());
+        assert!(resumed.directed_positions.is_empty());
+        resumed.directed_positions.push(8);
         assert!(resumed.prepare_board("root", 4));
         assert!(resumed.prepare_board("other-root", 3));
         let live = serde_json::to_value(&resumed).unwrap();
         let mut restored = InboxNotices::from_journal(&rt.store.replay(&path), "new-owner").unwrap();
         assert_eq!(restored.board_seen.len(), 1);
         restored.merge_live(serde_json::from_value(live).unwrap());
+        assert_eq!(restored.directed_positions, [8]);
         assert!(!restored.prepare_board("root", 4));
         rt.confirm_inbox_notices("child", "new-owner", &mut restored).unwrap();
         let entries = rt.store.replay(&path);
+        assert!(!entries.last().unwrap().data.contains_key("directed_positions"));
         assert_eq!(entries.last().unwrap().data["boardPresented"], json!([["other-root", 3], ["root", 4]]));
         assert_eq!(InboxNotices::from_journal(&entries, "owner").unwrap().board_seen.len(), 3);
         std::fs::remove_dir_all(dir).unwrap();

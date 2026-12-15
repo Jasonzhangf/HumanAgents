@@ -143,7 +143,6 @@ impl KernelRuntime {
                 return None;
             }
         };
-        let journal_len_at_start = layout.journal_len;
 
         // Honor task-level exponential error backoff before hitting providers again
         // (prevents back-to-back retry storms when child escalations or patrol wakeups re-enqueue a failing task).
@@ -333,8 +332,8 @@ impl KernelRuntime {
             holder: holder.clone(),
             role,
             workspace_cwd: snap.workspace_cwd.clone(),
-            checkpoint_count: snap.checkpoints.len(),
-            seen_journal_len: journal_len_at_start,
+            checkpoint_count: layout.checkpoint_count,
+            seen_journal_len: layout.journal_len,
             messages,
         })
     }

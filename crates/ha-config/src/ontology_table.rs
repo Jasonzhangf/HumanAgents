@@ -406,6 +406,15 @@ pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
         source: "crates/ha-config/src/schema.rs",
     },
     RuntimeConfigKeyRow {
+        key: "compact_keep_recent_steps",
+        value_type: "usize",
+        source_priority: "config.toml > default",
+        default_val: "20",
+        hot_reload: false,
+        sensitive: "no",
+        source: "crates/ha-config/src/schema.rs",
+    },
+    RuntimeConfigKeyRow {
         key: "provider_pool",
         value_type: "BTreeMap<String, ProviderPoolEntry>",
         source_priority: "config.toml + oauth_store",

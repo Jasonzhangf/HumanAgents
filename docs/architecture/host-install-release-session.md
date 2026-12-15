@@ -155,7 +155,16 @@ reviewRequired = true
 [execution]
 maxConcurrentTasks = 1
 stopTimeoutMs = 30000
+checkpointIntervalSteps = 100
+compactThresholdPercent = 90
+compactKeepRecentSteps = 20
 ```
+
+默认每完成 100 个推理步骤或上下文达到窗口的 90% 时触发压缩。
+在窗口允许时，最近 20 步保留原文，只总结更早的步骤。
+每一步包含一次正常模型回复和该批工具调用及回执。
+例如首次满 100 步时，总结前 80 步，保留后 20 步。
+`compactKeepRecentSteps` 也可写为 `compact_keep_recent_steps`。设为 `0` 时不保留原文尾段，压缩仍生效。
 
 ### 3.3 全局 provider
 

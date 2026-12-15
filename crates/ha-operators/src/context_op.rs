@@ -35,12 +35,18 @@ pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String
 
 /// A rotation replaces the live transcript. Its latest result is working context,
 /// separate from the bounded index of earlier checkpoints.
-pub fn turn_history(checkpoints: &[CheckpointData], boundary: usize, entries: &[ha_types::JournalEntry]) -> (Option<String>, bool) {
+pub fn turn_history<'a>(
+    checkpoints: &'a [CheckpointData], boundary: usize, entries: &[ha_types::JournalEntry],
+) -> (Option<String>, Option<&'a CheckpointData>) {
     let current = layers::active_handoff(entries)
         .and_then(|id| checkpoints.iter().rev().find(|c| c.checkpoint_id == id));
     let Some(current) = current else {
-        return (wrap_history(render_history(checkpoints, boundary)), false);
+        return (wrap_history(render_history(checkpoints, boundary)), None);
     };
+    (Some(render_handoff(checkpoints, current)), Some(current))
+}
+
+pub fn render_handoff(checkpoints: &[CheckpointData], current: &CheckpointData) -> String {
     let recent = checkpoints.iter().rev()
         .filter(|c| c.checkpoint_id != current.checkpoint_id)
         .take(layers::HISTORY.recent).collect::<Vec<_>>();
@@ -52,7 +58,7 @@ pub fn turn_history(checkpoints: &[CheckpointData], boundary: usize, entries: &[
         "<current-checkpoint-handoff ref=\"{}\">\n本轮交接，沿已查证据和下一步继续。以最新用户指令为准。\n{}\n</current-checkpoint-handoff>",
         current.checkpoint_id, current.detail
     ));
-    (Some(message), true)
+    message
 }
 
 fn render_references<'a>(checkpoints: impl IntoIterator<Item = &'a CheckpointData>, boundary: usize, index_only: bool) -> String {
@@ -687,17 +693,66 @@ pub fn prune_tool_result_head_tail(
     )
 }
 
-/// Mid-turn Live-Turn compaction instruction (used ONLY when a single active Live Turn exceeds
-/// context budget). Combines DSH's structured sections + Codex continuity rules + HumanAgent's
-/// strict separation between Latest User Directive and Completed Historical Tasks.
+/// Contiguous views of the original live suffix. No serialization, repairs or
+/// clipping here: the assistant and every result of its tool batch stay together.
+pub struct LiveStepSplit<'a> {
+    pub summary: &'a [ModelMessage],
+    pub retained: &'a [ModelMessage],
+    pub summarized_steps: usize,
+    pub retained_steps: usize,
+}
+
+/// `base_tokens` includes the tools, frozen prefix and pending prompts exactly once.
+pub fn plan_live_step_split<'a>(
+    live: &'a [ModelMessage],
+    keep: usize,
+    reason: budget::RotationReason,
+    budget: &budget::Budget,
+    base_tokens: usize,
+) -> Option<LiveStepSplit<'a>> {
+    use budget::{Action, RotationReason::*, Stage};
+    // A periodic rotation may wait for an older step. Under pressure reserve
+    // at least one step for the summary, even in a very short transcript.
+    const MIN_STEPS: &[(budget::RotationReason, fn(usize, usize) -> bool)] = &[
+        (PeriodicStepInterval, |total, keep| total > keep),
+        (ContextThresholdExceeded, |total, _| total > 0),
+    ];
+    let starts = live.iter().enumerate().filter(|(_, m)| m.role == MessageRole::Assistant);
+    let total = starts.clone().count();
+    crate::table_rows::select(MIN_STEPS, |row| row.0 == reason && (row.1)(total, keep))?;
+    let mut boundary = live.len();
+    let mut retained_steps = 0;
+    let mut tokens = base_tokens;
+    let tool_cost = budget.tokens(&[]);
+    for (start, _) in starts.rev().take(keep.min(total - 1)) {
+        tokens = tokens.saturating_add(budget.tokens(&live[start..boundary]) - tool_cost);
+        if budget.decide(Stage::Live, tokens) != Action::Send { break; }
+        boundary = start;
+        retained_steps += 1;
+    }
+    let (summary, retained) = live.split_at(boundary);
+    Some(LiveStepSplit { summary, retained, summarized_steps: total - retained_steps, retained_steps })
+}
+
+pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
+    format!(
+        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint。最近 {retained_steps} 轮按原样保留。请结合交接和后续原始记录，从尚未完成的下一步继续执行原任务，不重复已完成的工作。\n</checkpoint-resume>"
+    )
+}
+
+/// The summary request sees the old segment and the previous effective handoff.
 pub fn build_live_turn_compaction_instruction(
     latest_user_directive: &str,
     completed_checkpoints: &[CheckpointData],
 ) -> String {
-    let recent = &completed_checkpoints[completed_checkpoints.len().saturating_sub(5)..];
-    let completed_brief = render_references(recent, 0, true);
+    use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
+    let recent = completed_checkpoints.iter().rev().filter(|c| {
+        crate::table_rows::select(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| row.outcome == c.outcome)
+            .is_some_and(|row| !row.is_rejected)
+    }).take(5).collect::<Vec<_>>();
+    let completed_brief = render_references(recent.into_iter().rev(), 0, true);
     format!(
-        "当前单个 Live Turn 上下文过长，正在执行轮内压缩（Live-Turn Compaction）。请将上方本轮对话与工具执行过程压缩为一份结构化交接摘要，严格保留以下 6 个章节（空章节写「无」，不得省略章节，不得调用任何工具）：\n\n\
+        "正在执行轮内压缩（Live-Turn Compaction）。只总结本次提供的前段记录，合并上一份仍有效的交接。后续原始轮次由系统另行接回，不要推测其内容。按以下六节交接，空节写「无」，不得调用工具。\n\n\
          ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\
          - 原文参考：{latest_user_directive}\n\n\
          ## 历史已完成任务摘要（已收口背景，不重复执行）\n\
@@ -710,7 +765,7 @@ pub fn build_live_turn_compaction_instruction(
          - [严格对齐用户最新指令的剩余缺口与紧接着要执行的单步动作]\n\n\
          ## 关键约束与决策（Critical Context）\n\
          - [重要架构约束、已确认决策、待澄清问题]\n\n\
-         规则：只输出结构化交接。合并上一次交接与本次新增事实，保留仍有效的证据、未完成事项和下一动作。不要复制历史索引或整段用户原文。保留精确路径、符号名、命令、数值与错误原文。"
+         只输出结构化交接。保留影响后续执行的事实、精确路径、符号、命令、关键结果和未解决错误。将有效的 Agent 定向指令标明为协作要求，与用户决定分开。勿抄录历史索引、通知列表或整段对话。"
     )
 }
 
@@ -780,6 +835,48 @@ mod tests {
     }
 
     #[test]
+    fn live_step_split_keeps_complete_batches_and_original_tail() {
+        use budget::{Budget, RotationReason::*};
+        let message = |role, content| ModelMessage {
+            role, content, images: vec![], tool_calls: vec![], tool_call_id: None,
+        };
+        let mut live = vec![message(MessageRole::User, "original handoff".into())];
+        for n in 1..=100 {
+            let mut assistant = message(MessageRole::Assistant, format!("step-{n}"));
+            let calls = [format!("read-{n}"), format!("inspect-{n}")];
+            assistant.tool_calls = calls.iter().map(|id| ha_types::ToolCall {
+                call_id: id.clone(), name: "read_file".into(),
+                arguments: [("path".into(), serde_json::json!(id))].into(),
+            }).collect();
+            live.push(assistant);
+            for id in calls {
+                let mut result = message(MessageRole::Tool, format!("result {id}"));
+                result.tool_call_id = Some(id);
+                live.push(result);
+            }
+            live.push(message(MessageRole::User, format!("follow-up {n}")));
+        }
+        let budget = Budget::for_window(131072, 0, &[]);
+        let split = plan_live_step_split(&live, 20, PeriodicStepInterval, &budget, 100).unwrap();
+        assert_eq!((split.summarized_steps, split.retained_steps), (80, 20));
+        assert_eq!(split.summary, &live[..321]);
+        assert_eq!(split.retained, &live[321..]);
+        assert!(!has_unpaired_tool_calls(split.summary) && !has_unpaired_tool_calls(split.retained));
+        assert_eq!(split.retained[0].content, "step-81");
+        assert!(plan_live_step_split(split.retained, 20, PeriodicStepInterval, &budget, 0).is_none());
+        assert!(plan_live_step_split(&live[..1], 0, ContextThresholdExceeded, &budget, 0).is_none());
+        let all = plan_live_step_split(&live, 0, PeriodicStepInterval, &budget, 0).unwrap();
+        assert!(all.retained.is_empty() && all.summary == live);
+        // Exact trigger is excluded. Only the newest full batch fits.
+        let last_two = &live[live.len() - 8..];
+        let base = budget.trigger - (budget.tokens(last_two) - budget.tokens(&[]));
+        let short = plan_live_step_split(split.retained, 20, ContextThresholdExceeded, &budget, base).unwrap();
+        assert_eq!(short.retained, &last_two[4..]);
+        let one = plan_live_step_split(short.retained, 20, ContextThresholdExceeded, &budget, 0).unwrap();
+        assert!(one.retained.is_empty() && one.summarized_steps == 1);
+    }
+
+    #[test]
     fn live_turn_compaction_separates_latest_directive_and_completed_tasks() {
         let ckpt = CheckpointData {
             checkpoint_id: "ckpt-prev".into(),
@@ -792,11 +889,18 @@ mod tests {
             compressed: None,
             recovery_state: None,
         };
-        let prompt = build_live_turn_compaction_instruction("请立即修复最新请求的压缩问题", &[ckpt]);
+        let active = CheckpointData {
+            checkpoint_id: "ckpt-current".into(),
+            outcome: "continued".into(),
+            title: "尚未结束的任务".into(),
+            ..ckpt.clone()
+        };
+        let prompt = build_live_turn_compaction_instruction("请立即修复最新请求的压缩问题", &[ckpt, active]);
         assert!(prompt.contains("用户最新指令与目标"));
         assert!(prompt.contains("请立即修复最新请求的压缩问题"));
         assert!(prompt.contains("历史已完成任务摘要"));
         assert!(prompt.contains("ref:ckpt-prev"));
+        assert!(!prompt.contains("ref:ckpt-current"), "active handoff is not a completed assignment");
         assert!(prompt.contains("未完成事项与下一步"));
     }
 

@@ -26,6 +26,7 @@ pub(crate) struct TurnToolState {
     pub last_failed_tool: Option<String>,
     pub consecutive_tool_failures: u8,
     pub consumed_journal_len: usize,
+    pub checkpoint_count: usize,
 }
 
 pub(crate) struct ToolBatchOutcome {
@@ -691,7 +692,7 @@ impl KernelRuntime {
             holder,
             role,
             snap.workspace_cwd.as_deref(),
-            snap.checkpoints.len(),
+            state.checkpoint_count,
             seen_journal_len,
             &state.messages,
         );
@@ -1069,7 +1070,7 @@ mod tests {
             &test_tool_policy(&["exec_command", "write_file", "turn.end"]), calls, &json!({}), &mut rx,
             TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
                 inbox: Default::default(),
-                progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0 }
+                progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0, checkpoint_count: 0 }
         ).await;
         assert!(outcome.state.messages[0].content.contains(if path == "failed.txt" { "exit code 7" } else { "ok=true" }), "{:?}", outcome.state.messages);
         assert_eq!(fs::read(ws.join(path)).unwrap_or_else(|e| panic!("{path}: {e} {:?}", outcome.state.messages)), expected_bytes, "{path} {:?}", outcome.state.messages);
@@ -1154,7 +1155,7 @@ mod tests {
             &test_tool_policy(&["exec_command", "turn.end"]), calls, &json!({}), &mut rx,
             TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
                 inbox: Default::default(),
-                progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0 }
+                progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0, checkpoint_count: 0 }
         ).await;
         assert_eq!(fs::read(ws.join(path)).unwrap(), b"changed\n", "{path} {:?}", outcome.state.messages);
         assert_eq!(fs::read(ws.join("fresh.rs")).unwrap(), b"changed\n");
@@ -1285,6 +1286,7 @@ mod tests {
             last_failed_tool: None,
             consecutive_tool_failures: 0,
             consumed_journal_len: 0,
+            checkpoint_count: 0,
             inbox: Default::default(),
         };
         let inspected = rt.execute_turn_tools(
@@ -1437,6 +1439,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
                     inbox: Default::default(),
                 },
             )
@@ -1548,6 +1551,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
                     inbox: Default::default(),
                 },
             )
@@ -1634,6 +1638,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
                     inbox: Default::default(),
                 },
             )
@@ -1745,6 +1750,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
                     inbox: Default::default(),
                 },
             )
@@ -1842,6 +1848,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
                     inbox: Default::default(),
                 },
             )
@@ -1915,6 +1922,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    checkpoint_count: 0,
                     inbox: Default::default(),
                 },
             )

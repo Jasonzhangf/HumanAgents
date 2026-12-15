@@ -46,7 +46,6 @@ impl KernelRuntime {
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
         let mut prompt: Option<TransientPrompt> = None;
-        let mut steps_since_checkpoint: usize = 0;
         let mut pending_rotation: Option<super::super::context::PendingCheckpointRotation> = None;
 
         let (stat_agent_cat, stat_work_role) =
@@ -116,6 +115,7 @@ impl KernelRuntime {
                             agy_prompt_mode, agy_effort, abort_rx,
                         ).await {
                             ControlFlow::Break(()) => {
+                                layout.confirm_resume(self, task_id)?;
                                 self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
                                     .map_err(|err| err.to_string())?;
                                 turn.transition(TurnOp::Finish)?;
@@ -174,13 +174,14 @@ impl KernelRuntime {
                             layout,
                             &mut req,
                             reminder.as_ref(),
-                            steps_since_checkpoint,
+                            pending_rotation.as_ref().map_or(self.config.compact_keep_recent_steps, |r| r.retained_steps),
                         )? {
                             super::super::context::StepBudgetPlan::Normal { folded } => {
                                 if folded || req.messages.len() != messages.len() {
                                     messages = req.messages.clone();
                                 }
                                 pending_rotation = None;
+                                req.messages.extend(layout.resume_message().cloned());
                                 req.messages.extend(reminder);
                             }
                             super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
@@ -241,7 +242,6 @@ impl KernelRuntime {
                                                 &mut tool_progress,
                                                 &mut last_failed_tool,
                                                 &mut consecutive_tool_failures,
-                                                &mut steps_since_checkpoint,
                                                 &mut pending_rotation,
                                                 &mut rotated_this_step,
                                                 &stat_project_id,
@@ -433,7 +433,6 @@ impl KernelRuntime {
         tool_progress: &mut Vec<ha_operators::fsm::turn_fsm_op::ToolExecution>,
         last_failed_tool: &mut Option<String>,
         consecutive_tool_failures: &mut u8,
-        steps_since_checkpoint: &mut usize,
         pending_rotation: &mut Option<super::super::context::PendingCheckpointRotation>,
         rotated_this_step: &mut bool,
         stat_project_id: &str,
@@ -466,6 +465,7 @@ impl KernelRuntime {
         );
         if !(tool_calls.is_empty() && text.trim().is_empty()) {
             if pending_rotation.is_none() {
+                layout.confirm_resume(self, task_id)?;
                 self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
                     .map_err(|err| err.to_string())?;
             }
@@ -530,7 +530,7 @@ impl KernelRuntime {
         }
 
         let mut wrote_live_output = false;
-        if !reasoning.trim().is_empty() {
+        if pending_rotation.is_none() && !reasoning.trim().is_empty() {
             let mut rm = BTreeMap::new();
             rm.insert("text".into(), Value::String(reasoning.clone()));
             rm.insert("modelTiming".into(), round_model_timing.clone());
@@ -543,7 +543,7 @@ impl KernelRuntime {
             }
         }
 
-        if !text.is_empty() {
+        if pending_rotation.is_none() && !text.is_empty() {
             let mut tm = BTreeMap::new();
             tm.insert("text".into(), Value::String(text.clone()));
             tm.insert("modelTiming".into(), round_model_timing.clone());
@@ -577,11 +577,15 @@ impl KernelRuntime {
                 &text,
                 prompt.as_ref(),
             ) {
-                Ok((new_messages, new_layout)) => {
-                    *messages = new_messages;
-                    *layout = new_layout;
-                    self.append_inbox_notices(holder, tools, &mut layout.inbox, messages);
-                    *steps_since_checkpoint = 0;
+                Ok(outcome) => {
+                    use super::super::context::RotationResult;
+                    match outcome {
+                        RotationResult::ExpandSummary(next) => *pending_rotation = Some(next),
+                        RotationResult::Published(new_messages, new_layout) => {
+                            *messages = new_messages;
+                            *layout = new_layout;
+                        }
+                    }
                     *rotated_this_step = true;
                     turn.transition(TurnOp::RotateCheckpoint)?;
                     return Ok(ControlFlow::Continue(()));
@@ -872,6 +876,7 @@ impl KernelRuntime {
                             last_failed_tool: last_failed_tool.take(),
                             consecutive_tool_failures: *consecutive_tool_failures,
                             consumed_journal_len: layout.journal_len,
+                            checkpoint_count: layout.checkpoint_count,
                             inbox: std::mem::take(&mut layout.inbox),
                         },
                     )
@@ -888,7 +893,6 @@ impl KernelRuntime {
                 if turn_ended {
                     ControlFlow::Break(())
                 } else {
-                    *steps_since_checkpoint += 1;
                     ControlFlow::Continue(())
                 }
             }

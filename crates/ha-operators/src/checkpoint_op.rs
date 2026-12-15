@@ -68,19 +68,51 @@ pub fn commit_checkpoint_with_task_status(
     input: CommitCheckpointInput,
     task_status: Option<ha_types::TaskStatus>,
 ) -> Result<CheckpointData, KernelError> {
-    commit_with_outcomes(
-        store,
-        task_id,
-        input,
-        crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE,
-        task_status,
-    )
+    prepare_checkpoint(input).commit(store, task_id, task_status)
+}
+
+/// Render the same ID, title and result that will be published, without writing
+/// a provisional checkpoint or allocating a new identity at commit time.
+pub struct PreparedCheckpoint(CheckpointData);
+
+pub fn prepare_checkpoint(input: CommitCheckpointInput) -> PreparedCheckpoint {
+    PreparedCheckpoint(CheckpointData {
+        checkpoint_id: format!("ckpt-{}", Uuid::new_v4()),
+        title: derive_checkpoint_title(&input.summary, input.compressed.as_ref()),
+        detail: derive_checkpoint_detail(&input.summary, input.compressed.as_ref()),
+        outcome: input.outcome,
+        summary: input.summary,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        turn_count: input.turn_count,
+        compressed: input.compressed,
+        recovery_state: input.recovery_state,
+    })
+}
+
+impl PreparedCheckpoint {
+    pub fn data(&self) -> &CheckpointData { &self.0 }
+
+    pub fn set_recovery_state(&mut self, state: Value) {
+        self.0.recovery_state = Some(state);
+    }
+
+    pub fn commit(
+        self, store: &dyn JournalSink, task_id: &str, task_status: Option<ha_types::TaskStatus>,
+    ) -> Result<CheckpointData, KernelError> {
+        commit_with_outcomes(
+            store,
+            task_id,
+            self.0,
+            crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE,
+            task_status,
+        )
+    }
 }
 
 fn commit_with_outcomes(
     store: &dyn JournalSink,
     task_id: &str,
-    input: CommitCheckpointInput,
+    input: CheckpointData,
     outcomes: &[crate::status_projection_op::TaskOutcomeClassificationRow],
     task_status: Option<ha_types::TaskStatus>,
 ) -> Result<CheckpointData, KernelError> {
@@ -145,19 +177,7 @@ fn commit_with_outcomes(
             Action::Append => {}
         }
     }
-    let title = derive_checkpoint_title(&input.summary, input.compressed.as_ref());
-    let detail = derive_checkpoint_detail(&input.summary, input.compressed.as_ref());
-    let ckpt = CheckpointData {
-        checkpoint_id: format!("ckpt-{}", Uuid::new_v4()),
-        outcome: input.outcome,
-        title,
-        summary: input.summary,
-        detail,
-        created_at: chrono::Utc::now().to_rfc3339(),
-        turn_count,
-        compressed: input.compressed,
-        recovery_state: input.recovery_state,
-    };
+    let ckpt = CheckpointData { turn_count, ..input };
     let Value::Object(map) = serde_json::to_value(&ckpt)? else {
         return Err(KernelError::Invalid(
             "failed to serialize checkpoint".into(),
@@ -200,10 +220,10 @@ mod tests {
         ])).unwrap();
         let before = std::fs::read(&path).unwrap();
         let failed = OUTCOMES.iter().find(|r| r.outcome == "failed").unwrap();
-        let result = commit_with_outcomes(&store, "conflict", CommitCheckpointInput {
+        let result = commit_with_outcomes(&store, "conflict", prepare_checkpoint(CommitCheckpointInput {
             outcome: "failed".into(), summary: "cannot replace success".into(),
             turn_count: 0, compressed: None, recovery_state: None,
-        }, &[*failed, *failed], None);
+        }).0, &[*failed, *failed], None);
         let after = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         use crate::context_op::layers::boundary_from;

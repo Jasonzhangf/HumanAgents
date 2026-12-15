@@ -60,22 +60,38 @@ function invoke(call, name, args) {
 }
 const read = call => invoke(call, 'read_file', { path });
 const text = call => JSON.stringify(call.body.input);
-async function compact(id, call) {
+async function compact(id, initial, call) {
   read(call);
   const summary = await request(id, 2);
   assert.equal(summary.body.tools?.length || 0, 0);
+  const pair = (request, source) => {
+    const items = request.body.input.filter(m => m.call_id);
+    assert.deepEqual(items.map(m => [m.type, m.call_id]), [
+      ['function_call', 'call-' + calls.indexOf(source)],
+      ['function_call_output', 'call-' + calls.indexOf(source)],
+    ]);
+    assert.ok(items[1].output.includes('shared-proof-647'));
+  };
+  pair(summary, initial);
   const delta = { type: 'response.output_text.delta', delta: '证据记录'.repeat(550) + 'next-step-625' };
   summary.res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   summary.res.end('event: response.output_text.delta\ndata: ' + JSON.stringify(delta)
     + '\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n');
-  return request(id, 3);
+  const resumed = await request(id, 3);
+  pair(resumed, call);
+  const { entries } = await api('tasks/' + id + '/journal');
+  const checkpoint = entries.find(e => e.kind === 'checkpoint' && e.data.outcome === 'continued');
+  assert.ok(checkpoint?.data.checkpointId);
+  const notice = '<checkpoint-resume checkpointId="' + checkpoint.data.checkpointId + '" retainedSteps="1">';
+  assert.equal(resumed.body.input.filter(m => m.content?.includes(notice)).length, 1);
+  return resumed;
 }
 
 try {
   mkdirSync(data);
   mkdirSync(workspace);
   writeFileSync(path, 'shared-proof-647');
-  writeFileSync(join(data, 'config.toml'), '[execution]\ncheckpoint_interval_steps = 2\n');
+  writeFileSync(join(data, 'config.toml'), '[execution]\ncheckpoint_interval_steps = 2\ncompact_keep_recent_steps = 1\n');
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
   server = spawn(binary, [
@@ -115,7 +131,7 @@ try {
     assert.ok(call.body.input.some(m => m.type === 'function_call_output' && m.output.includes('shared-proof-647')));
   }
   console.log('PASS concurrent reads', first, second);
-  const [resumed, leaderNext] = await Promise.all([compact(first, a1), compact(leader, m1)]);
+  const [resumed, leaderNext] = await Promise.all([compact(first, a, a1), compact(leader, manager, m1)]);
   const tail = a1.body.input.slice(a1.body.input.findLastIndex(m => m.type === 'function_call_output') + 1);
   const notices = tail.filter(m => m.role === 'user').map(m => m.content).join('\n');
   const locator = /swarm\.board\(seqs=\[(\d+)\]\)/.exec(notices);
@@ -153,6 +169,7 @@ try {
   console.log('PASS independent context, dynamic notifications and full checkpoint handoff');
   invoke(resumed, 'swarm__board', { seqs: [Number(locator[1])] });
   const boardRead = await request(first, 4);
+  assert.ok(!text(boardRead).includes('<checkpoint-resume'), 'checkpoint reminder repeated after successful response');
   assert.ok(boardRead.body.input.some(m => m.type === 'function_call_output' && m.output.includes('board-body-622')),
     'Worker must be able to retrieve the referenced Board message through its own tool');
   assert.equal(requests(later).length, 0);
