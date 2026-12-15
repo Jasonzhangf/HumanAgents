@@ -16,7 +16,7 @@ use ha_operators::cluster_op::{
 };
 use ha_runtime::qqbot::{QqbotInboundAttachment, QqbotInboundPayload};
 use ha_runtime::subjects::s9_edge_channels::{
-    admit_cluster_route, admit_cluster_route_with_options, dispatch_qqbot_inbound_via_chip,
+    admit_cluster_route, admit_cluster_route_with_options,
 };
 use ha_runtime::KernelRuntime;
 use ha_types::{
@@ -74,21 +74,24 @@ async fn s9_qqbot_inbound_dispatches_slash_local_quote_image_and_rejects_invalid
     let explicit_key = default_explicit_agent_for_project(&proj_id);
 
     // 1. Slash commands: /list, /status, /help
-    let list_res = dispatch_qqbot_inbound_via_chip(&rt, base_payload("qq-u1", "/list"))
+    let list_res = rt
+        .qqbot_receive_inbound(base_payload("qq-u1", "/list"))
         .await
         .unwrap();
     assert_eq!(list_res["ok"], true);
     assert_eq!(list_res["slashCommand"], "list_targets");
     assert!(list_res["reply"].as_str().unwrap().contains("[s9-proj]"));
 
-    let status_res = dispatch_qqbot_inbound_via_chip(&rt, base_payload("qq-u1", "/status"))
+    let status_res = rt
+        .qqbot_receive_inbound(base_payload("qq-u1", "/status"))
         .await
         .unwrap();
     assert_eq!(status_res["ok"], true);
     assert_eq!(status_res["slashCommand"], "status");
     assert!(status_res["reply"].as_str().unwrap().contains("HumanAgent 状态"));
 
-    let help_res = dispatch_qqbot_inbound_via_chip(&rt, base_payload("qq-u1", "/help"))
+    let help_res = rt
+        .qqbot_receive_inbound(base_payload("qq-u1", "/help"))
         .await
         .unwrap();
     assert_eq!(help_res["ok"], true);
@@ -96,21 +99,21 @@ async fn s9_qqbot_inbound_dispatches_slash_local_quote_image_and_rejects_invalid
     assert!(help_res["reply"].as_str().unwrap().contains("QQ Bot 使用说明"));
 
     // 2. Invalid explicit target -> ok=false, error="target_not_found"
-    let not_found = dispatch_qqbot_inbound_via_chip(
-        &rt,
-        base_payload("qq-u1", "[nonexistent.proj] ping"),
-    )
-    .await
-    .unwrap();
+    let not_found = rt
+        .qqbot_receive_inbound(base_payload("qq-u1", "[nonexistent.proj] ping"))
+        .await
+        .unwrap();
     assert_eq!(not_found["ok"], false);
     assert_eq!(not_found["error"], "target_not_found");
     assert_eq!(not_found["requested"], "nonexistent.proj");
 
     // 3. Invalid empty payload or blank sender -> fails closed
-    assert!(dispatch_qqbot_inbound_via_chip(&rt, base_payload("qq-u1", "   "))
+    assert!(rt
+        .qqbot_receive_inbound(base_payload("qq-u1", "   "))
         .await
         .is_err());
-    assert!(dispatch_qqbot_inbound_via_chip(&rt, base_payload("  ", "hello"))
+    assert!(rt
+        .qqbot_receive_inbound(base_payload("  ", "hello"))
         .await
         .is_err());
 
@@ -128,9 +131,7 @@ async fn s9_qqbot_inbound_dispatches_slash_local_quote_image_and_rejects_invalid
         size: 7,
     });
 
-    let local_res = dispatch_qqbot_inbound_via_chip(&rt, local_payload)
-        .await
-        .unwrap();
+    let local_res = rt.qqbot_receive_inbound(local_payload).await.unwrap();
     assert_eq!(local_res["ok"], true);
     assert_eq!(local_res["targetAgent"], explicit_key);
     assert_eq!(local_res["senderHeader"], "[s9-proj]");
@@ -145,7 +146,8 @@ async fn s9_qqbot_inbound_dispatches_slash_local_quote_image_and_rejects_invalid
     }));
 
     // 5. Default CEO route when no bracket or quote header is provided
-    let ceo_res = dispatch_qqbot_inbound_via_chip(&rt, base_payload("qq-u1", "汇报全局状态"))
+    let ceo_res = rt
+        .qqbot_receive_inbound(base_payload("qq-u1", "汇报全局状态"))
         .await
         .unwrap();
     assert_eq!(ceo_res["ok"], true);
@@ -248,12 +250,10 @@ async fn s9_qqbot_inbound_forwards_remote_project_over_http_via_s9_cluster_route
     })
     .unwrap();
 
-    let res = dispatch_qqbot_inbound_via_chip(
-        &rt,
-        base_payload("qq-user-remote", "[homewrt.net-patrol] check link"),
-    )
-    .await
-    .unwrap();
+    let res = rt
+        .qqbot_receive_inbound(base_payload("qq-user-remote", "[homewrt.net-patrol] check link"))
+        .await
+        .unwrap();
 
     assert_eq!(res["ok"], true);
     assert_eq!(res["remote"], true);

@@ -1,4 +1,4 @@
-//! Strongly-typed L3 Peripheral ontology ports for Subject `S10_PROVIDER_ROUTING`
+//! Strongly-typed L0 Base ontology ports for Subject `S10_PROVIDER_ROUTING`
 //! (provider/model/protocol selection and failover/probe policy adjudication).
 
 use super::non_empty;

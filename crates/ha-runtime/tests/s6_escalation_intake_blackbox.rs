@@ -11,7 +11,6 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::inbox::InboxEnqueueInput;
-use ha_runtime::subjects::s6_escalation_intake::{enqueue_inbox_via_chip, escalate_task_via_chip};
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{
     default_explicit_agent_for_project, default_implicit_agent_for_project, ApprovalKind,
@@ -243,18 +242,17 @@ async fn s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end
         .unwrap()
         .snapshot;
 
-    let cap_proj = escalate_task_via_chip(
-        &rt,
-        &cap_task.task_id,
-        ApprovalKind::Permission,
-        "sandbox: bulk delete requires prior human approval",
-        &[],
-        &implicit_key,
-        false,
-        Some(BlockedCapability::BulkDelete),
-        false,
-    )
-    .unwrap();
+    let cap_proj = rt
+        .escalate_task_blocked_with_options_ex(
+            &cap_task.task_id,
+            ApprovalKind::Permission,
+            "sandbox: bulk delete requires prior human approval",
+            &[],
+            &implicit_key,
+            false,
+            Some(BlockedCapability::BulkDelete),
+        )
+        .unwrap();
     let cap_ap = cap_proj.snapshot.pending_approval.as_ref().unwrap();
     assert!(cap_ap.requires_human);
     assert_eq!(cap_ap.current_approver, "human");
@@ -286,9 +284,8 @@ async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover
     let explicit_key = default_explicit_agent_for_project(&proj_id);
 
     // 1. Rejects `"human"` and blank metadata before persisting anything.
-    let human_err = enqueue_inbox_via_chip(
-        &rt,
-        InboxEnqueueInput {
+    let human_err = rt
+        .enqueue_inbox_item(InboxEnqueueInput {
             target_agent_key: "human".into(),
             project_id: Some(proj_id.clone()),
             category: InboxCategory::Approval,
@@ -299,17 +296,15 @@ async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover
             dedupe_key: None,
             ref_task_id: None,
             ref_ticket_id: None,
-        },
-    )
-    .unwrap_err();
+        })
+        .unwrap_err();
     assert!(human_err.to_string().contains("not human"), "{human_err}");
     assert!(rt.list_inbox_items(None, None, true).is_empty());
 
     // 2. Creates item with P2, upgrades priority to P0 on active dedupe hit, then creates fresh
     //    item with the same dedupe key after completing the first.
-    let (first, created_first) = enqueue_inbox_via_chip(
-        &rt,
-        InboxEnqueueInput {
+    let (first, created_first) = rt
+        .enqueue_inbox_item(InboxEnqueueInput {
             target_agent_key: explicit_key.clone(),
             project_id: Some(proj_id.clone()),
             category: InboxCategory::Task,
@@ -320,15 +315,13 @@ async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover
             dedupe_key: Some("s6:item:1".into()),
             ref_task_id: None,
             ref_ticket_id: None,
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     assert!(created_first);
     assert_eq!(first.priority, InboxPriority::P2);
 
-    let (updated, created_second) = enqueue_inbox_via_chip(
-        &rt,
-        InboxEnqueueInput {
+    let (updated, created_second) = rt
+        .enqueue_inbox_item(InboxEnqueueInput {
             target_agent_key: explicit_key.clone(),
             project_id: Some(proj_id.clone()),
             category: InboxCategory::Task,
@@ -339,9 +332,8 @@ async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover
             dedupe_key: Some("s6:item:1".into()),
             ref_task_id: None,
             ref_ticket_id: None,
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     assert!(!created_second);
     assert_eq!(updated.id, first.id);
     assert_eq!(updated.priority, InboxPriority::P0);
@@ -352,9 +344,8 @@ async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover
         .unwrap();
     assert_eq!(completed[0].status, InboxItemStatus::Done);
 
-    let (fresh, created_third) = enqueue_inbox_via_chip(
-        &rt,
-        InboxEnqueueInput {
+    let (fresh, created_third) = rt
+        .enqueue_inbox_item(InboxEnqueueInput {
             target_agent_key: explicit_key.clone(),
             project_id: Some(proj_id),
             category: InboxCategory::Task,
@@ -365,9 +356,8 @@ async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover
             dedupe_key: Some("s6:item:1".into()),
             ref_task_id: None,
             ref_ticket_id: None,
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     assert!(created_third);
     assert_ne!(fresh.id, first.id);
     assert_eq!(fresh.status, InboxItemStatus::Queued);

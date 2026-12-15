@@ -248,7 +248,8 @@ impl KernelRuntime {
         linked_ticket_id: Option<&str>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        self.update_bug_inner(
+        crate::subjects::s2_archive::update_bug_via_chip(
+            self,
             bug_id,
             status,
             note,
@@ -273,7 +274,8 @@ impl KernelRuntime {
         actor_task_id: Option<&str>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        self.update_bug_inner(
+        crate::subjects::s2_archive::update_bug_via_chip(
+            self,
             bug_id,
             status,
             note,
@@ -297,7 +299,8 @@ impl KernelRuntime {
         discard: bool,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        self.update_bug_inner(
+        crate::subjects::s2_archive::update_bug_via_chip(
+            self,
             bug_id,
             status,
             note,
@@ -317,7 +320,18 @@ impl KernelRuntime {
         evidence: Option<&str>,
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        self.update_bug_inner(bug_id, Some(BugStatus::Closed), note, evidence, None, None, true, None, updated_by)
+        crate::subjects::s2_archive::update_bug_via_chip(
+            self,
+            bug_id,
+            Some(BugStatus::Closed),
+            note,
+            evidence,
+            None,
+            None,
+            true,
+            None,
+            updated_by,
+        )
     }
 
     /// Executes the authoritative `BUG_IDLE_ROLLBACK_TABLE` verdict against the raw persisted
@@ -361,33 +375,6 @@ impl KernelRuntime {
         Self::insert_non_empty(&mut data, "linkedTicketId", linked_ticket_id);
         let updated = self.append_bug_event_and_broadcast(existing, "bug.updated", data, actor)?;
         Ok(Some(updated))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn update_bug_inner(
-        &self,
-        bug_id: &str,
-        status: Option<BugStatus>,
-        note: Option<&str>,
-        evidence: Option<&str>,
-        resolution: Option<&str>,
-        linked_ticket_id: Option<&str>,
-        discard: bool,
-        actor_task_id: Option<&str>,
-        updated_by: &str,
-    ) -> Result<BugRecord, KernelError> {
-        crate::subjects::s2_archive::update_bug_via_chip(
-            self,
-            bug_id,
-            status,
-            note,
-            evidence,
-            resolution,
-            linked_ticket_id,
-            discard,
-            actor_task_id,
-            updated_by,
-        )
     }
 
     /// Updates a Bug/Feature record's title, description, evidence, and version note in-place

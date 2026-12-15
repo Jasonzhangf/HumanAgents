@@ -480,13 +480,7 @@ impl KernelRuntime {
         auto_dispatch: bool,
         trust: CreateTrustLevel,
     ) -> Result<ProjectedTask, KernelError> {
-        crate::subjects::s4_execution::create_task_via_chip(
-            self,
-            input,
-            auto_dispatch,
-            trust,
-            false,
-        )
+        crate::subjects::s4_execution::create_task_via_chip(self, input, auto_dispatch, trust)
     }
 
     /// Single-owner Task creation persistence helper called by `subjects::s4_execution` after

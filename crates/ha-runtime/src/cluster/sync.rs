@@ -188,13 +188,19 @@ impl KernelRuntime {
         let pid = project_id.trim();
         let clean_title = title.trim();
         let clean_dir = directive.trim();
-        if target.is_empty() || pid.is_empty() || clean_title.is_empty() {
+        if pid.is_empty() || clean_title.is_empty() {
             return Err(KernelError::Invalid(
-                "targetNodeId, projectId, and title are required".into(),
+                "projectId and title are required".into(),
             ));
         }
-        ha_operators::fsm::evaluate_dispatch_kind_admission(Some(kind), None, None, None, None)
-            .map_err(KernelError::Invalid)?;
+        let admission = ha_operators::fsm::evaluate_dispatch_kind_admission(
+            Some(kind),
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(KernelError::Invalid)?;
         if self.read_cluster().role != ClusterNodeRole::ActiveCeo {
             return Err(KernelError::Invalid(
                 "only active_ceo can originate cross-machine ticket dispatch".into(),
@@ -238,6 +244,7 @@ impl KernelRuntime {
                 origin_task_id,
                 target,
                 kind,
+                admission,
                 clean_title,
                 clean_dir,
             )?,

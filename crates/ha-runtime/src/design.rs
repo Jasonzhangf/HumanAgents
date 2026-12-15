@@ -258,7 +258,7 @@ impl KernelRuntime {
             .map_err(|e| KernelError::Invalid(format!("解析 Design 会话失败: {e}")))
     }
 
-    fn persist_and_broadcast_design(&self, session: &DesignSession, event_type: &str) {
+    pub(crate) fn persist_and_broadcast_design(&self, session: &DesignSession, event_type: &str) {
         if let Err(err) = save_design_session_to_disk(&self.config.data_root, session) {
             eprintln!("[design] failed to persist {}: {err}", session.design_id);
         }
@@ -274,39 +274,6 @@ impl KernelRuntime {
                 "updatedAt": session.updated_at,
             }),
         );
-    }
-
-    /// Single `S8_DESIGN_ADMISSION`-gated state-transition + persist + SSE broadcast exit for `DesignSession`.
-    pub(crate) fn apply_admitted_design_transition(
-        &self,
-        session: &mut DesignSession,
-        op: ha_operators::fsm::DesignOp,
-        has_draft: bool,
-        status_message: String,
-    ) -> Result<ha_types::AdmittedDesignTransition, KernelError> {
-        let admitted =
-            crate::subjects::s8_knowledge_design::admit_design_transition(session, op, has_draft)?;
-        session.status = admitted.to;
-        if admitted.clears_active_holder {
-            session.active_ticket_holder_id = None;
-            session.active_task_id = None;
-        }
-        session.status_message = Some(status_message);
-        session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.persist_and_broadcast_design(session, admitted.event_type);
-        Ok(admitted)
-    }
-
-    fn apply_design_session_transition(
-        &self,
-        session: &mut DesignSession,
-        op: ha_operators::fsm::DesignOp,
-        has_draft: bool,
-        status_message: String,
-        _event_type: &str,
-    ) -> Result<(), KernelError> {
-        let _ = self.apply_admitted_design_transition(session, op, has_draft, status_message)?;
-        Ok(())
     }
 
     pub fn create_design_session(
@@ -588,7 +555,13 @@ impl KernelRuntime {
         } else {
             format!("已启动，正在进入第 {} 轮设计…", session.current_round)
         };
-        self.apply_design_session_transition(&mut session, design_op, was_approved, status_msg, "design.updated")?;
+        crate::subjects::s8_knowledge_design::apply_design_transition(
+            self,
+            &mut session,
+            design_op,
+            was_approved,
+            status_msg,
+        )?;
         self.spawn_design_loop(session.design_id.clone());
         Ok(session)
     }
@@ -607,12 +580,12 @@ impl KernelRuntime {
                 }
             }
         }
-        let _ = self.apply_design_session_transition(
+        let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+            self,
             &mut session,
             ha_operators::fsm::DesignOp::Stop,
             false,
             "已由用户手动停止，当前无任何 Agent 在推理。".to_string(),
-            "design.updated",
         );
         Ok(session)
     }
@@ -1160,12 +1133,12 @@ impl KernelRuntime {
                     "已完成 {} 轮讨论，尚未全票通过；可补充意见后继续讨论，或直接定稿。",
                     session.rounds.len()
                 );
-                let _ = self.apply_design_session_transition(
+                let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                    self,
                     &mut session,
                     ha_operators::fsm::DesignOp::Pause,
                     false,
                     msg,
-                    "design.updated",
                 );
                 return;
             }
@@ -1369,7 +1342,8 @@ impl KernelRuntime {
                             r.error = Some(err_msg.clone());
                             r.finished_at = Some(chrono::Utc::now().to_rfc3339());
                         }
-                        let _ = self.apply_design_session_transition(
+                        let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                            self,
                             &mut sess_after_author,
                             ha_operators::fsm::DesignOp::Fail,
                             false,
@@ -1377,7 +1351,6 @@ impl KernelRuntime {
                                 "第 {} 轮主笔在连续重试后仍失败（已自动停机）：{}",
                                 round_num, err_msg
                             ),
-                            "design.updated",
                         );
                         return;
                     }
@@ -1561,12 +1534,12 @@ impl KernelRuntime {
                     r.error = Some(err_summary.clone());
                     r.finished_at = Some(now_done.clone());
                 }
-                let _ = self.apply_design_session_transition(
+                let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                    self,
                     &mut session,
                     ha_operators::fsm::DesignOp::Fail,
                     false,
                     format!("第 {} 轮评审失败（已自动停机）：{}", round_num, err_summary),
-                    "design.updated",
                 );
                 return;
             }
@@ -1599,12 +1572,12 @@ impl KernelRuntime {
                     session.participants.len(),
                     round_num
                 );
-                let _ = self.apply_design_session_transition(
+                let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                    self,
                     &mut session,
                     ha_operators::fsm::DesignOp::Approve,
                     true,
                     msg,
-                    "design.approved",
                 );
                 if session.delivered_bug_id.is_some() {
                     let sync_kind = session
@@ -1620,7 +1593,8 @@ impl KernelRuntime {
             session.current_round = next_round;
             session.active_task_id = None;
             if next_round > session.round_budget {
-                let _ = self.apply_design_session_transition(
+                let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                    self,
                     &mut session,
                     ha_operators::fsm::DesignOp::Pause,
                     true,
@@ -1628,7 +1602,6 @@ impl KernelRuntime {
                         "已完成 {} 轮讨论，尚未全票通过；可换模型或补充人类意见后继续讨论，或直接定稿。",
                         round_num
                     ),
-                    "design.updated",
                 );
                 return;
             } else {

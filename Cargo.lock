@@ -506,6 +506,7 @@ dependencies = [
  "ha-operators",
  "ha-runtime",
  "ha-types",
+ "pipeline_runtime",
  "reqwest",
  "serde",
  "serde_json",

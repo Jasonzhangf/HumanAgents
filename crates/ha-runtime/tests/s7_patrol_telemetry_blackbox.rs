@@ -11,9 +11,6 @@ use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::patrol_pool_op::{PatrolEventIngestPayload, PatrolSourceConfig};
 use ha_operators::task_ops::TaskCreateInput;
-use ha_runtime::subjects::s7_patrol_telemetry::{
-    ingest_patrol_event_via_chip, inspect_task_anomalies_via_chip,
-};
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{
     default_explicit_agent_for_project, default_implicit_agent_for_project, InboxCategory,
@@ -54,7 +51,7 @@ async fn s7_watchdog_sweep_executes_5_phases_preserves_json_shape_and_persists_w
     let implicit_key = default_implicit_agent_for_project(&proj_id);
 
     // Clean baseline sweep must preserve exact JSON shape and leave watchdog-woken-state.json absent.
-    let clean = inspect_task_anomalies_via_chip(&rt);
+    let clean = rt.inspect_task_anomalies();
     assert_eq!(clean["ok"], true);
     assert!(clean["reconcile"].is_object());
     assert_eq!(clean["anomalyIds"].as_array().unwrap().len(), 0);
@@ -243,7 +240,7 @@ async fn s7_watchdog_sweep_executes_5_phases_preserves_json_shape_and_persists_w
     drop(rt);
     let rt2 = KernelRuntime::new(make_cfg(), true);
 
-    let first = inspect_task_anomalies_via_chip(&rt2);
+    let first = rt2.inspect_task_anomalies();
     assert_eq!(first["ok"], true);
     let anomalies = first["anomalyIds"].as_array().unwrap();
     assert!(
@@ -284,7 +281,7 @@ async fn s7_watchdog_sweep_executes_5_phases_preserves_json_shape_and_persists_w
     );
 
     // Second sweep on identical state must dedupe every phase cleanly.
-    let second = inspect_task_anomalies_via_chip(&rt2);
+    let second = rt2.inspect_task_anomalies();
     assert!(second["anomalyIds"].as_array().unwrap().is_empty());
     assert!(second["wokenParents"].as_array().unwrap().is_empty());
     assert!(second["wokenReviewers"].as_array().unwrap().is_empty());
@@ -312,20 +309,20 @@ async fn s7_patrol_ingest_enforces_auth_diff_silence_and_recovery_end_to_end() {
     let explicit_key = default_explicit_agent_for_project(&proj_id);
 
     // 1. Unregistered source fails closed with "未注册".
-    let unregistered_err = ingest_patrol_event_via_chip(
-        &rt,
-        Some("any-token"),
-        PatrolEventIngestPayload {
-            source_id: "unknown-src".into(),
-            dedup_key: None,
-            status: Some("alert".into()),
-            severity: Some("P1".into()),
-            summary: Some("probe fail".into()),
-            fingerprint: None,
-            metrics: None,
-        },
-    )
-    .unwrap_err();
+    let unregistered_err = rt
+        .ingest_patrol_event(
+            Some("any-token"),
+            PatrolEventIngestPayload {
+                source_id: "unknown-src".into(),
+                dedup_key: None,
+                status: Some("alert".into()),
+                severity: Some("P1".into()),
+                summary: Some("probe fail".into()),
+                fingerprint: None,
+                metrics: None,
+            },
+        )
+        .unwrap_err();
     assert!(unregistered_err.to_string().contains("未注册"));
 
     // Register disabled source -> returns accepted=false without pooling.
@@ -342,20 +339,20 @@ async fn s7_patrol_ingest_enforces_auth_diff_silence_and_recovery_end_to_end() {
         updated_at: String::new(),
     })
     .unwrap();
-    let skipped = ingest_patrol_event_via_chip(
-        &rt,
-        None,
-        PatrolEventIngestPayload {
-            source_id: "disabled-src".into(),
-            dedup_key: None,
-            status: Some("alert".into()),
-            severity: Some("P0".into()),
-            summary: Some("ignored".into()),
-            fingerprint: None,
-            metrics: None,
-        },
-    )
-    .unwrap();
+    let skipped = rt
+        .ingest_patrol_event(
+            None,
+            PatrolEventIngestPayload {
+                source_id: "disabled-src".into(),
+                dedup_key: None,
+                status: Some("alert".into()),
+                severity: Some("P0".into()),
+                summary: Some("ignored".into()),
+                fingerprint: None,
+                metrics: None,
+            },
+        )
+        .unwrap();
     assert_eq!(skipped["accepted"], false);
     assert_eq!(skipped["reason"], "source_disabled");
     assert!(rt.list_patrol_event_pool(Some("disabled-src")).is_empty());
@@ -376,56 +373,56 @@ async fn s7_patrol_ingest_enforces_auth_diff_silence_and_recovery_end_to_end() {
     .unwrap();
 
     // 2. Invalid token is rejected with "鉴权失败".
-    let bad_tok = ingest_patrol_event_via_chip(
-        &rt,
-        Some("wrong-token"),
-        PatrolEventIngestPayload {
-            source_id: "edge-probe".into(),
-            dedup_key: Some("cpu".into()),
-            status: Some("alert".into()),
-            severity: Some("P1".into()),
-            summary: Some("cpu 98%".into()),
-            fingerprint: None,
-            metrics: None,
-        },
-    )
-    .unwrap_err();
+    let bad_tok = rt
+        .ingest_patrol_event(
+            Some("wrong-token"),
+            PatrolEventIngestPayload {
+                source_id: "edge-probe".into(),
+                dedup_key: Some("cpu".into()),
+                status: Some("alert".into()),
+                severity: Some("P1".into()),
+                summary: Some("cpu 98%".into()),
+                fingerprint: None,
+                metrics: None,
+            },
+        )
+        .unwrap_err();
     assert!(bad_tok.to_string().contains("鉴权失败"));
 
     // 3. First alert ingests as changed=true, duplicate merges with changed=false.
-    let first = ingest_patrol_event_via_chip(
-        &rt,
-        Some("edge-secret-token-01"),
-        PatrolEventIngestPayload {
-            source_id: "edge-probe".into(),
-            dedup_key: Some("cpu".into()),
-            status: Some("alert".into()),
-            severity: Some("P1".into()),
-            summary: Some("cpu 98%".into()),
-            fingerprint: None,
-            metrics: Some(json!({ "cpu": 98 })),
-        },
-    )
-    .unwrap();
+    let first = rt
+        .ingest_patrol_event(
+            Some("edge-secret-token-01"),
+            PatrolEventIngestPayload {
+                source_id: "edge-probe".into(),
+                dedup_key: Some("cpu".into()),
+                status: Some("alert".into()),
+                severity: Some("P1".into()),
+                summary: Some("cpu 98%".into()),
+                fingerprint: None,
+                metrics: Some(json!({ "cpu": 98 })),
+            },
+        )
+        .unwrap();
     assert_eq!(first["accepted"], true);
     assert_eq!(first["changed"], true);
     assert_eq!(first["occurrenceCount"], 1);
     assert_eq!(first["retryAfterSecs"], 0);
 
-    let dup = ingest_patrol_event_via_chip(
-        &rt,
-        Some("edge-secret-token-01"),
-        PatrolEventIngestPayload {
-            source_id: "edge-probe".into(),
-            dedup_key: Some("cpu".into()),
-            status: Some("alert".into()),
-            severity: Some("P1".into()),
-            summary: Some("cpu 98%".into()),
-            fingerprint: None,
-            metrics: Some(json!({ "cpu": 98 })),
-        },
-    )
-    .unwrap();
+    let dup = rt
+        .ingest_patrol_event(
+            Some("edge-secret-token-01"),
+            PatrolEventIngestPayload {
+                source_id: "edge-probe".into(),
+                dedup_key: Some("cpu".into()),
+                status: Some("alert".into()),
+                severity: Some("P1".into()),
+                summary: Some("cpu 98%".into()),
+                fingerprint: None,
+                metrics: Some(json!({ "cpu": 98 })),
+            },
+        )
+        .unwrap();
     assert_eq!(dup["changed"], false);
     assert_eq!(dup["occurrenceCount"], 2);
 
@@ -439,20 +436,20 @@ async fn s7_patrol_ingest_enforces_auth_diff_silence_and_recovery_end_to_end() {
     );
 
     // 4. Changed alert inside silence reports retryAfterSecs > 0 and is suppressed by comparator.
-    let silenced_ingest = ingest_patrol_event_via_chip(
-        &rt,
-        Some("edge-secret-token-01"),
-        PatrolEventIngestPayload {
-            source_id: "edge-probe".into(),
-            dedup_key: Some("disk".into()),
-            status: Some("alert".into()),
-            severity: Some("P0".into()),
-            summary: Some("disk 99%".into()),
-            fingerprint: None,
-            metrics: None,
-        },
-    )
-    .unwrap();
+    let silenced_ingest = rt
+        .ingest_patrol_event(
+            Some("edge-secret-token-01"),
+            PatrolEventIngestPayload {
+                source_id: "edge-probe".into(),
+                dedup_key: Some("disk".into()),
+                status: Some("alert".into()),
+                severity: Some("P0".into()),
+                summary: Some("disk 99%".into()),
+                fingerprint: None,
+                metrics: None,
+            },
+        )
+        .unwrap();
     assert_eq!(silenced_ingest["changed"], true);
     assert!(silenced_ingest["retryAfterSecs"].as_i64().unwrap() > 3500);
 
@@ -461,20 +458,20 @@ async fn s7_patrol_ingest_enforces_auth_diff_silence_and_recovery_end_to_end() {
     assert_eq!(eval2["suppressedSilence"], 1);
 
     // 5. Recovery "resolved" clears state in comparator without waking.
-    let recovery = ingest_patrol_event_via_chip(
-        &rt,
-        Some("edge-secret-token-01"),
-        PatrolEventIngestPayload {
-            source_id: "edge-probe".into(),
-            dedup_key: Some("cpu".into()),
-            status: Some("resolved".into()),
-            severity: Some("P2".into()),
-            summary: Some("cpu normal".into()),
-            fingerprint: None,
-            metrics: None,
-        },
-    )
-    .unwrap();
+    let recovery = rt
+        .ingest_patrol_event(
+            Some("edge-secret-token-01"),
+            PatrolEventIngestPayload {
+                source_id: "edge-probe".into(),
+                dedup_key: Some("cpu".into()),
+                status: Some("resolved".into()),
+                severity: Some("P2".into()),
+                summary: Some("cpu normal".into()),
+                fingerprint: None,
+                metrics: None,
+            },
+        )
+        .unwrap();
     assert_eq!(recovery["changed"], true);
     let eval3 = rt.evaluate_patrol_event_pool();
     assert_eq!(eval3["clearedOk"], 1);

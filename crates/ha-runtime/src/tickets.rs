@@ -15,21 +15,23 @@ pub use ha_operators::fsm::{
 };
 
 impl KernelRuntime {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn mint_cross_machine_origin_ticket(
         &self,
         ticket_id: &str,
         origin_task_id: &str,
         target_node_id: &str,
         kind: &str,
+        admission: &ha_operators::fsm::SwarmDispatchAdmissionRow,
         title: &str,
         description: &str,
     ) -> Result<TicketRecord, KernelError> {
         let ticket_id = ticket_id.trim();
         let origin_task_id = origin_task_id.trim();
         let target_node_id = target_node_id.trim();
-        if ticket_id.is_empty() || origin_task_id.is_empty() || target_node_id.is_empty() {
+        if origin_task_id.is_empty() {
             return Err(KernelError::Invalid(
-                "cross-machine Ticket requires ticketId, originTaskId, and targetNodeId".into(),
+                "cross-machine Ticket requires originTaskId".into(),
             ));
         }
         let task = self.get_task(origin_task_id).ok_or_else(|| {
@@ -52,12 +54,8 @@ impl KernelRuntime {
             .as_deref()
             .filter(|key| !key.trim().is_empty())
             .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-        let admission = ha_operators::fsm::evaluate_dispatch_kind_admission(
-            Some(kind), None, None, None, None,
-        )
-        .map_err(KernelError::Invalid)?;
         let bug_ids = self
-            .validate_dispatch_bug_ids(project_id, &admission, &task.snapshot.bug_ids)
+            .validate_dispatch_bug_ids(project_id, admission, &task.snapshot.bug_ids)
             .map_err(KernelError::Invalid)?;
         let assignee = format!("remote:{target_node_id}");
         let lock = self.tickets_journal_path().with_extension("alloc.lock");

@@ -6,12 +6,12 @@
 //!   `settle_memory_via_chip`;
 //! - Collaborative design session admission (`Ready -> Running -> Stopped -> Approved -> Revise`)
 //!   with draft validation and `designs/` single-owner deliverable persistence via
-//!   `transition_design_via_chip` and `finalize_design_via_chip`.
+//!   `transition_design_via_chip` and `finalize_design_session`.
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::fsm::DesignOp;
 use ha_runtime::subjects::s8_knowledge_design::{
-    finalize_design_via_chip, settle_memory_via_chip, transition_design_via_chip,
+    settle_memory_via_chip, transition_design_via_chip,
 };
 use ha_runtime::KernelRuntime;
 use ha_types::{
@@ -211,7 +211,7 @@ async fn s8_design_admission_enforces_fsm_draft_guard_and_final_deliverable() {
     )
     .unwrap_err();
     assert!(no_draft_err.to_string().contains("草稿"), "{no_draft_err}");
-    assert!(finalize_design_via_chip(&rt, &created.design_id).is_err());
+    assert!(rt.finalize_design_session(&created.design_id).is_err());
 
     // 2. Start (`Ready -> Running`) then Stop (`Running -> Stopped`).
     let (running, started_admitted) = transition_design_via_chip(
@@ -243,7 +243,7 @@ async fn s8_design_admission_enforces_fsm_draft_guard_and_final_deliverable() {
     let doc_path = created.doc_path.as_deref().unwrap();
     std::fs::write(doc_path, "# S8 Design\n\nTyped domain ports + pure operators.\n").unwrap();
 
-    let finalized = finalize_design_via_chip(&rt, &created.design_id).unwrap();
+    let finalized = rt.finalize_design_session(&created.design_id).unwrap();
     assert_eq!(finalized.status, DesignSessionStatus::Approved);
     let final_path = finalized.final_design_path.as_deref().unwrap();
     assert!(std::fs::read_to_string(final_path)

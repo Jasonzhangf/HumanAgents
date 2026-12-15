@@ -90,7 +90,6 @@ pub fn create_task_via_chip(
     input: TaskCreateInput,
     auto_dispatch: bool,
     trust: CreateTrustLevel,
-    _wait_graph_prevalidated: bool,
 ) -> Result<ProjectedTask, KernelError> {
     let admitted = admit_task_create_via_chip(rt, &input, auto_dispatch, trust, false)?;
     rt.persist_admitted_task_create(input, &admitted)

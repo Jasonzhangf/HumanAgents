@@ -1,4 +1,4 @@
-//! S10 Provider Routing runtime Subject (`S10_PROVIDER_ROUTING`, layer `L3Peripheral`).
+//! S10 Provider Routing runtime Subject (`S10_PROVIDER_ROUTING`, layer `L0Base`).
 //!
 //! Pure provider/model/protocol selection (`S10_PROVIDER_SELECT`) and failover/probe
 //! adjudication (`S10_PROVIDER_FAILOVER`) execute through `ha_operators::subjects::s10_provider_routing`.

@@ -182,9 +182,6 @@ impl KernelRuntime {
         payload: PatrolEventIngestPayload,
     ) -> Result<Value, KernelError> {
         let sid = payload.source_id.trim().to_string();
-        if sid.is_empty() {
-            return Err(KernelError::Invalid("sourceId 不能为空".into()));
-        }
         let sources = load_json_map::<PatrolSourceConfig>(&self.patrol_sources_path());
         let source = sources.get(&sid).cloned();
         let pool_path = self.patrol_event_pool_path();

@@ -13,8 +13,6 @@ use ha_operators::subjects::s9_edge_channels::{
 };
 use ha_types::{AdmittedClusterRoute, AdmittedQqbotInbound, KernelError};
 use pipeline_runtime::ontology::CompositeChip;
-use serde_json::Value;
-use std::sync::Arc;
 
 /// Adjudicates one inbound QQ Bot payload through `S9_QQBOT_INBOUND`.
 pub fn admit_qqbot_inbound(
@@ -104,41 +102,4 @@ pub fn admit_cluster_route_with_options(
     s9_cluster_route()
         .run(&(), req)
         .map_err(KernelError::Invalid)
-}
-
-/// Authoritative S9 runtime QQ Bot inbound dispatch entrypoint, delegating channel reply,
-/// HTTP/ZTerm relay, attachment reads, and chat broadcast to `qqbot.rs`.
-pub async fn dispatch_qqbot_inbound_via_chip(
-    rt: &Arc<KernelRuntime>,
-    payload: QqbotInboundPayload,
-) -> Result<Value, KernelError> {
-    rt.qqbot_receive_inbound(payload).await
-}
-
-/// Authoritative S9 runtime cross-machine Ticket dispatch entrypoint, delegating cluster
-/// state mutation, outbox persistence, and peer flush to `cluster/sync.rs`.
-#[allow(clippy::too_many_arguments)]
-pub fn dispatch_cross_machine_ticket_via_chip(
-    rt: &Arc<KernelRuntime>,
-    target_node_id: &str,
-    origin_task_id: &str,
-    project_id: &str,
-    title: &str,
-    directive: &str,
-    kind: &str,
-    bug_ids: &[String],
-    parent_ticket_id: Option<String>,
-    explicit_ticket_id: Option<String>,
-) -> Result<Value, KernelError> {
-    rt.dispatch_cross_machine_ticket(
-        target_node_id,
-        origin_task_id,
-        project_id,
-        title,
-        directive,
-        kind,
-        bug_ids,
-        parent_ticket_id,
-        explicit_ticket_id,
-    )
 }

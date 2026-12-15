@@ -1,4 +1,4 @@
-//! S10 Provider Routing (`S10_PROVIDER_ROUTING`, layer `L3Peripheral`):
+//! S10 Provider Routing (`S10_PROVIDER_ROUTING`, layer `L0Base`):
 //! pure compile-time-typed `CompositeChip` pipelines.
 //!
 //! Two chips cover the S10 subject:

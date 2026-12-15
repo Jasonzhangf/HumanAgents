@@ -82,7 +82,6 @@ async fn s4_create_admission_enforces_trust_normalization_wait_graph_and_replay(
         },
         true,
         CreateTrustLevel::External,
-        false,
     )
     .unwrap();
     let main_2 = rt

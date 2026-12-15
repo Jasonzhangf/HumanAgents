@@ -74,6 +74,27 @@ pub fn admit_design_transition(
         .map_err(KernelError::Invalid)
 }
 
+/// Applies one `S8_DESIGN_ADMISSION` transition onto `session`, persists `designs/`,
+/// and broadcasts the resulting SSE event.
+pub(crate) fn apply_design_transition(
+    rt: &KernelRuntime,
+    session: &mut DesignSession,
+    op: DesignOp,
+    has_draft: bool,
+    status_message: String,
+) -> Result<AdmittedDesignTransition, KernelError> {
+    let admitted = admit_design_transition(session, op, has_draft)?;
+    session.status = admitted.to;
+    if admitted.clears_active_holder {
+        session.active_ticket_holder_id = None;
+        session.active_task_id = None;
+    }
+    session.status_message = Some(status_message);
+    session.updated_at = chrono::Utc::now().to_rfc3339();
+    rt.persist_and_broadcast_design(session, admitted.event_type);
+    Ok(admitted)
+}
+
 /// Authoritative S8 runtime design session transition entrypoint, delegating `designs/`
 /// persistence and SSE broadcast to `design.rs`.
 pub fn transition_design_via_chip(
@@ -84,16 +105,6 @@ pub fn transition_design_via_chip(
     status_message: String,
 ) -> Result<(DesignSession, AdmittedDesignTransition), KernelError> {
     let mut session = rt.get_design_session(design_id)?;
-    let admitted =
-        rt.apply_admitted_design_transition(&mut session, op, has_draft, status_message)?;
+    let admitted = apply_design_transition(rt, &mut session, op, has_draft, status_message)?;
     Ok((session, admitted))
-}
-
-/// Authoritative S8 runtime design finalization entrypoint, delegating `design.md` /
-/// `changelog.md` / `<id>-final.md` persistence to `design.rs`.
-pub fn finalize_design_via_chip(
-    rt: &KernelRuntime,
-    design_id: &str,
-) -> Result<DesignSession, KernelError> {
-    rt.finalize_design_session(design_id)
 }
