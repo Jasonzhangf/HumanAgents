@@ -6,15 +6,15 @@
 
 use crate::inbox::InboxEnqueueInput;
 use crate::{KernelRuntime, ProjectedTask};
-use ha_operators::chip::TypedChip;
 use ha_operators::subjects::s6_escalation_intake::{
-    EscalationChainFacts, EscalationTriageRequest, ExistingInboxMatch, InboxIntakeRequest,
-    S6_ESCALATION_TRIAGE, S6_INBOX_INTAKE,
+    s6_escalation_triage, s6_inbox_intake, EscalationChainFacts, EscalationTriageRequest,
+    ExistingInboxMatch, InboxIntakeRequest,
 };
 use ha_types::{
     AdmittedEscalationTriage, AdmittedInboxIntake, AgentInboxItem, ApprovalKind,
     BlockedCapability, KernelError, TaskSnapshot,
 };
+use pipeline_runtime::ontology::CompositeChip;
 use std::sync::Arc;
 
 /// Adjudicates one escalation triage request through `S6_ESCALATION_TRIAGE`.
@@ -56,7 +56,7 @@ pub fn admit_escalation_triage(
         created_at: chrono::Utc::now().to_rfc3339(),
     };
 
-    S6_ESCALATION_TRIAGE
+    s6_escalation_triage()
         .run(&(), req)
         .map_err(KernelError::Invalid)
 }
@@ -109,7 +109,7 @@ pub fn admit_inbox_intake(
         existing_active_match,
     };
 
-    S6_INBOX_INTAKE
+    s6_inbox_intake()
         .run(&(), req)
         .map_err(KernelError::Invalid)
 }

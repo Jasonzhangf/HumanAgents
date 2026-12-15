@@ -5,14 +5,14 @@
 //! `patrol_timer_runtime/watchdog/` and `patrol_pool.rs`.
 
 use crate::KernelRuntime;
-use ha_operators::chip::TypedChip;
 use ha_operators::patrol_pool_op::{
     PatrolEventIngestPayload, PatrolPoolEvent, PatrolSourceConfig,
 };
 use ha_operators::subjects::s7_patrol_telemetry::{
-    PatrolEventIngestRequest, WatchdogSweepRequest, S7_PATROL_INGEST, S7_WATCHDOG_SWEEP,
+    s7_patrol_ingest, s7_watchdog_sweep, PatrolEventIngestRequest, WatchdogSweepRequest,
 };
 use ha_types::{AdmittedPatrolEvent, AdmittedWatchdogSweep, KernelError};
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ pub fn admit_watchdog_sweep(
         include_ticket_holders,
         persist_on_changes: true,
     };
-    S7_WATCHDOG_SWEEP.run(&(), req).map_err(KernelError::Invalid)
+    s7_watchdog_sweep().run(&(), req).map_err(KernelError::Invalid)
 }
 
 /// Authoritative S7 runtime watchdog sweep entrypoint, delegating ledger reconciliation,
@@ -53,7 +53,7 @@ pub fn admit_patrol_event_ingest(
         silenced_until_epoch,
         now_epoch,
     };
-    S7_PATROL_INGEST.run(&(), req).map_err(KernelError::Invalid)
+    s7_patrol_ingest().run(&(), req).map_err(KernelError::Invalid)
 }
 
 /// Authoritative S7 runtime patrol event ingestion entrypoint, delegating `patrol-event-pool.json`

@@ -924,42 +924,6 @@ mod sese_sched_recovery_ticket_regression_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn guard_reopen_failure_keeps_pending_until_a_durable_queue_commit() {
-        let (rt, dir) = mk_runtime("lease-guard");
-        let task = rt.create_task(TaskCreateInput {
-            title: "pending".into(), directive: "pending".into(),
-            agent_key: Some("lease:explicit".into()), ..Default::default()
-        }, false, CreateTrustLevel::Internal).unwrap();
-        let id = task.snapshot.task_id;
-        let closed = ha_operators::task_ops::task_close_op(
-            &rt.store, &id, "admin", &[], "succeeded", None,
-        ).unwrap();
-        rt.cache_task_snapshot(&id, closed);
-        rt.write_state().pending_requeue.insert(id.clone());
-        let path = rt.store.journal_path(&id);
-        let original = std::fs::metadata(&path).unwrap().permissions();
-        let mut readonly = original.clone();
-        readonly.set_readonly(true);
-        std::fs::set_permissions(&path, readonly).unwrap();
-        let mut events = rt.subscribe_events();
-        drop(ActiveTaskGuard {
-            rt: rt.clone(), task_id: id.clone(), done: Arc::new(Notify::new()),
-        });
-        let pending = rt.read_state().pending_requeue.contains(&id);
-        let queued = rt.read_state().queue.contains(&id);
-        let status = rt.read_state().tasks[&id].status;
-        let error = events.try_recv().ok();
-        std::fs::set_permissions(&path, original).unwrap();
-        rt.enqueue(&id).unwrap();
-        let recovered = rt.read_state().tasks[&id].status;
-        std::fs::remove_dir_all(dir).unwrap();
-        assert!(pending && !queued);
-        assert_eq!(status, TaskStatus::Succeeded);
-        assert_eq!(error.unwrap()["data"]["reason"], "runtime.requeue_failed");
-        assert_eq!(recovered, TaskStatus::Queued);
-        assert!(!rt.read_state().pending_requeue.contains(&id));
-    }
-
     /// P0-2:
     /// 1) When an Explicit Main Session is `Waiting` (`ask.user`) and an older closed task exists,
     ///    incoming `create_task(auto_dispatch=true)` MUST route to the single open `Waiting` Main

@@ -7,12 +7,12 @@
 
 use crate::qqbot::QqbotInboundPayload;
 use crate::{KernelRuntime, OrchestrationGateway};
-use ha_operators::chip::TypedChip;
 use ha_operators::subjects::s9_edge_channels::{
-    ClusterRouteRequest, QqbotInboundAttachmentMeta, QqbotInboundRequest, S9_CLUSTER_ROUTE,
-    S9_QQBOT_INBOUND,
+    s9_cluster_route, s9_qqbot_inbound, ClusterRouteRequest, QqbotInboundAttachmentMeta,
+    QqbotInboundRequest,
 };
 use ha_types::{AdmittedClusterRoute, AdmittedQqbotInbound, KernelError};
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -46,7 +46,7 @@ pub fn admit_qqbot_inbound(
         peer_ids,
     };
 
-    S9_QQBOT_INBOUND
+    s9_qqbot_inbound()
         .run(&(), req)
         .map_err(KernelError::Invalid)
 }
@@ -101,7 +101,7 @@ pub fn admit_cluster_route_with_options(
         durable_outbox_on_offline,
     };
 
-    S9_CLUSTER_ROUTE
+    s9_cluster_route()
         .run(&(), req)
         .map_err(KernelError::Invalid)
 }

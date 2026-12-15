@@ -607,6 +607,7 @@ impl KernelRuntime {
 
 pub struct ZTermTopicRouteRow {
     pub topic: &'static str,
+    #[allow(dead_code)]
     pub guard: &'static str,
     pub handler: ZTermTopicHandler,
 }

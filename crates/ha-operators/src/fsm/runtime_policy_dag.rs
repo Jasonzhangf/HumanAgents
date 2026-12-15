@@ -12,85 +12,98 @@ use super::approval_policy_op::{
     should_extend_sandbox_with_write_scope, ApprovalRouteTarget, ApprovalTrigger, RoleProfileId,
     ToolConfigAuthority,
 };
-use crate::chip::{ChipStepMeta, CompositeChip};
 use crate::subjects::{
-    s1_governance::{S1_POLICY_GOVERNANCE, S1_WORKSPACE_CREATE},
-    s2_archive::{S2_BUG_CREATE, S2_BUG_DISPATCH, S2_BUG_TRANSITION},
-    s3_commitment::{S3_TICKET_CREATE_ADMISSION, S3_TICKET_DISPATCH, S3_TICKET_SETTLEMENT},
-    s4_execution::{S4_TASK_CREATE_ADMISSION, S4_TASK_MUTATION, S4_TASK_WAKEUP},
-    s5_turn_verification::{S5_REVIEW_ACCEPTANCE, S5_STREAM_STEP_ROUTE, S5_TOOL_EXEC_GATE},
-    s6_escalation_intake::{S6_ESCALATION_TRIAGE, S6_INBOX_INTAKE},
-    s7_patrol_telemetry::{S7_PATROL_INGEST, S7_WATCHDOG_SWEEP},
-    s8_knowledge_design::{S8_DESIGN_ADMISSION, S8_MEMORY_SETTLEMENT},
-    s9_edge_channels::{S9_CLUSTER_ROUTE, S9_QQBOT_INBOUND},
+    s1_governance::{s1_policy_governance, s1_workspace_create},
+    s2_archive::{s2_bug_create, s2_bug_dispatch, s2_bug_transition},
+    s3_commitment::{s3_ticket_create_admission, s3_ticket_dispatch, s3_ticket_settlement},
+    s4_execution::{s4_task_create_admission, s4_task_mutation, s4_task_wakeup},
+    s5_turn_verification::{s5_review_acceptance, s5_stream_step_route, s5_tool_exec_gate},
+    s6_escalation_intake::{s6_escalation_triage, s6_inbox_intake},
+    s7_patrol_telemetry::{s7_patrol_ingest, s7_watchdog_sweep},
+    s8_knowledge_design::{s8_design_admission, s8_memory_settlement},
+    s9_edge_channels::{s9_cluster_route, s9_qqbot_inbound},
 };
 use ha_types::{ConsoleAgentRole, SubagentRole};
+use pipeline_runtime::ontology::{CompositeChip, Inspection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-// All 9 Subjects (S1..S9) execute through compiled `TypedChip` / `CompositeChip` pipelines in
-// `crates/ha-operators/src/subjects/`; legacy `dag_engine` runtime tables have been removed.
+// All 9 Subjects (S1..S9) execute through compile-time-validated `#[compile_chips(typed)]`
+// pipelines in `crates/ha-operators/src/subjects/`; legacy `dag_engine` runtime tables have been removed.
 
-fn export_subject_chip_json(chip_name: &str, subject_id: &str, steps: &[ChipStepMeta]) -> Value {
+fn export_subject_chip_json(subject_id: &str, insp: &Inspection) -> Value {
     let mut mermaid = String::from("flowchart TD\n");
-    for s in steps {
+    for node in &insp.graph.nodes {
+        let in_port = node.inputs.first().map(String::as_str).unwrap_or("");
+        let out_port = node.output.id.as_str();
         mermaid.push_str(&format!(
             "    {}[\"{}<br/>{} -> {}\"]\n",
-            s.name, s.name, s.input_port, s.output_port
+            node.id, node.id, in_port, out_port
         ));
     }
-    for pair in steps.windows(2) {
+    for edge in &insp.graph.edges {
         mermaid.push_str(&format!(
             "    {} -->|{}| {}\n",
-            pair[0].name, pair[0].output_port, pair[1].name
+            edge.from, edge.arc_id, edge.to
         ));
     }
-    let steps_json: Vec<Value> = steps
+    let steps_json: Vec<Value> = insp
+        .graph
+        .nodes
         .iter()
-        .map(|s| {
+        .map(|node| {
+            let in_port = node.inputs.first().map(String::as_str).unwrap_or("");
+            let effect = insp
+                .execution
+                .iter()
+                .find(|s| s.chip == node.id)
+                .and_then(|s| s.effect)
+                .map(|e| format!("{e:?}"))
+                .unwrap_or_else(|| "Pure".to_string());
             json!({
-                "name": s.name,
-                "inputPort": s.input_port,
-                "outputPort": s.output_port,
-                "effect": format!("{:?}", s.effect),
+                "name": node.id,
+                "inputPort": in_port,
+                "outputPort": node.output.id,
+                "effect": effect,
             })
         })
         .collect();
     json!({
-        "name": chip_name,
+        "name": insp.graph.id,
         "subject": subject_id,
-        "entryPort": steps.first().map(|s| s.input_port).unwrap_or(""),
-        "exitPort": steps.last().map(|s| s.output_port).unwrap_or(""),
+        "entryPort": insp.graph.inputs.first().map(|a| a.id.as_str()).unwrap_or(""),
+        "exitPort": insp.graph.outputs.first().map(String::as_str).unwrap_or(""),
         "steps": steps_json,
         "mermaid": mermaid,
+        "graph": serde_json::to_value(&insp.graph).expect("serialize compiler Graph"),
     })
 }
 
-fn all_subject_chip_specs() -> Vec<(&'static str, &'static str, Vec<ChipStepMeta>)> {
+fn all_subject_chip_specs() -> Vec<(&'static str, Inspection)> {
     vec![
-        (S1_POLICY_GOVERNANCE.name(), "S1_WORKSPACE_GOVERNANCE", S1_POLICY_GOVERNANCE.inspect()),
-        (S1_WORKSPACE_CREATE.name(), "S1_WORKSPACE_GOVERNANCE", S1_WORKSPACE_CREATE.inspect()),
-        (S2_BUG_CREATE.name(), "S2_ARCHIVE", S2_BUG_CREATE.inspect()),
-        (S2_BUG_TRANSITION.name(), "S2_ARCHIVE", S2_BUG_TRANSITION.inspect()),
-        (S2_BUG_DISPATCH.name(), "S2_ARCHIVE", S2_BUG_DISPATCH.inspect()),
-        (S3_TICKET_CREATE_ADMISSION.name(), "S3_COMMITMENT", S3_TICKET_CREATE_ADMISSION.inspect()),
-        (S3_TICKET_DISPATCH.name(), "S3_COMMITMENT", S3_TICKET_DISPATCH.inspect()),
-        (S3_TICKET_SETTLEMENT.name(), "S3_COMMITMENT", S3_TICKET_SETTLEMENT.inspect()),
-        (S4_TASK_CREATE_ADMISSION.name(), "S4_EXECUTION", S4_TASK_CREATE_ADMISSION.inspect()),
-        (S4_TASK_WAKEUP.name(), "S4_EXECUTION", S4_TASK_WAKEUP.inspect()),
-        (S4_TASK_MUTATION.name(), "S4_EXECUTION", S4_TASK_MUTATION.inspect()),
-        (S5_TOOL_EXEC_GATE.name(), "S5_TURN_VERIFICATION", S5_TOOL_EXEC_GATE.inspect()),
-        (S5_STREAM_STEP_ROUTE.name(), "S5_TURN_VERIFICATION", S5_STREAM_STEP_ROUTE.inspect()),
-        (S5_REVIEW_ACCEPTANCE.name(), "S5_TURN_VERIFICATION", S5_REVIEW_ACCEPTANCE.inspect()),
-        (S6_ESCALATION_TRIAGE.name(), "S6_ESCALATION_INTAKE", S6_ESCALATION_TRIAGE.inspect()),
-        (S6_INBOX_INTAKE.name(), "S6_ESCALATION_INTAKE", S6_INBOX_INTAKE.inspect()),
-        (S7_WATCHDOG_SWEEP.name(), "S7_PATROL_TELEMETRY", S7_WATCHDOG_SWEEP.inspect()),
-        (S7_PATROL_INGEST.name(), "S7_PATROL_TELEMETRY", S7_PATROL_INGEST.inspect()),
-        (S8_MEMORY_SETTLEMENT.name(), "S8_KNOWLEDGE_DESIGN", S8_MEMORY_SETTLEMENT.inspect()),
-        (S8_DESIGN_ADMISSION.name(), "S8_KNOWLEDGE_DESIGN", S8_DESIGN_ADMISSION.inspect()),
-        (S9_QQBOT_INBOUND.name(), "S9_EDGE_CHANNELS", S9_QQBOT_INBOUND.inspect()),
-        (S9_CLUSTER_ROUTE.name(), "S9_EDGE_CHANNELS", S9_CLUSTER_ROUTE.inspect()),
+        ("S1_WORKSPACE_GOVERNANCE", s1_policy_governance().inspect()),
+        ("S1_WORKSPACE_GOVERNANCE", s1_workspace_create().inspect()),
+        ("S2_ARCHIVE", s2_bug_create().inspect()),
+        ("S2_ARCHIVE", s2_bug_transition().inspect()),
+        ("S2_ARCHIVE", s2_bug_dispatch().inspect()),
+        ("S3_COMMITMENT", s3_ticket_create_admission().inspect()),
+        ("S3_COMMITMENT", s3_ticket_dispatch().inspect()),
+        ("S3_COMMITMENT", s3_ticket_settlement().inspect()),
+        ("S4_EXECUTION", s4_task_create_admission().inspect()),
+        ("S4_EXECUTION", s4_task_wakeup().inspect()),
+        ("S4_EXECUTION", s4_task_mutation().inspect()),
+        ("S5_TURN_VERIFICATION", s5_tool_exec_gate().inspect()),
+        ("S5_TURN_VERIFICATION", s5_stream_step_route().inspect()),
+        ("S5_TURN_VERIFICATION", s5_review_acceptance().inspect()),
+        ("S6_ESCALATION_INTAKE", s6_escalation_triage().inspect()),
+        ("S6_ESCALATION_INTAKE", s6_inbox_intake().inspect()),
+        ("S7_PATROL_TELEMETRY", s7_watchdog_sweep().inspect()),
+        ("S7_PATROL_TELEMETRY", s7_patrol_ingest().inspect()),
+        ("S8_KNOWLEDGE_DESIGN", s8_memory_settlement().inspect()),
+        ("S8_KNOWLEDGE_DESIGN", s8_design_admission().inspect()),
+        ("S9_EDGE_CHANNELS", s9_qqbot_inbound().inspect()),
+        ("S9_EDGE_CHANNELS", s9_cluster_route().inspect()),
     ]
 }
 
@@ -98,11 +111,12 @@ fn all_subject_chip_specs() -> Vec<(&'static str, &'static str, Vec<ChipStepMeta
 pub fn export_runtime_dag_tables_json() -> Value {
     let subject_chips: Vec<Value> = all_subject_chip_specs()
         .into_iter()
-        .map(|(name, subject, steps)| export_subject_chip_json(name, subject, &steps))
+        .map(|(subject, insp)| export_subject_chip_json(subject, &insp))
         .collect();
     json!({
         "ok": true,
         "engine": "typed_composite_chip_sese_v2",
+        "compiler": "appsdk_chip_compiler",
         "tables": [],
         "subjectChips": subject_chips,
     })
@@ -454,13 +468,14 @@ mod tests {
 
     #[test]
     fn runtime_executable_dags_pass_sese_validation() {
-        for (name, _subject, steps) in all_subject_chip_specs() {
-            crate::chip::verify_port_wiring(&steps)
-                .unwrap_or_else(|e| panic!("subject chip {name} port wiring failed: {e}"));
+        for (_subject, insp) in all_subject_chip_specs() {
+            pipeline_runtime::graph_topology(&insp.graph)
+                .unwrap_or_else(|e| panic!("subject chip {} topology failed: {e}", insp.graph.id));
         }
 
         let exported = export_runtime_dag_tables_json();
         assert_eq!(exported["engine"], "typed_composite_chip_sese_v2");
+        assert_eq!(exported["compiler"], "appsdk_chip_compiler");
         assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(0));
         assert_eq!(
             exported["subjectChips"].as_array().map(|a| a.len()),

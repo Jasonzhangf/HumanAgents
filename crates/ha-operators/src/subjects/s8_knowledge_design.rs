@@ -12,7 +12,8 @@
 //! `evaluate_design_transition`) and `appsdk_table_engine::find_rule` tables.
 //! Zero IO, zero `std::fs`, and zero wall-clock/RNG side effects.
 
-use crate::chip::{Chain2, ChipEffect, ChipStepMeta, Composite, TypedChip};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::fsm::{
     evaluate_design_transition, evaluate_memory_approval_transition, DesignOp, MemoryApprovalOp,
 };
@@ -102,142 +103,124 @@ const MEMORY_SETTLEMENT_LEDGER_TABLE: &[MemorySettlementLedgerRule] = &[
     },
 ];
 
-/// Step 1 (`S8_MEMORY_SETTLEMENT`): parses `MemorySettlementRef` and validates the transition
+/// Step 1 (`s8_memory_settlement`): parses `MemorySettlementRef` and validates the transition
 /// via `evaluate_memory_approval_transition` (human-only approval enforcement).
-pub struct ValidateMemoryApprovalTransition;
+fn validate_memory_approval_transition(
+    _: &(),
+    req: MemorySettlementRequest,
+) -> Result<ValidatedMemorySettlement, String> {
+    let project = ProjectScopeId::parse_optional(
+        req.entry.as_ref().and_then(|e| e.project_id.as_deref()),
+    );
+    let memory = MemorySettlementRef::new(&req.memory_id, project)?;
 
-impl TypedChip<(), MemorySettlementRequest, ValidatedMemorySettlement, String>
-    for ValidateMemoryApprovalTransition
-{
-    fn run(
-        &self,
-        _: &(),
-        req: MemorySettlementRequest,
-    ) -> Result<ValidatedMemorySettlement, String> {
-        let project = ProjectScopeId::parse_optional(
-            req.entry.as_ref().and_then(|e| e.project_id.as_deref()),
-        );
-        let memory = MemorySettlementRef::new(&req.memory_id, project)?;
-
-        let next_status = match req.entry.as_ref() {
-            Some(entry) => {
-                if entry.id.trim() != memory.memory_id() {
-                    return Err(format!(
-                        "memory entry id mismatch: expected `{}`, got `{}`",
-                        memory.memory_id(),
-                        entry.id.trim()
-                    ));
-                }
-                let op = if req.approved {
-                    MemoryApprovalOp::HumanApprove
-                } else {
-                    MemoryApprovalOp::HumanReject
-                };
-                evaluate_memory_approval_transition(entry, op, req.is_human_actor)?
+    let next_status = match req.entry.as_ref() {
+        Some(entry) => {
+            if entry.id.trim() != memory.memory_id() {
+                return Err(format!(
+                    "memory entry id mismatch: expected `{}`, got `{}`",
+                    memory.memory_id(),
+                    entry.id.trim()
+                ));
             }
-            None => {
-                if req.approved && !req.is_human_actor {
-                    return Err(
-                        "[MemoryApprovalFSM 拒绝] 记忆/Skill 提案批准仅限人类终审，独立 Reviewer 或后台 Agent 禁止自动放行落盘。"
-                            .to_string(),
-                    );
-                }
-                if req.approved {
-                    MemoryApprovalStatus::Approved
-                } else {
-                    MemoryApprovalStatus::Removed
-                }
+            let op = if req.approved {
+                MemoryApprovalOp::HumanApprove
+            } else {
+                MemoryApprovalOp::HumanReject
+            };
+            evaluate_memory_approval_transition(entry, op, req.is_human_actor)?
+        }
+        None => {
+            if req.approved && !req.is_human_actor {
+                return Err(
+                    "[MemoryApprovalFSM 拒绝] 记忆/Skill 提案批准仅限人类终审，独立 Reviewer 或后台 Agent 禁止自动放行落盘。"
+                        .to_string(),
+                );
             }
-        };
+            if req.approved {
+                MemoryApprovalStatus::Approved
+            } else {
+                MemoryApprovalStatus::Removed
+            }
+        }
+    };
 
-        Ok(ValidatedMemorySettlement {
-            memory,
-            approved: req.approved,
-            next_status,
-            entry: req.entry,
-        })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ValidateMemoryApprovalTransition",
-            "memory_settlement_request",
-            "validated_memory_settlement",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(ValidatedMemorySettlement {
+        memory,
+        approved: req.approved,
+        next_status,
+        entry: req.entry,
+    })
 }
 
-/// Step 2 (`S8_MEMORY_SETTLEMENT`): resolves target document routing (`SkipMissing`,
+/// Step 2 (`s8_memory_settlement`): resolves target document routing (`SkipMissing`,
 /// `ErpSkillLedger`, `StandardMemoryDoc`) and meta-reflection tracking via
 /// `appsdk_table_engine::find_rule`.
-pub struct ResolveMemorySettlementPlan;
+fn resolve_memory_settlement_plan(
+    _: &(),
+    validated: ValidatedMemorySettlement,
+) -> Result<AdmittedMemorySettlement, String> {
+    let has_entry = validated.entry.is_some();
+    let is_erp_skill = validated
+        .entry
+        .as_ref()
+        .is_some_and(|e| e.scope == MemoryTargetScope::ErpSkill);
+    let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
 
-impl TypedChip<(), ValidatedMemorySettlement, AdmittedMemorySettlement, String>
-    for ResolveMemorySettlementPlan
-{
-    fn run(
-        &self,
-        _: &(),
-        validated: ValidatedMemorySettlement,
-    ) -> Result<AdmittedMemorySettlement, String> {
-        let has_entry = validated.entry.is_some();
-        let is_erp_skill = validated
-            .entry
-            .as_ref()
-            .is_some_and(|e| e.scope == MemoryTargetScope::ErpSkill);
-        let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let target_rule = appsdk_table_engine::find_rule(MEMORY_SETTLEMENT_TARGET_TABLE, |r| {
+        r.has_entry == has_entry && m_opt(r.is_erp_skill, is_erp_skill)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "MEMORY_SETTLEMENT_TARGET_TABLE missing rule".to_string())?;
 
-        let target_rule = appsdk_table_engine::find_rule(MEMORY_SETTLEMENT_TARGET_TABLE, |r| {
-            r.has_entry == has_entry && m_opt(r.is_erp_skill, is_erp_skill)
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "MEMORY_SETTLEMENT_TARGET_TABLE missing rule".to_string())?;
+    let is_meta_reflection = validated.entry.as_ref().is_some_and(|e| {
+        is_meta_reflection_proposal(None, e.is_meta_reflection, &e.title)
+    });
 
-        let is_meta_reflection = validated.entry.as_ref().is_some_and(|e| {
-            is_meta_reflection_proposal(None, e.is_meta_reflection, &e.title)
-        });
+    let ledger_rule = appsdk_table_engine::find_rule(MEMORY_SETTLEMENT_LEDGER_TABLE, |r| {
+        r.approved == validated.approved && m_opt(r.is_meta_reflection, is_meta_reflection)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "MEMORY_SETTLEMENT_LEDGER_TABLE missing rule".to_string())?;
 
-        let ledger_rule = appsdk_table_engine::find_rule(MEMORY_SETTLEMENT_LEDGER_TABLE, |r| {
-            r.approved == validated.approved && m_opt(r.is_meta_reflection, is_meta_reflection)
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "MEMORY_SETTLEMENT_LEDGER_TABLE missing rule".to_string())?;
-
-        Ok(AdmittedMemorySettlement {
-            memory: validated.memory,
-            approved: validated.approved,
-            next_status: validated.next_status,
-            ledger_event_kind: ledger_rule.ledger_event_kind,
-            track_reflection: ledger_rule.track_reflection,
-            is_meta_reflection,
-            target: target_rule.target,
-            entry: validated.entry,
-        })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ResolveMemorySettlementPlan",
-            "validated_memory_settlement",
-            "admitted_memory_settlement",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(AdmittedMemorySettlement {
+        memory: validated.memory,
+        approved: validated.approved,
+        next_status: validated.next_status,
+        ledger_event_kind: ledger_rule.ledger_event_kind,
+        track_reflection: ledger_rule.track_reflection,
+        is_meta_reflection,
+        target: target_rule.target,
+        entry: validated.entry,
+    })
 }
 
-pub type S8MemorySettlementChip = Composite<
-    Chain2<ValidateMemoryApprovalTransition, ResolveMemorySettlementPlan, ValidatedMemorySettlement>,
->;
-
 /// Single authoritative S8 memory approval settlement chip.
-pub static S8_MEMORY_SETTLEMENT: S8MemorySettlementChip = Composite::new(
-    "S8MemorySettlement",
-    Chain2::new(
-        ValidateMemoryApprovalTransition,
-        ResolveMemorySettlementPlan,
-    ),
-);
+#[compile_chips(typed)]
+pub fn s8_memory_settlement(
+) -> impl CompositeChip<(), MemorySettlementRequest, AdmittedMemorySettlement> {
+    StaticChain::bind_chips(
+        "S8MemorySettlement",
+        "memory_settlement_request",
+        "admitted_memory_settlement",
+        [
+            Chip::new(
+                "ValidateMemoryApprovalTransition",
+                "memory_settlement_request",
+                "validated_memory_settlement",
+                Effect::Pure,
+                validate_memory_approval_transition,
+            ),
+            Chip::new(
+                "ResolveMemorySettlementPlan",
+                "validated_memory_settlement",
+                "admitted_memory_settlement",
+                Effect::Pure,
+                resolve_memory_settlement_plan,
+            ),
+        ],
+    )
+}
 
 // ---------------------------------------------------------------------------
 // 2. S8DesignAdmissionChip: ValidateDesignScope -> AdjudicateDesignTransition
@@ -283,88 +266,80 @@ const DESIGN_ADMISSION_EVENT_TABLE: &[DesignAdmissionEventRule] = &[
     },
 ];
 
-/// Step 1 (`S8_DESIGN_ADMISSION`): validates non-empty project scope and traversal-safe `DesignSessionRef`.
-pub struct ValidateDesignScope;
-
-impl TypedChip<(), DesignAdmissionRequest, ValidatedDesignScope, String> for ValidateDesignScope {
-    fn run(&self, _: &(), req: DesignAdmissionRequest) -> Result<ValidatedDesignScope, String> {
-        let project = ProjectScopeId::parse(&req.project_id)?;
-        let session = DesignSessionRef::new(&req.design_id, project)?;
-        Ok(ValidatedDesignScope {
-            session,
-            current_status: req.current_status,
-            op: req.op,
-            has_draft: req.has_draft,
-        })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ValidateDesignScope",
-            "design_admission_request",
-            "validated_design_scope",
-            ChipEffect::Pure,
-        )]
-    }
+/// Step 1 (`s8_design_admission`): validates non-empty project scope and traversal-safe `DesignSessionRef`.
+fn validate_design_scope(
+    _: &(),
+    req: DesignAdmissionRequest,
+) -> Result<ValidatedDesignScope, String> {
+    let project = ProjectScopeId::parse(&req.project_id)?;
+    let session = DesignSessionRef::new(&req.design_id, project)?;
+    Ok(ValidatedDesignScope {
+        session,
+        current_status: req.current_status,
+        op: req.op,
+        has_draft: req.has_draft,
+    })
 }
 
-/// Step 2 (`S8_DESIGN_ADMISSION`): adjudicates the `DesignSession` transition via
+/// Step 2 (`s8_design_admission`): adjudicates the `DesignSession` transition via
 /// `evaluate_design_transition` (`design_fsm_op`) and `DESIGN_ADMISSION_EVENT_TABLE`.
-pub struct AdjudicateDesignTransition;
+fn adjudicate_design_transition(
+    _: &(),
+    validated: ValidatedDesignScope,
+) -> Result<AdmittedDesignTransition, String> {
+    let to = evaluate_design_transition(
+        validated.current_status,
+        validated.op,
+        validated.has_draft,
+    )?;
+    let next_is_approved = to == DesignSessionStatus::Approved;
+    let event_rule = appsdk_table_engine::find_rule(DESIGN_ADMISSION_EVENT_TABLE, |r| {
+        r.next_is_approved == next_is_approved
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "DESIGN_ADMISSION_EVENT_TABLE missing rule".to_string())?;
 
-impl TypedChip<(), ValidatedDesignScope, AdmittedDesignTransition, String>
-    for AdjudicateDesignTransition
-{
-    fn run(
-        &self,
-        _: &(),
-        validated: ValidatedDesignScope,
-    ) -> Result<AdmittedDesignTransition, String> {
-        let to = evaluate_design_transition(
-            validated.current_status,
-            validated.op,
-            validated.has_draft,
-        )?;
-        let next_is_approved = to == DesignSessionStatus::Approved;
-        let event_rule = appsdk_table_engine::find_rule(DESIGN_ADMISSION_EVENT_TABLE, |r| {
-            r.next_is_approved == next_is_approved
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "DESIGN_ADMISSION_EVENT_TABLE missing rule".to_string())?;
-
-        Ok(AdmittedDesignTransition {
-            session: validated.session,
-            from: validated.current_status,
-            to,
-            has_draft: validated.has_draft,
-            event_type: event_rule.event_type,
-            clears_active_holder: event_rule.clears_active_holder,
-        })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "AdjudicateDesignTransition",
-            "validated_design_scope",
-            "admitted_design_transition",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(AdmittedDesignTransition {
+        session: validated.session,
+        from: validated.current_status,
+        to,
+        has_draft: validated.has_draft,
+        event_type: event_rule.event_type,
+        clears_active_holder: event_rule.clears_active_holder,
+    })
 }
-
-pub type S8DesignAdmissionChip =
-    Composite<Chain2<ValidateDesignScope, AdjudicateDesignTransition, ValidatedDesignScope>>;
 
 /// Single authoritative S8 collaborative design admission chip.
-pub static S8_DESIGN_ADMISSION: S8DesignAdmissionChip = Composite::new(
-    "S8DesignAdmission",
-    Chain2::new(ValidateDesignScope, AdjudicateDesignTransition),
-);
+#[compile_chips(typed)]
+pub fn s8_design_admission(
+) -> impl CompositeChip<(), DesignAdmissionRequest, AdmittedDesignTransition> {
+    StaticChain::bind_chips(
+        "S8DesignAdmission",
+        "design_admission_request",
+        "admitted_design_transition",
+        [
+            Chip::new(
+                "ValidateDesignScope",
+                "design_admission_request",
+                "validated_design_scope",
+                Effect::Pure,
+                validate_design_scope,
+            ),
+            Chip::new(
+                "AdjudicateDesignTransition",
+                "validated_design_scope",
+                "admitted_design_transition",
+                Effect::Pure,
+                adjudicate_design_transition,
+            ),
+        ],
+    )
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chip::{verify_port_wiring, CompositeChip};
+    use pipeline_runtime::ontology::CompositeChip;
 
     fn sample_entry(
         id: &str,
@@ -394,24 +369,32 @@ mod tests {
 
     #[test]
     fn inspect_and_port_wiring_match_for_all_s8_chips() {
-        let mem_steps = S8_MEMORY_SETTLEMENT.inspect();
+        let mem_insp = s8_memory_settlement().inspect();
         assert_eq!(
-            mem_steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            mem_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             [
                 "ValidateMemoryApprovalTransition",
                 "ResolveMemorySettlementPlan",
             ]
         );
-        verify_port_wiring(&mem_steps).unwrap();
-        assert_eq!(S8_MEMORY_SETTLEMENT.name(), "S8MemorySettlement");
+        pipeline_runtime::graph_topology(&mem_insp.graph).unwrap();
+        assert_eq!(mem_insp.graph.id, "S8MemorySettlement");
 
-        let design_steps = S8_DESIGN_ADMISSION.inspect();
+        let design_insp = s8_design_admission().inspect();
         assert_eq!(
-            design_steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            design_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             ["ValidateDesignScope", "AdjudicateDesignTransition"]
         );
-        verify_port_wiring(&design_steps).unwrap();
-        assert_eq!(S8_DESIGN_ADMISSION.name(), "S8DesignAdmission");
+        pipeline_runtime::graph_topology(&design_insp.graph).unwrap();
+        assert_eq!(design_insp.graph.id, "S8DesignAdmission");
     }
 
     #[test]
@@ -432,16 +415,16 @@ mod tests {
             assert_eq!(edge["arc_id"], nodes[idx + 1]["inputs"][0]);
         }
 
-        let mem_steps = S8_MEMORY_SETTLEMENT.inspect();
-        for (node, step) in nodes[0..2].iter().zip(&mem_steps) {
-            assert_eq!(node["inputs"][0], step.input_port, "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output_port, "node {}", node["id"]);
+        let mem_insp = s8_memory_settlement().inspect();
+        for (node, step) in nodes[0..2].iter().zip(&mem_insp.graph.nodes) {
+            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
+            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
         }
 
-        let design_steps = S8_DESIGN_ADMISSION.inspect();
-        for (node, step) in nodes[3..5].iter().zip(&design_steps) {
-            assert_eq!(node["inputs"][0], step.input_port, "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output_port, "node {}", node["id"]);
+        let design_insp = s8_design_admission().inspect();
+        for (node, step) in nodes[3..5].iter().zip(&design_insp.graph.nodes) {
+            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
+            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
         }
     }
 
@@ -454,7 +437,7 @@ mod tests {
             "Explicit route rule",
             false,
         );
-        let erp_admitted = S8_MEMORY_SETTLEMENT
+        let erp_admitted = s8_memory_settlement()
             .run(
                 &(),
                 MemorySettlementRequest {
@@ -478,7 +461,7 @@ mod tests {
             "Project invariant",
             false,
         );
-        let std_admitted = S8_MEMORY_SETTLEMENT
+        let std_admitted = s8_memory_settlement()
             .run(
                 &(),
                 MemorySettlementRequest {
@@ -497,7 +480,7 @@ mod tests {
         assert_eq!(std_admitted.ledger_event_kind, "memory.approved");
         assert!(!std_admitted.track_reflection);
 
-        let missing_admitted = S8_MEMORY_SETTLEMENT
+        let missing_admitted = s8_memory_settlement()
             .run(
                 &(),
                 MemorySettlementRequest {
@@ -525,7 +508,7 @@ mod tests {
         );
 
         // Non-human actor cannot approve into durable memory docs.
-        assert!(S8_MEMORY_SETTLEMENT
+        assert!(s8_memory_settlement()
             .run(
                 &(),
                 MemorySettlementRequest {
@@ -538,7 +521,7 @@ mod tests {
             .is_err());
 
         // Human rejection of regular entry emits `track_reflection = true`.
-        let rejected_regular = S8_MEMORY_SETTLEMENT
+        let rejected_regular = s8_memory_settlement()
             .run(
                 &(),
                 MemorySettlementRequest {
@@ -561,7 +544,7 @@ mod tests {
             "Screening preference",
             true,
         );
-        let rejected_meta_flag = S8_MEMORY_SETTLEMENT
+        let rejected_meta_flag = s8_memory_settlement()
             .run(
                 &(),
                 MemorySettlementRequest {
@@ -582,7 +565,7 @@ mod tests {
             "用户对记忆 Agent 的筛选习惯：禁止流水账",
             false,
         );
-        let rejected_meta_prefix = S8_MEMORY_SETTLEMENT
+        let rejected_meta_prefix = s8_memory_settlement()
             .run(
                 &(),
                 MemorySettlementRequest {
@@ -604,7 +587,7 @@ mod tests {
             "Done",
             false,
         );
-        assert!(S8_MEMORY_SETTLEMENT
+        assert!(s8_memory_settlement()
             .run(
                 &(),
                 MemorySettlementRequest {
@@ -623,7 +606,7 @@ mod tests {
             "Gone",
             false,
         );
-        assert!(S8_MEMORY_SETTLEMENT
+        assert!(s8_memory_settlement()
             .run(
                 &(),
                 MemorySettlementRequest {
@@ -639,7 +622,7 @@ mod tests {
     #[test]
     fn design_admission_enforces_scope_fsm_edges_and_event_types() {
         // Traversal or blank design/project IDs are rejected before FSM evaluation.
-        assert!(S8_DESIGN_ADMISSION
+        assert!(s8_design_admission()
             .run(
                 &(),
                 DesignAdmissionRequest {
@@ -651,7 +634,7 @@ mod tests {
                 },
             )
             .is_err());
-        assert!(S8_DESIGN_ADMISSION
+        assert!(s8_design_admission()
             .run(
                 &(),
                 DesignAdmissionRequest {
@@ -665,7 +648,7 @@ mod tests {
             .is_err());
 
         // Start: Ready -> Running (`design.updated`)
-        let started = S8_DESIGN_ADMISSION
+        let started = s8_design_admission()
             .run(
                 &(),
                 DesignAdmissionRequest {
@@ -683,7 +666,7 @@ mod tests {
         assert!(started.clears_active_holder);
 
         // Approve requires draft (`has_draft = true`) and emits `design.approved`.
-        assert!(S8_DESIGN_ADMISSION
+        assert!(s8_design_admission()
             .run(
                 &(),
                 DesignAdmissionRequest {
@@ -695,7 +678,7 @@ mod tests {
                 },
             )
             .is_err());
-        let approved = S8_DESIGN_ADMISSION
+        let approved = s8_design_admission()
             .run(
                 &(),
                 DesignAdmissionRequest {
@@ -711,7 +694,7 @@ mod tests {
         assert_eq!(approved.event_type, "design.approved");
 
         // Approved -> Revise -> Running (`design.updated`), Running -> Delete denied.
-        let revised = S8_DESIGN_ADMISSION
+        let revised = s8_design_admission()
             .run(
                 &(),
                 DesignAdmissionRequest {
@@ -726,7 +709,7 @@ mod tests {
         assert_eq!(revised.to, DesignSessionStatus::Running);
         assert_eq!(revised.event_type, "design.updated");
 
-        assert!(S8_DESIGN_ADMISSION
+        assert!(s8_design_admission()
             .run(
                 &(),
                 DesignAdmissionRequest {

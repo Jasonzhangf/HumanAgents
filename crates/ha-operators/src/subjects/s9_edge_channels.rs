@@ -10,7 +10,8 @@
 //! All discrete decisions delegate to `ha_operators::qqbot_op` and `appsdk_table_engine::find_rule`
 //! tables. Zero IO and zero wall-clock/RNG side effects.
 
-use crate::chip::{Chain2, ChipEffect, ChipStepMeta, Composite, TypedChip};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::qqbot_op::{
     parse_qq_slash_command, resolve_qqbot_route_pure, QqResolvedRoute, QqSlashCommandKind,
     QqWorkspaceRouteView,
@@ -112,48 +113,36 @@ const QQBOT_INBOUND_DISPATCH_RULE_TABLE: &[QqbotInboundDispatchRule] = &[
     },
 ];
 
-/// Step 1 (`S9_QQBOT_INBOUND`): validates `EdgeInboundRef`, non-empty `local_node_id`,
+/// Step 1 (`s9_qqbot_inbound`): validates `EdgeInboundRef`, non-empty `local_node_id`,
 /// and ensures at least text, attachments, or failed-attachment notices exist.
-pub struct ValidateQqbotInboundPayload;
-
-impl TypedChip<(), QqbotInboundRequest, ValidatedQqbotInbound, String>
-    for ValidateQqbotInboundPayload
-{
-    fn run(&self, _: &(), req: QqbotInboundRequest) -> Result<ValidatedQqbotInbound, String> {
-        let inbound = EdgeInboundRef::new(&req.channel, &req.sender_id, req.batch_id.as_deref())?;
-        let local_node_id = req.local_node_id.trim();
-        if local_node_id.is_empty() {
-            return Err("localNodeId must not be empty".to_string());
-        }
-        if req.text.trim().is_empty()
-            && req.attachments.is_empty()
-            && req.failed_attachments.is_empty()
-        {
-            return Err("qqbot inbound payload must contain text or attachments".to_string());
-        }
-
-        Ok(ValidatedQqbotInbound {
-            inbound,
-            text: req.text,
-            attachments: req.attachments,
-            failed_attachments: req.failed_attachments,
-            is_quote_reply: req.is_quote_reply,
-            quoted_address: req.quoted_address,
-            quoted_text: req.quoted_text,
-            local_node_id: local_node_id.to_string(),
-            workspaces: req.workspaces,
-            peer_ids: req.peer_ids,
-        })
+fn validate_qqbot_inbound_payload(
+    _: &(),
+    req: QqbotInboundRequest,
+) -> Result<ValidatedQqbotInbound, String> {
+    let inbound = EdgeInboundRef::new(&req.channel, &req.sender_id, req.batch_id.as_deref())?;
+    let local_node_id = req.local_node_id.trim();
+    if local_node_id.is_empty() {
+        return Err("localNodeId must not be empty".to_string());
+    }
+    if req.text.trim().is_empty()
+        && req.attachments.is_empty()
+        && req.failed_attachments.is_empty()
+    {
+        return Err("qqbot inbound payload must contain text or attachments".to_string());
     }
 
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ValidateQqbotInboundPayload",
-            "qqbot_inbound_request",
-            "validated_qqbot_inbound",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(ValidatedQqbotInbound {
+        inbound,
+        text: req.text,
+        attachments: req.attachments,
+        failed_attachments: req.failed_attachments,
+        is_quote_reply: req.is_quote_reply,
+        quoted_address: req.quoted_address,
+        quoted_text: req.quoted_text,
+        local_node_id: local_node_id.to_string(),
+        workspaces: req.workspaces,
+        peer_ids: req.peer_ids,
+    })
 }
 
 fn to_slash_command(kind: QqSlashCommandKind) -> QqbotSlashCommand {
@@ -199,123 +188,128 @@ fn assemble_local_qqbot_prompt(
     lines.join("\n")
 }
 
-/// Step 2 (`S9_QQBOT_INBOUND`): resolves slash commands via `parse_qq_slash_command`, target
+/// Step 2 (`s9_qqbot_inbound`): resolves slash commands via `parse_qq_slash_command`, target
 /// addresses via `resolve_qqbot_route_pure`, and adjudicates dispatch via `QQBOT_INBOUND_DISPATCH_RULE_TABLE`.
-pub struct ResolveQqbotInboundRoute;
+fn resolve_qqbot_inbound_route(
+    _: &(),
+    validated: ValidatedQqbotInbound,
+) -> Result<AdmittedQqbotInbound, String> {
+    let slash_kind = parse_qq_slash_command(&validated.text);
+    let resolved_route = if slash_kind.is_none() {
+        Some(resolve_qqbot_route_pure(
+            &validated.text,
+            validated.quoted_address.as_deref(),
+            &validated.local_node_id,
+            &validated.workspaces,
+            &validated.peer_ids,
+        ))
+    } else {
+        None
+    };
 
-impl TypedChip<(), ValidatedQqbotInbound, AdmittedQqbotInbound, String>
-    for ResolveQqbotInboundRoute
-{
-    fn run(&self, _: &(), validated: ValidatedQqbotInbound) -> Result<AdmittedQqbotInbound, String> {
-        let slash_kind = parse_qq_slash_command(&validated.text);
-        let resolved_route = if slash_kind.is_none() {
-            Some(resolve_qqbot_route_pure(
-                &validated.text,
-                validated.quoted_address.as_deref(),
-                &validated.local_node_id,
-                &validated.workspaces,
-                &validated.peer_ids,
-            ))
-        } else {
-            None
-        };
+    let route_kind = resolved_route.as_ref().map(|r| match r {
+        QqResolvedRoute::LocalAgent { .. } => QqbotResolvedRouteKind::LocalAgent,
+        QqResolvedRoute::RemoteProject { .. } => QqbotResolvedRouteKind::RemoteProject,
+        QqResolvedRoute::NotFound { .. } => QqbotResolvedRouteKind::NotFound,
+    });
 
-        let route_kind = resolved_route.as_ref().map(|r| match r {
-            QqResolvedRoute::LocalAgent { .. } => QqbotResolvedRouteKind::LocalAgent,
-            QqResolvedRoute::RemoteProject { .. } => QqbotResolvedRouteKind::RemoteProject,
-            QqResolvedRoute::NotFound { .. } => QqbotResolvedRouteKind::NotFound,
-        });
+    let has_slash = slash_kind.is_some();
+    let rule = appsdk_table_engine::find_rule(QQBOT_INBOUND_DISPATCH_RULE_TABLE, |r| {
+        r.has_slash_command == has_slash && r.route_kind.is_none_or(|k| Some(k) == route_kind)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "QQBOT_INBOUND_DISPATCH_RULE_TABLE missing rule".to_string())?;
 
-        let has_slash = slash_kind.is_some();
-        let rule = appsdk_table_engine::find_rule(QQBOT_INBOUND_DISPATCH_RULE_TABLE, |r| {
-            r.has_slash_command == has_slash && r.route_kind.is_none_or(|k| Some(k) == route_kind)
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "QQBOT_INBOUND_DISPATCH_RULE_TABLE missing rule".to_string())?;
-
-        let route = match rule.disposition {
-            QqbotInboundDisposition::SlashCommand => {
-                let kind = slash_kind.ok_or_else(|| "missing slash command kind".to_string())?;
-                QqbotDispatchRoute::SlashCommand {
-                    command: to_slash_command(kind),
-                    raw_text: validated.text.trim().to_string(),
-                }
+    let route = match rule.disposition {
+        QqbotInboundDisposition::SlashCommand => {
+            let kind = slash_kind.ok_or_else(|| "missing slash command kind".to_string())?;
+            QqbotDispatchRoute::SlashCommand {
+                command: to_slash_command(kind),
+                raw_text: validated.text.trim().to_string(),
             }
-            QqbotInboundDisposition::RemoteNodeForward => {
-                let Some(QqResolvedRoute::RemoteProject {
-                    machine_id,
-                    project_address,
-                    sender_header,
-                    body,
-                }) = resolved_route
-                else {
-                    return Err("missing RemoteProject route resolution".to_string());
-                };
-                let forwarded_text = format!("[{project_address}] {body}");
-                QqbotDispatchRoute::RemoteNodeForward {
-                    machine_id,
-                    project_address,
-                    sender_header,
-                    body,
-                    forwarded_text,
-                }
+        }
+        QqbotInboundDisposition::RemoteNodeForward => {
+            let Some(QqResolvedRoute::RemoteProject {
+                machine_id,
+                project_address,
+                sender_header,
+                body,
+            }) = resolved_route
+            else {
+                return Err("missing RemoteProject route resolution".to_string());
+            };
+            let forwarded_text = format!("[{project_address}] {body}");
+            QqbotDispatchRoute::RemoteNodeForward {
+                machine_id,
+                project_address,
+                sender_header,
+                body,
+                forwarded_text,
             }
-            QqbotInboundDisposition::LocalChatDeliver => {
-                let Some(QqResolvedRoute::LocalAgent {
-                    agent_key,
-                    sender_header,
-                    body,
-                }) = resolved_route
-                else {
-                    return Err("missing LocalAgent route resolution".to_string());
-                };
-                let assembled_prompt =
-                    assemble_local_qqbot_prompt(&sender_header, &body, &validated);
-                QqbotDispatchRoute::LocalChatDeliver {
-                    agent_key,
-                    sender_header,
-                    body,
-                    assembled_prompt,
-                }
+        }
+        QqbotInboundDisposition::LocalChatDeliver => {
+            let Some(QqResolvedRoute::LocalAgent {
+                agent_key,
+                sender_header,
+                body,
+            }) = resolved_route
+            else {
+                return Err("missing LocalAgent route resolution".to_string());
+            };
+            let assembled_prompt =
+                assemble_local_qqbot_prompt(&sender_header, &body, &validated);
+            QqbotDispatchRoute::LocalChatDeliver {
+                agent_key,
+                sender_header,
+                body,
+                assembled_prompt,
             }
-            QqbotInboundDisposition::RejectInvalid => {
-                let Some(QqResolvedRoute::NotFound { requested }) = resolved_route else {
-                    return Err("missing NotFound route resolution".to_string());
-                };
-                let reply_text = format!(
-                    "[CEO] 未找到投递目标「{requested}」，请发送 /list 查看所有可用目标（支持 [project] 与 [machine.project]）。"
-                );
-                QqbotDispatchRoute::RejectInvalid {
-                    requested,
-                    reply_text,
-                }
+        }
+        QqbotInboundDisposition::RejectInvalid => {
+            let Some(QqResolvedRoute::NotFound { requested }) = resolved_route else {
+                return Err("missing NotFound route resolution".to_string());
+            };
+            let reply_text = format!(
+                "[CEO] 未找到投递目标「{requested}」，请发送 /list 查看所有可用目标（支持 [project] 与 [machine.project]）。"
+            );
+            QqbotDispatchRoute::RejectInvalid {
+                requested,
+                reply_text,
             }
-        };
+        }
+    };
 
-        Ok(AdmittedQqbotInbound {
-            inbound: validated.inbound,
-            route,
-        })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ResolveQqbotInboundRoute",
-            "validated_qqbot_inbound",
-            "admitted_qqbot_inbound",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(AdmittedQqbotInbound {
+        inbound: validated.inbound,
+        route,
+    })
 }
 
-pub type S9QqbotInboundChip =
-    Composite<Chain2<ValidateQqbotInboundPayload, ResolveQqbotInboundRoute, ValidatedQqbotInbound>>;
-
 /// Single authoritative S9 QQ Bot inbound dispatch chip.
-pub static S9_QQBOT_INBOUND: S9QqbotInboundChip = Composite::new(
-    "S9QqbotInbound",
-    Chain2::new(ValidateQqbotInboundPayload, ResolveQqbotInboundRoute),
-);
+#[compile_chips(typed)]
+pub fn s9_qqbot_inbound() -> impl CompositeChip<(), QqbotInboundRequest, AdmittedQqbotInbound> {
+    StaticChain::bind_chips(
+        "S9QqbotInbound",
+        "qqbot_inbound_request",
+        "admitted_qqbot_inbound",
+        [
+            Chip::new(
+                "ValidateQqbotInboundPayload",
+                "qqbot_inbound_request",
+                "validated_qqbot_inbound",
+                Effect::Pure,
+                validate_qqbot_inbound_payload,
+            ),
+            Chip::new(
+                "ResolveQqbotInboundRoute",
+                "validated_qqbot_inbound",
+                "admitted_qqbot_inbound",
+                Effect::Pure,
+                resolve_qqbot_inbound_route,
+            ),
+        ],
+    )
+}
 
 // ---------------------------------------------------------------------------
 // 2. S9ClusterRouteChip: ValidateClusterTarget -> AdjudicateClusterDispatch
@@ -433,149 +427,144 @@ const CLUSTER_DISPATCH_ROUTE_TABLE: &[ClusterDispatchRule] = &[
     },
 ];
 
-/// Step 1 (`S9_CLUSTER_ROUTE`): validates `ClusterRouteRef`, rejects self-routing,
+/// Step 1 (`s9_cluster_route`): validates `ClusterRouteRef`, rejects self-routing,
 /// normalizes & validates `endpoint_url`, and checks `require_known_peer`.
-pub struct ValidateClusterTarget;
+fn validate_cluster_target(
+    _: &(),
+    req: ClusterRouteRequest,
+) -> Result<ValidatedClusterTarget, String> {
+    let route = ClusterRouteRef::new(&req.local_node_id, &req.target_node_id, &req.topic)?;
+    if route
+        .target_node_id()
+        .eq_ignore_ascii_case(route.local_node_id())
+    {
+        return Err(format!(
+            "cannot route cluster dispatch `{}` to local node `{}`",
+            route.topic(),
+            route.local_node_id()
+        ));
+    }
 
-impl TypedChip<(), ClusterRouteRequest, ValidatedClusterTarget, String> for ValidateClusterTarget {
-    fn run(&self, _: &(), req: ClusterRouteRequest) -> Result<ValidatedClusterTarget, String> {
-        let route = ClusterRouteRef::new(&req.local_node_id, &req.target_node_id, &req.topic)?;
-        if route
-            .target_node_id()
-            .eq_ignore_ascii_case(route.local_node_id())
-        {
-            return Err(format!(
-                "cannot route cluster dispatch `{}` to local node `{}`",
-                route.topic(),
-                route.local_node_id()
-            ));
-        }
-
-        let endpoint_url = match req
-            .endpoint_url
-            .as_deref()
-            .map(|s| s.trim().trim_end_matches('/'))
-            .filter(|s| !s.is_empty())
-        {
-            Some(url) => {
-                if !url.starts_with("http://") && !url.starts_with("https://") {
-                    return Err(format!(
-                        "cluster peer endpointUrl must start with http:// or https://: {url}"
-                    ));
-                }
-                Some(url.to_string())
+    let endpoint_url = match req
+        .endpoint_url
+        .as_deref()
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        Some(url) => {
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(format!(
+                    "cluster peer endpointUrl must start with http:// or https://: {url}"
+                ));
             }
-            None => None,
-        };
-
-        if req.require_known_peer && !req.peer_known && endpoint_url.is_none() {
-            return Err(format!(
-                "unknown cluster target node `{}`",
-                route.target_node_id()
-            ));
+            Some(url.to_string())
         }
+        None => None,
+    };
 
-        Ok(ValidatedClusterTarget {
-            route,
-            endpoint_url,
-            peer_known: req.peer_known,
-            peer_online: req.peer_online,
-            durable_outbox_on_offline: req.durable_outbox_on_offline,
-        })
+    if req.require_known_peer && !req.peer_known && endpoint_url.is_none() {
+        return Err(format!(
+            "unknown cluster target node `{}`",
+            route.target_node_id()
+        ));
     }
 
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ValidateClusterTarget",
-            "cluster_route_request",
-            "validated_cluster_target",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(ValidatedClusterTarget {
+        route,
+        endpoint_url,
+        peer_known: req.peer_known,
+        peer_online: req.peer_online,
+        durable_outbox_on_offline: req.durable_outbox_on_offline,
+    })
 }
 
-/// Step 2 (`S9_CLUSTER_ROUTE`): resolves topic HTTP path and delivery mode via
+/// Step 2 (`s9_cluster_route`): resolves topic HTTP path and delivery mode via
 /// `CLUSTER_TOPIC_ENDPOINT_TABLE` and adjudicates transport via `CLUSTER_DISPATCH_ROUTE_TABLE`.
-pub struct AdjudicateClusterDispatch;
+fn adjudicate_cluster_dispatch(
+    _: &(),
+    validated: ValidatedClusterTarget,
+) -> Result<AdmittedClusterRoute, String> {
+    let topic = validated.route.topic();
+    let is_known_topic = CLUSTER_TOPIC_ENDPOINT_TABLE
+        .iter()
+        .any(|r| r.topic == Some(topic));
+    let topic_spec = appsdk_table_engine::find_rule(CLUSTER_TOPIC_ENDPOINT_TABLE, |r| {
+        r.topic.is_some_and(|t| t == topic) || (r.topic.is_none() && !is_known_topic)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "CLUSTER_TOPIC_ENDPOINT_TABLE missing rule".to_string())?;
 
-impl TypedChip<(), ValidatedClusterTarget, AdmittedClusterRoute, String>
-    for AdjudicateClusterDispatch
-{
-    fn run(&self, _: &(), validated: ValidatedClusterTarget) -> Result<AdmittedClusterRoute, String> {
-        let topic = validated.route.topic();
-        let is_known_topic = CLUSTER_TOPIC_ENDPOINT_TABLE
-            .iter()
-            .any(|r| r.topic == Some(topic));
-        let topic_spec = appsdk_table_engine::find_rule(CLUSTER_TOPIC_ENDPOINT_TABLE, |r| {
-            r.topic.is_some_and(|t| t == topic) || (r.topic.is_none() && !is_known_topic)
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "CLUSTER_TOPIC_ENDPOINT_TABLE missing rule".to_string())?;
+    let http_url = validated
+        .endpoint_url
+        .as_ref()
+        .zip(topic_spec.http_path)
+        .map(|(base, path)| format!("{base}{path}"));
+    let has_http_url = http_url.is_some();
+    let m_opt = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
 
-        let http_url = validated
-            .endpoint_url
-            .as_ref()
-            .zip(topic_spec.http_path)
-            .map(|(base, path)| format!("{base}{path}"));
-        let has_http_url = http_url.is_some();
-        let m_opt = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let route_rule = appsdk_table_engine::find_rule(CLUSTER_DISPATCH_ROUTE_TABLE, |r| {
+        r.has_http_url == has_http_url
+            && m_opt(r.peer_online, validated.peer_online)
+            && m_opt(r.durable_outbox_on_offline, validated.durable_outbox_on_offline)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "CLUSTER_DISPATCH_ROUTE_TABLE missing rule".to_string())?;
 
-        let route_rule = appsdk_table_engine::find_rule(CLUSTER_DISPATCH_ROUTE_TABLE, |r| {
-            r.has_http_url == has_http_url
-                && m_opt(r.peer_online, validated.peer_online)
-                && m_opt(r.durable_outbox_on_offline, validated.durable_outbox_on_offline)
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "CLUSTER_DISPATCH_ROUTE_TABLE missing rule".to_string())?;
-
-        let transport = match route_rule.disposition {
-            ClusterRouteDisposition::DirectHttpWithZtermFallback => {
-                let url = http_url
-                    .clone()
-                    .ok_or_else(|| "missing http_url for DirectHttpWithZtermFallback".to_string())?;
-                ClusterTransportPlan::DirectHttpWithZtermFallback {
-                    http_url: url,
-                    zterm_delivery_mode: topic_spec.zterm_delivery_mode,
-                }
+    let transport = match route_rule.disposition {
+        ClusterRouteDisposition::DirectHttpWithZtermFallback => {
+            let url = http_url
+                .clone()
+                .ok_or_else(|| "missing http_url for DirectHttpWithZtermFallback".to_string())?;
+            ClusterTransportPlan::DirectHttpWithZtermFallback {
+                http_url: url,
+                zterm_delivery_mode: topic_spec.zterm_delivery_mode,
             }
-            ClusterRouteDisposition::ZtermRelay => ClusterTransportPlan::ZtermRelay {
-                delivery_mode: topic_spec.zterm_delivery_mode,
-            },
-            ClusterRouteDisposition::DurableOutboxQueue => ClusterTransportPlan::DurableOutboxQueue,
-        };
+        }
+        ClusterRouteDisposition::ZtermRelay => ClusterTransportPlan::ZtermRelay {
+            delivery_mode: topic_spec.zterm_delivery_mode,
+        },
+        ClusterRouteDisposition::DurableOutboxQueue => ClusterTransportPlan::DurableOutboxQueue,
+    };
 
-        Ok(AdmittedClusterRoute {
-            route: validated.route,
-            http_url,
-            transport,
-            peer_known: validated.peer_known,
-            peer_online: validated.peer_online,
-        })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "AdjudicateClusterDispatch",
-            "validated_cluster_target",
-            "admitted_cluster_route",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(AdmittedClusterRoute {
+        route: validated.route,
+        http_url,
+        transport,
+        peer_known: validated.peer_known,
+        peer_online: validated.peer_online,
+    })
 }
-
-pub type S9ClusterRouteChip =
-    Composite<Chain2<ValidateClusterTarget, AdjudicateClusterDispatch, ValidatedClusterTarget>>;
 
 /// Single authoritative S9 cluster node routing chip.
-pub static S9_CLUSTER_ROUTE: S9ClusterRouteChip = Composite::new(
-    "S9ClusterRoute",
-    Chain2::new(ValidateClusterTarget, AdjudicateClusterDispatch),
-);
+#[compile_chips(typed)]
+pub fn s9_cluster_route() -> impl CompositeChip<(), ClusterRouteRequest, AdmittedClusterRoute> {
+    StaticChain::bind_chips(
+        "S9ClusterRoute",
+        "cluster_route_request",
+        "admitted_cluster_route",
+        [
+            Chip::new(
+                "ValidateClusterTarget",
+                "cluster_route_request",
+                "validated_cluster_target",
+                Effect::Pure,
+                validate_cluster_target,
+            ),
+            Chip::new(
+                "AdjudicateClusterDispatch",
+                "validated_cluster_target",
+                "admitted_cluster_route",
+                Effect::Pure,
+                adjudicate_cluster_dispatch,
+            ),
+        ],
+    )
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chip::{verify_port_wiring, CompositeChip};
+    use pipeline_runtime::ontology::CompositeChip;
     use ha_types::{agent_key_for_project, ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY};
 
     fn sample_workspaces() -> Vec<QqWorkspaceRouteView> {
@@ -612,21 +601,29 @@ mod tests {
 
     #[test]
     fn inspect_and_port_wiring_match_for_all_s9_chips() {
-        let inbound_steps = S9_QQBOT_INBOUND.inspect();
+        let inbound_insp = s9_qqbot_inbound().inspect();
         assert_eq!(
-            inbound_steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            inbound_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             ["ValidateQqbotInboundPayload", "ResolveQqbotInboundRoute"]
         );
-        verify_port_wiring(&inbound_steps).unwrap();
-        assert_eq!(S9_QQBOT_INBOUND.name(), "S9QqbotInbound");
+        pipeline_runtime::graph_topology(&inbound_insp.graph).unwrap();
+        assert_eq!(inbound_insp.graph.id, "S9QqbotInbound");
 
-        let cluster_steps = S9_CLUSTER_ROUTE.inspect();
+        let cluster_insp = s9_cluster_route().inspect();
         assert_eq!(
-            cluster_steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            cluster_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             ["ValidateClusterTarget", "AdjudicateClusterDispatch"]
         );
-        verify_port_wiring(&cluster_steps).unwrap();
-        assert_eq!(S9_CLUSTER_ROUTE.name(), "S9ClusterRoute");
+        pipeline_runtime::graph_topology(&cluster_insp.graph).unwrap();
+        assert_eq!(cluster_insp.graph.id, "S9ClusterRoute");
     }
 
     #[test]
@@ -647,16 +644,16 @@ mod tests {
             assert_eq!(edge["arc_id"], nodes[idx + 1]["inputs"][0]);
         }
 
-        let inbound_steps = S9_QQBOT_INBOUND.inspect();
-        for (node, step) in nodes[0..2].iter().zip(&inbound_steps) {
-            assert_eq!(node["inputs"][0], step.input_port, "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output_port, "node {}", node["id"]);
+        let inbound_insp = s9_qqbot_inbound().inspect();
+        for (node, step) in nodes[0..2].iter().zip(&inbound_insp.graph.nodes) {
+            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
+            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
         }
 
-        let cluster_steps = S9_CLUSTER_ROUTE.inspect();
-        for (node, step) in nodes[3..5].iter().zip(&cluster_steps) {
-            assert_eq!(node["inputs"][0], step.input_port, "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output_port, "node {}", node["id"]);
+        let cluster_insp = s9_cluster_route().inspect();
+        for (node, step) in nodes[3..5].iter().zip(&cluster_insp.graph.nodes) {
+            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
+            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
         }
     }
 
@@ -704,7 +701,7 @@ mod tests {
     #[test]
     fn s9_qqbot_inbound_routes_slash_remote_local_and_rejects_invalid() {
         // 1. Slash command
-        let slash = S9_QQBOT_INBOUND.run(&(), base_qq_req("/ls")).unwrap();
+        let slash = s9_qqbot_inbound().run(&(), base_qq_req("/ls")).unwrap();
         assert_eq!(
             slash.route,
             QqbotDispatchRoute::SlashCommand {
@@ -714,7 +711,7 @@ mod tests {
         );
 
         // 2. Remote node forward
-        let remote = S9_QQBOT_INBOUND
+        let remote = s9_qqbot_inbound()
             .run(&(), base_qq_req("[homewrt.net-patrol] check link"))
             .unwrap();
         assert_eq!(
@@ -739,7 +736,7 @@ mod tests {
             content_type: "image/png".into(),
             size: 1024,
         });
-        let local = S9_QQBOT_INBOUND.run(&(), local_req).unwrap();
+        let local = s9_qqbot_inbound().run(&(), local_req).unwrap();
         match local.route {
             QqbotDispatchRoute::LocalChatDeliver {
                 agent_key,
@@ -762,7 +759,7 @@ mod tests {
         }
 
         // 4. Default CEO when no bracket/quote
-        let ceo = S9_QQBOT_INBOUND.run(&(), base_qq_req("hello ceo")).unwrap();
+        let ceo = s9_qqbot_inbound().run(&(), base_qq_req("hello ceo")).unwrap();
         match ceo.route {
             QqbotDispatchRoute::LocalChatDeliver { agent_key, .. } => {
                 assert_eq!(agent_key, DEFAULT_CEO_AGENT_KEY);
@@ -771,7 +768,7 @@ mod tests {
         }
 
         // 5. RejectInvalid for unknown explicit target
-        let not_found = S9_QQBOT_INBOUND
+        let not_found = s9_qqbot_inbound()
             .run(&(), base_qq_req("[unknown.proj] hello"))
             .unwrap();
         assert!(matches!(
@@ -781,17 +778,17 @@ mod tests {
 
         // 6. Invalid boundary payloads fail closed before ResolveQqbotInboundRoute
         let empty_payload = base_qq_req("   ");
-        assert!(S9_QQBOT_INBOUND.run(&(), empty_payload).is_err());
+        assert!(s9_qqbot_inbound().run(&(), empty_payload).is_err());
 
         let mut blank_sender = base_qq_req("hello");
         blank_sender.sender_id = "  ".into();
-        assert!(S9_QQBOT_INBOUND.run(&(), blank_sender).is_err());
+        assert!(s9_qqbot_inbound().run(&(), blank_sender).is_err());
     }
 
     #[test]
     fn s9_cluster_route_adjudicates_http_zterm_outbox_and_rejects_invalid() {
         // 1. Known peer with HTTP endpoint -> DirectHttpWithZtermFallback
-        let http_route = S9_CLUSTER_ROUTE
+        let http_route = s9_cluster_route()
             .run(
                 &(),
                 ClusterRouteRequest {
@@ -819,7 +816,7 @@ mod tests {
         );
 
         // 2. Topic without HTTP endpoint -> ZtermRelay with reliable delivery
-        let ticket_route = S9_CLUSTER_ROUTE
+        let ticket_route = s9_cluster_route()
             .run(
                 &(),
                 ClusterRouteRequest {
@@ -843,7 +840,7 @@ mod tests {
         );
 
         // 3. Offline peer without endpoint + durable_outbox_on_offline -> DurableOutboxQueue
-        let outbox_route = S9_CLUSTER_ROUTE
+        let outbox_route = s9_cluster_route()
             .run(
                 &(),
                 ClusterRouteRequest {
@@ -861,7 +858,7 @@ mod tests {
         assert_eq!(outbox_route.transport, ClusterTransportPlan::DurableOutboxQueue);
 
         // 4. Self-routing rejected
-        let self_err = S9_CLUSTER_ROUTE
+        let self_err = s9_cluster_route()
             .run(
                 &(),
                 ClusterRouteRequest {
@@ -879,7 +876,7 @@ mod tests {
         assert!(self_err.contains("local node"), "{self_err}");
 
         // 5. Invalid endpoint URL rejected
-        let bad_url = S9_CLUSTER_ROUTE
+        let bad_url = s9_cluster_route()
             .run(
                 &(),
                 ClusterRouteRequest {
@@ -897,7 +894,7 @@ mod tests {
         assert!(bad_url.contains("http:// or https://"), "{bad_url}");
 
         // 6. Unknown peer rejected when require_known_peer = true
-        let unknown = S9_CLUSTER_ROUTE
+        let unknown = s9_cluster_route()
             .run(
                 &(),
                 ClusterRouteRequest {

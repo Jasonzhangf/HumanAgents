@@ -5,19 +5,19 @@
 //! while leaving trace, turn, and review persistence in `turn_loop/` and `review_gate.rs`.
 
 use crate::KernelRuntime;
-use ha_operators::chip::TypedChip;
 use ha_operators::fsm::{TurnStepCounters, TurnToolPolicy};
 use ha_operators::review_op::{
     EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict,
 };
 use ha_operators::subjects::s5_turn_verification::{
-    admitted_review_to_verdict, ReviewAcceptanceRequest, StreamStepRouteRequest, StreamStepStage,
-    ToolExecGateRequest, S5_REVIEW_ACCEPTANCE, S5_STREAM_STEP_ROUTE, S5_TOOL_EXEC_GATE,
+    admitted_review_to_verdict, s5_review_acceptance, s5_stream_step_route, s5_tool_exec_gate,
+    ReviewAcceptanceRequest, StreamStepRouteRequest, StreamStepStage, ToolExecGateRequest,
 };
 use ha_types::{
     AdmittedReviewAcceptance, AdmittedStreamStepRoute, AdmittedToolBatch, ConsoleAgentRole,
     ProjectScopeId, TaskSnapshot, ToolCall, TurnStepRef,
 };
+use pipeline_runtime::ontology::CompositeChip;
 use std::path::Path;
 
 /// Admits one tool-call batch through `S5_TOOL_EXEC_GATE`
@@ -53,7 +53,7 @@ pub fn admit_tool_exec_gate(
         write_scope: snap.write_scope.clone(),
         tool_calls,
     };
-    S5_TOOL_EXEC_GATE.run(&(), req)
+    s5_tool_exec_gate().run(&(), req)
 }
 
 /// Evaluates `S5_STREAM_STEP_ROUTE` (`EvaluateTurnStepGuard -> RouteBackendOrModelStep`)
@@ -70,7 +70,7 @@ pub fn route_stream_step(
         stage,
         aborted,
     };
-    S5_STREAM_STEP_ROUTE.run(&(), req)
+    s5_stream_step_route().run(&(), req)
 }
 
 /// Adjudicates pre-collected delivery review facts through `S5_REVIEW_ACCEPTANCE`
@@ -78,7 +78,7 @@ pub fn route_stream_step(
 pub fn admit_review_acceptance(
     req: ReviewAcceptanceRequest,
 ) -> Result<AdmittedReviewAcceptance, String> {
-    S5_REVIEW_ACCEPTANCE.run(&(), req)
+    s5_review_acceptance().run(&(), req)
 }
 
 /// Evaluates `S5_REVIEW_ACCEPTANCE` and projects the result into

@@ -7,7 +7,6 @@
 
 use crate::CreateTrustLevel;
 use crate::KernelRuntime;
-use ha_operators::chip::TypedChip;
 use ha_operators::fsm::ticket_fsm_op::{
     classify_ticket_delegation_identity, ExistingTicketCommitmentState, TicketDelegationIdentity,
     TicketReuseDelegationAction,
@@ -19,9 +18,10 @@ use ha_operators::fsm::{
 };
 use ha_operators::review_op::AcceptanceConsumer;
 use ha_operators::subjects::s3_commitment::{
-    TicketDelegationContext, TicketDelegationRequest, TicketDispatchRequest,
-    TicketKindArchiveFacts, TicketSettlementRequest, S3_TICKET_DISPATCH, S3_TICKET_SETTLEMENT,
+    s3_ticket_dispatch, s3_ticket_settlement, TicketDelegationContext, TicketDelegationRequest,
+    TicketDispatchRequest, TicketKindArchiveFacts, TicketSettlementRequest,
 };
+use pipeline_runtime::ontology::CompositeChip;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     canonical_project_id, default_explicit_agent_for_project, project_id_from_agent_key,
@@ -231,7 +231,7 @@ pub fn create_ticket_via_chip(
         description,
         kind_archive,
     );
-    let plan = S3_TICKET_DISPATCH
+    let plan = s3_ticket_dispatch()
         .run(
             &(),
             TicketDelegationRequest {
@@ -494,7 +494,7 @@ pub fn settle_ticket_via_chip(
         has_unclosed_live_tasks,
         has_unresolved_linked_bug,
     };
-    let admitted = S3_TICKET_SETTLEMENT
+    let admitted = s3_ticket_settlement()
         .run(&(), req)
         .map_err(KernelError::Invalid)?;
 

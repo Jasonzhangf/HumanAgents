@@ -6,14 +6,14 @@
 //! owned by `memory/` and `design.rs`.
 
 use crate::KernelRuntime;
-use ha_operators::chip::TypedChip;
 use ha_operators::fsm::DesignOp;
 use ha_operators::subjects::s8_knowledge_design::{
-    DesignAdmissionRequest, MemorySettlementRequest, S8_DESIGN_ADMISSION, S8_MEMORY_SETTLEMENT,
+    s8_design_admission, s8_memory_settlement, DesignAdmissionRequest, MemorySettlementRequest,
 };
 use ha_types::{
     AdmittedDesignTransition, AdmittedMemorySettlement, DesignSession, KernelError, MemoryEntry,
 };
+use pipeline_runtime::ontology::CompositeChip;
 
 /// Adjudicates one memory approval/rejection settlement through `S8_MEMORY_SETTLEMENT`.
 pub fn admit_memory_settlement(
@@ -28,7 +28,7 @@ pub fn admit_memory_settlement(
         is_human_actor,
         entry,
     };
-    S8_MEMORY_SETTLEMENT
+    s8_memory_settlement()
         .run(&(), req)
         .map_err(KernelError::Invalid)
 }
@@ -69,7 +69,7 @@ pub fn admit_design_transition(
         op,
         has_draft,
     };
-    S8_DESIGN_ADMISSION
+    s8_design_admission()
         .run(&(), req)
         .map_err(KernelError::Invalid)
 }

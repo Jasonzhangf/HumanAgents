@@ -729,6 +729,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     let dag_body: Value = dag_res.json().await.unwrap();
     assert_eq!(dag_body["ok"], true);
     assert_eq!(dag_body["engine"], "typed_composite_chip_sese_v2");
+    assert_eq!(dag_body["compiler"], "appsdk_chip_compiler");
     let dag_tables = dag_body["tables"].as_array().expect("dag tables array");
     assert!(dag_tables.is_empty(), "legacy runtime DagTable registry must be empty after S1-S9 convergence");
     let subject_chips = dag_body["subjectChips"]
@@ -751,8 +752,14 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
                     && c["mermaid"]
                         .as_str()
                         .is_some_and(|m| m.contains("flowchart TD"))
+                    && c["graph"]["nodes"]
+                        .as_array()
+                        .is_some_and(|nodes| !nodes.is_empty())
+                    && c["graph"]["edges"]
+                        .as_array()
+                        .is_some_and(|edges| !edges.is_empty())
             }),
-            "missing subjectChip {expected} in /api/system/dag-tables"
+            "missing subjectChip or compiler graph for {expected} in /api/system/dag-tables"
         );
     }
 

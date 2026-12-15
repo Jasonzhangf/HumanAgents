@@ -253,7 +253,26 @@ async fn intake_rejects_invalid_model_output_before_any_task_or_answer() {
     ];
     let mut failures = Vec::new();
     for (name, reply) in cases {
-        let (provider, requests, mock) = spawn_mock_llm(vec![reply]).await;
+        let repairs_once = matches!(
+            name,
+            "invalid"
+                | "mixed"
+                | "missing kind"
+                | "missing directive"
+                | "pseudo tool"
+                | "unknown task"
+                | "empty question"
+                | "bare question"
+                | "missing brief"
+                | "missing options"
+        );
+        let expected_calls = if repairs_once { 2 } else { 1 };
+        let replies = if repairs_once {
+            vec![reply.clone(), reply]
+        } else {
+            vec![reply]
+        };
+        let (provider, requests, mock) = spawn_mock_llm(replies).await;
         let (base, rt, dir, server) = spawn_live_test_server(&provider).await;
         let agent = "local:explicit";
         if name == "dispatch" {
@@ -280,7 +299,7 @@ async fn intake_rejects_invalid_model_output_before_any_task_or_answer() {
                 && !body.to_string().contains("PRIVATE_UPSTREAM")
                 && !body.to_string().contains(dir.to_str().unwrap()),
         };
-        if !ok || requests.lock().unwrap().len() != 1 {
+        if !ok || requests.lock().unwrap().len() != expected_calls {
             failures.push((name, status, body["decision"]["kind"].clone(), tasks.len(), history.len()));
         }
         server.abort();

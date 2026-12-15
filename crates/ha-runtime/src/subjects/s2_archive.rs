@@ -5,26 +5,26 @@
 //! `S2_BUG_TRANSITION`, `S2_BUG_DISPATCH`) before single-point persistence to `bugs.jsonl`.
 
 use crate::{CreateTrustLevel, KernelRuntime};
-use ha_operators::chip::TypedChip;
 use ha_operators::fsm::bug_fsm_op::{
     is_bug_op_enabled, is_task_eligible_for_bug_delivery_evidence, BugDispatchReuseAction, BugOp,
 };
 use ha_operators::fsm::{format_agent_error, AgentErrorCode};
 use ha_operators::review_op::AcceptanceConsumer;
 use ha_operators::subjects::s2_archive::{
-    run_bug_dispatch_with_plan, run_bug_transition_with_plan, BugCreateRequest,
-    BugDispatchRequest, BugTransitionRequest, S2_BUG_CREATE,
+    run_bug_dispatch_with_plan, run_bug_transition_with_plan, s2_bug_create, BugCreateRequest,
+    BugDispatchRequest, BugTransitionRequest,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     default_explicit_agent_for_project, BugKind, BugRecord, BugStatus, KernelError, TaskStage,
     TaskStatus, DEFAULT_GLOBAL_PROJECT_ID,
 };
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-/// Adjudicates a Bug/Feature create via `S2_BUG_CREATE` and persists `bug.created` under `alloc.lock`.
+/// Adjudicates a Bug/Feature create via `s2_bug_create` and persists `bug.created` under `alloc.lock`.
 #[allow(clippy::too_many_arguments)]
 pub fn create_bug_via_chip(
     rt: &KernelRuntime,
@@ -44,7 +44,7 @@ pub fn create_bug_via_chip(
         .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
     let project_exists =
         ha_types::is_global_project(candidate_pid) || rt.project_exists(candidate_pid);
-    let admitted = S2_BUG_CREATE
+    let admitted = s2_bug_create()
         .run(
             &(),
             BugCreateRequest {

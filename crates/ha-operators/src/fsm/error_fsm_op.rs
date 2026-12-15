@@ -10,7 +10,7 @@
 
 use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
-use ha_types::{ConsoleAgentRole, SubagentRole};
+use ha_types::ConsoleAgentRole;
 use crate::table_rows::{ordered, select};
 use serde::{Deserialize, Serialize};
 

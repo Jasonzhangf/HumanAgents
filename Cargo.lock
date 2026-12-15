@@ -27,6 +27,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "appsdk-chip-compiler"
+version = "0.1.0"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c78e563a9585b92b9e939cf144fdfd437fb9449d#c78e563a9585b92b9e939cf144fdfd437fb9449d"
+dependencies = [
+ "pipeline_runtime",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "appsdk-table-engine"
 version = "0.1.0"
 source = "git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902#ae45194cbfd7a55b6878e9078e9730a4e0630902"
@@ -443,6 +453,7 @@ dependencies = [
 name = "ha-operators"
 version = "0.1.0"
 dependencies = [
+ "appsdk-chip-compiler",
  "appsdk-table-engine",
  "chrono",
  "futures-util",
@@ -451,6 +462,7 @@ dependencies = [
  "ha-store",
  "ha-table-binding",
  "ha-types",
+ "pipeline_runtime",
  "regex",
  "reqwest",
  "serde",
@@ -471,6 +483,7 @@ dependencies = [
  "ha-store",
  "ha-table-binding",
  "ha-types",
+ "pipeline_runtime",
  "reqwest",
  "rustls",
  "serde",
@@ -876,6 +889,16 @@ name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+
+[[package]]
+name = "pipeline_runtime"
+version = "0.4.0"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c78e563a9585b92b9e939cf144fdfd437fb9449d#c78e563a9585b92b9e939cf144fdfd437fb9449d"
+dependencies = [
+ "appsdk-table-engine",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "potential_utf"

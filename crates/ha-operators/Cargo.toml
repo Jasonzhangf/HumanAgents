@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 appsdk-table-engine.workspace = true
+pipeline_runtime.workspace = true
+appsdk-chip-compiler.workspace = true
 ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
 ha-code-intel = { path = "../ha-code-intel" }

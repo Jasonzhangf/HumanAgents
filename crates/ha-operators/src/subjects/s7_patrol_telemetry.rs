@@ -12,7 +12,8 @@
 //! `clamp_silence_secs`, `compute_fingerprint`, `parse_severity`). Zero IO, zero wall-clock/RNG
 //! side effects.
 
-use crate::chip::{Chain2, ChipEffect, ChipStepMeta, Composite, TypedChip};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::fsm::{
     evaluate_patrol_event_transition, evaluate_patrol_trigger, PatrolEventState, PatrolStateView,
     PatrolTriggerDecision,
@@ -116,103 +117,88 @@ const WATCHDOG_SWEEP_PHASE_POLICY_TABLE: &[WatchdogSweepPolicyRule] = &[
     },
 ];
 
-/// Step 1 (`S7_WATCHDOG_SWEEP`): validates non-empty sweep identity and optional project scope.
-pub struct ValidateWatchdogSweepScope;
-
-impl TypedChip<(), WatchdogSweepRequest, ValidatedWatchdogSweepScope, String>
-    for ValidateWatchdogSweepScope
-{
-    fn run(
-        &self,
-        _: &(),
-        req: WatchdogSweepRequest,
-    ) -> Result<ValidatedWatchdogSweepScope, String> {
-        let project = ProjectScopeId::parse_optional(req.project_id.as_deref());
-        let sweep = PatrolSweepRef::new(&req.sweep_id, project)?;
-        Ok(ValidatedWatchdogSweepScope {
-            sweep,
-            include_ticket_holders: req.include_ticket_holders,
-            persist_on_changes: req.persist_on_changes,
-        })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ValidateWatchdogSweepScope",
-            "watchdog_sweep_request",
-            "validated_watchdog_sweep_scope",
-            ChipEffect::Pure,
-        )]
-    }
+/// Step 1 (`s7_watchdog_sweep`): validates non-empty sweep identity and optional project scope.
+fn validate_watchdog_sweep_scope(
+    _: &(),
+    req: WatchdogSweepRequest,
+) -> Result<ValidatedWatchdogSweepScope, String> {
+    let project = ProjectScopeId::parse_optional(req.project_id.as_deref());
+    let sweep = PatrolSweepRef::new(&req.sweep_id, project)?;
+    Ok(ValidatedWatchdogSweepScope {
+        sweep,
+        include_ticket_holders: req.include_ticket_holders,
+        persist_on_changes: req.persist_on_changes,
+    })
 }
 
-/// Step 2 (`S7_WATCHDOG_SWEEP`): selects the ordered 5-phase anomaly sweep plan via
+/// Step 2 (`s7_watchdog_sweep`): selects the ordered 5-phase anomaly sweep plan via
 /// `WATCHDOG_SWEEP_PHASE_POLICY_TABLE` (`appsdk_table_engine::find_rule`).
-pub struct PlanAnomalySweepPhases;
+fn plan_anomaly_sweep_phases(
+    _: &(),
+    validated: ValidatedWatchdogSweepScope,
+) -> Result<AdmittedWatchdogSweep, String> {
+    let has_project_scope = validated.sweep.project().is_some();
+    let rule = appsdk_table_engine::find_rule(WATCHDOG_SWEEP_PHASE_POLICY_TABLE, |r| {
+        r.has_project_scope == has_project_scope
+            && r.include_ticket_holders == validated.include_ticket_holders
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "WATCHDOG_SWEEP_PHASE_POLICY_TABLE missing rule".to_string())?;
 
-impl TypedChip<(), ValidatedWatchdogSweepScope, AdmittedWatchdogSweep, String>
-    for PlanAnomalySweepPhases
-{
-    fn run(
-        &self,
-        _: &(),
-        validated: ValidatedWatchdogSweepScope,
-    ) -> Result<AdmittedWatchdogSweep, String> {
-        let has_project_scope = validated.sweep.project().is_some();
-        let rule = appsdk_table_engine::find_rule(WATCHDOG_SWEEP_PHASE_POLICY_TABLE, |r| {
-            r.has_project_scope == has_project_scope
-                && r.include_ticket_holders == validated.include_ticket_holders
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "WATCHDOG_SWEEP_PHASE_POLICY_TABLE missing rule".to_string())?;
-
-        let mut phases = Vec::with_capacity(7);
-        if rule.reconcile_global_ledgers {
-            phases.push(WatchdogSweepPhase::ReconcileGlobalLedgers);
-        }
-        if rule.sweep_orphans {
-            phases.push(WatchdogSweepPhase::SweepMissingLivePoolOrphans);
-        }
-        if rule.alert_abnormal_children {
-            phases.push(WatchdogSweepPhase::AlertAbnormalChildrenImmediate);
-        }
-        if rule.wake_settled_child_waves {
-            phases.push(WatchdogSweepPhase::WakeSettledChildWaves);
-        }
-        if rule.wake_ready_for_review_owners {
-            phases.push(WatchdogSweepPhase::WakeReadyForReviewOwners);
-        }
-        if rule.sweep_unattended_ticket_holders {
-            phases.push(WatchdogSweepPhase::SweepUnattendedTicketHolders);
-        }
-        phases.push(WatchdogSweepPhase::PersistAndFinalizeSweep);
-
-        let phase_plan = WatchdogSweepPhasePlan::new(phases, validated.persist_on_changes)?;
-        Ok(AdmittedWatchdogSweep {
-            sweep: validated.sweep,
-            phase_plan,
-            include_ticket_holders: validated.include_ticket_holders,
-        })
+    let mut phases = Vec::with_capacity(7);
+    if rule.reconcile_global_ledgers {
+        phases.push(WatchdogSweepPhase::ReconcileGlobalLedgers);
     }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "PlanAnomalySweepPhases",
-            "validated_watchdog_sweep_scope",
-            "admitted_watchdog_sweep",
-            ChipEffect::Pure,
-        )]
+    if rule.sweep_orphans {
+        phases.push(WatchdogSweepPhase::SweepMissingLivePoolOrphans);
     }
+    if rule.alert_abnormal_children {
+        phases.push(WatchdogSweepPhase::AlertAbnormalChildrenImmediate);
+    }
+    if rule.wake_settled_child_waves {
+        phases.push(WatchdogSweepPhase::WakeSettledChildWaves);
+    }
+    if rule.wake_ready_for_review_owners {
+        phases.push(WatchdogSweepPhase::WakeReadyForReviewOwners);
+    }
+    if rule.sweep_unattended_ticket_holders {
+        phases.push(WatchdogSweepPhase::SweepUnattendedTicketHolders);
+    }
+    phases.push(WatchdogSweepPhase::PersistAndFinalizeSweep);
+
+    let phase_plan = WatchdogSweepPhasePlan::new(phases, validated.persist_on_changes)?;
+    Ok(AdmittedWatchdogSweep {
+        sweep: validated.sweep,
+        phase_plan,
+        include_ticket_holders: validated.include_ticket_holders,
+    })
 }
-
-pub type S7WatchdogSweepChip =
-    Composite<Chain2<ValidateWatchdogSweepScope, PlanAnomalySweepPhases, ValidatedWatchdogSweepScope>>;
 
 /// Single authoritative S7 watchdog 5-phase sweep planner chip.
-pub static S7_WATCHDOG_SWEEP: S7WatchdogSweepChip = Composite::new(
-    "S7WatchdogSweep",
-    Chain2::new(ValidateWatchdogSweepScope, PlanAnomalySweepPhases),
-);
+#[compile_chips(typed)]
+pub fn s7_watchdog_sweep() -> impl CompositeChip<(), WatchdogSweepRequest, AdmittedWatchdogSweep> {
+    StaticChain::bind_chips(
+        "S7WatchdogSweep",
+        "watchdog_sweep_request",
+        "admitted_watchdog_sweep",
+        [
+            Chip::new(
+                "ValidateWatchdogSweepScope",
+                "watchdog_sweep_request",
+                "validated_watchdog_sweep_scope",
+                Effect::Pure,
+                validate_watchdog_sweep_scope,
+            ),
+            Chip::new(
+                "PlanAnomalySweepPhases",
+                "validated_watchdog_sweep_scope",
+                "admitted_watchdog_sweep",
+                Effect::Pure,
+                plan_anomaly_sweep_phases,
+            ),
+        ],
+    )
+}
 
 // ---------------------------------------------------------------------------
 // 2. S7PatrolIngestChip:
@@ -307,198 +293,183 @@ const PATROL_INGEST_DISPOSITION_TABLE: &[PatrolIngestDispositionRule] = &[
     },
 ];
 
-/// Step 1 (`S7_PATROL_INGEST`): validates source registration, `X-Patrol-Token`, and normalizes
+/// Step 1 (`s7_patrol_ingest`): validates source registration, `X-Patrol-Token`, and normalizes
 /// incoming event fields (`dedup_key`, `status`, `severity`, `summary`, `fingerprint`).
-pub struct ValidatePatrolEventInput;
-
-impl TypedChip<(), PatrolEventIngestRequest, ValidatedPatrolEventInput, String>
-    for ValidatePatrolEventInput
-{
-    fn run(
-        &self,
-        _: &(),
-        req: PatrolEventIngestRequest,
-    ) -> Result<ValidatedPatrolEventInput, String> {
-        let sid = req.payload.source_id.trim();
-        if sid.is_empty() {
-            return Err("sourceId 不能为空".to_string());
+fn validate_patrol_event_input(
+    _: &(),
+    req: PatrolEventIngestRequest,
+) -> Result<ValidatedPatrolEventInput, String> {
+    let sid = req.payload.source_id.trim();
+    if sid.is_empty() {
+        return Err("sourceId 不能为空".to_string());
+    }
+    let Some(source) = req.source else {
+        return Err(format!(
+            "未注册的外部巡检源：{sid}（必须由外部配置预先登记）"
+        ));
+    };
+    if source.source_id.trim() != sid {
+        return Err(format!("外部巡检源标识不匹配：{sid}"));
+    }
+    if source.enabled {
+        let provided = req.provided_token.as_deref().map(str::trim).unwrap_or("");
+        if provided.is_empty() || provided != source.token {
+            return Err(format!("外部巡检源鉴权失败（X-Patrol-Token 无效）：{sid}"));
         }
-        let Some(source) = req.source else {
-            return Err(format!(
-                "未注册的外部巡检源：{sid}（必须由外部配置预先登记）"
-            ));
-        };
-        if source.source_id.trim() != sid {
-            return Err(format!("外部巡检源标识不匹配：{sid}"));
-        }
-        if source.enabled {
-            let provided = req.provided_token.as_deref().map(str::trim).unwrap_or("");
-            if provided.is_empty() || provided != source.token {
-                return Err(format!("外部巡检源鉴权失败（X-Patrol-Token 无效）：{sid}"));
-            }
-        }
-
-        let project = ProjectScopeId::parse_optional(Some(source.project_id.as_str()));
-        let sweep = PatrolSweepRef::new(sid, project)?;
-        let dedup_key = normalize_patrol_dedup_key(req.payload.dedup_key.as_deref());
-        let pool_key = normalize_patrol_pool_key(sid, Some(&dedup_key));
-        let incoming_state = PatrolEventState::from_incoming(req.payload.status.as_deref());
-        let severity = parse_severity(req.payload.severity.as_deref());
-        let summary = req
-            .payload
-            .summary
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .chars()
-            .take(1200)
-            .collect::<String>();
-        let fingerprint = compute_fingerprint(
-            incoming_state.as_str(),
-            severity,
-            &summary,
-            req.payload.fingerprint.as_deref(),
-        );
-
-        Ok(ValidatedPatrolEventInput {
-            sweep,
-            source_id: sid.to_string(),
-            source_enabled: source.enabled,
-            source_silence_secs: source.silence_secs,
-            dedup_key,
-            pool_key,
-            incoming_state,
-            severity,
-            summary,
-            fingerprint,
-            metrics: req.payload.metrics,
-            existing_event: req.existing_event,
-            silenced_until_epoch: req.silenced_until_epoch,
-            now_epoch: req.now_epoch,
-        })
     }
 
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ValidatePatrolEventInput",
-            "patrol_event_ingest_request",
-            "validated_patrol_event_input",
-            ChipEffect::Pure,
-        )]
-    }
+    let project = ProjectScopeId::parse_optional(Some(source.project_id.as_str()));
+    let sweep = PatrolSweepRef::new(sid, project)?;
+    let dedup_key = normalize_patrol_dedup_key(req.payload.dedup_key.as_deref());
+    let pool_key = normalize_patrol_pool_key(sid, Some(&dedup_key));
+    let incoming_state = PatrolEventState::from_incoming(req.payload.status.as_deref());
+    let severity = parse_severity(req.payload.severity.as_deref());
+    let summary = req
+        .payload
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .chars()
+        .take(1200)
+        .collect::<String>();
+    let fingerprint = compute_fingerprint(
+        incoming_state.as_str(),
+        severity,
+        &summary,
+        req.payload.fingerprint.as_deref(),
+    );
+
+    Ok(ValidatedPatrolEventInput {
+        sweep,
+        source_id: sid.to_string(),
+        source_enabled: source.enabled,
+        source_silence_secs: source.silence_secs,
+        dedup_key,
+        pool_key,
+        incoming_state,
+        severity,
+        summary,
+        fingerprint,
+        metrics: req.payload.metrics,
+        existing_event: req.existing_event,
+        silenced_until_epoch: req.silenced_until_epoch,
+        now_epoch: req.now_epoch,
+    })
 }
 
-/// Step 2 (`S7_PATROL_INGEST`): evaluates `PatrolEventState` FSM transition, fingerprint diff,
+/// Step 2 (`s7_patrol_ingest`): evaluates `PatrolEventState` FSM transition, fingerprint diff,
 /// and persisted silence window via `evaluate_patrol_trigger` + `PATROL_INGEST_DISPOSITION_TABLE`.
-pub struct AdjudicatePatrolSilenceAndDiff;
+fn adjudicate_patrol_silence_and_diff(
+    _: &(),
+    validated: ValidatedPatrolEventInput,
+) -> Result<AdmittedPatrolEvent, String> {
+    let (next_state, diff_detected) = match validated.existing_event.as_ref() {
+        Some(existing) => {
+            let prev_state = PatrolEventState::parse_persisted(&existing.status);
+            let next_state =
+                evaluate_patrol_event_transition(prev_state, validated.incoming_state.to_op())
+                    .unwrap_or(validated.incoming_state);
+            let next_status_str = next_state.as_str();
+            let diff = existing.fingerprint != validated.fingerprint
+                || existing.status != next_status_str;
+            (next_state, diff)
+        }
+        None => (validated.incoming_state, true),
+    };
+    let status = next_state.as_str();
+    let is_recovery_ok = next_state == PatrolEventState::Ok;
 
-impl TypedChip<(), ValidatedPatrolEventInput, AdmittedPatrolEvent, String>
-    for AdjudicatePatrolSilenceAndDiff
-{
-    fn run(
-        &self,
-        _: &(),
-        validated: ValidatedPatrolEventInput,
-    ) -> Result<AdmittedPatrolEvent, String> {
-        let (next_state, diff_detected) = match validated.existing_event.as_ref() {
-            Some(existing) => {
-                let prev_state = PatrolEventState::parse_persisted(&existing.status);
-                let next_state =
-                    evaluate_patrol_event_transition(prev_state, validated.incoming_state.to_op())
-                        .unwrap_or(validated.incoming_state);
-                let next_status_str = next_state.as_str();
-                let diff = existing.fingerprint != validated.fingerprint
-                    || existing.status != next_status_str;
-                (next_state, diff)
+    let lock_secs = clamp_silence_secs(validated.source_silence_secs) as i64;
+    let trigger = evaluate_patrol_trigger(
+        &PatrolStateView {
+            enabled: validated.source_enabled,
+            silenced_until_epoch: validated.silenced_until_epoch,
+        },
+        validated.now_epoch,
+        diff_detected,
+        lock_secs,
+    );
+    let (trigger_kind, remaining_silence_secs) = match trigger {
+        PatrolTriggerDecision::SkipDisabled => (PatrolTriggerKind::Disabled, 0),
+        PatrolTriggerDecision::SkipNoNewEvents => (
+            PatrolTriggerKind::NoNewEvents,
+            validated
+                .silenced_until_epoch
+                .map(|u| (u - validated.now_epoch).max(0))
+                .unwrap_or(0),
+        ),
+        PatrolTriggerDecision::SkipSilenced { remaining_secs } => {
+            (PatrolTriggerKind::Silenced, remaining_secs.max(0))
+        }
+        PatrolTriggerDecision::Wake { .. } => (PatrolTriggerKind::Wake, 0),
+    };
+
+    let m_opt = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
+    let rule = appsdk_table_engine::find_rule(PATROL_INGEST_DISPOSITION_TABLE, |r| {
+        r.trigger == trigger_kind && m_opt(r.is_recovery_ok, is_recovery_ok)
+    })
+    .map_err(str::to_string)?
+    .ok_or_else(|| "PATROL_INGEST_DISPOSITION_TABLE missing rule".to_string())?;
+
+    let decision = match rule.disposition {
+        PatrolIngestDisposition::SkipDisabled => PatrolIngestDecision::SkipDisabled,
+        PatrolIngestDisposition::MergeUnchanged => PatrolIngestDecision::MergeUnchanged,
+        PatrolIngestDisposition::QueueRecoveryOk => PatrolIngestDecision::QueueRecoveryOk,
+        PatrolIngestDisposition::QueueChangedSilenced => {
+            PatrolIngestDecision::QueueChangedSilenced {
+                retry_after_secs: remaining_silence_secs,
             }
-            None => (validated.incoming_state, true),
-        };
-        let status = next_state.as_str();
-        let is_recovery_ok = next_state == PatrolEventState::Ok;
+        }
+        PatrolIngestDisposition::QueueChangedReady => PatrolIngestDecision::QueueChangedReady,
+    };
 
-        let lock_secs = clamp_silence_secs(validated.source_silence_secs) as i64;
-        let trigger = evaluate_patrol_trigger(
-            &PatrolStateView {
-                enabled: validated.source_enabled,
-                silenced_until_epoch: validated.silenced_until_epoch,
-            },
-            validated.now_epoch,
-            diff_detected,
-            lock_secs,
-        );
-        let (trigger_kind, remaining_silence_secs) = match trigger {
-            PatrolTriggerDecision::SkipDisabled => (PatrolTriggerKind::Disabled, 0),
-            PatrolTriggerDecision::SkipNoNewEvents => (
-                PatrolTriggerKind::NoNewEvents,
-                validated
-                    .silenced_until_epoch
-                    .map(|u| (u - validated.now_epoch).max(0))
-                    .unwrap_or(0),
-            ),
-            PatrolTriggerDecision::SkipSilenced { remaining_secs } => {
-                (PatrolTriggerKind::Silenced, remaining_secs.max(0))
-            }
-            PatrolTriggerDecision::Wake { .. } => (PatrolTriggerKind::Wake, 0),
-        };
-
-        let m_opt = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-        let rule = appsdk_table_engine::find_rule(PATROL_INGEST_DISPOSITION_TABLE, |r| {
-            r.trigger == trigger_kind && m_opt(r.is_recovery_ok, is_recovery_ok)
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "PATROL_INGEST_DISPOSITION_TABLE missing rule".to_string())?;
-
-        let decision = match rule.disposition {
-            PatrolIngestDisposition::SkipDisabled => PatrolIngestDecision::SkipDisabled,
-            PatrolIngestDisposition::MergeUnchanged => PatrolIngestDecision::MergeUnchanged,
-            PatrolIngestDisposition::QueueRecoveryOk => PatrolIngestDecision::QueueRecoveryOk,
-            PatrolIngestDisposition::QueueChangedSilenced => {
-                PatrolIngestDecision::QueueChangedSilenced {
-                    retry_after_secs: remaining_silence_secs,
-                }
-            }
-            PatrolIngestDisposition::QueueChangedReady => PatrolIngestDecision::QueueChangedReady,
-        };
-
-        AdmittedPatrolEvent::new(
-            validated.sweep,
-            &validated.pool_key,
-            &validated.source_id,
-            &validated.dedup_key,
-            status,
-            validated.severity,
-            validated.summary,
-            &validated.fingerprint,
-            validated.metrics,
-            validated.now_epoch,
-            remaining_silence_secs,
-            decision,
-        )
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "AdjudicatePatrolSilenceAndDiff",
-            "validated_patrol_event_input",
-            "admitted_patrol_event",
-            ChipEffect::Pure,
-        )]
-    }
+    AdmittedPatrolEvent::new(
+        validated.sweep,
+        &validated.pool_key,
+        &validated.source_id,
+        &validated.dedup_key,
+        status,
+        validated.severity,
+        validated.summary,
+        &validated.fingerprint,
+        validated.metrics,
+        validated.now_epoch,
+        remaining_silence_secs,
+        decision,
+    )
 }
-
-pub type S7PatrolIngestChip =
-    Composite<Chain2<ValidatePatrolEventInput, AdjudicatePatrolSilenceAndDiff, ValidatedPatrolEventInput>>;
 
 /// Single authoritative S7 external patrol event ingestion & silence/diff gate chip.
-pub static S7_PATROL_INGEST: S7PatrolIngestChip = Composite::new(
-    "S7PatrolIngest",
-    Chain2::new(ValidatePatrolEventInput, AdjudicatePatrolSilenceAndDiff),
-);
+#[compile_chips(typed)]
+pub fn s7_patrol_ingest() -> impl CompositeChip<(), PatrolEventIngestRequest, AdmittedPatrolEvent> {
+    StaticChain::bind_chips(
+        "S7PatrolIngest",
+        "patrol_event_ingest_request",
+        "admitted_patrol_event",
+        [
+            Chip::new(
+                "ValidatePatrolEventInput",
+                "patrol_event_ingest_request",
+                "validated_patrol_event_input",
+                Effect::Pure,
+                validate_patrol_event_input,
+            ),
+            Chip::new(
+                "AdjudicatePatrolSilenceAndDiff",
+                "validated_patrol_event_input",
+                "admitted_patrol_event",
+                Effect::Pure,
+                adjudicate_patrol_silence_and_diff,
+            ),
+        ],
+    )
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chip::{verify_port_wiring, CompositeChip};
+    use pipeline_runtime::ontology::CompositeChip;
 
     fn sample_source(enabled: bool) -> PatrolSourceConfig {
         PatrolSourceConfig {
@@ -529,21 +500,31 @@ mod tests {
 
     #[test]
     fn inspect_and_port_wiring_match_for_all_s7_chips() {
-        let sweep_steps = S7_WATCHDOG_SWEEP.inspect();
+        let sweep = s7_watchdog_sweep();
+        let sweep_insp = sweep.inspect();
         assert_eq!(
-            sweep_steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            sweep_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             ["ValidateWatchdogSweepScope", "PlanAnomalySweepPhases"]
         );
-        verify_port_wiring(&sweep_steps).unwrap();
-        assert_eq!(S7_WATCHDOG_SWEEP.name(), "S7WatchdogSweep");
+        pipeline_runtime::graph_topology(&sweep_insp.graph).unwrap();
+        assert_eq!(sweep_insp.graph.id, "S7WatchdogSweep");
 
-        let ingest_steps = S7_PATROL_INGEST.inspect();
+        let ingest = s7_patrol_ingest();
+        let ingest_insp = ingest.inspect();
         assert_eq!(
-            ingest_steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            ingest_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             ["ValidatePatrolEventInput", "AdjudicatePatrolSilenceAndDiff"]
         );
-        verify_port_wiring(&ingest_steps).unwrap();
-        assert_eq!(S7_PATROL_INGEST.name(), "S7PatrolIngest");
+        pipeline_runtime::graph_topology(&ingest_insp.graph).unwrap();
+        assert_eq!(ingest_insp.graph.id, "S7PatrolIngest");
     }
 
     #[test]
@@ -564,22 +545,22 @@ mod tests {
             assert_eq!(edge["arc_id"], nodes[idx + 1]["inputs"][0]);
         }
 
-        let sweep_steps = S7_WATCHDOG_SWEEP.inspect();
-        for (node, step) in nodes[0..2].iter().zip(&sweep_steps) {
-            assert_eq!(node["inputs"][0], step.input_port, "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output_port, "node {}", node["id"]);
+        let sweep_insp = s7_watchdog_sweep().inspect();
+        for (node, step) in nodes[0..2].iter().zip(&sweep_insp.graph.nodes) {
+            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
+            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
         }
 
-        let ingest_steps = S7_PATROL_INGEST.inspect();
-        for (node, step) in nodes[3..5].iter().zip(&ingest_steps) {
-            assert_eq!(node["inputs"][0], step.input_port, "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output_port, "node {}", node["id"]);
+        let ingest_insp = s7_patrol_ingest().inspect();
+        for (node, step) in nodes[3..5].iter().zip(&ingest_insp.graph.nodes) {
+            assert_eq!(node["inputs"][0], step.inputs[0], "node {}", node["id"]);
+            assert_eq!(node["output"]["id"], step.output.id, "node {}", node["id"]);
         }
     }
 
     #[test]
     fn watchdog_sweep_validates_scope_and_plans_exact_phase_order() {
-        let err = S7_WATCHDOG_SWEEP
+        let err = s7_watchdog_sweep()
             .run(
                 &(),
                 WatchdogSweepRequest {
@@ -592,7 +573,7 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("sweepId"), "{err}");
 
-        let full = S7_WATCHDOG_SWEEP
+        let full = s7_watchdog_sweep()
             .run(&(), WatchdogSweepRequest::default())
             .unwrap();
         assert_eq!(
@@ -608,7 +589,7 @@ mod tests {
             ]
         );
 
-        let scoped_no_tickets = S7_WATCHDOG_SWEEP
+        let scoped_no_tickets = s7_watchdog_sweep()
             .run(
                 &(),
                 WatchdogSweepRequest {
@@ -630,7 +611,7 @@ mod tests {
 
     #[test]
     fn patrol_ingest_rejects_unregistered_or_bad_token_and_skips_disabled_source() {
-        let missing_sid = S7_PATROL_INGEST
+        let missing_sid = s7_patrol_ingest()
             .run(
                 &(),
                 PatrolEventIngestRequest {
@@ -653,7 +634,7 @@ mod tests {
             .unwrap_err();
         assert!(missing_sid.contains("sourceId"), "{missing_sid}");
 
-        let unregistered = S7_PATROL_INGEST
+        let unregistered = s7_patrol_ingest()
             .run(
                 &(),
                 PatrolEventIngestRequest {
@@ -668,7 +649,7 @@ mod tests {
             .unwrap_err();
         assert!(unregistered.contains("未注册"), "{unregistered}");
 
-        let bad_token = S7_PATROL_INGEST
+        let bad_token = s7_patrol_ingest()
             .run(
                 &(),
                 PatrolEventIngestRequest {
@@ -683,7 +664,7 @@ mod tests {
             .unwrap_err();
         assert!(bad_token.contains("鉴权失败"), "{bad_token}");
 
-        let disabled = S7_PATROL_INGEST
+        let disabled = s7_patrol_ingest()
             .run(
                 &(),
                 PatrolEventIngestRequest {
@@ -703,7 +684,7 @@ mod tests {
 
     #[test]
     fn patrol_ingest_adjudicates_diff_silence_and_recovery_ok() {
-        let ready = S7_PATROL_INGEST
+        let ready = s7_patrol_ingest()
             .run(
                 &(),
                 PatrolEventIngestRequest {
@@ -740,7 +721,7 @@ mod tests {
         };
 
         // Identical snapshot merges without marking changed or pending
-        let unchanged = S7_PATROL_INGEST
+        let unchanged = s7_patrol_ingest()
             .run(
                 &(),
                 PatrolEventIngestRequest {
@@ -759,7 +740,7 @@ mod tests {
         assert_eq!(unchanged.retry_after_secs, 3_400);
 
         // Changed alert while silenced queues with retry_after_secs
-        let silenced = S7_PATROL_INGEST
+        let silenced = s7_patrol_ingest()
             .run(
                 &(),
                 PatrolEventIngestRequest {
@@ -783,7 +764,7 @@ mod tests {
         assert_eq!(silenced.retry_after_secs, 3_400);
 
         // Recovery ("resolved" -> "ok") queues as QueueRecoveryOk even inside silence
-        let recovery = S7_PATROL_INGEST
+        let recovery = s7_patrol_ingest()
             .run(
                 &(),
                 PatrolEventIngestRequest {

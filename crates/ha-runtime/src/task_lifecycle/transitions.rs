@@ -301,6 +301,7 @@ impl KernelRuntime {
         Ok(Some(entry))
     }
 
+    #[cfg(test)]
     pub(crate) fn wake_task_with_input(
         self: &Arc<Self>,
         task_id: &str,

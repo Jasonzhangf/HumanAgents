@@ -25,7 +25,7 @@ use ha_operators::dag_sched_op::summarize_dag_state;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{
-    default_explicit_agent_for_project, default_implicit_agent_for_project, BugKind, BugStatus,
+    default_explicit_agent_for_project, default_implicit_agent_for_project, BugKind,
     CompressedCheckpoint, DispatchPurpose, DispatchPurposeKind, SubagentRole, TaskCategory,
     TaskKind, TaskStage, TaskStatus, ToolCall, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };

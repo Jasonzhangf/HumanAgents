@@ -5,15 +5,15 @@
 //! single-owner `task_lifecycle` helpers without bypassing storage invariants.
 
 use crate::{CreateTrustLevel, KernelRuntime, ProjectedTask};
-use ha_operators::chip::TypedChip;
 use ha_operators::subjects::s4_execution::{
-    BoundTicketFacts, TaskCreateAdmissionRequest, TaskMutationRequest, TaskWakeupRequest,
-    S4_TASK_CREATE_ADMISSION, S4_TASK_MUTATION, S4_TASK_WAKEUP,
+    s4_task_create_admission, s4_task_mutation, s4_task_wakeup, BoundTicketFacts,
+    TaskCreateAdmissionRequest, TaskMutationRequest, TaskWakeupRequest,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     KernelError, SubagentRole, TaskCreateTrust, TaskMutationMode, TaskStage, TaskStatus,
 };
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -67,7 +67,9 @@ pub fn create_task_via_chip(
 
     let admitted = {
         let st = rt.read_state();
-        S4_TASK_CREATE_ADMISSION.run(&st.tasks, req)?
+        s4_task_create_admission()
+            .run(&st.tasks, req)
+            .map_err(KernelError::Invalid)??
     };
 
     rt.persist_admitted_task_create(input, &admitted)
@@ -95,7 +97,7 @@ pub fn wake_task_via_chip(
         _ => false,
     };
 
-    let admitted = S4_TASK_WAKEUP
+    let admitted = s4_task_wakeup()
         .run(
             &(),
             TaskWakeupRequest {
@@ -148,7 +150,7 @@ pub async fn mutate_task_via_chip(
         })
     });
 
-    let admitted = S4_TASK_MUTATION.run(
+    let admitted = s4_task_mutation().run(
         &(),
         TaskMutationRequest {
             target_task_id: target_task_id.to_string(),

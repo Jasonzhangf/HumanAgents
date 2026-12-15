@@ -68,6 +68,7 @@ use KernelToolHandler::{Async, Sync};
 #[derive(Clone, Copy)]
 struct KernelToolRouteRow {
     pub tool: &'static str,
+    #[allow(dead_code)]
     pub guard: &'static str,
     pub handler: KernelToolHandler,
 }

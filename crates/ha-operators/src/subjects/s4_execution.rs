@@ -11,7 +11,6 @@
 //!
 //! All steps are 100% IO-free; persistence and scheduling execute in `ha-runtime`.
 
-use crate::chip::{Chain2, Chain3, ChipEffect, ChipStepMeta, Composite, TypedChip};
 use crate::dag_sched_op::validate_task_wait_graph_admission;
 use crate::fsm::dispatch_policy_op::resolve_collab_delivery_event_id;
 use crate::fsm::task_fsm_op::task_waits_for_approval;
@@ -24,6 +23,7 @@ use crate::fsm::{
     TaskTicketReuseFacts,
 };
 use crate::task_ops::TaskCreateInput;
+use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     default_explicit_agent_for_project, is_design_agent_key, parse_canonical_agent_key,
     project_id_from_agent_key, AdmittedTaskCreate, AdmittedTaskMutation, AdmittedTaskWakeup,
@@ -32,6 +32,7 @@ use ha_types::{
     TaskSnapshot, TaskStage, TaskStatus, TaskWakeupRoute, TicketStatus, DEFAULT_CEO_AGENT_KEY,
     DEFAULT_GLOBAL_PROJECT_ID,
 };
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
@@ -114,59 +115,44 @@ fn assert_external_target_field(field: &str, raw_target: &str) -> Result<(), Ker
     Ok(())
 }
 
-/// Step 1 of `S4_TASK_CREATE_ADMISSION`: enforces `CreateTrustLevel::External` role boundaries.
-pub struct ValidateInboundTrust;
-
-impl TypedChip<HashMap<String, TaskSnapshot>, TaskCreateAdmissionRequest, ValidatedTaskCreateTrust, KernelError>
-    for ValidateInboundTrust
-{
-    fn run(
-        &self,
-        _: &HashMap<String, TaskSnapshot>,
-        req: TaskCreateAdmissionRequest,
-    ) -> Result<ValidatedTaskCreateTrust, KernelError> {
-        if req.trust == TaskCreateTrust::External {
-            for (field, raw_target) in [
-                ("agent_key", req.input.agent_key.as_deref()),
-                ("initial_owner", req.input.initial_owner.as_deref()),
-            ] {
-                if let Some(raw) = raw_target {
-                    assert_external_target_field(field, raw)?;
+/// Step 1 of `s4_task_create_admission`: enforces `CreateTrustLevel::External` role boundaries.
+fn validate_inbound_trust(
+    _: &HashMap<String, TaskSnapshot>,
+    req: TaskCreateAdmissionRequest,
+) -> Result<Result<ValidatedTaskCreateTrust, KernelError>, String> {
+    if req.trust == TaskCreateTrust::External {
+        for (field, raw_target) in [
+            ("agent_key", req.input.agent_key.as_deref()),
+            ("initial_owner", req.input.initial_owner.as_deref()),
+        ] {
+            if let Some(raw) = raw_target {
+                if let Err(err) = assert_external_target_field(field, raw) {
+                    return Ok(Err(err));
                 }
             }
         }
-        Ok(ValidatedTaskCreateTrust {
-            input: req.input,
-            auto_dispatch: req.auto_dispatch,
-            wait_graph_prevalidated: req.wait_graph_prevalidated,
-            fallback_task_id: req.fallback_task_id,
-            reviewer_parent_snapshot: req.reviewer_parent_snapshot,
-            bound_ticket: req.bound_ticket,
-        })
     }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ValidateInboundTrust",
-            "task_create_request",
-            "validated_task_create_trust",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(Ok(ValidatedTaskCreateTrust {
+        input: req.input,
+        auto_dispatch: req.auto_dispatch,
+        wait_graph_prevalidated: req.wait_graph_prevalidated,
+        fallback_task_id: req.fallback_task_id,
+        reviewer_parent_snapshot: req.reviewer_parent_snapshot,
+        bound_ticket: req.bound_ticket,
+    }))
 }
 
-/// Step 2 of `S4_TASK_CREATE_ADMISSION`: captures Reviewer delivery version, assigns candidate
+/// Step 2 of `s4_task_create_admission`: captures Reviewer delivery version, assigns candidate
 /// `taskId`, expands bare `:role` keys, validates Ticket/Task kind coupling, and enforces write scope.
-pub struct NormalizeTaskIdentityAndLineage;
-
-impl TypedChip<HashMap<String, TaskSnapshot>, ValidatedTaskCreateTrust, NormalizedTaskCreate, KernelError>
-    for NormalizeTaskIdentityAndLineage
-{
-    fn run(
-        &self,
-        _: &HashMap<String, TaskSnapshot>,
-        mut validated: ValidatedTaskCreateTrust,
-    ) -> Result<NormalizedTaskCreate, KernelError> {
+fn normalize_task_identity_and_lineage(
+    _: &HashMap<String, TaskSnapshot>,
+    validated_res: Result<ValidatedTaskCreateTrust, KernelError>,
+) -> Result<Result<NormalizedTaskCreate, KernelError>, String> {
+    let mut validated = match validated_res {
+        Ok(v) => v,
+        Err(err) => return Ok(Err(err)),
+    };
+    Ok((|| -> Result<NormalizedTaskCreate, KernelError> {
         let inp = &mut validated.input;
         if inp.subagent_role == Some(SubagentRole::Reviewer) {
             if let Some(parent_id) = inp.parent_task_id.as_deref() {
@@ -282,30 +268,20 @@ impl TypedChip<HashMap<String, TaskSnapshot>, ValidatedTaskCreateTrust, Normaliz
             bound_ticket: validated.bound_ticket,
             worktree_path,
         })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "NormalizeTaskIdentityAndLineage",
-            "validated_task_create_trust",
-            "normalized_task_create",
-            ChipEffect::Pure,
-        )]
-    }
+    })())
 }
 
-/// Step 3 of `S4_TASK_CREATE_ADMISSION`: adjudicates unified Wait-For graph cycles, closed-parent
+/// Step 3 of `s4_task_create_admission`: adjudicates unified Wait-For graph cycles, closed-parent
 /// lineage rejection, and session reuse vs replay vs fresh creation.
-pub struct AdjudicateWaitGraphAdmission;
-
-impl TypedChip<HashMap<String, TaskSnapshot>, NormalizedTaskCreate, AdmittedTaskCreate, KernelError>
-    for AdjudicateWaitGraphAdmission
-{
-    fn run(
-        &self,
-        existing_tasks: &HashMap<String, TaskSnapshot>,
-        normalized: NormalizedTaskCreate,
-    ) -> Result<AdmittedTaskCreate, KernelError> {
+fn adjudicate_wait_graph_admission(
+    existing_tasks: &HashMap<String, TaskSnapshot>,
+    normalized_res: Result<NormalizedTaskCreate, KernelError>,
+) -> Result<Result<AdmittedTaskCreate, KernelError>, String> {
+    let normalized = match normalized_res {
+        Ok(v) => v,
+        Err(err) => return Ok(Err(err)),
+    };
+    Ok((|| -> Result<AdmittedTaskCreate, KernelError> {
         let inp = &normalized.input;
         if !normalized.wait_graph_prevalidated {
             if let Err(msg) = validate_task_wait_graph_admission(
@@ -361,16 +337,7 @@ impl TypedChip<HashMap<String, TaskSnapshot>, NormalizedTaskCreate, AdmittedTask
             worktree_path: normalized.worktree_path,
             auto_dispatch: normalized.auto_dispatch,
         })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "AdjudicateWaitGraphAdmission",
-            "normalized_task_create",
-            "admitted_task_create",
-            ChipEffect::Pure,
-        )]
-    }
+    })())
 }
 
 fn resolve_task_create_route(
@@ -571,25 +538,42 @@ fn resolve_task_create_route(
     Ok(TaskCreateRoute::CreateNew)
 }
 
-pub type S4TaskCreateAdmissionChip = Composite<
-    Chain3<
-        ValidateInboundTrust,
-        NormalizeTaskIdentityAndLineage,
-        AdjudicateWaitGraphAdmission,
-        ValidatedTaskCreateTrust,
-        NormalizedTaskCreate,
-    >,
->;
-
-/// Single authoritative S4 Task create admission chip.
-pub static S4_TASK_CREATE_ADMISSION: S4TaskCreateAdmissionChip = Composite::new(
-    "S4TaskCreateAdmission",
-    Chain3::new(
-        ValidateInboundTrust,
-        NormalizeTaskIdentityAndLineage,
-        AdjudicateWaitGraphAdmission,
-    ),
-);
+/// Compile-time wired S4 Task create admission chip (`S4TaskCreateAdmission`).
+#[compile_chips(typed)]
+pub fn s4_task_create_admission() -> impl CompositeChip<
+    HashMap<String, TaskSnapshot>,
+    TaskCreateAdmissionRequest,
+    Result<AdmittedTaskCreate, KernelError>,
+> {
+    StaticChain::bind_chips(
+        "S4TaskCreateAdmission",
+        "task_create_request",
+        "admitted_task_create",
+        [
+            Chip::new(
+                "ValidateInboundTrust",
+                "task_create_request",
+                "validated_task_create_trust",
+                Effect::Pure,
+                validate_inbound_trust,
+            ),
+            Chip::new(
+                "NormalizeTaskIdentityAndLineage",
+                "validated_task_create_trust",
+                "normalized_task_create",
+                Effect::Pure,
+                normalize_task_identity_and_lineage,
+            ),
+            Chip::new(
+                "AdjudicateWaitGraphAdmission",
+                "normalized_task_create",
+                "admitted_task_create",
+                Effect::Pure,
+                adjudicate_wait_graph_admission,
+            ),
+        ],
+    )
+}
 
 // ---------------------------------------------------------------------------
 // 2. S4_TASK_WAKEUP
@@ -622,110 +606,104 @@ pub struct WakeupIdempotencyChecked {
     pub delivery_event_id: Option<String>,
 }
 
-/// Step 1 of `S4_TASK_WAKEUP`: validates input source policy and detects duplicate delivery events.
-pub struct CheckWakeupIdempotency;
+/// Step 1 of `s4_task_wakeup`: validates input source policy and detects duplicate delivery events.
+fn check_wakeup_idempotency(_: &(), req: TaskWakeupRequest) -> Result<WakeupIdempotencyChecked, String> {
+    let spec = classify_task_input_source(
+        Some(req.source.as_str()),
+        req.source == "steer",
+        req.source == "answer",
+    )
+    .map_err(|e| e.to_string())?;
+    let clean_ev = req
+        .delivery_event_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let is_duplicate = clean_ev.as_deref().is_some_and(|ev_id| {
+        req.already_persisted_in_input
+            || req
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == ev_id))
+    });
+    Ok(WakeupIdempotencyChecked {
+        task_id: req.task_id,
+        snapshot: req.snapshot,
+        is_active: req.is_active,
+        is_duplicate,
+        source: spec.source,
+        reopen_reason: req.reopen_reason,
+        progress_note: req.progress_note,
+        delivery_event_id: clean_ev,
+    })
+}
 
-impl TypedChip<(), TaskWakeupRequest, WakeupIdempotencyChecked, String> for CheckWakeupIdempotency {
-    fn run(&self, _: &(), req: TaskWakeupRequest) -> Result<WakeupIdempotencyChecked, String> {
-        let spec = classify_task_input_source(
-            Some(req.source.as_str()),
-            req.source == "steer",
-            req.source == "answer",
+/// Step 2 of `s4_task_wakeup`: evaluates Task FSM eligibility and chooses wakeup route.
+fn plan_task_wakeup_route(
+    _: &(),
+    checked: WakeupIdempotencyChecked,
+) -> Result<AdmittedTaskWakeup, String> {
+    let task_ref = checked.snapshot.as_ref().and_then(|snap| {
+        TaskExecutionRef::new(
+            &checked.task_id,
+            ProjectScopeId::parse_optional(snap.project_id.as_deref()),
         )
-        .map_err(|e| e.to_string())?;
-        let clean_ev = req
-            .delivery_event_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        let is_duplicate = clean_ev.as_deref().is_some_and(|ev_id| {
-            req.already_persisted_in_input
-                || req
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == ev_id))
-        });
-        Ok(WakeupIdempotencyChecked {
-            task_id: req.task_id,
-            snapshot: req.snapshot,
-            is_active: req.is_active,
-            is_duplicate,
-            source: spec.source,
-            reopen_reason: req.reopen_reason,
-            progress_note: req.progress_note,
-            delivery_event_id: clean_ev,
-        })
-    }
+        .ok()
+    });
 
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "CheckWakeupIdempotency",
-            "task_wakeup_request",
-            "wakeup_idempotency_checked",
-            ChipEffect::Pure,
-        )]
-    }
-}
-
-/// Step 2 of `S4_TASK_WAKEUP`: evaluates Task FSM eligibility and chooses wakeup route.
-pub struct PlanTaskWakeupRoute;
-
-impl TypedChip<(), WakeupIdempotencyChecked, AdmittedTaskWakeup, String> for PlanTaskWakeupRoute {
-    fn run(&self, _: &(), checked: WakeupIdempotencyChecked) -> Result<AdmittedTaskWakeup, String> {
-        let task_ref = checked.snapshot.as_ref().and_then(|snap| {
-            TaskExecutionRef::new(
-                &checked.task_id,
-                ProjectScopeId::parse_optional(snap.project_id.as_deref()),
-            )
-            .ok()
-        });
-
-        let route = if checked.is_duplicate {
+    let route = if checked.is_duplicate {
+        TaskWakeupRoute::SkipDuplicate
+    } else if let Some(ref snap) = checked.snapshot {
+        if snap.archived || snap.stage == Some(TaskStage::Closed) {
             TaskWakeupRoute::SkipDuplicate
-        } else if let Some(ref snap) = checked.snapshot {
-            if snap.archived || snap.stage == Some(TaskStage::Closed) {
-                TaskWakeupRoute::SkipDuplicate
-            } else if snap.status.is_terminal() {
-                evaluate_task_transition(snap, TaskOp::Reopen, &TaskOpContext::default())?;
-                TaskWakeupRoute::ReopenAndEnqueue
-            } else if checked.is_active {
-                TaskWakeupRoute::DeferWhileActive
-            } else {
-                TaskWakeupRoute::EnqueueDirectly
-            }
+        } else if snap.status.is_terminal() {
+            evaluate_task_transition(snap, TaskOp::Reopen, &TaskOpContext::default())?;
+            TaskWakeupRoute::ReopenAndEnqueue
+        } else if checked.is_active {
+            TaskWakeupRoute::DeferWhileActive
         } else {
-            TaskWakeupRoute::SkipDuplicate
-        };
+            TaskWakeupRoute::EnqueueDirectly
+        }
+    } else {
+        TaskWakeupRoute::SkipDuplicate
+    };
 
-        Ok(AdmittedTaskWakeup {
-            task: task_ref,
-            route,
-            source: checked.source,
-            delivery_event_id: checked.delivery_event_id,
-            reopen_reason: checked.reopen_reason,
-            progress_note: checked.progress_note,
-        })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "PlanTaskWakeupRoute",
-            "wakeup_idempotency_checked",
-            "admitted_task_wakeup",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(AdmittedTaskWakeup {
+        task: task_ref,
+        route,
+        source: checked.source,
+        delivery_event_id: checked.delivery_event_id,
+        reopen_reason: checked.reopen_reason,
+        progress_note: checked.progress_note,
+    })
 }
 
-pub type S4TaskWakeupChip =
-    Composite<Chain2<CheckWakeupIdempotency, PlanTaskWakeupRoute, WakeupIdempotencyChecked>>;
-
-/// Single authoritative S4 Task wakeup routing chip.
-pub static S4_TASK_WAKEUP: S4TaskWakeupChip = Composite::new(
-    "S4TaskWakeup",
-    Chain2::new(CheckWakeupIdempotency, PlanTaskWakeupRoute),
-);
+/// Compile-time wired S4 Task wakeup routing chip (`S4TaskWakeup`).
+#[compile_chips(typed)]
+pub fn s4_task_wakeup() -> impl CompositeChip<(), TaskWakeupRequest, AdmittedTaskWakeup> {
+    StaticChain::bind_chips(
+        "S4TaskWakeup",
+        "task_wakeup_request",
+        "admitted_task_wakeup",
+        [
+            Chip::new(
+                "CheckWakeupIdempotency",
+                "task_wakeup_request",
+                "wakeup_idempotency_checked",
+                Effect::Pure,
+                check_wakeup_idempotency,
+            ),
+            Chip::new(
+                "PlanTaskWakeupRoute",
+                "wakeup_idempotency_checked",
+                "admitted_task_wakeup",
+                Effect::Pure,
+                plan_task_wakeup_route,
+            ),
+        ],
+    )
+}
 
 // ---------------------------------------------------------------------------
 // 3. S4_TASK_MUTATION
@@ -764,194 +742,177 @@ pub struct ValidatedTaskMutationTarget {
     pub existing_queued_followup_id: Option<String>,
 }
 
-/// Step 1 of `S4_TASK_MUTATION`: validates target task existence and aligns directive with origin anchor.
-pub struct ValidateTaskMutationTarget;
+/// Step 1 of `s4_task_mutation`: validates target task existence and aligns directive with origin anchor.
+fn validate_task_mutation_target(
+    _: &(),
+    req: TaskMutationRequest,
+) -> Result<ValidatedTaskMutationTarget, String> {
+    let Some(snap) = req.target_snapshot else {
+        return Err(format_agent_error(
+            AgentErrorCode::ResourceNotFound,
+            &format!("unknown task: {}", req.target_task_id),
+        ));
+    };
+    let task = TaskExecutionRef::new(
+        &snap.task_id,
+        ProjectScopeId::parse_optional(snap.project_id.as_deref()),
+    )?;
+    let aligned_directive = req.directive.as_deref().map(|d| {
+        if d.contains("[原始需求锚点 · Origin Anchor") {
+            d.to_string()
+        } else if let Some(anchor) = req.origin_anchor.as_deref() {
+            format!(
+                "{anchor}\n【目标更新对齐校验】本次目标更新必须严格对齐上方「原始需求锚点」，不得偏离或擅自膨胀原始用户需求/Ticket 边界。\n\n---\n{d}"
+            )
+        } else {
+            d.to_string()
+        }
+    });
+    let delivery_mode = req
+        .delivery_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
 
-impl TypedChip<(), TaskMutationRequest, ValidatedTaskMutationTarget, String>
-    for ValidateTaskMutationTarget
-{
-    fn run(
-        &self,
-        _: &(),
-        req: TaskMutationRequest,
-    ) -> Result<ValidatedTaskMutationTarget, String> {
-        let Some(snap) = req.target_snapshot else {
-            return Err(format_agent_error(
-                AgentErrorCode::ResourceNotFound,
-                &format!("unknown task: {}", req.target_task_id),
-            ));
-        };
-        let task = TaskExecutionRef::new(
-            &snap.task_id,
-            ProjectScopeId::parse_optional(snap.project_id.as_deref()),
-        )?;
-        let aligned_directive = req.directive.as_deref().map(|d| {
-            if d.contains("[原始需求锚点 · Origin Anchor") {
-                d.to_string()
-            } else if let Some(anchor) = req.origin_anchor.as_deref() {
-                format!(
-                    "{anchor}\n【目标更新对齐校验】本次目标更新必须严格对齐上方「原始需求锚点」，不得偏离或擅自膨胀原始用户需求/Ticket 边界。\n\n---\n{d}"
-                )
-            } else {
-                d.to_string()
-            }
-        });
-        let delivery_mode = req
-            .delivery_mode
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase);
-
-        Ok(ValidatedTaskMutationTarget {
-            task,
-            target_snapshot: snap,
-            caller_task_id: req.caller_task_id,
-            caller_agent_key: req.caller_agent_key,
-            title: req.title,
-            progress_note: req.progress_note,
-            raw_directive: req.directive,
-            aligned_directive,
-            stage: req.stage,
-            delivery_mode,
-            existing_queued_followup_id: req.existing_queued_followup_id,
-        })
-    }
-
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "ValidateTaskMutationTarget",
-            "task_mutation_request",
-            "validated_task_mutation_target",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(ValidatedTaskMutationTarget {
+        task,
+        target_snapshot: snap,
+        caller_task_id: req.caller_task_id,
+        caller_agent_key: req.caller_agent_key,
+        title: req.title,
+        progress_note: req.progress_note,
+        raw_directive: req.directive,
+        aligned_directive,
+        stage: req.stage,
+        delivery_mode,
+        existing_queued_followup_id: req.existing_queued_followup_id,
+    })
 }
 
-/// Step 2 of `S4_TASK_MUTATION`: plans running cross-task `queue`/`steer` delivery vs in-place
+/// Step 2 of `s4_task_mutation`: plans running cross-task `queue`/`steer` delivery vs in-place
 /// patch and validates stage updates via `evaluate_task_stage_update`.
-pub struct PlanRunningDeliveryOrPatch;
-
-impl TypedChip<(), ValidatedTaskMutationTarget, AdmittedTaskMutation, String>
-    for PlanRunningDeliveryOrPatch
-{
-    fn run(
-        &self,
-        _: &(),
-        validated: ValidatedTaskMutationTarget,
-    ) -> Result<AdmittedTaskMutation, String> {
-        let snap = &validated.target_snapshot;
-        let is_currently_running = matches!(snap.status, TaskStatus::Running | TaskStatus::Waiting);
-        if is_currently_running && snap.task_id != validated.caller_task_id {
-            if let Some(ref dir_text) = validated.aligned_directive {
-                if validated.delivery_mode.as_deref() == Some("queue") {
-                    let raw_for_title = validated.raw_directive.as_deref().unwrap_or(dir_text);
-                    let followup_title = validated
-                        .title
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| {
-                            let clean_line = raw_for_title
-                                .lines()
-                                .map(str::trim)
-                                .find(|l| !l.is_empty() && !l.starts_with("[原始需求锚点"))
-                                .unwrap_or(raw_for_title);
-                            format!(
-                                "后续排队：{}",
-                                clean_line.chars().take(48).collect::<String>()
-                            )
-                        });
-                    return Ok(AdmittedTaskMutation {
-                        task: validated.task,
-                        mode: TaskMutationMode::QueueFollowup,
-                        aligned_directive: validated.aligned_directive,
-                        title: validated.title,
-                        progress_note: validated.progress_note,
-                        followup_title: Some(followup_title),
-                        dedupe_followup_task_id: validated.existing_queued_followup_id,
-                        patch_stage: None,
-                        unarchive_before_patch: false,
-                        reopen_before_patch: false,
-                        edited_in_queue: false,
+fn plan_running_delivery_or_patch(
+    _: &(),
+    validated: ValidatedTaskMutationTarget,
+) -> Result<AdmittedTaskMutation, String> {
+    let snap = &validated.target_snapshot;
+    let is_currently_running = matches!(snap.status, TaskStatus::Running | TaskStatus::Waiting);
+    if is_currently_running && snap.task_id != validated.caller_task_id {
+        if let Some(ref dir_text) = validated.aligned_directive {
+            if validated.delivery_mode.as_deref() == Some("queue") {
+                let raw_for_title = validated.raw_directive.as_deref().unwrap_or(dir_text);
+                let followup_title = validated
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        let clean_line = raw_for_title
+                            .lines()
+                            .map(str::trim)
+                            .find(|l| !l.is_empty() && !l.starts_with("[原始需求锚点"))
+                            .unwrap_or(raw_for_title);
+                        format!(
+                            "后续排队：{}",
+                            clean_line.chars().take(48).collect::<String>()
+                        )
                     });
-                }
                 return Ok(AdmittedTaskMutation {
                     task: validated.task,
-                    mode: TaskMutationMode::SteerActive,
+                    mode: TaskMutationMode::QueueFollowup,
                     aligned_directive: validated.aligned_directive,
                     title: validated.title,
                     progress_note: validated.progress_note,
-                    followup_title: None,
-                    dedupe_followup_task_id: None,
+                    followup_title: Some(followup_title),
+                    dedupe_followup_task_id: validated.existing_queued_followup_id,
                     patch_stage: None,
                     unarchive_before_patch: false,
                     reopen_before_patch: false,
                     edited_in_queue: false,
                 });
             }
+            return Ok(AdmittedTaskMutation {
+                task: validated.task,
+                mode: TaskMutationMode::SteerActive,
+                aligned_directive: validated.aligned_directive,
+                title: validated.title,
+                progress_note: validated.progress_note,
+                followup_title: None,
+                dedupe_followup_task_id: None,
+                patch_stage: None,
+                unarchive_before_patch: false,
+                reopen_before_patch: false,
+                edited_in_queue: false,
+            });
         }
+    }
 
-        let edited_in_queue = matches!(snap.status, TaskStatus::Queued | TaskStatus::Created);
-        let mut patch_stage = None;
-        let mut unarchive_before_patch = false;
-        let mut reopen_before_patch = false;
-        if let Some(ref raw_stage) = validated.stage {
-            let is_manager =
-                lookup_role_policy_for_key(&validated.caller_agent_key, None, false)
-                    .can_force_reopen_or_resume;
-            match evaluate_task_stage_update(snap, raw_stage) {
-                Ok(Some(stage_str)) => patch_stage = Some(stage_str),
-                Ok(None) => {}
-                Err(_) if is_manager => {
-                    unarchive_before_patch = snap.archived;
-                    reopen_before_patch = true;
-                    patch_stage = Some(raw_stage.to_ascii_lowercase());
-                }
-                Err(msg) => return Err(msg),
+    let edited_in_queue = matches!(snap.status, TaskStatus::Queued | TaskStatus::Created);
+    let mut patch_stage = None;
+    let mut unarchive_before_patch = false;
+    let mut reopen_before_patch = false;
+    if let Some(ref raw_stage) = validated.stage {
+        let is_manager =
+            lookup_role_policy_for_key(&validated.caller_agent_key, None, false)
+                .can_force_reopen_or_resume;
+        match evaluate_task_stage_update(snap, raw_stage) {
+            Ok(Some(stage_str)) => patch_stage = Some(stage_str),
+            Ok(None) => {}
+            Err(_) if is_manager => {
+                unarchive_before_patch = snap.archived;
+                reopen_before_patch = true;
+                patch_stage = Some(raw_stage.to_ascii_lowercase());
             }
+            Err(msg) => return Err(msg),
         }
-
-        Ok(AdmittedTaskMutation {
-            task: validated.task,
-            mode: TaskMutationMode::PatchInPlace,
-            aligned_directive: validated.aligned_directive,
-            title: validated.title,
-            progress_note: validated.progress_note,
-            followup_title: None,
-            dedupe_followup_task_id: None,
-            patch_stage,
-            unarchive_before_patch,
-            reopen_before_patch,
-            edited_in_queue,
-        })
     }
 
-    fn steps(&self) -> Vec<ChipStepMeta> {
-        vec![ChipStepMeta::new(
-            "PlanRunningDeliveryOrPatch",
-            "validated_task_mutation_target",
-            "admitted_task_mutation",
-            ChipEffect::Pure,
-        )]
-    }
+    Ok(AdmittedTaskMutation {
+        task: validated.task,
+        mode: TaskMutationMode::PatchInPlace,
+        aligned_directive: validated.aligned_directive,
+        title: validated.title,
+        progress_note: validated.progress_note,
+        followup_title: None,
+        dedupe_followup_task_id: None,
+        patch_stage,
+        unarchive_before_patch,
+        reopen_before_patch,
+        edited_in_queue,
+    })
 }
 
-pub type S4TaskMutationChip = Composite<
-    Chain2<ValidateTaskMutationTarget, PlanRunningDeliveryOrPatch, ValidatedTaskMutationTarget>,
->;
-
-/// Single authoritative S4 Task mutation planning chip.
-pub static S4_TASK_MUTATION: S4TaskMutationChip = Composite::new(
-    "S4TaskMutation",
-    Chain2::new(ValidateTaskMutationTarget, PlanRunningDeliveryOrPatch),
-);
+/// Compile-time wired S4 Task mutation planning chip (`S4TaskMutation`).
+#[compile_chips(typed)]
+pub fn s4_task_mutation() -> impl CompositeChip<(), TaskMutationRequest, AdmittedTaskMutation> {
+    StaticChain::bind_chips(
+        "S4TaskMutation",
+        "task_mutation_request",
+        "admitted_task_mutation",
+        [
+            Chip::new(
+                "ValidateTaskMutationTarget",
+                "task_mutation_request",
+                "validated_task_mutation_target",
+                Effect::Pure,
+                validate_task_mutation_target,
+            ),
+            Chip::new(
+                "PlanRunningDeliveryOrPatch",
+                "validated_task_mutation_target",
+                "admitted_task_mutation",
+                Effect::Pure,
+                plan_running_delivery_or_patch,
+            ),
+        ],
+    )
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chip::{verify_port_wiring, CompositeChip};
     use serde_json::json;
 
     fn snap(task_id: &str, status: TaskStatus, stage: Option<TaskStage>) -> TaskSnapshot {
@@ -972,33 +933,33 @@ mod tests {
 
     #[test]
     fn inspect_and_port_wiring_match_for_all_s4_chips() {
-        let create_steps = S4_TASK_CREATE_ADMISSION.inspect();
+        let create_insp = s4_task_create_admission().inspect();
         assert_eq!(
-            create_steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            create_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
             [
                 "ValidateInboundTrust",
                 "NormalizeTaskIdentityAndLineage",
                 "AdjudicateWaitGraphAdmission",
             ]
         );
-        verify_port_wiring(&create_steps).unwrap();
-        assert_eq!(S4_TASK_CREATE_ADMISSION.name(), "S4TaskCreateAdmission");
+        pipeline_runtime::graph_topology(&create_insp.graph).unwrap();
+        assert_eq!(create_insp.graph.id, "S4TaskCreateAdmission");
 
-        let wakeup_steps = S4_TASK_WAKEUP.inspect();
+        let wakeup_insp = s4_task_wakeup().inspect();
         assert_eq!(
-            wakeup_steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            wakeup_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
             ["CheckWakeupIdempotency", "PlanTaskWakeupRoute"]
         );
-        verify_port_wiring(&wakeup_steps).unwrap();
-        assert_eq!(S4_TASK_WAKEUP.name(), "S4TaskWakeup");
+        pipeline_runtime::graph_topology(&wakeup_insp.graph).unwrap();
+        assert_eq!(wakeup_insp.graph.id, "S4TaskWakeup");
 
-        let mutate_steps = S4_TASK_MUTATION.inspect();
+        let mutate_insp = s4_task_mutation().inspect();
         assert_eq!(
-            mutate_steps.iter().map(|s| s.name).collect::<Vec<_>>(),
+            mutate_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
             ["ValidateTaskMutationTarget", "PlanRunningDeliveryOrPatch"]
         );
-        verify_port_wiring(&mutate_steps).unwrap();
-        assert_eq!(S4_TASK_MUTATION.name(), "S4TaskMutation");
+        pipeline_runtime::graph_topology(&mutate_insp.graph).unwrap();
+        assert_eq!(mutate_insp.graph.id, "S4TaskMutation");
     }
 
     #[test]
@@ -1019,29 +980,29 @@ mod tests {
             assert_eq!(edge["arc_id"], nodes[idx + 1]["inputs"][0]);
         }
 
-        let create_steps = S4_TASK_CREATE_ADMISSION.inspect();
-        for (node, step) in nodes[0..3].iter().zip(&create_steps) {
-            assert_eq!(node["inputs"][0], step.input_port, "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output_port, "node {}", node["id"]);
+        let create_insp = s4_task_create_admission().inspect();
+        for (node, compiled_node) in nodes[0..3].iter().zip(&create_insp.graph.nodes) {
+            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
+            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
         }
 
-        let wakeup_steps = S4_TASK_WAKEUP.inspect();
-        for (node, step) in nodes[4..6].iter().zip(&wakeup_steps) {
-            assert_eq!(node["inputs"][0], step.input_port, "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output_port, "node {}", node["id"]);
+        let wakeup_insp = s4_task_wakeup().inspect();
+        for (node, compiled_node) in nodes[4..6].iter().zip(&wakeup_insp.graph.nodes) {
+            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
+            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
         }
 
-        let mutate_steps = S4_TASK_MUTATION.inspect();
-        for (node, step) in nodes[7..9].iter().zip(&mutate_steps) {
-            assert_eq!(node["inputs"][0], step.input_port, "node {}", node["id"]);
-            assert_eq!(node["output"]["id"], step.output_port, "node {}", node["id"]);
+        let mutate_insp = s4_task_mutation().inspect();
+        for (node, compiled_node) in nodes[7..9].iter().zip(&mutate_insp.graph.nodes) {
+            assert_eq!(node["inputs"][0], compiled_node.inputs[0], "node {}", node["id"]);
+            assert_eq!(node["output"]["id"], compiled_node.output.id, "node {}", node["id"]);
         }
     }
 
     #[test]
     fn create_admission_chip_enforces_external_trust_normalization_and_wait_graph() {
         let tasks = HashMap::new();
-        let err = S4_TASK_CREATE_ADMISSION
+        let err = s4_task_create_admission()
             .run(
                 &tasks,
                 TaskCreateAdmissionRequest {
@@ -1060,6 +1021,7 @@ mod tests {
                     bound_ticket: None,
                 },
             )
+            .unwrap()
             .unwrap_err();
         assert!(matches!(err, KernelError::InboundRoleForbidden { .. }));
 
@@ -1070,7 +1032,7 @@ mod tests {
         let mut tasks_with_parent = HashMap::new();
         tasks_with_parent.insert(parent.task_id.clone(), parent.clone());
 
-        let admitted = S4_TASK_CREATE_ADMISSION
+        let admitted = s4_task_create_admission()
             .run(
                 &tasks_with_parent,
                 TaskCreateAdmissionRequest {
@@ -1093,6 +1055,7 @@ mod tests {
                     bound_ticket: None,
                 },
             )
+            .unwrap()
             .unwrap();
         assert_eq!(admitted.task.task_id(), "task-rev-1");
         assert_eq!(admitted.agent_key.as_deref(), Some("p1:implicit"));
@@ -1101,7 +1064,7 @@ mod tests {
         assert_eq!(admitted.route, TaskCreateRoute::CreateNew);
 
         // Self-dependency wait-graph cycle is rejected cleanly.
-        let cycle_err = S4_TASK_CREATE_ADMISSION
+        let cycle_err = s4_task_create_admission()
             .run(
                 &tasks_with_parent,
                 TaskCreateAdmissionRequest {
@@ -1120,13 +1083,14 @@ mod tests {
                     bound_ticket: None,
                 },
             )
+            .unwrap()
             .unwrap_err();
         assert!(cycle_err.to_string().contains("等待图"), "{cycle_err}");
     }
 
     #[test]
     fn wakeup_chip_covers_all_four_routes() {
-        let duplicate = S4_TASK_WAKEUP
+        let duplicate = s4_task_wakeup()
             .run(
                 &(),
                 TaskWakeupRequest {
@@ -1143,7 +1107,7 @@ mod tests {
             .unwrap();
         assert_eq!(duplicate.route, TaskWakeupRoute::SkipDuplicate);
 
-        let closed = S4_TASK_WAKEUP
+        let closed = s4_task_wakeup()
             .run(
                 &(),
                 TaskWakeupRequest {
@@ -1160,7 +1124,7 @@ mod tests {
             .unwrap();
         assert_eq!(closed.route, TaskWakeupRoute::SkipDuplicate);
 
-        let reopen = S4_TASK_WAKEUP
+        let reopen = s4_task_wakeup()
             .run(
                 &(),
                 TaskWakeupRequest {
@@ -1177,7 +1141,7 @@ mod tests {
             .unwrap();
         assert_eq!(reopen.route, TaskWakeupRoute::ReopenAndEnqueue);
 
-        let defer = S4_TASK_WAKEUP
+        let defer = s4_task_wakeup()
             .run(
                 &(),
                 TaskWakeupRequest {
@@ -1194,7 +1158,7 @@ mod tests {
             .unwrap();
         assert_eq!(defer.route, TaskWakeupRoute::DeferWhileActive);
 
-        let direct = S4_TASK_WAKEUP
+        let direct = s4_task_wakeup()
             .run(
                 &(),
                 TaskWakeupRequest {
@@ -1215,7 +1179,7 @@ mod tests {
     #[test]
     fn mutation_chip_plans_steer_queue_and_rejects_terminal_revival() {
         let running = snap("t-run", TaskStatus::Running, Some(TaskStage::Executing));
-        let steer = S4_TASK_MUTATION
+        let steer = s4_task_mutation()
             .run(
                 &(),
                 TaskMutationRequest {
@@ -1236,7 +1200,7 @@ mod tests {
         assert_eq!(steer.mode, TaskMutationMode::SteerActive);
         assert!(steer.aligned_directive.unwrap().contains("原始需求锚点"));
 
-        let queued = S4_TASK_MUTATION
+        let queued = s4_task_mutation()
             .run(
                 &(),
                 TaskMutationRequest {
@@ -1259,7 +1223,7 @@ mod tests {
         assert_eq!(queued.followup_title.as_deref(), Some("后续排队：next task"));
 
         let closed = snap("t-closed", TaskStatus::Succeeded, Some(TaskStage::Closed));
-        let revive_err = S4_TASK_MUTATION
+        let revive_err = s4_task_mutation()
             .run(
                 &(),
                 TaskMutationRequest {

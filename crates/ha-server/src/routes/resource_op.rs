@@ -34,6 +34,7 @@ use ResourceOpExec::{Async, SyncCreated, SyncOk, SyncResp};
 
 pub struct ResourceOpRouteRow {
     pub route: &'static str,
+    #[allow(dead_code)]
     pub guard: &'static str,
     pub exec: ResourceOpExec,
 }

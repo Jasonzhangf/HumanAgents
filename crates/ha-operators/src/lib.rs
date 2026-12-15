@@ -6,7 +6,6 @@ pub mod acp_op;
 pub mod browser_bridge_op;
 pub mod bug_op;
 pub mod checkpoint_op;
-pub mod chip;
 pub mod chrome_cdp_op;
 pub mod cluster_op;
 pub mod codec_anthropic;
