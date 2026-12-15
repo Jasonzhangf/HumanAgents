@@ -394,7 +394,7 @@ impl KernelRuntime {
 
     /// Single authoritative Read/Enforce permission resolver backed by `ROLE_SCOPE_AND_TOOL_TABLE`,
     /// `APPROVAL_AUTHORITY_TABLE`, ephemeral `RuntimePolicyTableOverride`, and live `sandbox_mode`.
-    /// Consumed identically by `TOOL_EXEC_GATE_DAG`, `policy.manage(inspect)`,
+    /// Consumed identically by `S5_TOOL_EXEC_GATE`, `policy.manage(inspect)`,
     /// `GET /api/agents/{key}/paths`, and `GET /api/agents/{key}/console`.
     pub fn resolve_effective_permission_view(
         &self,

@@ -159,8 +159,8 @@ impl KernelRuntime {
 
     /// Single-owner table-driven outcome notification driven by `TASK_OUTCOME_NOTIFICATION_TABLE`:
     /// - Manager acceptance, Reviewer receipt, failure, and standalone delegated results wake the
-    ///   current owner via `TASK_WAKEUP_DAG`; successful intermediate results with an automatic
-    ///   successor are consumed by the DAG without starting another Manager reasoning turn.
+    ///   current owner via `S4_TASK_WAKEUP`; successful intermediate results with an automatic
+    ///   successor are consumed by S4 without starting another Manager reasoning turn.
     /// - User-facing Explicit/CEO task stopping on `Succeeded`/`Failed`/`Blocked`/`Stopped`
     ///   guarantees a visible user-facing accounting summary in chat (deduplicated).
     pub(crate) fn dispatch_table_driven_outcome_notification(

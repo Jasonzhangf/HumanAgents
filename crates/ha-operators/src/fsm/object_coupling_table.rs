@@ -665,7 +665,7 @@ impl TaskOutcomeStatusBucket {
 #[serde(rename_all = "snake_case")]
 pub enum TaskOutcomeNotifyAction {
     None,
-    /// Wake the responsible parent or original session via `TASK_WAKEUP_DAG` for a decision,
+    /// Wake the responsible parent or original session via `S4_TASK_WAKEUP` for a decision,
     /// failure, Reviewer receipt, or standalone result that has no automatic successor.
     WakeParentToReport,
     /// Post a visible user-facing accounting summary into the Explicit/CEO chat feed

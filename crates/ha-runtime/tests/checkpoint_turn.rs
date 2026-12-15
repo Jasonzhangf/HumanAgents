@@ -90,7 +90,7 @@ async fn multistep_and_textless_turns_bind_to_start_even_with_different_snapshot
     f.event("model.text", json!({"text":"a"}));
     f.event("task.retry", json!({"attempt":1}));
     f.event("model.text", json!({"text":"b"}));
-    f.tool(&before, "task.close", json!({"summary":"done"}))
+    f.tool(&before, "task.close", json!({"summary":"done","userReply":"done"}))
         .await;
     let first = f.read();
     assert_eq!(first.output, "ab");
@@ -99,7 +99,7 @@ async fn multistep_and_textless_turns_bind_to_start_even_with_different_snapshot
     assert_eq!(first.checkpoints[0].turn_count, 1);
     f.event("task.reopened", json!({}));
     f.event("task.started", json!({}));
-    f.tool(&f.read(), "task.close", json!({"summary":"done"}))
+    f.tool(&f.read(), "task.close", json!({"summary":"done","userReply":"done"}))
         .await;
     let second = f.read();
     assert_eq!(second.turn_count, 2);

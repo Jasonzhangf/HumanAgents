@@ -21,6 +21,7 @@ import {
 } from '../components/task-detail-drawer.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { bindActionTable } from '../operators/dom-action-table.js';
+import { isTaskSucceeded, isTaskTerminal } from '../operators/op-table.js';
 
 // @table:ui object=GraphEdgeStyle kind=graph_edge_style_meta module=ui
 export const GRAPH_EDGE_STYLE_TABLE = Object.freeze({
@@ -406,10 +407,10 @@ function buildFallbackTreesFromGraph(filtered) {
     const leaderInfo = leaderMap.get(rid);
     const deadNodes = tNodes.filter((n) => n.deadProducer === true).length;
     const waitingNodes = tNodes.filter((n) => n.businessStatus === 'waiting_dependency').length;
-    const doneNodes = tNodes.filter((n) => n.businessStatus === 'completed' || n.status === 'succeeded').length;
+    const doneNodes = tNodes.filter((n) => n.businessStatus === 'completed' || isTaskSucceeded(n)).length;
     const isActive = leaderInfo?.isActive !== undefined
       ? Boolean(leaderInfo.isActive)
-      : tNodes.some((n) => !['succeeded', 'failed', 'stopped'].includes(n.status));
+      : tNodes.some((n) => !isTaskTerminal(n));
     const globalStatus = deadNodes > 0
       ? 'critical_blocked'
       : (waitingNodes > 0 ? 'waiting_dependency' : (isActive ? 'executing' : (doneNodes === tNodes.length ? 'completed' : 'stopped')));
@@ -593,7 +594,7 @@ export function renderGraphViewHtml(graphData, opts = {}) {
   const totalNodeCount = Array.isArray(graphData?.nodes) ? graphData.nodes.length : filtered.nodes.length;
 
   const globalSummary = filtered.globalSummary || (() => {
-    const doneNodes = filtered.nodes.filter((n) => n?.businessStatus === 'completed' || n?.status === 'succeeded').length;
+    const doneNodes = filtered.nodes.filter((n) => n?.businessStatus === 'completed' || isTaskSucceeded(n)).length;
     const statusKey = deadProducerNodes.length > 0
       ? 'critical_blocked'
       : (blockedNodes.length > 0 ? 'waiting_dependency' : (activeTrees.length > 0 ? 'executing' : (doneNodes === filtered.nodes.length && filtered.nodes.length > 0 ? 'completed' : 'stopped')));

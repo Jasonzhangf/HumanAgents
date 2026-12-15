@@ -725,7 +725,7 @@ mod sese_sched_recovery_ticket_regression_tests {
     }
 
     /// P0-1: Mid-turn external `task.input` MUST NOT be skipped by `finalize_turn`'s
-    /// `LiveTurnContext.seen_journal_len`, `TASK_WAKEUP_DAG` MUST set `pending_requeue` on active
+    /// `LiveTurnContext.seen_journal_len`, `S4_TASK_WAKEUP` MUST set `pending_requeue` on active
     /// tasks, and `ActiveTaskGuard::drop` MUST atomically `Reopen + Enqueue` a terminal/closed
     /// session when a mid-turn wakeup arrived (while never requeuing a `Waiting`/`Blocked` session).
     #[test]
@@ -771,7 +771,7 @@ mod sese_sched_recovery_ticket_regression_tests {
         assert!(woke);
         assert!(
             rt.read_state().pending_requeue.contains(&tid),
-            "TASK_WAKEUP_DAG must mark pending_requeue when waking an active task"
+            "S4_TASK_WAKEUP must mark pending_requeue when waking an active task"
         );
 
         // Turn 1 emits its own output & closes as succeeded (never having seen the mid-turn input).
