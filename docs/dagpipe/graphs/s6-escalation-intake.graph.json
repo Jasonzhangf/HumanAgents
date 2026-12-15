@@ -1,0 +1,97 @@
+{
+  "id": "s6-escalation-intake",
+  "version": "1",
+  "inputs": [
+    { "id": "escalation_triage_request", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "validate_escalation_transition",
+      "operator": "humanagent-s6-validate-escalation-transition",
+      "operator_version": "1",
+      "inputs": ["escalation_triage_request"],
+      "output": { "id": "validated_escalation_transition", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "resolve_approver_and_options",
+      "operator": "humanagent-s6-resolve-approver-and-options",
+      "operator_version": "1",
+      "inputs": ["validated_escalation_transition"],
+      "output": { "id": "resolved_approver_and_options", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "build_pending_approval_plan",
+      "operator": "humanagent-s6-build-pending-approval-plan",
+      "operator_version": "1",
+      "inputs": ["resolved_approver_and_options"],
+      "output": { "id": "admitted_escalation_triage", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "persist_escalation_and_prepare_inbox",
+      "operator": "humanagent-s6-persist-escalation-and-prepare-inbox",
+      "operator_version": "1",
+      "inputs": ["admitted_escalation_triage"],
+      "output": { "id": "inbox_intake_request", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "validate_inbox_target",
+      "operator": "humanagent-s6-validate-inbox-target",
+      "operator_version": "1",
+      "inputs": ["inbox_intake_request"],
+      "output": { "id": "validated_inbox_target", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "adjudicate_inbox_intake",
+      "operator": "humanagent-s6-adjudicate-inbox-intake",
+      "operator_version": "1",
+      "inputs": ["validated_inbox_target"],
+      "output": { "id": "admitted_inbox_intake", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    {
+      "from": "validate_escalation_transition",
+      "to": "resolve_approver_and_options",
+      "arc_id": "validated_escalation_transition"
+    },
+    {
+      "from": "resolve_approver_and_options",
+      "to": "build_pending_approval_plan",
+      "arc_id": "resolved_approver_and_options"
+    },
+    {
+      "from": "build_pending_approval_plan",
+      "to": "persist_escalation_and_prepare_inbox",
+      "arc_id": "admitted_escalation_triage"
+    },
+    {
+      "from": "persist_escalation_and_prepare_inbox",
+      "to": "validate_inbox_target",
+      "arc_id": "inbox_intake_request"
+    },
+    {
+      "from": "validate_inbox_target",
+      "to": "adjudicate_inbox_intake",
+      "arc_id": "validated_inbox_target"
+    }
+  ],
+  "outputs": ["admitted_inbox_intake"]
+}

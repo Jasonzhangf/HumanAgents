@@ -142,10 +142,10 @@ pub(crate) fn rehydrate_boot_inbox_items(
 use ha_operators::inbox_op::sort_inbox_items;
 
 impl KernelRuntime {
-    /// Single authoritative inbox write entry: persists `agent-inbox.json` BEFORE committing
-    /// in-memory `st.agent_inbox` mutation, deduplicating by `dedupe_key` against active
-    /// (`Queued` | `Claimed`) items and propagating real disk failures (never fabricating
-    /// unpersisted `ibx-err-*` queued items).
+    /// Single authoritative inbox write entry: adjudicates target & dedupe policy through
+    /// `S6_INBOX_INTAKE` (`subjects::s6_escalation_intake`) and persists `agent-inbox.json`
+    /// BEFORE committing in-memory `st.agent_inbox` mutation, propagating real disk failures
+    /// (never fabricating unpersisted `ibx-err-*` queued items).
     pub fn enqueue_inbox_item(
         &self,
         input: InboxEnqueueInput,
@@ -161,44 +161,76 @@ impl KernelRuntime {
 
         let (item, created_new) = {
             let mut st = self.write_state();
+            let existing_active_match = dedupe.as_deref().and_then(|dk| {
+                st.agent_inbox
+                    .iter()
+                    .find(|it| {
+                        it.target_agent_key == target
+                            && it.dedupe_key.as_deref() == Some(dk)
+                            && ha_operators::fsm::is_inbox_active(it.status)
+                    })
+                    .map(|it| {
+                        ha_operators::subjects::s6_escalation_intake::ExistingInboxMatch {
+                            item_id: it.id.clone(),
+                            status: it.status,
+                            priority: it.priority,
+                        }
+                    })
+            });
+            let admitted = crate::subjects::s6_escalation_intake::admit_inbox_intake(
+                &input,
+                existing_active_match,
+            )?;
+
             let mut next_inbox = st.agent_inbox.clone();
-            let (item, created_new) = if let Some(existing) = dedupe.as_deref().and_then(|dk| {
-                next_inbox.iter_mut().find(|it| {
-                    it.target_agent_key == target
-                        && it.dedupe_key.as_deref() == Some(dk)
-                        && ha_operators::fsm::is_inbox_active(it.status)
-                })
-            }) {
-                existing.title = input.title;
-                existing.summary = input.summary;
-                if input.priority.rank() < existing.priority.rank() {
-                    existing.priority = input.priority;
+            let (item, created_new) = match admitted.action {
+                ha_types::InboxIntakeAction::UpdateExistingActive {
+                    existing_id,
+                    upgrade_priority,
+                } => {
+                    let existing = next_inbox
+                        .iter_mut()
+                        .find(|it| it.id == existing_id)
+                        .ok_or_else(|| {
+                            KernelError::Invalid(format!(
+                                "S6_INBOX_INTAKE active match `{existing_id}` disappeared"
+                            ))
+                        })?;
+                    existing.title = admitted.title;
+                    existing.summary = admitted.summary;
+                    if upgrade_priority {
+                        existing.priority = admitted.priority;
+                    }
+                    existing.updated_at = now;
+                    (existing.clone(), false)
                 }
-                existing.updated_at = now;
-                (existing.clone(), false)
-            } else {
-                let id = format!("ibx-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-                let item = AgentInboxItem {
-                    id,
-                    target_agent_key: target.clone(),
-                    project_id: input.project_id,
-                    category: input.category,
-                    priority: input.priority,
-                    title: input.title,
-                    summary: input.summary,
-                    source: input.source,
-                    dedupe_key: dedupe,
-                    ref_task_id: input.ref_task_id,
-                    ref_ticket_id: input.ref_ticket_id,
-                    status: InboxItemStatus::Queued,
-                    claimed_by_task_id: None,
-                    claimed_at: None,
-                    created_at: now.clone(),
-                    updated_at: now,
-                };
-                next_inbox.push(item.clone());
-                Self::trim_terminal_inbox_items(&mut next_inbox);
-                (item, true)
+                ha_types::InboxIntakeAction::CreateNew => {
+                    let id = format!("ibx-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                    let item = AgentInboxItem {
+                        id,
+                        target_agent_key: admitted.target_agent_key,
+                        project_id: admitted
+                            .project
+                            .as_ref()
+                            .map(|p| p.as_str().to_string()),
+                        category: admitted.category,
+                        priority: admitted.priority,
+                        title: admitted.title,
+                        summary: admitted.summary,
+                        source: admitted.source,
+                        dedupe_key: admitted.dedupe_key,
+                        ref_task_id: admitted.ref_task_id,
+                        ref_ticket_id: admitted.ref_ticket_id,
+                        status: InboxItemStatus::Queued,
+                        claimed_by_task_id: None,
+                        claimed_at: None,
+                        created_at: now.clone(),
+                        updated_at: now,
+                    };
+                    next_inbox.push(item.clone());
+                    Self::trim_terminal_inbox_items(&mut next_inbox);
+                    (item, true)
+                }
             };
             try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
             st.agent_inbox = next_inbox;

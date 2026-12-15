@@ -4,6 +4,9 @@
 //! adjudicated result is expected, or mix raw identifier strings across steps.
 //! Identifiers are parsed once at construction; downstream steps trust them.
 
+pub mod s6_escalation_intake;
+pub use s6_escalation_intake::*;
+
 use crate::{BugKind, BugStatus, ConsoleAgentRole, DeliveryOutcome, TicketRecord, TicketStatus};
 
 pub mod s5_turn_verification;

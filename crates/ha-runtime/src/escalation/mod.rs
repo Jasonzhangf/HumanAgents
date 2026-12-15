@@ -6,13 +6,11 @@ use crate::{KernelRuntime, ProjectedTask};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::escalation_op::{
     build_escalation_chain_for_origin, clean_ticket_display_title, extract_ticket_id_from_text,
-    normalize_approval_options,
 };
 use ha_operators::task_ops::task_close_op;
 use ha_types::{
-    default_explicit_agent_for_project, ApprovalKind, ApprovalOutcome,
-    CompressedCheckpoint, ImageAttachment, KernelError, PendingApproval, TaskSnapshot, TaskStatus,
-    DEFAULT_CEO_AGENT_KEY,
+    ApprovalKind, ApprovalOutcome, CompressedCheckpoint, ImageAttachment, KernelError, TaskSnapshot,
+    TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
