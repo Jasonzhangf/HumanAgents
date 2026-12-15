@@ -1477,10 +1477,14 @@ impl KernelRuntime {
         prompt: Option<&ModelMessage>,
         keep: usize,
     ) -> Result<StepBudgetPlan, RetryError> {
-        use ha_operators::context_op::{
-            budget::*,
-            build_live_turn_compaction_instruction,
+        use agent_inference_chips::context::{
+            checkpoint_rotate_chip, step_budget_gate_chip, CheckpointRotateInput, StepBudgetInput,
+            StepBudgetOutcome,
         };
+        use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
+        use ha_operators::inference_bridge::{endpoint_to_chip, message_from_chip, message_to_chip};
+        use pipeline_runtime::ontology::CompositeChip;
+
         let budget = Budget::new_with_threshold(
             self.config.context_window_tokens,
             self.config.compact_threshold_percent,
@@ -1496,100 +1500,129 @@ impl KernelRuntime {
         let base_len = request.messages.len();
         let mut prepared = layout.clone();
         let mut deferred = append_inputs(&mut prepared, &mut request.messages)?;
-        let before = layout.request_tokens(&budget, &request.messages, prompt) + deferred;
-        let live_action = budget.decide(Stage::Live, before);
+        let steps_since_ckpt = layout.steps_since_checkpoint(&request.messages[..base_len]);
+        let chip_prompt = prompt.map(message_to_chip);
+        let chip_resume = layout.resume_message().map(message_to_chip);
+
+        let initial_plan = step_budget_gate_chip()
+            .run(
+                &(),
+                StepBudgetInput {
+                    budget: budget.as_chip_budget(),
+                    messages: request.messages.iter().map(message_to_chip).collect(),
+                    extra_prompt: chip_prompt.clone(),
+                    resume_prompt: chip_resume.clone(),
+                    deferred_tokens: deferred,
+                    already_folded_tokens: None,
+                    steps_since_checkpoint: steps_since_ckpt,
+                    interval_steps: self.config.checkpoint_interval_steps,
+                },
+            )
+            .map_err(|msg| context_error("context.budget", msg))?;
+        let before = initial_plan.estimated_before;
         let mut folded = false;
         let mut through: Option<String> = None;
-        let budget_action = if live_action == Action::Fold {
-            through = layout.fold_history(snap, &mut request.messages).map(str::to_string);
-            folded = true;
-            if deferred > 0 {
-                deferred = append_inputs(&mut prepared, &mut request.messages)?;
+
+        let final_plan = match initial_plan.outcome {
+            StepBudgetOutcome::NeedsFoldThenRecheck => {
+                through = layout
+                    .fold_history(snap, &mut request.messages)
+                    .map(str::to_string);
+                folded = true;
+                if deferred > 0 {
+                    deferred = append_inputs(&mut prepared, &mut request.messages)?;
+                }
+                let after_fold_base = budget.tokens_with_prompt(&request.messages, prompt);
+                let recheck = step_budget_gate_chip()
+                    .run(
+                        &(),
+                        StepBudgetInput {
+                            budget: budget.as_chip_budget(),
+                            messages: request.messages.iter().map(message_to_chip).collect(),
+                            extra_prompt: chip_prompt,
+                            resume_prompt: chip_resume,
+                            deferred_tokens: deferred,
+                            already_folded_tokens: Some(after_fold_base),
+                            steps_since_checkpoint: steps_since_ckpt,
+                            interval_steps: self.config.checkpoint_interval_steps,
+                        },
+                    )
+                    .map_err(|msg| context_error("context.budget", msg))?;
+                if matches!(recheck.outcome, StepBudgetOutcome::Proceed { .. }) {
+                    self.commit_fold(
+                        task_id,
+                        snap,
+                        layout,
+                        &budget,
+                        before,
+                        recheck.effective_tokens,
+                        through.as_deref(),
+                    )?;
+                }
+                recheck
             }
-            let after_fold = layout.request_tokens(&budget, &request.messages, prompt) + deferred;
-            let next_action = budget.decide(Stage::Folded, after_fold);
-            if next_action == Action::Send {
-                self.commit_fold(task_id, snap, layout, &budget, before, after_fold, through.as_deref())?;
-            }
-            next_action
-        } else {
-            live_action
+            _ => initial_plan,
         };
 
-        let rotation_reason = match decide_checkpoint_rotation(
-            budget_action,
-            layout.steps_since_checkpoint(&request.messages[..base_len]),
-            self.config.checkpoint_interval_steps,
-        ) {
-            RotationDecision::NormalStep => {
+        let rotation_reason = match final_plan.outcome {
+            StepBudgetOutcome::Proceed { .. } => {
                 *layout = prepared;
                 return Ok(StepBudgetPlan::Normal { folded });
             }
-            RotationDecision::SummaryCheckpoint(reason) => reason,
-        };
-        let base_tokens = layout.request_tokens(&budget, &request.messages[..layout.frozen_len], prompt) + deferred;
-        let Some(split) = ha_operators::context_op::plan_live_step_split(
-            &request.messages[layout.frozen_len..base_len], keep,
-            rotation_reason, &budget, base_tokens,
-        ) else {
-            if rotation_reason == RotationReason::PeriodicStepInterval {
-                *layout = prepared;
-                return Ok(StepBudgetPlan::Normal { folded });
+            StepBudgetOutcome::RotateCheckpoint(reason) => reason,
+            StepBudgetOutcome::NeedsFoldThenRecheck => {
+                RotationReason::ContextThresholdExceeded
             }
-            return Err(context_error("context.budget", "窗口无法容纳请求，且没有可压缩的旧轮次"));
         };
-        let summary_end = layout.frozen_len + split.summary.len();
-        let retained_steps = split.retained_steps;
-        // Task input positions are typed at dispatch. Do not treat an inbox
-        // title, clock or a reassembled human reply as an execution step.
-        let retained = split.retained.iter().enumerate()
-            .filter(|(i, m)| m.role != MessageRole::User
-                || layout.inbox.directed_positions.contains(&(summary_end + i)))
-            .map(|(_, m)| m.clone()).collect();
-        request.messages.truncate(summary_end);
 
-        // Single main-turn streaming summary step: forbid tool calls, force stream=true,
-        // and only excerpt oversized history if the message list already exceeds 100% hard window.
+        let base_tokens =
+            layout.request_tokens(&budget, &request.messages[..layout.frozen_len], prompt)
+                + deferred;
+        let rot_plan = checkpoint_rotate_chip()
+            .run(
+                &(),
+                CheckpointRotateInput {
+                    messages: request.messages.iter().map(message_to_chip).collect(),
+                    frozen_prefix_len: layout.frozen_len,
+                    live_base_len: base_len,
+                    keep_recent_steps: keep,
+                    reason: rotation_reason,
+                    window_tokens: self.config.context_window_tokens,
+                    threshold_percent: self.config.compact_threshold_percent,
+                    endpoint: endpoint_to_chip(&request.endpoint),
+                    base_tokens_for_split: base_tokens,
+                    directed_positions: layout.inbox.directed_positions.clone(),
+                    compaction_instruction: build_live_turn_compaction_instruction(
+                        &layout.latest_instruction,
+                        &snap.checkpoints,
+                    ),
+                },
+            )
+            .map_err(|msg| context_error("context.budget", msg))?;
+
+        if rot_plan.proceed_as_normal_step {
+            *layout = prepared;
+            return Ok(StepBudgetPlan::Normal { folded });
+        }
+
+        request.messages = rot_plan
+            .summary_messages
+            .iter()
+            .map(message_from_chip)
+            .collect();
         request.stream = true;
         request.tools.clear();
-        let summary_budget = Budget::new_with_threshold(
-            self.config.context_window_tokens,
-            self.config.compact_threshold_percent,
-            &request.endpoint,
-            &[],
-        );
-        let live_end = request.messages.len();
-        request.messages.push(ModelMessage {
-            role: MessageRole::User,
-            content: build_live_turn_compaction_instruction(&layout.latest_instruction, &snap.checkpoints),
-            images: vec![],
-            tool_calls: vec![],
-            tool_call_id: None,
-        });
-        if summary_budget.tokens(&request.messages) > summary_budget.limit {
-            for cap in [8192usize, 4096, 2048, 1024, 512, 256, 128] {
-                if summary_budget.tokens(&request.messages) <= summary_budget.limit {
-                    break;
-                }
-                excerpt_work(&mut request.messages[layout.frozen_len..live_end], cap);
-            }
-            if summary_budget.tokens(&request.messages) > summary_budget.limit {
-                return Err(context_error(
-                    "context.budget",
-                    format!(
-                        "轮内总结请求预计 {} tokens，仍超过硬上限 {}",
-                        summary_budget.tokens(&request.messages),
-                        summary_budget.limit
-                    ),
-                ));
-            }
-        }
+
         Ok(StepBudgetPlan::RotateCheckpoint(PendingCheckpointRotation {
             before,
             through,
             reason: rotation_reason,
-            retained,
-            retained_steps,
+            retained: rot_plan
+                .retained_tail
+                .iter()
+                .map(message_from_chip)
+                .collect(),
+            retained_steps: rot_plan.retained_steps,
         }))
     }
 

@@ -1,0 +1,15 @@
+[package]
+name = "agent-inference-chips"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Domain-agnostic, compile-time-typed Chip pipelines for agent context assembly, model protocol codecs, and turn inference orchestration."
+
+[dependencies]
+appsdk-table-engine.workspace = true
+pipeline_runtime.workspace = true
+appsdk-chip-compiler.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+sha2 = "0.10"

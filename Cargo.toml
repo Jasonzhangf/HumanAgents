@@ -9,6 +9,7 @@ members = [
   "crates/ha-runtime",
   "crates/ha-server",
   "crates/ha-client-core",
+  "crates/agent-inference-chips",
 ]
 
 [workspace.package]
@@ -21,6 +22,7 @@ license = "MIT"
 appsdk-table-engine = { git = "https://github.com/Jasonzhangf/routecodex.git", rev = "ae45194cbfd7a55b6878e9078e9730a4e0630902" }
 pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c78e563a9585b92b9e939cf144fdfd437fb9449d" }
 appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c78e563a9585b92b9e939cf144fdfd437fb9449d" }
+agent-inference-chips = { path = "crates/agent-inference-chips" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

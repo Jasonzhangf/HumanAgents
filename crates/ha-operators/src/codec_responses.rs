@@ -1,7 +1,9 @@
-use ha_types::{MessageRole, ModelEvent, ModelRequest, ProviderProtocol};
+use agent_inference_chips::protocol::{encode_responses_request_chip, ModelRequestEncodeInput};
+use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
+use pipeline_runtime::ontology::CompositeChip;
 use reqwest::Client;
 use crate::table_rows::{ordered, select};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::time::Duration;
 
 pub(crate) struct TurnState {
@@ -14,28 +16,9 @@ pub(crate) struct TurnState {
 }
 
 #[cfg(test)]
+pub(crate) use crate::tool_wire_op::build_wire_tool_name_map;
+#[cfg(test)]
 pub(crate) use crate::tool_wire_op::decode_wire_tool_name;
-pub(crate) use crate::tool_wire_op::{build_wire_tool_name_map, encode_codex_tool_name};
-
-#[derive(Clone, Copy)]
-enum ResponsesBasePath {
-    Keep,
-    Versioned,
-    Api,
-}
-
-const RESPONSES_BASE_PATH: &[(fn(&str) -> bool, ResponsesBasePath)] = &[
-    (|base| base.ends_with("/responses"), ResponsesBasePath::Keep),
-    (|base| base.ends_with("/v1"), ResponsesBasePath::Versioned),
-    (|_| true, ResponsesBasePath::Api),
-];
-
-const RESPONSE_ROLE_NAMES: &[(MessageRole, &'static str)] = &[
-    (MessageRole::System, "developer"),
-    (MessageRole::User, "user"),
-    (MessageRole::Assistant, "assistant"),
-    (MessageRole::Tool, "user"),
-];
 
 const RESPONSE_FINISH_REASON: &[(bool, &'static str)] =
     &[(true, "completed"), (false, "tool_calls")];
@@ -52,180 +35,42 @@ pub(crate) async fn invoke(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
-    // Trust-boundary invariant: ensure 1:1 `function_call` / `function_call_output` pairing before
-    // encoding onto the wire so upstream Responses/Codex APIs never return HTTP 400
-    // (`No tool output found for function call ...`). Zero-allocation fast path when balanced.
-    let sanitized_owned;
-    let effective_messages: &[ha_types::ModelMessage] =
-        if crate::context_op::has_unpaired_tool_calls(&req.messages) {
-            let mut cloned = req.messages.clone();
-            let _ = crate::context_op::sanitize_tool_call_pairing(&mut cloned);
-            sanitized_owned = cloned;
-            &sanitized_owned
-        } else {
-            &req.messages
-        };
-    let wire_to_internal = build_wire_tool_name_map(&req.tools, effective_messages);
-    let base = req.endpoint.base_url.trim_end_matches('/');
-    let url = if is_codex {
-        crate::codex_oauth_op::resolve_codex_responses_url(base)
-    } else {
-        match ordered(RESPONSES_BASE_PATH, |r| (r.0)(base))
-            .expect("Responses path table is total")
-            .1
-        {
-            ResponsesBasePath::Keep => base.to_string(),
-            ResponsesBasePath::Versioned => format!("{base}/responses"),
-            ResponsesBasePath::Api => format!("{base}/v1/responses"),
-        }
-    };
-    let mut input: Vec<Value> = Vec::new();
-    for m in effective_messages {
-        match m.role {
-            MessageRole::Tool => {
-                input.push(json!({
-                    "type": "function_call_output",
-                    "call_id": m.tool_call_id.as_deref().unwrap_or(""),
-                    "output": m.content,
-                }));
-            }
-            MessageRole::Assistant if !m.tool_calls.is_empty() => {
-                if !m.content.is_empty() {
-                    input.push(json!({ "role": "assistant", "content": m.content }));
-                }
-                for c in &m.tool_calls {
-                    let args_str =
-                        serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into());
-                    let wire_name = encode_codex_tool_name(&c.name);
-                    input.push(json!({
-                        "type": "function_call",
-                        "call_id": c.call_id,
-                        "name": wire_name,
-                        "arguments": args_str,
-                    }));
-                }
-            }
-            MessageRole::User if !m.images.is_empty() => {
-                let mut parts: Vec<Value> = Vec::new();
-                if !m.content.is_empty() {
-                    parts.push(json!({ "type": "input_text", "text": m.content }));
-                }
-                for img in &m.images {
-                    if !img.data_url.is_empty() {
-                        parts.push(json!({ "type": "input_image", "image_url": img.data_url }));
-                    }
-                }
-                input.push(json!({ "role": "user", "content": parts }));
-            }
-            _ => {
-                let role_str = select(RESPONSE_ROLE_NAMES, |r| r.0 == m.role)
-                    .expect("every message role has one Responses mapping")
-                    .1;
-                input.push(json!({ "role": role_str, "content": m.content }));
-            }
-        }
-    }
-
-    let mut body = if is_codex {
-        // Keep top-level `instructions` as a minimal fixed string (aligned with Codex CLI)
-        // and carry full workspace/role system prompts as `role: "developer"` items in `input`
-        // so the entire static system prefix participates in Codex KV prompt caching.
-        json!({
-            "model": req.endpoint.model,
-            "store": false,
-            "stream": true,
-            "instructions": "You are HumanAgent.",
-            "input": input,
-            "tool_choice": "auto",
-            "parallel_tool_calls": true,
-        })
-    } else {
-        json!({
-            "model": req.endpoint.model,
-            "stream": req.stream,
-            "input": input,
-        })
-    };
-    if let Some(ck) = &req.cache_key {
-        body["prompt_cache_key"] = Value::String(ck.clone());
-    }
-    if let Some(eff) = req.endpoint.reasoning_effort.as_deref() {
-        if let Some(mapped) = crate::provider_routing_op::map_responses_reasoning_effort(
-            req.endpoint.protocol,
-            &req.endpoint.model,
-            eff,
-        ) {
-            body["reasoning"] = json!({ "effort": mapped });
-        }
-    }
-    if !req.tools.is_empty() {
-        let tools_json: Vec<Value> = req
+    let encode_input = ModelRequestEncodeInput {
+        endpoint: crate::inference_bridge::endpoint_to_chip(&req.endpoint),
+        messages: req
+            .messages
+            .iter()
+            .map(crate::inference_bridge::message_to_chip)
+            .collect(),
+        tools: req
             .tools
             .iter()
-            .map(|t| {
-                let wire_name = encode_codex_tool_name(&t.name);
-                json!({
-                    "type": "function",
-                    "name": wire_name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                })
-            })
-            .collect();
-        body["tools"] = Value::Array(tools_json);
-    }
-
-    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
-    let mut sent_headers: Vec<(String, String)> =
-        vec![("content-type".into(), "application/json".into())];
-    let mut builder = client.post(&url).header("content-type", "application/json");
-    // For SSE streaming (`req.stream == true`), NEVER attach reqwest's total-request `.timeout(...)`
-    // because reqwest enforces it across the entire response body lifetime and forcibly truncates
-    // actively streaming long Planner/reasoning responses at 120s with `error decoding response body`.
-    // Instead, headers are guarded by `header_timeout` below and each SSE chunk is guarded by `chunk_idle_timeout`.
-    if !req.stream {
-        builder = builder.timeout(header_timeout);
-    }
-    if req.stream || is_codex {
-        builder = builder.header("accept", "text/event-stream");
-        sent_headers.push(("accept".into(), "text/event-stream".into()));
-    }
-    if is_codex {
-        builder = builder
-            .header("OpenAI-Beta", "responses=experimental")
-            .header("originator", "pi");
-        sent_headers.push(("OpenAI-Beta".into(), "responses=experimental".into()));
-        sent_headers.push(("originator".into(), "pi".into()));
-    }
-    if let Some(key) = &req.endpoint.api_key {
-        let auth = format!("Bearer {key}");
-        builder = builder.header("authorization", &auth);
-        sent_headers.push(("authorization".into(), auth));
-    }
-    for (hk, hv) in &req.endpoint.extra_headers {
-        builder = builder.header(hk, hv);
-        sent_headers.push((hk.clone(), hv.clone()));
-    }
-    let sticky_id = req.session_id.as_deref().or(req.cache_key.as_deref());
-    if let Some(sid) = sticky_id {
-        if is_codex {
-            builder = builder
-                .header("session-id", sid)
-                .header("thread-id", sid)
-                .header("x-client-request-id", sid);
-            sent_headers.push(("session-id".into(), sid.to_string()));
-            sent_headers.push(("thread-id".into(), sid.to_string()));
-            sent_headers.push(("x-client-request-id".into(), sid.to_string()));
-        } else {
-            let rcc_sid = req.cache_key.as_deref().unwrap_or(sid);
-            builder = builder
-                .header("session-id", sid)
-                .header("x-session-id", sid)
-                .header("x-routecodex-session-id", rcc_sid);
-            sent_headers.push(("session-id".into(), sid.to_string()));
-            sent_headers.push(("x-session-id".into(), sid.to_string()));
-            sent_headers.push(("x-routecodex-session-id".into(), rcc_sid.to_string()));
+            .map(crate::inference_bridge::tool_schema_to_chip)
+            .collect(),
+        stream: req.stream,
+        cache_key: req.cache_key.clone(),
+        session_id: req.session_id.clone(),
+        sticky_turn_state: None,
+        codex_instructions: Some("You are HumanAgent.".to_string()),
+        anthropic_version: None,
+    };
+    let encoded = match encode_responses_request_chip().run(&(), encode_input) {
+        Ok(e) => e,
+        Err(msg) => {
+            on_event(ModelEvent::Error {
+                code: "provider.encode".into(),
+                message: msg,
+                retryable: false,
+            });
+            return;
         }
+    };
+    let wire_to_internal = encoded.wire_to_internal_tools;
+    let url = encoded.url;
+    let body = encoded.body;
+    let mut sent_headers = encoded.headers;
+    let sticky_id = encoded.sticky_session_id.clone();
+    if let Some(sid) = sticky_id.as_deref() {
         if let Some(state) = session.sticky.as_ref().filter(|state| {
             state.sid == sid
                 && state.url == url
@@ -238,9 +83,21 @@ pub(crate) async fn invoke(
                     .keys()
                     .any(|key| key.eq_ignore_ascii_case("x-codex-turn-state"))
         }) {
-            builder = builder.header("x-codex-turn-state", &state.value);
             sent_headers.push(("x-codex-turn-state".into(), state.value.clone()));
         }
+    }
+
+    let header_timeout = Duration::from_millis(encoded.timeout_ms);
+    let mut builder = client.post(&url);
+    for (hk, hv) in &sent_headers {
+        builder = builder.header(hk, hv);
+    }
+    // For SSE streaming (`req.stream == true`), NEVER attach reqwest's total-request `.timeout(...)`
+    // because reqwest enforces it across the entire response body lifetime and forcibly truncates
+    // actively streaming long Planner/reasoning responses at 120s with `error decoding response body`.
+    // Instead, headers are guarded by `header_timeout` below and each SSE chunk is guarded by `chunk_idle_timeout`.
+    if !req.stream {
+        builder = builder.timeout(header_timeout);
     }
     let proto_label = if is_codex {
         "codex-responses"
@@ -418,7 +275,7 @@ pub(crate) async fn invoke(
     );
     match result {
         Ok(events) => {
-            if let (Some(sid), Some(value)) = (sticky_id, response_turn_state) {
+            if let (Some(sid), Some(value)) = (sticky_id.as_deref(), response_turn_state) {
                 session.sticky = Some(TurnState {
                     url,
                     protocol: req.endpoint.protocol,

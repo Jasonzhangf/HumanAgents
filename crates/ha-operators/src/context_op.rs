@@ -211,72 +211,16 @@ pub fn sanitize_tool_call_pairing(messages: &mut Vec<ModelMessage>) -> (usize, u
     if !has_unpaired_tool_calls(messages) {
         return (0, 0);
     }
-    let drained: Vec<ModelMessage> = std::mem::take(messages);
-    let mut out: Vec<ModelMessage> = Vec::with_capacity(drained.len() + 4);
-    let mut synthesized = 0usize;
-    let mut dropped = 0usize;
-    let mut i = 0usize;
-
-    while i < drained.len() {
-        let msg = &drained[i];
-        if msg.role == MessageRole::Assistant && !msg.tool_calls.is_empty() {
-            let mut asst = msg.clone();
-            // Deduplicate repeated call_ids inside the same assistant message
-            let mut unique_ids = std::collections::HashSet::<String>::new();
-            asst.tool_calls.retain(|tc| {
-                !tc.call_id.trim().is_empty() && unique_ids.insert(tc.call_id.clone())
-            });
-            // Gather the immediately following contiguous run of Tool messages
-            let mut j = i + 1;
-            let mut provided = std::collections::HashMap::<String, ModelMessage>::new();
-            while j < drained.len() && drained[j].role == MessageRole::Tool {
-                if let Some(cid) = drained[j].tool_call_id.as_deref() {
-                    if unique_ids.contains(cid) && !provided.contains_key(cid) {
-                        provided.insert(cid.to_string(), drained[j].clone());
-                    } else {
-                        dropped += 1;
-                    }
-                } else {
-                    dropped += 1;
-                }
-                j += 1;
-            }
-            let call_specs: Vec<(String, String)> = asst
-                .tool_calls
-                .iter()
-                .map(|tc| (tc.call_id.clone(), tc.name.clone()))
-                .collect();
-            out.push(asst);
-            for (cid, name) in call_specs {
-                if let Some(tool_msg) = provided.remove(&cid) {
-                    out.push(tool_msg);
-                } else {
-                    synthesized += 1;
-                    out.push(ModelMessage {
-                        role: MessageRole::Tool,
-                        content: format!(
-                            "[tool={name} ok=false] skipped or interrupted before tool output was recorded"
-                        ),
-                        images: Vec::new(),
-                        tool_calls: Vec::new(),
-                        tool_call_id: Some(cid),
-                    });
-                }
-            }
-            i = j;
-            continue;
-        }
-        if msg.role == MessageRole::Tool {
-            dropped += 1;
-            i += 1;
-            continue;
-        }
-        out.push(msg.clone());
-        i += 1;
-    }
-
-    *messages = out;
-    (synthesized, dropped)
+    let mut chip_msgs: Vec<_> = messages
+        .iter()
+        .map(crate::inference_bridge::message_to_chip)
+        .collect();
+    let res = agent_inference_chips::context::pairing::sanitize_tool_call_pairing(&mut chip_msgs);
+    *messages = chip_msgs
+        .iter()
+        .map(crate::inference_bridge::message_from_chip)
+        .collect();
+    res
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -519,24 +463,7 @@ pub fn assemble_static_system_prompt_with_skills(
 /// (aligned with `pi-ai`'s `clampOpenAIPromptCacheKey`). Short keys pass through unchanged;
 /// overlong keys preserve a readable prefix plus a 16-hex-char SHA-256 suffix.
 pub fn clamp_prompt_cache_key(raw: &str) -> String {
-    const MAX_LEN: usize = 64;
-    if raw.len() <= MAX_LEN {
-        return raw.to_string();
-    }
-    let digest = crate::codex_oauth_op::sha256(raw.as_bytes());
-    let mut hash16 = String::with_capacity(16);
-    for b in &digest[..8] {
-        use std::fmt::Write;
-        let _ = write!(&mut hash16, "{b:02x}");
-    }
-    let prefix_budget = MAX_LEN - 1 - hash16.len(); // 47 chars
-    let prefix: String = raw
-        .chars()
-        .take(prefix_budget)
-        .collect::<String>()
-        .trim_end_matches('-')
-        .to_string();
-    format!("{prefix}-{hash16}")
+    agent_inference_chips::context::pairing::clamp_prompt_cache_key(raw)
 }
 
 /// Pure prompt cache key builder scoped by `(task_scope | project, role/subagent_role, surface)`.
@@ -675,21 +602,8 @@ pub fn prune_tool_result_head_tail(
     max_chars: usize,
     spill_path: Option<&str>,
 ) -> String {
-    let header = format!("[tool={tool_name} ok={ok} duration={duration_ms}ms]");
-    let chars: Vec<char> = output.chars().collect();
-    if chars.len() <= max_chars || max_chars < 64 {
-        return format!("{header}\n{output}");
-    }
-    let head_len = (max_chars * 4) / 10;
-    let tail_len = max_chars.saturating_sub(head_len);
-    let omitted = chars.len().saturating_sub(head_len + tail_len);
-    let head: String = chars[..head_len].iter().collect();
-    let tail: String = chars[chars.len() - tail_len..].iter().collect();
-    let spill_note = spill_path
-        .map(|p| format!("; 完整输出已落盘: {p}（可用 read_file 分段读取）"))
-        .unwrap_or_default();
-    format!(
-        "{header}\n{head}\n\n... [已按保头保尾策略省略中间 {omitted} 字符{spill_note}] ...\n\n{tail}"
+    agent_inference_chips::context::pairing::prune_tool_result_head_tail(
+        tool_name, ok, duration_ms, output, max_chars, spill_path,
     )
 }
 

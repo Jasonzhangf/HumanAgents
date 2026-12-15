@@ -1,6 +1,6 @@
 //! Ordered presentation policy. Storage, prompt loading and inbox IO stay in the runtime.
 use ha_types::{MessageRole, ModelMessage, TaskStage, TaskStatus};
-use crate::table_rows::{matching, ordered, position, select};
+use crate::table_rows::{position, select};
 
 /// A decision for one inference request. Never a layer of resumable history.
 pub enum TransientPrompt {
@@ -40,24 +40,12 @@ pub const HISTORY: HistoryPolicy = HistoryPolicy {
     summary_chars: 240,
 };
 
-#[derive(Clone, Copy)]
-pub enum HistoryDetail {
-    ErrorTitle,
-    Title,
-    Summary,
-    Expanded,
-}
+pub use agent_inference_chips::context::{
+    HistoryDetail, ResumeMode as Resume,
+};
 
 pub fn history_detail(outcome: &str, folded: bool, index_only: bool) -> HistoryDetail {
-    use HistoryDetail::*;
-    const VISIBILITY: &[(fn(&str, bool, bool) -> bool, HistoryDetail)] = &[
-        (|outcome, _, _| outcome == "failed", ErrorTitle),
-        (|outcome, _, index| index || outcome == "continued", Title),
-        (|_, folded, _| folded, Summary),
-        (|_, _, _| true, Expanded),
-    ];
-    ordered(VISIBILITY, |r| r.0(outcome, folded, index_only))
-        .expect("complete history visibility").1
+    agent_inference_chips::context::history_detail(outcome, folded, index_only)
 }
 
 /// Only committed fold events advance this boundary. A 100-row search index,
@@ -233,6 +221,27 @@ pub const TURN_LAYERS: &[LayerRule] = &[
 ];
 pub const INTAKE_LAYERS: &[LayerRule] = &[SYSTEM, user(IntakeReference, 0), user(IntakeInput, 0)];
 
+impl Layer {
+    pub fn slot_id(self) -> &'static str {
+        match self {
+            Layer::System => "system",
+            Layer::Memory => "memory",
+            Layer::Persona => "persona",
+            Layer::Directive => "directive",
+            Layer::Checkpoints => "checkpoints",
+            Layer::Active => "active",
+            Layer::Internal => "internal",
+            Layer::Followup => "followup",
+            Layer::Executor => "executor",
+            Layer::Provider => "provider",
+            Layer::Inbox => "inbox",
+            Layer::Diagnosis => "diagnosis",
+            Layer::IntakeReference => "intake_reference",
+            Layer::IntakeInput => "intake_input",
+        }
+    }
+}
+
 /// Only a live tail can contain native assistant/tool messages. The table orders
 /// the remaining layers and assigns roles, regardless of collection order.
 #[derive(Default)]
@@ -255,37 +264,44 @@ impl Layers {
     pub fn compose(
         &mut self,
         rules: &[LayerRule],
-        mut live: Vec<ModelMessage>,
+        live: Vec<ModelMessage>,
     ) -> Vec<ModelMessage> {
-        let mut messages = Vec::new();
-        enum Content { Live, Single(ModelMessage, usize) }
-        let content = matching(rules, |r| r.layer == Active || self.0.contains_key(&r.layer))
-            .filter_map(|r| match r.layer {
-            Active => Some(Content::Live),
-            layer => self.0.remove(&layer).map(|mut msg| {
-                msg.role = r.role;
-                Content::Single(msg, r.dedup_tail)
-            }),
-        });
-        for item in content {
-            match item {
-                Content::Live => messages.append(&mut live),
-                Content::Single(message, tail) => {
-                    if !messages.iter().rev().take(tail).any(|old| *old == message) {
-                        messages.push(message);
-                    }
-                }
-            }
-        }
-        messages
-    }
-}
+        use crate::inference_bridge::{
+            image_to_chip, message_from_chip, message_to_chip, role_to_chip,
+        };
+        use agent_inference_chips::ports::{SlotContent, SlotSpec};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Resume {
-    Rebuild,
-    Refresh,
-    Continue,
+        let specs: Vec<SlotSpec> = rules
+            .iter()
+            .map(|r| SlotSpec {
+                slot_id: r.layer.slot_id(),
+                role: role_to_chip(r.role),
+                dedup_tail: r.dedup_tail,
+                in_frozen_prefix: false,
+            })
+            .collect();
+        let taken = std::mem::take(&mut self.0);
+        let slots: Vec<SlotContent> = taken
+            .into_iter()
+            .map(|(layer, msg)| SlotContent {
+                slot_id: layer.slot_id().to_string(),
+                role: role_to_chip(msg.role),
+                content: msg.content,
+                images: msg.images.iter().map(image_to_chip).collect(),
+                dedup_tail: 0,
+            })
+            .collect();
+        let chip_live: Vec<_> = live.iter().map(message_to_chip).collect();
+        agent_inference_chips::context::compose_ordered_slots(
+            &specs,
+            &slots,
+            Layer::Active.slot_id(),
+            chip_live,
+        )
+        .iter()
+        .map(message_from_chip)
+        .collect()
+    }
 }
 
 /// Keep the unfinished assistant/tool suffix when only the frozen inputs changed.
@@ -298,19 +314,13 @@ pub fn resume(
     completed: bool,
     prefix_matches: bool,
 ) -> Resume {
-    use Resume::*;
-    struct Facts {
-        identity_matches: bool, archived: bool, completed: bool, stage: Option<TaskStage>,
-        status: TaskStatus, prefix_matches: bool,
-    }
-    const RESUME: &[(fn(&Facts) -> bool, Resume)] = &[
-        (|f| !f.identity_matches || f.archived || f.completed, Rebuild),
-        (|f| f.stage == Some(TaskStage::Closed) || f.status.is_terminal(), Rebuild),
-        (|f| !f.prefix_matches, Refresh),
-        (|_| true, Continue),
-    ];
-    let facts = Facts { identity_matches, archived, completed, stage, status, prefix_matches };
-    ordered(RESUME, |(guard, _)| guard(&facts)).expect("exhaustive resume policy").1
+    agent_inference_chips::context::select_resume_mode(
+        identity_matches,
+        stage == Some(TaskStage::Closed) || status.is_terminal(),
+        archived,
+        completed,
+        prefix_matches,
+    )
 }
 
 pub const RECENT_INPUTS: usize = 8;

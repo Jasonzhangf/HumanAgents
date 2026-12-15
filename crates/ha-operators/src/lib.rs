@@ -20,6 +20,7 @@ pub mod escalation_op;
 mod first_response_timeout_op;
 pub mod fsm;
 pub mod inbox_op;
+pub mod inference_bridge;
 pub mod intake_op;
 pub mod memory_lifecycle_op;
 pub mod model_sample_op;
