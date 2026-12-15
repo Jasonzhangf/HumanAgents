@@ -114,6 +114,8 @@ const STARTUP_STORM_THRESHOLD: usize = 10;  // >= 10 starts within 5 minutes -> 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LiveTurnContext {
+    #[serde(default)]
+    pub(crate) inbox: Option<inbox::InboxNotices>,
     pub(crate) holder: String,
     pub(crate) role: ConsoleAgentRole,
     pub(crate) workspace_cwd: Option<String>,
@@ -2464,6 +2466,7 @@ mod tests {
             rt.save_live_turn_context(
                 &tid,
                 LiveTurnContext {
+                    inbox: Default::default(),
                     holder: holder.clone(),
                     role,
                     workspace_cwd: snap.workspace_cwd.clone(),
@@ -3853,6 +3856,7 @@ mod tests {
 
         let tid = "task-restart-resume-1";
         let ctx = LiveTurnContext {
+            inbox: Default::default(),
             holder: "proj-x:implicit".into(),
             role: ConsoleAgentRole::Implicit,
             workspace_cwd: Some("/tmp/ws".into()),
@@ -4594,6 +4598,7 @@ mod tests {
         rt1.save_live_turn_context(
             &running_tid,
             LiveTurnContext {
+                inbox: Default::default(),
                 holder: format!("{proj_id}:implicit"),
                 role: ConsoleAgentRole::Implicit,
                 workspace_cwd: Some(dir.display().to_string()),

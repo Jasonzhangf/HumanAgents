@@ -136,7 +136,7 @@ impl KernelRuntime {
         // to upstream LLMs stays byte-stable across steps (preserving Prompt KV Cache!).
         let tool_policy = self.turn_tool_policy(role, Some(snap));
 
-        let (mut messages, layout) = match self.assemble_turn_context(task_id, snap, holder, role) {
+        let (mut messages, mut layout) = match self.assemble_turn_context(task_id, snap, holder, role) {
             Ok(context) => context,
             Err(err) => {
                 self.report_turn_failure(task_id, "context.input_source", &err.to_string());
@@ -288,6 +288,7 @@ impl KernelRuntime {
         };
 
         self.note_task_live_endpoint(task_id, &resolved_provider_id, &endpoint.model);
+        self.append_inbox_notices(holder, &tool_policy.tools, &mut layout.inbox, &mut messages);
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
 
         // Stateless read-only subagents (Planner / Reviewer / Auditor) share a project+role
@@ -324,10 +325,11 @@ impl KernelRuntime {
                 session_id,
                 debug_path,
                 role,
-                layout,
+                &mut layout,
             )
             .await;
         Some(crate::LiveTurnContext {
+            inbox: Some(layout.inbox),
             holder: holder.clone(),
             role,
             workspace_cwd: snap.workspace_cwd.clone(),

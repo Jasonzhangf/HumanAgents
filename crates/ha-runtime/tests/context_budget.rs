@@ -296,6 +296,13 @@ fn call(id: &str, name: &str, args: Value) -> Value {
     json!({"type":"function_call","call_id":id,"name":name,"arguments":args.to_string()})
 }
 
+fn close_after_handoff() -> Value {
+    json!({"status":"completed","output":[call("close","task.close",json!({
+        "summary": "complete",
+        "userReply": "### 结论摘要\n已完成核查。\n\n### 执行来龙去脉\n上下文压缩后沿原任务继续核查。\n\n### 核心结果与证据\n已收到文件读取结果，交接后仍保留最新目标。\n\n### 遗留问题与下一步\n无。"
+    }))]})
+}
+
 fn work(step: usize) -> Value {
     json!({"status":"completed","output":[
         {"type":"message","content":[{"type":"output_text","text":format!("START-{step}{}END-{step}", "历史".repeat(70_000))}]},
@@ -315,7 +322,7 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
         if step <= 4 {
             work(step)
         } else {
-            json!({"status":"completed","output":[call("close","task.close",json!({"summary":"complete"}))]})
+            close_after_handoff()
         }
     })
     .await;
@@ -399,7 +406,7 @@ async fn handoff_retries_preserve_provider_identity_and_do_not_release_unfolded_
                 // model step can start, but cannot retry its own failure.
                 Value::Null
             } else {
-                json!({"status":"completed","output":[call("close","task.close",json!({"summary":"complete"}))]})
+                close_after_handoff()
             }
         })
         .await;
@@ -444,7 +451,7 @@ async fn handoff_survives_more_work_than_the_evidence_excerpt() {
                 {"type":"message","content":[{"type":"output_text","text":"x".repeat(42000)}]},
                 call("middle","read_file",json!({"path":"alpha.txt"}))
             ]}),
-            _ => json!({"status":"completed","output":[call("close","task.close",json!({"summary":"complete"}))]}),
+            _ => close_after_handoff(),
         }
     })
     .await;

@@ -5,9 +5,9 @@ description: Implicit 编排者专属内置工具分类与调用规范（子 Age
 
 # 内置工具速查（Implicit 编排角色版）
 
-## 1. 代码检索与工作区写入
-- 优先使用 `code.search`、`code.symbols`、`code.calls`、`code.value_flow`、`code.query` 与 `read_file`。
-- `write_file` / `edit_file` / `exec_command`：在任务指定的项目工作树内使用。`writeScope` 记录责任分工和冲突风险，不是逐文件权限表；重叠写入由任务负责人协调，接手前重读当前文件。
+## 1. 派发与共享工作树
+- 用 `swarm.spawn(role="worker", ...)` 派发调查、实施、集成与验证。优先并行派发相互独立的工作。
+- 共用根任务的 Git 工作树。父任务目录未更新时显式传入当前 `workspaceCwd`。`writeScope` 用于协调分工和潜在冲突，重叠时明确交接顺序。
 
 ## 2. 子 Agent 编排与状态控制
 - `task.create(subagentRole="planner"|"worker"|"reviewer")`、`task.inspect`、`task.resume`、`task.update(deliveryMode="steer"|"queue")`、`approval.approve`、`approval.reject`。

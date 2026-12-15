@@ -244,8 +244,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         title: "Global Control Center CEO",
         compiled_filename: "ceo.md",
         tool_categories: &[
-            PromptToolCategory::CodeIntelRead,
-            PromptToolCategory::WorkspaceWrite,
             PromptToolCategory::HumanChannel,
             PromptToolCategory::AgentEscalation,
             PromptToolCategory::TicketBoardManage,
@@ -253,8 +251,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
         item_ids: &[
             "core_identity",
-            "tools_intel_read",
-            "tools_workspace_write",
             "user_relation_explicit_ceo",
             "ticket_manage_issuer",
             "board_triage_issuer",
@@ -268,8 +264,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         title: "Project Explicit Agent",
         compiled_filename: "explicit.md",
         tool_categories: &[
-            PromptToolCategory::CodeIntelRead,
-            PromptToolCategory::WorkspaceWrite,
             PromptToolCategory::HumanChannel,
             PromptToolCategory::AgentEscalation,
             PromptToolCategory::TicketBoardManage,
@@ -277,8 +271,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
         item_ids: &[
             "core_identity",
-            "tools_intel_read",
-            "tools_workspace_write",
             "user_relation_explicit_ceo",
             "ticket_manage_issuer",
             "board_triage_issuer",
@@ -292,16 +284,12 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         title: "Implicit Execution Leader",
         compiled_filename: "implicit.md",
         tool_categories: &[
-            PromptToolCategory::CodeIntelRead,
-            PromptToolCategory::WorkspaceWrite,
             PromptToolCategory::AgentEscalation,
             PromptToolCategory::SubagentOrchestration,
         ],
         item_ids: &[
             "core_identity",
-            "tools_intel_read",
             "user_relation_isolated",
-            "tools_workspace_write",
             "ticket_execute_implicit",
             "board_monitor_implicit",
             "problem_implicit",

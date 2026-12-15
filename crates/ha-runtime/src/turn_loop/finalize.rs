@@ -947,6 +947,7 @@ mod tests {
             ConsoleAgentRole::Explicit, None, main_snap.workspace_cwd.as_deref(),
         );
         let warm_ctx = crate::LiveTurnContext {
+            inbox: Default::default(),
             holder: explicit_key.clone(),
             role: ConsoleAgentRole::Explicit,
             workspace_cwd: main_snap.workspace_cwd.clone(),
@@ -1042,6 +1043,7 @@ mod tests {
         rt.finalize_turn(
             &imp_tid,
             Some(crate::LiveTurnContext {
+                inbox: Default::default(),
                 holder: "proj-kv:implicit".into(),
                 role: ConsoleAgentRole::Implicit,
                 workspace_cwd: None,

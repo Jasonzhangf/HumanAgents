@@ -179,7 +179,7 @@ pub(super) fn op_inbox_complete(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
     let ids = ctx.args.str_vec("ids");
     let updated = ctx
         .rt
-        .complete_inbox_items(&ids, ctx.args.bool_or("dismiss", false))
+        .complete_inbox_items(ctx.holder, &ids, ctx.args.bool_or("dismiss", false))
         .map_err(|e| e.to_string())?;
     ok_json(json!({ "ok": true, "updatedCount": updated.len(), "items": updated }))
 }

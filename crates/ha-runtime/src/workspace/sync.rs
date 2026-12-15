@@ -298,17 +298,44 @@ impl KernelRuntime {
         inbox_items
     }
 
-    /// Reads unread inbox messages for `agent_key` and advances the persistent read cursor.
-    pub fn read_agent_inbox_unread(&self, agent_key: &str, include_read: bool) -> Vec<serde_json::Value> {
-        let dir = self.agent_safe_dir(agent_key);
-        let inbox_path = dir.join("inbox.jsonl");
-        let cursor_path = dir.join("inbox-cursor.json");
-        let last_read: u64 = std::fs::read_to_string(&cursor_path)
+    fn comm_inbox_cursor(path: &std::path::Path) -> u64 {
+        std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
             .and_then(|v| v.get("lastSeq").and_then(|x| x.as_u64()))
-            .unwrap_or(0);
-        let entries = self.store.replay(&inbox_path);
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn comm_inbox_history(&self, agent_key: &str) -> Vec<ha_types::JournalEntry> {
+        self.store.replay(&self.agent_safe_dir(agent_key).join("inbox.jsonl"))
+    }
+
+    /// Peek at the next unread subjects without acknowledging any messages.
+    pub(crate) fn new_comm_titles(&self, agent_key: &str, seen: &mut u64) -> Vec<String> {
+        let dir = self.agent_safe_dir(agent_key);
+        let after = (*seen).max(Self::comm_inbox_cursor(&dir.join("inbox-cursor.json")));
+        let path = dir.join("inbox.jsonl");
+        let limit = ha_operators::context_op::layers::INBOX_LIMIT;
+        let tail = self.store.replay_tail(&path, limit, 512 * 1024);
+        // Only scan older mail when the requested page starts before the tail.
+        let earlier = tail.first().map_or_else(
+            || path.metadata().is_ok_and(|m| m.len() > 512 * 1024),
+            |e| e.seq > after.saturating_add(1),
+        );
+        let entries = if earlier { self.comm_inbox_history(agent_key) } else { tail };
+        entries.into_iter().filter(|e| e.seq > after)
+            .filter_map(|e| Some((e.seq, e.data.get("subject")?.as_str()?.to_owned())))
+            .take(limit)
+            .map(|(seq, title)| { *seen = seq; title })
+            .collect()
+    }
+
+    /// Reads unread inbox messages for `agent_key` and advances the persistent read cursor.
+    pub fn read_agent_inbox_unread(&self, agent_key: &str, include_read: bool) -> Vec<serde_json::Value> {
+        let dir = self.agent_safe_dir(agent_key);
+        let cursor_path = dir.join("inbox-cursor.json");
+        let last_read = Self::comm_inbox_cursor(&cursor_path);
+        let entries = self.comm_inbox_history(agent_key);
         let max_seq = entries.last().map(|e| e.seq).unwrap_or(last_read);
         if max_seq > last_read {
             if let Err(e) = ha_store::write_json_document(

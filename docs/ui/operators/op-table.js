@@ -851,6 +851,7 @@ export const TASK_INPUT_SOURCE_UI_META = Object.freeze({
   chat_reuse:              Object.freeze({ label: '用户输入 / 补充', isHumanOrigin: true,  isInternal: false }),
   timer:                   Object.freeze({ label: '定时器到期唤醒',  isHumanOrigin: false, isInternal: true }),
   comm_send:               Object.freeze({ label: 'Agent 协作消息',  isHumanOrigin: false, isInternal: true }),
+  swarm_directed:          Object.freeze({ label: 'Agent 定向任务指令', isHumanOrigin: false, isInternal: true }),
   approval_approved:       Object.freeze({ label: '审批放行通知',    isHumanOrigin: false, isInternal: true }),
   approval_rejected:       Object.freeze({ label: '审批拒绝通知',    isHumanOrigin: false, isInternal: true }),
   framework_watchdog:      Object.freeze({ label: '系统守护唤醒',    isHumanOrigin: false, isInternal: true }),

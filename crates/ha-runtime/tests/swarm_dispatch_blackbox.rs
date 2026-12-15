@@ -2072,7 +2072,8 @@ async fn remediation_3_same_collab_event_redelivered_across_long_window_and_rest
     let inputs: Vec<_> = events.iter().filter(|e| e.kind == "task.input").collect();
     assert_eq!(inputs.len(), 2, "expected the original queue input and a single steer");
     assert_eq!(inputs[1].data["deliveryEventId"], "event:evt-steer");
-    assert_eq!(inputs[1].data["source"], "comm_send");
+    assert_eq!(inputs[0].data["source"], "swarm_directed");
+    assert_eq!(inputs[1].data["source"], "swarm_directed");
     assert_eq!(inputs[1].data["isHumanOrigin"], false);
     assert!(!inputs[1].data.contains_key("rawUserText"));
 

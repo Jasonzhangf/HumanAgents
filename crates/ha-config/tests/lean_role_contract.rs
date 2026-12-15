@@ -3,12 +3,17 @@ use ha_types::ConsoleAgentRole;
 // Public consumer contract: catch compulsory planning and false success wording in the
 // compiled documents actually returned to the runtime, rather than unused source files.
 #[test]
-fn compiled_roles_allow_implicit_execution_or_delegation_with_independent_review() {
+fn compiled_roles_route_execution_through_leader_and_workers_with_independent_review() {
+    let explicit = ha_config::role_system_prompt(ConsoleAgentRole::Explicit);
+    assert!(explicit.contains("Orchestration only, including Turbo"));
+    assert!(explicit.contains("swarm.spawn") && explicit.contains("<projectId>:implicit"));
+    assert!(!explicit.contains("High Direct Authority") && !explicit.contains("hold the root task yourself"));
+    assert!(!explicit.contains("exec_command") && !explicit.contains("read_file"));
     let implicit = ha_config::role_system_prompt(ConsoleAgentRole::Implicit);
     for clause in [
-        "execute a clear, single-owner deliverable yourself",
-        "delegate only when the task benefits from a distinct execution responsibility",
-        "Choose the smallest execution path -> Independent Review",
+        "swarm.spawn(role=\"worker\"",
+        "same Git worktree",
+        "Dispatch all ready independent slices",
         "Reuse current facts and verification receipts",
         "deliveryOutcome=\"handed_off\"",
         "deliveryVersion",
@@ -16,7 +21,7 @@ fn compiled_roles_allow_implicit_execution_or_delegation_with_independent_review
     ] {
         assert!(implicit.contains(clause), "missing consumed contract: {clause}");
     }
-    assert!(!implicit.contains("dispatch one `subagentRole=\"worker\"` directly"));
+    assert!(!implicit.contains("execute a clear, single-owner deliverable yourself"));
     assert!(implicit.contains("Keep required independent engineering review"));
     assert!(!implicit.contains("when done or standing by"));
     assert!(!implicit.contains("Non-trivial engineering uses `Planner` ->"));
@@ -33,10 +38,24 @@ fn compiled_roles_allow_implicit_execution_or_delegation_with_independent_review
     assert!(reviewer.contains("Copy the exact `reportPath` returned by `review.write_report`"));
 
     let scheduling = ha_config::builtin_skill_for_role("concurrent-dag-scheduling", ConsoleAgentRole::Implicit);
-    assert!(scheduling.contains("自行执行或委派"));
+    assert!(scheduling.contains("swarm.spawn") && !scheduling.contains("自行执行或委派"));
     assert!(scheduling.contains("不以工具数量"));
     let delivery = ha_config::builtin_skill_for_role("internal-collaboration-ticket", ConsoleAgentRole::Implicit);
     for clause in ["deliveryVersion", "原会话", "handed_off", "verified_delivered"] {
         assert!(delivery.contains(clause));
+    }
+}
+
+#[test]
+fn inbox_detail_tools_are_visible_only_on_their_authorized_surfaces() {
+    use ha_config::{model_exposed_tools_for_mask, RoleSurfaceMask as R};
+    for mask in [R::CEO, R::EXPLICIT, R::IMPLICIT, R::PATROL, R::MEMORY, R::AUDITOR,
+                 R::SUB_WORKER, R::SUB_REVIEWER, R::SUB_PLANNER, R::SUB_AUDITOR,
+                 R::DESIGN_AUTHOR, R::DESIGN_READONLY] {
+        let available = model_exposed_tools_for_mask(mask);
+        assert_eq!(available.contains(&"comm.inbox"), R::CONSOLE_ALL.contains(mask));
+        for op in ["inbox.list", "inbox.claim", "inbox.complete"] {
+            assert_eq!(available.contains(&op), R::ORCH.or(R::MEMORY).contains(mask), "{op} {mask:?}");
+        }
     }
 }

@@ -792,6 +792,7 @@ mod sese_sched_recovery_ticket_regression_tests {
             ConsoleAgentRole::Explicit, None, main.workspace_cwd.as_deref(),
         );
         let warm_ctx = crate::LiveTurnContext {
+            inbox: Default::default(),
             holder: explicit_key.clone(),
             role: ConsoleAgentRole::Explicit,
             workspace_cwd: main.workspace_cwd.clone(),

@@ -2,6 +2,7 @@ use super::*;
 
 /// Positions produced by the layer table, independent of the user's message text.
 pub(crate) struct TurnLayout {
+    pub inbox: crate::inbox::InboxNotices,
     pub journal_len: usize,
     pub frozen_len: usize,
     pub history_boundary: usize,
@@ -20,6 +21,70 @@ impl TurnLayout {
         messages[self.frozen_len - 1].content = history;
         Some(id)
     }
+}
+
+/// Only snapshots predating typed inbox progress contained these generated
+/// envelopes. This migration is confined to the live suffix: never the task
+/// directive, a user follow-up wrapper, or a requested tool response.
+fn legacy_inbox_notice(msg: &ModelMessage) -> bool {
+    if msg.role != MessageRole::User || !msg.images.is_empty() || msg.tool_call_id.is_some()
+        || !msg.tool_calls.is_empty()
+    {
+        return false;
+    }
+    let text = &msg.content;
+    text.strip_prefix("<unread-inbox count=\"")
+        .and_then(|s| s.split_once("\">\n- [来自 "))
+        .is_some_and(|(count, body)| count.parse::<usize>().is_ok() && body.ends_with("\n</unread-inbox>"))
+        || (text.starts_with("<swarm-updates>\n## Swarm 异步回调与通知（共 ")
+            && text.ends_with("\n</swarm-updates>"))
+}
+
+const LEGACY_WAKE_NOTICE: &str = "收到协作消息。请用 comm.inbox(includeRead=true) 查看原文。";
+
+/// Old wakeups did not persist a mail ID. Require an exact reconstruction
+/// from a prior inbound message; comm_send alone also covers directed work.
+fn legacy_mail_wake<'a>(
+    entry: &ha_types::JournalEntry,
+    text: &str,
+    recipient: &str,
+    history: impl FnOnce() -> &'a [ha_types::JournalEntry],
+) -> bool {
+    let field = |key: &str| entry.data.get(key).and_then(Value::as_str);
+    let created = entry.kind == "task.created";
+    if created {
+        if field("agentKey") != Some(recipient) || field("creatorId") == Some("user")
+            || !field("title").is_some_and(|t| t.starts_with("收到消息唤醒："))
+        {
+            return false;
+        }
+    } else if entry.kind != "task.input" || field("source") != Some("comm_send")
+        || entry.data.get("isHumanOrigin") == Some(&Value::Bool(true))
+    {
+        return false;
+    }
+    let envelope = if !created && text.starts_with("[复用") {
+        let Some((_, inner)) = text.split_once("]\n") else { return false };
+        inner
+    } else { text };
+    if !envelope.starts_with("[来自 ") || !envelope.contains("]\n") { return false; }
+    history().iter().any(|mail| {
+        let get = |key: &str| mail.data.get(key).and_then(Value::as_str);
+        if mail.kind != "comm.message" || get("to") != Some(recipient) || mail.ts > entry.ts {
+            return false;
+        }
+        let (Some(from), Some(subject), Some(body)) = (get("from"), get("subject"), get("body")) else {
+            return false;
+        };
+        if envelope != format!("[来自 {from} · {subject}]\n{body}").trim() { return false; }
+        let title = format!("收到消息唤醒：{subject}");
+        if created {
+            field("title") == Some(title.as_str())
+        } else {
+            text == envelope || ["复用唯一显式主 Session", "复用/唤醒隐式 Session"].iter()
+                .any(|tag| text == format!("[{tag} · {title}]\n{envelope}"))
+        }
+    })
 }
 
 fn context_error(code: &str, message: impl Into<String>) -> RetryError {
@@ -46,6 +111,157 @@ mod manager_rejection_context_tests {
     use ha_operators::task_ops::TaskCreateInput;
     use ha_types::{TaskKind, TaskStage, TaskStatus};
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn historical_wakes_only_project_notices_with_matching_mail() {
+        let dir = std::env::temp_dir().join(format!("ha-legacy-wake-{}", uuid::Uuid::new_v4()));
+        let rt = KernelRuntime::new(ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let holder = "upgrade:implicit".to_owned();
+        let role = ConsoleAgentRole::Implicit;
+        let sender = "upgrade:explicit";
+        let origin = rt.create_task(TaskCreateInput {
+            title: "Sender".into(), directive: "Coordinate".into(),
+            agent_key: Some(sender.into()), initial_owner: Some(sender.into()),
+            project_id: Some("upgrade".into()), ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        rt.send_agent_comm(sender, &holder, "New", "CREATED-PRIVATE").unwrap();
+        let snap = rt.create_task(TaskCreateInput {
+            title: "收到消息唤醒：New".into(),
+            directive: "[来自 upgrade:explicit · New]\nCREATED-PRIVATE".into(),
+            creator_id: Some(sender.into()), agent_key: Some(holder.clone()),
+            initial_owner: Some(holder.clone()), project_id: Some("upgrade".into()),
+            task_kind: Some(TaskKind::Fast), ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        rt.send_agent_comm(sender, &holder, "Late", "COALESCED-PRIVATE").unwrap();
+        for (source, text) in [
+            ("comm_send", "[来自 upgrade:explicit · Late]\nCOALESCED-PRIVATE"),
+            ("comm_send", "[来自 upgrade:explicit · Late]\nKEEP-DIRECTED"),
+            ("comm_send", "收到来自 upgrade:explicit 的自动修复请求，请核查并按 Bug -> Ticket -> Task 表单流程处理：\nKEEP-AUTOFIX"),
+            ("user", "[来自 upgrade:explicit · User]\nKEEP-USER"),
+        ] {
+            rt.record_task_input_with_event_id(tid, text, source, None, &[], false, None).unwrap();
+        }
+        rt.send_agent_comm(sender, &holder, "User", "KEEP-USER").unwrap();
+        rt.send_agent_comm(sender, &holder, "Quote", "KEEP-QUOTED").unwrap();
+        let quoted = "[来自 upgrade:explicit · Quote]\nKEEP-QUOTED";
+        let sent = rt.handle_kernel_tool(&origin.task_id, &origin, sender,
+            &ha_types::ToolCall {
+                name: "swarm.send".into(), call_id: "directed-quote".into(),
+                arguments: [
+                    ("taskId".into(), json!(tid)), ("message".into(), json!(quoted)),
+                    ("wake".into(), json!(false)),
+                ].into(),
+            }, &[]).await.unwrap();
+        assert!(sent.ok, "{}", sent.output);
+        let before = rt.store.replay(&rt.store.journal_path(tid));
+        for refresh in [false, true] {
+            if refresh {
+                let old = json!({"holder":holder,"role":role,"workspaceCwd":snap.workspace_cwd,
+                    "checkpointCount":0,"seenJournalLen":before.len(),"messages":[
+                        {"role":"system","content":"old profile"},
+                        {"role":"user","content":snap.directive},
+                        {"role":"assistant","content":"preserve this work"}
+                    ]});
+                std::fs::write(rt.live_turn_context_path(tid), old.to_string()).unwrap();
+            }
+            let (messages, layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+            assert!(messages.iter().any(|m| m.content.contains(quoted)),
+                "directed input identical to a past mail envelope must survive rebuild");
+            let content = serde_json::to_string(&messages).unwrap();
+            assert!(!content.contains("CREATED-PRIVATE") && !content.contains("COALESCED-PRIVATE"));
+            assert!(content.contains("comm.inbox") && content.contains("KEEP-DIRECTED"));
+            assert!(content.contains("KEEP-AUTOFIX") && content.contains("KEEP-USER"));
+            assert!(layout.latest_instruction.contains("KEEP-USER"));
+            if refresh { assert!(content.contains("preserve this work")); }
+            rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
+                snap.workspace_cwd.as_deref(), snap.checkpoints.len(), layout.journal_len, &messages);
+            let (continued, _) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+            assert!(continued == messages, "continuing must preserve the full directed input exactly once");
+        }
+        assert_eq!(rt.store.replay(&rt.store.journal_path(tid)), before);
+        assert_eq!(rt.read_agent_inbox_unread(&holder, false).len(), 4);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn notification_refresh_keeps_first_and_incremental_titles_and_paired_tools() {
+        let dir = std::env::temp_dir().join(format!("ha-inbox-refresh-{}", uuid::Uuid::new_v4()));
+        let rt = KernelRuntime::new(ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let holder = "refresh:implicit".to_owned();
+        let role = ConsoleAgentRole::Implicit;
+        let tools = KernelRuntime::resolve_tools_for_role(role, None);
+        let snap = rt.create_task(TaskCreateInput {
+            title: "Refresh".into(), directive: "real instruction".into(),
+            agent_key: Some(holder.clone()), initial_owner: Some(holder.clone()),
+            project_id: Some("refresh".into()), task_kind: Some(TaskKind::Fast),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        let (mut messages, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.send_agent_comm("peer", &holder, "first", "secret").unwrap();
+        rt.append_inbox_notices(&holder, &tools, &mut layout.inbox, &mut messages);
+        messages.push(ModelMessage {
+            role: MessageRole::Assistant, content: String::new(), images: vec![], tool_call_id: None,
+            tool_calls: vec![ToolCall { call_id: "call-1".into(), name: "swarm.list".into(), arguments: BTreeMap::new() }],
+        });
+        messages.push(ModelMessage {
+            role: MessageRole::Tool, content: "tool result".into(), images: vec![],
+            tool_calls: vec![], tool_call_id: Some("call-1".into()),
+        });
+        rt.send_agent_comm("peer", &holder, "later", "secret").unwrap();
+        rt.append_inbox_notices(&holder, &tools, &mut layout.inbox, &mut messages);
+        let expected = messages.clone();
+        messages[0].content.push_str("obsolete profile");
+        rt.save_live_turn_context_disk_only(tid, &layout.inbox, &holder, role,
+            snap.workspace_cwd.as_deref(), snap.checkpoints.len(), layout.journal_len, &messages);
+        let (mut restored, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_inbox_notices(&holder, &tools, &mut layout.inbox, &mut restored);
+        assert_eq!(restored.len(), expected.len());
+        assert!(restored == expected, "fresh prefix and all live messages must survive");
+        assert_eq!(rt.read_agent_inbox_unread(&holder, false).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_live_context_drops_generated_inbox_bodies_on_continue_and_refresh() {
+        let dir = std::env::temp_dir().join(format!("ha-inbox-upgrade-{}", uuid::Uuid::new_v4()));
+        let rt = KernelRuntime::new(ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let holder = "upgrade:implicit".to_owned();
+        let role = ConsoleAgentRole::Implicit;
+        let directive = "<unread-inbox count=\"1\">\n- [来自 a · real] preserve user input\n</unread-inbox>";
+        let snap = rt.create_task(TaskCreateInput {
+            title: "Inbox upgrade".into(), directive: directive.into(),
+            agent_key: Some(holder.clone()), initial_owner: Some(holder.clone()),
+            project_id: Some("upgrade".into()), task_kind: Some(TaskKind::Fast),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        for refresh in [false, true] {
+            let (mut prefix, layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+            if refresh { prefix[0].content.push_str("old profile"); }
+            let mut saved = serde_json::to_value(prefix).unwrap();
+            saved.as_array_mut().unwrap().extend([
+                json!({"role":"assistant","content":"continue this work"}),
+                json!({"role":"user","content":"<unread-inbox count=\"1\">\n- [来自 x · message] LEGACY-BODY\n</unread-inbox>"}),
+                json!({"role":"user","content":"<swarm-updates>\n## Swarm 异步回调与通知（共 1 项 · 已在轮次入口自动出队核销，无需调用 inbox 工具）\n- LEGACY-BODY\n</swarm-updates>"}),
+            ]);
+            let old = json!({"holder":holder,"role":role,"workspaceCwd":snap.workspace_cwd,
+                "checkpointCount":snap.checkpoints.len(),"seenJournalLen":layout.journal_len,"messages":saved});
+            std::fs::write(rt.live_turn_context_path(tid), old.to_string()).unwrap();
+            let (restored, _) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+            assert!(restored.iter().any(|m| m.content == directive));
+            assert!(restored.iter().any(|m| m.content == "continue this work"));
+            assert!(!restored.iter().any(|m| m.content.contains("LEGACY-BODY")));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn rejected_delivery_context_contains_the_submitted_result_and_exact_reason() {
@@ -188,6 +404,23 @@ impl KernelRuntime {
         role: ConsoleAgentRole,
     ) -> Result<(Vec<ModelMessage>, TurnLayout), ha_types::KernelError> {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
+        let recipient = snap.agent_key.as_deref().unwrap_or(holder);
+        let mail = std::cell::OnceCell::new();
+        let mail_history = || mail.get_or_init(|| self.comm_inbox_history(recipient)).as_slice();
+        // The reducer uses the first input only when the creation directive is empty.
+        let directive_source = journal_entries.iter().find(|e| {
+            let key = match e.kind.as_str() {
+                "task.created" | "task.updated" => "directive",
+                "task.input" => "text",
+                _ => return false,
+            };
+            e.data.get(key).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        });
+        let directive = if directive_source.is_some_and(|e| {
+            let key = if e.kind == "task.input" { "text" } else { "directive" };
+            e.data.get(key).and_then(Value::as_str) == Some(snap.directive.as_str())
+                && legacy_mail_wake(e, snap.directive.trim(), recipient, mail_history)
+        }) { LEGACY_WAKE_NOTICE } else { &snap.directive };
         let journal_len_at_start = journal_entries.len();
         use ha_operators::context_op::{build_memory_reference_message, layers::*, wrap_history};
         let mut layers = Layers::default();
@@ -207,7 +440,7 @@ impl KernelRuntime {
         }
         layers.put(
             Layer::Directive,
-            snap.directive.clone(),
+            directive.to_owned(),
             snap.images.clone(),
         );
         let history_boundary =
@@ -218,11 +451,12 @@ impl KernelRuntime {
         }
         let mut messages = layers.compose(prefix_rules, vec![]);
         let mut layout = TurnLayout {
+            inbox: Default::default(),
             journal_len: journal_len_at_start,
             frozen_len: messages.len(),
             history_boundary,
             has_handoff: false,
-            latest_instruction: snap.directive.clone(),
+            latest_instruction: directive.to_owned(),
         };
         let mut journal_scan_start = 0;
         let mut live = vec![];
@@ -259,15 +493,34 @@ impl KernelRuntime {
                 Resume::Refresh => {
                     // Never retain a stale system, directive, memory or checkpoint block.
                     // A still-active assistant's work and tool results remain paired.
-                    if let Some(i) = ctx
+                    let first_assistant = ctx
                         .messages
                         .iter()
                         .position(|m| m.role == MessageRole::Assistant)
-                    {
-                        live = ctx.messages.split_off(i);
+                        .unwrap_or(ctx.messages.len());
+                    if let Some(inbox) = &mut ctx.inbox {
+                        inbox.leading.retain_mut(|position| {
+                            let Some(notice) = ctx.messages[..first_assistant].get(*position) else {
+                                return false;
+                            };
+                            if notice.role != MessageRole::User || !notice.content.starts_with("<unread-inbox>\n") {
+                                return false;
+                            }
+                            *position = messages.len() + live.len();
+                            live.push(notice.clone());
+                            true
+                        });
                     }
+                    live.extend(ctx.messages.into_iter().skip(first_assistant));
                 }
                 Resume::Rebuild => {}
+            }
+            if let Some(inbox) = ctx.inbox {
+                if !live.is_empty() {
+                    layout.inbox = inbox;
+                }
+            } else {
+                live.retain(|msg| !legacy_inbox_notice(msg));
             }
             ha_operators::context_op::sanitize_tool_call_pairing(&mut live);
             layout.has_handoff = !live.is_empty()
@@ -318,6 +571,20 @@ impl KernelRuntime {
                     if spec.is_human_origin && !text.is_empty() {
                         layout.latest_instruction = text.to_string();
                     }
+                    let text = if !spec.is_human_origin && legacy_mail_wake(entry, text, recipient, mail_history) {
+                        // A resumed turn can already contain this timestamped item in a
+                        // mixed follow-up. Leave adjacent user input and tool data intact.
+                        let original = format!("[{} @ {}]\n{text}", spec.model_tag_zh, entry.ts);
+                        let replacement = format!("[{} @ {}]\n{LEGACY_WAKE_NOTICE}", spec.model_tag_zh, entry.ts);
+                        for msg in &mut live {
+                            if msg.role == MessageRole::User && msg.content.starts_with("<latest-user-decisions count=\"")
+                                && msg.content.ends_with("\n</latest-user-decisions>") && msg.content.contains(&original)
+                            {
+                                msg.content = msg.content.replace(&original, &replacement);
+                            }
+                        }
+                        LEGACY_WAKE_NOTICE
+                    } else { text };
                     if position < journal_scan_start {
                         continue;
                     }
@@ -446,29 +713,6 @@ impl KernelRuntime {
                 active_provider_notices.len(), active_provider_notices.join("\n\n")
             ), vec![]);
         }
-        let unread_inbox = self.read_agent_inbox_unread(holder, false);
-        if !unread_inbox.is_empty() {
-            let inbox_lines: Vec<String> = unread_inbox
-                .iter()
-                .take(INBOX_LIMIT)
-                .map(|e| {
-                    let d = e.get("data").unwrap_or(e);
-                    let from = d.get("from").and_then(|v| v.as_str()).unwrap_or("unknown");
-                    let subj = d.get("subject").and_then(|v| v.as_str()).unwrap_or("");
-                    let body = d.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                    format!(
-                        "- [来自 {from} · {subj}] {}",
-                        body.chars().take(INBOX_BODY_CHARS).collect::<String>()
-                    )
-                })
-                .collect();
-            let unread_xml = format!(
-                "<unread-inbox count=\"{}\">\n{}\n</unread-inbox>",
-                unread_inbox.len(),
-                inbox_lines.join("\n")
-            );
-            layers.put(Layer::Inbox, unread_xml, vec![]);
-        }
         if !resumed_live && ha_config::prompt_profile(role, snap.subagent_role).manager_diagnosis {
             let diag = self.diagnose_project_scope(snap.project_id.as_deref());
             if !diag.anomalies.is_empty()
@@ -530,13 +774,6 @@ impl KernelRuntime {
                     vec![],
                 );
             }
-        }
-
-        if let Some(inbox_block) =
-            self.drain_and_consume_agent_inbox_for_turn(holder, Some(task_id))
-        {
-            let swarm_updates_xml = format!("<swarm-updates>\n{inbox_block}\n</swarm-updates>");
-            layers.put(Layer::Swarm, swarm_updates_xml, vec![]);
         }
 
         messages.extend(layers.compose(tail_rules, live));

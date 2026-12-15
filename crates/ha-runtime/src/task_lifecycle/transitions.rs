@@ -720,6 +720,7 @@ impl KernelRuntime {
     pub(crate) fn save_live_turn_context_disk_only(
         &self,
         task_id: &str,
+        inbox: &crate::inbox::InboxNotices,
         holder: &str,
         role: ConsoleAgentRole,
         workspace_cwd: Option<&str>,
@@ -740,6 +741,7 @@ impl KernelRuntime {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct LiveTurnContextRef<'a> {
+            inbox: &'a crate::inbox::InboxNotices,
             holder: &'a str,
             role: ConsoleAgentRole,
             workspace_cwd: Option<&'a str>,
@@ -752,6 +754,7 @@ impl KernelRuntime {
             let _ = std::fs::create_dir_all(parent);
         }
         let payload = LiveTurnContextRef {
+            inbox,
             holder,
             role,
             workspace_cwd,

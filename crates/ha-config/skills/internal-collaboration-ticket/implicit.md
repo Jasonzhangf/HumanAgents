@@ -7,7 +7,7 @@ description: Implicit 编排者视角的最小执行路径、免子票独立审�
 
 ## 1. 免内部子票 Swarm 编排
 - 作为单工程任务唯一执行负责人，在根任务指定的工作树内协作。按实际决策缺口选择 Planner；按独立责任安排 Worker；适用独立验收时使用 Reviewer。`writeScope` 用于责任协调，不限制必要的工作区内修改。内部任务（包括 Reviewer）用 Task，不创建合成 Ticket；交接后由接手者重读当前文件。
-- 按 `concurrent-dag-scheduling` 选择最小路径：模型按实际责任与任务需要决定自行执行或委派；决定拆分与否、任务数量、Planner 和并行方式。复用有效事实与计划，不重复拆单。用户明确要求 Worker 时遵守。
+- 按 `concurrent-dag-scheduling` 主动拆分并派发所有已就绪的独立工作。一个不可拆分的任务也交给一个 Worker。`plan.update` 只更新计划，核对 `swarm.spawn` 返回的任务身份后再报告实际派发。
 
 ## 2. 版本绑定独立 `.md` Review
 - 先完成合同要求的自检并整理证据，再派发独立只读 `subagentRole="reviewer"`，附当前目标、`deliveryVersion`、交付位置、已完成的验收及证据位置、已知缺口。Reviewer 核对必要行为与要求，复用仍适用于当前版本的证据，只补查真实缺口；审后修改使旧回执失效。

@@ -35,9 +35,8 @@ impl KernelRuntime {
         session_id: Option<String>,
         debug_path: PathBuf,
         role: ConsoleAgentRole,
-        mut layout: super::super::context::TurnLayout,
+        layout: &mut super::super::context::TurnLayout,
     ) -> Vec<ModelMessage> {
-        let journal_len_at_start = layout.journal_len;
         let tools = &tool_policy.tools;
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut turn_tool_trace: Vec<String> = Vec::new();
@@ -93,7 +92,7 @@ impl KernelRuntime {
                                 turn.transition(TurnOp::CompactContext)?;
                                 match self.prepare_agy_context(
                                     task_id, snap, holder, &resolved_provider_id, &endpoint,
-                                    &agy_prompt_mode, &layout, &mut messages, prompt.as_ref(),
+                                    &agy_prompt_mode, layout, &mut messages, prompt.as_ref(),
                                 ) {
                                     Ok(input) => agy_request = Some(input),
                                     Err(reason) => {
@@ -160,7 +159,7 @@ impl KernelRuntime {
                             let reminder = prompt.as_ref().map(TransientPrompt::message);
                             let folded = self
                                 .compact_turn_context(
-                                    task_id, &resolved_provider_id, snap, &mut layout,
+                                    task_id, &resolved_provider_id, snap, layout,
                                     &mut req, reminder.as_ref(), &mut turn.retry_budget,
                                 )
                                 .await?;
@@ -243,7 +242,7 @@ impl KernelRuntime {
                                 is_ceo_emergency_pool,
                                 &debug_path,
                                 role,
-                                journal_len_at_start,
+                                layout,
                                 &mut turn_file_changes,
                                 &mut turn_tool_trace,
                                 &mut tool_progress,
@@ -419,7 +418,7 @@ impl KernelRuntime {
         is_ceo_emergency_pool: bool,
         debug_path: &PathBuf,
         role: ConsoleAgentRole,
-        journal_len_at_start: usize,
+        layout: &mut super::super::context::TurnLayout,
         turn_file_changes: &mut Vec<FileChangeRecord>,
         turn_tool_trace: &mut Vec<String>,
         tool_progress: &mut Vec<ha_operators::fsm::turn_fsm_op::ToolExecution>,
@@ -819,11 +818,13 @@ impl KernelRuntime {
                             progress: std::mem::take(tool_progress),
                             last_failed_tool: last_failed_tool.take(),
                             consecutive_tool_failures: *consecutive_tool_failures,
-                            consumed_journal_len: journal_len_at_start,
+                            consumed_journal_len: layout.journal_len,
+                            inbox: std::mem::take(&mut layout.inbox),
                         },
                     )
                     .await;
                 let turn_ended = batch_outcome.turn_ended;
+                layout.inbox = batch_outcome.state.inbox;
                 *prompt = batch_outcome.prompt;
                 *messages = batch_outcome.state.messages;
                 *turn_file_changes = batch_outcome.state.turn_file_changes;

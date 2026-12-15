@@ -1504,6 +1504,9 @@ pub struct TaskInputSourceSpec {
     pub ui_tag_label: &'static str,
 }
 
+/// An instruction addressed to a task, even if it quotes a mailbox message verbatim.
+pub const SWARM_DIRECTED_INPUT: &str = "swarm_directed";
+
 /// @table:decisions object=TaskInput kind=source_classification module=fsm
 /// Single source of truth classifying every `task.input` entry by explicit `source`.
 /// Prevents internal wakeups (timers, watchdogs, comm_send, approvals) from masquerading
@@ -1558,6 +1561,13 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         mirror_to_chat: false,
         model_tag_zh: "Agent 协作消息",
         ui_tag_label: "Agent 协作消息",
+    },
+    TaskInputSourceSpec {
+        source: SWARM_DIRECTED_INPUT,
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "Agent 定向任务指令",
+        ui_tag_label: "Agent 定向任务指令",
     },
     TaskInputSourceSpec {
         source: "approval_approved",

@@ -5,13 +5,13 @@ description: HumanAgent execution owner selects the needed planning, parallel wo
 
 # Concurrent DAG Scheduling Ontology Skill
 
-The project Explicit transfers an engineering task to its Implicit execution owner. Within that task, the Implicit owner chooses whether to explore, plan, split, or parallelize.
+The project Explicit hands off each execution request to one Implicit Leader. The Leader dispatches ready independent work to Workers in the same Git worktree and coordinates dependencies.
 
 ## 零、主线目标最小必要性 + 主线内尽量并行执行（最高红线）
 1. **目标最小必要性（严禁旁支吸引）**：所有任务必须严格沿着用户原始主线执行，不是沿着主线执行的旁支需求、顺手重构或历史旧债通通不做；绝不把小目标扩面成大项目。
 2. **按真实独立性选择并发**：并行仅用于可独立推进且能改善交付的工作。`writeScope` 说明责任与可能冲突，不是工作区内的逐文件权限表。出现冲突时协调责任并按顺序交接；接手者先重读当前文件。
 3. **按需规划与验收**：
-   - **小任务（`taskKind="fast"` / `gateTier="fast"`）**：单文件修改、补单测、小修或明确可控的轻量改动，由编排/拆分者判定直通，不走三段硬门禁，直接简单执行并验证。
+   - **小任务**：不可再分的轻量任务交一个 Worker 执行并验证，无需额外 Planner。
    - **复杂任务或未知根因**：执行负责人根据尚未解决的决策缺口决定是否使用 Planner；适用的独立审查仍须由独立 Reviewer 完成。
    - **叶子 Worker 禁止再派生 sub-worker**：三段式仅适用于隐式编排 Agent；`worker` / `planner` / `reviewer` 属于叶子执行者，不需要三段式，内核硬禁止叶子角色调用 `task.create` 派生 sub-worker。
 4. **跨项目元递归与 Bug 分级**：
@@ -37,7 +37,7 @@ The project Explicit transfers an engineering task to its Implicit execution own
 2. **主线内尽量并行 Execute**：
    - Parallelize only work that is independently useful; `writeScope` is coordination information, not a file-level access restriction;
    - Assign read-only investigation according to the actual evidence gap, without routine fan-out;
-   - 仅单文件紧耦合极小改动直接单线完成，避免无谓合并冲突。
+   - 紧耦合的极小改动由同一个 Worker 完成，避免无谓冲突。
 3. **最小必要性独立 Review（仅复杂任务）**：
    - 复杂代码改动完成后挂接独立只读 `subagentRole="reviewer"` 核查 diff、测试与架构不变量；
    - **打回准绳**：仅在不满足原始主线目标/最小必要性、存在正确性缺陷或补丁式绕过时打回（`verdict="rejected"`）；若发现计划或实现夹带了非主线旁支，同样应打回裁剪。严禁把旁支旧债塞进主线重跑全流程。

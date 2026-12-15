@@ -2316,6 +2316,7 @@ mod tests {
         rt.save_live_turn_context(
             &main_tid,
             crate::LiveTurnContext {
+                inbox: Default::default(),
                 holder: agent.clone(),
                 role: ha_types::ConsoleAgentRole::Explicit,
                 workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),

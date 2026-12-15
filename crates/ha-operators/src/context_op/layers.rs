@@ -120,7 +120,6 @@ pub enum Layer {
     Provider,
     Inbox,
     Diagnosis,
-    Swarm,
     IntakeReference,
     IntakeInput,
 }
@@ -200,9 +199,8 @@ pub const TURN_LAYERS: &[LayerRule] = &[
     user(Followup, 0),
     user(Executor, 8),
     user(Provider, 8),
-    user(Inbox, 8),
     user(Diagnosis, 0),
-    user(Swarm, 8),
+    user(Inbox, 0),
 ];
 pub const INTAKE_LAYERS: &[LayerRule] = &[SYSTEM, user(IntakeReference, 0), user(IntakeInput, 0)];
 
@@ -288,7 +286,7 @@ pub fn resume(
 
 pub const RECENT_INPUTS: usize = 8;
 pub const INBOX_LIMIT: usize = 12;
-pub const INBOX_BODY_CHARS: usize = 300;
+pub const INBOX_TITLE_CHARS: usize = 120;
 pub const INTAKE_RECENT: usize = 6;
 pub const INTAKE_TASKS: usize = 12;
 pub const INTAKE_CHARS: usize = 240;

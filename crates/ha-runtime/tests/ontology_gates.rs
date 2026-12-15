@@ -2207,9 +2207,9 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         ha_types::ConsoleAgentRole::Implicit, None, None,
     );
     for required in [
-        "Choose the smallest execution path -> Independent Review",
-        "execute a clear, single-owner deliverable yourself",
-        "delegate only when the task benefits from a distinct execution responsibility",
+        "Dispatch all ready independent slices",
+        "swarm.spawn(role=\"worker\"",
+        "same Git worktree",
         "Keep required independent engineering review",
         "Use a Planner only when a design or root-cause question needs a separate plan",
         "Parallelize only work that can proceed independently",
@@ -2540,6 +2540,24 @@ async fn gate_comm_send_coalesces_into_single_explicit_runtime() {
         explicit_task_count, 1,
         "Explicit agent must still have exactly 1 runtime task after comm.send coalescing"
     );
+    // A wake is a notification, not a second copy of the incoming message in task history.
+    let journal = rt.store.replay(&rt.store.journal_path(&live_exp.snapshot.task_id));
+    let wake = journal.iter().find(|e| e.kind == "task.input" && e.data["source"] == "comm_send")
+        .expect("coalescing should notify the live task");
+    let notice = wake.data["text"].as_str().unwrap();
+    assert!(notice.contains("comm.inbox"));
+    assert!(!notice.contains("子任务新回执") && !notice.contains("补充通知"));
+    assert!(rt.list_inbox_items(Some(&explicit_key), None, false).iter()
+        .any(|item| item.title == "补充通知" && item.summary.contains("子任务新回执")));
+    let read = rt.handle_kernel_tool(
+        &live_exp.snapshot.task_id, &live_exp.snapshot, &explicit_key,
+        &ha_types::ToolCall {
+            call_id: "read-coalesced-message".into(),
+            name: "comm.inbox".into(),
+            arguments: Default::default(),
+        }, &[],
+    ).await.unwrap();
+    assert!(read.ok && read.output.contains("子任务新回执"), "{}", read.output);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5501,8 +5519,8 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
     let read_val: serde_json::Value = serde_json::from_str(&read_res.output).unwrap();
     assert_eq!(read_val["swarmRole"], "lead");
 
-    // 4) Turn-entry auto-consumed AgentInbox (`drain_and_consume_agent_inbox_for_turn`)
-    let _ = rt.enqueue_inbox_item(ha_runtime::inbox::InboxEnqueueInput {
+    // 4) Title notices never acknowledge delivery. Only explicit tools move the queue.
+    let (message, _) = rt.enqueue_inbox_item(ha_runtime::inbox::InboxEnqueueInput {
         target_agent_key: explicit_key.clone(),
         project_id: Some(proj_id.clone()),
         category: ha_types::InboxCategory::Task,
@@ -5513,15 +5531,34 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
         dedupe_key: Some("sw:done:1".into()),
         ref_task_id: None,
         ref_ticket_id: None,
-    });
-    let drained = rt
-        .drain_and_consume_agent_inbox_for_turn(&explicit_key, Some(&root.snapshot.task_id))
-        .expect("queued inbox item must drain at turn entry");
-    assert!(drained.contains("Worker 回调完成") && drained.contains("自动出队核销"));
-    assert!(
-        rt.list_inbox_items(Some(&explicit_key), None, false).is_empty(),
-        "auto-consumed inbox items must immediately leave active queue"
-    );
+    }).unwrap();
+    for (name, expected) in [
+        ("inbox.list", ha_types::InboxItemStatus::Queued),
+        ("inbox.claim", ha_types::InboxItemStatus::Claimed),
+        ("inbox.complete", ha_types::InboxItemStatus::Done),
+    ] {
+        let result = rt.handle_kernel_tool(
+            &root.snapshot.task_id, &root.snapshot, &explicit_key,
+            &ha_types::ToolCall {
+                call_id: format!("sw-{name}"),
+                name: name.into(),
+                arguments: if name == "inbox.list" {
+                    Default::default()
+                } else {
+                    mk_args(serde_json::json!({ "ids": [message.id] }))
+                },
+            }, &[],
+        ).await.unwrap();
+        assert!(result.ok, "{name} failed: {}", result.output);
+        if name == "inbox.list" {
+            assert!(result.output.contains("Module A 已交付"));
+        }
+        let current = rt.list_inbox_items(Some(&explicit_key), None, true)
+            .into_iter().find(|item| item.id == message.id).unwrap();
+        assert_eq!(current.status, expected);
+    }
+    assert!(rt.list_inbox_items(Some(&explicit_key), None, false)
+        .iter().all(|item| item.id != message.id));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

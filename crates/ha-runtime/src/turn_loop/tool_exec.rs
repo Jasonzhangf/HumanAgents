@@ -18,6 +18,7 @@ async fn wait_for_abort(abort_rx: &mut watch::Receiver<bool>) {
 }
 
 pub(crate) struct TurnToolState {
+    pub inbox: crate::inbox::InboxNotices,
     pub messages: Vec<ModelMessage>,
     pub turn_file_changes: Vec<FileChangeRecord>,
     pub turn_tool_trace: Vec<String>,
@@ -751,10 +752,14 @@ impl KernelRuntime {
             }
             ha_operators::fsm::ToolFailureDecision::Continue => None,
         };
+        if !turn_ended {
+            self.append_inbox_notices(holder, &tool_policy.tools, &mut state.inbox, &mut state.messages);
+        }
         let seen_journal_len =
             self.compute_next_seen_journal_len(task_id, state.consumed_journal_len);
         self.save_live_turn_context_disk_only(
             task_id,
+            &state.inbox,
             holder,
             role,
             snap.workspace_cwd.as_deref(),
@@ -1135,6 +1140,7 @@ mod tests {
         let outcome = rt.execute_turn_tools(id, &task, &holder, ConsoleAgentRole::Implicit, &ws,
             &test_tool_policy(&["exec_command", "write_file", "turn.end"]), calls, &json!({}), &mut rx,
             TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
+                inbox: Default::default(),
                 progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0 }
         ).await;
         assert!(outcome.state.messages[0].content.contains(if path == "failed.txt" { "exit code 7" } else { "ok=true" }), "{:?}", outcome.state.messages);
@@ -1219,6 +1225,7 @@ mod tests {
         let outcome = rt.execute_turn_tools(id, &task, &holder, ConsoleAgentRole::Implicit, &ws,
             &test_tool_policy(&["exec_command", "turn.end"]), calls, &json!({}), &mut rx,
             TurnToolState { messages: vec![], turn_file_changes: vec![], turn_tool_trace: vec![],
+                inbox: Default::default(),
                 progress: vec![], last_failed_tool: None, consecutive_tool_failures: 0, consumed_journal_len: 0 }
         ).await;
         assert_eq!(fs::read(ws.join(path)).unwrap(), b"changed\n", "{path} {:?}", outcome.state.messages);
@@ -1350,6 +1357,7 @@ mod tests {
             last_failed_tool: None,
             consecutive_tool_failures: 0,
             consumed_journal_len: 0,
+            inbox: Default::default(),
         };
         let inspected = rt.execute_turn_tools(
             &manager.task_id, &manager, &manager_key, ConsoleAgentRole::Implicit, &dir, &policy,
@@ -1501,6 +1509,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1611,6 +1620,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1696,6 +1706,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1806,6 +1817,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1902,6 +1914,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;
@@ -1974,6 +1987,7 @@ mod tests {
                     last_failed_tool: None,
                     consecutive_tool_failures: 0,
                     consumed_journal_len: 0,
+                    inbox: Default::default(),
                 },
             )
             .await;

@@ -316,8 +316,7 @@ mod tests {
         assert!(matches!(auth_ok[0].1, TurnToolAuthDecision::Allowed(_)));
         assert!(matches!(auth_ok[1].1, TurnToolAuthDecision::Denied(_)));
 
-        // Explicit exposes canonical Swarm primitives to LLM, hides inbox.claim/task.create clutter,
-        // while runtime authorization still accepts legacy `task.create` / `inbox.claim` aliases!
+        // The model can fetch message details and act on queue items. Aliases remain runtime-only.
         let explicit_pol = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,
             subagent_role: None,
@@ -325,7 +324,8 @@ mod tests {
             write_scope: &[],
             is_active_ceo_node: true,
         });
-        for canonical in ["swarm.spawn", "swarm.send", "swarm.list", "swarm.read"] {
+        for canonical in ["swarm.spawn", "swarm.send", "swarm.list", "swarm.read",
+                          "comm.inbox", "inbox.list", "inbox.claim", "inbox.complete"] {
             assert!(
                 explicit_pol.tools.iter().any(|t| t.name == canonical),
                 "Explicit LLM schema must expose `{canonical}`"
@@ -333,8 +333,6 @@ mod tests {
         }
         for hidden in [
             "task.create",
-            "inbox.claim",
-            "inbox.complete",
             "comm.send",
             "scope.status",
         ] {

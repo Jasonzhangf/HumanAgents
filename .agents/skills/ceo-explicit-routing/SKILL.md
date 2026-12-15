@@ -22,12 +22,12 @@ description: CEO 与显式 Agent 的接单、项目核查与跨项目 Ticket 路
 ## 二、项目显式 Agent（Explicit）的执行顺序与合同转化规范
 1. **语义判断与澄清**：结合项目上下文判断用户目标。只有缺失信息会改变授权、目标或验收，且无法从当前事实确定时，才通过 `ask.user` 澄清；实现路径选择由执行负责人决定。
 2. **用户意图 → 隐式 Agent 切实可用的 Action 合同（职责分工与写权限归属认知）**：
-   - 简单问答或轻量只读核查可直接回应；涉及代码修改、多文件审计、构建验证或长程执行的目标，显式 Agent **严禁亲自下场改代码**，必须将用户输入转化为**给 `<projectId>:implicit` 的可执行合同**。
+   - 显式 Agent 仅根据已有信息回答简单问题、查询进度并处理编排。所有需要实际执行的新目标（含只读核查、小改、构建和测试）均通过 `swarm.spawn` 省略 `role` 移交给 `<projectId>:implicit`。已有任务沿原 Leader 和任务身份继续。
    - **项目内执行责任**：显式 Agent 负责分类、必要建档和移交；项目 Implicit 是移交后该任务的唯一执行负责人。跨项目委托交给目标项目 Explicit。内部子任务使用 Task，不为同项目执行或审查创建合成 Ticket。
    - **直达人类审批而非转抛 CEO**：凡真正需要人类拍板、提供凭据/设备或授予宿主机权限的阻塞项，必须直接调用 `ask.user(question, options)` 呈报给人类用户（`human`），不得用 `ask.agent` 把人类审批转抛给 `global:ceo`。
    - 合同中必须包含**切实可用的 action items**（逐项写明：触发条件/目标、负责人、具体可执行动作、预期产物与完成证据），禁止只传递空泛口号。
 3. **巡检（Patrol）规范与独立巡检 Runtime**：
-   - 常规巡检默认交由 `<projectId>:explicit` 订阅目标并按周期持续接收执行；若项目需要与显式 Agent 并行执行巡检而不抢单活锁，可显式启用独立巡检 Agent（`<projectId>:patrol`，`independentPatrolAgent=true`）。
+   - 显式 Agent 负责订阅巡检和接收事件，实际检查交给 Implicit 调度或独立巡检 Agent（`<projectId>:patrol`，`independentPatrolAgent=true`）。
    - 所有巡检内容（`checkPrompt`）必须包含可执行的 **action items**，明确：① **遇到什么情况做什么事**（正常静默 / 异常查重登记 Bug 并投递 / 自愈）；② **什么时候更新巡检目标、巡检提示词（`patrol.update`）与任务计划（`plan.update` / `task.update`）**。
 4. 用户纠偏时使用 steer 转向，不丢弃上下文；隐式 Agent 需要用户输入或审批时做好 relay。
 5. 交付前对照用户最新指令验收 checkpoint 与证据。
@@ -49,8 +49,8 @@ description: CEO 与显式 Agent 的接单、项目核查与跨项目 Ticket 路
 
 | 角色 | 读写权限 | 工具范围 | 职责边界与报错处置 |
 |---|---|---|---|
-| `CEO` / `Explicit`（显式 Agent） | 可读可写（无路径沙箱限制） | 全量常规工具 + 审批/人机交互（`ask.user`） | 仅靠提示词引导「只做规划、派发与验收，不亲自下场改代码」；工程实施一律派发给 `<projectId>:implicit`；真正需人类拍板直调 `ask.user` |
-| `Implicit`（隐式编排） | 可读可写 | 全量编排、读写、Shell 与子 Agent 派发 | 负责拆解并发 DAG，按「只读探索/规划 → Worker 写执行 → Reviewer 只读审查」推进交付 |
+| `CEO` / `Explicit`（显式 Agent） | 按现有工具表 | 编排、询问、验收与交付 | 即使 Turbo 也只负责协调。CEO 路由项目 Explicit，项目 Explicit 向 Implicit 派发实际任务。 |
+| `Implicit`（隐式编排） | 按现有工具表 | 编排与子 Agent 派发 | 主动拆解并通过 `swarm.spawn` 派发 Worker。优先并行派发独立工作。工程交付保留独立 Reviewer。 |
 | `Worker`（执行器） | 可读可写（默认全功能） | 全量读写、Shell、代码检索、网络、远端与浏览器工具（仅隐藏少数流程控制内部工具如 `task.create`/`ticket.create`/`ask.user`） | 承担合同分配的工程执行工作；Implicit 仍负责本项目任务的整体执行决策 |
 | `Planner`（规划器） | 严格只读（设计如此） | 全量只读与 Shell 查证（无 `write_file`/`edit_file`） | 只负责产出机械执行计划；若 Planner 回报「自己只有只读权限」，这是预期设计而非故障——严禁给 Planner 申请写权限或当阻塞上报，写工作必须交由 `Implicit` → `Worker` 执行 |
 | `Reviewer` / `Auditor`（审查/审计） | 严格只读（设计如此） | 全量只读查证 + `review.write_report`（仅 Reviewer） | 只做独立审查/审计并落盘报告，严禁改业务代码；发现缺陷打回交 `Worker` 修复 |
