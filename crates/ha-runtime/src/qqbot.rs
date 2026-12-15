@@ -1,15 +1,16 @@
 //! Native integrated QQ Bot channel manager for HumanAgent CEO (Zero-Collab).
 //!
-//! Driven by `ha_operators::qqbot_op` tables and `QQBOT_INBOUND_DISPATCH_DAG`.
+//! Driven by `ha_operators::qqbot_op` tables and `S9_EDGE_CHANNELS` (`S9_QQBOT_INBOUND` / `S9_CLUSTER_ROUTE`).
 
-use ha_operators::fsm::{
-    dag_next, QqbotInboundDispatchBranch, QqbotInboundDispatchNode, QQBOT_INBOUND_DISPATCH_DAG,
-};
 use ha_operators::qqbot_op::{
-    decide_qq_outbound_delivery_plan, evaluate_qq_qr_session_status, resolve_qqbot_route_pure,
-    QqOutboundDeliveryPlan, QqResolvedRoute, QqWorkspaceRouteView, QQ_NODE_BIN_CANDIDATE_TABLE,
+    decide_qq_outbound_delivery_plan, evaluate_qq_qr_session_status, format_qq_targets_reply,
+    resolve_qqbot_route_pure, QqOutboundDeliveryPlan, QqResolvedRoute, QqWorkspaceRouteView,
+    QQ_HELP_TEXT, QQ_NODE_BIN_CANDIDATE_TABLE,
 };
-use ha_types::{ImageAttachment, KernelError, DEFAULT_CEO_AGENT_KEY};
+use ha_types::{
+    ClusterTransportPlan, ImageAttachment, KernelError, QqbotDispatchRoute, QqbotSlashCommand,
+    DEFAULT_CEO_AGENT_KEY,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -518,13 +519,7 @@ impl KernelRuntime {
         })
     }
 
-    /// Resolves target via `ha_operators::qqbot_op::resolve_qqbot_route_pure`
-    /// (`QQ_TARGET_ROUTE_DECISION_TABLE`).
-    pub fn resolve_qqbot_target(
-        &self,
-        raw_text: &str,
-        quoted_address: Option<&str>,
-    ) -> QqbotRouteTarget {
+    pub(crate) fn qqbot_route_views(&self) -> (String, Vec<QqWorkspaceRouteView>, Vec<String>) {
         let local_node = self.local_node_id();
         let reg = self.gateway_workspaces();
         let ws_views: Vec<QqWorkspaceRouteView> = reg
@@ -541,6 +536,34 @@ impl KernelRuntime {
             })
             .collect();
         let peer_ids: Vec<String> = self.read_cluster().peers.keys().cloned().collect();
+        (local_node, ws_views, peer_ids)
+    }
+
+    async fn format_qqbot_slash_reply(&self, command: QqbotSlashCommand) -> String {
+        match command {
+            QqbotSlashCommand::ListTargets => format_qq_targets_reply(&self.qqbot_list_targets()),
+            QqbotSlashCommand::Status => {
+                let q = self.qqbot_status().await;
+                format!(
+                    "[CEO] HumanAgent 状态\n- 节点：{} (rust-native)\n- 当前机器人：{}\n- 网关状态：在线 (PID {})\n- 活跃任务数：{}",
+                    self.local_node_id(),
+                    q.get("botName").and_then(Value::as_str).unwrap_or("已绑定"),
+                    std::process::id(),
+                    self.read_state().active.len()
+                )
+            }
+            QqbotSlashCommand::Help => QQ_HELP_TEXT.to_string(),
+        }
+    }
+
+    /// Resolves target via `ha_operators::qqbot_op::resolve_qqbot_route_pure`
+    /// (`QQ_TARGET_ROUTE_DECISION_TABLE`).
+    pub fn resolve_qqbot_target(
+        &self,
+        raw_text: &str,
+        quoted_address: Option<&str>,
+    ) -> QqbotRouteTarget {
+        let (local_node, ws_views, peer_ids) = self.qqbot_route_views();
         resolve_qqbot_route_pure(
             raw_text,
             quoted_address,
@@ -551,219 +574,157 @@ impl KernelRuntime {
         .into()
     }
 
-    /// Receives a coalesced inbound QQ Bot batch by walking `QQBOT_INBOUND_DISPATCH_DAG`
-    /// step-by-step via `dag_next`.
+    /// Receives a coalesced inbound QQ Bot batch via `S9_QQBOT_INBOUND` and `S9_CLUSTER_ROUTE`.
     pub async fn qqbot_receive_inbound(
         self: &Arc<Self>,
         payload: QqbotInboundPayload,
     ) -> Result<Value, KernelError> {
-        let mut node = QQBOT_INBOUND_DISPATCH_DAG.entry;
-        let mut route_opt: Option<QqbotRouteTarget> = None;
-        let mut local_prompt = String::new();
-        let mut local_images: Vec<ImageAttachment> = Vec::new();
-        let mut out_val = json!({ "ok": false });
+        let admitted = crate::subjects::s9_edge_channels::admit_qqbot_inbound(self, &payload)?;
+        match admitted.route {
+            QqbotDispatchRoute::SlashCommand { command, .. } => {
+                let reply = self.format_qqbot_slash_reply(command).await;
+                let _ = self.qqbot_send(Some(&reply), None, None, None).await;
+                self.gateway_broadcast(
+                    "qqbot.inbound",
+                    json!({
+                        "batchId": payload.batch_id,
+                        "slashCommand": command.as_str(),
+                        "messageCount": payload.message_ids.len(),
+                    }),
+                );
+                Ok(json!({
+                    "ok": true,
+                    "slashCommand": command.as_str(),
+                    "reply": reply,
+                }))
+            }
+            QqbotDispatchRoute::RejectInvalid {
+                requested,
+                reply_text,
+            } => {
+                let _ = self.qqbot_send(Some(&reply_text), None, None, None).await;
+                Ok(json!({
+                    "ok": false,
+                    "error": "target_not_found",
+                    "requested": requested,
+                }))
+            }
+            QqbotDispatchRoute::RemoteNodeForward {
+                machine_id,
+                sender_header,
+                forwarded_text,
+                ..
+            } => {
+                let cluster_route = crate::subjects::s9_edge_channels::admit_cluster_route(
+                    self,
+                    &machine_id,
+                    "qqbot.inbound",
+                    false,
+                )?;
+                let mut fwd = payload.clone();
+                fwd.text = forwarded_text;
 
-        while node != QQBOT_INBOUND_DISPATCH_DAG.exit {
-            let branch = match node {
-                QqbotInboundDispatchNode::ResolveInboundTarget => {
-                    let route = self
-                        .resolve_qqbot_target(&payload.text, payload.quoted_address.as_deref());
-                    let br = match route {
-                        QqbotRouteTarget::NotFound { .. } => {
-                            QqbotInboundDispatchBranch::TargetNotFound
-                        }
-                        QqbotRouteTarget::RemoteProject { .. } => {
-                            QqbotInboundDispatchBranch::RemoteTarget
-                        }
-                        QqbotRouteTarget::LocalAgent { .. } => {
-                            QqbotInboundDispatchBranch::LocalTarget
-                        }
-                    };
-                    route_opt = Some(route);
-                    br
-                }
-                QqbotInboundDispatchNode::ReplyNotFoundAndAbort => {
-                    if let Some(QqbotRouteTarget::NotFound { ref requested }) = route_opt {
-                        let err_msg = format!(
-                            "[CEO] 未找到投递目标「{requested}」，请发送 /list 查看所有可用目标（支持 [project] 与 [machine.project]）。"
-                        );
-                        let _ = self.qqbot_send(Some(&err_msg), None, None, None).await;
-                        out_val = json!({
-                            "ok": false,
-                            "error": "target_not_found",
-                            "requested": requested,
-                        });
-                    }
-                    QqbotInboundDispatchBranch::Next
-                }
-                QqbotInboundDispatchNode::RelayRemoteHttpOrZterm => {
-                    if let Some(QqbotRouteTarget::RemoteProject {
-                        ref machine_id,
-                        ref project_address,
-                        ref sender_header,
-                        ref body,
-                    }) = route_opt
-                    {
-                        let mut fwd = payload.clone();
-                        fwd.text = format!("[{project_address}] {body}");
-                        let endpoint = {
-                            let cluster = self.read_cluster();
-                            cluster
-                                .peers
-                                .get(machine_id)
-                                .and_then(|p| p.endpoint_url.clone())
-                                .map(|u| u.trim().trim_end_matches('/').to_string())
-                                .filter(|u| !u.is_empty())
-                        };
-                        let mut relayed_http = false;
-                        if let Some(base_url) = endpoint {
-                            let url = format!("{base_url}/api/qqbot/inbound");
-                            if let Ok(resp) = self
-                                .client
-                                .post(&url)
-                                .timeout(std::time::Duration::from_secs(10))
-                                .json(&fwd)
-                                .send()
-                                .await
-                            {
-                                if resp.status().is_success() {
-                                    out_val = json!({
-                                        "ok": true,
-                                        "remote": true,
-                                        "machineId": machine_id,
-                                        "target": sender_header,
-                                        "transport": "http",
-                                    });
-                                    relayed_http = true;
-                                }
+                let mut relayed_http = false;
+                let zterm_mode = match &cluster_route.transport {
+                    ClusterTransportPlan::DirectHttpWithZtermFallback {
+                        http_url,
+                        zterm_delivery_mode,
+                    } => {
+                        if let Ok(resp) = self
+                            .client
+                            .post(http_url)
+                            .timeout(std::time::Duration::from_secs(10))
+                            .json(&fwd)
+                            .send()
+                            .await
+                        {
+                            if resp.status().is_success() {
+                                relayed_http = true;
                             }
                         }
-                        if !relayed_http {
-                            let res = self
-                                .send_remote_envelope(
-                                    machine_id,
-                                    "qqbot.inbound",
-                                    json!(fwd),
-                                    "durable_queue",
-                                )
-                                .await
-                                .map_err(|e| {
-                                    KernelError::Invalid(format!(
-                                        "远端投递失败 ({machine_id}): {e}"
-                                    ))
-                                })?;
-                            out_val = json!({
-                                "ok": res.ok,
-                                "remote": true,
-                                "machineId": machine_id,
-                                "target": sender_header,
-                                "transport": "zterm",
+                        *zterm_delivery_mode
+                    }
+                    ClusterTransportPlan::ZtermRelay { delivery_mode } => *delivery_mode,
+                    ClusterTransportPlan::DurableOutboxQueue => "durable_queue",
+                };
+
+                if relayed_http {
+                    Ok(json!({
+                        "ok": true,
+                        "remote": true,
+                        "machineId": machine_id,
+                        "target": sender_header,
+                        "transport": "http",
+                    }))
+                } else {
+                    let res = self
+                        .send_remote_envelope(&machine_id, "qqbot.inbound", json!(fwd), zterm_mode)
+                        .await
+                        .map_err(|e| {
+                            KernelError::Invalid(format!("远端投递失败 ({machine_id}): {e}"))
+                        })?;
+                    Ok(json!({
+                        "ok": res.ok,
+                        "remote": true,
+                        "machineId": machine_id,
+                        "target": sender_header,
+                        "transport": "zterm",
+                    }))
+                }
+            }
+            QqbotDispatchRoute::LocalChatDeliver {
+                agent_key,
+                sender_header,
+                assembled_prompt,
+                ..
+            } => {
+                let mut local_images: Vec<ImageAttachment> = Vec::new();
+                for att in &payload.attachments {
+                    if !att.path.is_empty()
+                        && att.content_type.to_lowercase().starts_with("image/")
+                        && att.size <= 4 * 1024 * 1024
+                    {
+                        if let Ok(bytes) = std::fs::read(&att.path) {
+                            let b64 = encode_base64(&bytes);
+                            let mime = att
+                                .content_type
+                                .split(';')
+                                .next()
+                                .unwrap_or("image/jpeg")
+                                .trim()
+                                .to_string();
+                            local_images.push(ImageAttachment {
+                                id: Some(format!("qq-img-{}", local_images.len() + 1)),
+                                name: Some(att.filename.clone()),
+                                mime_type: mime.clone(),
+                                data_url: format!("data:{mime};base64,{b64}"),
+                                size_bytes: Some(bytes.len() as u64),
                             });
                         }
                     }
-                    QqbotInboundDispatchBranch::Next
                 }
-                QqbotInboundDispatchNode::AssembleLocalPromptAndMedia => {
-                    if let Some(QqbotRouteTarget::LocalAgent {
-                        ref sender_header,
-                        ref body,
-                        ..
-                    }) = route_opt
-                    {
-                        let mut lines = vec![format!(
-                            "[QQBot 用户来信 · 等价用户输入通道 · 哪里入哪里出：必须使用 qqbot.send 原路回复，正文第一行必须写 {sender_header}]"
-                        )];
-                        if payload.is_quote_reply {
-                            if let Some(ref qt) = payload.quoted_text {
-                                if !qt.trim().is_empty() {
-                                    lines.push(format!(
-                                        "（引用消息：{}）",
-                                        qt.trim().chars().take(200).collect::<String>()
-                                    ));
-                                }
-                            }
-                        }
-                        if !body.is_empty() {
-                            lines.push(body.clone());
-                        }
-                        for att in &payload.attachments {
-                            if !att.path.is_empty() {
-                                lines.push(format!("附件路径：{}", att.path));
-                                if att.content_type.to_lowercase().starts_with("image/")
-                                    && att.size <= 4 * 1024 * 1024
-                                {
-                                    if let Ok(bytes) = std::fs::read(&att.path) {
-                                        let b64 = encode_base64(&bytes);
-                                        let mime = att
-                                            .content_type
-                                            .split(';')
-                                            .next()
-                                            .unwrap_or("image/jpeg")
-                                            .trim()
-                                            .to_string();
-                                        local_images.push(ImageAttachment {
-                                            id: Some(format!("qq-img-{}", local_images.len() + 1)),
-                                            name: Some(att.filename.clone()),
-                                            mime_type: mime.clone(),
-                                            data_url: format!("data:{mime};base64,{b64}"),
-                                            size_bytes: Some(bytes.len() as u64),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        if !payload.failed_attachments.is_empty() {
-                            lines.push(format!(
-                                "部分附件下载失败：{}",
-                                json!(payload.failed_attachments)
-                            ));
-                        }
-                        local_prompt = lines.join("\n");
-                    }
-                    QqbotInboundDispatchBranch::Next
-                }
-                QqbotInboundDispatchNode::DeliverLocalChatAndBroadcast => {
-                    if let Some(QqbotRouteTarget::LocalAgent {
-                        ref agent_key,
-                        ref sender_header,
-                        ..
-                    }) = route_opt
-                    {
-                        let res = self
-                            .receive_chat(
-                                &local_prompt,
-                                Some(agent_key),
-                                None,
-                                std::mem::take(&mut local_images),
-                            )
-                            .await?;
-                        self.gateway_broadcast(
-                            "qqbot.inbound",
-                            json!({
-                                "batchId": payload.batch_id,
-                                "targetAgent": agent_key,
-                                "senderHeader": sender_header,
-                                "isQuoteReply": payload.is_quote_reply,
-                                "messageCount": payload.message_ids.len(),
-                                "attachmentCount": payload.attachments.len(),
-                            }),
-                        );
-                        out_val = json!({
-                            "ok": true,
-                            "targetAgent": agent_key,
-                            "senderHeader": sender_header,
-                            "chat": res,
-                        });
-                    }
-                    QqbotInboundDispatchBranch::Next
-                }
-                QqbotInboundDispatchNode::FinalizeQqInbound => break,
-            };
-            node = dag_next(&QQBOT_INBOUND_DISPATCH_DAG, node, branch)
-                .unwrap_or(QqbotInboundDispatchNode::FinalizeQqInbound);
+                let res = self
+                    .receive_chat(&assembled_prompt, Some(&agent_key), None, local_images)
+                    .await?;
+                self.gateway_broadcast(
+                    "qqbot.inbound",
+                    json!({
+                        "batchId": payload.batch_id,
+                        "targetAgent": agent_key,
+                        "senderHeader": sender_header,
+                        "isQuoteReply": payload.is_quote_reply,
+                        "messageCount": payload.message_ids.len(),
+                        "attachmentCount": payload.attachments.len(),
+                    }),
+                );
+                Ok(json!({
+                    "ok": true,
+                    "targetAgent": agent_key,
+                    "senderHeader": sender_header,
+                    "chat": res,
+                }))
+            }
         }
-
-        Ok(out_val)
     }
 }
 

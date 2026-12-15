@@ -6,6 +6,8 @@
 
 pub mod s6_escalation_intake;
 pub use s6_escalation_intake::*;
+pub mod s9_edge_channels;
+pub use s9_edge_channels::*;
 
 pub mod s7_patrol_telemetry;
 pub use s7_patrol_telemetry::*;

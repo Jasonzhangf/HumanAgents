@@ -200,6 +200,13 @@ impl KernelRuntime {
                 "only active_ceo can originate cross-machine ticket dispatch".into(),
             ));
         }
+        let _admitted_route = crate::subjects::s9_edge_channels::admit_cluster_route_with_options(
+            self,
+            target,
+            CLUSTER_TICKET_DISPATCH_PROTOCOL,
+            false,
+            true,
+        )?;
 
         let ticket_id = explicit_ticket_id
             .as_deref()
