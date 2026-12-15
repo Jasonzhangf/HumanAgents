@@ -27,6 +27,7 @@ import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-b
 import {
   isTaskActiveRun,
   isTaskRunning,
+  isTaskRuntimeBusy,
   isTaskWaitingOrBlocked,
   isTaskQueued,
   isTaskSucceeded,
@@ -742,7 +743,9 @@ export function renderTaskPills(taskPillBarEl) {
     let queuedCnt = 0;
     let blockedCnt = 0;
     for (const root of visibleRoots) {
-      if (isTaskRunning(root)) runningCnt += 1;
+      const descendants = collectDescendants(root.taskId);
+      const hasBusyDescendant = descendants.some((d) => isTaskRuntimeBusy(d.task));
+      if (isTaskRuntimeBusy(root) || hasBusyDescendant) runningCnt += 1;
       else if (isTaskWaitingOrBlocked(root)) blockedCnt += 1;
       else queuedCnt += 1;
     }
@@ -750,7 +753,8 @@ export function renderTaskPills(taskPillBarEl) {
     if (runningCnt > 0) parts.push(`执行中 ${runningCnt}`);
     if (queuedCnt > 0) parts.push(`排队 ${queuedCnt}`);
     if (blockedCnt > 0) parts.push(`待协调 ${blockedCnt}`);
-    const summaryHtml = `<button type="button" class="task-pill task-pill-summary-btn" data-pill-bar-toggle="1" title="点击展开全部 ${visibleRoots.length} 条在途任务（会自动收起其他占空间面板）"><span class="pulse-dot"></span><span>在途任务 (${visibleRoots.length})</span><span class="muted">${esc(parts.join(' · '))}</span><span class="task-pill-caret">展开 ▾</span></button>`;
+    const summaryDotHtml = runningCnt > 0 ? '<span class="pulse-dot"></span>' : '<span class="step-dot"></span>';
+    const summaryHtml = `<button type="button" class="task-pill task-pill-summary-btn" data-pill-bar-toggle="1" title="点击展开全部 ${visibleRoots.length} 条在途任务（会自动收起其他占空间面板）">${summaryDotHtml}<span>在途任务 (${visibleRoots.length})</span><span class="muted">${esc(parts.join(' · '))}</span><span class="task-pill-caret">展开 ▾</span></button>`;
     if (taskPillBarEl.dataset.lastPillHtml === summaryHtml) return;
     taskPillBarEl.dataset.lastPillHtml = summaryHtml;
     taskPillBarEl.innerHTML = summaryHtml;
@@ -767,17 +771,19 @@ export function renderTaskPills(taskPillBarEl) {
     const liveDescendants = descendants.filter((d) => isLiveStatus(d.task.status));
     const treeStatus = selectTaskTreeStatus(root, allTaskList);
     const hasRunning = treeStatus.isLive;
+    const busyDescendant = liveDescendants.find((d) => isTaskRuntimeBusy(d.task))?.task || null;
+    const hasBusyNode = isTaskRuntimeBusy(root) || Boolean(busyDescendant);
     const hasBlocked = isTaskBlocked(treeStatus.effectiveStatus);
-    const dot = hasRunning
+    const dot = hasBusyNode
       ? '<span class="pulse-dot"></span>'
       : (hasBlocked ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
-    const activeTimerAnchor = isTaskRunning(root)
+    const activeTimerAnchor = isTaskRuntimeBusy(root)
       ? root.createdAt
-      : (liveDescendants[0]?.task?.updatedAt || liveDescendants[0]?.task?.createdAt || root.updatedAt || root.createdAt);
-    const timer = hasRunning
+      : (busyDescendant ? (busyDescendant.updatedAt || busyDescendant.createdAt) : '');
+    const timer = hasBusyNode && activeTimerAnchor
       ? `<span class="live-timer" data-started-at="${esc(activeTimerAnchor)}">${formatElapsed(activeTimerAnchor)}</span>`
       : '';
-    const lastActPill = hasRunning
+    const lastActPill = hasBusyNode
       ? renderLastActivitySpanHtml(root, allTaskList, { prefix: '最近 ', compact: true })
       : '';
     const stallPill = hasRunning ? renderStallBadgeHtml(root, allTaskList) : '';
@@ -809,7 +815,7 @@ export function renderTaskPills(taskPillBarEl) {
   let popoverHtml = '';
   if (openTask) {
     const descendants = collectDescendants(openTask.taskId);
-    const renderStatusDot = (t) => (isTaskRunning(t)
+    const renderStatusDot = (t) => (isTaskRuntimeBusy(t)
       ? '<span class="pulse-dot"></span>'
       : (isTaskSucceeded(t)
         ? '<span class="step-dot done"></span>'
@@ -837,10 +843,10 @@ export function renderTaskPills(taskPillBarEl) {
             ${descendants.map(({ task: child, depth }) => {
               const cOwner = formatOwnerLabel(child.currentOwner || child.agentKey);
               const cRole = child.subagentRole || cOwner;
-              const cTimer = isTaskRunning(child)
+              const cTimer = isTaskRuntimeBusy(child)
                 ? `<span class="live-timer" data-started-at="${esc(child.createdAt)}">${formatElapsed(child.createdAt)}</span>`
                 : '';
-              const cLastAct = isTaskActiveRun(child)
+              const cLastAct = isTaskRuntimeBusy(child)
                 ? renderLastActivitySpanHtml(child, allTaskList, { prefix: '最近 ', compact: true })
                 : '';
               const indentStyle = depth > 0 ? ` style="margin-left:${Math.min(depth, 3) * 14}px"` : '';

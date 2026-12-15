@@ -36,6 +36,7 @@ import {
   isTaskLive,
   isTaskReopenable,
   isTaskRunning,
+  isTaskRuntimeBusy,
   isTaskQueued,
   isTaskWaiting,
   isTaskBlocked,
@@ -259,7 +260,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const allowUserAction = opts.allowUserAction !== false;
   const readOnly = !allowUserAction;
   const isRunning = isTaskActiveRun(t);
-  const isActivelyRunning = isTaskRunning(t);
+  const isActivelyRunning = isTaskRuntimeBusy(t);
   const statusMeta = resolveStatusMeta(t.status, TASK_STATUS_META);
   const borderClass = statusMeta.borderClass || '';
   const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
@@ -412,8 +413,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const canReopen = allowUserAction && isTaskOpEnabled(t, 'reopen');
   const canUserClose = allowUserAction && isTaskOpEnabled(t, 'close');
   const canArchive = allowUserAction && isTaskOpEnabled(t, 'archive');
-  const stageDot = isRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
-  const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
+  const stageDot = isActivelyRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
+  const stageTimer = isActivelyRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(subtasks, { readOnly });
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';

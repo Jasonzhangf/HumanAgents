@@ -11,6 +11,7 @@ import {
   isPlanStepInProgress,
   isTaskActiveRun,
   isTaskQueued,
+  isTaskRuntimeBusy,
   isTaskTerminal,
   resolveBoardLane,
 } from './op-table.js';
@@ -87,6 +88,10 @@ function inferStuckStep(task) {
   if (task.liveStats?.lastStepLabel) return String(task.liveStats.lastStepLabel).trim();
   if (task.checkpoint?.title) return `最近阶段：${String(task.checkpoint.title).trim()}`;
   return String(task.semanticStage || task.status || '执行中');
+}
+
+export function resolveOwnTaskLastActivityAt(task) {
+  return ownActivityIso(task);
 }
 
 export function resolveTaskLastActivityAt(task, allTasks = []) {
@@ -218,7 +223,7 @@ export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL
 }
 
 export function renderLastActivitySpanHtml(task, allTasks = [], opts = {}) {
-  if (!task || !isTaskActiveRun(task)) return '';
+  if (!task || !isTaskRuntimeBusy(task)) return '';
   const iso = resolveTaskLastActivityAt(task, allTasks);
   if (!iso) return '';
   const prefix = opts.prefix ?? '最近执行 ';

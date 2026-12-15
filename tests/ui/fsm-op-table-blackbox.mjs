@@ -12,21 +12,25 @@ import {
   isCrossProjectScopeAgent,
   isOpEnabled,
   isTaskQueued,
+  isTaskRuntimeBusy,
   getOpDisabledReason,
   renderOpButtons,
   resolveAutoDispatchPhaseMeta,
   resolveBoardLane,
   resolveDebugStatusLabel,
   resolveDesignQueryScope,
+  resolveJournalStreamState,
   resolveSidebarChildStatusLabel,
   resolveLiveStreamBubbleMeta,
   resolveStatusMeta,
+  resolveTaskTimelineBannerMeta,
   resolveTicketKindFormMeta,
   TASK_STATUS_META,
 } from '../../docs/ui/operators/op-table.js';
 import {
   isTaskOpEnabled,
   getTaskOpDisabledReason,
+  renderLastActivitySpanHtml,
 } from '../../docs/ui/operators/task-activity.js';
 import {
   canEditDesignModels,
@@ -501,6 +505,110 @@ assert.equal(approvedSubmit.action, 'revise');
 assert.equal(approvedSubmit.rounds, 6);
 assert.equal(approvedSubmit.disabled, false);
 
+// Table 11: Session Runtime Execution vs Task Lifecycle Liveness Decoupling
+{
+  const RUNTIME_BUSY_MATRIX = [
+    { input: { status: 'running', runtimeStatus: 'busy' }, expect: true },
+    { input: { status: 'running', runtimeStatus: 'idle' }, expect: false },
+    { input: { status: 'waiting', runtimeStatus: 'idle' }, expect: false },
+    { input: { status: 'queued', runtimeStatus: 'idle' }, expect: false },
+    { input: { status: 'queued', runtimeStatus: 'not_started' }, expect: false },
+    { input: { status: 'waiting', runtimeStatus: 'released' }, expect: false },
+    { input: { status: 'succeeded', runtimeStatus: 'offline' }, expect: false },
+    { input: { status: 'running' }, expect: true },
+    { input: { status: 'queued' }, expect: false },
+    { input: { status: 'waiting' }, expect: false },
+  ];
+  for (const row of RUNTIME_BUSY_MATRIX) {
+    assert.equal(isTaskRuntimeBusy(row.input), row.expect, `isTaskRuntimeBusy(${JSON.stringify(row.input)})`);
+  }
+
+  const execState = resolveJournalStreamState({ status: 'running', runtimeStatus: 'busy' });
+  assert.equal(execState.key, 'executing');
+  assert.equal(execState.showPulse, true);
+  assert.equal(execState.activityMode, 'live');
+  assert.equal(execState.sessionTitle, '执行过程（实时）');
+
+  const queuedState = resolveJournalStreamState({ status: 'queued', runtimeStatus: 'idle' });
+  assert.equal(queuedState.key, 'queued');
+  assert.equal(queuedState.showPulse, false);
+  assert.equal(queuedState.activityMode, 'static');
+  assert.equal(queuedState.sessionTitle, '执行过程（排队待执行）');
+
+  const releasedState = resolveJournalStreamState({ status: 'waiting', runtimeStatus: 'idle' });
+  assert.equal(releasedState.key, 'released');
+  assert.equal(releasedState.showPulse, false);
+  assert.equal(releasedState.activityMode, 'static');
+  assert.equal(releasedState.sessionTitle, '执行过程（已停止 · 运行时已释放）');
+
+  const closedState = resolveJournalStreamState({ status: 'succeeded', runtimeStatus: 'offline' });
+  assert.equal(closedState.key, 'closed');
+  assert.equal(closedState.showPulse, false);
+  assert.equal(closedState.activityMode, 'static');
+
+  assert.equal(resolveTaskTimelineBannerMeta({ status: 'running', runtimeStatus: 'busy' }, false).key, 'executing');
+  assert.equal(resolveTaskTimelineBannerMeta({ status: 'waiting', runtimeStatus: 'idle' }, true).key, 'waiting_human');
+  assert.equal(resolveTaskTimelineBannerMeta({ status: 'queued', runtimeStatus: 'idle' }, false).key, 'queued');
+  const relBanner = resolveTaskTimelineBannerMeta({ status: 'waiting', runtimeStatus: 'idle', semanticStage: '等待中' }, false);
+  assert.equal(relBanner.key, 'released');
+  assert.ok(!relBanner.dotHtml.includes('pulse-dot'), 'released timeline banner must not pulse');
+
+  // Waiting/idle parent task with a running child must keep own static timestamp and NOT pulse/tick
+  const oldIso = '2026-12-15T08:36:56.734Z';
+  const newerChildIso = new Date(Date.now() - 5000).toISOString();
+  const waitingIdleParent = {
+    taskId: 't-idle-parent',
+    title: 'Handed off task',
+    status: 'waiting',
+    runtimeStatus: 'idle',
+    createdAt: oldIso,
+    updatedAt: oldIso,
+    lastActivityAt: oldIso,
+  };
+  const runningChild = {
+    taskId: 't-busy-child',
+    parentTaskId: 't-idle-parent',
+    title: 'Running child',
+    status: 'running',
+    runtimeStatus: 'busy',
+    createdAt: newerChildIso,
+    updatedAt: newerChildIso,
+    lastActivityAt: newerChildIso,
+  };
+  const releasedStream = buildTaskJournalStreamView(
+    waitingIdleParent,
+    [{ seq: 1, kind: 'model.text', ts: oldIso, data: { text: '已交接给隐式 Leader' } }],
+    { readOnly: true },
+  );
+  assert.equal(releasedStream.streamState.key, 'released');
+  assert.equal(releasedStream.streamState.showPulse, false);
+  assert.ok(releasedStream.metaText.includes('止于 '), `released trace meta must use static 止于 timestamp: ${releasedStream.metaText}`);
+  assert.ok(!releasedStream.metaText.includes('前'), `released trace meta must NOT show ticking relative time: ${releasedStream.metaText}`);
+
+  // Task card & activity timer gating
+  const queuedCardHtml = renderTaskCardHtml({
+    taskId: 't-q',
+    title: 'Queued task',
+    status: 'queued',
+    runtimeStatus: 'idle',
+    createdAt: oldIso,
+  });
+  assert.ok(!queuedCardHtml.includes('pulse-dot'), 'queued task card must not pulse');
+  assert.ok(!queuedCardHtml.includes('live-timer'), 'queued task card must not render ticking live-timer');
+
+  const waitingCardHtml = renderTaskCardHtml(waitingIdleParent);
+  assert.ok(!waitingCardHtml.includes('pulse-dot'), 'waiting idle task card must not pulse');
+  assert.ok(!waitingCardHtml.includes('live-timer'), 'waiting idle task card must not render ticking live-timer');
+
+  const busyCardHtml = renderTaskCardHtml(runningChild);
+  assert.ok(busyCardHtml.includes('codex-live-spinner'), 'busy running task card must render spinner');
+  assert.ok(busyCardHtml.includes('live-timer'), 'busy running task card must render live-timer');
+
+  assert.equal(renderLastActivitySpanHtml({ taskId: 't-q', status: 'queued', runtimeStatus: 'idle', lastActivityAt: oldIso }), '');
+  assert.equal(renderLastActivitySpanHtml(waitingIdleParent, [waitingIdleParent, runningChild]), '');
+  assert.ok(renderLastActivitySpanHtml(runningChild, [waitingIdleParent, runningChild]).includes('live-activity-timer'));
+}
+
 console.log(
-  `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows, task-card+design-scope+design-control+readonly-trace verified)`
+  `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows, task-card+design-scope+design-control+readonly-trace+runtime-decoupling verified)`
 );

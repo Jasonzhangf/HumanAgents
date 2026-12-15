@@ -747,6 +747,133 @@ export function isAgentRuntimeBusy(agentOrStatus) {
   return Boolean(AGENT_RUNTIME_STATUS_META[st]?.isBusy);
 }
 
+// @table:ui object=TaskRuntimeExecution kind=task_runtime_execution_meta module=ui
+export const TASK_RUNTIME_EXECUTION_META = Object.freeze({
+  busy:        Object.freeze({ isExecuting: true }),
+  running:     Object.freeze({ isExecuting: true }),
+  live:        Object.freeze({ isExecuting: true }),
+  idle:        Object.freeze({ isExecuting: false }),
+  released:    Object.freeze({ isExecuting: false }),
+  not_started: Object.freeze({ isExecuting: false }),
+  offline:     Object.freeze({ isExecuting: false }),
+});
+
+/**
+ * Single authoritative predicate for whether a task currently holds an active executing runtime.
+ * Consumes backend `runtimeStatus` (`busy`/`idle`/`offline`) when present; falls back to
+ * `isTaskRunning` (`status === 'running'`) only when `runtimeStatus` is omitted.
+ */
+export function isTaskRuntimeBusy(taskOrStatus) {
+  if (!taskOrStatus) return false;
+  if (typeof taskOrStatus === 'object') {
+    const rt = String(taskOrStatus.runtimeStatus || '').trim().toLowerCase();
+    if (rt && Object.prototype.hasOwnProperty.call(TASK_RUNTIME_EXECUTION_META, rt)) {
+      return TASK_RUNTIME_EXECUTION_META[rt].isExecuting;
+    }
+    return isTaskRunning(taskOrStatus);
+  }
+  const key = String(taskOrStatus).trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(TASK_RUNTIME_EXECUTION_META, key)) {
+    return TASK_RUNTIME_EXECUTION_META[key].isExecuting;
+  }
+  return isTaskRunning(key);
+}
+
+// @table:ui object=JournalStreamState kind=journal_stream_state_meta module=ui
+export const JOURNAL_STREAM_STATE_TABLE = Object.freeze({
+  executing: Object.freeze({
+    key: 'executing',
+    isStreaming: true,
+    showPulse: true,
+    activityMode: 'live',
+    sessionTitle: '执行过程（实时）',
+    traceTitle: '执行过程（实时）',
+    traceZoneLabel: 'Live 区 · 正在推理',
+  }),
+  queued: Object.freeze({
+    key: 'queued',
+    isStreaming: false,
+    showPulse: false,
+    activityMode: 'static',
+    sessionTitle: '执行过程（排队待执行）',
+    traceTitle: '执行过程（排队待执行）',
+    traceZoneLabel: '排队区 · 等待执行槽位',
+  }),
+  released: Object.freeze({
+    key: 'released',
+    isStreaming: false,
+    showPulse: false,
+    activityMode: 'static',
+    sessionTitle: '执行过程（已停止 · 运行时已释放）',
+    traceTitle: '执行过程（已停止 · 运行时已释放）',
+    traceZoneLabel: '空闲区 · 运行时已释放（任务未完成）',
+  }),
+  closed: Object.freeze({
+    key: 'closed',
+    isStreaming: false,
+    showPulse: false,
+    activityMode: 'static',
+    sessionTitle: '执行过程（已收拢回流）',
+    traceTitle: '执行过程（已收拢）',
+    traceZoneLabel: 'Stable 区 · 已收拢',
+  }),
+});
+
+export function resolveJournalStreamState(task) {
+  if (isTaskRuntimeBusy(task)) {
+    return JOURNAL_STREAM_STATE_TABLE.executing;
+  }
+  if (isTaskQueued(task) || isTaskCreated(task)) {
+    return JOURNAL_STREAM_STATE_TABLE.queued;
+  }
+  if (isTaskWaitingOrBlocked(task) || isTaskReadyForReview(task)) {
+    return JOURNAL_STREAM_STATE_TABLE.released;
+  }
+  return JOURNAL_STREAM_STATE_TABLE.closed;
+}
+
+// @table:ui object=TaskTimelineBanner kind=task_timeline_banner_meta module=ui
+export const TASK_TIMELINE_BANNER_TABLE = Object.freeze({
+  executing: Object.freeze({
+    key: 'executing',
+    dotHtml: '<span class="pulse-dot"></span>',
+    label: '执行中',
+  }),
+  waiting_human: Object.freeze({
+    key: 'waiting_human',
+    dotHtml: '<span class="step-dot fail"></span>',
+    label: '待审批',
+  }),
+  queued: Object.freeze({
+    key: 'queued',
+    dotHtml: '<span class="step-dot"></span>',
+    label: '排队待执行',
+  }),
+  released: Object.freeze({
+    key: 'released',
+    dotHtml: '<span class="step-dot"></span>',
+    label: '运行时已释放（任务待续）',
+  }),
+});
+
+export function resolveTaskTimelineBannerMeta(task, requiresHuman = false) {
+  if (isTaskRuntimeBusy(task)) {
+    return TASK_TIMELINE_BANNER_TABLE.executing;
+  }
+  if (requiresHuman) {
+    return TASK_TIMELINE_BANNER_TABLE.waiting_human;
+  }
+  if (isTaskQueued(task) || isTaskCreated(task)) {
+    return TASK_TIMELINE_BANNER_TABLE.queued;
+  }
+  const stage = String(task?.semanticStage || '').trim();
+  const base = TASK_TIMELINE_BANNER_TABLE.released;
+  return {
+    ...base,
+    label: stage ? `${stage} · 运行时已释放` : base.label,
+  };
+}
+
 // @table:ui object=AgentRuntimeLabel kind=agent_runtime_label_table module=ui
 export const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
   {

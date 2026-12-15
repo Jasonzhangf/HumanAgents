@@ -41,6 +41,7 @@ import {
   resolveAutoDispatchPhaseMeta,
   resolveBugStatusLabel,
   resolveDesignQueryScope,
+  resolveJournalStreamState,
   resolveTaskCardStatusClass,
   resolveTicketCardClass,
   resolveTicketKindFormMeta,
@@ -435,8 +436,8 @@ async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanel
   if (taskRes?.aborted || journalRes?.aborted || (isPanelCurrent && !isPanelCurrent()) || sidePanelEl.classList.contains('hidden')) return;
   const task = taskRes?.task || (state.allTasks || []).find((t) => t.taskId === targetTaskId) || { taskId: targetTaskId, title: targetTaskId, status: 'running' };
   const entries = Array.isArray(journalRes?.entries) ? journalRes.entries : [];
-  const { rowsHtml, metaText, liveModel, liveProv } = buildTaskJournalStreamView(task, entries, { readOnly: true });
-  const isLive = isTaskLive(task);
+  const { rowsHtml, metaText, liveModel, liveProv, streamState } = buildTaskJournalStreamView(task, entries, { readOnly: true });
+  const isLive = streamState.isStreaming;
   panelTitleEl.textContent = task.title ? `${task.title}` : `推理过程 · ${targetTaskId}`;
   const actorBadge = task.title || formatOwnerLabel(task.currentOwner || task.agentKey || '');
   const modelLabel = liveModel
@@ -444,8 +445,8 @@ async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanel
     : (task.modelOverride || task.providerId || '');
   const zoneSectionHtml = `<div class="${isLive ? 'live-timeline-card' : 'stable-timeline-card'}">
     <div class="live-zone-head"${isLive ? '' : ' style="opacity:0.85;"'}>
-      ${isLive ? '<span class="pulse-dot"></span>' : ''}
-      <span>${isLive ? 'Live 区 · 正在推理' : 'Stable 区 · 已收拢'}：${esc(actorBadge)}${modelLabel ? ` (${esc(modelLabel)})` : ''}</span>
+      ${streamState.showPulse ? '<span class="pulse-dot"></span>' : ''}
+      <span>${esc(streamState.traceZoneLabel)}：${esc(actorBadge)}${modelLabel ? ` (${esc(modelLabel)})` : ''}</span>
     </div>
     ${renderTaskCardHtml(task, false, { expandLatestSummary: true, allowUserAction: false })}
   </div>`;
@@ -453,11 +454,11 @@ async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanel
   if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   const openFolds = state.liveStreamOpenFolds;
   panelContentEl.innerHTML = `
-    <div class="trace-rich-shell" data-trace-task="${esc(targetTaskId)}" style="display:flex;flex-direction:column;gap:10px;">
+    <div class="trace-rich-shell" data-trace-task="${esc(targetTaskId)}" data-stream-state="${esc(streamState.key)}" style="display:flex;flex-direction:column;gap:10px;">
       ${zoneSectionHtml}
       <details class="task-live-stream" open>
         <summary class="live-stream-head">
-          <span>${isLive ? '执行过程（实时）' : '执行过程（已收拢）'}</span>
+          <span class="live-stream-title">${streamState.showPulse ? '<span class="pulse-dot"></span>' : ''}<span>${esc(streamState.traceTitle)}</span></span>
           <span class="muted live-stream-meta">${esc(metaText)}</span>
           <span class="live-stream-fold-hint" aria-hidden="true"></span>
         </summary>
