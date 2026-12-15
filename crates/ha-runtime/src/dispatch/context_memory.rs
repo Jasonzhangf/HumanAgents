@@ -61,29 +61,14 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
         }));
     }
 
-    let mutation_scope = match requested_scope {
-        "global" => ha_operators::fsm::PolicyMutationScope::Global,
-        "project" => {
-            let pid = target_pid.ok_or_else(|| {
-                ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    "policy.manage(scope=project) 必须指定有效的 projectId",
-                )
-            })?;
-            ha_operators::fsm::PolicyMutationScope::Project(pid)
-        }
-        other => {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                &format!("policy.manage: 未知 scope `{other}`（仅支持 global / project）"),
-            ));
-        }
-    };
-    ha_operators::fsm::authorize_policy_table_mutation(actor_role, actor_pid, mutation_scope)?;
+    let plan = crate::subjects::s1_governance::adjudicate_policy_mutation(
+        ha_types::PolicyMutationRequest::new(actor_role, actor_pid, requested_scope, target_pid, action),
+    )?;
+    let plan_pid = plan.target_project.as_ref().map(|p| p.as_str());
 
-    match action {
-        "add_allowed_path" => {
-            let pid = target_pid.ok_or("add_allowed_path 仅支持绑定到具体 projectId")?;
+    match plan.action {
+        ha_types::PolicyActionKind::AddAllowedPath => {
+            let pid = plan_pid.ok_or("add_allowed_path 仅支持绑定到具体 projectId")?;
             let path = ctx.args.trimmed("path").ok_or("add_allowed_path 缺少非空 path 参数")?;
             let paths = ctx
                 .rt
@@ -91,8 +76,8 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 .map_err(|e| e.to_string())?;
             ok_json(json!({ "ok": true, "action": action, "projectId": pid, "allowedPaths": paths }))
         }
-        "remove_allowed_path" => {
-            let pid = target_pid.ok_or("remove_allowed_path 仅支持绑定到具体 projectId")?;
+        ha_types::PolicyActionKind::RemoveAllowedPath => {
+            let pid = plan_pid.ok_or("remove_allowed_path 仅支持绑定到具体 projectId")?;
             let path = ctx.args.trimmed("path").ok_or("remove_allowed_path 缺少非空 path 参数")?;
             let explicit_key = ha_types::default_explicit_agent_for_project(pid);
             let paths = ctx
@@ -101,8 +86,8 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 .map_err(|e| e.to_string())?;
             ok_json(json!({ "ok": true, "action": action, "projectId": pid, "allowedPaths": paths }))
         }
-        "update_policy" => match mutation_scope {
-            ha_operators::fsm::PolicyMutationScope::Global => {
+        ha_types::PolicyActionKind::UpdatePolicy => match &plan.scope {
+            ha_types::PolicyScope::Global => {
                 let mut cur = ctx.rt.get_runtime_policy_overrides();
                 if let Some(p) = ctx.args.parse_strict("roleSandboxUnrestricted")? {
                     cur.role_sandbox_unrestricted = p;
@@ -123,7 +108,8 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                     "policyTable": ha_operators::fsm::export_effective_policy_table_json(&saved),
                 }))
             }
-            ha_operators::fsm::PolicyMutationScope::Project(pid) => {
+            ha_types::PolicyScope::Project(project) => {
+                let pid = project.as_str();
                 let cur_all = ctx.rt.get_runtime_policy_overrides();
                 let mut pov = cur_all.project_overrides.get(pid).cloned().unwrap_or_default();
                 if let Some(p) = ctx.args.parse_strict("roleSandboxUnrestricted")? {
@@ -147,9 +133,6 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 }))
             }
         },
-        other => Err(format!(
-            "policy.manage: 未知 action `{other}`（仅支持 inspect / update_policy / add_allowed_path / remove_allowed_path）"
-        )),
     }
 }
 

@@ -25,6 +25,7 @@ pub mod patrol_pool;
 pub mod provider_health;
 pub mod stats;
 mod storage;
+pub mod subjects;
 pub mod system_metrics;
 mod task_archive;
 mod browser_bridge;

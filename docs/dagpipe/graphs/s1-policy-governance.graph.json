@@ -1,0 +1,44 @@
+{
+  "id": "s1-policy-governance",
+  "version": "1",
+  "inputs": [
+    { "id": "policy_mutation_request", "schema": "Object" }
+  ],
+  "nodes": [
+    {
+      "id": "validate_scope",
+      "operator": "humanagent-s1-validate-scope",
+      "operator_version": "1",
+      "inputs": ["policy_mutation_request"],
+      "output": { "id": "validated_policy_scope", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "adjudicate_policy_authority",
+      "operator": "humanagent-s1-adjudicate-policy-authority",
+      "operator_version": "1",
+      "inputs": ["validated_policy_scope"],
+      "output": { "id": "authorized_policy_scope", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "build_policy_action",
+      "operator": "humanagent-s1-build-policy-action",
+      "operator_version": "1",
+      "inputs": ["authorized_policy_scope"],
+      "output": { "id": "authorized_policy_plan", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "validate_scope", "to": "adjudicate_policy_authority", "arc_id": "validated_policy_scope" },
+    { "from": "adjudicate_policy_authority", "to": "build_policy_action", "arc_id": "authorized_policy_scope" }
+  ],
+  "outputs": ["authorized_policy_plan"]
+}

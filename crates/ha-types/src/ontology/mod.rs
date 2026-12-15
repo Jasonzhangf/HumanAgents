@@ -1,0 +1,326 @@
+//! Strongly-typed L0/L1 ontology ports shared by Subject chips.
+//!
+//! Each port is a distinct type, so a chip chain cannot pass a request where an
+//! adjudicated result is expected, or mix raw identifier strings across steps.
+//! Identifiers are parsed once at construction; downstream steps trust them.
+
+use crate::{BugKind, BugStatus, ConsoleAgentRole, DeliveryOutcome, TicketRecord, TicketStatus};
+
+fn non_empty(raw: &str, what: &str) -> Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Err(format!("{what} must not be empty"));
+    }
+    Ok(value.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// L0 Base: S1 Workspace Governance
+// ---------------------------------------------------------------------------
+
+/// Non-empty, trimmed project identifier.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProjectScopeId(String);
+
+impl ProjectScopeId {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        non_empty(raw, "projectId").map(Self)
+    }
+
+    /// Parses an optional raw identifier; blank values mean "absent".
+    pub fn parse_optional(raw: Option<&str>) -> Option<Self> {
+        raw.and_then(|value| Self::parse(value).ok())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Target of a runtime policy mutation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyScope {
+    Global,
+    Project(ProjectScopeId),
+}
+
+/// Mutating `policy.manage` actions. Read-only inspection is not a mutation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyActionKind {
+    UpdatePolicy,
+    AddAllowedPath,
+    RemoveAllowedPath,
+}
+
+/// Raw mutation request as received at the tool boundary (scope and action not yet resolved).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyMutationRequest {
+    pub actor_role: ConsoleAgentRole,
+    pub actor_project: Option<ProjectScopeId>,
+    pub requested_scope: String,
+    pub target_project: Option<ProjectScopeId>,
+    pub action: String,
+}
+
+impl PolicyMutationRequest {
+    pub fn new(
+        actor_role: ConsoleAgentRole,
+        actor_project_id: Option<&str>,
+        requested_scope: &str,
+        target_project_id: Option<&str>,
+        action: &str,
+    ) -> Self {
+        Self {
+            actor_role,
+            actor_project: ProjectScopeId::parse_optional(actor_project_id),
+            requested_scope: requested_scope.trim().to_string(),
+            target_project: ProjectScopeId::parse_optional(target_project_id),
+            action: action.trim().to_string(),
+        }
+    }
+}
+
+/// Request whose scope has been resolved; authority not yet adjudicated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedPolicyScope {
+    pub request: PolicyMutationRequest,
+    pub scope: PolicyScope,
+}
+
+/// Scope that the policy authority table has granted to the actor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizedPolicyScope {
+    pub request: PolicyMutationRequest,
+    pub scope: PolicyScope,
+}
+
+/// Final executable governance plan produced by the S1 chip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizedPolicyPlan {
+    pub actor_role: ConsoleAgentRole,
+    pub action: PolicyActionKind,
+    pub scope: PolicyScope,
+    pub target_project: Option<ProjectScopeId>,
+}
+
+// ---------------------------------------------------------------------------
+// L1 Ledger: S2 Archive (Bug / Feature)
+// ---------------------------------------------------------------------------
+
+/// Reference to one persisted Bug/Feature archive inside its project.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BugArchiveRef {
+    bug_id: String,
+    project: ProjectScopeId,
+}
+
+impl BugArchiveRef {
+    pub fn new(bug_id: &str, project: ProjectScopeId) -> Result<Self, String> {
+        Ok(Self { bug_id: non_empty(bug_id, "bugId")?, project })
+    }
+
+    pub fn bug_id(&self) -> &str {
+        &self.bug_id
+    }
+
+    pub fn project(&self) -> &ProjectScopeId {
+        &self.project
+    }
+}
+
+/// Bug/Feature creation that passed boundary parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedBugCreate {
+    pub project: ProjectScopeId,
+    pub kind: BugKind,
+    pub title: String,
+    pub description: String,
+    pub severity: String,
+    pub created_by: String,
+}
+
+impl AdmittedBugCreate {
+    pub fn new(
+        project: ProjectScopeId,
+        kind: BugKind,
+        title: &str,
+        description: &str,
+        severity: Option<&str>,
+        created_by: &str,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            project,
+            kind,
+            title: non_empty(title, "bug title")?,
+            description: description.trim().to_string(),
+            severity: crate::normalize_bug_severity(severity),
+            created_by: non_empty(created_by, "createdBy")?,
+        })
+    }
+}
+
+/// Bug status transition admitted by the Bug FSM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedBugTransition {
+    pub bug: BugArchiveRef,
+    pub from: BugStatus,
+    pub to: BugStatus,
+    pub resolution: Option<String>,
+}
+
+impl AdmittedBugTransition {
+    pub fn new(bug: BugArchiveRef, from: BugStatus, to: BugStatus, resolution: Option<&str>) -> Self {
+        Self {
+            bug,
+            from,
+            to,
+            resolution: resolution.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        }
+    }
+}
+
+/// Bug dispatch admitted for one target agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedBugDispatch {
+    pub bug: BugArchiveRef,
+    pub target_agent_key: String,
+}
+
+impl AdmittedBugDispatch {
+    pub fn new(bug: BugArchiveRef, target_agent_key: &str) -> Result<Self, String> {
+        Ok(Self { bug, target_agent_key: non_empty(target_agent_key, "targetAgentKey")? })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// L1 Ledger: S3 Commitment (Ticket)
+// ---------------------------------------------------------------------------
+
+/// Reference to one persisted cross-principal Ticket commitment.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TicketCommitmentRef {
+    ticket_id: String,
+    project: ProjectScopeId,
+}
+
+impl TicketCommitmentRef {
+    pub fn new(ticket_id: &str, project: ProjectScopeId) -> Result<Self, String> {
+        Ok(Self { ticket_id: non_empty(ticket_id, "ticketId")?, project })
+    }
+
+    pub fn ticket_id(&self) -> &str {
+        &self.ticket_id
+    }
+
+    pub fn project(&self) -> &ProjectScopeId {
+        &self.project
+    }
+}
+
+/// Ticket dispatch admitted from one principal to another project's explicit agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedTicketDispatch {
+    pub project: ProjectScopeId,
+    pub from_agent_key: String,
+    pub assignee_agent_key: String,
+    pub kind: String,
+    pub title: String,
+    pub description: String,
+    pub bugs: Vec<BugArchiveRef>,
+}
+
+impl AdmittedTicketDispatch {
+    pub fn new(
+        project: ProjectScopeId,
+        from_agent_key: &str,
+        assignee_agent_key: &str,
+        kind: &str,
+        title: &str,
+        description: &str,
+        bugs: Vec<BugArchiveRef>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            project,
+            from_agent_key: non_empty(from_agent_key, "fromAgentKey")?,
+            assignee_agent_key: non_empty(assignee_agent_key, "assigneeAgentKey")?,
+            kind: non_empty(kind, "ticket kind")?,
+            title: non_empty(title, "ticket title")?,
+            description: description.trim().to_string(),
+            bugs,
+        })
+    }
+}
+
+/// Outcome of an idempotent Ticket creation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TicketCreationResult {
+    Created(TicketRecord),
+    Reused(TicketRecord),
+}
+
+impl TicketCreationResult {
+    pub fn record(&self) -> &TicketRecord {
+        match self {
+            Self::Created(record) | Self::Reused(record) => record,
+        }
+    }
+
+    pub fn into_record(self) -> TicketRecord {
+        match self {
+            Self::Created(record) | Self::Reused(record) => record,
+        }
+    }
+
+    pub fn is_created(&self) -> bool {
+        matches!(self, Self::Created(_))
+    }
+}
+
+/// Ticket settlement admitted by the delivery acceptance adjudicator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedTicketSettlement {
+    pub ticket: TicketCommitmentRef,
+    pub to: TicketStatus,
+    pub delivery_outcome: DeliveryOutcome,
+    pub resolution: Option<String>,
+}
+
+impl AdmittedTicketSettlement {
+    pub fn new(
+        ticket: TicketCommitmentRef,
+        to: TicketStatus,
+        delivery_outcome: DeliveryOutcome,
+        resolution: Option<&str>,
+    ) -> Self {
+        Self {
+            ticket,
+            to,
+            delivery_outcome,
+            resolution: resolution.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_scope_id_rejects_blank_and_trims() {
+        assert!(ProjectScopeId::parse("  ").is_err());
+        assert_eq!(ProjectScopeId::parse(" proj ").unwrap().as_str(), "proj");
+        assert_eq!(ProjectScopeId::parse_optional(Some("")), None);
+    }
+
+    #[test]
+    fn ledger_refs_require_ids_and_keep_project_binding() {
+        let project = ProjectScopeId::parse("p1").unwrap();
+        assert!(BugArchiveRef::new(" ", project.clone()).is_err());
+        let bug = BugArchiveRef::new("bug-1", project.clone()).unwrap();
+        assert_eq!(bug.project().as_str(), "p1");
+        let dispatch = AdmittedBugDispatch::new(bug.clone(), "p1:explicit").unwrap();
+        assert_eq!(dispatch.bug.bug_id(), "bug-1");
+        let ticket = TicketCommitmentRef::new("t-1", project).unwrap();
+        assert_eq!(ticket.ticket_id(), "t-1");
+    }
+}

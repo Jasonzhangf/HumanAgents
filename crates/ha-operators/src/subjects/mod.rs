@@ -1,0 +1,2 @@
+//! First-class Subject operators composed as typed `CompositeChip`s.
+pub mod s1_governance;

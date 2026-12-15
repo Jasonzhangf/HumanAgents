@@ -1,0 +1,3 @@
+//! First-class runtime Subjects. Each Subject owns one horizontal responsibility domain
+//! declared in `ha_config::ONTOLOGY_SUBJECTS_TABLE`.
+pub mod s1_governance;
