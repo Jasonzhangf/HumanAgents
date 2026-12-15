@@ -44,7 +44,10 @@ body {
   flex-direction: column;
   padding: 10px 8px;
   gap: 8px;
+  overflow-x: hidden;
   overflow-y: auto;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
   flex-shrink: 0;
   transition: width 0.18s ease, padding 0.18s ease, opacity 0.15s ease;
 }
@@ -92,9 +95,26 @@ body {
   letter-spacing: 0.04em;
 }
 
+.sidebar > .section-head { flex-wrap: wrap; gap: 4px; }
 .ws-tree { display: flex; flex-direction: column; gap: 12px; }
 .ws-block { display: flex; flex-direction: column; gap: 4px; }
-.ws-head { padding: 4px 8px; display: flex; justify-content: space-between; align-items: center; }
+.ws-head { padding: 4px 8px; display: flex; flex-wrap: wrap; gap: 4px; justify-content: space-between; align-items: center; }
+.ws-head [data-toggle-remote-node] { min-width: 0; max-width: 100%; }
+.ws-head [data-toggle-remote-node] > span { white-space: nowrap; }
+.ws-head [data-toggle-remote-node] > span:nth-child(3),
+.proj-row-title > .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-live-list { display: flex; flex-direction: column; gap: 2px; }
+.workspace-live-item {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.7;
+  padding: 0 8px;
+}
 .ws-name { font-size: 13px; font-weight: 600; }
 .ws-cwd { font-size: 11px; color: var(--muted); padding: 0 8px 4px; word-break: break-all; }
 .proj-list { padding-left: 8px; display: flex; flex-direction: column; gap: 6px; }
@@ -182,7 +202,8 @@ body {
   font-weight: 500;
   padding: 2px 4px;
 }
-.proj-row-title { display: inline-flex; align-items: center; gap: 6px; }
+.proj-row-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.proj-row-title > .muted { max-width: 40%; }
 .proj-caret { font-size: 11px; color: var(--muted); width: 10px; display: inline-block; }
 .history-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .history-list { display: flex; flex-direction: column; gap: 10px; }
@@ -2978,9 +2999,23 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
 
 /* ===== Minimalist Monochrome ("性冷淡风") + Mobile-First Atomic Cards ===== */
 .idle-dot { display: inline-block; width: 6px; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); flex-shrink: 0; }
-.proj-row-right { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.proj-row-right, .proj-status-group { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.proj-busy-badge[data-workspace-live] { min-height: 24px; }
+.proj-busy-badge[data-workspace-live]:hover { background: rgba(251, 191, 36, 0.24); }
 .proj-icon-actions { display: inline-flex; align-items: center; gap: 2px; opacity: 0; transition: opacity 0.14s ease; }
 .proj-row:hover .proj-icon-actions, .proj-row:focus-within .proj-icon-actions { opacity: 1; }
+@container (max-width: 246px) {
+  .ws-flat-list .proj-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; }
+  .ws-flat-list .proj-row-right { display: contents; }
+  .ws-flat-list .proj-icon-actions { grid-column: 1 / -1; grid-row: 2; justify-self: end; opacity: 1; }
+  .agent-row-wrap { flex-wrap: wrap; }
+  .agent-row-wrap > .agent-row { flex-basis: 54px; }
+}
+@container (max-width: 190px) {
+  .ws-flat-list .proj-status-group { flex-direction: column; align-items: end; }
+  .ws-flat-list .proj-row-title { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .ws-flat-list .proj-row-title > .muted { grid-column: 2; max-width: 100%; }
+}
 .icon-mini-btn {
   background: transparent;
   border: none;

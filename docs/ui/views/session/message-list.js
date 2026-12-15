@@ -5,6 +5,7 @@
 
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
+import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import {
   isActiveRunningStatus,
   isDesignMemberTask,
@@ -671,6 +672,22 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
   };
 }
 
+// An explicitly selected task may be outside both bounded snapshot and history windows.
+async function loadFocusedTask(load, agent, elements) {
+  const current = () => state.focusedTaskLoad === load && state.selectedTaskId === load.taskId
+    && isNavGuardCurrent(state, load.guard, { checkAgent: true, checkProject: true });
+  try {
+    const response = await apiClient.getTaskCompact(load.taskId);
+    if (!current()) return;
+    if (response?.task?.taskId !== load.taskId) throw new Error('未找到所选任务');
+    commitUiStateDelta(state, 'task_patch', { tasks: [response.task] });
+  } catch (err) {
+    if (!current()) return;
+    load.error = `无法读取所选任务：${err.message}`;
+  }
+  renderChat(agent, elements);
+}
+
 export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const scrollCtrl = getSessionScrollController();
   const scrollEl = scrollCtrl.bind();
@@ -688,7 +705,19 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     state.allTasks,
     state.selectedTaskId,
   );
-  if (isImplicitView && focusedTask && state.selectedTaskId !== focusedTask.taskId) {
+  if (state.selectedTaskId && !focusedTask) {
+    const load = state.focusedTaskLoad;
+    if (load?.taskId !== state.selectedTaskId || !isNavGuardCurrent(state, load.guard)) {
+      state.focusedTaskLoad = { taskId: state.selectedTaskId, guard: captureNavGuard(state) };
+      void loadFocusedTask(state.focusedTaskLoad, agent, { chatFeedEl, activeTasksEl });
+    }
+    delete chatFeedEl.dataset.lastHtml;
+    chatFeedEl.innerHTML = `${renderNavBreadcrumbBar()}<div class="msg system">${esc(state.focusedTaskLoad.error || '正在读取所选任务…')}</div>`;
+    if (activeTasksEl) activeTasksEl.innerHTML = '';
+    return;
+  }
+  state.focusedTaskLoad = null;
+  if (isImplicitView && focusedTask && !state.selectedTaskId) {
     state.selectedTaskId = focusedTask.taskId;
   }
   const matchingIntakesAll = (!focusedTask && isUserFacingSession && Array.isArray(state.activeIntakes))

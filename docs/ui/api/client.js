@@ -473,6 +473,7 @@ export const API_REST_METHOD_TABLE = [
   ['getHealth', 'GET', '/api/health', null, null, { fetchOpts: { cache: 'no-store', persistentRead: true } }],
   ['getDaemonMeta', 'GET', '/api/meta', null, null, { fetchOpts: { persistentRead: true } }],
   ['getAnchorWorkspaces', 'GET', '/api/workspaces', null, NO_FALLBACK, { anchor: true, fetchOpts: { persistentRead: true } }],
+  ['getAnchorSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion } = {}) => ({ sinceVersion }), NO_FALLBACK, { anchor: true }],
   ['getDaemonUpdateStatus', 'GET', '/api/daemon/update/status', null, null, { ota: true, fetchOpts: { persistentRead: true, cache: 'no-store' } }],
   ['getUiSchema', 'GET', '/api/system/ui-schema', null, null, { fetchOpts: { persistentRead: true } }],
   ['getRuntimeStatus', 'GET', '/api/runtime/status?includeTasks=false'],

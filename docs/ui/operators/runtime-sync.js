@@ -49,6 +49,7 @@ export function createRuntimeSyncController({
   let liveJournalTimer = null;
   let liveJournalInFlight = false;
   let backgroundShardsTimer = null;
+  let anchorRefreshInFlight = false;
 
   let pendingSseNeedsWorkspaces = false;
   let pendingSseNeedsActiveSlice = false;
@@ -273,6 +274,7 @@ export function createRuntimeSyncController({
     if (taskIds.length === 0 && !needsWorkspaces && !needsActiveSlice && !needsActiveModule) return;
 
     sseDeltaInFlight = true;
+    const refreshAtStart = refreshRunSeq;
     const guard = captureNavGuard(state);
     const dirty = new Set();
     try {
@@ -288,12 +290,14 @@ export function createRuntimeSyncController({
         }
       }
 
+      // A compact task may advance tasksVersion without delivering the projection.
+      const sinceVersion = state.authoritativeProjection?.tasksVersion;
       if (!needsActiveSlice && taskIds.length > 0) {
         const [results, snapRes] = await Promise.all([
           Promise.all(taskIds.map((tid) => apiClient.getTaskCompact(tid).catch(() => null))),
-          apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 }).catch(() => null),
+          apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch(() => null),
         ]);
-        if (!isNavGuardCurrent(state, guard)) return;
+        if (refreshAtStart !== refreshRunSeq || !isNavGuardCurrent(state, guard)) return;
         const patched = [];
         let maxVer = Number(state.tasksVersion || 0);
         for (const r of results) {
@@ -310,8 +314,8 @@ export function createRuntimeSyncController({
           for (const r of res.dirtyRegions) dirty.add(r);
         }
       } else if (needsActiveSlice) {
-        const snapRes = await apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 }).catch(() => null);
-        if (!isNavGuardCurrent(state, guard)) return;
+        const snapRes = await apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch(() => null);
+        if (refreshAtStart !== refreshRunSeq || !isNavGuardCurrent(state, guard)) return;
         if (snapRes?.ok && !snapRes.unchanged) {
           const res = commitUiStateDelta(state, 'state_snapshot', {
             activeTasks: snapRes.activeTasks || [],
@@ -716,6 +720,28 @@ export function createRuntimeSyncController({
     };
   }
 
+  async function refreshAnchorSidebar(includeDirectory = false) {
+    if (!state.activeNodeId || anchorRefreshInFlight) return;
+    anchorRefreshInFlight = true;
+    try {
+      const sinceVersion = state.localSidebarSnapshot?.tasksVersion;
+      const local = await apiClient.getAnchorSnapshot({ sinceVersion });
+      if (!state.activeNodeId || !local?.ok || (local.unchanged && !includeDirectory)) return;
+      if (includeDirectory || sinceVersion == null) {
+        const directory = await apiClient.getAnchorWorkspaces();
+        if (!state.activeNodeId || directory.aborted) return;
+        state.localGlobalProjects = directory.globalProjects || [];
+        state.localWorkspaces = directory.workspaces || [];
+      }
+      if (!local.unchanged) state.localSidebarSnapshot = local;
+      void appRenderer.schedule(['sidebar']);
+    } catch (err) {
+      if (!isAbortError(err)) console.warn('本机工作区状态读取失败', err);
+    } finally {
+      anchorRefreshInFlight = false;
+    }
+  }
+
   async function refreshAll({ includeBackgroundShards = true } = {}) {
     syncEventStreamTarget();
     const currentEpoch = Number(state.navEpoch || 0);
@@ -815,13 +841,7 @@ export function createRuntimeSyncController({
           globalProjects: state.globalProjects,
           workspaces: state.workspaces,
         };
-        void apiClient.getAnchorWorkspaces().then((anchorWs) => {
-          if (anchorWs && !anchorWs.aborted) {
-            state.localGlobalProjects = anchorWs.globalProjects || [];
-            state.localWorkspaces = anchorWs.workspaces || [];
-            void appRenderer.schedule(['sidebar']);
-          }
-        }).catch(() => {});
+        void refreshAnchorSidebar(true);
       }
 
       const sel = findCurrentSelection();
@@ -961,7 +981,10 @@ export function createRuntimeSyncController({
     // Lightweight 15s SSE silence watchdog: uses O(1) `sinceVersion` + ETag 304 checks (~45B when idle)
     // so proxy-buffered or dropped SSE packets self-heal automatically on slow mobile/tunnel networks.
     setInterval(() => {
-      if (document.hidden || refreshInFlight || sseDeltaInFlight || isGlobalBackgroundRefreshPaused()) return;
+      if (document.hidden || isGlobalBackgroundRefreshPaused()) return;
+      // The focused stream carries no activity events for the local workspace tree.
+      if (state.activeNodeId) void refreshAnchorSidebar();
+      if (refreshInFlight || sseDeltaInFlight) return;
       if (Date.now() - lastSseActivityAt < 15_000) return;
       pendingSseNeedsActiveSlice = true;
       pendingSseNeedsChat = true;

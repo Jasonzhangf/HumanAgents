@@ -2186,6 +2186,12 @@ impl KernelRuntime {
         for intake in st.active_intakes.values() {
             proj.global.live_count += 1;
             let p = proj.projects.entry(intake.project_id.clone()).or_default();
+            p.reasoning_tasks.push(ha_operators::status_projection_op::ReasoningTarget {
+                agent_key: intake.agent_key.clone(),
+                task_id: None,
+                title: None,
+                subagent_role: None,
+            });
             p.live_count += 1;
             p.is_busy = true;
             let a = proj.agents.entry(intake.agent_key.clone()).or_default();
@@ -2818,6 +2824,10 @@ mod tests {
         assert_eq!(proj.agents[&agent].runtime_status, "busy");
         assert_eq!(proj.agents[&agent].live_count, 1);
         assert_eq!(proj.agents[&agent].reasoning_count, 1);
+        let targets = &proj.projects[&proj_id].reasoning_tasks;
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].agent_key, agent);
+        assert!(targets[0].task_id.is_none());
         assert!(proj.projects[&proj_id].is_busy);
         assert_eq!(proj.projects[&proj_id].live_count, 1);
         assert_eq!(proj.global.live_count, 1);

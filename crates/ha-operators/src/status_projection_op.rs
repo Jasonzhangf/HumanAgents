@@ -627,6 +627,18 @@ pub struct ProjectStatusProjection {
     pub live_count: usize,
     pub waiting_count: usize,
     pub is_busy: bool,
+    pub reasoning_tasks: Vec<ReasoningTarget>,
+}
+
+/// Navigation for an active inference, independent of the bounded task list.
+/// An intake runs in the agent session before it has a task.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReasoningTarget {
+    pub agent_key: String,
+    pub task_id: Option<String>,
+    pub title: Option<String>,
+    pub subagent_role: Option<SubagentRole>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -732,6 +744,12 @@ pub fn project_authoritative_status_snapshot_with_active(
         };
 
         if is_actively_reasoning {
+            proj_map.entry(proj_id.clone()).or_default().reasoning_tasks.push(ReasoningTarget {
+                agent_key: agent_key.clone(),
+                task_id: Some(t.task_id.clone()),
+                title: Some(t.title.clone()),
+                subagent_role: t.subagent_role,
+            });
             let a = agent_map.entry(agent_key.clone()).or_default();
             a.reasoning_count += 1;
             a.runtime_status = "busy".to_string();
@@ -1360,6 +1378,33 @@ pub fn resolve_project_scoped_explicit_hub(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_targets_include_active_review_but_not_queued_work_on_the_same_agent() {
+        let task = |id: &str, role: &str, status: &str| -> TaskSnapshot {
+            serde_json::from_value(serde_json::json!({
+                "taskId": id, "title": id, "directive": "private",
+                "projectId": "demo", "agentKey": "demo:implicit",
+                "ownerEpoch": 1, "subagentRole": role, "status": status,
+                "createdAt": "2026-12-14T00:00:00Z", "updatedAt": "2026-12-14T00:00:00Z"
+            })).unwrap()
+        };
+        let projection = project_authoritative_status_snapshot_with_active(
+            &[task("review", "reviewer", "running"), task("queued", "worker", "queued")],
+            &HashSet::from(["demo".into()]),
+            &HashSet::from(["demo:implicit".into()]),
+            &HashSet::from(["review".into()]),
+            1,
+        );
+        let json = serde_json::to_value(projection).unwrap();
+        assert_eq!(
+            json["projects"]["demo"]["reasoningTasks"],
+            serde_json::json!([{
+                "agentKey": "demo:implicit", "taskId": "review", "title": "review",
+                "subagentRole": "reviewer"
+            }])
+        );
+    }
 
     #[test]
     fn task_status_classification_table_covers_all_statuses() {

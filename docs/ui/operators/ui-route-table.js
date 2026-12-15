@@ -326,6 +326,9 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
   // never leaves previous node/project data visible on screen.
   if (nodeChanged) {
     stateObj.messages = [];
+    stateObj.authoritativeProjection = null;
+    stateObj.tasksVersion = 0;
+    stateObj.focusedTaskLoad = null;
     stateObj.tasks = [];
     stateObj.allTasks = [];
     stateObj.activeIntakes = [];
@@ -613,11 +616,9 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
     return tb - ta;
   });
 
-  const focusedTask = (selectedTaskId
+  const focusedTask = selectedTaskId
     ? (byId.get(selectedTaskId) || (allTasks || []).find((t) => t?.taskId === selectedTaskId) || null)
-    : null)
-    || implicitTasks[0]
-    || null;
+    : (implicitTasks[0] || null);
 
   return {
     implicitTasks,

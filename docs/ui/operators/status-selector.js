@@ -179,9 +179,11 @@ export function computeStatusSnapshot(
       projectTasks.get(projectId).push(t);
     }
     const projectLive = new Map();
+    const projectReasoning = new Map();
     const projectWaiting = new Map();
     for (const [pid, pInfo] of Object.entries(authoritativeProjection.projects)) {
       projectLive.set(pid, Number(pInfo?.liveCount || 0));
+      projectReasoning.set(pid, pInfo?.reasoningTasks || []);
       projectWaiting.set(pid, Number(pInfo?.waitingCount || 0));
     }
     const agentLive = new Map();
@@ -205,6 +207,7 @@ export function computeStatusSnapshot(
       activeProjectCount: Number(authoritativeProjection.global.activeProjectCount || 0),
       globalWaitingCount: Number(authoritativeProjection.global.waitingCount || 0),
       projectLive,
+      projectReasoning,
       projectWaiting,
       projectTasks,
       agentLive,
@@ -231,6 +234,7 @@ export function computeStatusSnapshot(
     activeProjectCount: 0,
     globalWaitingCount: 0,
     projectLive: new Map(),
+    projectReasoning: new Map(),
     projectWaiting: new Map(),
     projectTasks,
     agentLive: new Map(),
@@ -247,6 +251,7 @@ export function selectProjectStatus(snap, projId) {
   const waitingCount = snap.projectWaiting.get(projId) || 0;
   const isBusy = liveCount > 0 || waitingCount > 0;
   return {
+    reasoningTasks: snap.projectReasoning.get(projId) || [],
     liveCount,
     waitingCount,
     isBusy,
