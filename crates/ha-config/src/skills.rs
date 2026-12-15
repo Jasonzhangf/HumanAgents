@@ -142,6 +142,14 @@ pub fn routed_skills_for_agent(
 /// Separate one-shot inspection, never composed into ordinary role contexts.
 pub const BOOT_GRAPH_CHECK_PROMPT: &str = include_str!("../prompts/boot_graph_check.md");
 
+/// Cold prompt template for dead-upstream read-only Auditor dispatches.
+pub const DEAD_UPSTREAM_AUDIT_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/dead_upstream_audit.md");
+
+/// Cold prompt template for Stage-2 Explicit/CEO dead-upstream cleanup handoffs.
+pub const DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE: &str =
+    include_str!("../prompts/dead_upstream_cleanup.md");
+
 const COMPILED_PROMPT_CEO: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/ceo.md"));
 const COMPILED_PROMPT_EXPLICIT: &str =

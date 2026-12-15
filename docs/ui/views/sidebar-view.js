@@ -21,7 +21,6 @@ import {
   isTaskRunning,
   isTaskWaiting,
   isTaskWaitingOrBlocked,
-  isTaskSucceeded,
   isTaskStopped,
   resolveSidebarChildStatusLabel,
 } from '../operators/op-table.js';
@@ -133,6 +132,29 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const cwdHint = (!isGlobal && isExpanded && (wsMeta?.cwd || p.cwd))
     ? `<div class="ws-cwd-inline" title="${esc(wsMeta?.cwd || p.cwd)}">${esc(wsMeta?.cwd || p.cwd)}</div>`
     : '';
+  const renderSidebarRoleChildRow = (rt, fallbackAgentKey, projId, scope, fallbackRole = '') => {
+    const isRun = isTaskRunning(rt);
+    const isQueue = isTaskQueued(rt);
+    const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
+    const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
+    const stText = resolveSidebarChildStatusLabel(rt);
+    const cleanTitle = String(rt.title || rt.taskId)
+      .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
+      .trim();
+    const targetKey = rt.agentKey || fallbackAgentKey;
+    const roleChipHtml = renderRoleChipHtml(rt, { fallbackRole });
+    return `<div class="implicit-rt-row-wrap">
+      <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(targetKey)}" data-proj-id="${esc(projId)}" data-scope-type="${scope}" title="${esc(rt.title)}">
+        <div class="implicit-rt-main">
+          <span class="${dotCls}"></span>
+          ${roleChipHtml}
+          <span class="implicit-rt-title">${esc(cleanTitle.slice(0, 14))}${cleanTitle.length > 14 ? '…' : ''}</span>
+          <span class="muted">${esc(stText)}</span>
+        </div>
+      </button>
+      ${isRun || isQueue ? taskStopButton(rt.taskId) : ''}
+    </div>`;
+  };
   return `
     <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isBusyProj ? 'is-busy' : ''} ${isPinned ? 'is-pinned' : ''} ${isExpanded ? 'expanded' : 'collapsed'}" data-local-project="${esc(p.id)}">
       <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}" data-is-expanded="${isExpanded ? '1' : '0'}" title="${esc(wsMeta?.cwd || p.cwd || displayName)}">
@@ -196,29 +218,9 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 </div>`;
               }).join('')}</div>`
             : ((isAuditor && (liveAuditorTasks.length > 0 || recentAuditorTasks.length > 0))
-              ? `<div class="implicit-rt-list">${[...liveAuditorTasks, ...recentAuditorTasks].map((rt) => {
-                  const isRun = isTaskRunning(rt);
-                  const isQueue = isTaskQueued(rt);
-                  const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
-                  const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
-                  const stText = isRun ? '运行中' : (isQueue ? '排队中' : resolveSidebarChildStatusLabel(rt));
-                  const cleanTitle = String(rt.title || rt.taskId)
-                    .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
-                    .trim();
-                  const targetKey = rt.agentKey || a.key;
-                  const roleChipHtml = renderRoleChipHtml(rt, { fallbackRole: 'auditor' });
-                  return `<div class="implicit-rt-row-wrap">
-                    <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(targetKey)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)}">
-                      <div class="implicit-rt-main">
-                        <span class="${dotCls}"></span>
-                        ${roleChipHtml}
-                        <span class="implicit-rt-title">${esc(cleanTitle.slice(0, 14))}${cleanTitle.length > 14 ? '…' : ''}</span>
-                        <span class="muted">${esc(stText)}</span>
-                      </div>
-                    </button>
-                    ${isRun || isQueue ? taskStopButton(rt.taskId) : ''}
-                  </div>`;
-                }).join('')}</div>`
+              ? `<div class="implicit-rt-list">${[...liveAuditorTasks, ...recentAuditorTasks]
+                  .map((rt) => renderSidebarRoleChildRow(rt, a.key, p.id, scopeType, 'auditor'))
+                  .join('')}</div>`
               : '');
           const isAgentSelfPaused = Object.prototype.hasOwnProperty.call(pausedAgentsMap, a.key);
           const isAgentEffectivelyPaused = isProjPaused || isAgentSelfPaused;
@@ -253,29 +255,9 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             const recentDone = matched.filter((t) => !liveList.includes(t)).slice(0, 2);
             if (liveList.length === 0 && recentDone.length === 0) return '';
             const visible = [...liveList, ...recentDone];
-            const rowsHtml = visible.map((rt) => {
-              const isRun = isTaskRunning(rt);
-              const isQueue = isTaskQueued(rt);
-              const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
-              const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
-              const stText = isRun ? '运行中' : (isQueue ? '排队中' : resolveSidebarChildStatusLabel(rt));
-              const cleanTitle = String(rt.title || rt.taskId)
-                .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
-                .trim();
-              const targetKey = rt.agentKey || `${p.id}:${roleName}`;
-              const roleChipHtml = renderRoleChipHtml(rt, { fallbackRole: roleName });
-              return `<div class="implicit-rt-row-wrap">
-                <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(targetKey)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)}">
-                  <div class="implicit-rt-main">
-                    <span class="${dotCls}"></span>
-                    ${roleChipHtml}
-                    <span class="implicit-rt-title">${esc(cleanTitle.slice(0, 14))}${cleanTitle.length > 14 ? '…' : ''}</span>
-                    <span class="muted">${esc(stText)}</span>
-                  </div>
-                </button>
-                ${isRun || isQueue ? taskStopButton(rt.taskId) : ''}
-              </div>`;
-            }).join('');
+            const rowsHtml = visible
+              .map((rt) => renderSidebarRoleChildRow(rt, `${p.id}:${roleName}`, p.id, scopeType, roleName))
+              .join('');
             const badgeCls = liveList.length > 0 ? 'rt-badge-busy' : 'rt-badge-online';
             const badgeText = liveList.length > 0 ? `并发 (${liveList.length})` : '空闲';
             return `<div class="agent-row-wrap">

@@ -15,15 +15,15 @@ use crate::dag_sched_op::{
     DependencyWaitReason,
 };
 use crate::fsm::{lookup_dispatch_purpose_policy, EnabledOp, TaskOp};
+use crate::subjects::s11_projection::s11_dead_upstream_audit_projection;
 use crate::project_center_op::{
     abstract_graph_semantic_summary, abstract_graph_semantic_title, compute_graph_critical_path,
-    evaluate_dead_upstream_audit_phase, evaluate_graph_critical_node_weight,
-    evaluate_graph_edge_visual_kind, evaluate_graph_local_dep_status, evaluate_graph_socket_state,
+    evaluate_graph_critical_node_weight, evaluate_graph_edge_visual_kind,
+    evaluate_graph_local_dep_status, evaluate_graph_socket_state,
     evaluate_graph_tree_global_status, evaluate_member_business_status,
     evaluate_member_runtime_status, evaluate_project_goal_stage, evaluate_task_needs_attention,
-    format_dead_upstream_cleanup_event_id, parse_dead_upstream_audit_marker,
-    resolve_graph_semantic_role, task_has_ever_run, DeadUpstreamAuditPhaseFacts,
-    GraphCriticalEdgeInput, GraphCriticalNodeInput, GraphEdgeVisualFacts, GraphLocalDepStatusFacts,
+    resolve_graph_semantic_role, task_has_ever_run, GraphCriticalEdgeInput,
+    GraphCriticalNodeInput, GraphEdgeVisualFacts, GraphLocalDepStatusFacts,
     GraphSocketStateFacts, GraphTreeGlobalStatusFacts, MemberBusinessStatus,
     MemberBusinessStatusFacts, MemberRuntimeStatus, MemberRuntimeStatusFacts,
     ProjectCenterBoardColumn, ProjectGoalStageFacts, TaskNeedsAttentionFacts,
@@ -31,9 +31,10 @@ use crate::project_center_op::{
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
-    is_global_project, AgentRuntimeStatus, ApprovalKind, ConsoleAgentRole, DeliveryOutcome,
-    DesignSession, DesignSessionStatus, PlanStepStatus, SubagentRole, TaskCategory, TaskSnapshot,
-    TaskStage, TaskStatus, DEFAULT_CEO_AGENT_KEY,
+    is_global_project, AgentRuntimeStatus, ApprovalKind, ConsoleAgentRole,
+    DeadUpstreamAuditProjectionContext, DeadUpstreamAuditProjectionRequest, DeliveryOutcome,
+    DesignSession, DesignSessionStatus, PlanStepStatus, SubagentRole, TaskSnapshot, TaskStage,
+    TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde_json::{json, Value};
@@ -155,93 +156,6 @@ pub fn evaluate_task_upstream_deps(
         dead_dep_ids,
         edge_meta,
     }
-}
-
-fn dead_upstream_audit_summary_text(snap: &TaskSnapshot) -> String {
-    let raw = snap
-        .checkpoint
-        .as_ref()
-        .map(|c| c.summary.trim())
-        .filter(|s| !s.is_empty())
-        .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.trim()))
-        .unwrap_or("");
-    let chars: Vec<char> = raw.chars().collect();
-    if chars.len() > 320 {
-        format!("{}…", chars[..320].iter().collect::<String>())
-    } else {
-        raw.to_string()
-    }
-}
-
-pub fn find_cleanup_task_for_audit<'a>(
-    tasks: impl Iterator<Item = &'a TaskSnapshot>,
-    audit_task_id: &str,
-) -> Option<&'a TaskSnapshot> {
-    let cleanup_event_id = format_dead_upstream_cleanup_event_id(audit_task_id);
-    tasks
-        .filter(|t| {
-            !t.archived
-                && (t.consumed_delivery_ids.iter().any(|x| x == &cleanup_event_id)
-                    || t.directive.contains(&cleanup_event_id))
-        })
-        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-}
-
-pub fn build_dead_upstream_audit_projection(
-    audit_snap: &TaskSnapshot,
-    cleanup_snap: Option<&TaskSnapshot>,
-    active_set: &HashSet<String>,
-    covered_task_ids: &[String],
-) -> Value {
-    let audit_live =
-        audit_snap.stage != Some(TaskStage::Closed) && !audit_snap.status.is_terminal();
-    let audit_running = audit_live
-        && (active_set.contains(&audit_snap.task_id) || audit_snap.status == TaskStatus::Running);
-    let audit_succeeded = !audit_live && audit_snap.status == TaskStatus::Succeeded;
-    let cleanup_live = cleanup_snap
-        .is_some_and(|c| c.stage != Some(TaskStage::Closed) && !c.status.is_terminal());
-    let cleanup_succeeded =
-        cleanup_snap.is_some_and(|c| !cleanup_live && c.status == TaskStatus::Succeeded);
-    let cleanup_failed = cleanup_snap.is_some_and(|c| {
-        !cleanup_live && matches!(c.status, TaskStatus::Failed | TaskStatus::Stopped)
-    });
-    let dec = evaluate_dead_upstream_audit_phase(DeadUpstreamAuditPhaseFacts {
-        has_audit: true,
-        audit_live,
-        audit_running,
-        audit_succeeded,
-        cleanup_live,
-        cleanup_succeeded,
-        cleanup_failed,
-    })
-    .expect("DEAD_UPSTREAM_AUDIT_PHASE_TABLE covers all boolean combinations");
-
-    let audit_agent_key = audit_snap
-        .agent_key
-        .as_deref()
-        .or(audit_snap.current_owner.as_deref())
-        .unwrap_or("");
-    let cleanup_agent_key =
-        cleanup_snap.and_then(|c| c.agent_key.as_deref().or(c.current_owner.as_deref()));
-
-    json!({
-        "phase": dec.phase.as_str(),
-        "phaseLabel": dec.label,
-        "badgeCls": dec.badge_cls,
-        "ctaLabel": dec.cta_label,
-        "isLive": dec.is_live,
-        "auditTaskId": audit_snap.task_id,
-        "auditAgentKey": audit_agent_key,
-        "auditOwnerLabel": "深度审计 Auditor",
-        "auditStatus": audit_snap.status,
-        "auditTitle": audit_snap.title,
-        "auditSummary": dead_upstream_audit_summary_text(audit_snap),
-        "coveredTaskIds": covered_task_ids,
-        "cleanupTaskId": cleanup_snap.map(|c| c.task_id.as_str()),
-        "cleanupAgentKey": cleanup_agent_key,
-        "cleanupStatus": cleanup_snap.map(|c| c.status),
-        "updatedAt": cleanup_snap.map(|c| c.updated_at.as_str()).unwrap_or(&audit_snap.updated_at),
-    })
 }
 
 pub fn role_label_for_task(snap: &TaskSnapshot) -> &'static str {
@@ -2466,73 +2380,34 @@ fn compute_critical_path_and_audit_overlay(
         })
         .collect();
 
-    let dead_node_ids_in_scope: HashSet<&str> = topo
+    let dead_node_ids_in_scope: Vec<String> = topo
         .scoped_indices
         .iter()
         .filter(|&&i| topo.computed[&ctx.tasks[i].snapshot.task_id].dead_producer)
-        .map(|&i| ctx.tasks[i].snapshot.task_id.as_str())
+        .map(|&i| ctx.tasks[i].snapshot.task_id.clone())
         .collect();
 
-    let mut project_audits: Vec<(&TaskSnapshot, Vec<String>)> = ctx
+    let audit_tasks_map: HashMap<String, TaskSnapshot> = ctx
         .tasks
         .iter()
-        .filter(|pt| {
-            let s = &pt.snapshot;
-            !s.archived
-                && (s.subagent_role == Some(SubagentRole::Auditor)
-                    || s.task_category == TaskCategory::DeepAudit)
-        })
-        .filter_map(|pt| {
-            let (marker_pid, covered) = parse_dead_upstream_audit_marker(&pt.snapshot.directive)?;
-            (marker_pid == ctx.project_id).then_some((&pt.snapshot, covered))
-        })
+        .map(|pt| (pt.snapshot.task_id.clone(), pt.snapshot.clone()))
         .collect();
-    project_audits.sort_by(|(a_snap, a_cov), (b_snap, b_cov)| {
-        let overlaps_dead = |cov: &[String]| {
-            cov.iter()
-                .any(|id| dead_node_ids_in_scope.contains(id.as_str()))
-        };
-        is_unfinished_task(b_snap)
-            .cmp(&is_unfinished_task(a_snap))
-            .then_with(|| overlaps_dead(b_cov).cmp(&overlaps_dead(a_cov)))
-            .then_with(|| b_snap.updated_at.cmp(&a_snap.updated_at))
-    });
-
-    let project_audit_projection: Option<Value> =
-        project_audits.first().map(|(audit_snap, covered)| {
-            let cleanup_snap = find_cleanup_task_for_audit(
-                ctx.tasks.iter().map(|pt| &pt.snapshot),
-                &audit_snap.task_id,
-            );
-            build_dead_upstream_audit_projection(
-                audit_snap,
-                cleanup_snap,
-                &ctx.active_set,
-                covered,
-            )
-        });
-
-    let node_audit_by_id: HashMap<&str, Value> = dead_node_ids_in_scope
-        .iter()
-        .filter_map(|&dead_tid| {
-            let (audit_snap, covered) = project_audits
-                .iter()
-                .find(|(_, cov)| cov.iter().any(|id| id == dead_tid))?;
-            let cleanup_snap = find_cleanup_task_for_audit(
-                ctx.tasks.iter().map(|pt| &pt.snapshot),
-                &audit_snap.task_id,
-            );
-            Some((
-                dead_tid,
-                build_dead_upstream_audit_projection(
-                    audit_snap,
-                    cleanup_snap,
-                    &ctx.active_set,
-                    covered,
-                ),
-            ))
-        })
-        .collect();
+    let audit_view = s11_dead_upstream_audit_projection()
+        .run(
+            &DeadUpstreamAuditProjectionContext {
+                tasks: &audit_tasks_map,
+                active_ids: &ctx.active_set,
+            },
+            DeadUpstreamAuditProjectionRequest {
+                project_id: ctx.project_id.clone(),
+                dead_node_ids: dead_node_ids_in_scope,
+            },
+        )
+        .ok();
+    let project_audit_projection: Option<Value> = audit_view
+        .as_ref()
+        .and_then(|v| v.project_audit.as_ref())
+        .map(|p| json!(p));
 
     // Index incoming/outgoing edges once in $O(E)$ instead of $O(V \cdot E)$ repeated scans.
     let mut in_edges_by_id: HashMap<&str, Vec<&RawExecutionGraphEdge>> = HashMap::new();
@@ -2645,7 +2520,7 @@ fn compute_critical_path_and_audit_overlay(
             "waitingReason": cf.waiting_reason,
             "deadProducer": cf.dead_producer,
             "recoveryOwner": cf.recovery_owner,
-            "deadUpstreamAudit": node_audit_by_id.get(tid).cloned(),
+            "deadUpstreamAudit": audit_view.as_ref().and_then(|v| v.node_audits.get(tid)).map(|p| json!(p)),
             "deliveryOutcome": s.delivery_outcome,
             "reportPath": cf.report_path,
             "localDepStatus": local_dep.status.as_str(),

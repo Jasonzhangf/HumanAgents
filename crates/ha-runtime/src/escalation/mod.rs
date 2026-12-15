@@ -488,6 +488,7 @@ impl KernelRuntime {
                     kind: ha_types::DispatchPurposeKind::ApprovalReview,
                     source_task_id: Some(task_id.to_string()),
                     target_id: Some(task_id.to_string()),
+                    scope_ids: Vec::new(),
                 }),
                 subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),

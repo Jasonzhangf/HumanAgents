@@ -1,6 +1,6 @@
 //! S4 Execution (`Task` create admission, wakeup routing, and mutation planning).
 //!
-//! Three typed `CompositeChip`s backed by `appsdk_table_engine` operators:
+//! Six typed `CompositeChip`s backed by `appsdk_table_engine` operators:
 //! - `S4_TASK_CREATE_ADMISSION`:
 //!   `ValidateInboundTrust -> NormalizeTaskIdentityAndLineage -> AdjudicateWaitGraphAdmission`
 //!   -> `AdmittedTaskCreate`
@@ -8,6 +8,11 @@
 //!   `CheckWakeupIdempotency -> PlanTaskWakeupRoute` -> `AdmittedTaskWakeup`
 //! - `S4_TASK_MUTATION`:
 //!   `ValidateTaskMutationTarget -> PlanRunningDeliveryOrPatch` -> `AdmittedTaskMutation`
+//! - `S4_TASK_CLOSE_TURN`: `AdmittedCloseTurn`
+//! - `S4_DEAD_UPSTREAM_AUDIT_DISPATCH`:
+//!   `ResolveDeadUpstreamAuditScope -> PlanDeadUpstreamAuditDispatch` -> `AdmittedDeadUpstreamAuditDispatch`
+//! - `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF`:
+//!   `EvaluateDeadUpstreamCleanupGate -> BuildDeadUpstreamCleanupTask` -> `AdmittedDeadUpstreamCleanupHandoff`
 //!
 //! All steps are 100% IO-free; persistence and scheduling execute in `ha-runtime`.
 
@@ -29,7 +34,11 @@ use crate::fsm::{
 };
 use crate::intake_op::derive_auto_project_name;
 use crate::project_center_op::{
-    evaluate_hybrid_board_handoff, HybridBoardHandoffAction, HybridBoardHandoffFacts,
+    evaluate_dead_upstream_cleanup_handoff, evaluate_hybrid_board_handoff,
+    evaluate_task_upstream_deps_shared, find_cleanup_task_for_dead_audit,
+    format_dead_upstream_cleanup_event_id, project_dead_upstream_audit_entry,
+    summarize_dead_upstream_task_text, task_in_project_scope, DeadUpstreamCleanupHandoffAction,
+    DeadUpstreamCleanupHandoffFacts, HybridBoardHandoffAction, HybridBoardHandoffFacts,
     HybridHandoffActorRole, HybridReviewVerdict, PeerBindingCardinality,
 };
 use crate::review_op::{
@@ -44,19 +53,23 @@ use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
 use crate::task_ops::{can_actor_close_task, TaskCreateInput};
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
-    default_explicit_agent_for_project, is_design_agent_key, parse_canonical_agent_key,
-    project_id_from_agent_key, AdjudicatedCloseTurnConservation, AdmittedCloseTurn,
-    AdmittedTaskCreate, AdmittedTaskMutation, AdmittedTaskWakeup, AgentKeyParseReason,
-    CloseTurnContext, CloseTurnDelegatedChildrenFact, CloseTurnEffectKind,
-    CloseTurnHybridHandoffAction, CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest,
-    ConsoleAgentRole, DeliveryOutcome, KernelError, ProjectScopeId, ReviewAcceptanceFailureKind,
-    SubagentRole, TaskAuthorityRole, TaskCategory, TaskCreateRoute, TaskCreateTrust,
-    TaskExecutionRef, TaskKind, TaskMutationMode, TaskSnapshot, TaskStage, TaskStatus,
-    TaskWakeupRoute, TicketStatus, ValidatedCloseTurnOwnership, DEFAULT_CEO_AGENT_KEY,
-    DEFAULT_GLOBAL_PROJECT_ID,
+    agent_key_for_project, canonical_project_id, default_explicit_agent_for_project,
+    is_design_agent_key, is_global_project, parse_canonical_agent_key, project_id_from_agent_key,
+    AdjudicatedCloseTurnConservation, AdmittedCloseTurn, AdmittedDeadUpstreamAuditDispatch,
+    AdmittedDeadUpstreamCleanupHandoff, AdmittedTaskCreate, AdmittedTaskMutation,
+    AdmittedTaskWakeup, AgentKeyParseReason, CloseTurnContext, CloseTurnDelegatedChildrenFact,
+    CloseTurnEffectKind, CloseTurnHybridHandoffAction, CloseTurnMode, CloseTurnReportFileFact,
+    CloseTurnRequest, ConsoleAgentRole, DeadUpstreamAuditDispatchContext,
+    DeadUpstreamAuditDispatchRequest, DeadUpstreamCleanupHandoffContext,
+    DeadUpstreamCleanupHandoffRequest, DeadUpstreamCleanupPlan, DeliveryOutcome, DispatchPurpose,
+    DispatchPurposeKind, ReusedDeadUpstreamAuditPlan, SpawnDeadUpstreamAuditPlan,
+    KernelError, ProjectScopeId, ReviewAcceptanceFailureKind, SubagentRole, TaskAuthorityRole,
+    TaskCategory, TaskCreateRoute, TaskCreateTrust, TaskExecutionRef, TaskKind, TaskMutationMode,
+    TaskSnapshot, TaskStage, TaskStatus, TaskWakeupRoute, TicketStatus, ValidatedCloseTurnOwnership,
+    DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // 1. S4_TASK_CREATE_ADMISSION
@@ -1974,6 +1987,460 @@ pub fn s4_task_close_turn(
     )
 }
 
+// ---------------------------------------------------------------------------
+// 5. S4_DEAD_UPSTREAM_AUDIT_DISPATCH:
+//    ResolveDeadUpstreamAuditScope -> PlanDeadUpstreamAuditDispatch -> AdmittedDeadUpstreamAuditDispatch
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDeadUpstreamAuditScopeBody {
+    pub project_id: String,
+    pub focus: Option<String>,
+    pub existing_audit_task_id: Option<String>,
+    pub existing_covered_ids: Vec<String>,
+    pub audited_task_ids: Vec<String>,
+    pub dead_upstream_ids: Vec<String>,
+    pub downstream_lines: Vec<String>,
+    pub upstream_lines: Vec<String>,
+}
+
+/// Boxed intermediate port between `ResolveDeadUpstreamAuditScope` and `PlanDeadUpstreamAuditDispatch` (`<= 128B`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDeadUpstreamAuditScope(pub Box<ResolvedDeadUpstreamAuditScopeBody>);
+
+fn resolve_dead_upstream_audit_scope(
+    ctx: &DeadUpstreamAuditDispatchContext<'_>,
+    req: DeadUpstreamAuditDispatchRequest,
+) -> Result<ResolvedDeadUpstreamAuditScope, String> {
+    let tasks = ctx.tasks;
+    let pid = canonical_project_id(&req.project_id).trim().to_string();
+    if pid.is_empty() {
+        return Err("projectId 不能为空".into());
+    }
+    let requested_filter: HashSet<String> = req
+        .requested_task_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut scanned_count = 0usize;
+    let mut matched: Vec<(&TaskSnapshot, Vec<String>, Option<String>, Option<String>)> = tasks
+        .values()
+        .filter(|t| {
+            !t.archived
+                && !t.is_design_member()
+                && !t.is_memory_background()
+                && !t.is_system_wakeup_or_diagnostic()
+                && task_in_project_scope(t, &pid)
+        })
+        .inspect(|_| {
+            scanned_count += 1;
+        })
+        .filter_map(|snap| {
+            if !requested_filter.is_empty() && !requested_filter.contains(&snap.task_id) {
+                return None;
+            }
+            let eval = evaluate_task_upstream_deps_shared(snap, tasks, false, false);
+            if !eval.dead_producer {
+                return None;
+            }
+            Some((snap, eval.dead_dep_ids, eval.waiting_reason, eval.recovery_owner))
+        })
+        .collect();
+    matched.sort_by(|a, b| a.0.task_id.cmp(&b.0.task_id));
+
+    if matched.is_empty() {
+        return Err(format!(
+            "项目 `{pid}` 当前不存在需要审计的死上游阻塞任务（已扫描 {scanned_count} 个项目任务）。",
+        ));
+    }
+
+    let audited_task_ids: Vec<String> = matched.iter().map(|(s, _, _, _)| s.task_id.clone()).collect();
+    let mut dead_upstream_ids: Vec<String> = matched
+        .iter()
+        .flat_map(|(_, deps, _, _)| deps.iter().cloned())
+        .collect();
+    dead_upstream_ids.sort();
+    dead_upstream_ids.dedup();
+
+    let existing_audit = tasks
+        .values()
+        .filter(|t| {
+            !t.archived
+                && t.stage != Some(TaskStage::Closed)
+                && !t.status.is_terminal()
+                && !t.is_design_member()
+                && !t.is_memory_background()
+                && !t.is_system_wakeup_or_diagnostic()
+                && task_in_project_scope(t, &pid)
+        })
+        .find_map(|t| {
+            let dp = t.dispatch_purpose.as_ref()?;
+            if dp.kind == DispatchPurposeKind::DeadUpstreamAudit
+                && dp.target_id.as_deref() == Some(pid.as_str())
+                && audited_task_ids
+                    .iter()
+                    .all(|id| dp.scope_ids.iter().any(|c| c == id))
+            {
+                Some((t.task_id.clone(), dp.scope_ids.clone()))
+            } else {
+                None
+            }
+        });
+
+    if let Some((existing_id, covered)) = existing_audit {
+        return Ok(ResolvedDeadUpstreamAuditScope(Box::new(
+            ResolvedDeadUpstreamAuditScopeBody {
+                project_id: pid,
+                focus: req.focus,
+                existing_audit_task_id: Some(existing_id),
+                existing_covered_ids: covered,
+                audited_task_ids,
+                dead_upstream_ids,
+                downstream_lines: Vec::new(),
+                upstream_lines: Vec::new(),
+            },
+        )));
+    }
+
+    let downstream_lines: Vec<String> = matched
+        .iter()
+        .map(|(s, dead_deps, waiting_reason, recovery_owner)| {
+            let err_info = s
+                .error
+                .as_ref()
+                .map(|e| format!("{}: {}", e.code, e.message))
+                .unwrap_or_else(|| "无错误记录".into());
+            let bugs = if s.bug_ids.is_empty() {
+                "无".into()
+            } else {
+                s.bug_ids.join(", ")
+            };
+            format!(
+                "- **{}**（`{}`）\n  - 状态：`{:?}` / stage=`{:?}` · parent=`{}` · ticket=`{}` · bugIds=`{}`\n  - 死上游依赖：`{}` · 原因：`{}` · 恢复责任人：`{}`\n  - 错误：`{}`",
+                s.title,
+                s.task_id,
+                s.status,
+                s.stage,
+                s.parent_task_id.as_deref().unwrap_or("无"),
+                s.ticket_id.as_deref().unwrap_or("无"),
+                bugs,
+                dead_deps.join(", "),
+                waiting_reason.as_deref().unwrap_or("上游依赖失效"),
+                recovery_owner.as_deref().unwrap_or("未指定"),
+                err_info,
+            )
+        })
+        .collect();
+
+    let upstream_lines: Vec<String> = dead_upstream_ids
+        .iter()
+        .map(|uid| match tasks.get(uid) {
+            Some(u) => {
+                let err_info = u
+                    .error
+                    .as_ref()
+                    .map(|e| format!("{}: {}", e.code, e.message))
+                    .unwrap_or_else(|| "无错误记录".into());
+                let summary = summarize_dead_upstream_task_text(u, false, 200);
+                let tail = if summary.is_empty() { "无摘要" } else { summary.as_str() };
+                format!(
+                    "- **{}**（`{}`）\n  - 状态：`{:?}` / stage=`{:?}` · owner=`{}` · parent=`{}`\n  - 错误：`{}` · 摘要：{}",
+                    u.title,
+                    u.task_id,
+                    u.status,
+                    u.stage,
+                    u.agent_key
+                        .as_deref()
+                        .or(u.current_owner.as_deref())
+                        .unwrap_or("无"),
+                    u.parent_task_id.as_deref().unwrap_or("无"),
+                    err_info,
+                    tail,
+                )
+            }
+            None => format!("- `{uid}`（任务记录缺失，已被移除或未持久化）"),
+        })
+        .collect();
+
+    Ok(ResolvedDeadUpstreamAuditScope(Box::new(
+        ResolvedDeadUpstreamAuditScopeBody {
+            project_id: pid,
+            focus: req.focus,
+            existing_audit_task_id: None,
+            existing_covered_ids: Vec::new(),
+            audited_task_ids,
+            dead_upstream_ids,
+            downstream_lines,
+            upstream_lines,
+        },
+    )))
+}
+
+fn plan_dead_upstream_audit_dispatch(
+    ctx: &DeadUpstreamAuditDispatchContext<'_>,
+    scope_box: ResolvedDeadUpstreamAuditScope,
+) -> Result<AdmittedDeadUpstreamAuditDispatch, String> {
+    let scope = *scope_box.0;
+    let tasks = ctx.tasks;
+    if let Some(existing_id) = scope.existing_audit_task_id {
+        let existing_snap = tasks
+            .get(&existing_id)
+            .ok_or_else(|| format!("unknown audit task {existing_id}"))?;
+        let cleanup_snap = find_cleanup_task_for_dead_audit(tasks, &existing_snap.task_id);
+        let covered = if scope.existing_covered_ids.is_empty() {
+            scope.audited_task_ids.clone()
+        } else {
+            scope.existing_covered_ids
+        };
+        let projection =
+            project_dead_upstream_audit_entry(existing_snap, cleanup_snap, ctx.active_ids, &covered)?;
+        return Ok(AdmittedDeadUpstreamAuditDispatch::ReuseExisting(Box::new(
+            ReusedDeadUpstreamAuditPlan {
+                existing_task_id: existing_id,
+                audited_task_ids: scope.audited_task_ids,
+                dead_upstream_ids: scope.dead_upstream_ids,
+                projection,
+            },
+        )));
+    }
+
+    let auditor_key = agent_key_for_project(&scope.project_id, ConsoleAgentRole::Auditor);
+    let title = if scope.audited_task_ids.len() == 1 {
+        let single = tasks
+            .get(&scope.audited_task_ids[0])
+            .map(|s| s.title.as_str())
+            .unwrap_or(scope.audited_task_ids[0].as_str());
+        format!("[深度审计 · 死上游] {single}")
+    } else {
+        format!(
+            "[深度审计 · 死上游] 审计与清理 {} 个阻塞节点",
+            scope.audited_task_ids.len()
+        )
+    };
+    let focus_block = scope
+        .focus
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|f| format!("\n\n## 补充审计要求\n{f}"))
+        .unwrap_or_default();
+    let directive = ctx
+        .audit_prompt_template
+        .replace("{{auditor_key}}", &auditor_key)
+        .replace("{{project_id}}", &scope.project_id)
+        .replace(
+            "{{downstream_count}}",
+            &scope.audited_task_ids.len().to_string(),
+        )
+        .replace("{{downstream_lines}}", &scope.downstream_lines.join("\n"))
+        .replace(
+            "{{upstream_count}}",
+            &scope.dead_upstream_ids.len().to_string(),
+        )
+        .replace("{{upstream_lines}}", &scope.upstream_lines.join("\n"))
+        .replace("{{focus_block}}", &focus_block);
+
+    Ok(AdmittedDeadUpstreamAuditDispatch::SpawnAudit(Box::new(
+        SpawnDeadUpstreamAuditPlan {
+            project_id: scope.project_id.clone(),
+            auditor_key,
+            title,
+            directive,
+            dispatch_purpose: DispatchPurpose {
+                kind: DispatchPurposeKind::DeadUpstreamAudit,
+                source_task_id: None,
+                target_id: Some(scope.project_id),
+                scope_ids: scope.audited_task_ids.clone(),
+            },
+            audited_task_ids: scope.audited_task_ids,
+            dead_upstream_ids: scope.dead_upstream_ids,
+        },
+    )))
+}
+
+/// Authoritative S4 compile-time-typed dead-upstream read-only audit dispatch chip.
+#[compile_chips(typed)]
+pub fn s4_dead_upstream_audit_dispatch<'a>(
+) -> impl CompositeChip<
+    DeadUpstreamAuditDispatchContext<'a>,
+    DeadUpstreamAuditDispatchRequest,
+    AdmittedDeadUpstreamAuditDispatch,
+> {
+    StaticChain::bind_chips(
+        "S4DeadUpstreamAuditDispatch",
+        "dead_upstream_audit_dispatch_request",
+        "admitted_dead_upstream_audit_dispatch",
+        [
+            Chip::new(
+                "ResolveDeadUpstreamAuditScope",
+                "dead_upstream_audit_dispatch_request",
+                "resolved_dead_upstream_audit_scope",
+                Effect::Pure,
+                resolve_dead_upstream_audit_scope,
+            ),
+            Chip::new(
+                "PlanDeadUpstreamAuditDispatch",
+                "resolved_dead_upstream_audit_scope",
+                "admitted_dead_upstream_audit_dispatch",
+                Effect::Pure,
+                plan_dead_upstream_audit_dispatch,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 6. S4_DEAD_UPSTREAM_CLEANUP_HANDOFF:
+//    EvaluateDeadUpstreamCleanupGate -> BuildDeadUpstreamCleanupTask -> AdmittedDeadUpstreamCleanupHandoff
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvaluatedDeadUpstreamCleanupGate {
+    pub audit_task_id: String,
+    pub action: DeadUpstreamCleanupHandoffAction,
+    pub project_id: String,
+    pub scope_ids: Vec<String>,
+}
+
+fn evaluate_dead_upstream_cleanup_gate(
+    ctx: &DeadUpstreamCleanupHandoffContext<'_>,
+    req: DeadUpstreamCleanupHandoffRequest,
+) -> Result<EvaluatedDeadUpstreamCleanupGate, String> {
+    let tasks = ctx.tasks;
+    let audit_snap = match tasks.get(&req.audit_task_id) {
+        Some(s) => s,
+        None => {
+            return Ok(EvaluatedDeadUpstreamCleanupGate {
+                audit_task_id: req.audit_task_id,
+                action: DeadUpstreamCleanupHandoffAction::SkipNotEligible,
+                project_id: String::new(),
+                scope_ids: Vec::new(),
+            });
+        }
+    };
+    let audit_succeeded = audit_snap.status == TaskStatus::Succeeded;
+    let dead_purpose = audit_snap
+        .dispatch_purpose
+        .as_ref()
+        .filter(|dp| dp.kind == DispatchPurposeKind::DeadUpstreamAudit);
+    let pid = dead_purpose
+        .and_then(|dp| dp.target_id.as_deref())
+        .or(audit_snap.project_id.as_deref())
+        .map(|p| canonical_project_id(p).to_string())
+        .unwrap_or_default();
+    let is_dead_upstream_audit_purpose = dead_purpose.is_some() && !pid.is_empty();
+    let already_handed_off = find_cleanup_task_for_dead_audit(tasks, &audit_snap.task_id).is_some();
+    let action = evaluate_dead_upstream_cleanup_handoff(DeadUpstreamCleanupHandoffFacts {
+        audit_succeeded,
+        is_dead_upstream_audit_purpose,
+        already_handed_off,
+        is_global_project: !pid.is_empty() && is_global_project(&pid),
+    })?;
+    Ok(EvaluatedDeadUpstreamCleanupGate {
+        audit_task_id: audit_snap.task_id.clone(),
+        action,
+        project_id: pid,
+        scope_ids: dead_purpose.map(|dp| dp.scope_ids.clone()).unwrap_or_default(),
+    })
+}
+
+fn build_dead_upstream_cleanup_task(
+    ctx: &DeadUpstreamCleanupHandoffContext<'_>,
+    gate: EvaluatedDeadUpstreamCleanupGate,
+) -> Result<AdmittedDeadUpstreamCleanupHandoff, String> {
+    let tasks = ctx.tasks;
+    let target_agent_key = match gate.action {
+        DeadUpstreamCleanupHandoffAction::SkipNotEligible => {
+            return Ok(AdmittedDeadUpstreamCleanupHandoff::Skip {
+                reason: "not_eligible_dead_upstream_audit",
+            });
+        }
+        DeadUpstreamCleanupHandoffAction::SkipAlreadyHandedOff => {
+            return Ok(AdmittedDeadUpstreamCleanupHandoff::Skip {
+                reason: "already_handed_off",
+            });
+        }
+        DeadUpstreamCleanupHandoffAction::HandoffToGlobalCeo => DEFAULT_CEO_AGENT_KEY.to_string(),
+        DeadUpstreamCleanupHandoffAction::HandoffToProjectExplicit => {
+            default_explicit_agent_for_project(&gate.project_id)
+        }
+    };
+
+    let audit_snap = tasks
+        .get(&gate.audit_task_id)
+        .ok_or_else(|| format!("audit task disappeared: {}", gate.audit_task_id))?;
+    let report = {
+        let text = summarize_dead_upstream_task_text(audit_snap, true, 4_000);
+        if text.is_empty() {
+            "（审计任务未生成正文报告，请查看审计任务详情后决定清理）".to_string()
+        } else {
+            text
+        }
+    };
+    let delivery_event_id = format_dead_upstream_cleanup_event_id(&gate.audit_task_id);
+    let targets = gate.scope_ids.join(", ");
+    let directive = ctx
+        .cleanup_prompt_template
+        .replace("{{audit_task_id}}", &gate.audit_task_id)
+        .replace("{{target_ids}}", &targets)
+        .replace("{{project_id}}", &gate.project_id)
+        .replace("{{audit_report}}", &report);
+    let title = format!(
+        "[死上游清理执行] 按审计 {} 关闭已确认过时节点",
+        gate.audit_task_id
+    );
+
+    Ok(AdmittedDeadUpstreamCleanupHandoff::DispatchCleanup(
+        Box::new(DeadUpstreamCleanupPlan {
+            project_id: gate.project_id.clone(),
+            target_agent_key,
+            title,
+            directive,
+            delivery_event_id,
+            dispatch_purpose: DispatchPurpose {
+                kind: DispatchPurposeKind::DeadUpstreamCleanup,
+                source_task_id: Some(gate.audit_task_id.clone()),
+                target_id: Some(gate.project_id),
+                scope_ids: gate.scope_ids,
+            },
+            audit_task_id: gate.audit_task_id,
+        }),
+    ))
+}
+
+/// Authoritative S4 compile-time-typed Stage-2 dead-upstream cleanup handoff chip.
+#[compile_chips(typed)]
+pub fn s4_dead_upstream_cleanup_handoff<'a>(
+) -> impl CompositeChip<
+    DeadUpstreamCleanupHandoffContext<'a>,
+    DeadUpstreamCleanupHandoffRequest,
+    AdmittedDeadUpstreamCleanupHandoff,
+> {
+    StaticChain::bind_chips(
+        "S4DeadUpstreamCleanupHandoff",
+        "dead_upstream_cleanup_handoff_request",
+        "admitted_dead_upstream_cleanup_handoff",
+        [
+            Chip::new(
+                "EvaluateDeadUpstreamCleanupGate",
+                "dead_upstream_cleanup_handoff_request",
+                "evaluated_dead_upstream_cleanup_gate",
+                Effect::Pure,
+                evaluate_dead_upstream_cleanup_gate,
+            ),
+            Chip::new(
+                "BuildDeadUpstreamCleanupTask",
+                "evaluated_dead_upstream_cleanup_gate",
+                "admitted_dead_upstream_cleanup_handoff",
+                Effect::Pure,
+                build_dead_upstream_cleanup_task,
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2024,6 +2491,22 @@ mod tests {
         );
         pipeline_runtime::graph_topology(&mutate_insp.graph).unwrap();
         assert_eq!(mutate_insp.graph.id, "S4TaskMutation");
+
+        let audit_insp = s4_dead_upstream_audit_dispatch().inspect();
+        assert_eq!(
+            audit_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            ["ResolveDeadUpstreamAuditScope", "PlanDeadUpstreamAuditDispatch"]
+        );
+        pipeline_runtime::graph_topology(&audit_insp.graph).unwrap();
+        assert_eq!(audit_insp.graph.id, "S4DeadUpstreamAuditDispatch");
+
+        let handoff_insp = s4_dead_upstream_cleanup_handoff().inspect();
+        assert_eq!(
+            handoff_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            ["EvaluateDeadUpstreamCleanupGate", "BuildDeadUpstreamCleanupTask"]
+        );
+        pipeline_runtime::graph_topology(&handoff_insp.graph).unwrap();
+        assert_eq!(handoff_insp.graph.id, "S4DeadUpstreamCleanupHandoff");
     }
 
     #[test]
@@ -2591,5 +3074,158 @@ mod tests {
         assert_eq!(breaker_escalated.outcome, "failed");
         assert!(breaker_escalated.review_breaker_escalated);
         assert!(breaker_escalated.summary.contains("熔断"));
+    }
+
+    #[test]
+    fn s4_dead_upstream_audit_dispatch_and_cleanup_handoff_chips_work_without_directive_markers() {
+        let mut up = snap("task-up-1", TaskStatus::Stopped, Some(TaskStage::Closed));
+        up.project_id = Some("p1".into());
+        up.agent_key = Some("p1:implicit".into());
+        let mut down = snap("task-down-1", TaskStatus::Waiting, Some(TaskStage::Executing));
+        down.project_id = Some("p1".into());
+        down.agent_key = Some("p1:implicit".into());
+        down.depends_on = vec!["task-up-1".into()];
+
+        let mut tasks = HashMap::from([
+            (up.task_id.clone(), up),
+            (down.task_id.clone(), down),
+        ]);
+
+        let active_ids = HashSet::new();
+        let dispatch_ctx = DeadUpstreamAuditDispatchContext {
+            tasks: &tasks,
+            active_ids: &active_ids,
+            audit_prompt_template: ha_config::DEAD_UPSTREAM_AUDIT_PROMPT_TEMPLATE,
+        };
+        assert!(std::mem::size_of::<ResolvedDeadUpstreamAuditScope>() <= 128);
+        assert!(std::mem::size_of::<EvaluatedDeadUpstreamCleanupGate>() <= 128);
+
+        // 1. Fresh dispatch spawns a typed DeadUpstreamAudit targeting p1:auditor
+        let plan = s4_dead_upstream_audit_dispatch()
+            .run(
+                &dispatch_ctx,
+                DeadUpstreamAuditDispatchRequest {
+                    project_id: "p1".into(),
+                    requested_task_ids: Vec::new(),
+                    focus: Some("重点排查重复节点".into()),
+                },
+            )
+            .expect("chip run ok");
+        let (spawn_dir, spawn_dp) = match plan {
+            AdmittedDeadUpstreamAuditDispatch::SpawnAudit(plan) => {
+                assert_eq!(plan.auditor_key, "p1:auditor");
+                assert_eq!(plan.audited_task_ids, vec!["task-down-1".to_string()]);
+                assert_eq!(plan.dead_upstream_ids, vec!["task-up-1".to_string()]);
+                assert_eq!(plan.dispatch_purpose.kind, DispatchPurposeKind::DeadUpstreamAudit);
+                assert_eq!(plan.dispatch_purpose.target_id.as_deref(), Some("p1"));
+                assert_eq!(plan.dispatch_purpose.scope_ids, vec!["task-down-1".to_string()]);
+                assert!(plan.directive.contains("重点排查重复节点"));
+                assert!(!plan.directive.contains("dead-upstream-audit:"));
+                (plan.directive, plan.dispatch_purpose)
+            }
+            other => panic!("expected SpawnAudit, got {other:?}"),
+        };
+
+        // 2. Inserting live audit triggers typed ReuseExisting on second call
+        let mut audit = snap("audit-chip-1", TaskStatus::Queued, Some(TaskStage::Dispatching));
+        audit.project_id = Some("p1".into());
+        audit.agent_key = Some("p1:auditor".into());
+        audit.subagent_role = Some(SubagentRole::Auditor);
+        audit.task_category = TaskCategory::DeepAudit;
+        audit.directive = spawn_dir;
+        audit.dispatch_purpose = Some(spawn_dp);
+        tasks.insert(audit.task_id.clone(), audit.clone());
+
+        let dispatch_ctx2 = DeadUpstreamAuditDispatchContext {
+            tasks: &tasks,
+            active_ids: &active_ids,
+            audit_prompt_template: ha_config::DEAD_UPSTREAM_AUDIT_PROMPT_TEMPLATE,
+        };
+        let reused = s4_dead_upstream_audit_dispatch()
+            .run(
+                &dispatch_ctx2,
+                DeadUpstreamAuditDispatchRequest {
+                    project_id: "p1".into(),
+                    requested_task_ids: Vec::new(),
+                    focus: None,
+                },
+            )
+            .expect("chip run ok");
+        match reused {
+            AdmittedDeadUpstreamAuditDispatch::ReuseExisting(plan) => {
+                assert_eq!(plan.existing_task_id, "audit-chip-1");
+                assert_eq!(plan.projection.phase, "audit_queued");
+                assert_eq!(plan.projection.step1_cls, "is-active");
+            }
+            other => panic!("expected ReuseExisting, got {other:?}"),
+        }
+
+        // 3. Stage-2 cleanup handoff skips queued/failed audits, dispatches once on Succeeded
+        let handoff_ctx1 = DeadUpstreamCleanupHandoffContext {
+            tasks: &tasks,
+            cleanup_prompt_template: ha_config::DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE,
+        };
+        let skip_queued = s4_dead_upstream_cleanup_handoff()
+            .run(
+                &handoff_ctx1,
+                DeadUpstreamCleanupHandoffRequest {
+                    audit_task_id: "audit-chip-1".into(),
+                },
+            )
+            .expect("handoff chip ok");
+        assert!(matches!(skip_queued, AdmittedDeadUpstreamCleanupHandoff::Skip { .. }));
+
+        audit.status = TaskStatus::Succeeded;
+        audit.stage = Some(TaskStage::Closed);
+        audit.output = "| task-up-1 | 可关闭清理 | 已失效 |".into();
+        tasks.insert("audit-chip-1".into(), audit);
+
+        let handoff_ctx2 = DeadUpstreamCleanupHandoffContext {
+            tasks: &tasks,
+            cleanup_prompt_template: ha_config::DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE,
+        };
+        let handoff = s4_dead_upstream_cleanup_handoff()
+            .run(
+                &handoff_ctx2,
+                DeadUpstreamCleanupHandoffRequest {
+                    audit_task_id: "audit-chip-1".into(),
+                },
+            )
+            .expect("handoff chip ok");
+        let cleanup_dp = match handoff {
+            AdmittedDeadUpstreamCleanupHandoff::DispatchCleanup(plan) => {
+                assert_eq!(plan.target_agent_key, "p1:explicit");
+                assert_eq!(plan.delivery_event_id, "dead-upstream-cleanup:audit-chip-1");
+                assert_eq!(plan.dispatch_purpose.kind, DispatchPurposeKind::DeadUpstreamCleanup);
+                assert_eq!(plan.dispatch_purpose.source_task_id.as_deref(), Some("audit-chip-1"));
+                assert!(plan.directive.contains("可关闭清理"));
+                plan.dispatch_purpose
+            }
+            other => panic!("expected DispatchCleanup, got {other:?}"),
+        };
+
+        // 4. Existing Stage-2 cleanup task triggers idempotent Skip via DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE
+        let mut cleanup = snap("task-cln-1", TaskStatus::Queued, Some(TaskStage::Dispatching));
+        cleanup.project_id = Some("p1".into());
+        cleanup.agent_key = Some("p1:explicit".into());
+        cleanup.dispatch_purpose = Some(cleanup_dp);
+        tasks.insert(cleanup.task_id.clone(), cleanup);
+
+        let handoff_ctx3 = DeadUpstreamCleanupHandoffContext {
+            tasks: &tasks,
+            cleanup_prompt_template: ha_config::DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE,
+        };
+        let skip_dup = s4_dead_upstream_cleanup_handoff()
+            .run(
+                &handoff_ctx3,
+                DeadUpstreamCleanupHandoffRequest {
+                    audit_task_id: "audit-chip-1".into(),
+                },
+            )
+            .expect("handoff chip ok");
+        assert!(matches!(
+            skip_dup,
+            AdmittedDeadUpstreamCleanupHandoff::Skip { reason: "already_handed_off" }
+        ));
     }
 }

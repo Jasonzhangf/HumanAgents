@@ -9,7 +9,8 @@ use crate::{
     TaskStatus, TicketRecord,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 
 /// Global summary slice inside `AuthoritativeStatusProjection`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -436,6 +437,77 @@ pub struct AdmittedBugViewProjection {
     pub dispatch_gates: Vec<ProjectedBugDispatchGateStatus>,
 }
 
+/// Cold read-only runtime state injected into `S11_DEAD_UPSTREAM_AUDIT_PROJECTION` via `&Context`.
+pub struct DeadUpstreamAuditProjectionContext<'a> {
+    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub active_ids: &'a HashSet<String>,
+}
+
+/// Hot input request for `S11_DEAD_UPSTREAM_AUDIT_PROJECTION`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadUpstreamAuditProjectionRequest {
+    pub project_id: String,
+    pub dead_node_ids: Vec<String>,
+}
+
+/// Compact body of one dead-upstream audit status projection (boxed inside `DeadUpstreamAuditProjection`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeadUpstreamAuditProjectionBody {
+    pub audit_task_id: String,
+    pub audit_agent_key: String,
+    pub audit_owner_label: &'static str,
+    pub audit_status: TaskStatus,
+    pub audit_summary: String,
+    pub phase: &'static str,
+    pub phase_label: &'static str,
+    pub badge_cls: &'static str,
+    pub cta_label: &'static str,
+    pub step1_cls: &'static str,
+    pub step2_cls: &'static str,
+    pub is_live: bool,
+    pub covered_dead_task_ids: Vec<String>,
+    pub cleanup_task_id: Option<String>,
+    pub cleanup_agent_key: Option<String>,
+    pub cleanup_owner_label: Option<&'static str>,
+    pub cleanup_status: Option<TaskStatus>,
+    pub cleanup_summary: Option<String>,
+    pub updated_at: String,
+}
+
+/// Typed, compact dead-upstream audit status projection (`<= 128B` boxed port; consumed directly by Graph HTTP & UI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct DeadUpstreamAuditProjection(pub Box<DeadUpstreamAuditProjectionBody>);
+
+impl DeadUpstreamAuditProjection {
+    pub fn new(body: DeadUpstreamAuditProjectionBody) -> Self {
+        Self(Box::new(body))
+    }
+}
+
+impl Deref for DeadUpstreamAuditProjection {
+    type Target = DeadUpstreamAuditProjectionBody;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for DeadUpstreamAuditProjection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Typed Graph projection output returned by `S11_DEAD_UPSTREAM_AUDIT_PROJECTION`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeadUpstreamGraphAuditView {
+    pub project_audit: Option<DeadUpstreamAuditProjection>,
+    pub node_audits: BTreeMap<String, DeadUpstreamAuditProjection>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,5 +549,11 @@ mod tests {
         assert!(board_val <= 200, "ValidatedBoardProjectionScope={board_val}");
         assert!(bug_req <= 128, "BugViewProjectionRequest={bug_req}");
         assert!(bug_val <= 128, "ValidatedBugViewInputs={bug_val}");
+        let dead_req = std::mem::size_of::<DeadUpstreamAuditProjectionRequest>();
+        let dead_proj = std::mem::size_of::<DeadUpstreamAuditProjection>();
+        let dead_view = std::mem::size_of::<DeadUpstreamGraphAuditView>();
+        assert!(dead_req <= 128, "DeadUpstreamAuditProjectionRequest={dead_req}");
+        assert!(dead_proj <= 128, "DeadUpstreamAuditProjection={dead_proj}");
+        assert!(dead_view <= 128, "DeadUpstreamGraphAuditView={dead_view}");
     }
 }

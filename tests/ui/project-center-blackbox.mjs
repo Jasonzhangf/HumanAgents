@@ -880,6 +880,8 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
             phaseLabel: 'Auditor 正在深度审计',
             badgeCls: 'pc-biz-executing',
             ctaLabel: 'Auditor 正在核查 · 进入深度审计会话 →',
+            step1Cls: 'is-active',
+            step2Cls: '',
             isLive: true,
             auditSummary: '深度审计 Auditor 正在只读核查 1 个死上游节点。',
           },
@@ -894,6 +896,8 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
       phaseLabel: 'Auditor 正在深度审计',
       badgeCls: 'pc-biz-executing',
       ctaLabel: 'Auditor 正在核查 · 进入深度审计会话 →',
+      step1Cls: 'is-active',
+      step2Cls: '',
       isLive: true,
       auditSummary: '深度审计 Auditor 正在只读核查 1 个死上游节点。',
       coveredDeadTaskIds: ['task-wait-dead'],
@@ -921,6 +925,8 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
       phase: 'cleanup_running',
       phaseLabel: '显式 Agent 正在清理死上游',
       badgeCls: 'pc-biz-executing',
+      step1Cls: 'is-done',
+      step2Cls: 'is-active',
       cleanupTaskId: 'task-cleanup-2',
       cleanupAgentKey: 'proj-alpha:explicit',
       cleanupOwnerLabel: '显式 Agent',
@@ -931,8 +937,10 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
   assert.ok(
     graphHtmlStage2.includes('显式 Agent 正在清理死上游')
       && graphHtmlStage2.includes('task-cleanup-2')
+      && graphHtmlStage2.includes('pc-dead-audit-step is-done')
+      && graphHtmlStage2.includes('pc-dead-audit-step is-active')
       && graphHtmlStage2.includes('查看清理执行 →'),
-    'Stage-2 cleanup handoff state must surface cleanup task and direct cleanup link',
+    'Stage-2 cleanup handoff state must surface cleanup task, step classes, and direct cleanup link',
   );
 
   const cleanGraph = {

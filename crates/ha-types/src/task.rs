@@ -80,6 +80,10 @@ pub enum DispatchPurposeKind {
     ProviderMonitor,
     /// Framework-initiated holder wakeup / stall relay task.
     WakeupRelay,
+    /// Read-only Auditor task investigating dead-upstream blocked graph nodes.
+    DeadUpstreamAudit,
+    /// Explicit / CEO Stage-2 cleanup handoff spawned from a completed DeadUpstreamAudit.
+    DeadUpstreamCleanup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +94,8 @@ pub struct DispatchPurpose {
     pub source_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

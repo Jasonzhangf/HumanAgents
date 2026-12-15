@@ -34,6 +34,14 @@ pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
         purpose_kind: DispatchPurposeKind::WakeupRelay,
         role_routing_key: None,
     },
+    DispatchPurposeRouteRow {
+        purpose_kind: DispatchPurposeKind::DeadUpstreamAudit,
+        role_routing_key: Some("auditor"),
+    },
+    DispatchPurposeRouteRow {
+        purpose_kind: DispatchPurposeKind::DeadUpstreamCleanup,
+        role_routing_key: None,
+    },
 ];
 
 /// Maps a task snapshot to its canonical role routing key (`task_review`,
@@ -363,6 +371,7 @@ mod tests {
             kind: DispatchPurposeKind::ApprovalReview,
             source_task_id: Some("t-1".into()),
             target_id: Some("t-1".into()),
+            scope_ids: Vec::new(),
         });
         assert_eq!(role_routing_key_for_task(&typed_approval), "task_review");
 
@@ -371,6 +380,7 @@ mod tests {
             kind: DispatchPurposeKind::MemoryReview,
             source_task_id: None,
             target_id: Some("mem-1:auto".into()),
+            scope_ids: Vec::new(),
         });
         assert_eq!(role_routing_key_for_task(&typed_mem_rev), "memory_review");
 
@@ -379,6 +389,7 @@ mod tests {
             kind: DispatchPurposeKind::MemoryReconcile,
             source_task_id: None,
             target_id: Some("run-1:global".into()),
+            scope_ids: Vec::new(),
         });
         assert_eq!(role_routing_key_for_task(&typed_mem_rec), "memory_review");
 

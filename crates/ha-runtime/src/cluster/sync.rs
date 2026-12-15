@@ -874,6 +874,7 @@ impl KernelRuntime {
                     kind: ha_types::DispatchPurposeKind::ProviderMonitor,
                     source_task_id: Some(report.task_id.clone()),
                     target_id: Some(report.provider_id.clone()),
+                    scope_ids: Vec::new(),
                 }),
                 initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
                 agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),

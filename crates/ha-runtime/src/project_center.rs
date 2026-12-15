@@ -11,16 +11,12 @@ use crate::subjects::s11_projection::{
     admit_board_projection, admit_execution_graph, admit_member_dual_status,
     admit_project_overview, build_board_projection_inputs,
 };
-use ha_operators::project_center_op::{
-    format_dead_upstream_audit_marker, parse_dead_upstream_audit_marker, ProjectCenterBoardColumn,
-};
+use ha_operators::project_center_op::ProjectCenterBoardColumn;
 use ha_operators::subjects::s11_projection::{
-    build_dead_upstream_audit_projection, evaluate_task_upstream_deps, find_cleanup_task_for_audit,
-    resolve_section_routing, EvaluatedUpstreamDeps, ProjectCenterReadContext,
-    ProjectCenterTaskEntry, ProjectExecutionGraphRequest, ProjectMemberStatusRequest,
-    ProjectOverviewRequest,
+    resolve_section_routing, ProjectCenterReadContext, ProjectCenterTaskEntry,
+    ProjectExecutionGraphRequest, ProjectMemberStatusRequest, ProjectOverviewRequest,
 };
-use ha_types::{BoardProjectionMode, ProjectedCenterColumnKind, SubagentRole};
+use ha_types::{BoardProjectionMode, ProjectedCenterColumnKind};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -837,287 +833,104 @@ impl KernelRuntime {
         }
         Value::Object(resp)
     }
+}
 
-    /// Spawns (or reuses an existing live) dedicated read-only `Auditor` (`<project>:auditor`,
-    /// `TaskCategory::DeepAudit`) task inspecting dead-upstream blocked nodes in `project_id`,
-    /// reusing any active audit covering the same scope.
+fn dead_upstream_dispatch_response(
+    reused: bool,
+    project_id: &str,
+    audited_task_ids: &[String],
+    dead_upstream_ids: &[String],
+    projection: ha_types::DeadUpstreamAuditProjection,
+    task: ProjectedTask,
+) -> Value {
+    json!({
+        "ok": true,
+        "reused": reused,
+        "projectId": project_id,
+        "auditedCount": audited_task_ids.len(),
+        "auditedTaskIds": audited_task_ids,
+        "deadUpstreamIds": dead_upstream_ids,
+        "auditTaskId": projection.audit_task_id,
+        "auditAgentKey": projection.audit_agent_key,
+        "auditOwnerLabel": projection.audit_owner_label,
+        "phase": projection.phase,
+        "phaseLabel": projection.phase_label,
+        "badgeCls": projection.badge_cls,
+        "ctaLabel": projection.cta_label,
+        "step1Cls": projection.step1_cls,
+        "step2Cls": projection.step2_cls,
+        "isLive": projection.is_live,
+        "deadUpstreamAudit": &projection,
+        "task": task,
+    })
+}
+
+impl KernelRuntime {
+    /// Dispatches or reuses a dedicated read-only Auditor task (`S4_DEAD_UPSTREAM_AUDIT_DISPATCH`)
+    /// inspecting dead-upstream blocked nodes in `project_id`.
     pub fn dispatch_dead_upstream_audit(
         self: &Arc<Self>,
         project_id: &str,
         task_ids: &[String],
         focus: Option<&str>,
     ) -> Result<Value, ha_types::KernelError> {
-        let pid = ha_types::canonical_project_id(project_id).to_string();
-        if pid.is_empty() {
-            return Err(ha_types::KernelError::Invalid("projectId 不能为空".into()));
-        }
-        let requested_filter: HashSet<String> = task_ids
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-
-        let (targets, dead_upstream_snaps, all_snaps_count, existing_reused) = {
-            let st = self.read_state();
-            let snaps_by_id: HashMap<String, TaskSnapshot> = st
-                .tasks
-                .values()
-                .filter(|t| {
-                    !t.archived
-                        && !t.is_design_member()
-                        && !t.is_memory_background()
-                        && !t.is_system_wakeup_or_diagnostic()
-                        && self.task_belongs_to_project(t, &pid)
-                })
-                .map(|t| (t.task_id.clone(), t.clone()))
-                .collect();
-
-            let mut matched: Vec<(TaskSnapshot, EvaluatedUpstreamDeps)> = snaps_by_id
-                .values()
-                .filter_map(|snap| {
-                    if !requested_filter.is_empty() && !requested_filter.contains(&snap.task_id) {
-                        return None;
-                    }
-                    let eval = evaluate_task_upstream_deps(snap, &snaps_by_id, false, false);
-                    if eval.dead_producer {
-                        Some((snap.clone(), eval))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            matched.sort_by(|a, b| a.0.task_id.cmp(&b.0.task_id));
-
-            let mut upstream_ids: Vec<String> = matched
-                .iter()
-                .flat_map(|(_, eval)| eval.dead_dep_ids.iter().cloned())
-                .collect();
-            upstream_ids.sort();
-            upstream_ids.dedup();
-
-            let upstream_snaps: Vec<(String, Option<TaskSnapshot>)> = upstream_ids
-                .into_iter()
-                .map(|uid| {
-                    let found = snaps_by_id
-                        .get(&uid)
-                        .cloned()
-                        .or_else(|| st.tasks.get(&uid).cloned());
-                    (uid, found)
-                })
-                .collect();
-
-            let sorted_ids: Vec<String> = matched.iter().map(|(s, _)| s.task_id.clone()).collect();
-            let existing = if sorted_ids.is_empty() {
-                None
-            } else {
-                st.tasks
-                    .values()
-                    .find(|t| {
-                        !t.archived
-                            && t.stage != Some(TaskStage::Closed)
-                            && !t.status.is_terminal()
-                            && (t.subagent_role == Some(SubagentRole::Auditor)
-                                || t.task_category == ha_types::TaskCategory::DeepAudit)
-                            && self.task_belongs_to_project(t, &pid)
-                            && parse_dead_upstream_audit_marker(&t.directive).is_some_and(
-                                |(marker_pid, covered)| {
-                                    marker_pid == pid
-                                        && sorted_ids
-                                            .iter()
-                                            .all(|id| covered.iter().any(|c| c == id))
-                                },
-                            )
-                    })
-                    .map(|t| t.task_id.clone())
-            };
-            (matched, upstream_snaps, snaps_by_id.len(), existing)
-        };
-
-        if targets.is_empty() {
-            return Err(ha_types::KernelError::Invalid(format!(
-                "项目 `{pid}` 当前不存在需要审计的死上游阻塞任务（已扫描 {all_snaps_count} 个项目任务）。"
-            )));
-        }
-
-        let audited_task_ids: Vec<String> =
-            targets.iter().map(|(s, _)| s.task_id.clone()).collect();
-        let dead_upstream_ids: Vec<String> =
-            dead_upstream_snaps.iter().map(|(id, _)| id.clone()).collect();
-
-        if let Some(existing_tid) = existing_reused {
-            if let Some(existing_proj) = self.get_task(&existing_tid) {
-                let projection = {
-                    let st = self.read_state();
-                    let covered =
-                        parse_dead_upstream_audit_marker(&existing_proj.snapshot.directive)
-                            .map(|(_, ids)| ids)
-                            .unwrap_or_else(|| audited_task_ids.clone());
-                    let cleanup_snap = find_cleanup_task_for_audit(
-                        st.tasks.values(),
-                        &existing_proj.snapshot.task_id,
-                    );
-                    build_dead_upstream_audit_projection(
-                        &existing_proj.snapshot,
-                        cleanup_snap,
-                        &st.active,
-                        &covered,
-                    )
-                };
-                return Ok(json!({
-                    "ok": true,
-                    "reused": true,
-                    "projectId": pid,
-                    "auditedCount": audited_task_ids.len(),
-                    "auditedTaskIds": audited_task_ids,
-                    "deadUpstreamIds": dead_upstream_ids,
-                    "auditTaskId": projection["auditTaskId"],
-                    "auditAgentKey": projection["auditAgentKey"],
-                    "auditOwnerLabel": projection["auditOwnerLabel"],
-                    "phase": projection["phase"],
-                    "phaseLabel": projection["phaseLabel"],
-                    "badgeCls": projection["badgeCls"],
-                    "ctaLabel": projection["ctaLabel"],
-                    "isLive": projection["isLive"],
-                    "deadUpstreamAudit": projection,
-                    "task": existing_proj,
-                }));
+        let pid = ha_types::canonical_project_id(project_id).trim().to_string();
+        let plan = crate::subjects::s4_execution::admit_dead_upstream_audit_dispatch(
+            self,
+            &pid,
+            task_ids,
+            focus,
+        )?;
+        match plan {
+            ha_types::AdmittedDeadUpstreamAuditDispatch::ReuseExisting(plan) => {
+                let existing_proj = self
+                    .get_task(&plan.existing_task_id)
+                    .ok_or_else(|| {
+                        ha_types::KernelError::UnknownTask(plan.existing_task_id.clone())
+                    })?;
+                Ok(dead_upstream_dispatch_response(
+                    true,
+                    &pid,
+                    &plan.audited_task_ids,
+                    &plan.dead_upstream_ids,
+                    plan.projection,
+                    existing_proj,
+                ))
+            }
+            ha_types::AdmittedDeadUpstreamAuditDispatch::SpawnAudit(plan) => {
+                let cwd = self.find_project_cwd(&plan.project_id);
+                let created = self.spawn_deep_audit_task(
+                    Some(Self::new_audit_task_id()),
+                    plan.title,
+                    plan.directive,
+                    Some(plan.project_id.clone()),
+                    None,
+                    cwd,
+                    plan.auditor_key,
+                    Some(plan.dispatch_purpose),
+                )?;
+                self.broadcast_update(
+                    "task.updated",
+                    json!({
+                        "projectId": plan.project_id,
+                        "deadUpstreamAuditTaskId": created.snapshot.task_id,
+                    }),
+                );
+                let projection = crate::subjects::s11_projection::project_single_dead_upstream_audit(
+                    self,
+                    &created.snapshot,
+                    &plan.audited_task_ids,
+                )?;
+                Ok(dead_upstream_dispatch_response(
+                    false,
+                    &plan.project_id,
+                    &plan.audited_task_ids,
+                    &plan.dead_upstream_ids,
+                    projection,
+                    created,
+                ))
             }
         }
-
-        let scope_marker = format_dead_upstream_audit_marker(&pid, &audited_task_ids);
-        let downstream_lines: Vec<String> = targets
-            .iter()
-            .map(|(s, eval)| {
-                let err_info = s
-                    .error
-                    .as_ref()
-                    .map(|e| format!("{}: {}", e.code, e.message))
-                    .unwrap_or_else(|| "无错误记录".into());
-                let bugs = if s.bug_ids.is_empty() {
-                    "无".into()
-                } else {
-                    s.bug_ids.join(", ")
-                };
-                format!(
-                    "- **{}**（`{}`）\n  - 状态：`{:?}` / stage=`{:?}` · parent=`{}` · ticket=`{}` · bugIds=`{}`\n  - 死上游依赖：`{}` · 原因：`{}` · 恢复责任人：`{}`\n  - 错误：`{}`",
-                    s.title,
-                    s.task_id,
-                    s.status,
-                    s.stage,
-                    s.parent_task_id.as_deref().unwrap_or("无"),
-                    s.ticket_id.as_deref().unwrap_or("无"),
-                    bugs,
-                    eval.dead_dep_ids.join(", "),
-                    eval.waiting_reason.as_deref().unwrap_or("上游已终止"),
-                    eval.recovery_owner.as_deref().unwrap_or("未指定"),
-                    err_info,
-                )
-            })
-            .collect();
-
-        let upstream_lines: Vec<String> = dead_upstream_snaps
-            .iter()
-            .map(|(uid, snap_opt)| match snap_opt {
-                Some(u) => {
-                    let sum = u
-                        .checkpoint
-                        .as_ref()
-                        .map(|c| c.summary.as_str())
-                        .unwrap_or("无交付摘要");
-                    let err_info = u
-                        .error
-                        .as_ref()
-                        .map(|e| format!("{}: {}", e.code, e.message))
-                        .unwrap_or_else(|| "无".into());
-                    format!(
-                        "- **{}**（`{}`）：status=`{:?}` / stage=`{:?}` / archived=`{}` · error=`{}` · summary=`{}`",
-                        u.title,
-                        uid,
-                        u.status,
-                        u.stage,
-                        u.archived,
-                        err_info,
-                        sum.chars().take(180).collect::<String>(),
-                    )
-                }
-                None => format!("- `{uid}`：任务记录不存在（已缺失或不可见）"),
-            })
-            .collect();
-
-        let focus_block = focus
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|f| format!("\n\n## 用户补充关注点\n{f}"))
-            .unwrap_or_default();
-
-        let auditor_key = Self::resolve_auditor_agent_key(Some(&pid));
-        let cwd = self.find_project_cwd(&pid);
-        let title = if audited_task_ids.len() == 1 {
-            let clean: String = targets[0].0.title.chars().take(64).collect();
-            format!("[深度审计 · 死上游] {clean}")
-        } else {
-            format!(
-                "[深度审计 · 死上游] 核查 {} 个死上游阻塞节点",
-                audited_task_ids.len()
-            )
-        };
-        let directive = format!(
-            "[死上游一键深度审计 · `{scope_marker}`]\n\
-你是独立只读深度审计 Agent（`{auditor_key}`），请对以下项目 `{pid}` 的死上游阻塞任务及其终止的上游依赖逐一进行只读审计（严禁修改代码、严禁改单）：\n\
-核心目的：核实每个任务是否已被替代、过时、重复或不可恢复，并给出明确处置建议；你结束（`turn.end(outcome=\"succeeded\")`）后，内核会自动将你确认「可关闭清理」的清单交由项目显式 Agent 执行 `task.close`。\n\n\
-## 一、待审计的死上游阻塞下游任务（{} 个）\n{}\n\n\
-## 二、涉及的已终止/异常上游依赖（{} 个）\n{}{}\n\n\
-## 三、只读审计与交付要求\n\
-1. 使用内置 `swarm.read` / `swarm.list` / `code.search` / `read_file` 核查任务上下文、关联 Bug/Ticket 是否已有后续替代交付；只做只读核验。\n\
-2. 逐条给出判定：`可关闭清理`（说明已过时/重复/已被哪个任务替代/应传 `outcome=stopped` 或 `failed` 及清理原因）或 `保留待恢复`（说明保留原因、恢复责任人与下一步动作）。\n\
-3. 完成后调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\", summary=\"...\")` 提交报告，必须在 `### 核心结果与证据` 中输出逐条处置表（`taskId | 判定（可关闭清理 / 保留待恢复） | 建议 outcome | 原因`）。",
-            audited_task_ids.len(),
-            downstream_lines.join("\n"),
-            dead_upstream_ids.len(),
-            upstream_lines.join("\n"),
-            focus_block,
-        );
-
-        let created = self.spawn_deep_audit_task(
-            Some(Self::new_audit_task_id()),
-            title,
-            directive,
-            Some(pid.clone()),
-            None,
-            cwd,
-            auditor_key,
-        )?;
-        self.broadcast_update(
-            "task.updated",
-            json!({ "projectId": pid, "deadUpstreamAuditTaskId": created.snapshot.task_id }),
-        );
-        let projection = {
-            let st = self.read_state();
-            build_dead_upstream_audit_projection(
-                &created.snapshot,
-                None,
-                &st.active,
-                &audited_task_ids,
-            )
-        };
-        Ok(json!({
-            "ok": true,
-            "reused": false,
-            "projectId": pid,
-            "auditedCount": audited_task_ids.len(),
-            "auditedTaskIds": audited_task_ids,
-            "deadUpstreamIds": dead_upstream_ids,
-            "auditTaskId": projection["auditTaskId"],
-            "auditAgentKey": projection["auditAgentKey"],
-            "auditOwnerLabel": projection["auditOwnerLabel"],
-            "phase": projection["phase"],
-            "phaseLabel": projection["phaseLabel"],
-            "badgeCls": projection["badgeCls"],
-            "ctaLabel": projection["ctaLabel"],
-            "isLive": projection["isLive"],
-            "deadUpstreamAudit": projection,
-            "task": created,
-        }))
     }
 }
 

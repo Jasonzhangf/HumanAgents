@@ -660,14 +660,8 @@ export function renderGraphViewHtml(graphData, opts = {}) {
 
   const renderDeadAuditStatusHtml = (audit) => {
     if (!audit || !audit.auditTaskId) return '';
-    const step1Cls = audit.phase === 'audit_running' || audit.phase === 'audit_queued'
-      ? 'is-active'
-      : (audit.phase === 'failed' && !audit.cleanupTaskId ? 'is-failed' : 'is-done');
-    const step2Cls = audit.phase === 'cleanup_running'
-      ? 'is-active'
-      : (audit.phase === 'completed' && audit.cleanupTaskId
-        ? 'is-done'
-        : (audit.phase === 'failed' && audit.cleanupTaskId ? 'is-failed' : ''));
+    const step1Cls = esc(audit.step1Cls || '');
+    const step2Cls = esc(audit.step2Cls || '');
     const liveDot = audit.isLive ? '<span class="pc-live-pulse-dot" aria-hidden="true"></span>' : '';
     return `
       <div class="pc-dead-audit-status-bar" data-graph-dead-audit-status="1" data-audit-phase="${esc(audit.phase || 'idle')}">

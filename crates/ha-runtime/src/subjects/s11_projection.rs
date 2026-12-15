@@ -7,17 +7,23 @@
 //! without mutating durable ledgers.
 
 use crate::{KernelRuntime, ProjectCenterOptions};
+use ha_operators::project_center_op::{
+    find_cleanup_task_for_dead_audit, project_dead_upstream_audit_entry,
+};
 use ha_operators::subjects::s11_projection::{
-    s11_board_projection, s11_bug_view_projection, s11_execution_graph, s11_member_dual_status,
-    s11_project_overview, AdmittedProjectExecutionGraph, AdmittedProjectMembers,
-    AdmittedProjectOverview, ProjectCenterReadContext, ProjectExecutionGraphRequest,
-    ProjectMemberStatusRequest, ProjectOverviewRequest,
+    s11_board_projection, s11_bug_view_projection, s11_dead_upstream_audit_projection,
+    s11_execution_graph, s11_member_dual_status, s11_project_overview,
+    AdmittedProjectExecutionGraph, AdmittedProjectMembers, AdmittedProjectOverview,
+    ProjectCenterReadContext, ProjectExecutionGraphRequest, ProjectMemberStatusRequest,
+    ProjectOverviewRequest,
 };
 use ha_types::{
     ActiveIntakeProjectionInput, AdmittedBoardProjection, AdmittedBugViewProjection,
     AuthoritativeStatusProjection, BoardProjectionContext, BoardProjectionMode,
     BoardProjectionRequest, BugKind, BugViewProjectionContext, BugViewProjectionRequest,
-    DesignSessionStatus, KernelError, TaskSnapshot,
+    DeadUpstreamAuditProjection, DeadUpstreamAuditProjectionContext,
+    DeadUpstreamAuditProjectionRequest, DeadUpstreamGraphAuditView, DesignSessionStatus,
+    KernelError, TaskSnapshot,
 };
 use pipeline_runtime::ontology::CompositeChip;
 
@@ -271,6 +277,39 @@ pub fn project_bug_view(
             offset,
         },
     )
+}
+
+/// Projects Graph dead-upstream audit status and Stage-2 cleanup linkage via `S11_DEAD_UPSTREAM_AUDIT_PROJECTION`.
+pub fn admit_dead_upstream_audit_projection(
+    rt: &KernelRuntime,
+    project_id: &str,
+    dead_node_ids: Vec<String>,
+) -> Result<DeadUpstreamGraphAuditView, KernelError> {
+    let st = rt.read_state();
+    let ctx = DeadUpstreamAuditProjectionContext {
+        tasks: &st.tasks,
+        active_ids: &st.active,
+    };
+    let req = DeadUpstreamAuditProjectionRequest {
+        project_id: project_id.to_string(),
+        dead_node_ids,
+    };
+    let res = s11_dead_upstream_audit_projection()
+        .run(&ctx, req)
+        .map_err(KernelError::Invalid);
+    res
+}
+
+/// Projects a single Stage-1 dead-upstream audit task using the shared S11 entry helper.
+pub fn project_single_dead_upstream_audit(
+    rt: &KernelRuntime,
+    audit_snap: &TaskSnapshot,
+    covered_task_ids: &[String],
+) -> Result<DeadUpstreamAuditProjection, KernelError> {
+    let st = rt.read_state();
+    let cleanup_snap = find_cleanup_task_for_dead_audit(&st.tasks, &audit_snap.task_id);
+    project_dead_upstream_audit_entry(audit_snap, cleanup_snap, &st.active, covered_task_ids)
+        .map_err(KernelError::Invalid)
 }
 
 #[cfg(test)]

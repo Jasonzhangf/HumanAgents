@@ -1178,6 +1178,7 @@ async fn memory_audit_tasks_remain_isolated_from_explicit_state_and_project_cent
                     kind: ha_types::DispatchPurposeKind::MemoryAudit,
                     source_task_id: None,
                     target_id: None,
+                    scope_ids: Vec::new(),
                 }),
                 ..Default::default()
             },
@@ -1399,6 +1400,7 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
                     kind: ha_types::DispatchPurposeKind::WakeupRelay,
                     source_task_id: None,
                     target_id: None,
+                    scope_ids: Vec::new(),
                 }),
                 ..Default::default()
             },

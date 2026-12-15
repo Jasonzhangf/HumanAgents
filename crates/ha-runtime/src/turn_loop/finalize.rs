@@ -223,81 +223,38 @@ impl KernelRuntime {
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
     }
 
-    /// Stage-2 handoff: when a read-only Auditor dead-upstream audit task finishes cleanly,
-    /// idempotently hand off confirmed cleanable items to the project's Explicit Agent / CEO
-    /// so it executes `task.close` while preserving items marked for recovery.
+    /// Stage-2 handoff orchestrated through `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF` (`DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE`).
     fn maybe_handoff_dead_upstream_audit_cleanup(self: &Arc<Self>, snap: &TaskSnapshot) {
-        if snap.status != ha_types::TaskStatus::Succeeded
-            || (snap.task_category != ha_types::TaskCategory::DeepAudit
-                && snap.subagent_role != Some(ha_types::SubagentRole::Auditor))
-        {
-            return;
-        }
-        let Some((pid, target_ids)) =
-            ha_operators::project_center_op::parse_dead_upstream_audit_marker(&snap.directive)
-        else {
-            return;
-        };
-        let cleanup_event_id =
-            ha_operators::project_center_op::format_dead_upstream_cleanup_event_id(&snap.task_id);
-        {
-            let st = self.read_state();
-            if st.tasks.values().any(|t| {
-                !t.archived
-                    && (t.consumed_delivery_ids.iter().any(|x| x == &cleanup_event_id)
-                        || t.directive.contains(&cleanup_event_id))
-            }) {
+        let plan = match crate::subjects::s4_execution::admit_dead_upstream_cleanup_handoff(
+            self,
+            &snap.task_id,
+        ) {
+            Ok(plan) => plan,
+            Err(err) => {
+                eprintln!(
+                    "[finalize] dead-upstream cleanup handoff gate error task={}: {err}",
+                    snap.task_id
+                );
                 return;
             }
-        }
-        let report_text = snap
-            .checkpoint
-            .as_ref()
-            .and_then(|c| c.compressed.as_ref())
-            .and_then(|cc| cc.result.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                snap.checkpoint
-                    .as_ref()
-                    .map(|c| c.summary.trim())
-                    .filter(|s| !s.is_empty())
-            })
-            .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.trim()))
-            .unwrap_or("（审计任务未生成正文报告，请查看审计任务详情后决定清理）");
-
-        let explicit_key = if ha_types::is_global_project(&pid) {
-            ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
-        } else {
-            ha_types::default_explicit_agent_for_project(&pid)
         };
-        let cwd = self.find_project_cwd(&pid);
-        let directive = format!(
-            "[死上游清理执行 · `{cleanup_event_id}`]\n\
-独立深度审计（`{audit_id}`，覆盖 `{targets}`）已完成，现转交你作为项目 `{pid}` 负责人执行清理：\n\n\
-## 一、深度审计报告\n{report}\n\n\
-## 二、清理执行规则\n\
-1. 仅对审计报告判定为「可关闭清理」（已过时、重复、被接替或无需恢复）的任务调用 `task.close(taskId=\"<tid>\", outcome=\"stopped\"|\"failed\", summary=\"<引用审计结论>\")` 正式关闭；\n\
-2. 凡判定为「保留待恢复」的节点严禁误关；\n\
-3. 执行完清理后，调用 `task.close(outcome=\"succeeded\", summary=\"...\", userReply=\"...\")` 向用户汇报实际关闭清单与保留清单。",
-            audit_id = snap.task_id,
-            targets = target_ids.join(", "),
-            report = report_text.chars().take(4_000).collect::<String>(),
-        );
+        let ha_types::AdmittedDeadUpstreamCleanupHandoff::DispatchCleanup(plan) = plan else {
+            return;
+        };
+        let project_id = plan.project_id;
+        let cwd = self.find_project_cwd(&project_id);
         match self.create_task(
             ha_operators::task_ops::TaskCreateInput {
-                title: format!(
-                    "[死上游清理执行] 按审计 {} 关闭已确认过时节点",
-                    snap.task_id
-                ),
-                directive,
-                project_id: Some(pid.clone()),
+                title: plan.title,
+                directive: plan.directive,
+                project_id: Some(project_id.clone()),
                 creator_id: Some("user".to_string()),
-                initial_owner: Some(explicit_key.clone()),
-                agent_key: Some(explicit_key),
+                initial_owner: Some(plan.target_agent_key.clone()),
+                agent_key: Some(plan.target_agent_key),
                 workspace_cwd: cwd,
                 task_kind: Some(ha_types::TaskKind::Fast),
-                delivery_event_id: Some(cleanup_event_id),
+                dispatch_purpose: Some(plan.dispatch_purpose),
+                delivery_event_id: Some(plan.delivery_event_id),
                 ..Default::default()
             },
             true,
@@ -307,8 +264,8 @@ impl KernelRuntime {
                 self.broadcast_update(
                     "task.updated",
                     json!({
-                        "projectId": pid,
-                        "deadUpstreamAuditTaskId": snap.task_id,
+                        "projectId": project_id,
+                        "deadUpstreamAuditTaskId": plan.audit_task_id,
                         "deadUpstreamCleanupTaskId": created.snapshot.task_id,
                     }),
                 );
@@ -316,7 +273,7 @@ impl KernelRuntime {
             Err(err) => {
                 eprintln!(
                     "dead-upstream cleanup handoff failed for audit {}: {err}",
-                    snap.task_id
+                    plan.audit_task_id
                 );
             }
         }
@@ -1536,23 +1493,26 @@ mod tests {
         let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
         let auditor_key =
             ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Auditor);
-        let scope_marker = ha_operators::project_center_op::format_dead_upstream_audit_marker(
-            &proj_id,
-            &["task-ds-1".to_string()],
-        );
+        let audit_purpose = ha_types::DispatchPurpose {
+            kind: ha_types::DispatchPurposeKind::DeadUpstreamAudit,
+            source_task_id: None,
+            target_id: Some(proj_id.clone()),
+            scope_ids: vec!["task-ds-1".to_string()],
+        };
 
         // 1. Succeeded DeepAudit task hands off Stage-2 cleanup to Explicit idempotently
         let ok_audit = rt
             .create_task(
                 crate::TaskCreateInput {
                     title: "死上游深度审计".into(),
-                    directive: format!("{scope_marker}\n请只读核查"),
+                    directive: "请只读核查".into(),
                     project_id: Some(proj_id.clone()),
                     creator_id: Some("user".into()),
                     initial_owner: Some(auditor_key.clone()),
                     agent_key: Some(auditor_key.clone()),
                     subagent_role: Some(ha_types::SubagentRole::Auditor),
                     task_category: Some(ha_types::TaskCategory::DeepAudit),
+                    dispatch_purpose: Some(audit_purpose.clone()),
                     ..Default::default()
                 },
                 false,
@@ -1602,11 +1562,14 @@ mod tests {
             .list_tasks(Some(&proj_id))
             .into_iter()
             .filter(|t| {
-                t.snapshot
+                t.snapshot.dispatch_purpose.as_ref().is_some_and(|dp| {
+                    dp.kind == ha_types::DispatchPurposeKind::DeadUpstreamCleanup
+                        && dp.source_task_id.as_deref() == Some(ok_audit.task_id.as_str())
+                }) || t
+                    .snapshot
                     .consumed_delivery_ids
                     .iter()
                     .any(|x| x == &cleanup_event_id)
-                    || t.snapshot.directive.contains(&cleanup_event_id)
             })
             .collect();
         assert_eq!(matching_cleanups.len(), 1);
@@ -1620,13 +1583,14 @@ mod tests {
             .create_task(
                 crate::TaskCreateInput {
                     title: "死上游深度审计失败".into(),
-                    directive: format!("{scope_marker}\n请只读核查"),
+                    directive: "请只读核查".into(),
                     project_id: Some(proj_id.clone()),
                     creator_id: Some("user".into()),
                     initial_owner: Some(auditor_key.clone()),
                     agent_key: Some(auditor_key.clone()),
                     subagent_role: Some(ha_types::SubagentRole::Auditor),
                     task_category: Some(ha_types::TaskCategory::DeepAudit),
+                    dispatch_purpose: Some(audit_purpose),
                     ..Default::default()
                 },
                 false,
@@ -1652,11 +1616,14 @@ mod tests {
         );
         assert!(
             !rt.list_tasks(Some(&proj_id)).iter().any(|t| {
-                t.snapshot
+                t.snapshot.dispatch_purpose.as_ref().is_some_and(|dp| {
+                    dp.kind == ha_types::DispatchPurposeKind::DeadUpstreamCleanup
+                        && dp.source_task_id.as_deref() == Some(fail_audit.task_id.as_str())
+                }) || t
+                    .snapshot
                     .consumed_delivery_ids
                     .iter()
                     .any(|x| x == &fail_event_id)
-                    || t.snapshot.directive.contains(&fail_event_id)
             }),
             "failed DeepAudit task must never trigger cleanup handoff"
         );

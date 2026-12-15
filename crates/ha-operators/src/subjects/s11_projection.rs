@@ -21,9 +21,10 @@ use crate::fsm::{
     lookup_scope_visibility, BoardLane, BugDispatchGateFacts, BugOp,
 };
 use crate::project_center_op::{
-    evaluate_project_center_board_column, evaluate_project_goal_stage, task_awaits_review,
-    task_has_ever_run, ProjectCenterBoardColumn, ProjectCenterBoardColumnFacts,
-    ProjectGoalStageFacts,
+    evaluate_project_center_board_column, evaluate_project_goal_stage,
+    find_cleanup_task_for_dead_audit, project_dead_upstream_audit_entry, task_awaits_review,
+    task_has_ever_run, task_in_project_scope, ProjectCenterBoardColumn,
+    ProjectCenterBoardColumnFacts, ProjectGoalStageFacts,
 };
 use crate::status_projection_op::{
     is_attention_task_status, is_live_task_status, project_authoritative_status_snapshot_with_active,
@@ -32,11 +33,13 @@ use crate::status_projection_op::{
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
-    default_explicit_agent_for_project, is_global_project, project_id_from_agent_key,
-    AdmittedBoardProjection, AdmittedBugViewProjection, AgentRuntimeStatus, ApprovalKind,
-    BoardProjectionContext, BoardProjectionMode, BoardProjectionRequest, BoardScopeRef,
-    BoardSectionFilter, BugRecord, BugStatus, BugViewProjectionContext, BugViewProjectionRequest,
-    DeliveryOutcome, ProjectScopeId, ProjectedBoardLaneCounts, ProjectedBoardLaneKind,
+    canonical_project_id, default_explicit_agent_for_project, is_global_project,
+    project_id_from_agent_key, AdmittedBoardProjection, AdmittedBugViewProjection,
+    AgentRuntimeStatus, ApprovalKind, BoardProjectionContext, BoardProjectionMode,
+    BoardProjectionRequest, BoardScopeRef, BoardSectionFilter, BugRecord, BugStatus,
+    BugViewProjectionContext, BugViewProjectionRequest, DeadUpstreamAuditProjectionContext,
+    DeadUpstreamAuditProjectionRequest, DeadUpstreamGraphAuditView, DeliveryOutcome,
+    DispatchPurposeKind, ProjectScopeId, ProjectedBoardLaneCounts, ProjectedBoardLaneKind,
     ProjectedBugDispatchGateStatus, ProjectedBugOpCapability, ProjectedBugViewCounts,
     ProjectedBugViewItem, ProjectedCenterBoardCounts, ProjectedCenterColumnKind,
     ProjectedTaskBoardFacts, ReasoningTarget, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
@@ -44,7 +47,7 @@ use ha_types::{
 };
 pub use super::s11_project_center::*;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoardSectionRoutingRow {
@@ -913,6 +916,139 @@ pub fn s11_bug_view_projection(
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedDeadUpstreamAudits {
+    pub project_id: String,
+    pub dead_node_ids: Vec<String>,
+    pub ranked_audit_ids: Vec<(String, Vec<String>)>,
+}
+
+fn select_dead_upstream_audits(
+    ctx: &DeadUpstreamAuditProjectionContext<'_>,
+    req: DeadUpstreamAuditProjectionRequest,
+) -> Result<SelectedDeadUpstreamAudits, String> {
+    let pid = canonical_project_id(&req.project_id).trim().to_string();
+    if pid.is_empty() {
+        return Err("projectId must not be empty".into());
+    }
+    let dead_set: HashSet<&str> = req.dead_node_ids.iter().map(String::as_str).collect();
+    let mut ranked: Vec<(&TaskSnapshot, Vec<String>)> = ctx
+        .tasks
+        .values()
+        .filter(|s| {
+            !s.archived
+                && !s.is_design_member()
+                && !s.is_memory_background()
+                && !s.is_system_wakeup_or_diagnostic()
+                && task_in_project_scope(s, &pid)
+        })
+        .filter_map(|s| {
+            let dp = s.dispatch_purpose.as_ref()?;
+            (dp.kind == DispatchPurposeKind::DeadUpstreamAudit
+                && dp.target_id.as_deref() == Some(pid.as_str())
+                && !dp.scope_ids.is_empty())
+            .then(|| (s, dp.scope_ids.clone()))
+        })
+        .collect();
+
+    ranked.sort_by(|(a_snap, a_cov), (b_snap, b_cov)| {
+        let is_live = |s: &TaskSnapshot| s.stage != Some(TaskStage::Closed) && !s.status.is_terminal();
+        let overlaps_dead = |cov: &[String]| cov.iter().any(|id| dead_set.contains(id.as_str()));
+        is_live(b_snap)
+            .cmp(&is_live(a_snap))
+            .then_with(|| overlaps_dead(b_cov).cmp(&overlaps_dead(a_cov)))
+            .then_with(|| b_snap.updated_at.cmp(&a_snap.updated_at))
+    });
+
+    Ok(SelectedDeadUpstreamAudits {
+        project_id: pid,
+        dead_node_ids: req.dead_node_ids,
+        ranked_audit_ids: ranked
+            .into_iter()
+            .map(|(s, cov)| (s.task_id.clone(), cov))
+            .collect(),
+    })
+}
+
+fn project_dead_upstream_audit_phases(
+    ctx: &DeadUpstreamAuditProjectionContext<'_>,
+    sel: SelectedDeadUpstreamAudits,
+) -> Result<DeadUpstreamGraphAuditView, String> {
+    let project_audit = match sel.ranked_audit_ids.first() {
+        Some((audit_id, covered)) => {
+            let audit_snap = ctx
+                .tasks
+                .get(audit_id)
+                .ok_or_else(|| format!("selected audit task disappeared: {audit_id}"))?;
+            let cleanup_snap = find_cleanup_task_for_dead_audit(ctx.tasks, audit_id);
+            Some(project_dead_upstream_audit_entry(
+                audit_snap,
+                cleanup_snap,
+                ctx.active_ids,
+                covered,
+            )?)
+        }
+        None => None,
+    };
+
+    let mut node_audits = BTreeMap::new();
+    for dead_tid in sel.dead_node_ids {
+        if let Some((audit_id, covered)) = sel
+            .ranked_audit_ids
+            .iter()
+            .find(|(_, cov)| cov.iter().any(|id| id == &dead_tid))
+        {
+            if let Some(audit_snap) = ctx.tasks.get(audit_id) {
+                let cleanup_snap = find_cleanup_task_for_dead_audit(ctx.tasks, audit_id);
+                let proj = project_dead_upstream_audit_entry(
+                    audit_snap,
+                    cleanup_snap,
+                    ctx.active_ids,
+                    covered,
+                )?;
+                node_audits.insert(dead_tid, proj);
+            }
+        }
+    }
+
+    Ok(DeadUpstreamGraphAuditView {
+        project_audit,
+        node_audits,
+    })
+}
+
+/// Authoritative S11 compile-time-typed Graph dead-upstream audit status chip
+/// (`S11_DEAD_UPSTREAM_AUDIT_PROJECTION`).
+#[compile_chips(typed)]
+pub fn s11_dead_upstream_audit_projection<'a>(
+) -> impl CompositeChip<
+    DeadUpstreamAuditProjectionContext<'a>,
+    DeadUpstreamAuditProjectionRequest,
+    DeadUpstreamGraphAuditView,
+> {
+    StaticChain::bind_chips(
+        "S11DeadUpstreamAuditProjection",
+        "dead_upstream_audit_projection_request",
+        "dead_upstream_graph_audit_view",
+        [
+            Chip::new(
+                "SelectDeadUpstreamAudits",
+                "dead_upstream_audit_projection_request",
+                "selected_dead_upstream_audits",
+                Effect::Pure,
+                select_dead_upstream_audits,
+            ),
+            Chip::new(
+                "ProjectDeadUpstreamAuditPhases",
+                "selected_dead_upstream_audits",
+                "dead_upstream_graph_audit_view",
+                Effect::Pure,
+                project_dead_upstream_audit_phases,
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -985,6 +1121,19 @@ mod tests {
         );
         pipeline_runtime::graph_topology(&bug_insp.graph).unwrap();
         assert_eq!(bug_insp.graph.id, "S11BugViewProjection");
+
+        let dead_insp = s11_dead_upstream_audit_projection().inspect();
+        assert_eq!(
+            dead_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
+            ["SelectDeadUpstreamAudits", "ProjectDeadUpstreamAuditPhases"]
+        );
+        pipeline_runtime::graph_topology(&dead_insp.graph).unwrap();
+        assert_eq!(dead_insp.graph.id, "S11DeadUpstreamAuditProjection");
+        assert!(std::mem::size_of::<SelectedDeadUpstreamAudits>() <= 128);
     }
 
     #[test]
@@ -1185,5 +1334,57 @@ mod tests {
             .expect("valid closed bug view projection");
         assert_eq!(closed_out.total_matched, 1);
         assert_eq!(closed_out.items[0].bug.bug_id, "BUG-p1-0003");
+    }
+
+    #[test]
+    fn s11_dead_upstream_audit_projection_projects_phases_and_step_classes_via_typed_purpose() {
+        let mut tasks = HashMap::new();
+        let mut audit = mk_task("audit-dead-1", "p1", TaskStatus::Succeeded);
+        audit.stage = Some(TaskStage::Closed);
+        audit.agent_key = Some("p1:auditor".to_string());
+        audit.subagent_role = Some(SubagentRole::Auditor);
+        audit.task_category = ha_types::TaskCategory::DeepAudit;
+        audit.dispatch_purpose = Some(ha_types::DispatchPurpose {
+            kind: DispatchPurposeKind::DeadUpstreamAudit,
+            source_task_id: None,
+            target_id: Some("p1".to_string()),
+            scope_ids: vec!["task-ds-1".to_string()],
+        });
+        audit.output = "可关闭清理 task-up-1".to_string();
+        tasks.insert(audit.task_id.clone(), audit);
+
+        let mut cleanup = mk_task("task-cln-1", "p1", TaskStatus::Running);
+        cleanup.stage = Some(TaskStage::Executing);
+        cleanup.agent_key = Some("p1:explicit".to_string());
+        cleanup.dispatch_purpose = Some(ha_types::DispatchPurpose {
+            kind: DispatchPurposeKind::DeadUpstreamCleanup,
+            source_task_id: Some("audit-dead-1".to_string()),
+            target_id: Some("p1".to_string()),
+            scope_ids: vec!["task-ds-1".to_string()],
+        });
+        tasks.insert(cleanup.task_id.clone(), cleanup);
+
+        let active_ids = HashSet::from(["task-cln-1".to_string()]);
+        let ctx = DeadUpstreamAuditProjectionContext {
+            tasks: &tasks,
+            active_ids: &active_ids,
+        };
+        let out = s11_dead_upstream_audit_projection()
+            .run(
+                &ctx,
+                DeadUpstreamAuditProjectionRequest {
+                    project_id: "p1".to_string(),
+                    dead_node_ids: vec!["task-ds-1".to_string()],
+                },
+            )
+            .expect("dead upstream projection chip must succeed");
+
+        let proj = out.project_audit.expect("project audit projected");
+        assert_eq!(proj.audit_task_id, "audit-dead-1");
+        assert_eq!(proj.phase, "cleanup_running");
+        assert_eq!(proj.step1_cls, "is-done");
+        assert_eq!(proj.step2_cls, "is-active");
+        assert_eq!(proj.cleanup_task_id.as_deref(), Some("task-cln-1"));
+        assert_eq!(out.node_audits.get("task-ds-1"), Some(&proj));
     }
 }
