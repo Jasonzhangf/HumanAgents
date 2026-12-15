@@ -1,7 +1,7 @@
 //! Typed Subject Chip Registry & Live-Modifiable Permission Policy Overlay.
 //!
 //! Capabilities in this module:
-//! 1. Live export of all S1–S10 `CompositeChip` pipelines (`subjectChips`) via
+//! 1. Live export of all S1–S11 `CompositeChip` pipelines (`subjectChips`) via
 //!    `export_runtime_dag_tables_json()`, replacing legacy `dag_engine` tables.
 //! 2. `RuntimePolicyTableOverride`: structured, fail-closed runtime overlay on top of
 //!    `ROLE_SCOPE_AND_TOOL_TABLE` and `APPROVAL_AUTHORITY_TABLE`.
@@ -21,7 +21,9 @@ use crate::subjects::{
     s4_execution::{
         s4_task_close_turn, s4_task_create_admission, s4_task_mutation, s4_task_wakeup,
     },
-    s5_turn_verification::{s5_review_acceptance, s5_stream_step_route, s5_tool_exec_gate},
+    s5_turn_verification::{
+        s5_review_acceptance, s5_stream_step_route, s5_tool_exec_gate, s5_tool_sandbox_plan,
+    },
     s6_escalation_intake::{s6_chat_intake_route, s6_escalation_triage, s6_inbox_intake},
     s7_patrol_telemetry::{s7_patrol_ingest, s7_watchdog_sweep},
     s8_knowledge_design::{s8_design_admission, s8_memory_settlement},
@@ -36,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-// All 10 Subjects (S1..S10) execute through compile-time-validated `#[compile_chips(typed)]`
+// All 11 Subjects (S1..S11) execute through compile-time-validated `#[compile_chips(typed)]`
 // pipelines in `crates/ha-operators/src/subjects/`; legacy `dag_engine` runtime tables have been removed.
 
 fn export_subject_chip_json(subject_id: &str, insp: &Inspection) -> Value {
@@ -102,6 +104,7 @@ fn all_subject_chip_specs() -> Vec<(&'static str, Inspection)> {
         ("S4_EXECUTION", s4_task_mutation().inspect()),
         ("S4_EXECUTION", s4_task_close_turn().inspect()),
         ("S5_TURN_VERIFICATION", s5_tool_exec_gate().inspect()),
+        ("S5_TURN_VERIFICATION", s5_tool_sandbox_plan().inspect()),
         ("S5_TURN_VERIFICATION", s5_stream_step_route().inspect()),
         ("S5_TURN_VERIFICATION", s5_review_acceptance().inspect()),
         ("S6_ESCALATION_INTAKE", s6_escalation_triage().inspect()),
@@ -192,6 +195,8 @@ const DAGPIPE_GRAPH_SPECS: &[DagpipeGraphSpec] = &[
             DagpipeGraphSegment::Chip("S5StreamStepRoute"),
             DagpipeGraphSegment::RuntimeBridge("dispatch_stream_step_to_tool_gate"),
             DagpipeGraphSegment::Chip("S5ToolExecGate"),
+            DagpipeGraphSegment::RuntimeBridge("select_admitted_tool_call"),
+            DagpipeGraphSegment::Chip("S5ToolSandboxPlan"),
             DagpipeGraphSegment::RuntimeBridge("execute_tool_batch_and_collect_review"),
             DagpipeGraphSegment::Chip("S5ReviewAcceptance"),
         ],
@@ -447,7 +452,7 @@ pub fn generate_subject_dagpipe_graph(file_stem: &str) -> Result<Graph, String> 
 }
 
 /// Deterministically generates the `docs/dagpipe/graphs/<file_stem>.graph.json` `Value`
-/// from the compiled S1–S10 `CompositeChip` registry (`all_subject_chip_specs()`).
+/// from the compiled S1–S11 `CompositeChip` registry (`all_subject_chip_specs()`).
 pub fn generate_subject_dagpipe_graph_json(file_stem: &str) -> Value {
     let graph = generate_subject_dagpipe_graph(file_stem)
         .unwrap_or_else(|e| panic!("failed to generate dagpipe graph `{file_stem}`: {e}"));
@@ -811,7 +816,7 @@ mod tests {
         assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(0));
         assert_eq!(
             exported["subjectChips"].as_array().map(|a| a.len()),
-            Some(28)
+            Some(29)
         );
     }
 

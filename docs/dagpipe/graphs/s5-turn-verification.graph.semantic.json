@@ -7,6 +7,11 @@
     "assemble_effective_sandbox": "装配有效沙盒权限并保留 .ssh 与安全守卫边界",
     "filter_authorized_tool_calls": "按角色表面与写域边界过滤工具调用权限",
     "plan_tool_batch_execution": "按只读并发/串行/全拒表规划工具执行批次",
+    "select_admitted_tool_call": "逐项提取获准工具调用并装配冷沙箱上下文进入 S5ToolSandboxPlan",
+    "classify_tool_surface": "按 TOOL_SURFACE_ROUTE_TABLE 分类工具表面并校验必填参数与 Code-Intel CLI",
+    "attribute_readonly_and_capability": "规划 ReadOnly 字面量 argv 并优先归因人类专属 BulkDelete 能力标签",
+    "enforce_workspace_and_safety_boundary": "按 SHELL_REFUSAL_PRECEDENCE_TABLE 裁决安全守卫、工作区边界与 Seatbelt 写域策略",
+    "synthesize_tool_execution_plan": "合成纯宿主执行动作 AdmittedToolAction 与预计算 ToolSemantic 元信息",
     "execute_tool_batch_and_collect_review": "执行工具批次并收集工程交付审查事实",
     "validate_review_subject": "单边界归一化待验收工程主体与回执标识",
     "adjudicate_engineering_delivery": "经零 IO 交付验收算子裁决 ReviewReceipt 与 .md 报告"

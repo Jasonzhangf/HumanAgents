@@ -28,6 +28,31 @@
     {
       "arc_id": "admitted_tool_batch",
       "from": "plan_tool_batch_execution",
+      "to": "select_admitted_tool_call"
+    },
+    {
+      "arc_id": "tool_sandbox_request",
+      "from": "select_admitted_tool_call",
+      "to": "classify_tool_surface"
+    },
+    {
+      "arc_id": "classified_tool_surface",
+      "from": "classify_tool_surface",
+      "to": "attribute_readonly_and_capability"
+    },
+    {
+      "arc_id": "capability_attributed_tool",
+      "from": "attribute_readonly_and_capability",
+      "to": "enforce_workspace_and_safety_boundary"
+    },
+    {
+      "arc_id": "boundary_cleared_tool",
+      "from": "enforce_workspace_and_safety_boundary",
+      "to": "synthesize_tool_execution_plan"
+    },
+    {
+      "arc_id": "admitted_tool_execution",
+      "from": "synthesize_tool_execution_plan",
       "to": "execute_tool_batch_and_collect_review"
     },
     {
@@ -188,7 +213,7 @@
       }
     },
     {
-      "id": "execute_tool_batch_and_collect_review",
+      "id": "select_admitted_tool_call",
       "input_selector": {
         "exclude": [],
         "include": [],
@@ -196,6 +221,121 @@
       },
       "inputs": [
         "admitted_tool_batch"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s5-select-admitted-tool-call",
+      "operator_version": "1",
+      "output": {
+        "id": "tool_sandbox_request",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "classify_tool_surface",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "tool_sandbox_request"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s5-classify-tool-surface",
+      "operator_version": "1",
+      "output": {
+        "id": "classified_tool_surface",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "attribute_readonly_and_capability",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "classified_tool_surface"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s5-attribute-readonly-and-capability",
+      "operator_version": "1",
+      "output": {
+        "id": "capability_attributed_tool",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "enforce_workspace_and_safety_boundary",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "capability_attributed_tool"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s5-enforce-workspace-and-safety-boundary",
+      "operator_version": "1",
+      "output": {
+        "id": "boundary_cleared_tool",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "synthesize_tool_execution_plan",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "boundary_cleared_tool"
+      ],
+      "iterator": "Whole",
+      "operator": "humanagent-s5-synthesize-tool-execution-plan",
+      "operator_version": "1",
+      "output": {
+        "id": "admitted_tool_execution",
+        "schema": "Object"
+      },
+      "output_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      }
+    },
+    {
+      "id": "execute_tool_batch_and_collect_review",
+      "input_selector": {
+        "exclude": [],
+        "include": [],
+        "predicate": null
+      },
+      "inputs": [
+        "admitted_tool_execution"
       ],
       "iterator": "Whole",
       "operator": "humanagent-s5-execute-tool-batch-and-collect-review",

@@ -34,6 +34,13 @@ use ha_types::{
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
+pub use super::s5_tool_sandbox::{
+    evaluate_shell_refusal_precedence, s5_tool_sandbox_plan, AdmittedToolAction,
+    AdmittedToolExecution, AdmittedToolSemanticMeta, BoundaryClearedTool, CapabilityAttributedTool,
+    ClassifiedToolSurface, CodeIntelToolKind, ShellGuardDecision, ShellRefusalPrecedenceFacts,
+    ShellRefusalPrecedenceRule, ToolSandboxContext, ToolSandboxRequest, ToolSurfaceKind,
+    ToolSurfaceRouteRule, SHELL_REFUSAL_PRECEDENCE_TABLE, TOOL_SURFACE_ROUTE_TABLE,
+};
 pub use crate::fsm::turn_tool_policy_op::plan_tool_batch_execution;
 
 // ---------------------------------------------------------------------------

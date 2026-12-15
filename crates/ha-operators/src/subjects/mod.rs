@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 28 Subject chips are validated at compile time by
+//! All 29 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -52,6 +52,7 @@ pub mod s1_governance;
 pub mod s2_archive;
 pub mod s3_commitment;
 pub mod s4_execution;
+pub mod s5_tool_sandbox;
 pub mod s5_turn_verification;
 pub mod s6_escalation_intake;
 pub mod s7_patrol_telemetry;
@@ -82,6 +83,7 @@ mod tests {
             ("TaskWakeupRequest", size_of::<super::s4_execution::TaskWakeupRequest>(), 192),
             ("TaskMutationRequest", size_of::<super::s4_execution::TaskMutationRequest>(), 256),
             ("CloseTurnRequest", size_of::<CloseTurnRequest>(), task_sz.min(1152)),
+            ("ToolSandboxRequest", size_of::<super::s5_tool_sandbox::ToolSandboxRequest>(), 64),
             ("EscalationTriageRequest", size_of::<super::s6_escalation_intake::EscalationTriageRequest>(), 384),
             ("ChatIntakeRouteRequest", size_of::<ChatIntakeRouteRequest>(), 256),
             ("QqbotInboundRequest", size_of::<super::s9_edge_channels::QqbotInboundRequest>(), 384),

@@ -8,6 +8,11 @@
     "assemble_effective_sandbox": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
     "filter_authorized_tool_calls": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
     "plan_tool_batch_execution": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
+    "select_admitted_tool_call": { "ownerPath": "crates/ha-runtime/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-runtime/src/subjects/s5_turn_verification.rs" },
+    "classify_tool_surface": { "ownerPath": "crates/ha-operators/src/subjects/s5_tool_sandbox.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_tool_sandbox.rs" },
+    "attribute_readonly_and_capability": { "ownerPath": "crates/ha-operators/src/subjects/s5_tool_sandbox.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_tool_sandbox.rs" },
+    "enforce_workspace_and_safety_boundary": { "ownerPath": "crates/ha-operators/src/subjects/s5_tool_sandbox.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_tool_sandbox.rs" },
+    "synthesize_tool_execution_plan": { "ownerPath": "crates/ha-operators/src/subjects/s5_tool_sandbox.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_tool_sandbox.rs" },
     "execute_tool_batch_and_collect_review": { "ownerPath": "crates/ha-runtime/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-runtime/src/subjects/s5_turn_verification.rs" },
     "validate_review_subject": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" },
     "adjudicate_engineering_delivery": { "ownerPath": "crates/ha-operators/src/subjects/s5_turn_verification.rs", "ownerRel": "crates/ha-operators/src/subjects/s5_turn_verification.rs" }

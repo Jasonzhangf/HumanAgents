@@ -3,20 +3,27 @@
 //! 2. Live stream step routing (`S5_STREAM_STEP_ROUTE` across abort, AGY, prepare, model call,
 //!    retry/failover, tool batch continuation, and finalize + real scripted HTTP SSE turn)
 //! 3. Delivery review acceptance (`S5_REVIEW_ACCEPTANCE` via `review_gate.rs` and `task.close`)
+//! 4. Tool sandbox & shell semantic planner (`S5_TOOL_SANDBOX_PLAN` across ReadOnly literal argv,
+//!    `BlockedCapability::BulkDelete` precedence over `/var` safety guard, `.ssh` credential lock,
+//!    and `code.*` CLI argument synthesis)
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::fsm::{
     resolve_turn_tool_policy, TurnOp, TurnStepCounters, TurnToolPolicyInput,
 };
-use ha_operators::subjects::s5_turn_verification::StreamStepStage;
+use ha_operators::subjects::s5_turn_verification::{
+    AdmittedToolAction, AdmittedToolExecution, StreamStepStage,
+};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_operators::tool_ops::{run_tool_operator, ToolContext};
-use ha_runtime::subjects::s5_turn_verification::{admit_tool_exec_gate, route_stream_step};
+use ha_runtime::subjects::s5_turn_verification::{
+    admit_tool_exec_gate, plan_tool_sandbox_execution, route_stream_step,
+};
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{
-    default_explicit_agent_for_project, default_implicit_agent_for_project, ConsoleAgentRole,
-    DeliveryOutcome, SandboxMode, StreamStepRoute, SubagentRole, TaskKind, TaskSnapshot,
-    TaskStatus, ToolBatchExecutionMode, ToolCall, ToolResult,
+    default_explicit_agent_for_project, default_implicit_agent_for_project, BlockedCapability,
+    ConsoleAgentRole, DeliveryOutcome, SandboxConfig, SandboxMode, StreamStepRoute, SubagentRole,
+    TaskKind, TaskSnapshot, TaskStatus, ToolBatchExecutionMode, ToolCall, ToolResult,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -605,4 +612,89 @@ async fn s5_review_acceptance_enforces_receipt_version_and_markdown_report() {
     )
     .await;
     assert!(ok_close.ok, "task.close should succeed: {}", ok_close.output);
+}
+
+#[tokio::test]
+async fn s5_tool_sandbox_plan_unifies_readonly_argv_capability_precedence_and_code_intel() {
+    let tmp = std::env::temp_dir();
+    let ws = TempDirGuard(tmp.join(format!("ha-s5-sandbox-ws-{}", uuid::Uuid::new_v4().simple())));
+    let sibling = TempDirGuard(tmp.join(format!("ha-s5-sandbox-sib-{}", uuid::Uuid::new_v4().simple())));
+    std::fs::create_dir_all(&ws.0).unwrap();
+    std::fs::create_dir_all(&sibling.0).unwrap();
+    std::fs::write(ws.0.join("sample.rs"), "pub fn greet_chip() -> &'static str { \"ok\" }\n").unwrap();
+
+    // 1. ReadOnly mode admits literal read argv (`cat sample.rs`) as `ExecReadonlyPlan`,
+    //    refuses credential reads (`cat ~/.ssh/id_rsa`) via safety guard even in ReadOnly,
+    //    and refuses mutating shell commands (`touch x.txt`).
+    let ro_sb = SandboxConfig {
+        mode: SandboxMode::ReadOnly,
+        ..SandboxConfig::default()
+    };
+    let ro_cat = tool_call("ro-1", "exec_command", json!({ "command": "cat sample.rs" }));
+    let planned_cat = plan_tool_sandbox_execution(&ws.0, &ro_sb, None, &ro_cat, 0).unwrap();
+    assert!(matches!(
+        planned_cat,
+        AdmittedToolExecution::Execute {
+            action: AdmittedToolAction::ExecReadonlyPlan { .. },
+            ..
+        }
+    ));
+    let ro_ctx = ToolContext {
+        task_id: "t-s5-ro",
+        agent_key: Some("proj:reviewer"),
+        workspace_root: &ws.0,
+        logs_root: None,
+        sandbox: &ro_sb,
+    };
+    let ro_exec = run_tool_operator(&ro_ctx, &ro_cat).await;
+    assert!(ro_exec.ok && ro_exec.output.contains("greet_chip"));
+
+    let ro_ssh = tool_call("ro-ssh", "exec_command", json!({ "command": "cat ~/.ssh/id_rsa" }));
+    let planned_ssh = plan_tool_sandbox_execution(&ws.0, &ro_sb, None, &ro_ssh, 1).unwrap();
+    let AdmittedToolExecution::ImmediateResult(ssh_denied) = planned_ssh else {
+        panic!("ReadOnly ~/.ssh read must still be blocked by safety guard");
+    };
+    assert!(!ssh_denied.ok);
+    assert!(ssh_denied.semantic.unwrap().permission_blocked);
+
+    // 2. ReAuto mode preserves `BlockedCapability::BulkDelete` over `/var` safety guard.
+    let reauto_sb = SandboxConfig {
+        mode: SandboxMode::ReAuto,
+        ..SandboxConfig::default()
+    };
+    let bulk_call = tool_call(
+        "re-bulk",
+        "exec_command",
+        json!({ "command": format!("rm -f {}/*", sibling.0.display()) }),
+    );
+    let planned_bulk = plan_tool_sandbox_execution(&ws.0, &reauto_sb, None, &bulk_call, 2).unwrap();
+    let AdmittedToolExecution::ImmediateResult(bulk_denied) = planned_bulk else {
+        panic!("external wildcard bulk delete must be refused immediately");
+    };
+    assert!(!bulk_denied.ok);
+    assert_eq!(
+        bulk_denied.semantic.unwrap().blocked_capability,
+        Some(BlockedCapability::BulkDelete)
+    );
+
+    // 3. Code-intel CLI synthesis via `S5ToolSandboxPlan` executes cleanly end-to-end.
+    let ci_call = tool_call(
+        "ci-1",
+        "code.query",
+        json!({ "symbol": "greet_chip", "limit": 5, "purpose": "查询芯片符号定义" }),
+    );
+    let planned_ci = plan_tool_sandbox_execution(&ws.0, &reauto_sb, None, &ci_call, 3).unwrap();
+    let AdmittedToolExecution::Execute {
+        action: AdmittedToolAction::ExecCodeIntel { cli_args },
+        semantic_meta,
+    } = planned_ci
+    else {
+        panic!("expected ExecCodeIntel");
+    };
+    assert_eq!(cli_args[0], "query");
+    assert!(cli_args.contains(&"--include-text".to_string()));
+    assert_eq!(semantic_meta.title, "查询芯片符号定义");
+
+    let ci_res = run_tool_operator(&ro_ctx, &ci_call).await;
+    assert!(ci_res.ok && ci_res.output.contains("greet_chip"));
 }

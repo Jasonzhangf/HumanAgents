@@ -995,7 +995,7 @@ pub(super) fn resolve_write_scope(workspace_root: &Path, sandbox: &SandboxConfig
 /// Builds a macOS Seatbelt (`sandbox-exec -p`) profile that enforces kernel-level write isolation
 /// for `restricted_write_dirs` and `readonly_protected_dirs` across the shell and all child processes
 /// (including python3, node, git, curl, cd, etc.).
-pub(super) fn build_macos_write_scope_seatbelt_profile(
+pub(crate) fn build_macos_write_scope_seatbelt_profile(
     workspace_root: &Path,
     sandbox: &SandboxConfig,
 ) -> Result<String, String> {
@@ -1167,7 +1167,7 @@ pub fn detect_bulk_delete_shell_command(cmd: &str) -> Option<String> {
 
 /// Enforces project workspace boundary for both file tools and shell commands,
 /// driven strictly by `WORKSPACE_BOUNDARY_DECISION_TABLE`.
-pub(super) fn check_workspace_boundary(
+pub(crate) fn check_workspace_boundary(
     workspace_root: &Path,
     raw: &str,
     sandbox: &SandboxConfig,
@@ -1472,7 +1472,7 @@ fn bulk_delete_targets_critical_path(
 /// Checks whether a shell command references paths outside `workspace_root` / allowed paths
 /// without prior approval. Driven strictly by `SANDBOX_MODE_POLICY_TABLE` + `FILESYSTEM_PATH_ZONE_TABLE`
 /// + `DESTRUCTIVE_SHELL_SIGNATURE_TABLE`.
-pub(super) fn check_shell_command_workspace_paths(
+pub(crate) fn check_shell_command_workspace_paths(
     cmd: &str,
     workspace_root: &Path,
     sandbox: &SandboxConfig,

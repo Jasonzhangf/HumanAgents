@@ -94,3 +94,20 @@ pub fn adjudicate_review_acceptance(
         },
     }
 }
+
+/// Runtime bridge (`select_admitted_tool_call`) dispatching one authorized tool call
+/// through `S5ToolSandboxPlan` (`ClassifyToolSurface -> AttributeReadonlyAndCapability ->
+/// EnforceWorkspaceAndSafetyBoundary -> SynthesizeToolExecutionPlan`).
+pub fn plan_tool_sandbox_execution(
+    ws_root: &Path,
+    sandbox: &ha_types::SandboxConfig,
+    shell_timeout_ms: Option<u64>,
+    call: &ToolCall,
+    call_index: usize,
+) -> Result<ha_operators::subjects::s5_turn_verification::AdmittedToolExecution, String> {
+    use ha_operators::subjects::s5_turn_verification::{
+        s5_tool_sandbox_plan, ToolSandboxContext, ToolSandboxRequest,
+    };
+    let ctx = ToolSandboxContext::from_runtime(ws_root, sandbox, shell_timeout_ms, call);
+    s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index })
+}
