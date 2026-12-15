@@ -540,184 +540,9 @@ pub const TASK_MUTATE_DAG: DagTable<TaskMutateNode, TaskMutateBranch> = DagTable
     ],
 };
 
-// ---------------------------------------------------------------------------
-// 2e. Executable DAG Table: Ticket Create / Update / Finish (`TICKET_LIFECYCLE_DAG`)
-// ---------------------------------------------------------------------------
+// Ticket & Bug lifecycle execution moved to S2 Archive & S3 Commitment typed chips
+// (`ha_operators::subjects::{s2_archive, s3_commitment}` and `ha_runtime::subjects`).
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TicketLifecycleNode {
-    ValidateTicketInputAndScope,
-    EvaluateTicketFsmAndGuards,
-    CommitTicketMutation,
-    FinalizeTicketLifecycle,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TicketLifecycleBranch {
-    Next,
-    RemotePlanned,
-    Rejected,
-}
-
-/// @table:dag object=TicketLifecycleGate module=dispatch_ticket
-pub const TICKET_LIFECYCLE_DAG: DagTable<TicketLifecycleNode, TicketLifecycleBranch> = DagTable {
-    id: "ticket_lifecycle_gate",
-    title: "Ticket 创建、状态转移与验收结案门禁可执行 SESE DAG",
-    entry: TicketLifecycleNode::ValidateTicketInputAndScope,
-    exit: TicketLifecycleNode::FinalizeTicketLifecycle,
-    nodes: &[
-        DagNodeMeta::new(
-            TicketLifecycleNode::ValidateTicketInputAndScope,
-            "validate_ticket_input_and_scope",
-            "校验必填字段、跨项目显式入口红线与状态参数解析",
-        ),
-        DagNodeMeta::new(
-            TicketLifecycleNode::EvaluateTicketFsmAndGuards,
-            "evaluate_ticket_fsm_and_guards",
-            "执行 TICKET_KIND_SPEC_TABLE、TICKET_TRANSITIONS 与独立 Review 回执门禁",
-        ),
-        DagNodeMeta::new(
-            TicketLifecycleNode::CommitTicketMutation,
-            "commit_ticket_mutation",
-            "落盘 tickets.jsonl、联动 Bug 台账并广播或规划跨机器投递",
-        ),
-        DagNodeMeta::new(
-            TicketLifecycleNode::FinalizeTicketLifecycle,
-            "finalize_ticket_lifecycle",
-            "统一收敛返回 Ticket 投影、远端投递计划或结构化拒绝（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            TicketLifecycleNode::ValidateTicketInputAndScope,
-            TicketLifecycleBranch::Next,
-            TicketLifecycleNode::EvaluateTicketFsmAndGuards,
-            "入参与作用域合法",
-        ),
-        DagEdge::new(
-            TicketLifecycleNode::ValidateTicketInputAndScope,
-            TicketLifecycleBranch::Rejected,
-            TicketLifecycleNode::FinalizeTicketLifecycle,
-            "入参缺失或跨项目越界拒绝汇聚",
-        ),
-        DagEdge::new(
-            TicketLifecycleNode::EvaluateTicketFsmAndGuards,
-            TicketLifecycleBranch::Next,
-            TicketLifecycleNode::CommitTicketMutation,
-            "类别/状态机与 Review 门禁通过",
-        ),
-        DagEdge::new(
-            TicketLifecycleNode::EvaluateTicketFsmAndGuards,
-            TicketLifecycleBranch::Rejected,
-            TicketLifecycleNode::FinalizeTicketLifecycle,
-            "TicketFSM 或验收回执门禁拒绝汇聚",
-        ),
-        DagEdge::new(
-            TicketLifecycleNode::CommitTicketMutation,
-            TicketLifecycleBranch::Next,
-            TicketLifecycleNode::FinalizeTicketLifecycle,
-            "本地工单变更完成收敛",
-        ),
-        DagEdge::new(
-            TicketLifecycleNode::CommitTicketMutation,
-            TicketLifecycleBranch::RemotePlanned,
-            TicketLifecycleNode::FinalizeTicketLifecycle,
-            "跨机器工单信封就绪收敛",
-        ),
-        DagEdge::new(
-            TicketLifecycleNode::CommitTicketMutation,
-            TicketLifecycleBranch::Rejected,
-            TicketLifecycleNode::FinalizeTicketLifecycle,
-            "持久化或守恒校验拒绝汇聚",
-        ),
-    ],
-};
-
-// ---------------------------------------------------------------------------
-// 2f. Executable DAG Table: Bug Create / Update / Reopen (`BUG_LIFECYCLE_DAG`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BugLifecycleNode {
-    ValidateBugInputAndScope,
-    EvaluateBugFsmOrDedupe,
-    CommitBugMutation,
-    FinalizeBugLifecycle,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BugLifecycleBranch {
-    Next,
-    Rejected,
-}
-
-/// @table:dag object=BugLifecycleGate module=dispatch_bug
-pub const BUG_LIFECYCLE_DAG: DagTable<BugLifecycleNode, BugLifecycleBranch> = DagTable {
-    id: "bug_lifecycle_gate",
-    title: "Bug/Feature 创建查重、状态转移与活跃票守恒可执行 SESE DAG",
-    entry: BugLifecycleNode::ValidateBugInputAndScope,
-    exit: BugLifecycleNode::FinalizeBugLifecycle,
-    nodes: &[
-        DagNodeMeta::new(
-            BugLifecycleNode::ValidateBugInputAndScope,
-            "validate_bug_input_and_scope",
-            "校验目标项目存在性、必填标题/原因与合法 BugStatus 枚举",
-        ),
-        DagNodeMeta::new(
-            BugLifecycleNode::EvaluateBugFsmOrDedupe,
-            "evaluate_bug_fsm_or_dedupe",
-            "执行同名活跃单防重或经 BUG_TRANSITIONS 校验状态边与未结案 Ticket 守恒",
-        ),
-        DagNodeMeta::new(
-            BugLifecycleNode::CommitBugMutation,
-            "commit_bug_mutation",
-            "落盘 bugs.jsonl 并广播台账与可用操作投影",
-        ),
-        DagNodeMeta::new(
-            BugLifecycleNode::FinalizeBugLifecycle,
-            "finalize_bug_lifecycle",
-            "统一收敛返回 Bug 投影或结构化拒绝（单出口）",
-        ),
-    ],
-    edges: &[
-        DagEdge::new(
-            BugLifecycleNode::ValidateBugInputAndScope,
-            BugLifecycleBranch::Next,
-            BugLifecycleNode::EvaluateBugFsmOrDedupe,
-            "入参与项目合法",
-        ),
-        DagEdge::new(
-            BugLifecycleNode::ValidateBugInputAndScope,
-            BugLifecycleBranch::Rejected,
-            BugLifecycleNode::FinalizeBugLifecycle,
-            "入参或目标项目非法拒绝汇聚",
-        ),
-        DagEdge::new(
-            BugLifecycleNode::EvaluateBugFsmOrDedupe,
-            BugLifecycleBranch::Next,
-            BugLifecycleNode::CommitBugMutation,
-            "查重或 BugFSM 门禁通过",
-        ),
-        DagEdge::new(
-            BugLifecycleNode::EvaluateBugFsmOrDedupe,
-            BugLifecycleBranch::Rejected,
-            BugLifecycleNode::FinalizeBugLifecycle,
-            "重复建单或活跃 Ticket 阻断关闭汇聚",
-        ),
-        DagEdge::new(
-            BugLifecycleNode::CommitBugMutation,
-            BugLifecycleBranch::Next,
-            BugLifecycleNode::FinalizeBugLifecycle,
-            "台账提交完成收敛",
-        ),
-        DagEdge::new(
-            BugLifecycleNode::CommitBugMutation,
-            BugLifecycleBranch::Rejected,
-            BugLifecycleNode::FinalizeBugLifecycle,
-            "台账写入失败汇聚",
-        ),
-    ],
-};
 
 // ---------------------------------------------------------------------------
 // 2g. Executable DAG Table: Workspace / Project Create (`WORKSPACE_CREATE_DAG`)
@@ -1467,8 +1292,6 @@ pub fn export_runtime_dag_tables_json() -> Value {
             export_dag_json(&AGENT_TASK_DISPATCH_DAG),
             export_dag_json(&TASK_WAKEUP_DAG),
             export_dag_json(&TASK_MUTATE_DAG),
-            export_dag_json(&TICKET_LIFECYCLE_DAG),
-            export_dag_json(&BUG_LIFECYCLE_DAG),
             export_dag_json(&WORKSPACE_CREATE_DAG),
             export_dag_json(&WATCHDOG_ANOMALY_SWEEP_DAG),
             export_dag_json(&REVIEW_ACCEPTANCE_GATE_DAG),
@@ -1834,9 +1657,6 @@ mod tests {
             .expect("AGENT_TASK_DISPATCH_DAG must be valid SESE");
         validate_dag_table(&TASK_WAKEUP_DAG).expect("TASK_WAKEUP_DAG must be valid SESE");
         validate_dag_table(&TASK_MUTATE_DAG).expect("TASK_MUTATE_DAG must be valid SESE");
-        validate_dag_table(&TICKET_LIFECYCLE_DAG)
-            .expect("TICKET_LIFECYCLE_DAG must be valid SESE");
-        validate_dag_table(&BUG_LIFECYCLE_DAG).expect("BUG_LIFECYCLE_DAG must be valid SESE");
         validate_dag_table(&WORKSPACE_CREATE_DAG)
             .expect("WORKSPACE_CREATE_DAG must be valid SESE");
         validate_dag_table(&WATCHDOG_ANOMALY_SWEEP_DAG)
@@ -1853,7 +1673,7 @@ mod tests {
             .expect("QQBOT_INBOUND_DISPATCH_DAG must be valid SESE");
 
         let exported = export_runtime_dag_tables_json();
-        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(14));
+        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(12));
     }
 
     #[test]

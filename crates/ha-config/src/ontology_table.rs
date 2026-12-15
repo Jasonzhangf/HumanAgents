@@ -173,8 +173,8 @@ const fn subject(
 }
 
 const S1: OntologySubjectRow = subject("S1_WORKSPACE_GOVERNANCE", OntologyLayer::L0Base, "crates/ha-runtime/src/subjects/s1_governance.rs", "workspace scope, sandbox grants, kernel config and runtime policy authority");
-const S2: OntologySubjectRow = subject("S2_ARCHIVE", OntologyLayer::L1Ledger, "crates/ha-runtime/src/bugs.rs", "Bug/Feature business archive and final resolution");
-const S3: OntologySubjectRow = subject("S3_COMMITMENT", OntologyLayer::L1Ledger, "crates/ha-runtime/src/tickets.rs", "cross-principal Ticket commitments and settlement");
+const S2: OntologySubjectRow = subject("S2_ARCHIVE", OntologyLayer::L1Ledger, "crates/ha-runtime/src/subjects/s2_archive.rs", "Bug/Feature business archive and final resolution");
+const S3: OntologySubjectRow = subject("S3_COMMITMENT", OntologyLayer::L1Ledger, "crates/ha-runtime/src/subjects/s3_commitment.rs", "cross-principal Ticket commitments and settlement");
 const S4: OntologySubjectRow = subject("S4_EXECUTION", OntologyLayer::L2Execution, "crates/ha-runtime/src/task_lifecycle", "Task execution goal, owner, admission and lifecycle");
 const S5: OntologySubjectRow = subject("S5_TURN_VERIFICATION", OntologyLayer::L2Execution, "crates/ha-runtime/src/turn_loop", "inference turns, tool steps and delivery review evidence");
 const S6: OntologySubjectRow = subject("S6_ESCALATION_INTAKE", OntologyLayer::L2Execution, "crates/ha-runtime/src/escalation", "approvals, inbox intake and queued human/agent input");

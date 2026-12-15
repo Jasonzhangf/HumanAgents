@@ -11,8 +11,8 @@ source_paths:
 | Subject | Layer | OwnerModule | Responsibility |
 | --- | --- | --- | --- |
 | S1_WORKSPACE_GOVERNANCE | L0Base | crates/ha-runtime/src/subjects/s1_governance.rs | workspace scope, sandbox grants, kernel config and runtime policy authority |
-| S2_ARCHIVE | L1Ledger | crates/ha-runtime/src/bugs.rs | Bug/Feature business archive and final resolution |
-| S3_COMMITMENT | L1Ledger | crates/ha-runtime/src/tickets.rs | cross-principal Ticket commitments and settlement |
+| S2_ARCHIVE | L1Ledger | crates/ha-runtime/src/subjects/s2_archive.rs | Bug/Feature business archive and final resolution |
+| S3_COMMITMENT | L1Ledger | crates/ha-runtime/src/subjects/s3_commitment.rs | cross-principal Ticket commitments and settlement |
 | S4_EXECUTION | L2Execution | crates/ha-runtime/src/task_lifecycle | Task execution goal, owner, admission and lifecycle |
 | S5_TURN_VERIFICATION | L2Execution | crates/ha-runtime/src/turn_loop | inference turns, tool steps and delivery review evidence |
 | S6_ESCALATION_INTAKE | L2Execution | crates/ha-runtime/src/escalation | approvals, inbox intake and queued human/agent input |
