@@ -758,8 +758,8 @@ fn execute_hybrid_board_peer_handoff(
                 .map(|p| format!("\n独立审查报告：{p}"))
                 .unwrap_or_default();
             let msg = format!(
-                "[Swarm Board Peer Handoff · @worker]\n独立 Reviewer（{}）判定 verdict=\"rejected\"，请直接按审查报告修复阻断缺陷后重新提交 executed_pending_review（未达 2 轮熔断上限，无需唤醒 Leader）。{}\n打回摘要：{}",
-                committed.task_id, report_line, summary
+                "[Swarm Board Peer Handoff · @worker]\n独立 Reviewer（{}）判定 verdict=\"rejected\"，请直接按审查报告修复阻断缺陷后重新提交 executed_pending_review（未达 {} 轮熔断上限，无需唤醒 Leader）。{}\n打回摘要：{}",
+                committed.task_id, ha_types::MAX_REVIEW_REJECT_ROUNDS, report_line, summary
             );
             ctx.rt
                 .wake_task_with_correlated_input(

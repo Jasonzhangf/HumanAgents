@@ -13,7 +13,7 @@ description: Implicit 编排者视角的最小执行路径、免子票独立审�
 - 纯只读调研/审计切片（Reader）不修改代码，完成证据核查后可直接返回 `investigated_only`，无需代码修改类的 `ReviewReceipt`。
 - 凡涉及代码或配置交付的工程实现（Author），先完成合同要求的自检并整理证据，再派发独立只读 `subagentRole="reviewer"`，附当前目标、`deliveryVersion`、交付位置、已完成的验收及证据位置、已知缺口。Reviewer 核对必要行为与要求，复用仍适用于当前版本的证据，只补查真实缺口；审后修改使旧回执失效。
 - Reviewer 应合并独立取证，并在证据足以判断要求与行为后及时报告。报告须区分阻断缺陷和可选建议；可选建议不改变 `ok` 结论，也不触发成果重写或再次审查。Implicit 收到 `ok` 后直接接受当前版本并交回；仅对 `rejected` 中的阻断缺陷整改。任何整改修改都须按新 `deliveryVersion` 重新审查。
-- `verdict="rejected"` 时由负责人按缺陷和当前责任安排整改；两轮仍未收敛时按 `concurrent-dag-scheduling` 升级，不无限重跑。
+- `verdict="rejected"` 时由负责人按缺陷和当前责任安排整改；连续 10 轮仍未收敛时按 `concurrent-dag-scheduling` 升级，不无限重跑。
 
 ## 3. 责任交回（`turn.end` 与正式结案解耦）
 - 完成编排与独立审查后，通过 `turn.end(outcome="succeeded", deliveryOutcome="verified_delivered", summary="...")` 将执行责任与证据交回上游派发者；不得越权对上级创建的任务调用 `task.close`。

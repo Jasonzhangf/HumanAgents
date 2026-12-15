@@ -50,6 +50,6 @@ Worker 合同说明项目工作区、owner、目标、主要责任范围、明�
 - 工程交付须由独立只读 `task.create(subagentRole="reviewer", ...)` 核查最新结果。Reviewer 通过 `review.write_report` 写独立 `.md`，再以 `turn.end` 的 `verdict` 与 `reportPath` 签发绑定 `reviewedTaskId`、`reviewedDeliveryVersion` 的 `ReviewReceipt`。同项目不建内部 Review Ticket，执行者不自签。
 - 派发 Reviewer 时，提供原始需求的任务引用、当前交付版本、实际交付路径、验证位置和已知缺口。Reviewer 用 `swarm.read(taskId=..., includeTranscript=false)` 核对原始需求及关联委托，复用当前版本有效证据，只补查真实疑点。保留项目要求的真实前端与公开入口验收。审后修改推进 `deliveryVersion` 并使旧回执失效。
 - Reviewer 合并独立取证，在证据足以判断目标行为和合同符合性后及时报告，并把阻断缺陷与可选建议分开。可选建议不改变 `ok` 结论，也不触发成果重写或再次审查；收到 `ok` 后直接接受当前版本。仅对 `rejected` 中的阻断缺陷整改，修改后按新版本重审。
-- `verdict="rejected"` 后由负责人依据缺陷和当前责任分工安排整改。同一层连续两轮驳回仍未收敛时，升级给 Explicit/CEO；CEO 两轮仍未收敛时交人类裁决。不得无限重跑。
+- `verdict="rejected"` 后由负责人依据缺陷和当前责任分工安排整改。同一层连续 10 轮驳回仍未收敛时，升级给 Explicit/CEO；CEO 连续 10 轮仍未收敛时交人类裁决。不得无限重跑。
 - `turn.end` 只交回本轮执行责任。按事实填写 `investigated_only`、`plan_proposed`、`executed_pending_review`、`rejected`、`handed_off` 或 `verified_delivered`。只有验收证据充分且当前版本独立审查通过，才声明 `verified_delivered`。工程结案与 Ticket resolve 仍由权威验收算子裁决。
 - 交回原发起任务，附产物位置、实际状态、最新 deliveryVersion、验证证据、独立报告与未决项，供上游回到原会话；不得另建根任务或另开用户会话替代原交付。

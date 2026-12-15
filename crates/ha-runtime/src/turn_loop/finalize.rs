@@ -477,7 +477,7 @@ impl KernelRuntime {
                 };
                 // Hybrid Swarm Board peer handoff: when Worker->Reviewer or Reviewer(rejected)->Worker
                 // already woke the peer directly for this exact deliveryEventId (`wokeLeader=false`),
-                // do NOT wake the Leader parent until final verdict/blocker/2-round breaker.
+                // do NOT wake the Leader parent until final verdict/blocker/10-round breaker.
                 let handled_by_peer_handoff = self
                     .store
                     .replay(&self.store.journal_path(&snap.task_id))

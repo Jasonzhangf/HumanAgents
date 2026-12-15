@@ -3012,22 +3012,47 @@
         assert_eq!(p1_val["severity"], "P1");
         assert_eq!(p1_val["blocking"], true);
 
-        let mut rejected_snap = complex_parent.snapshot.clone();
+        let mut two_rej_snap = complex_parent.snapshot.clone();
+        let mk_rej = |idx: usize| ha_types::ReviewReceipt {
+            receipt_id: format!("rev-rej-{idx}"),
+            review_ticket_id: None,
+            reviewer_task_id: format!("task-rev-{idx}"),
+            reviewer_agent_key: implicit_key.clone(),
+            reviewer_provider: None,
+            reviewer_model: None,
+            verdict: "rejected".into(),
+            summary: "rejected".into(),
+            report_path: None,
+            reviewed_task_id: None,
+            reviewed_delivery_version: None,
+            issued_at: chrono::Utc::now().to_rfc3339(),
+        };
         for idx in 1..=2 {
-            rejected_snap.review_receipts.push(ha_types::ReviewReceipt {
-                receipt_id: format!("rev-rej-{idx}"),
-                review_ticket_id: None,
-                reviewer_task_id: format!("task-rev-{idx}"),
-                reviewer_agent_key: implicit_key.clone(),
-                reviewer_provider: None,
-                reviewer_model: None,
-                verdict: "rejected".into(),
-                summary: "rejected".into(),
-                report_path: None,
-                reviewed_task_id: None,
-                reviewed_delivery_version: None,
-                issued_at: chrono::Utc::now().to_rfc3339(),
-            });
+            two_rej_snap.review_receipts.push(mk_rej(idx));
+        }
+        let round3_allowed = rt
+            .handle_kernel_tool(
+                &two_rej_snap.task_id,
+                &two_rej_snap,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-spin-3-ok".into(),
+                    name: "task.create".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "title": "第3轮重规划（未达10轮熔断）",
+                        "directive": "继续整改重规划",
+                        "subagentRole": "planner"
+                    })).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(round3_allowed.ok, "2 rejections must NOT block 3rd planner spawn: {}", round3_allowed.output);
+
+        let mut rejected_snap = two_rej_snap;
+        for idx in 3..=ha_types::MAX_REVIEW_REJECT_ROUNDS {
+            rejected_snap.review_receipts.push(mk_rej(idx));
         }
         let spin_blocked = rt
             .handle_kernel_tool(
@@ -3035,10 +3060,10 @@
                 &rejected_snap,
                 &implicit_key,
                 &ha_types::ToolCall {
-                    call_id: "tc-spin-3".into(),
+                    call_id: "tc-spin-11".into(),
                     name: "task.create".into(),
                     arguments: serde_json::from_value(serde_json::json!({
-                        "title": "第3轮自旋规划",
+                        "title": "第11轮自旋规划",
                         "directive": "继续重规划",
                         "subagentRole": "planner"
                     })).unwrap(),

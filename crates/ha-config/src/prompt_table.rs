@@ -149,7 +149,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "problem_implicit",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_implicit.md",
-        summary: "隐式 Leader 遇障重试、2 轮审查熔断接管与零等待释放 Runtime",
+        summary: "隐式 Leader 遇障重试、10 轮审查熔断接管与零等待释放 Runtime",
     },
     PromptItemDef {
         id: "problem_leaf",
@@ -221,7 +221,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_reviewer",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_reviewer.md",
-        summary: "独立只读 Reviewer：四维唯一性检查、.md 报告与 2 轮熔断直交闭环",
+        summary: "独立只读 Reviewer：四维唯一性检查、.md 报告与 10 轮熔断直交闭环",
     },
 ];
 

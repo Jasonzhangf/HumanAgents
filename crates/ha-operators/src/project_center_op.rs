@@ -979,8 +979,8 @@ pub struct HybridBoardHandoffRule {
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 // Direct peer handoffs:
 //   - Worker (`executed_pending_review`) + Unique explicit-dependsOn Reviewer peer -> WakeReviewerPeer (does NOT wake Leader)
-//   - Reviewer (`verdict="rejected"`) under 2-round breaker + Unique explicit-dependsOn Worker peer -> WakeWorkerPeerForRework (does NOT wake Leader)
-//   - Zero or Ambiguous peer cardinality, Reviewer (`verdict="ok"`), 2-round breaker tripped, or failed/stopped -> WakeLeader (never guesses a peer)
+//   - Reviewer (`verdict="rejected"`) under 10-round breaker + Unique explicit-dependsOn Worker peer -> WakeWorkerPeerForRework (does NOT wake Leader)
+//   - Zero or Ambiguous peer cardinality, Reviewer (`verdict="ok"`), 10-round breaker tripped, or failed/stopped -> WakeLeader (never guesses a peer)
 // @table:decisions object=HybridBoardHandoff module=project_center_op
 pub const HYBRID_BOARD_HANDOFF_TABLE: &[HybridBoardHandoffRule] = &[
     HybridBoardHandoffRule {
@@ -2801,7 +2801,7 @@ mod tests {
             );
         }
 
-        // 3. Reviewer returns verdict=rejected under 2-round breaker with Unique bound Worker -> wakes Worker directly
+        // 3. Reviewer returns verdict=rejected under 10-round breaker with Unique bound Worker -> wakes Worker directly
         assert_eq!(
             evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
                 actor_role: HybridHandoffActorRole::Reviewer,
@@ -2833,7 +2833,7 @@ mod tests {
             );
         }
 
-        // 5. Reviewer returns verdict=rejected when 2-round breaker trips -> wakes Leader
+        // 5. Reviewer returns verdict=rejected when 10-round breaker trips -> wakes Leader
         assert_eq!(
             evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
                 actor_role: HybridHandoffActorRole::Reviewer,

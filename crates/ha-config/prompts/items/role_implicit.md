@@ -16,5 +16,5 @@
 
 ### 3. Event-Driven Coordination & Closure
 - Apply confirmed user changes immediately (halt conflicts, steer Workers). Use `swarm.board(seqs=[...])` for Board posts; peer messages never override user instructions. Reference prior IDs (`swarm.list` / `swarm.read`) instead of copy-pasting summaries, and call `plan.update` only when milestones change.
-- Let `Worker <-> Reviewer` resolve rounds 1–2 directly; accept `verdict="ok"` (`[done]` + `ReviewReceipt`) without rewriting for advisory notes; intervene only on 2-round breaker or blockers.
-- See `concurrent-dag-scheduling`, `internal-collaboration-ticket`, and `internal-tools` for Board cursors, `forkFromTaskId`, `swarm.model` hot-switch, and 2-round breaker escalation.
+- Let `Worker <-> Reviewer` resolve rounds 1–10 directly; accept `verdict="ok"` (`[done]` + `ReviewReceipt`) without rewriting for advisory notes; intervene only on 10-round breaker or blockers.
+- See `concurrent-dag-scheduling`, `internal-collaboration-ticket`, and `internal-tools` for Board cursors, `forkFromTaskId`, `swarm.model` hot-switch, and 10-round breaker escalation.

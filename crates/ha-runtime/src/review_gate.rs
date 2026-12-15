@@ -3446,9 +3446,13 @@ mod contract_gate_tests {
         let _ = rt.close_task_by_actor(&worker_tid, &implicit_key, Some("修改完成"));
 
         // Trap 2 regression: 2 rounds of Reviewer `verdict="rejected"` -> breaker trips ->
-        // `ticket.resolve` stays blocked (with 2-round breaker guidance), AND `turn.end(outcome="succeeded")`
-        // cleanly escalates as `failed` back to Explicit instead of deadlocking on HA-ERR-GATE-006!
-        for round in 1..=2 {
+        // `ticket.resolve` stays blocked (with 10-round breaker guidance), AND `turn.end(outcome="succeeded")`
+        // 4) Run MAX_REVIEW_REJECT_ROUNDS (10) rejected Review rounds.
+        //    Rounds < 10 (including round 3 after 2 rejections!) MUST succeed; reaching round 10
+        //    trips the circuit breaker across all surfaces (blocking an 11th Reviewer spawn or
+        //    unapproved `ticket.resolve`), while `turn.end(outcome="succeeded", ...)` cleanly
+        //    escalates as `failed` back to Explicit instead of deadlocking on HA-ERR-GATE-006!
+        for round in 1..=ha_types::MAX_REVIEW_REJECT_ROUNDS {
             let cur_imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
             let rev_create = rt
                 .handle_kernel_tool(
@@ -3525,18 +3529,18 @@ mod contract_gate_tests {
             assert!(end_res.ok);
         }
 
-        let imp_after_2_rejs = rt.get_task(&imp_tid).unwrap().snapshot;
-        // Spawning a 3rd Reviewer is blocked by the 2-round breaker
-        let rev3_blocked = rt
+        let imp_after_max_rejs = rt.get_task(&imp_tid).unwrap().snapshot;
+        // Spawning an (MAX_REVIEW_REJECT_ROUNDS + 1)-th Reviewer is blocked by the 10-round breaker
+        let rev_next_blocked = rt
             .handle_kernel_tool(
                 &imp_tid,
-                &imp_after_2_rejs,
+                &imp_after_max_rejs,
                 &implicit_key,
                 &ToolCall {
-                    call_id: "sese-rev-3-blocked".into(),
+                    call_id: "sese-rev-next-blocked".into(),
                     name: "task.create".into(),
                     arguments: mk_args(json!({
-                        "title": "企图第 3 轮审查",
+                        "title": "企图第 11 轮审查",
                         "directive": "继续原地自旋",
                         "subagentRole": "reviewer",
                     })),
@@ -3545,14 +3549,14 @@ mod contract_gate_tests {
             )
             .await
             .unwrap();
-        assert!(!rev3_blocked.ok && rev3_blocked.output.contains("熔断"));
+        assert!(!rev_next_blocked.ok && rev_next_blocked.output.contains("熔断"));
 
         // `ticket.resolve` MUST still be blocked (unapproved code cannot mark Ticket Resolved),
-        // and its error message must cite the 2-round breaker rather than asking for a 3rd Reviewer.
+        // and its error message must cite the 10-round breaker rather than asking for another Reviewer.
         let resolve_blocked = rt
             .handle_kernel_tool(
                 &imp_tid,
-                &imp_after_2_rejs,
+                &imp_after_max_rejs,
                 &implicit_key,
                 &ToolCall {
                     call_id: "sese-resolve-blocked".into(),
@@ -3560,7 +3564,7 @@ mod contract_gate_tests {
                     arguments: mk_args(json!({
                         "ticketId": minted_tkt_id,
                         "deliveryOutcome": "verified_delivered",
-                        "resolution": "试图绕过两轮打回强行结案",
+                        "resolution": "试图绕过连续打回强行结案",
                     })),
                 },
                 &[],
@@ -3569,7 +3573,8 @@ mod contract_gate_tests {
             .unwrap();
         assert!(
             !resolve_blocked.ok && resolve_blocked.output.contains("熔断上限"),
-            "ticket.resolve after 2 rejected reviews must fail with 2-round breaker guidance: {}",
+            "ticket.resolve after {} rejected reviews must fail with breaker guidance: {}",
+            ha_types::MAX_REVIEW_REJECT_ROUNDS,
             resolve_blocked.output
         );
 
@@ -3578,14 +3583,14 @@ mod contract_gate_tests {
         let turn_end_escalated = rt
             .handle_kernel_tool(
                 &imp_tid,
-                &imp_after_2_rejs,
+                &imp_after_max_rejs,
                 &implicit_key,
                 &ToolCall {
                     call_id: "sese-turn-end-escalate".into(),
                     name: "turn.end".into(),
                     arguments: mk_args(json!({
                         "outcome": "succeeded",
-                        "summary": "两轮审查对边界范围存在分歧，整理最小方案交显式 Agent 裁决",
+                        "summary": "十轮审查对边界范围存在分歧，整理最小方案交显式 Agent 裁决",
                     })),
                 },
                 &[],
@@ -3594,7 +3599,8 @@ mod contract_gate_tests {
             .unwrap();
         assert!(
             turn_end_escalated.ok,
-            "turn.end after 2-round review breaker must escalate cleanly instead of deadlocking: {}",
+            "turn.end after {} review breaker must escalate cleanly instead of deadlocking: {}",
+            ha_types::MAX_REVIEW_REJECT_ROUNDS,
             turn_end_escalated.output
         );
         let end_val: Value = serde_json::from_str(&turn_end_escalated.output).unwrap();
@@ -3604,7 +3610,7 @@ mod contract_gate_tests {
         assert_eq!(tkt_after_escalate.status, ha_types::TicketStatus::InProgress);
         assert!(!rt.get_bug(&b1.bug_id).unwrap().status.is_closed_like());
         let rejected = rt.resolve_or_reject_ticket(
-            &minted_tkt_id, &implicit_key, true, "两轮审查未通过，退回发起方裁决",
+            &minted_tkt_id, &implicit_key, true, "十轮审查未通过，退回发起方裁决",
         ).unwrap();
         assert_eq!(
             rejected.status,

@@ -2531,42 +2531,49 @@ mod tests {
             }
         );
 
-        // 7. TurnEnd: 2-round review rejection circuit breaker escalates outcome to failed
-        let mut breaker_task = snap("imp-1", TaskStatus::Running, Some(TaskStage::Executing));
-        breaker_task.creator_id = Some("p1:explicit".into());
-        breaker_task.agent_key = Some("p1:implicit".into());
-        breaker_task.task_kind = Some(TaskKind::Coding);
-        breaker_task.delivery_version = 1;
-        breaker_task.review_receipts = vec![
-            ha_types::ReviewReceipt {
-                receipt_id: "r1".into(),
-                review_ticket_id: None,
-                reviewer_task_id: "rev-a".into(),
-                reviewed_task_id: Some("imp-1".into()),
-                reviewed_delivery_version: Some(1),
-                reviewer_agent_key: "p1:implicit".into(),
-                reviewer_provider: None,
-                reviewer_model: None,
-                verdict: "rejected".into(),
-                summary: "bad 1".into(),
-                report_path: Some("/tmp/r1.md".into()),
-                issued_at: "2026-12-15T00:00:00Z".into(),
-            },
-            ha_types::ReviewReceipt {
-                receipt_id: "r2".into(),
-                review_ticket_id: None,
-                reviewer_task_id: "rev-b".into(),
-                reviewed_task_id: Some("imp-1".into()),
-                reviewed_delivery_version: Some(1),
-                reviewer_agent_key: "p1:implicit".into(),
-                reviewer_provider: None,
-                reviewer_model: None,
-                verdict: "rejected".into(),
-                summary: "bad 2".into(),
-                report_path: Some("/tmp/r2.md".into()),
-                issued_at: "2026-12-15T00:00:01Z".into(),
-            },
-        ];
+        // 7. TurnEnd: 2 rejections do NOT trip the 10-round breaker; MAX_REVIEW_REJECT_ROUNDS (10)
+        //    escalates outcome to failed
+        let mk_rej = |idx: usize| ha_types::ReviewReceipt {
+            receipt_id: format!("r{idx}"),
+            review_ticket_id: None,
+            reviewer_task_id: format!("rev-{idx}"),
+            reviewed_task_id: Some("imp-1".into()),
+            reviewed_delivery_version: Some(1),
+            reviewer_agent_key: "p1:implicit".into(),
+            reviewer_provider: None,
+            reviewer_model: None,
+            verdict: "rejected".into(),
+            summary: format!("bad {idx}"),
+            report_path: Some(format!("/tmp/r{idx}.md")),
+            issued_at: "2026-12-15T00:00:00Z".into(),
+        };
+        let mut two_rej_task = snap("imp-1", TaskStatus::Running, Some(TaskStage::Executing));
+        two_rej_task.creator_id = Some("p1:explicit".into());
+        two_rej_task.agent_key = Some("p1:implicit".into());
+        two_rej_task.task_kind = Some(TaskKind::Coding);
+        two_rej_task.delivery_version = 1;
+        two_rej_task.review_receipts = vec![mk_rej(1), mk_rej(2)];
+        let under_limit = s4_task_close_turn()
+            .run(
+                &base_close_ctx(two_rej_task.clone()),
+                CloseTurnRequest {
+                    mode: CloseTurnMode::TurnEnd,
+                    holder: "p1:implicit".into(),
+                    is_shared_main_session: false,
+                    requires_engineering_review: true,
+                    has_valid_review_escalation_recipient: true,
+                    ..base_close_req("imp-1")
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(under_limit.outcome, "succeeded");
+        assert!(!under_limit.review_breaker_escalated);
+
+        let mut breaker_task = two_rej_task;
+        for idx in 3..=ha_types::MAX_REVIEW_REJECT_ROUNDS {
+            breaker_task.review_receipts.push(mk_rej(idx));
+        }
         let breaker_escalated = s4_task_close_turn()
             .run(
                 &base_close_ctx(breaker_task),

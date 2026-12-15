@@ -308,13 +308,13 @@ mod tests {
             "internal-collaboration-ticket",
             ha_types::ConsoleAgentRole::Implicit,
         );
-        assert!(implicit_review_skill.contains("两轮仍未收敛时按 `concurrent-dag-scheduling` 升级"));
+        assert!(implicit_review_skill.contains("连续 10 轮仍未收敛时按 `concurrent-dag-scheduling` 升级"));
         let implicit_schedule_skill = builtin_skill_for_role(
             "concurrent-dag-scheduling",
             ha_types::ConsoleAgentRole::Implicit,
         );
-        assert!(implicit_schedule_skill.contains("同一层连续两轮驳回仍未收敛"));
-        assert!(implicit_schedule_skill.contains("CEO 两轮仍未收敛时交人类裁决"));
+        assert!(implicit_schedule_skill.contains("同一层连续 10 轮驳回仍未收敛"));
+        assert!(implicit_schedule_skill.contains("CEO 连续 10 轮仍未收敛时交人类裁决"));
         let implicit_skills = routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, None)
             .expect("Implicit role must resolve its runtime skills");
         assert!(implicit_skills.contains(&"concurrent-dag-scheduling"));
