@@ -705,8 +705,8 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert_eq!(mat_code, StatusCode::OK, "GET /api/system/approval-matrix must succeed: {mat_body}");
     assert_eq!(mat_body["ok"], true);
     assert!(
-        mat_body["roleScopeAndTools"].as_array().is_some_and(|a| a.len() == 12),
-        "roleScopeAndTools must cover all 12 RoleProfileId entries"
+        mat_body["roleScopeAndTools"].as_array().is_some_and(|a| a.len() == 11),
+        "roleScopeAndTools must cover all 11 RoleProfileId entries"
     );
     assert!(
         mat_body["authorityRules"].as_array().is_some_and(|a| !a.is_empty()),
@@ -1132,7 +1132,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .unwrap();
     let policies = mat2["swarmRolePolicies"].as_array().unwrap();
     for (role, human) in [("ceo", true), ("explicit", true), ("implicit", false),
-                          ("planner", false), ("worker", false), ("reviewer", false)] {
+                          ("worker", false), ("reviewer", false)] {
         let mut rows = policies.iter().filter(|p| p["id"] == role);
         let routes = &rows.next().expect("role policy")["approvalRoutes"];
         assert!(rows.next().is_none(), "duplicate policy for {role}");

@@ -112,7 +112,6 @@ impl KernelRuntime {
                     .or(c.current_owner.as_deref())
                     .unwrap_or("");
                 let role_label = match c.subagent_role {
-                    Some(ha_types::SubagentRole::Planner) => "Planner",
                     Some(ha_types::SubagentRole::Worker) => "Worker",
                     Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
                     Some(ha_types::SubagentRole::Auditor) => "Auditor",
@@ -399,7 +398,6 @@ impl KernelRuntime {
     ) {
         let root_task_id = self.resolve_root_task_id(task_id);
         let role_str = subagent_role.map(|r| match r {
-            ha_types::SubagentRole::Planner => "planner".to_string(),
             ha_types::SubagentRole::Worker => "worker".to_string(),
             ha_types::SubagentRole::Reviewer => "reviewer".to_string(),
             ha_types::SubagentRole::Auditor => "auditor".to_string(),
@@ -3084,11 +3082,10 @@ mod contract_gate_tests {
         let auditor_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Auditor);
         let memory_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
 
-        // 1) Read-only roles (`Planner`, `Reviewer`, `Auditor`, `Memory`) with non-empty `writeScope`
+        // 1) Read-only roles (`Reviewer`, `Auditor`, `Memory`) with non-empty `writeScope`
         //    MUST still be rejected fail-closed at task creation, while writable roles (`Explicit`, `CEO`)
         //    can pass or omit `writeScope` as soft coordination metadata.
         for (agent_key, sub_role) in [
-            (implicit_key.clone(), Some(ha_types::SubagentRole::Planner)),
             (implicit_key.clone(), Some(ha_types::SubagentRole::Reviewer)),
             (implicit_key.clone(), Some(ha_types::SubagentRole::Auditor)),
             (auditor_key, None),
@@ -3367,20 +3364,20 @@ mod contract_gate_tests {
             .expect("must bind implicit task");
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
 
-        // Trap 1 & Trap 5 regression: Implicit spawns `Planner` with `toAgentKey: ""` and `.ha-scratch/...` writeScope,
+        // Trap 1 & Trap 5 regression: Implicit spawns `Auditor` (readonly) with `toAgentKey: ""` and `.ha-scratch/...` writeScope,
         // and spawns `Worker` with `toAgentKey: "   "` — neither hits HA-ERR-PERM-007 or HA-ERR-PERM-003!
-        let planner_res = rt
+        let auditor_res = rt
             .handle_kernel_tool(
                 &imp_tid,
                 &imp_snap,
                 &implicit_key,
                 &ToolCall {
-                    call_id: "sese-planner-empty-target".into(),
+                    call_id: "sese-auditor-empty-target".into(),
                     name: "task.create".into(),
                     arguments: mk_args(json!({
-                        "title": "只读调查规划",
-                        "directive": "输出最小改动计划",
-                        "subagentRole": "planner",
+                        "title": "只读审计检查",
+                        "directive": "输出最小改动审计",
+                        "subagentRole": "auditor",
                         "toAgentKey": "",
                         "writeScope": [".ha-scratch/plan-demo.md"],
                     })),
@@ -3390,27 +3387,27 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
-            planner_res.ok,
-            "Planner with empty toAgentKey and scratch writeScope must succeed cleanly: {}",
-            planner_res.output
+            auditor_res.ok,
+            "Auditor with empty toAgentKey and scratch writeScope must succeed cleanly: {}",
+            auditor_res.output
         );
-        let planner_val: Value = serde_json::from_str(&planner_res.output).unwrap();
+        let auditor_val: Value = serde_json::from_str(&auditor_res.output).unwrap();
         assert_eq!(
-            planner_val["writeScopeStrippedForReadonlyRole"],
+            auditor_val["writeScopeStrippedForReadonlyRole"],
             json!(true)
         );
-        let planner_tid = planner_val["snapshot"]["taskId"]
+        let auditor_tid = auditor_val["snapshot"]["taskId"]
             .as_str()
-            .or_else(|| planner_val["taskId"].as_str())
+            .or_else(|| auditor_val["taskId"].as_str())
             .unwrap()
             .to_string();
         assert!(rt
-            .get_task(&planner_tid)
+            .get_task(&auditor_tid)
             .unwrap()
             .snapshot
             .write_scope
             .is_empty());
-        let _ = rt.close_task_by_actor(&planner_tid, &implicit_key, Some("规划完成"));
+        let _ = rt.close_task_by_actor(&auditor_tid, &implicit_key, Some("审计完成"));
 
         let worker_res = rt
             .handle_kernel_tool(

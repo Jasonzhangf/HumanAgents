@@ -25,7 +25,6 @@ export const PROVIDER_ROLE_SLOT_TABLE = Object.freeze([
   Object.freeze({ key: 'ceo', title: 'CEO 显式总控', builtInEffort: '默认' }),
   Object.freeze({ key: 'explicit', title: '项目显式 Agent', builtInEffort: '默认' }),
   Object.freeze({ key: 'implicit', title: '隐式编排 Agent', builtInEffort: '默认' }),
-  Object.freeze({ key: 'planner', title: 'Planner（框架强制）', builtInEffort: '默认: medium' }),
   Object.freeze({ key: 'worker', title: 'Worker（框架强制）', builtInEffort: '默认: high' }),
   Object.freeze({ key: 'task_review', title: 'Task Review（任务审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium' }),
   Object.freeze({ key: 'memory_review', title: 'Memory Review（记忆审查）', builtInEffort: '默认: medium' }),

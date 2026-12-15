@@ -94,12 +94,6 @@ pub const SUBAGENT_ROLE_DISPATCH_TABLE: &[SubagentRoleDispatchRow] = &[
         allows_write_scope: false,
     },
     SubagentRoleDispatchRow {
-        role: SubagentRole::Planner,
-        default_task_kind: Some(TaskKind::Search),
-        provider_role_key: "planner",
-        allows_write_scope: false,
-    },
-    SubagentRoleDispatchRow {
         role: SubagentRole::Auditor,
         default_task_kind: Some(TaskKind::Search),
         provider_role_key: "auditor",
@@ -1817,13 +1811,12 @@ pub fn parse_swarm_spawn_role_strict(
     match trimmed.to_ascii_lowercase().as_str() {
         "lead" => Ok(Some(RequestedSwarmRole::Lead)),
         "worker" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Worker))),
-        "planner" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Planner))),
         "reviewer" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Reviewer))),
         "auditor" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Auditor))),
         other => Err(format_agent_error(
             AgentErrorCode::InvalidInput,
             &format!(
-                "派发准入拒绝：非法或已废止的 Swarm 角色 `{other}`（仅允许 `lead` / `worker` / `planner` / `reviewer` / `auditor`，禁止同义词静默回退）。"
+                "派发准入拒绝：非法或已废止的 Swarm 角色 `{other}`（仅允许 `lead` / `worker` / `reviewer` / `auditor`，禁止同义词静默回退）。"
             ),
         )),
     }
@@ -1843,7 +1836,7 @@ pub enum SwarmTopologyRoute {
         project_id: String,
         implicit_leader_key: String,
     },
-    /// Internal Swarm fan-out: `Implicit` Swarm Leader spawns leaf `Planner` / `Worker` / `Reviewer` / `Auditor`
+    /// Internal Swarm fan-out: `Implicit` Swarm Leader spawns leaf `Worker` / `Reviewer` / `Auditor`
     /// subtasks (0 subtickets minted, inheriting parent's business archive).
     SameProjectSpawnSubagent {
         project_id: String,
@@ -1877,7 +1870,6 @@ pub fn evaluate_swarm_role_and_target_admission(
     if matches!(
         caller_profile,
         RoleProfileId::Worker
-            | RoleProfileId::Planner
             | RoleProfileId::Reviewer
             | RoleProfileId::AuditorRole
             | RoleProfileId::AuditorSubagent
@@ -1888,7 +1880,7 @@ pub fn evaluate_swarm_role_and_target_admission(
     ) {
         return Err(format_agent_error(
             AgentErrorCode::RoleToolNotAllowed,
-            "叶子执行者边界红线：worker / planner / reviewer / auditor / memory / patrol 严禁调用 swarm.spawn / task.create 继续向下派生任务。请直接完成本职工作并通过 turn.end 交回上级。",
+            "叶子执行者边界红线：worker / reviewer / auditor / memory / patrol 严禁调用 swarm.spawn / task.create 继续向下派生任务。请直接完成本职工作并通过 turn.end 交回上级。",
         ));
     }
 
@@ -1951,7 +1943,7 @@ pub fn evaluate_swarm_role_and_target_admission(
         if matches!(requested_role, Some(RequestedSwarmRole::Subagent(_))) {
             return Err(format_agent_error(
                 AgentErrorCode::CrossProjectAccessDenied,
-                "跨项目封装红线：跨项目委托只能交由目标项目 Explicit 接单分诊，禁止跨项目直接指定内部 worker / planner / reviewer / auditor 子角色。",
+                "跨项目封装红线：跨项目委托只能交由目标项目 Explicit 接单分诊，禁止跨项目直接指定内部 worker / reviewer / auditor 子角色。",
             ));
         }
         return Ok(SwarmTopologyRoute::CrossProjectToTargetExplicit {
@@ -1972,7 +1964,7 @@ pub fn evaluate_swarm_role_and_target_admission(
                 return Err(format_agent_error(
                     AgentErrorCode::RoleToolNotAllowed,
                     &format!(
-                        "唯一执行负责人红线：Explicit / CEO 只负责意图分类与执行移交，严禁直接编排 `{sub:?}` 子任务；请省略 role（或传 role=\"lead\"）将工程任务整体移交给本项目唯一 Swarm Leader（{}），由 Implicit 按需编排 Planner / Worker / Reviewer。",
+                        "唯一执行负责人红线：Explicit / CEO 只负责意图分类与执行移交，严禁直接编排 `{sub:?}` 子任务；请省略 role（或传 role=\"lead\"）将工程任务整体移交给本项目唯一 Swarm Leader（{}），由 Implicit 自主并发编排 Worker / Reviewer。",
                         default_implicit_agent_for_project(&effective_proj)
                     ),
                 ));
@@ -1998,7 +1990,7 @@ pub fn evaluate_swarm_role_and_target_admission(
             if requested_role == Some(RequestedSwarmRole::Lead) {
                 return Err(format_agent_error(
                     AgentErrorCode::InvalidInput,
-                    "Swarm 拓扑深度限制：Implicit 已是当前工程任务唯一 Swarm Leader，严禁嵌套派生下级 `lead`（禁止 Lead -> Lead 套娃）；请直接派生 `worker` / `planner` / `reviewer` / `auditor` 子任务。",
+                    "Swarm 拓扑深度限制：Implicit 已是当前工程任务唯一 Swarm Leader，严禁嵌套派生下级 `lead`（禁止 Lead -> Lead 套娃）；请直接派生 `worker` / `reviewer` / `auditor` 子任务。",
                 ));
             }
             if let Some(ref tc) = target_canonical {
@@ -2697,18 +2689,21 @@ mod tests {
         );
         assert!(reviewer_conflict.is_err());
 
-        // Read-only Planner under Coding parent with explicit "feature" -> rejected cleanly as readonly role conflict
-        let planner_feature_err = evaluate_dispatch_kind_admission_with_source(
+        // Legacy/removed role "planner" must fail closed rather than defaulting silently.
+        assert!(parse_swarm_spawn_role_strict(Some("planner")).is_err());
+
+        // Read-only Auditor under Coding parent with explicit "feature" -> rejected cleanly as readonly role conflict
+        let auditor_feature_err = evaluate_dispatch_kind_admission_with_source(
             Some("feature"),
             None,
-            Some(SubagentRole::Planner),
+            Some(SubagentRole::Auditor),
             Some(TaskKind::Coding),
             None,
         )
         .unwrap_err();
-        assert!(planner_feature_err.contains("HA-ERR-GATE-002"));
-        assert!(planner_feature_err.contains("只读子角色"));
-        assert!(planner_feature_err.contains("而非继承自父任务"));
+        assert!(auditor_feature_err.contains("HA-ERR-GATE-002"));
+        assert!(auditor_feature_err.contains("只读子角色"));
+        assert!(auditor_feature_err.contains("而非继承自父任务"));
 
         // Matching explicit kind on Worker ("bug" -> TaskKind::Debug matches parent Debug) -> allowed
         let matching = evaluate_dispatch_kind_admission_with_source(

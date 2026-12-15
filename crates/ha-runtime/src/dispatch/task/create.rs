@@ -41,7 +41,7 @@ fn check_subtask_review_circuit_breaker(
         .map_err(|e| e.to_string())?;
     let subject_to_breaker = matches!(
         sub_role,
-        SubagentRole::Planner | SubagentRole::Worker | SubagentRole::Reviewer
+        SubagentRole::Worker | SubagentRole::Reviewer
     );
     let ticket_issuer = ctx
         .snap
@@ -241,7 +241,6 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
                 if let Some(existing_task) = ctx.rt.get_task(&existing_tid) {
                     let swarm_role_label = match existing_task.snapshot.subagent_role {
                         Some(SubagentRole::Worker) => "worker",
-                        Some(SubagentRole::Planner) => "planner",
                         Some(SubagentRole::Reviewer) => "reviewer",
                         Some(SubagentRole::Auditor) => "auditor",
                         None => "lead",
@@ -1067,7 +1066,6 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<Value, Str
 
         let swarm_role_label = match created_task.snapshot.subagent_role {
             Some(SubagentRole::Worker) => "worker",
-            Some(SubagentRole::Planner) => "planner",
             Some(SubagentRole::Reviewer) => "reviewer",
             Some(SubagentRole::Auditor) => "auditor",
             None => "lead",

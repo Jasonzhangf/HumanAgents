@@ -36,8 +36,8 @@ pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
     },
 ];
 
-/// Maps a task snapshot to its canonical role routing key (`planner`, `task_review`,
-/// `memory_review`, `worker`, `ceo`, `explicit`, `implicit`, `memory`, or `patrol`).
+/// Maps a task snapshot to its canonical role routing key (`task_review`,
+/// `memory_review`, `worker`, `auditor`, `ceo`, `explicit`, `implicit`, `memory`, or `patrol`).
 pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
     if let Some(dp) = snap.dispatch_purpose.as_ref() {
         if let Some(rk) = crate::table_rows::select(DISPATCH_PURPOSE_ROUTING_TABLE, |r| r.purpose_kind == dp.kind)
@@ -48,7 +48,6 @@ pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
     }
     if let Some(sub) = snap.subagent_role {
         return match sub {
-            SubagentRole::Planner => "planner",
             SubagentRole::Reviewer => "task_review",
             SubagentRole::Worker => "worker",
             SubagentRole::Auditor => "auditor",
@@ -166,11 +165,11 @@ pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
 }
 
 /// Built-in default thinking effort per role when neither role config nor provider config specifies one:
-/// - Planner and all review/audit roles (`planner`, `reviewer`, `task_review`, `memory_review`, `auditor`) default to `"medium"`.
+/// - All review/audit roles (`reviewer`, `task_review`, `memory_review`, `auditor`) default to `"medium"`.
 /// - Coding (`worker`) defaults to `"high"` (capped at high by default; user can override in config).
 pub fn default_thinking_effort_for_role(role_key: &str) -> Option<&'static str> {
     match role_key {
-        "planner" | "reviewer" | "task_review" | "memory_review" | "auditor" => Some("medium"),
+        "reviewer" | "task_review" | "memory_review" | "auditor" => Some("medium"),
         "worker" => Some("high"),
         _ => None,
     }
@@ -268,9 +267,9 @@ mod tests {
         let mut agy_entry = make_entry("agy-native", "agy", Some("gemini-4-neon-medium"), &["gemini-4-neon-medium"]);
         agy_entry.effort = Some("high".into());
 
-        // Built-in role defaults: planner/reviewer/task_review/memory_review/auditor -> medium, worker -> high.
+        // Built-in role defaults: reviewer/task_review/memory_review/auditor -> medium, worker -> high.
         assert_eq!(
-            resolve_effective_thinking_effort("planner", None, &codex_entry).as_deref(),
+            resolve_effective_thinking_effort("auditor", None, &codex_entry).as_deref(),
             Some("medium")
         );
         assert_eq!(

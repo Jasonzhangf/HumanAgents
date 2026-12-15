@@ -302,7 +302,7 @@ impl KernelRuntime {
 
         let mut role_chains: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut role_tiers: BTreeMap<String, ProviderPoolHealthTier> = BTreeMap::new();
-        for role in ["ceo", "explicit", "implicit", "planner", "worker", "reviewer", "auditor", "memory"] {
+        for role in ["ceo", "explicit", "implicit", "worker", "reviewer", "auditor", "memory"] {
             let chain = resolve_ordered_fallback_chain(
                 role,
                 &[],

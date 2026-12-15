@@ -181,7 +181,6 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         RoleSurfaceMask::PATROL.0
             | RoleSurfaceMask::IMPLICIT.0
             | RoleSurfaceMask::MEMORY.0
-            | RoleSurfaceMask::SUB_PLANNER.0
             | RoleSurfaceMask::SUB_REVIEWER.0
             | RoleSurfaceMask::SUB_AUDITOR.0
             | RoleSurfaceMask::SUB_WORKER.0,
@@ -215,7 +214,6 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         ("TOOLS_IMPLICIT", "MODEL_TOOLS_IMPLICIT", RoleSurfaceMask::IMPLICIT),
         ("TOOLS_MEMORY", "MODEL_TOOLS_MEMORY", RoleSurfaceMask::MEMORY),
         ("TOOLS_AUDITOR", "MODEL_TOOLS_AUDITOR", RoleSurfaceMask::AUDITOR),
-        ("TOOLS_SUB_PLANNER", "MODEL_TOOLS_SUB_PLANNER", RoleSurfaceMask::SUB_PLANNER),
         ("TOOLS_SUB_REVIEWER", "MODEL_TOOLS_SUB_REVIEWER", RoleSurfaceMask::SUB_REVIEWER),
         ("TOOLS_SUB_AUDITOR", "MODEL_TOOLS_SUB_AUDITOR", RoleSurfaceMask::SUB_AUDITOR),
         ("TOOLS_SUB_WORKER", "MODEL_TOOLS_SUB_WORKER", RoleSurfaceMask::SUB_WORKER),

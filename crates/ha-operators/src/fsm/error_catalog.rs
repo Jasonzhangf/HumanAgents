@@ -74,7 +74,7 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         category: AgentErrorCategory::WriteScope,
         title: "只读角色写域拒绝",
         why: "当前任务的执行 holder 角色在 SWARM_ROLE_POLICY_TABLE 中为只读或非代码写域角色，不允许携带代码 writeScope",
-        next_step: "只读角色（Planner / Reviewer / Auditor / Memory）请保持 writeScope 为空；需要改代码请派发 Worker / Implicit / Explicit / CEO 等可写角色",
+        next_step: "只读角色（Reviewer / Auditor / Memory）请保持 writeScope 为空；需要改代码请派发 Worker / Implicit / Explicit / CEO 等可写角色",
     },
     AgentErrorSpec {
         code: AgentErrorCode::SandboxBulkDeleteDenied,

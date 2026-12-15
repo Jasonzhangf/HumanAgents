@@ -289,7 +289,6 @@ impl KernelRuntime {
                 "信息补充 / 确认"
             };
             let role_label = match s.subagent_role {
-                Some(ha_types::SubagentRole::Planner) => Some("Planner（规划）"),
                 Some(ha_types::SubagentRole::Worker) => Some("Worker（执行）"),
                 Some(ha_types::SubagentRole::Reviewer) => Some("Reviewer（审查）"),
                 Some(ha_types::SubagentRole::Auditor) => Some("Auditor（深度审计）"),

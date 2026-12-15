@@ -83,7 +83,6 @@ fn role_tag_for_member(t: &TaskSnapshot, root_task_id: &str) -> &'static str {
         match t.subagent_role {
             Some(SubagentRole::Worker) => "worker",
             Some(SubagentRole::Reviewer) => "reviewer",
-            Some(SubagentRole::Planner) => "planner",
             Some(SubagentRole::Auditor) => "auditor",
             None => "lead",
         }

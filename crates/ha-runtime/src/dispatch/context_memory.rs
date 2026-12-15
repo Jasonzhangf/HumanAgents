@@ -260,7 +260,6 @@ fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
     match snap.subagent_role {
         Some(ha_types::SubagentRole::Worker) => "worker",
         Some(ha_types::SubagentRole::Reviewer) => "reviewer",
-        Some(ha_types::SubagentRole::Planner) => "planner",
         Some(ha_types::SubagentRole::Auditor) => "auditor",
         None => {
             let r = snap

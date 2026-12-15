@@ -136,7 +136,6 @@ mod tests {
             );
         }
         for sub in [
-            SubagentRole::Planner,
             SubagentRole::Reviewer,
             SubagentRole::Auditor,
             SubagentRole::Worker,
@@ -211,7 +210,6 @@ mod tests {
             );
         }
         for sub in [
-            SubagentRole::Planner,
             SubagentRole::Reviewer,
             SubagentRole::Auditor,
             SubagentRole::Worker,
@@ -231,7 +229,6 @@ mod tests {
             crate::op_contract_table::RoleSurfaceMask::IMPLICIT,
             crate::op_contract_table::RoleSurfaceMask::MEMORY,
             crate::op_contract_table::RoleSurfaceMask::AUDITOR,
-            crate::op_contract_table::RoleSurfaceMask::SUB_PLANNER,
             crate::op_contract_table::RoleSurfaceMask::SUB_REVIEWER,
             crate::op_contract_table::RoleSurfaceMask::SUB_AUDITOR,
             crate::op_contract_table::RoleSurfaceMask::SUB_WORKER,
@@ -249,19 +246,6 @@ mod tests {
 
     #[test]
     fn subagent_prompts_are_dedicated_and_enforce_plan_execute_review_loop() {
-        let planner = planner_system_prompt();
-        assert!(planner.contains("mechanical") && planner.contains("writeScope"));
-        assert!(
-            planner.contains("FSM Operator")
-                && planner.contains("enabled_operations")
-                && planner.contains("Behavior Operators")
-                && planner.contains("4-Layer Binary Localization")
-                && planner.contains("blackbox")
-                && planner.contains("严禁防御性编程")
-                && planner.contains("满足最小必要性")
-                && planner.contains("查表方式做状态机与算子引擎"),
-            "planner prompt must enforce FSM/Behavior Operator decomposition, zero defensive programming, minimum necessity, and table-driven engines"
-        );
         let worker = worker_system_prompt();
         assert!(worker.contains("Strict Mechanical Execution") && !worker.contains("Swarm Scheduler"));
         assert!(
@@ -340,7 +324,7 @@ mod tests {
         let implicit = role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
         let shared_prefix = "You are HumanAgent, an autonomous always-on agent running on the native Rust runtime.";
         assert!(ceo.starts_with(&explicit[..explicit.find("## Role:").unwrap()]));
-        assert!(implicit.contains(shared_prefix) && planner.contains(shared_prefix));
+        assert!(implicit.contains(shared_prefix) && worker.contains(shared_prefix));
 
         // Role-specific skill variants resolve cleanly from SKILL_ROLE_VARIANT_TABLE.
         assert!(builtin_skill_for_role("internal-collaboration-ticket", ha_types::ConsoleAgentRole::Explicit).contains("Explicit / CEO 角色版"));

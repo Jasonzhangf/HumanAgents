@@ -338,7 +338,7 @@ assert.equal(SSE_WINDOW_EVENT_TABLE['providers.updated'], 'ha:providers-updated'
 assert.equal(SSE_WINDOW_EVENT_TABLE['daemon.update_ready'], 'ha:daemon-update-ready');
 
 assert.equal(Object.keys(PROVIDER_KIND_TABLE).length, 3);
-assert.equal(PROVIDER_ROLE_SLOT_TABLE.length, 9);
+assert.equal(PROVIDER_ROLE_SLOT_TABLE.length, 8);
 assert.equal(
   makeEmptyProviderDraft('codex-oauth').firstResponseTimeoutMs,
   undefined,

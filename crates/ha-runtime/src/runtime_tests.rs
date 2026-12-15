@@ -1656,7 +1656,7 @@
             .unwrap();
         let pid = parent.snapshot.task_id.clone();
 
-        // 1) Parent Implicit task dispatches a Planner first (satisfying Planner -> Worker contract),
+        // 1) Parent Implicit task dispatches a read-only Reader Worker first,
         //    then an explicit Reviewer (`subagentRole="reviewer"`) and a write-scoped Worker.
         let plan_res = rt
             .handle_kernel_tool(
@@ -1664,12 +1664,12 @@
                 &parent.snapshot,
                 "global:implicit",
                 &ha_types::ToolCall {
-                    call_id: "c-plan-first".into(),
+                    call_id: "c-reader-first".into(),
                     name: "task.create".into(),
                     arguments: mk_args(json!({
-                        "title": "制定核心算子修复计划",
-                        "directive": "产出执行合同",
-                        "subagentRole": "planner",
+                        "title": "只读调研核心算子",
+                        "directive": "只读收集证据并返回 investigated_only",
+                        "subagentRole": "worker",
                         "writeScope": [],
                     })),
                 },
@@ -1677,12 +1677,12 @@
             )
             .await
             .unwrap();
-        assert!(plan_res.ok, "planner dispatch must succeed: {}", plan_res.output);
+        assert!(plan_res.ok, "reader worker dispatch must succeed: {}", plan_res.output);
         let plan_tid = serde_json::from_str::<Value>(&plan_res.output).unwrap()["taskId"]
             .as_str()
             .unwrap()
             .to_string();
-        let _ = rt.close_task_by_actor(&plan_tid, "global:implicit", Some("计划合同已完成"));
+        let _ = rt.close_task_by_actor(&plan_tid, "global:implicit", Some("调研已完成"));
 
         let rev_res = rt
             .handle_kernel_tool(
@@ -2340,14 +2340,14 @@
         let sub_task = rt
             .create_task(
                 TaskCreateInput {
-                    title: "Planner 子任务".into(),
+                    title: "Worker 子任务".into(),
                     directive: "调研根因".into(),
                     project_id: Some(proj_id.clone()),
                     parent_task_id: Some(imp_task.snapshot.task_id.clone()),
                     creator_id: Some(implicit_key.clone()),
                     initial_owner: Some(implicit_key.clone()),
                     agent_key: Some(implicit_key.clone()),
-                    subagent_role: Some(ha_types::SubagentRole::Planner),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
                     ..Default::default()
                 },
                 false,
@@ -2365,7 +2365,7 @@
             "k1",
             "gpt-6.2-sol",
             "provider.502",
-            "Planner Provider 失败",
+            "Worker Provider 失败",
             &[],
             &tried,
             None,
@@ -2953,7 +2953,7 @@
                     arguments: serde_json::from_value(serde_json::json!({
                         "title": "L3 过深嵌套",
                         "directive": "继续拆",
-                        "subagentRole": "planner"
+                        "subagentRole": "worker"
                     })).unwrap(),
                 },
                 &[],
@@ -3039,16 +3039,16 @@
                     call_id: "tc-spin-3-ok".into(),
                     name: "task.create".into(),
                     arguments: serde_json::from_value(serde_json::json!({
-                        "title": "第3轮重规划（未达10轮熔断）",
-                        "directive": "继续整改重规划",
-                        "subagentRole": "planner"
+                        "title": "第3轮整改（未达10轮熔断）",
+                        "directive": "继续整改修复",
+                        "subagentRole": "worker"
                     })).unwrap(),
                 },
                 &[],
             )
             .await
             .unwrap();
-        assert!(round3_allowed.ok, "2 rejections must NOT block 3rd planner spawn: {}", round3_allowed.output);
+        assert!(round3_allowed.ok, "2 rejections must NOT block 3rd worker spawn: {}", round3_allowed.output);
 
         let mut rejected_snap = two_rej_snap;
         for idx in 3..=ha_types::MAX_REVIEW_REJECT_ROUNDS {
@@ -3063,9 +3063,9 @@
                     call_id: "tc-spin-11".into(),
                     name: "task.create".into(),
                     arguments: serde_json::from_value(serde_json::json!({
-                        "title": "第11轮自旋规划",
-                        "directive": "继续重规划",
-                        "subagentRole": "planner"
+                        "title": "第11轮自旋修复",
+                        "directive": "继续返工",
+                        "subagentRole": "worker"
                     })).unwrap(),
                 },
                 &[],

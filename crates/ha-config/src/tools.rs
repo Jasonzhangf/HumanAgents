@@ -17,7 +17,6 @@ pub fn authorized_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static str
         RoleSurfaceMask::IMPLICIT => TOOLS_IMPLICIT,
         RoleSurfaceMask::MEMORY => TOOLS_MEMORY,
         RoleSurfaceMask::AUDITOR => TOOLS_AUDITOR,
-        RoleSurfaceMask::SUB_PLANNER => TOOLS_SUB_PLANNER,
         RoleSurfaceMask::SUB_REVIEWER => TOOLS_SUB_REVIEWER,
         RoleSurfaceMask::SUB_AUDITOR => TOOLS_SUB_AUDITOR,
         RoleSurfaceMask::SUB_WORKER => TOOLS_SUB_WORKER,
@@ -35,7 +34,6 @@ pub fn model_exposed_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static 
         RoleSurfaceMask::IMPLICIT => MODEL_TOOLS_IMPLICIT,
         RoleSurfaceMask::MEMORY => MODEL_TOOLS_MEMORY,
         RoleSurfaceMask::AUDITOR => MODEL_TOOLS_AUDITOR,
-        RoleSurfaceMask::SUB_PLANNER => MODEL_TOOLS_SUB_PLANNER,
         RoleSurfaceMask::SUB_REVIEWER => MODEL_TOOLS_SUB_REVIEWER,
         RoleSurfaceMask::SUB_AUDITOR => MODEL_TOOLS_SUB_AUDITOR,
         RoleSurfaceMask::SUB_WORKER => MODEL_TOOLS_SUB_WORKER,
@@ -58,7 +56,6 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
 
 pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static str]> {
     Some(match role {
-        SubagentRole::Planner => TOOLS_SUB_PLANNER,
         SubagentRole::Reviewer => TOOLS_SUB_REVIEWER,
         SubagentRole::Auditor => TOOLS_SUB_AUDITOR,
         SubagentRole::Worker => TOOLS_SUB_WORKER,

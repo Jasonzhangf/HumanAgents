@@ -1341,7 +1341,6 @@ mod tests {
         for (agent_key, sub_role) in [
             ("proj-a:memory", None),
             ("proj-a:auditor", None),
-            ("proj-a:implicit", Some(SubagentRole::Planner)),
             ("proj-a:implicit", Some(SubagentRole::Reviewer)),
             ("proj-a:implicit", Some(SubagentRole::Auditor)),
         ] {

@@ -75,10 +75,6 @@ pub struct SubagentWorkRoleRow {
 // @table:protocols object=SubagentWorkRole module=stats
 pub const SUBAGENT_WORK_ROLE_TABLE: &[SubagentWorkRoleRow] = &[
     SubagentWorkRoleRow {
-        subagent_role: SubagentRole::Planner,
-        work_role: "planner",
-    },
-    SubagentWorkRoleRow {
         subagent_role: SubagentRole::Worker,
         work_role: "worker",
     },
@@ -133,7 +129,7 @@ pub struct UsageLedgerRecord {
     pub agent_key: String,
     /// `"ceo"` | `"explicit"` | `"implicit"` | `"subagent"` | `"memory"`
     pub agent_category: String,
-    /// `"planner"` | `"worker"` | `"reviewer"` | `"orchestration"` | `"interaction"` | `"memory"`
+    /// `"worker"` | `"reviewer"` | `"auditor"` | `"orchestration"` | `"interaction"` | `"memory"`
     pub work_role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
@@ -422,7 +418,6 @@ pub const AGENT_CATEGORY_LABEL_TABLE: &[(&str, &str)] = &[
 
 // @table:protocols object=WorkRoleLabel module=stats protocol=work_role dir=label
 pub const WORK_ROLE_LABEL_TABLE: &[(&str, &str)] = &[
-    ("planner", "Planner（规划）"),
     ("worker", "Worker（执行）"),
     ("task_review", "Task Review（任务审查）"),
     ("memory_review", "Memory Review（记忆审查）"),
@@ -1939,8 +1934,8 @@ mod tests {
             ("memory", "worker")
         );
         assert_eq!(
-            classify_usage_role(ConsoleAgentRole::Implicit, Some(SubagentRole::Planner), true),
-            ("subagent", "planner")
+            classify_usage_role(ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer), true),
+            ("subagent", "reviewer")
         );
         assert_eq!(
             classify_usage_role(ConsoleAgentRole::Explicit, None, true),

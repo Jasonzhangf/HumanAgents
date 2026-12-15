@@ -43,10 +43,13 @@ fn compiled_roles_route_execution_through_leader_and_workers_with_independent_re
     assert!(scheduling.contains("并行读取同一文件"));
     assert!(scheduling.contains("全链路并发协议"));
     assert!(scheduling.contains("预先在创建时写好 `dependsOn`"));
+    assert!(scheduling.contains("严禁在调研未完成前投机预入队实施 Worker"));
     assert!(implicit.contains("Default to parallel fan-out"));
     assert!(implicit.contains("pre-wire"));
-    let planner = ha_config::planner_system_prompt();
-    assert!(planner.contains("Wave-Parallel DAG Blueprint"));
+    assert!(implicit.contains("NEVER pre-queue implementation Author Workers behind an unfinished Reader investigation"));
+    assert!(implicit.contains("serial single-pipe funnel"));
+    assert!(explicit.contains("never prescribe an internal serial execution pipeline"));
+    assert!(ha_config::compiled_role_prompt("planner").is_none());
     let ws_skill = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.agents/skills/concurrent-dag-scheduling/SKILL.md"),
@@ -61,6 +64,11 @@ fn compiled_roles_route_execution_through_leader_and_workers_with_independent_re
     let spawn = ha_config::lookup_op_contract("swarm.spawn").unwrap();
     let schema = ha_config::compile_param_schema(spawn.params);
     let props = &schema["properties"];
+    let role_enum = props["role"]["enum"].as_array().unwrap();
+    assert!(
+        !role_enum.iter().any(|v| v.as_str() == Some("planner")),
+        "swarm.spawn role enum must exclude removed `planner` role"
+    );
     assert!(props["taskKind"]["description"].as_str().unwrap().contains("archive IDs only"));
     assert!(props["forkFromTaskId"]["description"].as_str().unwrap().contains("source reference only"));
     assert!(props["dependsOn"]["description"].as_str().unwrap().contains("required to start"));
@@ -108,7 +116,7 @@ fn compiled_roles_route_execution_through_leader_and_workers_with_independent_re
 fn inbox_detail_tools_are_visible_only_on_their_authorized_surfaces() {
     use ha_config::{model_exposed_tools_for_mask, RoleSurfaceMask as R};
     for mask in [R::CEO, R::EXPLICIT, R::IMPLICIT, R::PATROL, R::MEMORY, R::AUDITOR,
-                 R::SUB_WORKER, R::SUB_REVIEWER, R::SUB_PLANNER, R::SUB_AUDITOR,
+                 R::SUB_WORKER, R::SUB_REVIEWER, R::SUB_AUDITOR,
                  R::DESIGN_AUTHOR, R::DESIGN_READONLY] {
         let available = model_exposed_tools_for_mask(mask);
         assert_eq!(available.contains(&"comm.inbox"), R::CONSOLE_ALL.contains(mask));

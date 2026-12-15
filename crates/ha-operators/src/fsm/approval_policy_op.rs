@@ -17,7 +17,6 @@ pub enum RoleProfileId {
     Explicit,
     Implicit,
     Worker,
-    Planner,
     Reviewer,
     AuditorRole,
     AuditorSubagent,
@@ -479,35 +478,6 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             rationale: "并行实施 Worker：在绑定的工程工作树内执行，writeScope 仅表达分工；完成后经 turn.end 自动唤醒父级",
         },
         dispatch: leaf_no_dispatch(RoleProfileId::Worker, true),
-        visibility: vis_isolated(ConsoleAgentRole::Implicit),
-        approval_routes: ROUTES_IMPLICIT,
-    },
-    SwarmRolePolicyRow {
-        id: "planner",
-        profile: RoleProfileId::Planner,
-        scope: RoleScopeAndToolRule {
-            profile: RoleProfileId::Planner,
-            base_role: ConsoleAgentRole::Implicit,
-            subagent_role: Some(SubagentRole::Planner),
-            execution_scope: ExecutionScopeKind::ReadOnly,
-            external_inbound_allowed: false,
-            write_scope_extends_sandbox: false,
-            can_ask_user: false,
-            can_approve_internal: false,
-            can_approve_human: false,
-            can_force_reopen_or_resume: false,
-            can_emit_user_chat: false,
-            can_use_human_takeover_or_vault: false,
-            can_manage_global_workspace: false,
-            self_closes_on_turn_end: false,
-            requires_review_receipt_on_turn_end: false,
-            is_control_plane_slot: false,
-            allows_concurrent_runtime: true,
-            close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
-            tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
-            rationale: "规划子 Agent：只读探索与方案拆解，无写工具",
-        },
-        dispatch: leaf_no_dispatch(RoleProfileId::Planner, true),
         visibility: vis_isolated(ConsoleAgentRole::Implicit),
         approval_routes: ROUTES_IMPLICIT,
     },
@@ -1183,7 +1153,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swarm_role_policy_table_covers_all_12_profiles_without_duplicates() {
+    fn swarm_role_policy_table_covers_all_11_profiles_without_duplicates() {
         let mut seen = Vec::new();
         for row in SWARM_ROLE_POLICY_TABLE {
             assert!(!seen.contains(&row.profile), "duplicate profile {:?}", row.profile);
@@ -1193,7 +1163,7 @@ mod tests {
             assert!(!row.scope.requires_review_receipt_on_turn_end);
             seen.push(row.profile);
         }
-        assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 12);
+        assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 11);
         assert_eq!(projected_approval_authority_rules().len(), 36);
     }
 
@@ -1273,7 +1243,7 @@ mod tests {
         ));
         assert!(!should_extend_sandbox_with_write_scope(
             ConsoleAgentRole::Implicit,
-            Some(SubagentRole::Planner),
+            Some(SubagentRole::Reviewer),
             false
         ));
         assert!(is_external_inbound_role_allowed(ConsoleAgentRole::Ceo));
@@ -1284,7 +1254,7 @@ mod tests {
         assert!(md.contains("SWARM_ROLE_POLICY_TABLE"));
         assert!(md.contains("APPROVAL_RESOLUTION_TABLE"));
         let js = export_approval_authority_matrix_json();
-        assert_eq!(js["swarmRolePolicies"].as_array().unwrap().len(), 12);
+        assert_eq!(js["swarmRolePolicies"].as_array().unwrap().len(), 11);
         assert_eq!(js["authorityRules"].as_array().unwrap().len(), 36);
     }
 }

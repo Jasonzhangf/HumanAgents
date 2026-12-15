@@ -24,7 +24,6 @@ use provider_pool::{hydrate_providers, load_provider_sections};
 
 pub const SUBAGENT_ROLE_KEYS: &[&str] = &[
     "worker",
-    "planner",
     "reviewer",
     "task_review",
     "memory_review",

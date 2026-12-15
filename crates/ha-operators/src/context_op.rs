@@ -1001,10 +1001,10 @@ mod tests {
         let k_exp_1 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn", None);
         let k_exp_2 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn", None);
         let k_imp = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Implicit, None, "turn", None);
-        let k_plan = build_prompt_cache_key(
+        let k_aud = build_prompt_cache_key(
             Some("proj-a"),
             ConsoleAgentRole::Implicit,
-            Some(SubagentRole::Planner),
+            Some(SubagentRole::Auditor),
             "turn",
             None,
         );
@@ -1043,7 +1043,7 @@ mod tests {
         assert_eq!(k_exp_1, k_exp_2);
         assert_eq!(k_exp_1, "ha-proj-proj-a-explicit");
         assert_eq!(k_imp, "ha-proj-proj-a-implicit");
-        assert_eq!(k_plan, "ha-proj-proj-a-planner");
+        assert_eq!(k_aud, "ha-proj-proj-a-auditor");
         assert_eq!(k_rev, "ha-proj-proj-a-reviewer");
         assert_eq!(k_intake, "ha-proj-proj-a-intake-explicit");
         assert_eq!(k_global, format!("ha-proj-{}-ceo", ha_types::DEFAULT_GLOBAL_PROJECT_ID));
@@ -1052,8 +1052,8 @@ mod tests {
         assert_eq!(k_task_w2, "ha-task-task-22222222-worker");
         assert_ne!(k_task_w1_a, k_task_w2, "concurrent tasks in same project must not thrash each other's KV cache");
         assert_ne!(k_exp_1, k_imp);
-        assert_ne!(k_imp, k_plan);
-        assert_ne!(k_plan, k_rev);
+        assert_ne!(k_imp, k_aud);
+        assert_ne!(k_aud, k_rev);
         assert_ne!(k_exp_1, k_intake);
     }
 

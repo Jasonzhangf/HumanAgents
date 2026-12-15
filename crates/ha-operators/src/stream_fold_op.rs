@@ -179,7 +179,6 @@ pub fn build_agy_turn_args(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgyPromptTemplateKind {
     HumanAgentFullSystem,
-    NativePlanner,
     NativeReviewer,
     NativeAuditor,
     NativeWorker,
@@ -202,12 +201,6 @@ pub const AGY_PROMPT_TEMPLATE_TABLE: &[AgyPromptTemplateRule] = &[
         subagent_role: None,
         is_readonly_role: None,
         template: AgyPromptTemplateKind::HumanAgentFullSystem,
-    },
-    AgyPromptTemplateRule {
-        is_native_mode: Some(true),
-        subagent_role: Some(Some(SubagentRole::Planner)),
-        is_readonly_role: None,
-        template: AgyPromptTemplateKind::NativePlanner,
     },
     AgyPromptTemplateRule {
         is_native_mode: Some(true),
@@ -268,9 +261,6 @@ pub fn build_agy_prompt_payload(
     match agy_prompt_template(prompt_mode, subagent_role, is_readonly_role) {
         AgyPromptTemplateKind::HumanAgentFullSystem => format!(
             "[HumanAgent 角色系统提示词与执行合同]\n{system_prompt}\n\n[HumanAgent 压缩上下文与任务指令]\n{user_context_prompt}\n\n[交付要求]\n请严格遵守上述角色边界与写域约束，完成后输出清晰的 Markdown 总结（包含：目标、过程、结果、下一步建议）。"
-        ),
-        AgyPromptTemplateKind::NativePlanner => format!(
-            "[HumanAgent Planner 角色交付合同]\n你正在作为 HumanAgent 的只读规划子代理（Planner）处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 严格只读：仅阅读源码、配置与文档，严禁修改文件或执行命令。\n- 单轮直出：不要反问用户，直接输出可执行的结构化 Markdown 方案（包含：目标与范围、改动文件与写域划分、执行步骤、验收标准与风险）。\n\n任务目标与上下文：\n{user_context_prompt}"
         ),
         AgyPromptTemplateKind::NativeReviewer => format!(
             "[HumanAgent Reviewer 角色交付合同]\n你正在作为 HumanAgent 的独立只读审查子代理（Reviewer）处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 严格只读：仅阅读代码与变更证据，严禁修改文件或执行命令。\n- 单轮直出：不要反问用户，直接给出明确的 Markdown 审查结论（包含：结论[通过/驳回]、逐项问题与源码位置、缺失验收与修复建议）。\n\n审查目标与上下文：\n{user_context_prompt}"
@@ -691,7 +681,6 @@ mod tests {
         for native in [false, true] {
             for sr in [
                 None,
-                Some(SubagentRole::Planner),
                 Some(SubagentRole::Reviewer),
                 Some(SubagentRole::Auditor),
                 Some(SubagentRole::Worker),

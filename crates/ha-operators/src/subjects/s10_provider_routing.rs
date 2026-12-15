@@ -1083,24 +1083,24 @@ mod tests {
 
         let agy = mk_candidate("agy-native", "agy", Some("gemini-4-neon-medium"), &[]);
 
-        // Subagent planner forces role_provider (`codex-oauth`) ahead of ad-hoc snap provider (`rcc-anthropic`).
-        let planner_snap = mk_task(Some(SubagentRole::Planner), Some("rcc-anthropic"));
-        let planner_ctx = ProviderRoutingContext {
+        // Subagent reviewer (`task_review`) forces role_provider (`codex-oauth`) ahead of ad-hoc snap provider (`rcc-anthropic`).
+        let review_snap = mk_task(Some(SubagentRole::Reviewer), Some("rcc-anthropic"));
+        let review_ctx = ProviderRoutingContext {
             role_defaults: vec![RoleRoutingSpec {
-                role_key: "planner".into(),
+                role_key: "task_review".into(),
                 provider: Some("codex-oauth".into()),
                 model: Some("gpt-6.1-terra".into()),
                 ..Default::default()
             }],
             pool: vec![codex.clone(), anth.clone(), agy.clone()],
-            task_role_key: Some(role_routing_key_for_task(&planner_snap).to_string()),
+            task_role_key: Some(role_routing_key_for_task(&review_snap).to_string()),
             ..Default::default()
         };
         let req = ProviderSelectRequest {
             mode: ProviderSelectMode::TaskTurn,
-            is_subagent: planner_snap.subagent_role.is_some(),
-            task_provider_id: planner_snap.provider_id.clone(),
-            task_model_override: planner_snap.model_override.clone(),
+            is_subagent: review_snap.subagent_role.is_some(),
+            task_provider_id: review_snap.provider_id.clone(),
+            task_model_override: review_snap.model_override.clone(),
             agent_key: None,
             explicit_provider_id: None,
             explicit_model_override: None,
@@ -1112,8 +1112,8 @@ mod tests {
             require_enabled: true,
             require_auth_and_circuit: false,
         };
-        let admitted = s10_provider_select().run(&planner_ctx, req).unwrap();
-        assert_eq!(admitted.role_key, "planner");
+        let admitted = s10_provider_select().run(&review_ctx, req).unwrap();
+        assert_eq!(admitted.role_key, "task_review");
         assert_eq!(admitted.selected_provider_id, "codex-oauth");
         assert_eq!(admitted.transport_mode, ProviderTransportMode::CodexOauth);
         assert_eq!(admitted.wire_protocol, ProviderProtocol::CodexResponses);

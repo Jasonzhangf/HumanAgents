@@ -51,14 +51,13 @@ description: CEO 与显式 Agent 的接单、项目核查与跨项目 Ticket 路
 |---|---|---|---|
 | `CEO` / `Explicit`（显式 Agent） | 按现有工具表 | 编排、询问、验收与交付 | 即使 Turbo 也只负责协调。CEO 路由项目 Explicit，项目 Explicit 向 Implicit 派发实际任务。 |
 | `Implicit`（隐式编排） | 按现有工具表 | 编排与子 Agent 派发 | 主动拆解并通过 `swarm.spawn` 派发 Worker。优先并行派发独立工作。工程交付保留独立 Reviewer。 |
-| `Worker`（执行器） | 可读可写（默认全功能） | 全量读写、Shell、代码检索、网络、远端与浏览器工具（仅隐藏少数流程控制内部工具如 `task.create`/`ticket.create`/`ask.user`） | 承担合同分配的工程执行工作；Implicit 仍负责本项目任务的整体执行决策 |
-| `Planner`（规划器） | 严格只读（设计如此） | 全量只读与 Shell 查证（无 `write_file`/`edit_file`） | 只负责产出机械执行计划；若 Planner 回报「自己只有只读权限」，这是预期设计而非故障——严禁给 Planner 申请写权限或当阻塞上报，写工作必须交由 `Implicit` → `Worker` 执行 |
+| `Worker`（执行器） | 可读可写（默认全功能） | 全量读写、Shell、代码检索、网络、远端与浏览器工具（仅隐藏少数流程控制内部工具如 `task.create`/`ticket.create`/`ask.user`） | 承担合同分配的只读调研（Reader）或工程实现（Author）工作；Implicit 仍负责本项目任务的整体波次规划与执行决策 |
 | `Reviewer` / `Auditor`（审查/审计） | 严格只读（设计如此） | 全量只读查证 + `review.write_report`（仅 Reviewer） | 只做独立审查/审计并落盘报告，严禁改业务代码；发现缺陷打回交 `Worker` 修复 |
 | `Memory`（记忆） | 只读源码 + 记忆提案 | 无工作区路径沙箱拦截 | 负责整理项目/跨项目记忆，不阻断主线交付 |
 
-1. **只有 Planner（以及 Reviewer/Auditor）要求严格只读；Worker 与其他执行角色全部可读可写且工具齐全**（仅隐藏少数控制流程的内部工具）。
-2. **Planner 报「只有只读权限」绝不是阻塞或缺陷**：显式 Agent 与 CEO 必须清楚 Planner 本来就是只读做计划的，所有写工作由 `Worker` 承担；收到此类回报时直接让 `<projectId>:implicit` 按计划派 `Worker` 执行，严禁卡死或向上级/人类申请写权限。
-3. **交付合同说明责任**：向 `<projectId>:implicit` 移交时说明目标、交付、验收与当前证据。由 Implicit 决定是否需要只读规划或独立审查，并安排写入责任。
+1. **只有 `Reviewer` / `Auditor` 要求严格只读；`Worker` 与其他执行角色全部可读可写且工具齐全**（`Worker` 按 brief 承担只读 Reader 或可写 Author 切片，仅隐藏少数控制流程的内部工具）。
+2. **`Reviewer` / `Auditor` 报「只有只读权限」绝不是阻塞或缺陷**：显式 Agent 与 CEO 必须清楚审查/审计角色只读，所有写工作由 `Worker` 承担。
+3. **交付合同说明责任**：向 `<projectId>:implicit` 移交时说明目标、交付、验收与当前证据。由 Implicit 自己完成波次拆解、派发并行 `Worker` 与独立 `Reviewer`，显式 Agent 严禁强制规定内部串行流水线。
 
 ## 5. 按 Scope 边界动态管理权限策略表（`policy.manage`）
 

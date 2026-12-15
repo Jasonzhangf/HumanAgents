@@ -704,7 +704,6 @@ impl AdmittedCloseTurn {
     pub fn subagent_role_label(role: Option<SubagentRole>) -> &'static str {
         match role {
             Some(SubagentRole::Worker) => "worker",
-            Some(SubagentRole::Planner) => "planner",
             Some(SubagentRole::Reviewer) => "reviewer",
             Some(SubagentRole::Auditor) => "auditor",
             None => "lead",

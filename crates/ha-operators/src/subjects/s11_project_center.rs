@@ -247,7 +247,6 @@ pub fn build_dead_upstream_audit_projection(
 pub fn role_label_for_task(snap: &TaskSnapshot) -> &'static str {
     match snap.subagent_role {
         Some(SubagentRole::Worker) => "worker",
-        Some(SubagentRole::Planner) => "planner",
         Some(SubagentRole::Reviewer) => "reviewer",
         Some(SubagentRole::Auditor) => "auditor",
         None => {

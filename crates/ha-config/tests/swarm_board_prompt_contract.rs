@@ -1,7 +1,6 @@
 use ha_config::{
-    compiled_role_prompt, planner_system_prompt, reviewer_system_prompt, role_system_prompt,
-    worker_system_prompt, PROMPT_ITEM_TABLE, PROMPT_ROLE_COMPOSITION_TABLE,
-    PROMPT_TOOL_CATEGORY_TABLE,
+    compiled_role_prompt, reviewer_system_prompt, role_system_prompt, worker_system_prompt,
+    PROMPT_ITEM_TABLE, PROMPT_ROLE_COMPOSITION_TABLE, PROMPT_TOOL_CATEGORY_TABLE,
 };
 use ha_types::ConsoleAgentRole;
 
@@ -11,7 +10,7 @@ fn compiled_prompts_enforce_project_center_and_hybrid_swarm_board_contracts() {
     for clause in [
         "Overview / Board / Members / Graph",
         "<projectId>:implicit",
-        "Never direct-dispatch a same-project `Worker`, `Planner`, or `Reviewer`",
+        "Never direct-dispatch a same-project `Worker`, `Reviewer`, or `Auditor`",
         "<otherProject>:explicit",
         "complete latest verified deliverable",
         "ask.user",
@@ -100,20 +99,6 @@ fn compiled_prompts_enforce_project_center_and_hybrid_swarm_board_contracts() {
         assert!(
             reviewer.contains(clause),
             "Reviewer compiled prompt missing contract clause: {clause}"
-        );
-    }
-
-    let planner = planner_system_prompt();
-    for clause in [
-        "On-Demand Incremental Planning",
-        "non-overlapping `writeScope` slices",
-        "two workers editing the same file",
-        "deliveryOutcome=\"plan_proposed\"",
-        "Release Runtime immediately",
-    ] {
-        assert!(
-            planner.contains(clause),
-            "Planner compiled prompt missing contract clause: {clause}"
         );
     }
 }

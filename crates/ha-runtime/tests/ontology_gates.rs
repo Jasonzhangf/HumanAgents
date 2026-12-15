@@ -2216,11 +2216,12 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         "swarm.spawn(role=\"worker\"",
         "same Git worktree",
         "Keep required independent engineering review",
-        "Use a Planner only when a design or root-cause question needs a separate plan",
-        "Default to parallel fan-out for all independent slices",
-        "genuinely indivisible",
-        "writeScope` to communicate responsibility and likely overlap, not as a file-level permission list",
-        "Keep shared Git index operations with the named integrator",
+        "NEVER pre-queue implementation Author Workers behind an unfinished Reader investigation",
+        "serial single-pipe funnel",
+        "Default to parallel fan-out across every phase",
+        "Use 1 Worker only for single-spot edits",
+        "`writeScope` describes responsibility and possible overlap; it is not a per-file permission list",
+        "with one integrator if shared",
         "deliveryOutcome=\"handed_off\"",
         "deliveryVersion",
         "original session",
@@ -2233,7 +2234,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
 
     for (role, required) in [
         (ha_types::SubagentRole::Worker, "executed_pending_review"),
-        (ha_types::SubagentRole::Planner, "orchestrator decides whether a Planner is useful"),
+        (ha_types::SubagentRole::Auditor, "Independent Read-Only Deep Audit Agent"),
         (ha_types::SubagentRole::Reviewer, "reviewedDeliveryVersion"),
     ] {
         let assembled = ha_runtime::KernelRuntime::assemble_static_prompt_for_role(
@@ -3028,7 +3029,7 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
     assert!(
         imp_prompt.contains("turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\"")
             && imp_prompt.contains("deliveryOutcome=\"verified_delivered\"")
-            && imp_prompt.contains("Do not create a replacement root task"),
+            && imp_prompt.contains("NEVER create a replacement root task"),
         "implicit.md must return task ownership with the actual delivery outcome"
     );
 }
@@ -5887,10 +5888,10 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
     );
 
     // -----------------------------------------------------------------------
-    // 4. Part III.2: Leaf Planner / Worker / Reviewer close or turn.end NEVER settles parent inbound Ticket!
+    // 4. Part III.2: Leaf Worker / Reviewer / Auditor close or turn.end NEVER settles parent inbound Ticket!
     // -----------------------------------------------------------------------
     for role in [
-        ha_types::SubagentRole::Planner,
+        ha_types::SubagentRole::Auditor,
         ha_types::SubagentRole::Worker,
         ha_types::SubagentRole::Reviewer,
     ] {

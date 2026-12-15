@@ -1146,20 +1146,20 @@ exec sleep 60
 
     #[test]
     fn build_agy_prompt_payload_omits_kernel_tool_curl_for_subagents_and_readonly() {
-        let planner = build_agy_prompt_payload(
+        let auditor = build_agy_prompt_payload(
             "native",
-            Some(SubagentRole::Planner),
+            Some(SubagentRole::Auditor),
             true,
             "t1",
             "proj:implicit",
             "/tmp/repo",
             10086,
             "SYS",
-            "Plan feature X",
+            "Audit feature X",
         );
-        assert!(planner.contains("Planner 角色交付合同"));
-        assert!(!planner.contains("/kernel-tool"));
-        assert!(!planner.contains("SYS"));
+        assert!(auditor.contains("Auditor 角色交付合同"));
+        assert!(!auditor.contains("/kernel-tool"));
+        assert!(!auditor.contains("SYS"));
 
         let reviewer = build_agy_prompt_payload(
             "native",

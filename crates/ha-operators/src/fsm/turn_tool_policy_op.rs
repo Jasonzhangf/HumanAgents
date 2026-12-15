@@ -21,7 +21,6 @@ pub enum ToolPolicyProfile {
     DesignReadOnly,
     AuditorSubagent,
     ReviewerSubagent,
-    PlannerSubagent,
     StandardRole,
 }
 
@@ -43,7 +42,6 @@ fn resolve_tool_surface(
         (Role::Memory, Profile::StandardRole, Mask::MEMORY),
         (Role::AuditorRole, Profile::StandardRole, Mask::AUDITOR),
         (Role::Worker, Profile::StandardRole, Mask::SUB_WORKER),
-        (Role::Planner, Profile::PlannerSubagent, Mask::SUB_PLANNER),
         (
             Role::Reviewer,
             Profile::ReviewerSubagent,

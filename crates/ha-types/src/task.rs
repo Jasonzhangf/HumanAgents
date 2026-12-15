@@ -95,8 +95,8 @@ pub struct DispatchPurpose {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentRole {
-    Planner,
     Reviewer,
+    #[serde(alias = "planner")]
     Worker,
     Auditor,
 }
@@ -798,5 +798,11 @@ mod tests {
         assert!(snap.is_internal_ticket_task());
         snap.task_category = TaskCategory::DeepAudit;
         assert!(snap.is_internal_ticket_task());
+    }
+
+    #[test]
+    fn legacy_planner_subagent_role_deserializes_as_worker() {
+        let role: SubagentRole = serde_json::from_str("\"planner\"").expect("legacy alias");
+        assert_eq!(role, SubagentRole::Worker);
     }
 }

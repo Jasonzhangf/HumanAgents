@@ -206,12 +206,6 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         summary: "只读深度审计员四维取证",
     },
     PromptItemDef {
-        id: "role_planner",
-        block: PromptBlock::RoleCore,
-        rel_path: "prompts/items/role_planner.md",
-        summary: "按需只读 Planner：无文件冲突机械蓝图与增量构图建议",
-    },
-    PromptItemDef {
         id: "role_worker",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_worker.md",
@@ -351,23 +345,6 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "role_auditor",
         ],
         routed_skills: &["internal-tools"],
-    },
-    PromptRoleSpec {
-        role_id: "planner",
-        title: "Read-Only Planner",
-        compiled_filename: "planner.md",
-        tool_categories: &[
-            PromptToolCategory::CodeIntelRead,
-            PromptToolCategory::AgentEscalation,
-        ],
-        item_ids: &[
-            "core_identity",
-            "tools_intel_read",
-            "user_relation_isolated",
-            "problem_leaf",
-            "role_planner",
-        ],
-        routed_skills: &["concurrent-dag-scheduling", "internal-tools"],
     },
     PromptRoleSpec {
         role_id: "worker",

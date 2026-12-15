@@ -21,7 +21,6 @@ impl RoleSurfaceMask {
     pub const IMPLICIT: Self = Self(1 << 3);
     pub const MEMORY: Self = Self(1 << 4);
     pub const AUDITOR: Self = Self(1 << 5);
-    pub const SUB_PLANNER: Self = Self(1 << 6);
     pub const SUB_REVIEWER: Self = Self(1 << 7);
     pub const SUB_AUDITOR: Self = Self(1 << 8);
     pub const SUB_WORKER: Self = Self(1 << 9);
@@ -44,7 +43,6 @@ impl RoleSurfaceMask {
     );
     pub const ALL_NON_DESIGN: Self = Self(
         Self::CONSOLE_ALL.0
-            | Self::SUB_PLANNER.0
             | Self::SUB_REVIEWER.0
             | Self::SUB_AUDITOR.0
             | Self::SUB_WORKER.0,
@@ -526,7 +524,7 @@ const DELIVERY_OUTCOMES: &[&str] = &[
     "rejected",
     "handed_off",
 ];
-const SWARM_ROLES: &[&str] = &["", "lead", "worker", "planner", "reviewer", "auditor"];
+const SWARM_ROLES: &[&str] = &["", "lead", "worker", "reviewer", "auditor"];
 const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
     req("title", Str, "Shard task title."),
     req("directive", Str, "Shard-specific objective, files, and acceptance criteria."),
@@ -540,7 +538,7 @@ const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, "Short human-readable task or subagent title."),
     req("directive", Str, "Self-contained objective, constraints, and acceptance criteria."),
-    opt("role", StrEnum(SWARM_ROLES), "Explicit omits role to spawn the Implicit Leader. The Leader assigns 'worker' for execution, 'reviewer' for independent review, 'planner' for read-only planning or 'auditor' for read-only audit."),
+    opt("role", StrEnum(SWARM_ROLES), "Explicit omits role to spawn the Implicit Leader. The Leader assigns 'worker' for read-only Reader or writable Author slices, 'reviewer' for independent review, or 'auditor' for read-only audit."),
     opt("subagentRole", StrEnum(SWARM_ROLES), "Alias for role."),
     opt("taskKind", StrEnum(TASK_KINDS), "Dispatch classification: simple/fast/search/discussion (no archive needed) or bug/debug/feature/dev/work (top-level requires valid open Bug/Feature; internal subtasks inherit archive IDs only)."),
     opt("deliveryMode", StrEnum(DELIVERY_MODES), "Dispatch mode: parallel (default), queue (serialize behind active/afterTaskId), steer (preempt & redirect targetTaskId)."),
@@ -594,7 +592,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 2. Unified Swarm Orchestration Primitives (4 canonical model primitives + aliases)
     kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
-        "Create a managed task or batch parallel subagents (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader fanning out ready `worker` / `planner` / `reviewer` waves in parallel (`shards` or batched calls) and pre-wiring multi-wave `dependsOn` edges with suggested `writeScope` paths for conflict coordination.",
+        "Create a managed task or batch parallel subagents (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader and Coordinator fanning out ready `worker` (Reader/Author) / `reviewer` waves in parallel (`shards` or batched calls) and pre-wiring settled multi-wave `dependsOn` edges with suggested `writeScope` paths for conflict coordination.",
         SWARM_SPAWN_PARAMS),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer or message a running/paused subagent task (`taskId`, `deliveryMode`: 'steer'|'queue') OR deliver a message to another agent (`toAgentKey`, coalescing into single Explicit/CEO runtime when `wake=true`). Alias: comm.send.",

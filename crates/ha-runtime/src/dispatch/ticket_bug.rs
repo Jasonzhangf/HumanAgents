@@ -436,7 +436,7 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
     if ctx.snap.subagent_role.is_some() {
         return Err(ha_operators::fsm::format_agent_error(
             ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
-            "权限契约拒绝：内部叶子子任务（Worker / Planner / Reviewer / Auditor）严禁直接调用 ticket.resolve 或 ticket.reject 推进父级入站 Ticket 进入终态；请通过 turn.end 将执行/审查结果交回父任务，由持有协作承诺的父任务统一验收结案。",
+            "权限契约拒绝：内部叶子子任务（Worker / Reviewer / Auditor）严禁直接调用 ticket.resolve 或 ticket.reject 推进父级入站 Ticket 进入终态；请通过 turn.end 将执行/审查结果交回父任务，由持有协作承诺的父任务统一验收结案。",
         ));
     }
     if tid.is_empty() {

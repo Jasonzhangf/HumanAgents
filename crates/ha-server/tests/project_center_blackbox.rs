@@ -431,7 +431,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
                 creator_id: Some(implicit.clone()),
                 agent_key: Some(implicit.clone()),
                 initial_owner: Some(implicit.clone()),
-                subagent_role: Some(SubagentRole::Planner),
+                subagent_role: Some(SubagentRole::Reviewer),
                 task_kind: Some(TaskKind::Search),
                 depends_on: vec![failed_upstream.task_id.clone()],
                 ..Default::default()

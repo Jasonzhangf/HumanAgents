@@ -518,7 +518,7 @@ pub struct RuntimePolicyTableOverride {
     #[serde(default)]
     pub role_sandbox_unrestricted: BTreeMap<String, bool>,
     /// Dynamically override whether `writeScope` extends sandbox per `RoleProfileId`
-    /// (key: snake_case `RoleProfileId`, e.g. `worker`, `implicit`, `planner`).
+    /// (key: snake_case `RoleProfileId`, e.g. `worker`, `implicit`, `reviewer`).
     #[serde(default)]
     pub role_write_scope_extends_sandbox: BTreeMap<String, bool>,
     /// Dynamically override `(role, trigger) -> (route, requires_human)` routing entries.
