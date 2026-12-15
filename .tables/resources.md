@@ -22,4 +22,6 @@ source_paths:
 | data_root | PathBuf | override > env > ~/.humanagent | ~/.humanagent | no | no | crates/ha-config/src/schema.rs |
 | max_concurrency | usize | config.toml > default(min 2) | 4 | yes | no | crates/ha-config/src/schema.rs |
 | context_window_tokens | usize | config.toml > default | 262144 | yes | no | crates/ha-config/src/schema.rs |
+| compact_threshold_percent | usize | config.toml > default | 90 | yes | no | crates/ha-config/src/schema.rs |
+| checkpoint_interval_steps | usize | config.toml > default | 100 | yes | no | crates/ha-config/src/schema.rs |
 | provider_pool | BTreeMap<String, ProviderPoolEntry> | config.toml + oauth_store | empty | yes | api_key / oauth_token | crates/ha-config/src/schema.rs |

@@ -10,6 +10,17 @@ pub(crate) struct TurnLayout {
     pub latest_instruction: String,
 }
 
+pub(super) struct PendingCheckpointRotation {
+    pub(super) before: usize,
+    pub(super) through: Option<String>,
+    pub(super) reason: ha_operators::context_op::budget::RotationReason,
+}
+
+pub(super) enum StepBudgetPlan {
+    Normal { folded: bool },
+    RotateCheckpoint(PendingCheckpointRotation),
+}
+
 impl TurnLayout {
     fn fold_history<'a>(
         &self,
@@ -856,7 +867,12 @@ impl KernelRuntime {
             }
             AgySessionPolicy::Isolated => None,
         };
-        let budget = Budget::new(self.config.context_window_tokens, endpoint, &[]);
+        let budget = Budget::new_with_threshold(
+            self.config.context_window_tokens,
+            self.config.compact_threshold_percent,
+            endpoint,
+            &[],
+        );
         let port = self.config.port;
         let mut pressure = 0;
         let session = session_path
@@ -937,6 +953,7 @@ impl KernelRuntime {
             payload = render(messages);
             self.commit_fold(
                 task_id,
+                snap,
                 layout,
                 &budget,
                 before,
@@ -953,44 +970,114 @@ impl KernelRuntime {
         })
     }
 
-    pub(super) async fn compact_turn_context(
+    pub(super) fn prepare_step_context_budget(
         &self,
         task_id: &str,
-        provider_id: &str,
         snap: &TaskSnapshot,
         layout: &mut TurnLayout,
         request: &mut ModelRequest,
         prompt: Option<&ModelMessage>,
-        retries: &mut RetryBudget,
-    ) -> Result<bool, RetryError> {
-        use ha_operators::context_op::budget::*;
-        let budget = Budget::new(
+        steps_since_checkpoint: usize,
+    ) -> Result<StepBudgetPlan, RetryError> {
+        use ha_operators::context_op::{
+            budget::*,
+            build_live_turn_compaction_instruction,
+        };
+        let budget = Budget::new_with_threshold(
             self.config.context_window_tokens,
+            self.config.compact_threshold_percent,
             &request.endpoint,
             &request.tools,
         );
         let before = budget.tokens_with_prompt(&request.messages, prompt);
-        if budget.decide(Stage::Live, before) == Action::Send {
-            return Ok(false);
+        let live_action = budget.decide(Stage::Live, before);
+        let mut folded = false;
+        let mut through: Option<String> = None;
+        let budget_action = if live_action == Action::Fold {
+            through = layout.fold_history(snap, &mut request.messages).map(str::to_string);
+            folded = true;
+            let after_fold = budget.tokens_with_prompt(&request.messages, prompt);
+            let next_action = budget.decide(Stage::Folded, after_fold);
+            if next_action == Action::Send {
+                self.commit_fold(task_id, snap, layout, &budget, before, after_fold, through.as_deref())?;
+            }
+            next_action
+        } else {
+            live_action
+        };
+
+        let rotation_reason = match decide_checkpoint_rotation(
+            budget_action,
+            steps_since_checkpoint,
+            self.config.checkpoint_interval_steps,
+        ) {
+            RotationDecision::NormalStep => return Ok(StepBudgetPlan::Normal { folded }),
+            RotationDecision::SummaryCheckpoint(reason) => reason,
+        };
+
+        let live_tail_has_assistant = request.messages[layout.frozen_len..]
+            .iter()
+            .any(|m| m.role == MessageRole::Assistant);
+        let after_fold_tokens = budget.tokens_with_prompt(&request.messages, prompt);
+        if budget.tokens(&request.messages[..layout.frozen_len]) >= budget.limit
+            || (after_fold_tokens >= budget.limit && !live_tail_has_assistant)
+        {
+            return Err(context_error(
+                "context.budget",
+                format!(
+                    "固定上下文已达到硬上限 {}，无法进入 Checkpoint 总结压缩",
+                    budget.limit
+                ),
+            ));
         }
 
-        // The final frozen layer is the checkpoint reference. Only a real
-        // pressure event may replace it. Never advance it on a normal append.
-        let through = layout.fold_history(snap, &mut request.messages);
-        let folded = budget.tokens_with_prompt(&request.messages, prompt);
-        if budget.decide(Stage::Folded, folded) == Action::Summarize {
-            self.summarize_live_work(request, provider_id, layout, snap, &budget, retries)
-                .await?;
-            layout.has_handoff = true;
+        // Single main-turn streaming summary step: forbid tool calls, force stream=true,
+        // and only excerpt oversized history if the message list already exceeds 100% hard window.
+        request.stream = true;
+        request.tools.clear();
+        let summary_budget = Budget::new_with_threshold(
+            self.config.context_window_tokens,
+            self.config.compact_threshold_percent,
+            &request.endpoint,
+            &[],
+        );
+        let live_end = request.messages.len();
+        request.messages.push(ModelMessage {
+            role: MessageRole::User,
+            content: build_live_turn_compaction_instruction(&layout.latest_instruction, &snap.checkpoints),
+            images: vec![],
+            tool_calls: vec![],
+            tool_call_id: None,
+        });
+        if summary_budget.tokens(&request.messages) > summary_budget.limit {
+            for cap in [8192usize, 4096, 2048, 1024, 512, 256, 128] {
+                if summary_budget.tokens(&request.messages) <= summary_budget.limit {
+                    break;
+                }
+                excerpt_work(&mut request.messages[layout.frozen_len..live_end], cap);
+            }
+            if summary_budget.tokens(&request.messages) > summary_budget.limit {
+                return Err(context_error(
+                    "context.budget",
+                    format!(
+                        "轮内总结请求预计 {} tokens，仍超过硬上限 {}",
+                        summary_budget.tokens(&request.messages),
+                        summary_budget.limit
+                    ),
+                ));
+            }
         }
-        let after = budget.tokens_with_prompt(&request.messages, prompt);
-        self.commit_fold(task_id, layout, &budget, before, after, through)?;
-        Ok(true)
+        Ok(StepBudgetPlan::RotateCheckpoint(PendingCheckpointRotation {
+            before,
+            through,
+            reason: rotation_reason,
+        }))
     }
 
     fn commit_fold(
         &self,
         task_id: &str,
+        snap: &TaskSnapshot,
         layout: &TurnLayout,
         budget: &ha_operators::context_op::budget::Budget,
         before: usize,
@@ -999,131 +1086,129 @@ impl KernelRuntime {
     ) -> Result<(), RetryError> {
         use ha_operators::context_op::layers::FOLD_EVENT;
         budget.require_final(after)?;
-        let receipt = BTreeMap::from([
+        let effective_through = through.or_else(|| {
+            layout
+                .history_boundary
+                .checked_sub(1)
+                .and_then(|idx| snap.checkpoints.get(idx))
+                .map(|c| c.checkpoint_id.as_str())
+        });
+        let mut receipt = BTreeMap::from([
             ("estimatedTokensBefore".into(), json!(before)),
             ("estimatedTokensAfter".into(), json!(after)),
-            ("historyThroughId".into(), json!(through)),
             ("hasHandoff".into(), json!(layout.has_handoff)),
         ]);
+        if let Some(id) = effective_through {
+            receipt.insert("historyThroughId".into(), json!(id));
+        }
         self.store
             .append(&self.store.journal_path(task_id), FOLD_EVENT, receipt)
             .map_err(|err| context_error("context.journal", format!("无法记录折叠边界 {err}")))?;
         Ok(())
     }
 
-    async fn summarize_live_work(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit_rotated_checkpoint_and_rebuild_context(
         &self,
-        request: &mut ModelRequest,
-        provider_id: &str,
-        layout: &TurnLayout,
+        task_id: &str,
         snap: &TaskSnapshot,
-        budget: &ha_operators::context_op::budget::Budget,
-        retries: &mut RetryBudget,
-    ) -> Result<(), RetryError> {
-        use ha_operators::context_op::{budget::*, build_live_turn_compaction_instruction};
-        let tail = &request.messages[layout.frozen_len..];
-        let latest = tail
-            .iter()
-            .rposition(|m| m.role == MessageRole::Assistant)
-            .ok_or_else(|| {
-                context_error(
-                    "context.budget",
-                    format!(
-                        "固定上下文和当前输入已达到折叠阈值 {}，没有可折叠的轮内工作",
-                        budget.trigger
-                    ),
-                )
-            })?;
-        // Keep user messages, then the entire newest assistant/tool batch.
-        // Older work is evidence for the handoff only, never unpaired wire calls.
-        let mut prefix = request.messages[..layout.frozen_len].to_vec();
-        prefix.extend(
-            tail[..latest]
-                .iter()
-                .filter(|m| m.role == MessageRole::User)
-                .cloned(),
-        );
-        let mut recent = tail[latest..].to_vec();
-        let mut compact = ModelRequest {
-            endpoint: request.endpoint.clone(),
-            tools: request.tools.clone(),
-            cache_key: request.cache_key.clone(),
-            session_id: request.session_id.clone(),
-            stream: false,
-            messages: prefix.clone(),
-        };
-        let mut instruction =
-            build_live_turn_compaction_instruction(&layout.latest_instruction, &snap.checkpoints);
-        // A successful handoff occupies the first assistant slot in the
-        // active section. Reserve it before taking excerpts of ordinary work.
-        let mut older = &tail[..latest];
-        if layout.has_handoff {
-            let previous = older
-                .iter()
-                .position(|m| m.role == MessageRole::Assistant && m.tool_calls.is_empty())
-                .ok_or_else(|| context_error("context.handoff", "缺少已提交的轮内交接"))?;
-            compact.messages.push(older[previous].clone());
-            older = &older[previous + 1..];
-        }
-        let mut evidence = Vec::new();
-        let mut left = (budget.trigger / 4).min(32768).min(
-            budget
-                .limit
-                .saturating_sub(budget.tokens(&compact.messages) + instruction.len()),
-        );
-        for item in older.iter().rev().filter(|m| m.role != MessageRole::User) {
-            if left == 0 {
-                break;
-            }
-            let line = format!("{:?} {:?} {}", item.role, item.tool_calls, item.content);
-            let part: String = line.chars().take(left).collect();
-            left -= part.chars().count();
-            evidence.push(part);
-        }
-        if !evidence.is_empty() {
-            evidence.reverse();
-            instruction = format!(
-                "<prior-work>\n{}\n</prior-work>\n{instruction}",
-                evidence.join("\n")
-            );
-        }
-        let prompt = ModelMessage {
-            role: MessageRole::User,
-            content: instruction,
-            images: vec![],
-            tool_calls: vec![],
-            tool_call_id: None,
-        };
-        let recent_start = compact.messages.len();
-        compact.messages.extend_from_slice(&recent);
-        compact.messages.push(prompt);
-        if budget.decide(Stage::Folded, budget.tokens(&compact.messages)) == Action::Summarize {
-            excerpt_work(&mut recent, (budget.trigger / 8).clamp(256, 8192));
-            compact.messages[recent_start..recent_start + recent.len()].clone_from_slice(&recent);
-        }
-        let (summary, _) = self
-            .invoke_auxiliary_model(&compact, provider_id, "context_compact", Some(&snap.task_id), retries)
-            .await
-            .map_err(|err| RetryError { retryable: false, ..err })?;
-        if summary.trim().is_empty() {
+        holder: &String,
+        role: ConsoleAgentRole,
+        endpoint: &ha_types::ModelEndpointConfig,
+        tools: &[ToolDefinition],
+        turn_file_changes: &[FileChangeRecord],
+        rot: PendingCheckpointRotation,
+        summary_text: &str,
+    ) -> Result<(Vec<ModelMessage>, TurnLayout), RetryError> {
+        use ha_operators::context_op::budget::{estimate, Budget, RotationReason};
+        let trimmed = summary_text.trim();
+        if trimmed.is_empty() {
             return Err(context_error(
                 "context.budget.empty_handoff",
-                "轮内交接为空",
+                "轮内阶段总结为空",
             ));
         }
-        prefix.push(ModelMessage {
-            role: MessageRole::Assistant,
+        let budget = Budget::new_with_threshold(
+            self.config.context_window_tokens,
+            self.config.compact_threshold_percent,
+            endpoint,
+            tools,
+        );
+        if estimate(trimmed) >= budget.trigger {
+            return Err(context_error(
+                "context.budget",
+                format!(
+                    "模型输出的阶段总结 {} tokens 未低于触发线 {}",
+                    estimate(trimmed),
+                    budget.trigger
+                ),
+            ));
+        }
+        let reason_label = match rot.reason {
+            RotationReason::ContextThresholdExceeded => "上下文达到阈值自动压成 Checkpoint",
+            RotationReason::PeriodicStepInterval => "达到固定步数周期自动压成 Checkpoint",
+        };
+        let short_summary: String = if trimmed.chars().count() <= 240 {
+            trimmed.to_string()
+        } else {
+            let mut s: String = trimmed.chars().take(239).collect();
+            s.push('…');
+            s
+        };
+        let ckpt = commit_checkpoint(
+            &self.store,
+            task_id,
+            CommitCheckpointInput {
+                outcome: "continued".into(),
+                summary: short_summary.clone(),
+                turn_count: snap.turn_count,
+                compressed: Some(CompressedCheckpoint {
+                    summary: short_summary,
+                    purpose: Some(format!("阶段进展：{}", snap.title)),
+                    process: Some(reason_label.into()),
+                    result: Some(trimmed.to_string()),
+                    key_facts: Vec::new(),
+                    artifacts: Vec::new(),
+                    file_changes: turn_file_changes.to_vec(),
+                }),
+                recovery_state: None,
+            },
+        )
+        .map_err(|err| context_error("context.checkpoint", format!("写入 Checkpoint 失败：{err}")))?;
+
+        let fresh_snap = self
+            .store
+            .rebuild_task_snapshot(task_id)
+            .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
+        self.write_state()
+            .tasks
+            .insert(task_id.to_string(), fresh_snap.clone());
+        self.clear_live_turn_context(task_id);
+        let (mut next_messages, mut next_layout) = self
+            .assemble_turn_context(task_id, &fresh_snap, holder, role)
+            .map_err(|err| context_error("context.assemble", format!("重建上下文失败：{err}")))?;
+        next_layout.has_handoff = true;
+        next_messages.push(ModelMessage {
+            role: MessageRole::User,
             content: format!(
-                "<live-turn-compaction>\n{}\n</live-turn-compaction>",
-                summary.trim()
+                "已将上一阶段工作压缩并保存为 Checkpoint（{}）。请基于上述 Checkpoint 与用户最新目标继续推进。",
+                ckpt.checkpoint_id
             ),
             images: vec![],
             tool_calls: vec![],
             tool_call_id: None,
         });
-        prefix.extend(recent);
-        request.messages = prefix;
-        Ok(())
+        let after = budget.tokens(&next_messages);
+        self.commit_fold(
+            task_id,
+            &fresh_snap,
+            &next_layout,
+            &budget,
+            rot.before,
+            after,
+            rot.through.as_deref(),
+        )?;
+        Ok((next_messages, next_layout))
     }
 
     /// Computes the next safe `seen_journal_len` cursor when persisting `LiveTurnContext`:

@@ -232,10 +232,17 @@ async fn turn_retry_shared_backup() {
     exhausted(true).await;
 }
 
+fn is_summary_rotation(request: &Value) -> bool {
+    request
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty)
+}
+
 #[tokio::test(start_paused = true)]
 async fn turn_retry_handoff_failure_counts_against_the_selected_backup() {
     let (requests, journal, health) = run_http(131072, true, |r| {
-        if r["model"] == "gpt-standby" && r["stream"] == true {
+        if r["model"] == "gpt-standby" && !is_summary_rotation(r) {
             work(1)
         } else {
             Value::Null
@@ -244,11 +251,11 @@ async fn turn_retry_handoff_failure_counts_against_the_selected_backup() {
     // Four retries reach standby. Only six remain for the handoff.
     assert_eq!(requests.len(), 12);
     assert_eq!(requests[4]["model"], "gpt-standby");
-    assert!(requests[5..].iter().all(|r| r["stream"] == false && r["model"] == "gpt-standby"));
+    assert!(requests[5..].iter().all(|r| r["stream"] == true && is_summary_rotation(r) && r["model"] == "gpt-standby"));
     assert!(requests[5..].iter().all(|r| r == &requests[5]));
     assert!(requests[5]["input"].to_string().contains("NEW_GOAL"));
     assert!(!journal.contains("turn.compacted"));
-    assert_terminal_event(&journal, "task.failed", "provider.500", 10);
+    assert_terminal(&journal, "provider.500", 10);
     let backup = health["providers"].as_array().unwrap().iter()
         .find(|row| row["providerId"] == "standby").unwrap();
     assert_eq!(backup["totalFailures"], 1);
@@ -315,7 +322,8 @@ fn work(step: usize) -> Value {
 async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
     let mut step = 0;
     let (requests, journal) = run(131072, |request| {
-        if request["stream"] == false {
+        assert_eq!(request["stream"], true, "every request must use streaming");
+        if is_summary_rotation(request) {
             return response(&format!("SUMMARY-{step}"));
         }
         step += 1;
@@ -328,8 +336,8 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
     .await;
     assert_eq!(requests.len(), 9);
     for (i, req) in requests.iter().enumerate() {
-        assert_eq!(req["stream"], i % 2 == 0);
-        assert!(req["tools"] == requests[0]["tools"]);
+        assert_eq!(req["stream"], true);
+        assert_eq!(is_summary_rotation(req), i % 2 == 1);
         assert!(req["input"][0] == requests[0]["input"][0]);
         let input = req["input"].to_string();
         assert!(input.len() < 260_000, "giant history sent on request {i}");
@@ -339,31 +347,19 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
             continue;
         }
         let round = i.div_ceil(2);
-        assert!(input.contains(&format!("END-{round}")));
-        let ids: Vec<_> = req["input"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|item| item["call_id"].as_str())
-            .collect();
-        assert_eq!(
-            ids,
-            [
-                format!("a-{round}"),
-                format!("b-{round}"),
-                format!("a-{round}"),
-                format!("b-{round}")
-            ]
-        );
         if i % 2 == 1 {
             let prompt = req["input"].as_array().unwrap().last().unwrap()["content"]
                 .as_str()
                 .unwrap();
             assert!(prompt.contains("NEW_GOAL") && !prompt.contains("OLD_GOAL"));
+            assert!(input.contains(&format!("END-{round}")));
         } else {
+            assert!(req["tools"] == requests[0]["tools"]);
             assert!(input.contains(&format!("SUMMARY-{round}")));
+            assert!(!input.contains(&format!("END-{round}")), "old bloated step must be rotated into checkpoint");
         }
     }
+    assert_eq!(journal.matches("\"outcome\":\"continued\"").count(), 4);
     assert_eq!(journal.matches("turn.compacted").count(), 4);
     assert!(journal.contains("task.closed") && !journal.contains("task.failed"));
 }
@@ -381,7 +377,8 @@ async fn unusable_summary_never_releases_the_original_or_oversize_request() {
         })
         .await;
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[1]["stream"], false);
+        assert_eq!(requests[1]["stream"], true);
+        assert!(is_summary_rotation(&requests[1]));
         assert!(journal.contains("task.failed") && journal.contains("context.budget"));
         assert!(!journal.contains("turn.compacted"));
     }
@@ -392,7 +389,8 @@ async fn handoff_retries_preserve_provider_identity_and_do_not_release_unfolded_
     for failures in [3, 10, 11] {
         let mut attempts = 0;
         let (requests, journal) = run(131072, |req| {
-            if req["stream"] == false {
+            assert_eq!(req["stream"], true);
+            if is_summary_rotation(req) {
                 attempts += 1;
                 if attempts <= failures {
                     Value::Null
@@ -425,7 +423,7 @@ async fn handoff_retries_preserve_provider_identity_and_do_not_release_unfolded_
             }
         } else {
             assert_eq!(requests.len(), 12);
-            assert!(journal.contains("provider.500") && journal.contains("task.failed"));
+            assert_terminal(&journal, "provider.500", 10);
             assert!(!journal.contains("turn.compacted"));
         }
     }
@@ -435,7 +433,8 @@ async fn handoff_retries_preserve_provider_identity_and_do_not_release_unfolded_
 async fn handoff_survives_more_work_than_the_evidence_excerpt() {
     let mut step = 0;
     let (requests, _) = run(131072, |req| {
-        if req["stream"] == false {
+        assert_eq!(req["stream"], true);
+        if is_summary_rotation(req) {
             return response(
                 if step == 1 || req["input"].to_string().contains("EARLY_DECISION") {
                     "EARLY_DECISION"
@@ -459,4 +458,122 @@ async fn handoff_survives_more_work_than_the_evidence_excerpt() {
     for request in &requests[4..] {
         assert!(request["input"].to_string().contains("EARLY_DECISION"));
     }
+}
+
+#[test]
+fn threshold_90_percent_never_compacts_at_153k_tokens_on_256k_window() {
+    use ha_operators::context_op::budget::{
+        decide_checkpoint_rotation, estimate, Action, Budget, RotationDecision, Stage,
+    };
+    let budget = Budget::for_window(262_144, 0, &[]);
+    assert_eq!(budget.trigger, 235_929);
+    // ~614 KB of ASCII Rust/JSON log output (~153.5K real tokens) must stay well under 235,929.
+    let ascii_sample = "pub fn verify_chip_ports() { assert!(true); }\n".repeat(13_600);
+    let est = estimate(&ascii_sample);
+    assert!(est > 140_000 && est < 170_000, "calibrated ASCII estimate={est}");
+    assert_eq!(budget.decide(Stage::Live, est), Action::Send);
+    assert_eq!(decide_checkpoint_rotation(Action::Send, 12, 100), RotationDecision::NormalStep);
+}
+
+#[tokio::test]
+async fn periodic_checkpoint_interval_rotates_via_streaming_summary_checkpoint() {
+    let root = Root(std::env::temp_dir().join(format!("ha-periodic-ckpt-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        model: Some("gpt-periodic".into()),
+        ..Default::default()
+    }));
+    cfg.checkpoint_interval_steps = 2;
+    let rt = KernelRuntime::new(cfg, true);
+    let cwd = root.0.to_str().unwrap();
+    let ws = rt.create_workspace("periodic", cwd);
+    let project = ws.projects[0].id.clone();
+    let key = ha_types::default_explicit_agent_for_project(&project);
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "periodic".into(),
+                directive: "run steps and rotate checkpoint".into(),
+                agent_key: Some(key.clone()),
+                creator_id: Some(key),
+                project_id: Some(project),
+                workspace_cwd: Some(cwd.into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let id = &task.snapshot.task_id;
+    let path = rt.store.journal_path(id);
+    rt.enqueue(id).unwrap();
+
+    let mut requests = Vec::new();
+    let server = async {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = Some(n.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut bytes = vec![0; length.unwrap()];
+            socket.read_exact(&mut bytes).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["stream"], true);
+            requests.push(body.clone());
+            let reply_json = if is_summary_rotation(&body) {
+                response("PERIODIC-CHECKPOINT-SUMMARY")
+            } else if requests.iter().filter(|r| !is_summary_rotation(r)).count() <= 2 {
+                json!({"status":"completed","output":[call(&format!("step-{}", requests.len()), "read_file", json!({"path":"alpha.txt"}))]})
+            } else {
+                close_after_handoff()
+            };
+            let payload = reply_json.to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            socket.write_all(http.as_bytes()).await.unwrap();
+        }
+    };
+    let done = async {
+        loop {
+            let status = rt.get_task(id).unwrap().snapshot.status;
+            if matches!(status, TaskStatus::Succeeded | TaskStatus::Failed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::pin!(done);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::select! {
+            _ = server => done.await,
+            _ = &mut done => (),
+        }
+    })
+    .await
+    .expect("periodic checkpoint turn finishes");
+
+    assert_eq!(requests.len(), 4, "2 tool steps + 1 periodic checkpoint rotation + 1 close step");
+    assert!(is_summary_rotation(&requests[2]), "3rd request must rotate into streaming checkpoint summary");
+    assert!(!is_summary_rotation(&requests[3]));
+    assert!(requests[3]["input"].to_string().contains("PERIODIC-CHECKPOINT-SUMMARY"));
+    let journal = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(journal.matches("\"outcome\":\"continued\"").count(), 1);
+    assert_eq!(journal.matches("turn.compacted").count(), 1);
+    assert!(journal.contains("task.closed") && !journal.contains("task.failed"));
 }

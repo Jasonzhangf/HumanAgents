@@ -46,6 +46,8 @@ impl KernelRuntime {
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
         let mut prompt: Option<TransientPrompt> = None;
+        let mut steps_since_checkpoint: usize = 0;
+        let mut pending_rotation: Option<super::super::context::PendingCheckpointRotation> = None;
 
         let (stat_agent_cat, stat_work_role) =
             crate::stats::classify_task_agent_and_role(holder, snap);
@@ -77,6 +79,7 @@ impl KernelRuntime {
             let mut model_err: Option<RetryError> = None;
             let mut prepared = None;
             let mut reached_exit = false;
+            let mut rotated_this_step = false;
 
             for _ in 0..LIVE_STREAM_STEP_DAG.nodes.len() {
                 let branch = match current {
@@ -155,25 +158,30 @@ impl KernelRuntime {
                             cache_key: cache_key.clone(),
                             session_id: session_id.clone(),
                         };
-                        let prepare = async {
+                        let prepare = || {
                             let reminder = prompt.as_ref().map(TransientPrompt::message);
-                            let folded = self
-                                .compact_turn_context(
-                                    task_id, &resolved_provider_id, snap, layout,
-                                    &mut req, reminder.as_ref(), &mut turn.retry_budget,
-                                )
-                                .await?;
-                            if folded {
-                                messages = req.messages.clone();
+                            match self.prepare_step_context_budget(
+                                task_id,
+                                snap,
+                                layout,
+                                &mut req,
+                                reminder.as_ref(),
+                                steps_since_checkpoint,
+                            )? {
+                                super::super::context::StepBudgetPlan::Normal { folded } => {
+                                    if folded {
+                                        messages = req.messages.clone();
+                                    }
+                                    pending_rotation = None;
+                                    req.messages.extend(reminder);
+                                }
+                                super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
+                                    pending_rotation = Some(rot);
+                                }
                             }
-                            req.messages.extend(reminder);
                             Ok::<_, RetryError>(req)
                         };
-                        let result = tokio::select! {
-                            biased;
-                            _ = abort_rx.wait_for(|v| *v) => None,
-                            result = prepare => Some(result),
-                        };
+                        let result = Some(prepare());
                         match result {
                             None => {
                                 turn.transition(TurnOp::Abort)?;
@@ -248,6 +256,9 @@ impl KernelRuntime {
                                 &mut tool_progress,
                                 &mut last_failed_tool,
                                 &mut consecutive_tool_failures,
+                                &mut steps_since_checkpoint,
+                                &mut pending_rotation,
+                                &mut rotated_this_step,
                                 &stat_project_id,
                                 stat_agent_cat,
                                 stat_work_role,
@@ -304,10 +315,12 @@ impl KernelRuntime {
                 turn.transition(TurnOp::Finalize)?;
                 return Ok(());
             }
-            if turn.phase == ha_operators::fsm::TurnLoopState::FailingOver {
-                // A new provider/key owns a separate transport and resume state.
+            if turn.phase == ha_operators::fsm::TurnLoopState::FailingOver || rotated_this_step {
+                // A new provider/key or rotated checkpoint starts a fresh transport session.
                 codec = ha_operators::ModelCodecSession::default();
-                agy_request = None;
+                if turn.phase == ha_operators::fsm::TurnLoopState::FailingOver {
+                    agy_request = None;
+                }
             }
             committed = next;
         }
@@ -424,6 +437,9 @@ impl KernelRuntime {
         tool_progress: &mut Vec<ha_operators::fsm::turn_fsm_op::ToolExecution>,
         last_failed_tool: &mut Option<String>,
         consecutive_tool_failures: &mut u8,
+        steps_since_checkpoint: &mut usize,
+        pending_rotation: &mut Option<super::super::context::PendingCheckpointRotation>,
+        rotated_this_step: &mut bool,
         stat_project_id: &str,
         stat_agent_cat: &str,
         stat_work_role: &str,
@@ -542,6 +558,39 @@ impl KernelRuntime {
 
         if wrote_live_output {
             self.broadcast_update("model.text", json!({ "taskId": task_id }));
+        }
+
+        if let Some(rot) = pending_rotation.take() {
+            if *abort_rx.borrow() {
+                turn.transition(TurnOp::Abort)?;
+                return Ok(ControlFlow::Break(()));
+            }
+            match self.commit_rotated_checkpoint_and_rebuild_context(
+                task_id,
+                snap,
+                holder,
+                role,
+                endpoint,
+                tools,
+                turn_file_changes,
+                rot,
+                &text,
+            ) {
+                Ok((new_messages, new_layout)) => {
+                    *messages = new_messages;
+                    *layout = new_layout;
+                    *steps_since_checkpoint = 0;
+                    *prompt = None;
+                    *rotated_this_step = true;
+                    turn.transition(TurnOp::RotateCheckpoint)?;
+                    return Ok(ControlFlow::Continue(()));
+                }
+                Err(reason) => {
+                    turn.transition(TurnOp::Fail)?;
+                    self.fail_context_preparation(task_id, &reason, turn_file_changes);
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
         }
 
         let Some(output_snap) = self.store.rebuild_task_snapshot(task_id) else {
@@ -835,6 +884,7 @@ impl KernelRuntime {
                 if turn_ended {
                     ControlFlow::Break(())
                 } else {
+                    *steps_since_checkpoint += 1;
                     ControlFlow::Continue(())
                 }
             }

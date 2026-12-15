@@ -718,7 +718,7 @@ impl KernelRuntime {
         self: &Arc<Self>,
         agent_key: &str,
         cmd: &intake_op::ParsedSessionSlashCommand,
-        provider_id: Option<&str>,
+        _provider_id: Option<&str>,
     ) -> Result<Value, KernelError> {
         use ha_operators::intake_op::SessionSlashCommandKind;
         let chat_path = self.chat_path(Some(agent_key));
@@ -766,101 +766,37 @@ impl KernelRuntime {
                     })
                     .filter(|line| !line.trim().ends_with(']'))
                     .collect();
-                let summary = if self.config.provider_mode == "fake" {
-                    let focus_line = if focus_note.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\n压缩聚焦：{focus_note}")
-                    };
-                    let tail_excerpts: Vec<String> = transcript
-                        .iter()
-                        .rev()
-                        .take(6)
-                        .rev()
-                        .map(|s| format!("- {}", s.chars().take(180).collect::<String>()))
-                        .collect();
-                    format!(
-                        "### 会话记忆压缩摘要（共合并 {compacted_count} 条记录）{focus_line}\n\n{}",
-                        tail_excerpts.join("\n")
-                    )
+                let focus_line = if focus_note.is_empty() {
+                    String::new()
                 } else {
-                    let (endpoint, resolved_pid, _) = if let Some(pid) =
-                        provider_id.map(str::trim).filter(|s| !s.is_empty())
-                    {
-                        let entry_opt = {
-                            let st = self.read_state();
-                            st.provider_pool
-                                .get(pid)
-                                .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
-                                .cloned()
-                        };
-                        if let Some(entry) = entry_opt {
-                            let model = entry
-                                .model
-                                .clone()
-                                .filter(|s| !s.trim().is_empty())
-                                .or_else(|| entry.models.first().cloned());
-                            match self
-                                .build_endpoint_from_pool_entry(&entry, model, None)
-                                .await
-                            {
-                                Ok(res) => res,
-                                Err(_) => self
-                                    .resolve_live_intake_endpoint_with_meta(agent_key)
-                                    .await
-                                    .map_err(KernelError::Invalid)?,
-                            }
-                        } else {
-                            self.resolve_live_intake_endpoint_with_meta(agent_key)
-                                .await
-                                .map_err(KernelError::Invalid)?
-                        }
-                    } else {
-                        self.resolve_live_intake_endpoint_with_meta(agent_key)
-                            .await
-                            .map_err(KernelError::Invalid)?
-                    };
-                    let focus_clause = if focus_note.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\nUser compaction focus: {focus_note}")
-                    };
-                    let req = ModelRequest {
-                        endpoint,
-                        messages: vec![
-                            ha_types::ModelMessage {
-                                role: ha_types::MessageRole::System,
-                                content: "You are a precise session memory compactor for HumanAgent. Summarize the conversation history into a dense, self-contained Markdown handoff preserving: (1) user goals & constraints, (2) verified findings, file paths & decisions, (3) task outcomes & unresolved items. Never invent facts.".into(),
-                                images: vec![],
-                                tool_calls: vec![],
-                                tool_call_id: None,
-                            },
-                            ha_types::ModelMessage {
-                                role: ha_types::MessageRole::User,
-                                content: format!(
-                                    "Compact the following {compacted_count} conversation entries for agent `{agent_key}`.{focus_clause}\n\n{}",
-                                    transcript.join("\n\n")
-                                ),
-                                images: vec![],
-                                tool_calls: vec![],
-                                tool_call_id: None,
-                            },
-                        ],
-                        tools: vec![],
-                        stream: false,
-                        cache_key: None,
-                        session_id: Some(format!("ha-compact-{agent_key}")),
-                    };
-                    let (raw_summary, _) = self
-                        .invoke_model_single_turn(&req, &resolved_pid, "session_compact")
-                        .await
-                        .map_err(|err| KernelError::Invalid(format!("执行 /compact 压缩失败：{}", err.message)))?;
-                    let trimmed = raw_summary.trim().to_string();
-                    if trimmed.is_empty() {
-                        return Err(KernelError::Invalid("执行 /compact 失败：模型返回空摘要。".into()));
-                    }
-                    trimmed
+                    format!("\n压缩聚焦：{focus_note}")
                 };
+                let recent_checkpoints: Vec<String> = self
+                    .list_tasks(None)
+                    .into_iter()
+                    .filter(|t| t.snapshot.agent_key.as_deref() == Some(agent_key))
+                    .flat_map(|t| t.snapshot.checkpoints)
+                    .rev()
+                    .take(5)
+                    .map(|c| format!("- [{}] {} — {}", c.checkpoint_id, c.title, c.summary))
+                    .collect();
+                let tail_excerpts: Vec<String> = transcript
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .rev()
+                    .map(|s| format!("- {}", s.chars().take(240).collect::<String>()))
+                    .collect();
+                let mut parts = vec![format!(
+                    "### 会话记忆本地压缩摘要（共合并 {compacted_count} 条记录）{focus_line}"
+                )];
+                if !recent_checkpoints.is_empty() {
+                    parts.push(format!("#### 最近任务 Checkpoint\n{}", recent_checkpoints.join("\n")));
+                }
+                if !tail_excerpts.is_empty() {
+                    parts.push(format!("#### 最近会话摘要\n{}", tail_excerpts.join("\n")));
+                }
+                let summary = parts.join("\n\n");
 
                 let mut data = BTreeMap::new();
                 data.insert("role".into(), Value::String("assistant".into()));

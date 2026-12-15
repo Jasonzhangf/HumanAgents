@@ -60,6 +60,7 @@ pub enum TurnOp {
     Abort,
     Fail,
     CompactContext,
+    RotateCheckpoint,
     CallModel,
     ExecuteTools,
     Nudge,
@@ -130,6 +131,7 @@ pub(crate) const ALL_TURN_OPS: &[TurnOp] = &[
     TurnOp::Abort,
     TurnOp::Fail,
     TurnOp::CompactContext,
+    TurnOp::RotateCheckpoint,
     TurnOp::CallModel,
     TurnOp::ExecuteTools,
     TurnOp::Nudge,
@@ -172,6 +174,7 @@ pub(crate) const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
     TransitionRule::new(TurnLoopState::RecoveringEmptyResponse, TurnOp::CallModel, TurnLoopState::CallingModel),
     TransitionRule::new(TurnLoopState::NudgingExitContract, TurnOp::CallModel, TurnLoopState::CallingModel),
     TransitionRule::new(TurnLoopState::FailingOver, TurnOp::CallModel, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::RotateCheckpoint, TurnLoopState::Preparing),
     TransitionRule::new(TurnLoopState::ExecutingTools, TurnOp::ExecuteTools, TurnLoopState::Preparing),
     TransitionRule::new(TurnLoopState::Finalizing, TurnOp::Finalize, TurnLoopState::Done),
     TransitionRule::new(TurnLoopState::Done, TurnOp::Finalize, TurnLoopState::Done),
@@ -185,6 +188,7 @@ fn turn_deny_reason(_state: TurnLoopState, op: TurnOp) -> &'static str {
         TurnOp::Empty | TurnOp::SwitchEmpty | TurnOp::Retry => "当前阶段不允许重试模型请求",
         TurnOp::Finish | TurnOp::Abort | TurnOp::Fail => "当前阶段不允许此结束操作",
         TurnOp::CompactContext => "仅在准备或调用模型前允许压缩上下文",
+        TurnOp::RotateCheckpoint => "仅在模型输出阶段摘要后允许轮转写入 Checkpoint",
         TurnOp::CallModel => "当前轮次阶段不允许发起模型请求",
         TurnOp::ExecuteTools => "仅在模型返回工具调用后进入工具执行阶段",
         TurnOp::Nudge => "仅在空响应或缺失收口合同时允许追加提醒",
@@ -392,7 +396,7 @@ impl TurnStepCounters {
                 self.empty_nudge_count = 0;
             }
             Empty => self.empty_nudge_count += 1,
-            ExecuteTools | Nudge | Finish => {
+            ExecuteTools | RotateCheckpoint | Nudge | Finish => {
                 self.empty_nudge_count = 0;
                 self.step_retries = 0;
                 self.authority_nudge_count = if op == Nudge { self.authority_nudge_count + 1 } else { 0 };
