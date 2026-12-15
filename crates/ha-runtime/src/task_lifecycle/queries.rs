@@ -514,21 +514,6 @@ impl KernelRuntime {
             body_clipped,
         ))
     }
-    pub(crate) fn task_ancestor_depth(&self, snap: &TaskSnapshot) -> usize {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut depth = 0usize;
-        let mut cur = snap.parent_task_id.as_deref();
-        let mut guard = 0usize;
-        while let Some(pid) = cur {
-            depth += 1;
-            guard += 1;
-            if guard > 16 {
-                break;
-            }
-            cur = st.tasks.get(pid).and_then(|t| t.parent_task_id.as_deref());
-        }
-        depth
-    }
 
     pub(crate) fn planner_dispatch_evidence(
         &self,

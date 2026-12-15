@@ -462,26 +462,6 @@ pub fn evaluate_bug_dispatch_reuse(
 const BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES: &[BugStatus] =
     &[BugStatus::Resolved, BugStatus::Closed];
 
-/// Pure table-driven projection reconciler: delegates to `BUG_IDLE_ROLLBACK_TABLE`.
-pub fn reconcile_projected_bug_status(
-    status: BugStatus,
-    reopen_count: u32,
-    has_active_work: bool,
-) -> BugStatus {
-    match evaluate_bug_idle_rollback(BugIdleRollbackFacts {
-        current_status: status,
-        was_reopened: reopen_count > 0,
-        has_active_work,
-        trigger: BugRollbackTrigger::Projection,
-    })
-    .expect("BUG_IDLE_ROLLBACK_TABLE must cover all inputs uniquely")
-    {
-        BugIdleRollbackAction::NoChange => status,
-        BugIdleRollbackAction::RollbackToOpen => BugStatus::Open,
-        BugIdleRollbackAction::RollbackToReopened => BugStatus::Reopened,
-    }
-}
-
 /// Pure evaluator for explicit `BugStatus` updates, driven by the operation table.
 /// Orphan reconciliation is a projection rule and does not authorize ordinary
 /// writes because those callers do not provide its work facts.
@@ -728,18 +708,6 @@ mod tests {
         assert_eq!(closed_open_plan.next_status, BugStatus::Reopened);
         assert!(closed_open_plan.clear_resolution);
         assert!(closed_open_plan.increment_reopen_count);
-        assert_eq!(
-            reconcile_projected_bug_status(BugStatus::InProgress, 0, false),
-            BugStatus::Open
-        );
-        assert_eq!(
-            reconcile_projected_bug_status(BugStatus::InProgress, 1, false),
-            BugStatus::Reopened
-        );
-        assert_eq!(
-            reconcile_projected_bug_status(BugStatus::InProgress, 1, true),
-            BugStatus::InProgress
-        );
 
         // Static table integrity + Unknown state fail-closed recovery check
         let all_states = [
