@@ -95,6 +95,11 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
     const currentBusyInputMode = state.busyInputMode || rtStatus?.busyInputMode || 'steer';
     const currentPlayground = rtStatus?.playgroundDir || '';
     const currentButtonStyle = readButtonStyle();
+    let currentUiDensity = 'normal';
+    try {
+      const savedDensity = localStorage.getItem('ha.uiDensity');
+      if (savedDensity === 'compact' || savedDensity === 'tablet') currentUiDensity = savedDensity;
+    } catch {}
     const bodyHtml = `
       <div class="muted" style="font-size:12px;">配置文件路径：${esc(provCfg?.configPath || '~/.humanagent/config.toml')}</div>
       ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
@@ -122,6 +127,14 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
           <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="subtle-btn ${currentButtonStyle === 'flat' ? 'active-approve' : ''}" data-set-button-style="flat" aria-pressed="${currentButtonStyle === 'flat'}">平面</button>
             <button type="button" class="subtle-btn ${currentButtonStyle === 'raised' ? 'active-approve' : ''}" data-set-button-style="raised" aria-pressed="${currentButtonStyle === 'raised'}">立体</button>
+          </span>
+        </div>
+        <div class="acct-machine-row">
+          <span>界面字号与密度</span>
+          <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="subtle-btn ${currentUiDensity === 'normal' ? 'active-approve' : ''}" data-set-ui-density="normal" aria-pressed="${currentUiDensity === 'normal'}">标准</button>
+            <button type="button" class="subtle-btn ${currentUiDensity === 'compact' ? 'active-approve' : ''}" data-set-ui-density="compact" aria-pressed="${currentUiDensity === 'compact'}">紧凑</button>
+            <button type="button" class="subtle-btn ${currentUiDensity === 'tablet' ? 'active-approve' : ''}" data-set-ui-density="tablet" aria-pressed="${currentUiDensity === 'tablet'}">极小</button>
           </span>
         </div>
         <div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:6px;">
@@ -201,6 +214,17 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
           } catch (err) {
             shared.feedbackText = `保存按钮外观失败：${err?.message || err}`;
           }
+          await renderModal(null);
+        });
+      });
+      modal.querySelectorAll('[data-set-ui-density]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const density = btn.getAttribute('data-set-ui-density');
+          const valid = density === 'compact' || density === 'tablet' ? density : 'normal';
+          if (valid === 'normal') document.documentElement.removeAttribute('data-ui-density');
+          else document.documentElement.setAttribute('data-ui-density', valid);
+          try { localStorage.setItem('ha.uiDensity', valid); } catch {}
+          shared.feedbackText = `已切换为${valid === 'tablet' ? '极小' : (valid === 'compact' ? '紧凑' : '标准')}界面密度。`;
           await renderModal(null);
         });
       });

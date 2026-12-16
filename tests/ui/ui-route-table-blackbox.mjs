@@ -715,6 +715,97 @@ for (const [actionId, rule] of Object.entries(UI_NAV_ACTION_TABLE)) {
   assert.match(withAttnEl.innerHTML, /是否保留当前深色主题？/);
   assert.match(withAttnEl.innerHTML, /t-ask-1/);
 
+  // CEO 3-tier overview rendering & clean attribution
+  const ceoEl = makeFakeContainer();
+  renderProjectCenterOverview(ceoEl, {
+    proj: { id: 'global', name: '全局 (CEO)' },
+    center: {
+      projectId: 'global',
+      projectName: '全局 (CEO)',
+      overview: {
+        goal: { title: '全局 (CEO)', currentStage: '等待中', source: 'project_workspace', requirementsPath: null },
+        kpis: { inProgress: 1, pendingReview: 1, waiting: 1, needsAttention: 0 },
+        executingNow: [],
+        workGoals: [],
+        historicalGoals: [],
+        needsAttention: [],
+        recentDeliverables: [],
+        tieredOverview: {
+          isGlobalCeoScope: true,
+          machineName: 'jason',
+          counts: { urgent: 1, running: 2, completed: 1, projects: 4, onlineNodes: 2, totalNodes: 2 },
+          urgent: [
+            {
+              urgentKind: 'pending_review',
+              kind: 'pending_review',
+              id: 't-cross-1',
+              sourceTaskId: 't-cross-1',
+              title: '收到消息唤醒：[派发协助] 修好登录问题（HA-ERR-EXEC-001）',
+              displayTitle: '修好登录问题',
+              question: '等待 CEO 复核',
+              sourceProjectId: 'proj-alpha',
+              sourceProjectName: 'AlphaApp',
+              sourceActorLabel: 'AlphaApp · 显式 Agent',
+              updatedAt: '2026-12-15T10:00:00Z',
+            },
+          ],
+          runningByProject: [
+            {
+              projectId: 'proj-beta',
+              projectName: 'BetaService',
+              inProgressCount: 1,
+              pendingReviewCount: 0,
+              waitingCount: 1,
+              activeTaskCount: 2,
+              latestUpdatedAt: '2026-12-15T10:01:00Z',
+              activeTasks: [
+                {
+                  taskId: 't-beta-1',
+                  title: '优化调度器',
+                  displayTitle: '优化调度器',
+                  sourceActorLabel: 'BetaService · 隐式 Agent',
+                  currentProgress: '正在跑单测',
+                  updatedAt: '2026-12-15T10:01:00Z',
+                },
+              ],
+            },
+          ],
+          completed: [
+            {
+              taskId: 't-alpha-done',
+              title: '上线版本',
+              displayTitle: '上线版本',
+              sourceProjectId: 'proj-alpha',
+              sourceProjectName: 'AlphaApp',
+              sourceActorLabel: 'AlphaApp · 显式 Agent',
+              deliveryOutcome: 'verified_delivered',
+              summary: '已完成部署',
+              completedAt: '2026-12-15T09:00:00Z',
+            },
+          ],
+        },
+      },
+    },
+  });
+  assert.doesNotMatch(ceoEl.innerHTML, /data-pc-section="goal"/, 'CEO overview suppresses repetitive goal banner');
+  assert.match(ceoEl.innerHTML, /data-pc-tier="urgent"/);
+  assert.match(ceoEl.innerHTML, /data-pc-tier="running"/);
+  assert.match(ceoEl.innerHTML, /data-pc-tier="completed"/);
+  assert.match(ceoEl.innerHTML, /AlphaApp · 显式 Agent/);
+  assert.match(ceoEl.innerHTML, />修好登录问题</);
+  assert.doesNotMatch(ceoEl.innerHTML, />收到消息唤醒：/);
+  assert.match(ceoEl.innerHTML, /data-pc-open-project="proj-alpha"/);
+  assert.match(ceoEl.innerHTML, /data-pc-open-project="proj-beta"/);
+
+  const ceoTabs = resolveProjectCenterTabBar({
+    isMobile: false,
+    activePanel: 'overview',
+    forceCollapseSecondary: true,
+  });
+  assert.equal(ceoTabs.showMoreMenu, true);
+  assert.equal(ceoTabs.moreTabs.some((t) => t.id === 'design'), true);
+  assert.equal(ceoTabs.visibleTabs.some((t) => t.id === 'overview'), true);
+
   // Idle project with historicalGoals -> active=0 and collapsible historical goals section
   const idleHistoricalEl = makeFakeContainer();
   renderProjectCenterOverview(idleHistoricalEl, {

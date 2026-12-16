@@ -87,7 +87,7 @@ function renderBoardKanbanCardWithTerminalBadge(task, opts) {
   const badge = TERMINAL_OUTCOME_BADGE_TABLE[termKey];
   if (!badge) return html;
   const badgeHtml = `<span class="pc-status-badge ${esc(badge.cls)} pc-terminal-outcome-badge" data-terminal-outcome="${esc(termKey)}">${esc(badge.label)}</span>`;
-  return html.replace(/(<div class="pc-kanban-card-title">[\s\S]*?<\/div>)/, `$1<div class="pc-terminal-badge-row">${badgeHtml}</div>`);
+  return html.replace(/(<div class="pc-kanban-card-title"[^>]*>[\s\S]*?<\/div>)/, `$1<div class="pc-terminal-badge-row">${badgeHtml}</div>`);
 }
 
 export const BOARD_LIST_COLUMNS = Object.freeze([
@@ -358,7 +358,7 @@ export function renderBoardViewHtml(model, uiState = {}) {
         const colBreakdownHtml = colBreakdown
           ? `<span class="board-ended-breakdown" data-board-col-breakdown="1">（成功 ${colBreakdown.done} / 失败 ${colBreakdown.failed} / 已停止 ${colBreakdown.stopped}）</span>`
           : '';
-        return `<section class="pc-kanban-col" data-board-col="${esc(col.key)}" aria-label="${esc(col.label)}">
+        return `<section class="pc-kanban-col${items.length === 0 ? ' is-empty-col' : ''}" data-board-col="${esc(col.key)}" aria-label="${esc(col.label)}">
           <header class="pc-kanban-col-head">
             <span>${esc(col.label)}${colBreakdownHtml}</span>
             <span class="board-count-pill">${col.key === 'done' && activeFilter !== 'mine' ? endedTotal : items.length}</span>

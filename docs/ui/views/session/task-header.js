@@ -795,10 +795,12 @@ export function syncProjectCenterTabBar(activePanel = state.activePanel) {
   const isMobile = isMobileSplitViewport();
   const tabsRowEl = document.getElementById('pc-tabs-row');
   ensureProjectCenterTabsObserved(tabsRowEl);
+  const isCeoScope = state.projId === 'global' || state.scopeType === 'global';
   const measured = measureProjectCenterTabsLayout(tabsRowEl);
   const layout = resolveProjectCenterTabBar({
     isMobile,
     activePanel,
+    forceCollapseSecondary: isCeoScope,
     ...(measured || {}),
   });
   const effectivePanel = activePanel || 'session';

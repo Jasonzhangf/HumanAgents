@@ -8,7 +8,9 @@ import { canEnterTaskFromSession, formatChildGroupBadge } from '../operators/ui-
 import {
   esc,
   normalizeText,
+  cleanTaskDisplayTitle,
   formatOwnerLabel,
+  formatAttributedOwnerLabel,
   formatRoleLabel,
   formatTimelineTime,
   resolveRootTaskId,
@@ -666,51 +668,76 @@ function renderBoardTaskOpButtons(task, readOnly = false) {
   return renderOpButtons(task, specs);
 }
 
+const BOARD_BUSINESS_BADGE_FALLBACK = Object.freeze({
+  executing: Object.freeze({ label: '执行中', cls: 'pc-biz-executing' }),
+  waiting_dependency: Object.freeze({ label: '等待依赖', cls: 'pc-biz-waiting' }),
+  waiting_human: Object.freeze({ label: '待介入', cls: 'pc-biz-waiting' }),
+  pending_review: Object.freeze({ label: '待审查', cls: 'pc-biz-review' }),
+  completed: Object.freeze({ label: '已完成', cls: 'pc-biz-completed' }),
+  idle: Object.freeze({ label: '已结束', cls: 'pc-biz-idle' }),
+  failed: Object.freeze({ label: '失败', cls: 'pc-biz-failed' }),
+});
+
+function renderBoardCardStatusHtml(task, opts = {}) {
+  if (!task.businessStatus && !task.runtimeStatus) return formatTaskTrackingBadge(task);
+  const rtKey = String(task.runtimeStatus || '').trim().toLowerCase();
+  if (rtKey === 'running' || rtKey === 'offline') {
+    return renderDualStatusBadgesHtml(task.businessStatus || 'idle', rtKey, {
+      compact: true,
+      businessSchema: opts.memberBusinessStatuses,
+      runtimeSchema: opts.memberRuntimeStatuses,
+    });
+  }
+  const bizKey = String(task.businessStatus || 'idle').trim().toLowerCase();
+  const schemaMeta = opts.memberBusinessStatuses?.[bizKey] || BOARD_BUSINESS_BADGE_FALLBACK[bizKey];
+  const label = schemaMeta?.label || bizKey;
+  const cls = schemaMeta?.cls || BOARD_BUSINESS_BADGE_FALLBACK[bizKey]?.cls || 'pc-biz-idle';
+  return `<span class="pc-status-badge ${esc(cls)}">${esc(label)}</span>`;
+}
+
 /**
  * Render a Project Center Board Kanban card strictly from backend projection + `availableOperations`.
  */
 export function renderBoardKanbanCardHtml(task, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
-  const ownerLabel = formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName);
-  const roleChipHtml = renderRoleChipHtml(task, { labelMode: 'short', extraCls: 'board-role-pill' });
+  const displayTitle = task.displayTitle || cleanTaskDisplayTitle(task.title || task.taskId || '');
+  const hasAttributedSource = Boolean(task.sourceActorLabel || task.sourceProjectName);
+  const sourceHtml = hasAttributedSource
+    ? `<span class="pc-source-pill">${esc(formatAttributedOwnerLabel(task))}</span>`
+    : `${renderRoleChipHtml(task, { labelMode: 'short', extraCls: 'board-role-pill' })}<span>${esc(formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName))}</span>`;
   const progress = String(task.currentProgress || task.checkpoint?.title || task.checkpoint?.summary || task.progressNote || '').replace(/\s+/g, ' ').trim();
   const depCount = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0;
   const revCount = Array.isArray(task.dependents) ? task.dependents.length : 0;
-  const scopeCount = Array.isArray(task.writeScope) ? task.writeScope.length : 0;
   const delivMeta = resolveDeliveryOutcomeMeta(task.deliveryOutcome);
+  const hideDuplicateDeliv = task.businessStatus === 'pending_review' && task.deliveryOutcome === 'executed_pending_review';
   const updatedLabel = formatTimelineTime(task.updatedAt || task.createdAt);
-  const statusHtml = (task.businessStatus || task.runtimeStatus)
-    ? renderDualStatusBadgesHtml(task.businessStatus || 'idle', task.runtimeStatus || 'not_started', {
-        compact: true,
-        businessSchema: opts.memberBusinessStatuses,
-        runtimeSchema: opts.memberRuntimeStatuses,
-      })
-    : formatTaskTrackingBadge(task);
+  const statusHtml = renderBoardCardStatusHtml(task, opts);
   const opBtnsHtml = renderBoardTaskOpButtons(task, readOnly);
   const liveActHtml = renderLastActivitySpanHtml(task, state.allTasks || state.tasks || [], { prefix: '最近执行 ', compact: true });
   const focusBtnHtml = (!readOnly && opts.canFocusScope)
-    ? `<button type="button" class="subtle-btn" data-board-focus-root="${esc(task.taskId)}" data-board-card-action="1" style="font-size:11px;padding:2px 7px;">聚焦目标</button>`
+    ? `<button type="button" class="subtle-btn pc-touch-btn" data-board-focus-root="${esc(task.taskId)}" data-board-card-action="1">聚焦目标</button>`
     : '';
   const hasActions = Boolean(opBtnsHtml || focusBtnHtml);
 
   return `
-    <article class="pc-kanban-card${task.deadProducer ? ' is-dead-producer' : ''}" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}" tabindex="0" role="button" aria-label="查看任务详情：${esc(task.title)}">
+    <article class="pc-kanban-card${task.deadProducer ? ' is-dead-producer' : ''}" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}" tabindex="0" role="button" aria-label="查看任务详情：${esc(displayTitle)}">
       <div class="pc-kanban-card-meta">
-        ${roleChipHtml}
-        <span>${esc(ownerLabel)}</span>
+        ${sourceHtml}
         ${updatedLabel ? `<span class="timeline-time-pill" style="margin-left:auto;">${esc(updatedLabel)}</span>` : ''}
       </div>
-      <div class="pc-kanban-card-title">${esc(task.title)}</div>
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${statusHtml}${liveActHtml}</div>
+      <div class="pc-kanban-card-title" title="${esc(task.title)}">${esc(displayTitle)}</div>
+      <div class="pc-kanban-card-status-row">
+        ${statusHtml}
+        ${liveActHtml}
+        ${(!hideDuplicateDeliv && delivMeta) ? `<span class="pc-status-badge ${esc(delivMeta.badgeCls)}">${esc(delivMeta.label)}</span>` : ''}
+      </div>
       ${task.deadProducer ? `<div class="pc-graph-dead-box" style="font-size:10.5px;">⚠ 上游已终止${task.recoveryOwner ? ` · ${esc(formatOwnerLabel(task.recoveryOwner))}` : ''}</div>` : ''}
       ${progress ? `<div class="pc-kanban-card-progress">${esc(progress)}</div>` : ''}
-      <div class="pc-kanban-card-meta">
+      ${(depCount > 0 || revCount > 0 || task.reportPath) ? `<div class="pc-kanban-card-meta">
         ${depCount > 0 ? `<span class="pc-scope-chip" title="前置依赖数">依赖 ${depCount}</span>` : ''}
         ${revCount > 0 ? `<span class="pc-scope-chip" title="下游任务数">下游 ${revCount}</span>` : ''}
-        ${scopeCount > 0 ? `<span class="pc-scope-chip" title="${esc(task.writeScope.join(', '))}">范围 ${scopeCount}</span>` : ''}
-        ${delivMeta ? `<span class="pc-status-badge ${esc(delivMeta.badgeCls)}">${esc(delivMeta.label)}</span>` : ''}
         ${task.reportPath ? '<span class="pc-scope-chip">📄 交付报告</span>' : ''}
-      </div>
+      </div>` : ''}
       ${hasActions ? `<div class="pc-kanban-card-actions">${opBtnsHtml}${focusBtnHtml}</div>` : ''}
     </article>`;
 }
@@ -720,21 +747,19 @@ export function renderBoardKanbanCardHtml(task, opts = {}) {
  */
 export function renderBoardListRowHtml(task, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
-  const ownerLabel = formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName);
+  const displayTitle = task.displayTitle || cleanTaskDisplayTitle(task.title || task.taskId || '');
+  const hasAttributedSource = Boolean(task.sourceActorLabel || task.sourceProjectName);
+  const ownerLabel = hasAttributedSource
+    ? formatAttributedOwnerLabel(task)
+    : formatOwnerLabel(task.owner || task.currentOwner || task.agentKey, task.ownerDisplayName);
   const issuerLabel = task.issuer ? formatOwnerLabel(task.issuer) : '';
-  const roleChipHtml = renderRoleChipHtml(task, { labelMode: 'short', extraCls: 'board-role-pill' });
+  const roleChipHtml = hasAttributedSource ? '' : renderRoleChipHtml(task, { labelMode: 'short', extraCls: 'board-role-pill' });
   const progress = String(task.currentProgress || task.checkpoint?.title || task.checkpoint?.summary || task.progressNote || '—').replace(/\s+/g, ' ').trim();
   const depCount = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0;
   const revCount = Array.isArray(task.dependents) ? task.dependents.length : 0;
   const delivMeta = resolveDeliveryOutcomeMeta(task.deliveryOutcome);
   const updatedLabel = formatTimelineTime(task.updatedAt || task.createdAt);
-  const statusHtml = (task.businessStatus || task.runtimeStatus)
-    ? renderDualStatusBadgesHtml(task.businessStatus || 'idle', task.runtimeStatus || 'not_started', {
-        compact: true,
-        businessSchema: opts.memberBusinessStatuses,
-        runtimeSchema: opts.memberRuntimeStatuses,
-      })
-    : formatTaskTrackingBadge(task);
+  const statusHtml = renderBoardCardStatusHtml(task, opts);
   const depText = depCount > 0 || revCount > 0
     ? `${depCount > 0 ? `前置 ${depCount}` : ''}${depCount > 0 && revCount > 0 ? ' / ' : ''}${revCount > 0 ? `下游 ${revCount}` : ''}`
     : '无';
@@ -749,7 +774,7 @@ export function renderBoardListRowHtml(task, opts = {}) {
       <td>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           ${roleChipHtml}
-          <strong>${esc(task.title)}</strong>
+          <strong title="${esc(task.title)}">${esc(displayTitle)}</strong>
         </div>
         ${Array.isArray(task.writeScope) && task.writeScope.length > 0 ? `<div class="muted" style="font-size:10.5px;margin-top:3px;">${esc(task.writeScope.slice(0, 2).join(', '))}${task.writeScope.length > 2 ? ` +${task.writeScope.length - 2}` : ''}</div>` : ''}
       </td>

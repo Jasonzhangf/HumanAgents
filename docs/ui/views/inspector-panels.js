@@ -1564,11 +1564,47 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
     });
   };
 
+  const openProjectScope = (targetProjId, opts = {}) => {
+    const pid = String(targetProjId || '').trim();
+    if (!pid) return;
+    const targetTab = opts?.panelKind || 'overview';
+    const allProjs = [
+      ...(Array.isArray(state.globalProjects) ? state.globalProjects : []),
+      ...((Array.isArray(state.workspaces) ? state.workspaces : []).flatMap((w) => w.projects || [])),
+    ];
+    const targetProj = allProjs.find((p) => p.id === pid) || null;
+    const scopeType = state.globalProjects?.some((p) => p.id === pid) ? 'global' : 'workspace';
+    const explicitAgent = opts?.agentKey
+      || targetProj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key
+      || targetProj?.agents?.[0]?.key
+      || null;
+    if (els.tabPanelContentEl) {
+      delete els.tabPanelContentEl.dataset.lastBoardHtml;
+      delete els.tabPanelContentEl.dataset.lastOverviewHtml;
+      delete els.tabPanelContentEl.dataset.lastMembersHtml;
+      delete els.tabPanelContentEl.dataset.lastGraphHtml;
+      delete els.tabPanelContentEl.dataset.renderedPanelKind;
+      delete els.tabPanelContentEl.dataset.renderedScopeKey;
+    }
+    applyUiNavTransition(state, 'select_project', {
+      projId: pid,
+      scopeType,
+      ...(explicitAgent ? { agentKey: explicitAgent } : {}),
+      panelKind: targetTab,
+      mobilePane: 'center',
+    });
+    window.dispatchEvent(new CustomEvent('ha:request-session-refresh', {
+      detail: { agentKey: state.agentKey, taskId: null },
+    }));
+    void openPanel(targetTab, { forceRefresh: true }, els);
+  };
+
   return {
     // Primary #32 callback contract
     openTaskDetail,
     openScopedBoard,
     openScopedGraph,
+    openProjectScope,
     openAgentSession,
     onChangeScope,
     onSelectLeader: onChangeScope,
@@ -1582,6 +1618,7 @@ function buildProjectCenterCallbacks({ proj, agent, center, els }) {
     onSelectTask: openTaskDetail,
     onOpenBoard: openScopedBoard,
     onOpenGraph: openScopedGraph,
+    onOpenProject: openProjectScope,
     onScopeChange: onChangeScope,
     onOpenView: (tabId, opts) => switchTabZeroReload(tabId, { taskArg: opts, rootTaskId: opts?.rootTaskId }),
     onOpenDoc: openDoc,

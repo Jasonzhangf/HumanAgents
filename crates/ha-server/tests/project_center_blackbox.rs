@@ -1622,3 +1622,227 @@ async fn project_center_incremental_sections_pagination_wakeup_filter_and_memory
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn global_ceo_project_center_aggregates_projects_with_source_attribution_and_tiers() {
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-pc-ceo-scope-{}", uuid::Uuid::new_v4().simple())),
+    );
+    let alpha_dir = root.0.join("alpha");
+    let beta_dir = root.0.join("beta");
+    std::fs::create_dir_all(&alpha_dir).unwrap();
+    std::fs::create_dir_all(&beta_dir).unwrap();
+    let report_path = alpha_dir.join("alpha-report.md");
+    std::fs::write(&report_path, "# Alpha 交付报告\n已完成真实回归。").unwrap();
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws_alpha = rt.create_workspace("AlphaApp", &alpha_dir.display().to_string());
+    let ws_beta = rt.create_workspace("BetaService", &beta_dir.display().to_string());
+    let alpha_id = ws_alpha.projects[0].id.clone();
+    let beta_id = ws_beta.projects[0].id.clone();
+    let alpha_explicit = ha_types::default_explicit_agent_for_project(&alpha_id);
+    let beta_implicit = ha_types::default_implicit_agent_for_project(&beta_id);
+
+    // 1. Cross-project task sitting in global scope with noisy wrapper & suffix
+    let cross_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "收到消息唤醒：[派发协助] 修好登录按钮（HA-ERR-EXEC-001）".into(),
+                directive: "等待 CEO 复核".into(),
+                project_id: Some("global".into()),
+                creator_id: Some(alpha_explicit.clone()),
+                agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                task_kind: Some(TaskKind::Work),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.store
+        .append(
+            &rt.store.journal_path(&cross_task.task_id),
+            "task.updated",
+            BTreeMap::from([(
+                "deliveryOutcome".into(),
+                Value::String(DeliveryOutcome::ExecutedPendingReview.as_str().into()),
+            )]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&cross_task.task_id),
+            "task.handoff",
+            BTreeMap::from([
+                ("fromOwner".into(), json!(ha_types::DEFAULT_CEO_AGENT_KEY)),
+                ("toOwner".into(), json!(ha_types::DEFAULT_CEO_AGENT_KEY)),
+                ("stage".into(), json!("ready_for_review")),
+                ("ownerEpoch".into(), json!(1)),
+            ]),
+        )
+        .unwrap();
+
+    // 2. Active task running inside BetaService workspace
+    let beta_running = rt
+        .create_task(
+            TaskCreateInput {
+                title: "构建并发调度引擎".into(),
+                directive: "实现调度核心".into(),
+                project_id: Some(beta_id.clone()),
+                creator_id: Some(ha_types::default_explicit_agent_for_project(&beta_id)),
+                agent_key: Some(beta_implicit.clone()),
+                initial_owner: Some(beta_implicit.clone()),
+                workspace_cwd: Some(beta_dir.display().to_string()),
+                task_kind: Some(TaskKind::Work),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.store
+        .append(
+            &rt.store.journal_path(&beta_running.task_id),
+            "task.updated",
+            BTreeMap::from([("status".into(), json!(TaskStatus::Running))]),
+        )
+        .unwrap();
+
+    // 3. Verified deliverable inside AlphaApp workspace
+    let alpha_done = rt
+        .create_task(
+            TaskCreateInput {
+                title: "输出 Alpha 验收报告".into(),
+                directive: "交付并写报告".into(),
+                project_id: Some(alpha_id.clone()),
+                creator_id: Some(alpha_explicit.clone()),
+                agent_key: Some(alpha_explicit.clone()),
+                initial_owner: Some(alpha_explicit.clone()),
+                workspace_cwd: Some(alpha_dir.display().to_string()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.store
+        .append(
+            &rt.store.journal_path(&alpha_done.task_id),
+            "model.text",
+            BTreeMap::from([("text".into(), json!("# Alpha 交付报告\n已完成真实回归。"))]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&alpha_done.task_id),
+            "checkpoint",
+            BTreeMap::from([
+                ("checkpointId".into(), json!("ckpt-alpha-1")),
+                ("outcome".into(), json!("succeeded")),
+                ("summary".into(), json!("已完成真实回归并写入交付报告")),
+                ("turnCount".into(), json!(1)),
+            ]),
+        )
+        .unwrap();
+    rt.store
+        .append(
+            &rt.store.journal_path(&alpha_done.task_id),
+            "task.closed",
+            BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("closedBy".into(), json!(alpha_explicit)),
+                (
+                    "deliveryOutcome".into(),
+                    json!(DeliveryOutcome::VerifiedDelivered),
+                ),
+            ]),
+        )
+        .unwrap();
+
+    drop(rt);
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+
+    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    let body: Value = client
+        .get(format!("{base}/api/projects/global/center"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["overview"]["needsAttention"].as_array().unwrap().len(), 0);
+
+    let tiered = &body["overview"]["tieredOverview"];
+    assert_eq!(tiered["isGlobalCeoScope"], true);
+    assert!(tiered["counts"]["projects"].as_u64().unwrap() >= 2);
+    assert!(tiered["counts"]["urgent"].as_u64().unwrap() >= 1);
+    assert!(tiered["counts"]["completed"].as_u64().unwrap() >= 1);
+
+    let urgent = tiered["urgent"].as_array().unwrap();
+    let cross_urgent = urgent
+        .iter()
+        .find(|u| u["sourceTaskId"] == cross_task.task_id)
+        .expect("cross-project pending_review item must surface in CEO urgent tier");
+    assert_eq!(cross_urgent["displayTitle"], "修好登录按钮");
+    assert_eq!(cross_urgent["sourceProjectId"], alpha_id);
+    assert_eq!(cross_urgent["sourceProjectName"], "AlphaApp");
+    assert_eq!(cross_urgent["sourceActorLabel"], "AlphaApp · 显式 Agent");
+
+    let running_groups = tiered["runningByProject"].as_array().unwrap();
+    let beta_group = running_groups
+        .iter()
+        .find(|g| g["projectId"] == beta_id)
+        .expect("BetaService running group must appear in CEO tieredOverview");
+    assert_eq!(beta_group["projectName"], "BetaService");
+    assert_eq!(beta_group["activeTaskCount"], 1);
+    let beta_item = &beta_group["activeTasks"].as_array().unwrap()[0];
+    assert_eq!(beta_item["taskId"], beta_running.task_id);
+    assert_eq!(beta_item["sourceActorLabel"], "BetaService · 隐式 Agent");
+
+    let completed = tiered["completed"].as_array().unwrap();
+    let alpha_deliv = completed
+        .iter()
+        .find(|c| c["taskId"] == alpha_done.task_id)
+        .expect("AlphaApp completed deliverable must aggregate to CEO overview");
+    assert_eq!(alpha_deliv["sourceProjectName"], "AlphaApp");
+    assert_eq!(alpha_deliv["fullContentAvailable"], true);
+
+    let board_pr = body["board"]["columns"]["pending_review"].as_array().unwrap();
+    assert!(board_pr.iter().any(|t| {
+        t["taskId"] == cross_task.task_id
+            && t["displayTitle"] == "修好登录按钮"
+            && t["sourceProjectName"] == "AlphaApp"
+    }));
+    let board_pending = body["board"]["columns"]["pending"].as_array().unwrap();
+    assert!(board_pending.iter().any(|t| t["taskId"] == beta_running.task_id));
+
+    handle.abort();
+}

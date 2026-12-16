@@ -982,4 +982,25 @@ assert.equal(runningTaskDrawerHtml.includes('data-drawer-model-form="1"'), false
   assert.equal(resolveCallChainStall(stateMock.tasks[0], stateMock.allTasks), null);
 }
 
+// Empty board columns emit is-empty-col and attributed card hides noisy released runtime pill
+{
+  const attributedCard = renderBoardKanbanCardHtml({
+    taskId: 't-attr-1',
+    title: '收到消息唤醒：[派发协助] 修好网关问题（HA-ERR-EXEC-001）',
+    displayTitle: '修好网关问题',
+    owner: 'global:ceo',
+    sourceProjectName: 'AlphaApp',
+    sourceActorLabel: 'AlphaApp · 显式 Agent',
+    businessStatus: 'pending_review',
+    runtimeStatus: 'released',
+    deliveryOutcome: 'executed_pending_review',
+    availableOperations: [],
+  });
+  assert.ok(attributedCard.includes('AlphaApp · 显式 Agent'));
+  assert.ok(attributedCard.includes('>修好网关问题<'));
+  assert.ok(!attributedCard.includes('已释放'), 'released runtime pill must stay hidden on card');
+  assert.ok(!attributedCard.includes('已移交'), 'duplicate delivery pill must stay hidden when pending_review');
+  assert.ok(mixedBoardHtml.includes('is-empty-col'), 'empty Kanban columns receive is-empty-col class');
+}
+
 console.log('PASS: project-center-blackbox (Board Kanban/List/Dual-Scope/Ops, TaskDetailDrawer, Members Dual-Status, Graph SVG+HTML DAG & Dead-Producer)');

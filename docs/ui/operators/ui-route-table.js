@@ -1120,6 +1120,7 @@ export function getMemberStatusSchemas() {
 export function resolveProjectCenterTabBar({
   isMobile = false,
   activePanel = 'overview',
+  forceCollapseSecondary = false,
   tabs = null,
   availableWidth = null,
   tabWidths = null,
@@ -1128,6 +1129,23 @@ export function resolveProjectCenterTabBar({
   tabGap = 3,
 } = {}) {
   const orderedTabs = Array.isArray(tabs) && tabs.length > 0 ? tabs : getProjectCenterTabs();
+  if (forceCollapseSecondary) {
+    const visibleTabs = orderedTabs.filter((t) => Boolean(t?.mobilePrimary || t?.group === 'primary'));
+    const moreTabs = orderedTabs.filter((t) => !(t?.mobilePrimary || t?.group === 'primary'));
+    const activeMore = moreTabs.find((t) => t.id === activePanel) || null;
+    if (activeMore) {
+      visibleTabs.push(activeMore);
+      moreTabs.splice(moreTabs.indexOf(activeMore), 1);
+    }
+    return {
+      layout: 'collapsed_secondary',
+      showMoreMenu: moreTabs.length > 0,
+      visibleTabs,
+      moreTabs,
+      activeInMore: false,
+      activeMoreLabel: '',
+    };
+  }
   const hasMeasurement = typeof availableWidth === 'number'
     && Number.isFinite(availableWidth)
     && availableWidth > 0

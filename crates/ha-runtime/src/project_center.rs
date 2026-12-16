@@ -382,6 +382,8 @@ impl KernelRuntime {
             stage != Some(TaskStage::Closed) && !status.is_terminal()
         };
 
+        let is_global_ceo_scope = ha_types::is_global_project(pid) && !boot_check;
+
         // Phase 1: Zero-clone single-lock fingerprint & idle `boot_check` short-circuit
         // strictly BEFORE running `S11BoardProjection` or scanning task journals.
         let (
@@ -392,20 +394,55 @@ impl KernelRuntime {
             active_set,
             mut project_hasher,
             board_hint_root_id,
+            project_names_by_id,
+            total_managed_projects,
         ) = {
             let st = self.read_state();
             let mut found_proj: Option<(String, String, Vec<AgentNode>)> = None;
             let mut global_live: HashMap<String, bool> = HashMap::new();
+            let mut project_names_by_id: HashMap<String, String> = HashMap::new();
+            project_names_by_id.insert("global".to_string(), "全局 (CEO)".to_string());
+            let normalize_short_name = |raw_proj_name: &str, ws_name: &str| -> String {
+                let trimmed = raw_proj_name.trim();
+                let ws_trimmed = ws_name.trim();
+                if trimmed.is_empty() {
+                    return ws_trimmed.to_string();
+                }
+                if (trimmed == "新项目"
+                    || trimmed.contains('…')
+                    || trimmed.contains('：')
+                    || trimmed.chars().count() > 24)
+                    && !ws_trimmed.is_empty()
+                {
+                    return ws_trimmed.to_string();
+                }
+                trimmed
+                    .strip_suffix(" 项目")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(trimmed)
+                    .to_string()
+            };
+
             for p in &st.workspaces.global_projects {
                 for a in &p.agents {
                     global_live.insert(a.key.clone(), a.live);
+                }
+                if !ha_types::is_global_project(&p.id) && !p.id.trim().is_empty() {
+                    project_names_by_id.insert(p.id.clone(), normalize_short_name(&p.name, ""));
                 }
                 if p.id == pid {
                     found_proj = Some((p.name.clone(), p.cwd.clone(), p.agents.clone()));
                 }
             }
-            if found_proj.is_none() {
-                for w in &st.workspaces.workspaces {
+            let mut managed_project_count = 0usize;
+            for w in &st.workspaces.workspaces {
+                for p in &w.projects {
+                    managed_project_count += 1;
+                    project_names_by_id
+                        .insert(p.id.clone(), normalize_short_name(&p.name, &w.name));
+                }
+                if found_proj.is_none() {
                     if let Some(p) = w.projects.iter().find(|p| p.id == pid) {
                         let cwd = if p.cwd.trim().is_empty() {
                             w.cwd.clone()
@@ -413,10 +450,10 @@ impl KernelRuntime {
                             p.cwd.clone()
                         };
                         found_proj = Some((p.name.clone(), cwd, p.agents.clone()));
-                        break;
                     }
                 }
             }
+            let total_managed_projects = managed_project_count.max(1);
             let (name, cwd, agents) = found_proj.unwrap_or_else(|| {
                 let fallback_name = if ha_types::is_global_project(pid) {
                     "全局 (CEO)".to_string()
@@ -428,6 +465,8 @@ impl KernelRuntime {
 
             let mut h = DefaultHasher::new();
             pid.hash(&mut h);
+            is_global_ceo_scope.hash(&mut h);
+            total_managed_projects.hash(&mut h);
             section_key.hash(&mut h);
             root_filter.hash(&mut h);
             opts.history_limit.hash(&mut h);
@@ -443,12 +482,15 @@ impl KernelRuntime {
             let prefix = format!("{pid}:");
             let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd.as_str());
             let mut matching = st.tasks.values().filter(|snap| {
-                Self::task_matches_project_in_state(
-                    snap,
-                    Some(pid),
-                    Some(prefix.as_str()),
-                    cwd_opt,
-                ) && !snap.archived
+                let scope_match = is_global_ceo_scope
+                    || Self::task_matches_project_in_state(
+                        snap,
+                        Some(pid),
+                        Some(prefix.as_str()),
+                        cwd_opt,
+                    );
+                scope_match
+                    && !snap.archived
                     && !snap.is_design_member()
                     && !snap.is_memory_background()
                     && !snap.is_system_wakeup_or_diagnostic()
@@ -468,6 +510,8 @@ impl KernelRuntime {
                     st.active.clone(),
                     h,
                     None,
+                    project_names_by_id,
+                    total_managed_projects,
                 )
             } else {
                 let mut matched_snaps: Vec<&TaskSnapshot> = matching.collect();
@@ -534,12 +578,33 @@ impl KernelRuntime {
                     st.active.clone(),
                     h,
                     hint_root_id,
+                    project_names_by_id,
+                    total_managed_projects,
                 )
             }
         };
 
+        let cluster_state = if !boot_check {
+            let cs = self.cluster_status();
+            if is_global_ceo_scope {
+                cs.local_node_id.hash(&mut project_hasher);
+                cs.sync_version.hash(&mut project_hasher);
+                for peer in cs.peers.values() {
+                    peer.node_id.hash(&mut project_hasher);
+                    peer.online.hash(&mut project_hasher);
+                    peer.live_tasks.hash(&mut project_hasher);
+                    peer.waiting_tasks.hash(&mut project_hasher);
+                    peer.open_tickets.hash(&mut project_hasher);
+                }
+            }
+            Some(cs)
+        } else {
+            None
+        };
+
         let design_sessions = if need_overview && !boot_check {
-            let sessions = self.list_design_sessions(Some(pid));
+            let filter_pid = (!is_global_ceo_scope).then_some(pid);
+            let sessions = self.list_design_sessions(filter_pid);
             for d in &sessions {
                 d.design_id.hash(&mut project_hasher);
                 d.updated_at.hash(&mut project_hasher);
@@ -614,8 +679,9 @@ impl KernelRuntime {
             .map(|a| (a.key.clone(), a.live))
             .collect();
 
+        let list_filter_pid = (!is_global_ceo_scope).then_some(pid);
         let projected_tasks: Vec<ProjectedTask> = self
-            .list_tasks(Some(pid))
+            .list_tasks(list_filter_pid)
             .into_iter()
             .filter(|pt| {
                 !pt.snapshot.archived
@@ -690,6 +756,33 @@ impl KernelRuntime {
             None
         };
 
+        let (local_node_id, cluster_nodes) = if let Some(cs) = cluster_state {
+            let mut nodes = Vec::with_capacity(1 + cs.peers.len());
+            nodes.push(json!({
+                "nodeId": cs.local_node_id,
+                "role": cs.role,
+                "online": true,
+                "liveTasks": active_set.len(),
+                "projectCount": total_managed_projects,
+                "isLocal": true,
+            }));
+            for peer in cs.peers.values() {
+                nodes.push(json!({
+                    "nodeId": peer.node_id,
+                    "role": peer.role,
+                    "online": peer.online,
+                    "liveTasks": peer.live_tasks,
+                    "waitingTasks": peer.waiting_tasks,
+                    "openTickets": peer.open_tickets,
+                    "projectCount": peer.projects.len(),
+                    "isLocal": false,
+                }));
+            }
+            (cs.local_node_id, nodes)
+        } else {
+            ("local".to_string(), Vec::new())
+        };
+
         let mut read_ctx = ProjectCenterReadContext::new(
             pid.to_string(),
             project_name.clone(),
@@ -706,6 +799,12 @@ impl KernelRuntime {
             entries,
             design_sessions,
             req_goal_probe,
+        )
+        .with_scope_metadata(
+            local_node_id,
+            project_names_by_id,
+            cluster_nodes,
+            total_managed_projects,
         );
 
         if boot_check {
@@ -726,10 +825,16 @@ impl KernelRuntime {
                 read_ctx.visible_deliverable_targets(need_overview, need_board)
             {
                 if let Some(snap) = read_ctx.snaps_by_id.get(&tid) {
+                    let task_cwd = snap
+                        .workspace_cwd
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&project_cwd);
                     let resolved = self.resolve_deliverable_content_and_availability(
                         snap,
                         report_path.as_deref(),
-                        &project_cwd,
+                        task_cwd,
                     );
                     read_ctx.deliverables_by_task_id.insert(tid, resolved);
                 }

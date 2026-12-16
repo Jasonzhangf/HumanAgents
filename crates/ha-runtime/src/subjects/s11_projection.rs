@@ -147,8 +147,14 @@ pub fn build_board_projection_inputs(
             })
             .collect();
 
+        let is_global_project_center = mode == BoardProjectionMode::ProjectCenter
+            && !boot_check
+            && target_pid.is_some_and(ha_types::is_global_project);
+
         let snaps: Vec<TaskSnapshot> = if mode == BoardProjectionMode::ProjectCenter {
-            if let Some(pid) = target_pid {
+            if is_global_project_center {
+                st.tasks.values().cloned().collect()
+            } else if let Some(pid) = target_pid {
                 let prefix = format!("{pid}:");
                 let cwd_opt = scoped_proj_cwd
                     .as_deref()
@@ -192,7 +198,8 @@ pub fn build_board_projection_inputs(
     let design_paused_count = if mode == BoardProjectionMode::ProjectCenter && !boot_check {
         project_id
             .map(|pid| {
-                rt.list_design_sessions(Some(pid))
+                let filter_pid = (!ha_types::is_global_project(pid)).then_some(pid);
+                rt.list_design_sessions(filter_pid)
                     .into_iter()
                     .filter(|d| d.status == DesignSessionStatus::PausedForHuman)
                     .count()

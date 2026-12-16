@@ -21,11 +21,12 @@ use crate::project_center_op::{
     evaluate_graph_critical_node_weight, evaluate_graph_edge_visual_kind,
     evaluate_graph_local_dep_status, evaluate_graph_socket_state,
     evaluate_graph_tree_global_status, evaluate_member_business_status,
-    evaluate_member_runtime_status, evaluate_project_goal_stage, evaluate_task_needs_attention,
-    resolve_graph_semantic_role, task_has_ever_run, GraphCriticalEdgeInput,
-    GraphCriticalNodeInput, GraphEdgeVisualFacts, GraphLocalDepStatusFacts,
-    GraphSocketStateFacts, GraphTreeGlobalStatusFacts, MemberBusinessStatus,
-    MemberBusinessStatusFacts, MemberRuntimeStatus, MemberRuntimeStatusFacts,
+    evaluate_member_runtime_status, evaluate_overview_priority_tier, evaluate_project_goal_stage,
+    evaluate_task_needs_attention, resolve_graph_semantic_role, task_has_ever_run,
+    GraphCriticalEdgeInput, GraphCriticalNodeInput, GraphEdgeVisualFacts,
+    GraphLocalDepStatusFacts, GraphSocketStateFacts, GraphTreeGlobalStatusFacts,
+    MemberBusinessStatus, MemberBusinessStatusFacts, MemberRuntimeStatus,
+    MemberRuntimeStatusFacts, OverviewPriorityTier, OverviewPriorityTierFacts,
     ProjectCenterBoardColumn, ProjectGoalStageFacts, TaskNeedsAttentionFacts,
     TaskNeedsAttentionKind,
 };
@@ -178,6 +179,207 @@ pub fn role_label_for_task(snap: &TaskSnapshot) -> &'static str {
                 ConsoleAgentRole::Auditor => "auditor",
             }
         }
+    }
+}
+
+/// Strip noisy machine-generated wake/dispatch wrappers and trailing error code tags
+/// for clean UI scanning, keeping original `title` untouched for technical inspection.
+pub fn clean_display_title(raw: &str) -> String {
+    let original = raw.trim();
+    if original.is_empty() {
+        return String::new();
+    }
+    let mut s = original;
+    loop {
+        let trimmed = s.trim_start();
+        let next = trimmed
+            .strip_prefix("收到消息唤醒：")
+            .or_else(|| trimmed.strip_prefix("收到消息唤醒:"))
+            .or_else(|| trimmed.strip_prefix("[派发协助]"))
+            .or_else(|| trimmed.strip_prefix("【派发协助】"));
+        match next {
+            Some(rest) => s = rest.trim_start(),
+            None => {
+                s = trimmed;
+                break;
+            }
+        }
+    }
+    let s = s.trim();
+    let without_err = if s.ends_with('）') {
+        if let Some(pos) = s.rfind("（HA-ERR-") {
+            s[..pos].trim_end()
+        } else {
+            s
+        }
+    } else if s.ends_with(')') {
+        if let Some(pos) = s.rfind("(HA-ERR-") {
+            s[..pos].trim_end()
+        } else {
+            s
+        }
+    } else {
+        s
+    };
+    if without_err.is_empty() {
+        original.to_string()
+    } else {
+        without_err.to_string()
+    }
+}
+
+fn role_display_name(role_code: &str) -> &'static str {
+    match role_code {
+        "ceo" => "CEO",
+        "explicit" => "显式 Agent",
+        "implicit" => "隐式 Agent",
+        "worker" => "Worker",
+        "reviewer" => "Reviewer",
+        "auditor" => "Auditor",
+        "patrol" => "Patrol",
+        "memory" => "记忆 Agent",
+        "user" => "用户",
+        "system" => "系统",
+        _ => "",
+    }
+}
+
+fn role_code_for_actor(actor_key: &str, subagent_role: Option<SubagentRole>) -> &'static str {
+    match subagent_role {
+        Some(SubagentRole::Worker) => "worker",
+        Some(SubagentRole::Reviewer) => "reviewer",
+        Some(SubagentRole::Auditor) => "auditor",
+        None => {
+            let trimmed = actor_key.trim();
+            if trimmed == "user" {
+                "user"
+            } else if trimmed.starts_with("system:") {
+                "system"
+            } else {
+                match ConsoleAgentRole::from_agent_key(trimmed) {
+                    ConsoleAgentRole::Ceo => "ceo",
+                    ConsoleAgentRole::Explicit => "explicit",
+                    ConsoleAgentRole::Implicit => "implicit",
+                    ConsoleAgentRole::Patrol => "patrol",
+                    ConsoleAgentRole::Memory => "memory",
+                    ConsoleAgentRole::Auditor => "auditor",
+                }
+            }
+        }
+    }
+}
+
+fn extract_non_global_project_from_actor(key: &str) -> Option<&str> {
+    let (prefix, _) = key.trim().split_once(':')?;
+    if prefix.is_empty() || prefix == "user" || prefix == "system" || is_global_project(prefix) {
+        None
+    } else {
+        Some(prefix)
+    }
+}
+
+struct TaskSourceAttribution {
+    source_machine: String,
+    source_project_id: String,
+    source_project_name: String,
+    source_role: &'static str,
+    source_actor_label: String,
+}
+
+fn resolve_project_display_name(ctx: &ProjectCenterReadContext, pid: &str) -> String {
+    if let Some(name) = ctx.project_names_by_id.get(pid) {
+        if !name.trim().is_empty() {
+            return name.clone();
+        }
+    }
+    if pid == ctx.project_id && !ctx.project_name.trim().is_empty() {
+        return ctx.project_name.clone();
+    }
+    if is_global_project(pid) {
+        "全局 (CEO)".to_string()
+    } else {
+        pid.to_string()
+    }
+}
+
+fn format_source_actor_label(project_id: &str, project_name: &str, role_code: &str) -> String {
+    let role_zh = role_display_name(role_code);
+    if is_global_project(project_id) && role_code == "ceo" {
+        return "全局 · CEO".to_string();
+    }
+    if role_zh.is_empty() {
+        project_name.to_string()
+    } else {
+        format!("{project_name} · {role_zh}")
+    }
+}
+
+fn resolve_task_source_attribution(
+    ctx: &ProjectCenterReadContext,
+    snap: &TaskSnapshot,
+    preferred_actor: Option<&str>,
+) -> TaskSourceAttribution {
+    let raw_pid = snap.project_id.as_deref().map(str::trim).unwrap_or("");
+    let mut source_project_id = if !raw_pid.is_empty() && !is_global_project(raw_pid) {
+        raw_pid.to_string()
+    } else {
+        preferred_actor
+            .and_then(extract_non_global_project_from_actor)
+            .or_else(|| snap.creator_id.as_deref().and_then(extract_non_global_project_from_actor))
+            .or_else(|| snap.manager_id.as_deref().and_then(extract_non_global_project_from_actor))
+            .or_else(|| {
+                snap.current_owner
+                    .as_deref()
+                    .and_then(extract_non_global_project_from_actor)
+            })
+            .or_else(|| snap.agent_key.as_deref().and_then(extract_non_global_project_from_actor))
+            .unwrap_or(raw_pid)
+            .to_string()
+    };
+    if source_project_id.trim().is_empty() {
+        source_project_id = ctx.project_id.clone();
+    }
+    let source_project_name = resolve_project_display_name(ctx, &source_project_id);
+    let matches_source_proj = |key: &str| -> bool {
+        extract_non_global_project_from_actor(key) == Some(source_project_id.as_str())
+    };
+    let actor_key = if !is_global_project(&source_project_id)
+        && preferred_actor.is_some_and(|k| !matches_source_proj(k))
+    {
+        snap.creator_id
+            .as_deref()
+            .filter(|k| matches_source_proj(k))
+            .or_else(|| snap.manager_id.as_deref().filter(|k| matches_source_proj(k)))
+            .or_else(|| snap.current_owner.as_deref().filter(|k| matches_source_proj(k)))
+            .or_else(|| snap.agent_key.as_deref().filter(|k| matches_source_proj(k)))
+            .or(preferred_actor)
+            .unwrap_or("")
+    } else {
+        preferred_actor
+            .or(snap.current_owner.as_deref())
+            .or(snap.agent_key.as_deref())
+            .or(snap.creator_id.as_deref())
+            .or(snap.manager_id.as_deref())
+            .unwrap_or("")
+    };
+    let source_role = if preferred_actor.is_some() && actor_key == preferred_actor.unwrap_or("") {
+        role_code_for_actor(actor_key, None)
+    } else {
+        role_code_for_actor(actor_key, snap.subagent_role)
+    };
+    let source_actor_label =
+        format_source_actor_label(&source_project_id, &source_project_name, source_role);
+    let source_machine = if ctx.local_node_id.trim().is_empty() {
+        "本机".to_string()
+    } else {
+        ctx.local_node_id.clone()
+    };
+    TaskSourceAttribution {
+        source_machine,
+        source_project_id,
+        source_project_name,
+        source_role,
+        source_actor_label,
     }
 }
 
@@ -344,6 +546,10 @@ pub struct ProjectCenterReadContext {
     pub design_sessions: Vec<DesignSession>,
     pub requirements_goal_probe: Option<(String, String)>,
     pub deliverables_by_task_id: HashMap<String, (Option<String>, bool)>,
+    pub local_node_id: String,
+    pub project_names_by_id: HashMap<String, String>,
+    pub cluster_nodes: Vec<Value>,
+    pub total_managed_projects: usize,
     topology_memo: OnceLock<IndexedProjectTopology>,
 }
 
@@ -400,8 +606,26 @@ impl ProjectCenterReadContext {
             design_sessions,
             requirements_goal_probe,
             deliverables_by_task_id: HashMap::new(),
+            local_node_id: "local".to_string(),
+            project_names_by_id: HashMap::new(),
+            cluster_nodes: Vec::new(),
+            total_managed_projects: 1,
             topology_memo: OnceLock::new(),
         }
+    }
+
+    pub fn with_scope_metadata(
+        mut self,
+        local_node_id: String,
+        project_names_by_id: HashMap<String, String>,
+        cluster_nodes: Vec<Value>,
+        total_managed_projects: usize,
+    ) -> Self {
+        self.local_node_id = local_node_id;
+        self.project_names_by_id = project_names_by_id;
+        self.cluster_nodes = cluster_nodes;
+        self.total_managed_projects = total_managed_projects.max(1);
+        self
     }
 
     pub fn indexed_topology(&self) -> &IndexedProjectTopology {
@@ -900,6 +1124,7 @@ fn adjudicate_overview_and_deliverables(
 
     let overview = if scope.include_overview {
         let mut needs_attention: Vec<Value> = Vec::new();
+        let mut needs_attention_task_ids: HashSet<String> = HashSet::new();
         for pt in &ctx.tasks {
             let s = &pt.snapshot;
             let is_eligible_wait_state =
@@ -937,6 +1162,7 @@ fn adjudicate_overview_and_deliverables(
             match kind {
                 TaskNeedsAttentionKind::None => {}
                 TaskNeedsAttentionKind::AskUser => {
+                    needs_attention_task_ids.insert(s.task_id.clone());
                     let initiator = s
                         .pending_approval
                         .as_ref()
@@ -949,16 +1175,27 @@ fn adjudicate_overview_and_deliverables(
                         .map(|a| a.question.clone())
                         .or_else(|| s.pending_approval.as_ref().map(|a| a.reason.clone()))
                         .unwrap_or_default();
+                    let attr = resolve_task_source_attribution(ctx, s, Some(&initiator));
+                    let display_title = clean_display_title(&s.title);
                     needs_attention.push(json!({
                         "kind": "ask_user",
                         "id": s.task_id,
                         "title": s.title,
+                        "displayTitle": display_title,
                         "question": question,
                         "sourceTaskId": s.task_id,
                         "initiator": initiator,
+                        "sourceMachine": attr.source_machine,
+                        "sourceProjectId": attr.source_project_id,
+                        "sourceProjectName": attr.source_project_name,
+                        "sourceRole": attr.source_role,
+                        "sourceActorLabel": attr.source_actor_label,
+                        "priorityTier": OverviewPriorityTier::Urgent.as_str(),
+                        "updatedAt": s.updated_at,
                         "targetRoute": {
                             "view": "session",
                             "panel": Value::Null,
+                            "projectId": attr.source_project_id,
                             "agentKey": initiator,
                             "taskId": s.task_id,
                             "designId": Value::Null,
@@ -967,16 +1204,29 @@ fn adjudicate_overview_and_deliverables(
                 }
                 TaskNeedsAttentionKind::Approval => {
                     if let Some(ap) = s.pending_approval.as_ref() {
+                        needs_attention_task_ids.insert(s.task_id.clone());
+                        let attr =
+                            resolve_task_source_attribution(ctx, s, Some(&ap.origin_initiator));
+                        let display_title = clean_display_title(&s.title);
                         needs_attention.push(json!({
                             "kind": "approval",
                             "id": ap.approval_id,
                             "title": s.title,
+                            "displayTitle": display_title,
                             "question": ap.reason,
                             "sourceTaskId": s.task_id,
                             "initiator": ap.origin_initiator,
+                            "sourceMachine": attr.source_machine,
+                            "sourceProjectId": attr.source_project_id,
+                            "sourceProjectName": attr.source_project_name,
+                            "sourceRole": attr.source_role,
+                            "sourceActorLabel": attr.source_actor_label,
+                            "priorityTier": OverviewPriorityTier::Urgent.as_str(),
+                            "updatedAt": s.updated_at,
                             "targetRoute": {
                                 "view": "approvals",
                                 "panel": Value::Null,
+                                "projectId": attr.source_project_id,
                                 "agentKey": ap.origin_initiator,
                                 "taskId": s.task_id,
                                 "designId": Value::Null,
@@ -989,10 +1239,37 @@ fn adjudicate_overview_and_deliverables(
 
         for d in &ctx.design_sessions {
             if d.status == DesignSessionStatus::PausedForHuman {
+                if let Some(ref tid) = d.active_task_id {
+                    needs_attention_task_ids.insert(tid.clone());
+                }
+                let pid = if d.project_id.trim().is_empty() {
+                    &ctx.project_id
+                } else {
+                    &d.project_id
+                };
+                let initiator = if is_global_project(pid) {
+                    ctx.default_explicit.clone()
+                } else {
+                    ha_types::default_explicit_agent_for_project(pid)
+                };
+                let source_project_name = resolve_project_display_name(ctx, pid);
+                let role_code = if is_global_project(pid) {
+                    "ceo"
+                } else {
+                    "explicit"
+                };
+                let source_actor_label =
+                    format_source_actor_label(pid, &source_project_name, role_code);
+                let source_machine = if ctx.local_node_id.trim().is_empty() {
+                    "本机".to_string()
+                } else {
+                    ctx.local_node_id.clone()
+                };
                 needs_attention.push(json!({
                     "kind": "design_paused_for_human",
                     "id": d.design_id,
                     "title": d.title,
+                    "displayTitle": clean_display_title(&d.title),
                     "question": d
                         .status_message
                         .as_deref()
@@ -1000,11 +1277,19 @@ fn adjudicate_overview_and_deliverables(
                         .filter(|s| !s.is_empty())
                         .unwrap_or("Design 方案等待你介入或确认"),
                     "sourceTaskId": d.active_task_id,
-                    "initiator": ctx.default_explicit,
+                    "initiator": initiator,
+                    "sourceMachine": source_machine,
+                    "sourceProjectId": pid,
+                    "sourceProjectName": source_project_name,
+                    "sourceRole": role_code,
+                    "sourceActorLabel": source_actor_label,
+                    "priorityTier": OverviewPriorityTier::Urgent.as_str(),
+                    "updatedAt": d.updated_at,
                     "targetRoute": {
                         "view": "design",
                         "panel": "design",
-                        "agentKey": ctx.default_explicit,
+                        "projectId": pid,
+                        "agentKey": initiator,
                         "taskId": d.active_task_id,
                         "designId": d.design_id,
                     }
@@ -1055,19 +1340,27 @@ fn adjudicate_overview_and_deliverables(
                     == ProjectCenterBoardColumn::InProgress
             })
             .map(|pt| {
-                let owner = pt
-                    .snapshot
+                let s = &pt.snapshot;
+                let owner = s
                     .current_owner
                     .as_deref()
-                    .or(pt.snapshot.agent_key.as_deref())
+                    .or(s.agent_key.as_deref())
                     .unwrap_or(&ctx.default_implicit);
+                let attr = resolve_task_source_attribution(ctx, s, Some(owner));
                 json!({
-                    "taskId": pt.snapshot.task_id,
-                    "title": pt.snapshot.title,
+                    "taskId": s.task_id,
+                    "title": s.title,
+                    "displayTitle": clean_display_title(&s.title),
                     "owner": owner,
-                    "ownerRole": role_label_for_task(&pt.snapshot),
+                    "ownerRole": role_label_for_task(s),
+                    "sourceMachine": attr.source_machine,
+                    "sourceProjectId": attr.source_project_id,
+                    "sourceProjectName": attr.source_project_name,
+                    "sourceRole": attr.source_role,
+                    "sourceActorLabel": attr.source_actor_label,
+                    "priorityTier": OverviewPriorityTier::Running.as_str(),
                     "currentStep": pt.current_progress(),
-                    "updatedAt": pt.snapshot.updated_at,
+                    "updatedAt": s.updated_at,
                 })
             })
             .collect();
@@ -1119,10 +1412,27 @@ fn adjudicate_overview_and_deliverables(
                 .get(&root.snapshot.task_id)
                 .map(|(l, _)| l.clone())
                 .unwrap_or_else(|| ctx.default_explicit.clone());
+            let attr = resolve_task_source_attribution(ctx, &root.snapshot, Some(&leader));
+            let tier = if is_active {
+                if pend_rev > 0 {
+                    OverviewPriorityTier::Urgent
+                } else {
+                    OverviewPriorityTier::Running
+                }
+            } else {
+                OverviewPriorityTier::Completed
+            };
             json!({
                 "rootTaskId": root.snapshot.task_id,
                 "title": root.snapshot.title,
+                "displayTitle": clean_display_title(&root.snapshot.title),
                 "leader": leader,
+                "sourceMachine": attr.source_machine,
+                "sourceProjectId": attr.source_project_id,
+                "sourceProjectName": attr.source_project_name,
+                "sourceRole": attr.source_role,
+                "sourceActorLabel": attr.source_actor_label,
+                "priorityTier": tier.as_str(),
                 "isActive": is_active,
                 "status": root.snapshot.status,
                 "doneNodes": done_nodes,
@@ -1204,18 +1514,279 @@ fn adjudicate_overview_and_deliverables(
                             .map(|v| v.chars().take(240).collect())
                     })
                     .unwrap_or_else(|| s.title.clone());
+                let attr = resolve_task_source_attribution(ctx, s, None);
                 json!({
                     "taskId": s.task_id,
                     "title": s.title,
+                    "displayTitle": clean_display_title(&s.title),
                     "deliveryOutcome": s.delivery_outcome,
                     "reportPath": cf.report_path,
                     "summary": summary,
                     "deliverableContent": deliverable_content,
                     "completedAt": s.closed_at.as_deref().unwrap_or(&s.updated_at),
                     "fullContentAvailable": full_content_available,
+                    "sourceMachine": attr.source_machine,
+                    "sourceProjectId": attr.source_project_id,
+                    "sourceProjectName": attr.source_project_name,
+                    "sourceRole": attr.source_role,
+                    "sourceActorLabel": attr.source_actor_label,
+                    "priorityTier": OverviewPriorityTier::Completed.as_str(),
                 })
             })
             .collect();
+
+        // Build unified 3-tier overview (Urgent / RunningByProject / Completed) via table engine.
+        let mut urgent_candidates: Vec<(u8, String, String, Value)> = Vec::new();
+        for item in &needs_attention {
+            let mut val = item.clone();
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "urgentKind".to_string(),
+                    item.get("kind").cloned().unwrap_or(Value::Null),
+                );
+            }
+            let ts = item["updatedAt"].as_str().unwrap_or("").to_string();
+            let id = item["id"].as_str().unwrap_or("").to_string();
+            urgent_candidates.push((0, ts, id, val));
+        }
+
+        #[derive(Default)]
+        struct ProjectRunAccum {
+            project_name: String,
+            in_progress: usize,
+            pending_review: usize,
+            waiting: usize,
+            latest_updated_at: String,
+            tasks: Vec<(u8, String, String, Value)>,
+        }
+        let mut project_groups: BTreeMap<String, ProjectRunAccum> = BTreeMap::new();
+
+        for pt in &ctx.tasks {
+            let s = &pt.snapshot;
+            let cf = &topo.computed[&s.task_id];
+            let needs_att = needs_attention_task_ids.contains(&s.task_id);
+            let is_pending_review = cf.board_col == ProjectCenterBoardColumn::PendingReview;
+            let is_failed_unclosed = matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped)
+                && s.stage != Some(TaskStage::Closed);
+            let is_completed = cf.board_col == ProjectCenterBoardColumn::Done
+                && !matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped);
+            let tier = evaluate_overview_priority_tier(OverviewPriorityTierFacts {
+                needs_attention: needs_att,
+                dead_upstream_blocked: cf.dead_producer,
+                is_pending_review,
+                is_failed_unclosed,
+                is_completed,
+            })?;
+
+            let owner = s
+                .current_owner
+                .as_deref()
+                .or(s.agent_key.as_deref())
+                .unwrap_or(&ctx.default_implicit);
+            let initiator = s
+                .creator_id
+                .as_deref()
+                .or(s.manager_id.as_deref())
+                .unwrap_or(owner);
+            let attr = resolve_task_source_attribution(ctx, s, Some(owner));
+            let display_title = clean_display_title(&s.title);
+            let target_agent = if is_global_project(&attr.source_project_id) {
+                DEFAULT_CEO_AGENT_KEY.to_string()
+            } else {
+                ha_types::default_explicit_agent_for_project(&attr.source_project_id)
+            };
+
+            if tier == OverviewPriorityTier::Urgent && !needs_att {
+                let (urgent_kind, sort_rank, question) = if cf.dead_producer {
+                    (
+                        "dead_upstream",
+                        1u8,
+                        cf.waiting_reason
+                            .clone()
+                            .unwrap_or_else(|| "前置依赖已终止或无生产者，需核查或清理".to_string()),
+                    )
+                } else if is_pending_review {
+                    let rank = if s.parent_task_id.is_none() || s.ticket_id.is_some() {
+                        2u8
+                    } else {
+                        3u8
+                    };
+                    let summary = s
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| pt.current_progress());
+                    ("pending_review", rank, summary)
+                } else {
+                    let summary = s
+                        .error
+                        .as_ref()
+                        .map(|e| e.message.clone())
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| pt.current_progress());
+                    ("failed", 4u8, summary)
+                };
+                urgent_candidates.push((
+                    sort_rank,
+                    s.updated_at.clone(),
+                    s.task_id.clone(),
+                    json!({
+                        "kind": urgent_kind,
+                        "urgentKind": urgent_kind,
+                        "id": s.task_id,
+                        "sourceTaskId": s.task_id,
+                        "title": s.title,
+                        "displayTitle": display_title,
+                        "question": question,
+                        "initiator": initiator,
+                        "owner": owner,
+                        "sourceMachine": attr.source_machine,
+                        "sourceProjectId": attr.source_project_id,
+                        "sourceProjectName": attr.source_project_name,
+                        "sourceRole": attr.source_role,
+                        "sourceActorLabel": attr.source_actor_label,
+                        "priorityTier": OverviewPriorityTier::Urgent.as_str(),
+                        "boardLane": cf.board_col.as_str(),
+                        "businessStatus": cf.business_status,
+                        "deadProducer": cf.dead_producer,
+                        "availableOperations": pt.available_operations,
+                        "updatedAt": s.updated_at,
+                        "targetRoute": {
+                            "view": "board",
+                            "panel": "board",
+                            "projectId": attr.source_project_id,
+                            "agentKey": target_agent,
+                            "taskId": s.task_id,
+                            "designId": Value::Null,
+                        }
+                    }),
+                ));
+            }
+
+            if matches!(
+                cf.board_col,
+                ProjectCenterBoardColumn::InProgress
+                    | ProjectCenterBoardColumn::PendingReview
+                    | ProjectCenterBoardColumn::Pending
+            ) && !(cf.board_col == ProjectCenterBoardColumn::Pending && cf.dead_producer)
+            {
+                let entry = project_groups
+                    .entry(attr.source_project_id.clone())
+                    .or_insert_with(|| ProjectRunAccum {
+                        project_name: attr.source_project_name.clone(),
+                        ..Default::default()
+                    });
+                if s.updated_at > entry.latest_updated_at {
+                    entry.latest_updated_at = s.updated_at.clone();
+                }
+                let lane_rank = match cf.board_col {
+                    ProjectCenterBoardColumn::InProgress => {
+                        entry.in_progress += 1;
+                        0u8
+                    }
+                    ProjectCenterBoardColumn::PendingReview => {
+                        entry.pending_review += 1;
+                        1u8
+                    }
+                    ProjectCenterBoardColumn::Pending => {
+                        entry.waiting += 1;
+                        2u8
+                    }
+                    ProjectCenterBoardColumn::Done => 3u8,
+                };
+                entry.tasks.push((
+                    lane_rank,
+                    s.updated_at.clone(),
+                    s.task_id.clone(),
+                    json!({
+                        "taskId": s.task_id,
+                        "title": s.title,
+                        "displayTitle": display_title,
+                        "owner": owner,
+                        "ownerRole": role_label_for_task(s),
+                        "sourceMachine": attr.source_machine,
+                        "sourceProjectId": attr.source_project_id,
+                        "sourceProjectName": attr.source_project_name,
+                        "sourceRole": attr.source_role,
+                        "sourceActorLabel": attr.source_actor_label,
+                        "boardLane": cf.board_col.as_str(),
+                        "businessStatus": cf.business_status,
+                        "currentProgress": pt.current_progress(),
+                        "priorityTier": tier.as_str(),
+                        "updatedAt": s.updated_at,
+                        "targetRoute": {
+                            "view": "board",
+                            "panel": "board",
+                            "projectId": attr.source_project_id,
+                            "agentKey": target_agent,
+                            "taskId": s.task_id,
+                            "designId": Value::Null,
+                        }
+                    }),
+                ));
+            }
+        }
+
+        urgent_candidates.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        let urgent_total = urgent_candidates.len();
+        let urgent_items: Vec<Value> = urgent_candidates
+            .into_iter()
+            .take(40)
+            .map(|(_, _, _, v)| v)
+            .collect();
+
+        let mut running_groups: Vec<(usize, usize, String, String, Value)> = project_groups
+            .into_iter()
+            .map(|(pid, mut acc)| {
+                acc.tasks.sort_by(|a, b| {
+                    a.0.cmp(&b.0)
+                        .then_with(|| b.1.cmp(&a.1))
+                        .then_with(|| a.2.cmp(&b.2))
+                });
+                let total_active = acc.in_progress + acc.pending_review + acc.waiting;
+                let active_tasks: Vec<Value> =
+                    acc.tasks.into_iter().take(6).map(|(_, _, _, v)| v).collect();
+                let val = json!({
+                    "projectId": pid,
+                    "projectName": acc.project_name,
+                    "inProgressCount": acc.in_progress,
+                    "pendingReviewCount": acc.pending_review,
+                    "waitingCount": acc.waiting,
+                    "activeTaskCount": total_active,
+                    "latestUpdatedAt": acc.latest_updated_at,
+                    "activeTasks": active_tasks,
+                });
+                (acc.in_progress, total_active, acc.latest_updated_at, pid, val)
+            })
+            .collect();
+        running_groups.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        let running_by_project: Vec<Value> = running_groups
+            .into_iter()
+            .map(|(_, _, _, _, v)| v)
+            .collect();
+
+        let is_global_ceo_scope = is_global_project(&ctx.project_id) && !ctx.boot_check;
+        let machine_name = if ctx.local_node_id.trim().is_empty() {
+            "本机".to_string()
+        } else {
+            ctx.local_node_id.clone()
+        };
+        let online_nodes_count = ctx
+            .cluster_nodes
+            .iter()
+            .filter(|n| n.get("online").and_then(Value::as_bool).unwrap_or(false))
+            .count()
+            .max(1);
 
         Some(json!({
             "goal": {
@@ -1236,8 +1807,29 @@ fn adjudicate_overview_and_deliverables(
             "historicalGoalsTotal": historical_total,
             "historicalGoalsHasMore": historical_has_more,
             "needsAttention": needs_attention,
-            "recentDeliverables": recent_deliverables,
+            "recentDeliverables": recent_deliverables.clone(),
             "recentDeliverablesTotal": deliverables_total,
+            "tieredOverview": {
+                "isGlobalCeoScope": is_global_ceo_scope,
+                "machineName": machine_name,
+                "counts": {
+                    "urgent": urgent_total,
+                    "running": kpi_in_progress + kpi_waiting,
+                    "inProgress": kpi_in_progress,
+                    "waiting": kpi_waiting,
+                    "pendingReview": kpi_pending_review,
+                    "completed": deliverables_total,
+                    "projects": ctx.total_managed_projects.max(1),
+                    "activeProjects": running_by_project.len(),
+                    "onlineNodes": online_nodes_count,
+                    "totalNodes": ctx.cluster_nodes.len().max(1),
+                },
+                "urgent": urgent_items,
+                "urgentTotal": urgent_total,
+                "runningByProject": running_by_project,
+                "completed": recent_deliverables,
+                "clusterNodes": ctx.cluster_nodes,
+            },
         }))
     } else {
         None
@@ -1309,7 +1901,23 @@ fn adjudicate_overview_and_deliverables(
                 .map(|c| c.summary.trim().to_string())
                 .filter(|v| !v.is_empty())
                 .or_else(|| deliverable_content.clone());
-            json!({
+            let attr = resolve_task_source_attribution(ctx, s, Some(owner));
+            let display_title = clean_display_title(&s.title);
+            let is_pending_review = cf.board_col == ProjectCenterBoardColumn::PendingReview;
+            let is_failed_unclosed = matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped)
+                && s.stage != Some(TaskStage::Closed);
+            let is_completed = cf.board_col == ProjectCenterBoardColumn::Done
+                && !matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped);
+            let priority_tier = evaluate_overview_priority_tier(OverviewPriorityTierFacts {
+                needs_attention: false,
+                dead_upstream_blocked: cf.dead_producer,
+                is_pending_review,
+                is_failed_unclosed,
+                is_completed,
+            })
+            .map(|t| t.as_str())
+            .unwrap_or("running");
+            let mut item = json!({
                 "taskId": s.task_id,
                 "title": s.title,
                 "owner": owner,
@@ -1352,7 +1960,17 @@ fn adjudicate_overview_and_deliverables(
                 },
                 "availableOperations": pt.available_operations,
                 "updatedAt": s.updated_at,
-            })
+            });
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("displayTitle".into(), Value::String(display_title));
+                obj.insert("sourceMachine".into(), Value::String(attr.source_machine));
+                obj.insert("sourceProjectId".into(), Value::String(attr.source_project_id));
+                obj.insert("sourceProjectName".into(), Value::String(attr.source_project_name));
+                obj.insert("sourceRole".into(), Value::String(attr.source_role.to_string()));
+                obj.insert("sourceActorLabel".into(), Value::String(attr.source_actor_label));
+                obj.insert("priorityTier".into(), Value::String(priority_tier.to_string()));
+            }
+            item
         };
 
         let mut col_pending: Vec<Value> = Vec::new();

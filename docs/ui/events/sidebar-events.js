@@ -18,7 +18,6 @@ import {
 const openWorkspaceModal = async (...args) => (await import('../components/workspace-modal.js')).openWorkspaceModal(...args);
 
 const DENSITY_ORDER = ['normal', 'compact', 'tablet'];
-const DENSITY_LABELS = { normal: '字号·标准', compact: '字号·小', tablet: '字号·极小' };
 const PHONE_DRAWER_AUTO_CLOSE_SEL = [
   'button[data-select-agent]',
   'button[data-select-remote-agent]',
@@ -156,15 +155,10 @@ export function registerSidebarEvents(ctx) {
     if (isPhoneViewport()) toggleSidebarAction();
   });
 
-  const densityBtn = document.getElementById('ui-density-btn');
   const applyUiDensity = (mode, persist = true) => {
     const valid = DENSITY_ORDER.includes(mode) ? mode : 'normal';
     if (valid === 'normal') document.documentElement.removeAttribute('data-ui-density');
     else document.documentElement.setAttribute('data-ui-density', valid);
-    if (densityBtn) {
-      densityBtn.textContent = DENSITY_LABELS[valid];
-      densityBtn.classList.toggle('active', valid !== 'normal');
-    }
     if (persist) { try { localStorage.setItem('ha.uiDensity', valid); } catch {} }
   };
   let initialDensity = isPhoneViewport() ? 'compact' : 'normal';
@@ -173,10 +167,6 @@ export function registerSidebarEvents(ctx) {
     if (saved && DENSITY_ORDER.includes(saved)) initialDensity = saved;
   } catch {}
   applyUiDensity(initialDensity, false);
-  densityBtn?.addEventListener('click', () => {
-    const cur = document.documentElement.getAttribute('data-ui-density') || 'normal';
-    applyUiDensity(DENSITY_ORDER[(DENSITY_ORDER.indexOf(cur) + 1) % DENSITY_ORDER.length], true);
-  });
   const footer = document.getElementById('android-drawer-footer');
   const { platform, capabilities } = getClientBootstrap();
   const android = platform === 'android' || (platform === 'web' && window.HumanAgentAndroid);
