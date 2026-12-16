@@ -1,11 +1,14 @@
 //! Pure FSM Operator for Multi-Machine Cluster CEO Lease & Role Transitions (`ActiveCeo <-> LocalPresident`).
 
-use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
+use super::table_engine::{
+    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    TransitionRule,
+};
 use super::EnabledOp;
 use crate::cluster_op::CrossMachineTicketStatus;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CrossMachineTicketOp {
     Accept,
@@ -29,6 +32,13 @@ const CROSS_MACHINE_TICKET_TRANSITIONS: &[TransitionRule<CrossMachineTicketStatu
     TransitionRule::new(CrossMachineTicketStatus::Blocked, CrossMachineTicketOp::Block, CrossMachineTicketStatus::Blocked),
 ];
 
+declare_ontology_transitions!(
+    pub(crate) fn cross_machine_ticket_transitions(
+        "ClusterNodeState",
+        CROSS_MACHINE_TICKET_TRANSITIONS: TransitionRule<CrossMachineTicketStatus, CrossMachineTicketOp>
+    )
+);
+
 fn cross_machine_ticket_deny_reason(_status: CrossMachineTicketStatus, op: CrossMachineTicketOp) -> &'static str {
     match op {
         CrossMachineTicketOp::Accept => "仅已派发状态可签收",
@@ -40,10 +50,11 @@ fn cross_machine_ticket_deny_reason(_status: CrossMachineTicketStatus, op: Cross
 pub fn enabled_cross_machine_ticket_operations(
     status: CrossMachineTicketStatus,
 ) -> Vec<EnabledOp<CrossMachineTicketOp>> {
-    table_enabled_operations(
+    ontology_enabled_operations(
+        cross_machine_ticket_transitions(),
         status,
         ALL_CROSS_MACHINE_TICKET_OPS,
-        CROSS_MACHINE_TICKET_TRANSITIONS,
+        &(),
         cross_machine_ticket_deny_reason,
     )
 }
@@ -53,10 +64,11 @@ pub fn evaluate_cross_machine_ticket_transition(
     status: CrossMachineTicketStatus,
     op: CrossMachineTicketOp,
 ) -> Result<CrossMachineTicketStatus, String> {
-    table_evaluate_transition(
+    ontology_evaluate_transition(
+        cross_machine_ticket_transitions(),
         status,
         op,
-        CROSS_MACHINE_TICKET_TRANSITIONS,
+        &(),
         cross_machine_ticket_deny_reason,
     )
 }

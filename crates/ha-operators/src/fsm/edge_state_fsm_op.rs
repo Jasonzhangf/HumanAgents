@@ -6,7 +6,10 @@
 //! Every transition is strictly declared in static `TransitionRule` tables and evaluated via
 //! `table_engine` (zero IO, fail-closed on `Unknown`).
 
-use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
+use super::table_engine::{
+    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    TransitionRule,
+};
 use super::EnabledOp;
 use crate::browser_bridge_op::{BrowserControlMode, GateAction};
 use serde::{Deserialize, Serialize};
@@ -15,7 +18,7 @@ use serde::{Deserialize, Serialize};
 // 1. Patrol Event Pool State FSM
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PatrolEventState {
     Ok,
@@ -23,7 +26,7 @@ pub enum PatrolEventState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PatrolEventOp {
     ReportOk,
@@ -62,6 +65,13 @@ const PATROL_EVENT_TRANSITIONS: &[TransitionRule<PatrolEventState, PatrolEventOp
         PatrolEventState::Alert,
     ),
 ];
+
+declare_ontology_transitions!(
+    pub(crate) fn patrol_event_transitions(
+        "PatrolEvent",
+        PATROL_EVENT_TRANSITIONS: TransitionRule<PatrolEventState, PatrolEventOp>
+    )
+);
 
 impl PatrolEventState {
     pub fn from_incoming(raw: Option<&str>) -> Self {
@@ -105,10 +115,11 @@ fn patrol_event_deny_reason(_state: PatrolEventState, _op: PatrolEventOp) -> &'s
 }
 
 pub fn enabled_patrol_event_ops(state: PatrolEventState) -> Vec<EnabledOp<PatrolEventOp>> {
-    table_enabled_operations(
+    ontology_enabled_operations(
+        patrol_event_transitions(),
         state,
         ALL_PATROL_EVENT_OPS,
-        PATROL_EVENT_TRANSITIONS,
+        &(),
         patrol_event_deny_reason,
     )
 }
@@ -117,14 +128,14 @@ pub fn evaluate_patrol_event_transition(
     state: PatrolEventState,
     op: PatrolEventOp,
 ) -> Result<PatrolEventState, String> {
-    table_evaluate_transition(state, op, PATROL_EVENT_TRANSITIONS, patrol_event_deny_reason)
+    ontology_evaluate_transition(patrol_event_transitions(), state, op, &(), patrol_event_deny_reason)
 }
 
 // ---------------------------------------------------------------------------
 // 2. Browser Session Arbitrator Control FSM
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserArbitratorState {
     AgentIdle,
@@ -133,7 +144,7 @@ pub enum BrowserArbitratorState {
     HumanControl,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserArbitratorOp {
     BeginAgentOp,
@@ -316,6 +327,13 @@ const BROWSER_GATE_ACTION_TABLE: &[(BrowserArbitratorState, BrowserArbitratorOp,
     ),
 ];
 
+declare_ontology_transitions!(
+    pub(crate) fn browser_arbitrator_transitions(
+        "BrowserArbitrator",
+        BROWSER_ARBITRATOR_TRANSITIONS: TransitionRule<BrowserArbitratorState, BrowserArbitratorOp>
+    )
+);
+
 impl BrowserArbitratorState {
     pub fn from_parts(mode: BrowserControlMode, has_in_flight_op: bool) -> Self {
         match (mode, has_in_flight_op) {
@@ -355,10 +373,11 @@ fn browser_arbitrator_deny_reason(
 pub fn enabled_browser_arbitrator_ops(
     state: BrowserArbitratorState,
 ) -> Vec<EnabledOp<BrowserArbitratorOp>> {
-    table_enabled_operations(
+    ontology_enabled_operations(
+        browser_arbitrator_transitions(),
         state,
         ALL_BROWSER_ARBITRATOR_OPS,
-        BROWSER_ARBITRATOR_TRANSITIONS,
+        &(),
         browser_arbitrator_deny_reason,
     )
 }
@@ -367,10 +386,11 @@ pub fn evaluate_browser_arbitrator_transition(
     state: BrowserArbitratorState,
     op: BrowserArbitratorOp,
 ) -> Result<(BrowserArbitratorState, GateAction), String> {
-    let next = table_evaluate_transition(
+    let next = ontology_evaluate_transition(
+        browser_arbitrator_transitions(),
         state,
         op,
-        BROWSER_ARBITRATOR_TRANSITIONS,
+        &(),
         browser_arbitrator_deny_reason,
     )?;
     let gate = BROWSER_GATE_ACTION_TABLE
@@ -385,7 +405,7 @@ pub fn evaluate_browser_arbitrator_transition(
 // 3. Native QQBot Gateway Lifecycle FSM
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GatewayLifecycleState {
     Stopped,
@@ -396,7 +416,7 @@ pub enum GatewayLifecycleState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GatewayLifecycleOp {
     Start,
@@ -521,6 +541,13 @@ const GATEWAY_LIFECYCLE_TRANSITIONS: &[TransitionRule<GatewayLifecycleState, Gat
         ),
     ];
 
+declare_ontology_transitions!(
+    pub(crate) fn gateway_lifecycle_transitions(
+        "Gateway",
+        GATEWAY_LIFECYCLE_TRANSITIONS: TransitionRule<GatewayLifecycleState, GatewayLifecycleOp>
+    )
+);
+
 impl GatewayLifecycleState {
     pub fn as_str(self) -> &'static str {
         GATEWAY_STATE_STR_TABLE
@@ -550,10 +577,11 @@ fn gateway_deny_reason(state: GatewayLifecycleState, _op: GatewayLifecycleOp) ->
 pub fn enabled_gateway_lifecycle_ops(
     state: GatewayLifecycleState,
 ) -> Vec<EnabledOp<GatewayLifecycleOp>> {
-    table_enabled_operations(
+    ontology_enabled_operations(
+        gateway_lifecycle_transitions(),
         state,
         ALL_GATEWAY_OPS,
-        GATEWAY_LIFECYCLE_TRANSITIONS,
+        &(),
         gateway_deny_reason,
     )
 }
@@ -562,7 +590,7 @@ pub fn evaluate_gateway_lifecycle_transition(
     state: GatewayLifecycleState,
     op: GatewayLifecycleOp,
 ) -> Result<GatewayLifecycleState, String> {
-    table_evaluate_transition(state, op, GATEWAY_LIFECYCLE_TRANSITIONS, gateway_deny_reason)
+    ontology_evaluate_transition(gateway_lifecycle_transitions(), state, op, &(), gateway_deny_reason)
 }
 
 #[cfg(test)]

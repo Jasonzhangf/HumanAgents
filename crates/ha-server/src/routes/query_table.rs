@@ -10,16 +10,21 @@ use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use pipeline_runtime::catalog::{checked, Catalog, Operation};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::OnceLock;
 
 type QueryFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
-type ResourceQueryHandler = fn(AppState, BTreeMap<String, String>) -> QueryFuture;
+pub type ResourceQueryCall = (AppState, BTreeMap<String, String>);
+type ResourceQueryHandler = fn(ResourceQueryCall) -> QueryFuture;
 
 pub struct ResourceQueryRouteRow {
     pub route: &'static str,
+    pub object: &'static str,
+    pub via: Option<(&'static str, &'static str, &'static str)>,
     pub guard: &'static str,
     pub params: &'static [&'static str],
     pub handler: ResourceQueryHandler,
@@ -27,12 +32,16 @@ pub struct ResourceQueryRouteRow {
 
 const fn q_row(
     route: &'static str,
+    object: &'static str,
+    via: Option<(&'static str, &'static str, &'static str)>,
     guard: &'static str,
     params: &'static [&'static str],
     handler: ResourceQueryHandler,
 ) -> ResourceQueryRouteRow {
     ResourceQueryRouteRow {
         route,
+        object,
+        via,
         guard,
         params,
         handler,
@@ -64,7 +73,7 @@ fn bool_q(q: &BTreeMap<String, String>, key: &str) -> bool {
     matches!(opt_q(q, key), Some("1" | "true" | "yes"))
 }
 
-fn q_daemon_permissions(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+fn q_daemon_permissions((st, _q): ResourceQueryCall) -> QueryFuture {
     Box::pin(async move {
         let data_root = st.runtime.data_root().to_path_buf();
         let res =
@@ -75,15 +84,15 @@ fn q_daemon_permissions(st: AppState, _q: BTreeMap<String, String>) -> QueryFutu
     })
 }
 
-fn q_cluster_status(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+fn q_cluster_status((st, _q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| json!(st.runtime.cluster_status()))
 }
 
-fn q_qqbot_status(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+fn q_qqbot_status((st, _q): ResourceQueryCall) -> QueryFuture {
     Box::pin(async move { Json(st.runtime.qqbot_status().await).into_response() })
 }
 
-fn q_provider_quota(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_provider_quota((st, q): ResourceQueryCall) -> QueryFuture {
     Box::pin(async move {
         let Some(id) = opt_q(&q, "id").map(ToString::to_string) else {
             return super::json_ok_or_bad_request::<&str>(Err("missing required `id` query param"));
@@ -93,7 +102,7 @@ fn q_provider_quota(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     })
 }
 
-fn q_runtime_startup_gate(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+fn q_runtime_startup_gate((st, _q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| {
         json!({
             "ok": true,
@@ -102,7 +111,7 @@ fn q_runtime_startup_gate(st: AppState, _q: BTreeMap<String, String>) -> QueryFu
     })
 }
 
-fn q_fs_dirs(_st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_fs_dirs((_st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let fallback = std::env::var("HOME").unwrap_or_else(|_| "/".into());
         let requested = opt_q(&q, "path").unwrap_or(&fallback);
@@ -165,7 +174,7 @@ fn q_fs_dirs(_st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     })
 }
 
-fn q_fs_read(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_fs_read((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let raw_path = q.get("path").map(String::as_str).unwrap_or("");
         let hint_cwd = opt_q(&q, "cwd");
@@ -201,7 +210,7 @@ fn q_fs_read(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     })
 }
 
-fn q_project_overview(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_project_overview((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let id = opt_q(&q, "id").unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
         let explicit_key = ha_types::default_explicit_agent_for_project(id);
@@ -209,7 +218,7 @@ fn q_project_overview(st: AppState, q: BTreeMap<String, String>) -> QueryFuture 
     })
 }
 
-fn q_project_center(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_project_center((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let tasks_version = st.runtime.tasks_version();
         if let Some(since) = opt_q(&q, "sinceVersion").and_then(|s| s.parse::<u64>().ok()) {
@@ -383,7 +392,7 @@ pub async fn post_project_swarm_board(
     super::json_ok_or_bad_request(res)
 }
 
-fn q_memory_stored(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_memory_stored((st, q): ResourceQueryCall) -> QueryFuture {
     Box::pin(async move {
         let rt = st.runtime.clone();
         let pid = opt_q(&q, "projectId").map(ToString::to_string);
@@ -394,11 +403,11 @@ fn q_memory_stored(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     })
 }
 
-fn q_memory_reconcile(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_memory_reconcile((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || st.runtime.list_memory_reconcile_state(opt_q(&q, "projectId")))
 }
 
-fn q_design_list(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_design_list((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let sessions: Vec<Value> = st
             .runtime
@@ -410,7 +419,7 @@ fn q_design_list(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     })
 }
 
-fn q_checkpoint_search(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_checkpoint_search((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let sort_asc = opt_q(&q, "sort") == Some("asc");
         let items = st.runtime.search_checkpoints(
@@ -424,7 +433,7 @@ fn q_checkpoint_search(st: AppState, q: BTreeMap<String, String>) -> QueryFuture
     })
 }
 
-fn q_task_archived(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_task_archived((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let tasks: Vec<Value> = st
             .runtime
@@ -436,7 +445,7 @@ fn q_task_archived(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     })
 }
 
-fn q_task_detail(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_task_detail((st, q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let task_id = opt_q(&q, "taskId").unwrap_or("");
         let detail_id = opt_q(&q, "detailId").unwrap_or("");
@@ -444,15 +453,15 @@ fn q_task_detail(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     })
 }
 
-fn q_zterm_status(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+fn q_zterm_status((st, _q): ResourceQueryCall) -> QueryFuture {
     Box::pin(async move { Json(st.runtime.zterm_status().await).into_response() })
 }
 
-fn q_zterm_machines(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+fn q_zterm_machines((st, _q): ResourceQueryCall) -> QueryFuture {
     Box::pin(async move { Json(st.runtime.zterm_list_machines().await).into_response() })
 }
 
-fn q_chat_queue(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_chat_queue((st, q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| {
         let items = st.runtime.list_queued_prompts(opt_q(&q, "agentKey"));
         json!({
@@ -463,7 +472,7 @@ fn q_chat_queue(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     })
 }
 
-fn q_patrol_jobs(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+fn q_patrol_jobs((st, q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| {
         let now_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -488,7 +497,7 @@ fn q_patrol_jobs(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
     })
 }
 
-fn q_vault_list(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+fn q_vault_list((st, _q): ResourceQueryCall) -> QueryFuture {
     blocking_json(move || {
         let store = ha_operators::vault_op::load_machine_vault(st.runtime.data_root());
         let entries = ha_operators::vault_op::list_vault_entries_redacted(&store);
@@ -501,34 +510,76 @@ fn q_vault_list(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
 }
 
 // @table:routes protocol=http_resource_query module=http_api
-pub static RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
-    q_row("daemon.permissions", "readonly_query", &[], q_daemon_permissions),
-    q_row("cluster.status", "readonly_query", &[], q_cluster_status),
-    q_row("qqbot.status", "readonly_query", &[], q_qqbot_status),
-    q_row("provider.quota", "readonly_query", &["id", "refresh"], q_provider_quota),
-    q_row("runtime.startup_gate", "readonly_query", &[], q_runtime_startup_gate),
-    q_row("fs.dirs", "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
-    q_row("fs.read", "workspace_doc_scope", &["path", "cwd"], q_fs_read),
-    q_row("project.overview", "readonly_query", &["id"], q_project_overview),
-    q_row("project.center", "readonly_query", &["id", "rootTaskId", "viewerAgentKey"], q_project_center),
-    q_row("memory.stored", "readonly_query", &["projectId"], q_memory_stored),
-    q_row("memory.reconcile", "readonly_query", &["projectId"], q_memory_reconcile),
-    q_row("design.list", "readonly_query", &["projectId"], q_design_list),
-    q_row("checkpoint.search", "readonly_query", &["agentKey", "q", "before", "onDate", "sort"], q_checkpoint_search),
-    q_row("task.archived", "readonly_query", &["q", "agentKey"], q_task_archived),
-    q_row("task.detail", "readonly_query", &["taskId", "detailId"], q_task_detail),
-    q_row("zterm.status", "readonly_query", &[], q_zterm_status),
-    q_row("zterm.machines", "readonly_query", &[], q_zterm_machines),
-    q_row("chat.queue", "readonly_query", &["agentKey"], q_chat_queue),
-    q_row("patrol.jobs", "readonly_query", &["projectId"], q_patrol_jobs),
-    q_row("vault.list", "redacted_vault_readonly", &[], q_vault_list),
+pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
+    q_row("daemon.permissions", "RuntimeGovernanceState", None, "readonly_query", &[], q_daemon_permissions),
+    q_row("cluster.status", "ClusterNodeState", None, "readonly_query", &[], q_cluster_status),
+    q_row("qqbot.status", "Gateway", None, "readonly_query", &[], q_qqbot_status),
+    q_row("provider.quota", "KernelTomlConfig", None, "readonly_query", &["id", "refresh"], q_provider_quota),
+    q_row("runtime.startup_gate", "PauseAndGateState", None, "readonly_query", &[], q_runtime_startup_gate),
+    q_row("fs.dirs", "Workspace", None, "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
+    q_row("fs.read", "Workspace", None, "workspace_doc_scope", &["path", "cwd"], q_fs_read),
+    q_row("project.overview", "Workspace", None, "readonly_query", &["id"], q_project_overview),
+    q_row("project.center", "Workspace", None, "readonly_query", &["id", "rootTaskId", "viewerAgentKey"], q_project_center),
+    q_row("memory.stored", "MemoryEntry", None, "readonly_query", &["projectId"], q_memory_stored),
+    q_row("memory.reconcile", "MemoryReconcileLedger", Some(("MemoryEntry", "owns", "downward")), "readonly_query", &["projectId"], q_memory_reconcile),
+    q_row("design.list", "DesignSession", None, "readonly_query", &["projectId"], q_design_list),
+    q_row("checkpoint.search", "Task", None, "readonly_query", &["agentKey", "q", "before", "onDate", "sort"], q_checkpoint_search),
+    q_row("task.archived", "Task", None, "readonly_query", &["q", "agentKey"], q_task_archived),
+    q_row("task.detail", "Task", None, "readonly_query", &["taskId", "detailId"], q_task_detail),
+    q_row("zterm.status", "ClusterNodeState", None, "readonly_query", &[], q_zterm_status),
+    q_row("zterm.machines", "ClusterNodeState", None, "readonly_query", &[], q_zterm_machines),
+    q_row("chat.queue", "QueuedPrompt", None, "readonly_query", &["agentKey"], q_chat_queue),
+    q_row("patrol.jobs", "PatrolJob", None, "readonly_query", &["projectId"], q_patrol_jobs),
+    q_row("vault.list", "MachineVault", None, "redacted_vault_readonly", &[], q_vault_list),
 ];
+
+const fn compile_resource_query_catalog_rows(
+) -> [Operation<ResourceQueryCall, QueryFuture>; RESOURCE_QUERY_ROUTES.len()] {
+    let mut out = [const {
+        Operation::new(
+            RESOURCE_QUERY_ROUTES[0].route,
+            &[],
+            RESOURCE_QUERY_ROUTES[0].object,
+            RESOURCE_QUERY_ROUTES[0].via,
+            RESOURCE_QUERY_ROUTES[0].guard,
+            RESOURCE_QUERY_ROUTES[0].handler,
+        )
+    }; RESOURCE_QUERY_ROUTES.len()];
+    let mut i = 0;
+    while i < RESOURCE_QUERY_ROUTES.len() {
+        let r = &RESOURCE_QUERY_ROUTES[i];
+        out[i] = Operation::new(r.route, &[], r.object, r.via, r.guard, r.handler);
+        i += 1;
+    }
+    out
+}
+
+const RESOURCE_QUERY_CATALOG_BUF: [Operation<ResourceQueryCall, QueryFuture>;
+    RESOURCE_QUERY_ROUTES.len()] = compile_resource_query_catalog_rows();
+
+pub const RESOURCE_QUERY_CATALOG_ROWS: &[Operation<ResourceQueryCall, QueryFuture>] =
+    checked(&RESOURCE_QUERY_CATALOG_BUF);
+
+pub fn resource_query_catalog() -> &'static Catalog<'static, ResourceQueryCall, QueryFuture> {
+    static CATALOG: OnceLock<Catalog<'static, ResourceQueryCall, QueryFuture>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        Catalog::bind(RESOURCE_QUERY_CATALOG_ROWS, ha_config::ha_ontology())
+            .expect("RESOURCE_QUERY_ROUTES must bind cleanly against ha_ontology()")
+    })
+}
 
 pub fn export_resource_query_routes_json() -> Value {
     Value::Array(
         RESOURCE_QUERY_ROUTES
             .iter()
-            .map(|r| json!({ "route": r.route, "guard": r.guard, "params": r.params }))
+            .map(|r| {
+                json!({
+                    "route": r.route,
+                    "object": r.object,
+                    "guard": r.guard,
+                    "params": r.params,
+                })
+            })
             .collect(),
     )
 }
@@ -539,11 +590,8 @@ pub async fn get_resource_query(
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Response {
     let route_key = format!("{resource}.{view}");
-    match RESOURCE_QUERY_ROUTES
-        .iter()
-        .find(|row| row.route == route_key.as_str())
-    {
-        Some(row) => (row.handler)(st, params).await,
+    match resource_query_catalog().resolve(&route_key) {
+        Some(bound) => bound.invoke((st, params)).await,
         None => super::json_ok_or_bad_request::<String>(Err(format!(
             "unsupported resource query: {resource}/{view}"
         ))),
@@ -556,7 +604,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn resource_query_routes_are_unique() {
+    fn resource_query_routes_are_unique_and_ontology_bound() {
+        let catalog = resource_query_catalog();
         let mut seen = BTreeSet::new();
         for row in RESOURCE_QUERY_ROUTES {
             assert!(
@@ -568,6 +617,12 @@ mod tests {
                 !row.guard.is_empty(),
                 "empty guard on query route `{}` in RESOURCE_QUERY_ROUTES",
                 row.route
+            );
+            assert!(
+                catalog.resolve(row.route).is_some(),
+                "Ontology-bound resource_query_catalog must resolve `{}` -> `{}`",
+                row.route,
+                row.object
             );
         }
     }

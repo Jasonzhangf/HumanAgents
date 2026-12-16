@@ -196,6 +196,7 @@ pub use runtime_policy_dag::{
     ProjectPolicyOverride, RuntimePolicyTableOverride,
 };
 pub use table_engine::{
+    ontology_enabled_operations, ontology_evaluate_transition, ontology_is_op_enabled,
     table_enabled_operations, table_evaluate_transition, table_is_op_enabled,
     validate_transition_table, TransitionRule,
 };
@@ -228,6 +229,7 @@ pub use ticket_holder_watchdog_op::{
 pub use turn_fsm_op::{
     check_anti_spin_breaker, classify_turn_error_kind,
     detect_runaway_tool_spin, enabled_turn_operations, evaluate_empty_response_retry,
+    is_turn_op_enabled,
     evaluate_turn_error_transition, evaluate_turn_model_output, TurnErrorDecision, TurnErrorKind,
     TurnLoopState, TurnModelOutputContext, TurnOp, TurnStepCounters, TurnStepDecision,
     ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS, MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,

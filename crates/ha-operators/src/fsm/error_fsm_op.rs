@@ -8,7 +8,7 @@
 //! 4. `evaluate_tool_failure_breaker(...)` — pure consecutive tool failure breaker
 //! 5. `evaluate_terminal_escalation(...)` — pure terminal failure routing (Memory defer vs CEO/Parent escalation)
 
-use super::table_engine::{table_enabled_operations, TransitionRule};
+use super::table_engine::{declare_ontology_transitions, ontology_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use ha_types::ConsoleAgentRole;
 use crate::table_rows::{ordered, select};
@@ -18,7 +18,7 @@ pub const MAX_CONSECUTIVE_TOOL_FAILURES: u8 = 3;
 pub const DESIGN_MAX_RETRY_ATTEMPTS: usize = crate::retry_op::MAX_TRANSIENT_RETRIES;
 pub const DESIGN_MAX_4XX_RETRY_ATTEMPTS: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorHandlingState {
     Idle,
@@ -33,7 +33,7 @@ pub enum ErrorHandlingState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorOp {
     Retry,
@@ -132,6 +132,10 @@ pub(crate) const ERROR_TRANSITIONS: &[TransitionRule<ErrorHandlingState, ErrorOp
     TransitionRule::new(ErrorHandlingState::Unknown, ErrorOp::FailTerminal, ErrorHandlingState::TerminalFailed),
 ];
 
+declare_ontology_transitions!(
+    pub(crate) fn error_transitions("Turn", ERROR_TRANSITIONS: TransitionRule<ErrorHandlingState, ErrorOp>)
+);
+
 fn error_deny_reason(_state: ErrorHandlingState, op: ErrorOp) -> &'static str {
     match op {
         ErrorOp::Retry => "仅在初始或重试态允许继续退避重试",
@@ -147,7 +151,7 @@ fn error_deny_reason(_state: ErrorHandlingState, op: ErrorOp) -> &'static str {
 /// Pure table-driven isolated operation-enablement query for `ErrorHandlingState`.
 /// `Unknown` is strictly fail-closed: only `FailTerminal` is enabled.
 pub fn enabled_error_operations(state: ErrorHandlingState) -> Vec<EnabledOp<ErrorOp>> {
-    table_enabled_operations(state, ALL_ERROR_OPS, ERROR_TRANSITIONS, error_deny_reason)
+    ontology_enabled_operations(error_transitions(), state, ALL_ERROR_OPS, &(), error_deny_reason)
 }
 
 /// Pure deterministic error classifier mapping any provider/runtime/design/tool error

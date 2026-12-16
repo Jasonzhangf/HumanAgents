@@ -7,10 +7,17 @@
 
 use super::*;
 use ha_operators::design_op::{
-    build_author_prompts, build_human_readable_changelog, build_reviewer_prompts,
-    is_round_unanimously_approved, normalize_round_budget, parse_design_review_output,
-    select_round_author_index, validate_and_normalize_participants,
+    build_author_prompts, build_reviewer_prompts, normalize_round_budget,
+    parse_design_review_output, select_round_author_index, validate_and_normalize_participants,
 };
+use ha_operators::subjects::s8_design_lifecycle::{
+    adjudicate_design_member_turn_output, compose_final_design_deliverable_markdown,
+    plan_design_continue, s8_design_deliverable_plan, s8_design_round_settlement,
+    AdmittedDesignRoundOutcome, DesignBugDeliverableAction, DesignDeliverableContext,
+    DesignDeliverableMode, DesignDeliverablePlanRequest, DesignRoundSettlementContext,
+    DesignRoundSettlementRequest,
+};
+use pipeline_runtime::ontology::CompositeChip;
 use ha_operators::task_ops::task_create_op;
 use ha_operators::tool_ops::build_line_diff;
 use ha_store::write_file_atomic;
@@ -105,128 +112,28 @@ fn save_design_session_to_disk_by_ref(
     write_file_atomic(&path, &body).map_err(|e| KernelError::Invalid(format!("write design: {e}")))
 }
 
+fn write_prepared_design_deliverable_by_ref(
+    data_root: &Path,
+    session_ref: &DesignSessionRef,
+    changelog: &str,
+    final_doc: &str,
+) -> Result<String, KernelError> {
+    let cl_path = design_changelog_path_by_ref(data_root, session_ref);
+    let _ = write_file_atomic(&cl_path, changelog);
+    let path = design_final_doc_path_by_ref(data_root, session_ref);
+    write_file_atomic(&path, final_doc)
+        .map_err(|e| KernelError::Invalid(format!("write final design doc: {e}")))?;
+    Ok(path.display().to_string())
+}
+
 fn save_final_design_deliverable_by_ref(
     data_root: &Path,
     session_ref: &DesignSessionRef,
     session: &DesignSession,
     final_body: &str,
 ) -> Result<String, KernelError> {
-    let changelog = build_human_readable_changelog(session);
-    let cl_path = design_changelog_path_by_ref(data_root, session_ref);
-    let _ = write_file_atomic(&cl_path, &changelog);
-    let path = design_final_doc_path_by_ref(data_root, session_ref);
-    let mut doc = String::new();
-    doc.push_str(&changelog);
-    doc.push_str("\n---\n\n");
-    doc.push_str(final_body.trim());
-    doc.push('\n');
-    write_file_atomic(&path, &doc)
-        .map_err(|e| KernelError::Invalid(format!("write final design doc: {e}")))?;
-    Ok(path.display().to_string())
-}
-
-#[derive(Debug, Default)]
-struct DesignTurnFoldAcc {
-    current_turn_text: String,
-    last_non_empty_turn_text: String,
-    last_turn_summary: String,
-    last_closed_summary: String,
-    last_error: Option<String>,
-}
-
-struct DesignJournalReducerRow {
-    kind: &'static str,
-    apply: fn(&mut DesignTurnFoldAcc, &ha_types::JournalEntry),
-}
-
-fn reduce_design_tool_boundary(acc: &mut DesignTurnFoldAcc, _e: &ha_types::JournalEntry) {
-    if !acc.current_turn_text.trim().is_empty() {
-        acc.last_non_empty_turn_text = acc.current_turn_text.clone();
-    }
-    acc.current_turn_text.clear();
-}
-
-fn reduce_design_model_text(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
-    if let Some(t) = e.data.get("text").and_then(|v| v.as_str()) {
-        acc.current_turn_text.push_str(t);
-    }
-}
-
-fn reduce_design_turn_end(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
-    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
-        if !s.trim().is_empty() {
-            acc.last_turn_summary = s.to_string();
-        }
-    }
-}
-
-fn reduce_design_task_closed(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
-    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
-        if !s.trim().is_empty() {
-            acc.last_closed_summary = s.to_string();
-        }
-    }
-}
-
-fn reduce_design_checkpoint(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
-    if let Some(s) = e
-        .data
-        .get("compressed")
-        .and_then(|c| c.get("result"))
-        .and_then(|v| v.as_str())
-    {
-        if !s.trim().is_empty() && acc.last_closed_summary.is_empty() {
-            acc.last_closed_summary = s.to_string();
-        }
-    }
-}
-
-fn reduce_design_task_error(acc: &mut DesignTurnFoldAcc, e: &ha_types::JournalEntry) {
-    if let Some(m) = e
-        .data
-        .get("message")
-        .or_else(|| e.data.get("reason"))
-        .and_then(|v| v.as_str())
-    {
-        if !m.trim().is_empty() {
-            acc.last_error = Some(m.to_string());
-        }
-    }
-}
-
-// @table:protocols module=design object=DesignTurnOutput
-static DESIGN_TURN_JOURNAL_REDUCER_TABLE: &[DesignJournalReducerRow] = &[
-    DesignJournalReducerRow { kind: "tool.call", apply: reduce_design_tool_boundary },
-    DesignJournalReducerRow { kind: "tool.result", apply: reduce_design_tool_boundary },
-    DesignJournalReducerRow { kind: "model.text", apply: reduce_design_model_text },
-    DesignJournalReducerRow { kind: "tool.turn_end", apply: reduce_design_turn_end },
-    DesignJournalReducerRow { kind: "task.closed", apply: reduce_design_task_closed },
-    DesignJournalReducerRow { kind: "checkpoint", apply: reduce_design_checkpoint },
-    DesignJournalReducerRow { kind: "task.error", apply: reduce_design_task_error },
-    DesignJournalReducerRow { kind: "task.failed", apply: reduce_design_task_error },
-];
-
-fn fold_design_turn_journal(entries: &[ha_types::JournalEntry]) -> (String, Option<String>) {
-    let mut acc = DesignTurnFoldAcc::default();
-    for e in entries {
-        if let Some(row) = DESIGN_TURN_JOURNAL_REDUCER_TABLE
-            .iter()
-            .find(|r| r.kind == e.kind.as_str())
-        {
-            (row.apply)(&mut acc, e);
-        }
-    }
-    if !acc.current_turn_text.trim().is_empty() {
-        acc.last_non_empty_turn_text = acc.current_turn_text;
-    }
-    let combined_out = if !acc.last_non_empty_turn_text.trim().is_empty() {
-        acc.last_non_empty_turn_text
-    } else if !acc.last_closed_summary.trim().is_empty() {
-        acc.last_closed_summary
-    } else {
-        acc.last_turn_summary
-    };
-    (combined_out, acc.last_error)
+    let (changelog, final_doc) = compose_final_design_deliverable_markdown(session, final_body);
+    write_prepared_design_deliverable_by_ref(data_root, session_ref, &changelog, &final_doc)
 }
 
 impl KernelRuntime {
@@ -567,44 +474,15 @@ impl KernelRuntime {
                 created_at: now.clone(),
             });
         }
-        let completed_count = session
-            .rounds
-            .iter()
-            .filter(|r| r.status == DesignRoundStatus::Completed)
-            .count() as u32;
-        session.current_round = completed_count + 1;
-        if session.status == DesignSessionStatus::Ready {
-            if let Some(req_rounds) = extra_rounds {
-                session.round_budget = normalize_round_budget(Some(req_rounds));
-            }
-        } else if session.status == DesignSessionStatus::Failed {
-            if session.round_budget < session.current_round {
-                session.round_budget = session.current_round;
-            }
-        } else {
-            let add = normalize_round_budget(extra_rounds);
-            session.round_budget = completed_count.saturating_add(add);
-        }
-        let was_approved = session.status == DesignSessionStatus::Approved;
-        let design_op = match session.status {
-            DesignSessionStatus::Ready => ha_operators::fsm::DesignOp::Start,
-            DesignSessionStatus::Approved => ha_operators::fsm::DesignOp::Revise,
-            _ => ha_operators::fsm::DesignOp::Resume,
-        };
-        let status_msg = if was_approved {
-            format!(
-                "已基于用户新反馈重新开启第 {} 轮评审（定稿后若已关联 Feature/Bug 将自动同步更新）…",
-                session.current_round
-            )
-        } else {
-            format!("已启动，正在进入第 {} 轮设计…", session.current_round)
-        };
+        let cont = plan_design_continue(&session, extra_rounds);
+        session.current_round = cont.next_current_round;
+        session.round_budget = cont.next_round_budget;
         crate::subjects::s8_knowledge_design::apply_design_transition(
             self,
             &mut session,
-            design_op,
-            was_approved,
-            status_msg,
+            cont.design_op,
+            cont.was_approved,
+            cont.status_message,
         )?;
         self.spawn_design_loop(session.design_id.clone());
         Ok(session)
@@ -640,41 +518,48 @@ impl KernelRuntime {
         let shared_doc_body = session
             .doc_path
             .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .filter(|s| !s.trim().is_empty());
-        let latest_draft = shared_doc_body
-            .or_else(|| {
-                session
-                    .rounds
-                    .iter()
-                    .rev()
-                    .find(|r| !r.draft_markdown.trim().is_empty())
-                    .map(|r| r.draft_markdown.clone())
-            })
-            .ok_or_else(|| KernelError::Invalid("当前尚无已生成的设计方案草稿，无法定稿。".to_string()))?;
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        let expected_final_path = design_session_ref(&session)
+            .map(|r| design_final_doc_path_by_ref(&self.config.data_root, &r).display().to_string())
+            .unwrap_or_default();
 
-        let session_ref = design_session_ref(&session)?;
-        let final_path = save_final_design_deliverable_by_ref(
+        let plan = {
+            let ctx = DesignDeliverableContext {
+                session: &session,
+                shared_doc_disk_body: shared_doc_body.as_deref(),
+                kind_raw: None,
+                severity: None,
+                existing_bug_exists: false,
+                final_doc_path_display: &expected_final_path,
+            };
+            let res = s8_design_deliverable_plan()
+                .run(
+                    &ctx,
+                    DesignDeliverablePlanRequest {
+                        mode: DesignDeliverableMode::FinalizeOnly,
+                    },
+                )
+                .map_err(KernelError::Invalid)?;
+            res
+        };
+
+        let body = *plan.0;
+        let final_path = write_prepared_design_deliverable_by_ref(
             &self.config.data_root,
-            &session_ref,
-            &session,
-            &latest_draft,
+            &body.session_ref,
+            &body.changelog_markdown,
+            &body.final_doc_markdown,
         )?;
-        session.final_design_markdown = Some(latest_draft);
+        session.final_design_markdown = Some(body.draft_markdown);
         session.final_design_path = Some(final_path);
-        if session.status != DesignSessionStatus::Approved {
-            let admitted = crate::subjects::s8_knowledge_design::admit_design_transition(
-                &session,
-                ha_operators::fsm::DesignOp::Approve,
-                true,
-            )?;
+        if let Some(admitted) = body.approve_transition {
             session.status = admitted.to;
         }
         session.active_ticket_holder_id = None;
         session.active_task_id = None;
         session.status_message = Some("已人工确认定稿并生成会签变更单与最终设计文档。".to_string());
         session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.persist_and_broadcast_design(&session_ref, &session, "design.approved");
+        self.persist_and_broadcast_design(&body.session_ref, &session, "design.approved");
         if session.delivered_bug_id.is_some() {
             let sync_kind = session
                 .delivered_bug_kind
@@ -688,156 +573,125 @@ impl KernelRuntime {
         Ok(session)
     }
 
-    /// Converts a finalized (or draft-ready) Design session into a canonical Bug or Feature
-    /// Requirement inside `bugs.jsonl`, citing the standalone design `.md` file so the Bug
-    /// ledger's auto-dispatch pipeline can immediately schedule execution with the document.
     pub fn deliver_design_to_bug(
         &self,
         design_id: &str,
         kind_raw: &str,
         severity: Option<&str>,
     ) -> Result<Value, KernelError> {
-        let kind_norm = kind_raw.trim().to_ascii_lowercase();
-        let (kind, kind_label) = match kind_norm.as_str() {
-            "bug" => (ha_types::BugKind::Bug, "bug"),
-            "feature" => (ha_types::BugKind::Feature, "feature"),
-            other => {
-                return Err(KernelError::Invalid(format!(
-                    "不支持的转化类型 `{other}`：仅允许 `bug` 或 `feature`"
-                )));
-            }
-        };
-
         let mut session = self.get_design_session(design_id)?;
-        let final_md = session
-            .final_design_markdown
-            .clone()
-            .or_else(|| {
-                session
-                    .doc_path
-                    .as_deref()
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .or_else(|| {
-                session
-                    .rounds
-                    .iter()
-                    .rev()
-                    .find(|r| !r.draft_markdown.trim().is_empty())
-                    .map(|r| r.draft_markdown.clone())
-            })
-            .ok_or_else(|| KernelError::Invalid("尚无设计方案内容可转化为 Bug / Feature 需求。".to_string()))?;
+        let shared_doc_body = session
+            .doc_path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        let session_ref_probe = design_session_ref(&session)?;
+        let expected_final_path =
+            design_final_doc_path_by_ref(&self.config.data_root, &session_ref_probe)
+                .display()
+                .to_string();
+        let existing_bug_exists = session
+            .delivered_bug_id
+            .as_deref()
+            .and_then(|bid| BugArchiveRef::new(bid, session_ref_probe.project().clone()).ok())
+            .is_some_and(|bref| self.get_bug_by_ref(&bref).is_some());
 
-        let session_ref = design_session_ref(&session)?;
-        let saved = save_final_design_deliverable_by_ref(
+        let plan = {
+            let ctx = DesignDeliverableContext {
+                session: &session,
+                shared_doc_disk_body: shared_doc_body.as_deref(),
+                kind_raw: Some(kind_raw),
+                severity,
+                existing_bug_exists,
+                final_doc_path_display: &expected_final_path,
+            };
+            let res = s8_design_deliverable_plan()
+                .run(
+                    &ctx,
+                    DesignDeliverablePlanRequest {
+                        mode: DesignDeliverableMode::DeliverToBug,
+                    },
+                )
+                .map_err(KernelError::Invalid)?;
+            res
+        };
+
+        let body = *plan.0;
+        let doc_path = write_prepared_design_deliverable_by_ref(
             &self.config.data_root,
-            &session_ref,
-            &session,
-            &final_md,
+            &body.session_ref,
+            &body.changelog_markdown,
+            &body.final_doc_markdown,
         )?;
-        session.final_design_path = Some(saved.clone());
-        session.final_design_markdown = Some(final_md.clone());
-        let doc_path = saved;
-        let title_prefix = if kind_label == "bug" {
-            "[Design Bug]"
-        } else {
-            "[Design Feature]"
-        };
-        let bug_title = if session.title.starts_with("[Design") {
-            session.title.clone()
-        } else {
-            format!("{title_prefix} {}", session.title)
-        };
-        let excerpt: String = final_md.chars().take(1600).collect();
-        let suffix = if final_md.chars().count() > 1600 {
-            "\n\n（摘要已截断，完整设计方案请直接查阅上方独立文档文件。）"
-        } else {
-            ""
-        };
-        let bug_desc = format!(
-            "来自多模型群聊会审 `{session_ref}`（共 {} 轮，{} 位模型成员）。\n\
-             引用设计文档：{}\n\n\
-             ## 原始目标\n{}\n\n\
-             ## 最终方案摘要\n{}{}",
-            session.rounds.len(),
-            session.participants.len(),
-            doc_path,
-            session.goal,
-            excerpt,
-            suffix
-        );
-        if let Some(existing_bug_id) = session.delivered_bug_id.clone() {
-            if let Ok(bug_ref) = BugArchiveRef::new(&existing_bug_id, session_ref.project().clone()) {
-                if self.get_bug_by_ref(&bug_ref).is_some() {
-                    let version_note = format!(
-                        "设计方案 `{session_ref}` 已修订至第 {} 轮新版本，关联文档已同步更新：{}",
-                        session.rounds.len(),
-                        doc_path
-                    );
-                    let updated_bug = self.update_bug_spec_by_ref(
-                        &bug_ref,
-                        Some(&bug_title),
-                        Some(&bug_desc),
-                        Some(&version_note),
-                        Some(&doc_path),
-                        "design-council",
-                    )?;
-                    let explicit_key = ha_types::default_explicit_agent_for_project(session_ref.project().as_str());
-                    let _ = self.send_agent_comm(
-                        "design-council",
-                        &explicit_key,
-                        "关联设计方案已更新版本",
-                        &format!(
-                            "需求 {bug_ref} 关联的设计方案 `{session_ref}` 已更新至第 {} 轮新版本，最新文档路径：{}。若已有在途开发任务，请按最新设计同步调整。",
-                            session.rounds.len(),
-                            doc_path
-                        ),
-                    );
-                    session.updated_at = chrono::Utc::now().to_rfc3339();
-                    self.persist_and_broadcast_design(&session_ref, &session, "design.updated");
-                    return Ok(json!({
-                        "ok": true,
-                        "updated": true,
-                        "design": session,
-                        "bug": updated_bug,
-                        "docPath": doc_path,
-                    }));
-                }
+        session.final_design_path = Some(doc_path.clone());
+        session.final_design_markdown = Some(body.draft_markdown);
+
+        match body.bug_action.expect("DeliverToBug produces bug_action") {
+            DesignBugDeliverableAction::UpdateExistingBug {
+                bug_ref,
+                bug_title,
+                bug_desc,
+                version_note,
+                explicit_agent_key,
+                comm_subject,
+                comm_body,
+            } => {
+                let updated_bug = self.update_bug_spec_by_ref(
+                    &bug_ref,
+                    Some(&bug_title),
+                    Some(&bug_desc),
+                    Some(&version_note),
+                    Some(&doc_path),
+                    "design-council",
+                )?;
+                let _ = self.send_agent_comm(
+                    "design-council",
+                    &explicit_agent_key,
+                    comm_subject,
+                    &comm_body,
+                );
+                session.updated_at = chrono::Utc::now().to_rfc3339();
+                self.persist_and_broadcast_design(&body.session_ref, &session, "design.updated");
+                Ok(json!({
+                    "ok": true,
+                    "updated": true,
+                    "design": session,
+                    "bug": updated_bug,
+                    "docPath": doc_path,
+                }))
+            }
+            DesignBugDeliverableAction::CreateNewBug {
+                kind,
+                kind_label,
+                bug_title,
+                bug_desc,
+                severity,
+                tags,
+                evidence,
+            } => {
+                let bug = self.create_bug(
+                    Some(body.session_ref.project().as_str()),
+                    kind,
+                    &bug_title,
+                    &bug_desc,
+                    severity.as_deref(),
+                    Some("design-council"),
+                    tags,
+                    evidence,
+                    "design-council",
+                )?;
+                session.delivered_bug_id = Some(bug.bug_id.clone());
+                session.delivered_bug_kind = Some(kind_label.to_string());
+                session.updated_at = chrono::Utc::now().to_rfc3339();
+                self.persist_and_broadcast_design(&body.session_ref, &session, "design.updated");
+                Ok(json!({
+                    "ok": true,
+                    "updated": false,
+                    "design": session,
+                    "bug": bug,
+                    "docPath": doc_path,
+                }))
             }
         }
-        let tags = vec![
-            "design-deliverable".to_string(),
-            kind_label.to_string(),
-            session_ref.to_string(),
-        ];
-        let evidence = if doc_path.trim().is_empty() {
-            Vec::new()
-        } else {
-            vec![doc_path.clone()]
-        };
-        let bug = self.create_bug(
-            Some(session_ref.project().as_str()),
-            kind,
-            &bug_title,
-            &bug_desc,
-            severity,
-            Some("design-council"),
-            tags,
-            evidence,
-            "design-council",
-        )?;
-        session.delivered_bug_id = Some(bug.bug_id.clone());
-        session.delivered_bug_kind = Some(kind_label.to_string());
-        session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.persist_and_broadcast_design(&session_ref, &session, "design.updated");
-        Ok(json!({
-            "ok": true,
-            "updated": false,
-            "design": session,
-            "bug": bug,
-            "docPath": doc_path,
-        }))
     }
 
     /// Reads the standalone design deliverable markdown file (`final_design_path` or `doc_path`)
@@ -1078,23 +932,16 @@ impl KernelRuntime {
             .or_else(|| self.store.rebuild_task_snapshot(&task_id));
 
         let entries = self.store.replay(&self.store.journal_path(&task_id));
-        let (combined_out, last_error) = fold_design_turn_journal(&entries);
-
         let failed = snap
             .as_ref()
-            .map(|s| matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped))
-            .unwrap_or(false);
-
-        if let Some(err) = last_error {
-            return Err(err);
-        }
-        if failed {
-            return Err(format!("Design 推理任务 {task_id} 执行失败"));
-        }
-        if combined_out.trim().is_empty() {
-            return Err(format!("{} ({}) 返回了空内容", participant.name, participant.model));
-        }
-
+            .is_some_and(|s| matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped));
+        let combined_out = adjudicate_design_member_turn_output(
+            &task_id,
+            &participant.name,
+            &participant.model,
+            failed,
+            &entries,
+        )?;
         Ok((task_id, combined_out))
     }
 
@@ -1490,125 +1337,134 @@ impl KernelRuntime {
                 Ok(s) => s,
                 Err(_) => return,
             };
-            let expected_reviewers = session.participants.len().saturating_sub(1);
-            let failed_reviewers: Vec<String> = reviews
+            let current_round_status = session
+                .rounds
                 .iter()
-                .filter_map(|r| {
-                    r.error
-                        .as_ref()
-                        .map(|e| format!("{} ({}): {}", r.reviewer_name, r.model, e))
-                })
-                .collect();
+                .find(|r| r.round == round_num)
+                .map(|r| r.status)
+                .unwrap_or(DesignRoundStatus::Reviewing);
+            let shared_doc_disk = std::fs::read_to_string(&doc_path).ok();
             let now_done = chrono::Utc::now().to_rfc3339();
 
-            if !failed_reviewers.is_empty() || reviews.len() < expected_reviewers {
-                let err_summary = if failed_reviewers.is_empty() {
-                    format!(
-                        "期望 {} 位评审员返回结果，实际仅收到 {} 位",
-                        expected_reviewers,
-                        reviews.len()
-                    )
-                } else {
-                    failed_reviewers.join("；")
+            let outcome = {
+                let ctx = DesignRoundSettlementContext {
+                    participants: &session.participants,
+                    reviews: &reviews,
+                    shared_doc_disk_body: shared_doc_disk.as_deref(),
+                    round_summary: &round_summary,
                 };
-                if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
-                    r.reviews = reviews;
-                    r.unanimous_approved = false;
-                    if let Ok(next_rs) = ha_operators::fsm::evaluate_design_round_transition(
-                        r.status,
-                        ha_operators::fsm::DesignRoundOp::Fail,
-                    ) {
-                        r.status = next_rs;
-                    }
-                    r.error = Some(err_summary.clone());
-                    r.finished_at = Some(now_done.clone());
-                }
-                let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
-                    self,
-                    &mut session,
-                    ha_operators::fsm::DesignOp::Fail,
-                    false,
-                    format!("第 {} 轮评审失败（已自动停机）：{}", round_num, err_summary),
-                );
-                return;
-            }
-
-            let unanimous = is_round_unanimously_approved(&reviews, expected_reviewers);
-            if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
-                r.reviews = reviews;
-                r.unanimous_approved = unanimous;
-                if let Ok(next_rs) = ha_operators::fsm::evaluate_design_round_transition(
-                    r.status,
-                    ha_operators::fsm::DesignRoundOp::Complete,
-                ) {
-                    r.status = next_rs;
-                }
-                r.finished_at = Some(now_done.clone());
-            }
-
-            if unanimous {
-                let final_doc_body = std::fs::read_to_string(&doc_path)
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(round_summary);
-                let final_path = design_session_ref(&session).ok().and_then(|sref| {
-                    save_final_design_deliverable_by_ref(
-                        &self.config.data_root,
-                        &sref,
-                        &session,
-                        &final_doc_body,
+                let res = s8_design_round_settlement()
+                    .run(
+                        &ctx,
+                        DesignRoundSettlementRequest {
+                            round_num,
+                            round_budget: session.round_budget,
+                            current_round_status,
+                        },
                     )
-                    .ok()
-                });
-                session.final_design_markdown = Some(final_doc_body);
-                session.final_design_path = final_path;
-                let msg = format!(
-                    "全部 {} 位成员已在第 {} 轮全票会签通过！已生成最终共享文档与人类可读变更单。",
-                    session.participants.len(),
-                    round_num
-                );
-                let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
-                    self,
-                    &mut session,
-                    ha_operators::fsm::DesignOp::Approve,
-                    true,
-                    msg,
-                );
-                if session.delivered_bug_id.is_some() {
-                    let sync_kind = session
-                        .delivered_bug_kind
-                        .clone()
-                        .unwrap_or_else(|| "feature".to_string());
-                    let _ = self.deliver_design_to_bug(&session.design_id, &sync_kind, None);
-                }
-                return;
-            }
+                    .expect("S8DesignRoundSettlement is total");
+                res
+            };
 
-            let next_round = round_num + 1;
-            session.current_round = next_round;
-            session.active_task_id = None;
-            if next_round > session.round_budget {
-                let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
-                    self,
-                    &mut session,
-                    ha_operators::fsm::DesignOp::Pause,
-                    true,
-                    format!(
-                        "已完成 {} 轮讨论，尚未全票通过；可换模型或补充人类意见后继续讨论，或直接定稿。",
-                        round_num
-                    ),
-                );
-                return;
-            } else {
-                let next_author_idx =
-                    select_round_author_index(next_round, session.participants.len());
-                let next_author = &session.participants[next_author_idx];
-                session.status_message = Some(format!(
-                    "第 {} 轮未全票通过，构建权移交至 {} ({})，准备第 {} 轮补丁修订…",
-                    round_num, next_author.name, next_author.model, next_round
-                ));
-                session.updated_at = now_done;
-                self.persist_and_broadcast_design_session(&session, "design.updated");
+            match outcome {
+                AdmittedDesignRoundOutcome::RoundFailed {
+                    next_round_status,
+                    err_summary,
+                    session_fail_message,
+                } => {
+                    if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
+                        r.reviews = reviews;
+                        r.unanimous_approved = false;
+                        r.status = next_round_status;
+                        r.error = Some(err_summary);
+                        r.finished_at = Some(now_done);
+                    }
+                    let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                        self,
+                        &mut session,
+                        ha_operators::fsm::DesignOp::Fail,
+                        false,
+                        session_fail_message,
+                    );
+                    return;
+                }
+                AdmittedDesignRoundOutcome::UnanimousApproved {
+                    next_round_status,
+                    final_doc_body,
+                    session_approve_message,
+                } => {
+                    if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
+                        r.reviews = reviews;
+                        r.unanimous_approved = true;
+                        r.status = next_round_status;
+                        r.finished_at = Some(now_done);
+                    }
+                    let final_path = design_session_ref(&session).ok().and_then(|sref| {
+                        save_final_design_deliverable_by_ref(
+                            &self.config.data_root,
+                            &sref,
+                            &session,
+                            &final_doc_body,
+                        )
+                        .ok()
+                    });
+                    session.final_design_markdown = Some(final_doc_body);
+                    session.final_design_path = final_path;
+                    let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                        self,
+                        &mut session,
+                        ha_operators::fsm::DesignOp::Approve,
+                        true,
+                        session_approve_message,
+                    );
+                    if session.delivered_bug_id.is_some() {
+                        let sync_kind = session
+                            .delivered_bug_kind
+                            .clone()
+                            .unwrap_or_else(|| "feature".to_string());
+                        let _ = self.deliver_design_to_bug(&session.design_id, &sync_kind, None);
+                    }
+                    return;
+                }
+                AdmittedDesignRoundOutcome::PauseBudgetExhausted {
+                    next_round_status,
+                    next_round,
+                    session_pause_message,
+                } => {
+                    if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
+                        r.reviews = reviews;
+                        r.unanimous_approved = false;
+                        r.status = next_round_status;
+                        r.finished_at = Some(now_done);
+                    }
+                    session.current_round = next_round;
+                    session.active_task_id = None;
+                    let _ = crate::subjects::s8_knowledge_design::apply_design_transition(
+                        self,
+                        &mut session,
+                        ha_operators::fsm::DesignOp::Pause,
+                        true,
+                        session_pause_message,
+                    );
+                    return;
+                }
+                AdmittedDesignRoundOutcome::AdvanceToNextRound {
+                    next_round_status,
+                    next_round,
+                    next_status_message,
+                } => {
+                    if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
+                        r.reviews = reviews;
+                        r.unanimous_approved = false;
+                        r.status = next_round_status;
+                        r.finished_at = Some(now_done.clone());
+                    }
+                    session.current_round = next_round;
+                    session.active_task_id = None;
+                    session.status_message = Some(next_status_message);
+                    session.updated_at = now_done;
+                    self.persist_and_broadcast_design_session(&session, "design.updated");
+                }
             }
         }
     }

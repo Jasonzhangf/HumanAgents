@@ -1,11 +1,10 @@
 //! Pure Ontology-Bound FSM Operator for Background Patrol (`PatrolJob` enablement, silence-window gating, and trigger decisions).
 
-use super::table_engine::TransitionRule;
+use super::table_engine::{
+    declare_ontology_transitions, ontology_enabled_operations, TransitionRule,
+};
 use super::EnabledOp;
-use ha_config::ha_ontology;
-use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,10 +30,6 @@ pub(crate) const ALL_PATROL_OPS: &[PatrolOp] = &[
     PatrolOp::Delete,
 ];
 
-fn patrol_guard_allow(_: &()) -> Result<(), &'static str> {
-    Ok(())
-}
-
 pub(crate) const PATROL_TRANSITIONS: &[TransitionRule<PatrolStatus, PatrolOp>] = &[
     TransitionRule::new(PatrolStatus::Disabled, PatrolOp::Enable, PatrolStatus::Enabled),
     TransitionRule::new(PatrolStatus::Enabled, PatrolOp::Disable, PatrolStatus::Disabled),
@@ -44,38 +39,9 @@ pub(crate) const PATROL_TRANSITIONS: &[TransitionRule<PatrolStatus, PatrolOp>] =
     TransitionRule::new(PatrolStatus::Enabled, PatrolOp::Delete, PatrolStatus::Enabled),
 ];
 
-const fn compile_patrol_ontology_transitions(
-) -> [OntologyTransitionRule<PatrolStatus, PatrolOp, ()>; PATROL_TRANSITIONS.len()] {
-    let mut out = [const { OntologyTransitionRule {
-        from: PatrolStatus::Disabled,
-        op: PatrolOp::Enable,
-        to: PatrolStatus::Enabled,
-        guard: patrol_guard_allow,
-    } }; PATROL_TRANSITIONS.len()];
-    let mut i = 0;
-    while i < PATROL_TRANSITIONS.len() {
-        out[i] = OntologyTransitionRule {
-            from: PATROL_TRANSITIONS[i].from,
-            op: PATROL_TRANSITIONS[i].op,
-            to: PATROL_TRANSITIONS[i].to,
-            guard: patrol_guard_allow,
-        };
-        i += 1;
-    }
-    out
-}
-
-const PATROL_ONTOLOGY_TRANSITIONS_BUF: [OntologyTransitionRule<PatrolStatus, PatrolOp, ()>;
-    PATROL_TRANSITIONS.len()] = compile_patrol_ontology_transitions();
-
-fn patrol_transitions() -> &'static Transitions<'static, PatrolStatus, PatrolOp, ()> {
-    static TRANSITIONS: OnceLock<Transitions<'static, PatrolStatus, PatrolOp, ()>> = OnceLock::new();
-    TRANSITIONS.get_or_init(|| {
-        ha_ontology()
-            .transitions("PatrolJob", &PATROL_ONTOLOGY_TRANSITIONS_BUF)
-            .expect("PatrolJob transition table must bind cleanly against ha_ontology()")
-    })
-}
+declare_ontology_transitions!(
+    pub(crate) fn patrol_transitions("PatrolJob", PATROL_TRANSITIONS: TransitionRule<PatrolStatus, PatrolOp>)
+);
 
 fn patrol_deny_reason(_state: PatrolStatus, op: PatrolOp) -> &'static str {
     match op {
@@ -111,15 +77,13 @@ pub fn enabled_patrol_operations(
     } else {
         PatrolStatus::Disabled
     };
-    let table = patrol_transitions();
-    ALL_PATROL_OPS
-        .iter()
-        .map(|&op| match table.transition(status, op, &()) {
-            Ok(_) => EnabledOp::allow(op),
-            Err("ONTOLOGY_TRANSITION_MISSING") => EnabledOp::deny(op, patrol_deny_reason(status, op)),
-            Err(code) => EnabledOp::deny(op, code),
-        })
-        .collect()
+    ontology_enabled_operations(
+        patrol_transitions(),
+        status,
+        ALL_PATROL_OPS,
+        &(),
+        patrol_deny_reason,
+    )
 }
 
 /// Pure scheduled-comparator trigger decision enforcing the persistent silence window

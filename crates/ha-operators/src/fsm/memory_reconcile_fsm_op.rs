@@ -3,7 +3,10 @@
 //! Replaces raw string status checks (`"running"`, `"open"`, `"resolved_bug"`, `"resolved_memory"`,
 //! `"dismissed"`) in `ha-runtime/src/memory/reconcile.rs` with fail-closed `table_engine` tables.
 
-use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
+use super::table_engine::{
+    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    TransitionRule,
+};
 use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +14,7 @@ use serde::{Deserialize, Serialize};
 // 1. Memory Reconcile Run FSM
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryReconcileRunState {
     Running,
@@ -20,7 +23,7 @@ pub enum MemoryReconcileRunState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryReconcileRunOp {
     Complete,
@@ -55,6 +58,13 @@ const MEMORY_RECONCILE_RUN_TRANSITIONS: &[TransitionRule<
     ),
 ];
 
+declare_ontology_transitions!(
+    pub(crate) fn memory_reconcile_run_transitions(
+        "MemoryReconcileLedger",
+        MEMORY_RECONCILE_RUN_TRANSITIONS: TransitionRule<MemoryReconcileRunState, MemoryReconcileRunOp>
+    )
+);
+
 impl MemoryReconcileRunState {
     pub fn parse_str(raw: &str) -> Self {
         let needle = raw.trim();
@@ -87,10 +97,11 @@ fn run_deny_reason(state: MemoryReconcileRunState, _op: MemoryReconcileRunOp) ->
 pub fn enabled_memory_reconcile_run_ops(
     state: MemoryReconcileRunState,
 ) -> Vec<EnabledOp<MemoryReconcileRunOp>> {
-    table_enabled_operations(
+    ontology_enabled_operations(
+        memory_reconcile_run_transitions(),
         state,
         ALL_RUN_OPS,
-        MEMORY_RECONCILE_RUN_TRANSITIONS,
+        &(),
         run_deny_reason,
     )
 }
@@ -99,14 +110,14 @@ pub fn evaluate_memory_reconcile_run_transition(
     state: MemoryReconcileRunState,
     op: MemoryReconcileRunOp,
 ) -> Result<MemoryReconcileRunState, String> {
-    table_evaluate_transition(state, op, MEMORY_RECONCILE_RUN_TRANSITIONS, run_deny_reason)
+    ontology_evaluate_transition(memory_reconcile_run_transitions(), state, op, &(), run_deny_reason)
 }
 
 // ---------------------------------------------------------------------------
 // 2. Memory Reconcile Conflict Adjudication FSM
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryConflictState {
     Open,
@@ -116,7 +127,7 @@ pub enum MemoryConflictState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryConflictOp {
     FixCode,
@@ -160,6 +171,13 @@ const MEMORY_CONFLICT_TRANSITIONS: &[TransitionRule<MemoryConflictState, MemoryC
         MemoryConflictState::Dismissed,
     ),
 ];
+
+declare_ontology_transitions!(
+    pub(crate) fn memory_conflict_transitions(
+        "MemoryReconcileLedger",
+        MEMORY_CONFLICT_TRANSITIONS: TransitionRule<MemoryConflictState, MemoryConflictOp>
+    )
+);
 
 impl MemoryConflictState {
     pub fn parse_str(raw: &str) -> Self {
@@ -206,10 +224,11 @@ fn conflict_deny_reason(state: MemoryConflictState, _op: MemoryConflictOp) -> &'
 pub fn enabled_memory_conflict_ops(
     state: MemoryConflictState,
 ) -> Vec<EnabledOp<MemoryConflictOp>> {
-    table_enabled_operations(
+    ontology_enabled_operations(
+        memory_conflict_transitions(),
         state,
         ALL_CONFLICT_OPS,
-        MEMORY_CONFLICT_TRANSITIONS,
+        &(),
         conflict_deny_reason,
     )
 }
@@ -218,7 +237,7 @@ pub fn evaluate_memory_conflict_transition(
     state: MemoryConflictState,
     op: MemoryConflictOp,
 ) -> Result<MemoryConflictState, String> {
-    table_evaluate_transition(state, op, MEMORY_CONFLICT_TRANSITIONS, conflict_deny_reason)
+    ontology_evaluate_transition(memory_conflict_transitions(), state, op, &(), conflict_deny_reason)
 }
 
 #[cfg(test)]

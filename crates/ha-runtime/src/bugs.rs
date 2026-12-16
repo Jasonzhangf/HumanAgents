@@ -3,19 +3,18 @@ use ha_types::{
     BugArchiveRef, BugKind, BugRecord, BugStatus, KernelError, ProjectScopeId,
     TicketCommitmentRef, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AutoDispatchProjectState {
-    last_dispatched_at_ms: i64,
-    last_dispatched_count: usize,
-    #[serde(default)]
-    ticket_ids: Vec<String>,
-}
+use ha_operators::subjects::s2_bug_automation::{
+    group_batch_review_targets, 
+    resolve_bug_ids_for_task_ancestry, resolve_effective_dispatch_pool_tier, s2_audit_task_plan,
+    s2_bug_auto_dispatch_plan, AuditPlanKind, AuditTaskPlanContext, AuditTaskPlanRequest,
+    AutoDispatchProjectSpec, AutoDispatchProjectState, BugAutoDispatchContext,
+    BugAutoDispatchPlanRequest,
+};
+use pipeline_runtime::ontology::CompositeChip;
 
 impl KernelRuntime {
     fn bugs_journal_path(&self) -> PathBuf {
@@ -566,28 +565,10 @@ impl KernelRuntime {
         }))
     }
 
-    fn format_opt_focus(focus: Option<&str>, prefix: &str) -> String {
-        focus
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("{prefix}{s}"))
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn resolve_auditor_agent_key(project_id: Option<&str>) -> String {
-        let pid = project_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Auditor)
-    }
-
     pub(crate) fn new_audit_task_id() -> String {
         format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
     }
 
-    /// Launches an independent read-only Deep Audit Agent (`<projectId>:auditor`, `[subagents.auditor]`)
-    /// to audit whether a closed/resolved Bug's fix and evidence actually hold in the codebase.
     pub(crate) fn spawn_deep_audit_task(
         self: &std::sync::Arc<Self>,
         task_id: Option<String>,
@@ -622,6 +603,16 @@ impl KernelRuntime {
         )
     }
 
+    fn execute_admitted_audit_plan(
+        self: &std::sync::Arc<Self>,
+        mut plan: ha_operators::subjects::s2_bug_automation::AdmittedAuditTaskPlan,
+    ) -> Result<crate::ProjectedTask, KernelError> {
+        if plan.allocate_audit_task_id && plan.task_input.task_id.is_none() {
+            plan.task_input.task_id = Some(Self::new_audit_task_id());
+        }
+        self.create_task(plan.task_input, true, crate::CreateTrustLevel::Internal)
+    }
+
     pub fn create_bug_review_task(
         self: &std::sync::Arc<Self>,
         bug_id: &str,
@@ -630,84 +621,57 @@ impl KernelRuntime {
         let bug = self
             .get_bug(bug_id)
             .ok_or_else(|| ha_types::KernelError::Invalid(format!("未找到 Bug 记录：{bug_id}")))?;
-        let target_proj = bug.project_id.clone();
-        let auditor_key = Self::resolve_auditor_agent_key(Some(&target_proj));
-        let cwd = self.find_project_cwd(&target_proj);
-        let focus_line = Self::format_opt_focus(focus, "\n- 用户重点关注：");
-        let evidence_block = if bug.evidence.is_empty() {
-            "（无）".to_string()
-        } else {
-            bug.evidence.iter().rev().take(5).map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n")
+        let cwd = self.find_project_cwd(&bug.project_id);
+        let plan = {
+            let ctx = AuditTaskPlanContext {
+                bug: Some(&bug),
+                task: None,
+                ticket: None,
+                project_id: Some(&bug.project_id),
+                workspace_cwd: cwd.as_deref(),
+                focus_or_note: focus,
+                linked_bugs: &[],
+                linked_bug_records: &[],
+                active_ticket_id: None,
+            };
+            let res = s2_audit_task_plan()
+                .run(&ctx, AuditTaskPlanRequest { kind: AuditPlanKind::BugReview })
+                .map_err(KernelError::Invalid)?;
+            res
         };
-        let tickets_line = if bug.linked_ticket_ids.is_empty() {
-            "（无）".to_string()
-        } else {
-            bug.linked_ticket_ids.join(", ")
-        };
-        let directive = format!(
-            "[Bug 深度审计 · 只读 Auditor]\n请作为独立只读深度审计 Agent（Auditor），对照当前仓库真实源码与提交历史，深度审计以下已解决/已关闭 Bug 的修复效果与真实闭合情况（严禁修改代码或工单）：\n- Bug ID：{}\n- 标题：{}\n- 当前状态：{:?}\n- 关联 Ticket：{}\n- 结案说明：{}\n- 原始描述：\n{}\n- 最近证据记录：\n{}{}\n\n深度审计要求：\n1. 使用内置 `code.search` / `code.symbols` / `read_file` 或只读 `git log` / `git show` 核实源码中该缺陷是否已从根因真正修复（或确已过时不存在），绝不盲信结案说明。\n2. 核查是否存在遗漏入口、旁路补丁、未合入主干、回归风险或未验证的问题。\n3. 结束时调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\"|\"rejected\", summary=\"...\")`：审计通过则明确写明「审计通过，无需打回，可保持关闭」；若存在缺陷或伪闭合则写明「审计不通过，建议打回显式 Agent 整改」并列出具体 file:line 缺陷与整改建议。",
-            bug.bug_id, bug.title, bug.status, tickets_line,
-            bug.resolution.as_deref().unwrap_or("（未填写）"),
-            bug.description, evidence_block, focus_line,
-        );
-        self.spawn_deep_audit_task(
-            None,
-            format!("[深度审计] {} {}", bug.bug_id, bug.title),
-            directive,
-            Some(target_proj),
-            None,
-            cwd,
-            auditor_key,
-            None,
-        )
+        self.execute_admitted_audit_plan(plan)
     }
 
-    /// Launches an independent read-only Reviewer (`<projectId>:reviewer`) to review the latest
-    /// commits of a project for architecture conformance, code redundancy, and concrete refactor recommendations.
     pub fn create_project_code_review_task(
         self: &std::sync::Arc<Self>,
         project_id: &str,
         focus: Option<&str>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
         let pid = project_id.trim();
-        if pid.is_empty() {
-            return Err(ha_types::KernelError::Invalid("projectId 不能为空".into()));
-        }
-        let cwd = self.find_project_cwd(pid).ok_or_else(|| {
-            ha_types::KernelError::Invalid(format!("未找到项目 {pid} 的有效工作目录"))
-        })?;
-        let reviewer_key = ha_types::reviewer_agent_for_project(pid);
-        let focus_line = Self::format_opt_focus(focus, "\n- 用户重点关注：");
-        let directive = format!(
-            "[项目最新提交架构与冗余 Review · 独立只读 Reviewer]\n请作为独立只读架构审查者（Reviewer），审查项目 `{pid}`（工作目录：`{cwd}`）的最新提交代码（严禁修改任何文件或提交代码）：{focus_line}\n\n审查步骤：\n1. 在 `{cwd}` 下先执行只读 `git log -n 10 --oneline` 与 `git show --stat` / `git diff` 核查最近提交（默认重点审查最新 5 次提交及变更文件），并对照项目 `AGENTS.md` 核对架构边界。\n2. 围绕以下三项输出结构化报告：\n   - **一、架构一致性核查**：是否遵守单一入口/单一出口、唯一 owner、分层边界与控制面/业务隔离；是否存在越层穿透、旁路补丁、静默吞错或状态漂移。\n   - **二、代码冗余与消融审查**：是否存在同义重复实现、冗余包装/转发层、死代码、无消费的历史字段或可合并算子。\n   - **三、分级整改建议（P0 / P1 / P2）**：每条必须给出确切 `file:line` 锚点、问题根因与最小可执行消融/修复建议。\n3. 结束时调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\"|\"rejected\", summary=\"...\")` 返回完整 Markdown 审查报告与建议。"
-        );
-        self.create_task(
-            ha_operators::task_ops::TaskCreateInput {
-                title: format!("[项目代码 Review] {pid} 最新提交架构与冗余审查"),
-                directive,
-                project_id: Some(pid.to_string()),
-                creator_id: Some("user".to_string()),
-                initial_owner: Some(reviewer_key.clone()),
-                agent_key: Some(reviewer_key),
-                workspace_cwd: Some(cwd),
-                subagent_role: Some(ha_types::SubagentRole::Reviewer),
-                task_kind: Some(ha_types::TaskKind::Search),
-                ..Default::default()
-            },
-            true,
-            crate::CreateTrustLevel::Internal,
-        )
+        let cwd = (!pid.is_empty()).then(|| self.find_project_cwd(pid)).flatten();
+        let plan = {
+            let ctx = AuditTaskPlanContext {
+                bug: None,
+                task: None,
+                ticket: None,
+                project_id: Some(pid),
+                workspace_cwd: cwd.as_deref(),
+                focus_or_note: focus,
+                linked_bugs: &[],
+                linked_bug_records: &[],
+                active_ticket_id: None,
+            };
+            let res = s2_audit_task_plan()
+                .run(&ctx, AuditTaskPlanRequest { kind: AuditPlanKind::ProjectCodeReview })
+                .map_err(KernelError::Invalid)?;
+            res
+        };
+        self.execute_admitted_audit_plan(plan)
     }
 
-    /// Resolves all canonical Bug / Feature IDs associated with `task_id` by traversing
-    /// `task -> ticket -> bug_ids`, `ticket.linked_task_id`, `bug.linked_ticket_ids`, and
-    /// parent task ancestry (up to 8 hops).
+    /// Resolves all canonical Bug / Feature IDs associated with `task_id` via pure ancestry traversal.
     pub fn resolve_bug_ids_for_task(&self, task_id: &str) -> Vec<String> {
-        let mut collected_tasks: Vec<String> = Vec::new();
-        let mut collected_tickets: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        let mut bug_ids: Vec<String> = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut ancestry: Vec<ha_types::TaskSnapshot> = Vec::new();
         {
             let st = self.read_state();
             let mut cur_id = Some(task_id.trim().to_string());
@@ -715,75 +679,26 @@ impl KernelRuntime {
                 let Some(tid) = cur_id.take().filter(|s| !s.is_empty()) else {
                     break;
                 };
-                if collected_tasks.contains(&tid) {
+                if ancestry.iter().any(|s| s.task_id == tid) {
                     break;
                 }
-                collected_tasks.push(tid.clone());
-                let snap_opt = st
+                let Some(snap) = st
                     .tasks
                     .get(&tid)
                     .cloned()
-                    .or_else(|| self.store.rebuild_task_snapshot(&tid));
-                if let Some(snap) = snap_opt {
-                    for bid in &snap.bug_ids {
-                        let clean = bid.trim();
-                        if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
-                            bug_ids.push(clean.to_string());
-                        }
-                    }
-                    if let Some(ref tkid) = snap.ticket_id {
-                        let clean = tkid.trim();
-                        if !clean.is_empty() {
-                            collected_tickets.insert(clean.to_string());
-                        }
-                    }
-                    cur_id = snap.parent_task_id.clone();
-                } else {
+                    .or_else(|| self.store.rebuild_task_snapshot(&tid))
+                else {
                     break;
-                }
+                };
+                cur_id = snap.parent_task_id.clone();
+                ancestry.push(snap);
             }
         }
         let tickets = self.list_structured_tickets(None);
-        for tk in &tickets {
-            let task_matched = tk
-                .linked_task_id
-                .as_deref()
-                .map(|lt| collected_tasks.iter().any(|t| t == lt))
-                .unwrap_or(false)
-                || tk
-                    .from_task_id
-                    .as_deref()
-                    .map(|ft| collected_tasks.iter().any(|t| t == ft))
-                    .unwrap_or(false);
-            if task_matched {
-                collected_tickets.insert(tk.ticket_id.clone());
-            }
-            if task_matched || collected_tickets.contains(&tk.ticket_id) {
-                for bid in &tk.bug_ids {
-                    let clean = bid.trim();
-                    if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
-                        bug_ids.push(clean.to_string());
-                    }
-                }
-            }
-        }
-        if !collected_tickets.is_empty() {
-            for b in self.list_bugs_raw(None, None, true) {
-                if b.linked_ticket_ids
-                    .iter()
-                    .any(|tid| collected_tickets.contains(tid))
-                    && seen.insert(b.bug_id.to_ascii_lowercase())
-                {
-                    bug_ids.push(b.bug_id);
-                }
-            }
-        }
-        bug_ids
+        let all_bugs = self.list_bugs_raw(None, None, true);
+        resolve_bug_ids_for_task_ancestry(&ancestry, &tickets, &all_bugs)
     }
 
-    /// Spawn an independent read-only Deep Audit (`SubagentRole::Auditor`) for a completed Task.
-    /// When the task is linked to a Bug / Feature, anchors the review directly on that Bug / Feature;
-    /// otherwise runs a standalone task review explicitly marking the missing Bug / Feature anchor.
     pub fn create_task_audit(
         self: &std::sync::Arc<Self>,
         task_id: &str,
@@ -793,10 +708,7 @@ impl KernelRuntime {
         if let Some(primary_bug_id) = linked_bugs.first() {
             let mut merged_focus = format!("来源已完成任务：{task_id}");
             if linked_bugs.len() > 1 {
-                merged_focus.push_str(&format!(
-                    "；同任务还关联：{}",
-                    linked_bugs[1..].join(", ")
-                ));
+                merged_focus.push_str(&format!("；同任务还关联：{}", linked_bugs[1..].join(", ")));
             }
             if let Some(extra) = focus.map(str::trim).filter(|s| !s.is_empty()) {
                 merged_focus.push_str(&format!("\n{extra}"));
@@ -806,108 +718,37 @@ impl KernelRuntime {
             }
         }
 
-        let Some(target) = self.get_task(task_id) else {
-            return Err(KernelError::Invalid(format!("未找到目标任务 {task_id}")));
+        let target = self
+            .get_task(task_id)
+            .ok_or_else(|| KernelError::Invalid(format!("未找到目标任务 {task_id}")))?;
+        let plan = {
+            let ctx = AuditTaskPlanContext {
+                bug: None,
+                task: Some(&target.snapshot),
+                ticket: None,
+                project_id: target.snapshot.project_id.as_deref(),
+                workspace_cwd: target.snapshot.workspace_cwd.as_deref(),
+                focus_or_note: focus,
+                linked_bugs: &linked_bugs,
+                linked_bug_records: &[],
+                active_ticket_id: None,
+            };
+            let res = s2_audit_task_plan()
+                .run(&ctx, AuditTaskPlanRequest { kind: AuditPlanKind::StandaloneTaskAudit })
+                .map_err(KernelError::Invalid)?;
+            res
         };
-        let snap = &target.snapshot;
-        let project_id = snap.project_id.clone();
-        let audit_agent_key = Self::resolve_auditor_agent_key(project_id.as_deref());
-        let summary_text = snap
-            .checkpoint
-            .as_ref()
-            .map(|c| c.summary.as_str())
-            .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
-            .unwrap_or("（无交付摘要）");
-        let changed_files: Vec<String> = snap
-            .checkpoint
-            .as_ref()
-            .and_then(|c| c.compressed.as_ref())
-            .map(|comp| comp.file_changes.iter().map(|f| f.path.clone()).take(24).collect())
-            .unwrap_or_default();
-        let files_block = if changed_files.is_empty() {
-            "（Checkpoint 未列出具体变更文件，请结合 git log / git diff / task.inspect 自行核查）".to_string()
-        } else {
-            changed_files.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")
-        };
-        let extra_focus = Self::format_opt_focus(focus, "\n\n## 用户补充审计关注点\n");
-        let clean_title: String = snap.title.chars().take(72).collect();
-        let audit_title = format!("[独立 Review · 无关联 Bug/Feature] {clean_title}");
-        let directive = format!(
-            "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已完成任务进行严格、基于真实代码与运行证据的深度审查（严禁修改生产代码）。\n\n\
-## 锚点说明（无关联 Bug / Feature）\n\
-- 该任务未关联任何 Bug 或 Feature 记录，本次独立按该任务自身的交付目标、摘要与代码变更进行 Review。\n\
-- 若该任务属于开发/修复/调试类工作（coding / develop / debug / feature）却未挂接 Bug 或 Feature，请在报告中明确指出以便验收把关。\n\n\
-## 被审计任务信息\n\
-- 任务 ID：{task_id}\n\
-- 标题：{title}\n\
-- 项目 ID：{proj}\n\
-- 工作目录：{cwd}\n\
-- 原始任务描述：\n{orig_directive}\n\n\
-- 交付摘要：\n{summary}\n\n\
-- 记录的变更文件：\n{files_block}{extra_focus}\n\n\
-## 必查审计维度（逐项给出真实文件:行号或命令实测证据）\n\
-1. 架构符合度：是否符合本项目的架构边界、唯一 owner、分层收口与「骨架 + 算子 + 配置」原则。\n\
-2. 硬编码与补丁排查：是否存在硬编码、魔法字符串、临时兜底、静默吞错或绕过式补丁。\n\
-3. 真实完成度核验：对照原始任务描述与源码/git 证据核实是否真实完成。\n\
-4. 潜在风险评估：给出明确结论（通过 / 有风险需关注 / 必须返工）与最小修复建议。\n\n\
-完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
-            task_id = snap.task_id,
-            title = snap.title,
-            proj = project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
-            cwd = snap.workspace_cwd.as_deref().unwrap_or("（未指定）"),
-            orig_directive = snap.directive.chars().take(2400).collect::<String>(),
-            summary = summary_text.chars().take(1600).collect::<String>(),
-            files_block = files_block,
-            extra_focus = extra_focus,
-        );
-        self.spawn_deep_audit_task(
-            Some(Self::new_audit_task_id()),
-            audit_title,
-            directive,
-            project_id,
-            None,
-            snap.workspace_cwd.clone(),
-            audit_agent_key,
-            None,
-        )
+        self.execute_admitted_audit_plan(plan)
     }
 
-    /// Batch independent Review for completed Board tasks:
-    /// - Tasks linked to a Bug/Feature are grouped & deduplicated by `bug_id` and reviewed via
-    ///   `create_bug_review_task` (anchored on the Bug/Feature ledger record).
-    /// - Tasks with NO linked Bug/Feature are listed separately in `unlinkedTasks` and reviewed
-    ///   individually via `create_task_audit` with an explicit unlinked banner.
     pub fn batch_review_completed_tasks(
         self: &std::sync::Arc<Self>,
         task_ids: &[String],
         focus: Option<&str>,
     ) -> Result<Value, KernelError> {
-        let mut clean_ids: Vec<String> = Vec::new();
-        let mut seen_tids: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for raw in task_ids {
-            let tid = raw.trim();
-            if !tid.is_empty() && seen_tids.insert(tid.to_string()) {
-                clean_ids.push(tid.to_string());
-            }
-        }
-        if clean_ids.is_empty() {
-            return Err(KernelError::Invalid("请至少选择一项已完成任务".into()));
-        }
-
-        let mut bug_groups: std::collections::BTreeMap<String, Vec<String>> =
-            std::collections::BTreeMap::new();
-        let mut unlinked_ids: Vec<String> = Vec::new();
-        for tid in &clean_ids {
-            let linked = self.resolve_bug_ids_for_task(tid);
-            if linked.is_empty() {
-                unlinked_ids.push(tid.clone());
-            } else {
-                for bid in linked {
-                    bug_groups.entry(bid).or_default().push(tid.clone());
-                }
-            }
-        }
-
+        let (bug_groups, unlinked_ids) =
+            group_batch_review_targets(task_ids, |tid| self.resolve_bug_ids_for_task(tid))
+                .map_err(KernelError::Invalid)?;
         let mut bug_anchored: Vec<Value> = Vec::new();
         let mut unlinked_tasks: Vec<Value> = Vec::new();
         let mut errors: Vec<Value> = Vec::new();
@@ -919,18 +760,14 @@ impl KernelRuntime {
                 merged_focus.push_str(&format!("\n{extra}"));
             }
             match self.create_bug_review_task(&bid, Some(&merged_focus)) {
-                Ok(review_task) => {
-                    bug_anchored.push(json!({
-                        "bugId": bid,
-                        "kind": bug_meta.as_ref().map(|b| b.kind.clone()),
-                        "title": bug_meta.as_ref().map(|b| b.title.clone()).unwrap_or_else(|| bid.clone()),
-                        "taskIds": source_tids,
-                        "reviewTaskId": review_task.snapshot.task_id,
-                    }));
-                }
-                Err(e) => {
-                    errors.push(json!({ "target": bid, "error": e.to_string() }));
-                }
+                Ok(review_task) => bug_anchored.push(json!({
+                    "bugId": bid,
+                    "kind": bug_meta.as_ref().map(|b| b.kind.clone()),
+                    "title": bug_meta.as_ref().map(|b| b.title.clone()).unwrap_or_else(|| bid.clone()),
+                    "taskIds": source_tids,
+                    "reviewTaskId": review_task.snapshot.task_id,
+                })),
+                Err(e) => errors.push(json!({ "target": bid, "error": e.to_string() })),
             }
         }
 
@@ -940,23 +777,18 @@ impl KernelRuntime {
                 .map(|t| t.snapshot.title)
                 .unwrap_or_else(|| tid.clone());
             match self.create_task_audit(&tid, focus) {
-                Ok(review_task) => {
-                    unlinked_tasks.push(json!({
-                        "taskId": tid,
-                        "title": title,
-                        "reviewTaskId": review_task.snapshot.task_id,
-                    }));
-                }
-                Err(e) => {
-                    errors.push(json!({ "target": tid, "error": e.to_string() }));
-                }
+                Ok(review_task) => unlinked_tasks.push(json!({
+                    "taskId": tid,
+                    "title": title,
+                    "reviewTaskId": review_task.snapshot.task_id,
+                })),
+                Err(e) => errors.push(json!({ "target": tid, "error": e.to_string() })),
             }
         }
 
-        let dispatched_count = bug_anchored.len() + unlinked_tasks.len();
         Ok(json!({
             "ok": true,
-            "dispatchedCount": dispatched_count,
+            "dispatchedCount": bug_anchored.len() + unlinked_tasks.len(),
             "failedCount": errors.len(),
             "bugAnchored": bug_anchored,
             "unlinkedTasks": unlinked_tasks,
@@ -964,19 +796,16 @@ impl KernelRuntime {
         }))
     }
 
-    /// Spawn an independent read-only Deep Audit (`SubagentRole::Auditor`) for a Ticket.
     pub fn create_ticket_audit(
         self: &std::sync::Arc<Self>,
         ticket_id: &str,
         focus: Option<&str>,
     ) -> Result<crate::ProjectedTask, KernelError> {
-        let Some(ticket) = self
+        let ticket = self
             .list_structured_tickets(None)
             .into_iter()
             .find(|t| t.ticket_id == ticket_id)
-        else {
-            return Err(KernelError::Invalid(format!("未找到目标 Ticket {ticket_id}")));
-        };
+            .ok_or_else(|| KernelError::Invalid(format!("未找到目标 Ticket {ticket_id}")))?;
         if let Some(existing) = self
             .list_tasks(None)
             .into_iter()
@@ -984,59 +813,29 @@ impl KernelRuntime {
         {
             return self.create_task_audit(&existing.snapshot.task_id, focus);
         }
-        let project_id = ticket.project_id.clone();
-        let workspace_cwd = if !project_id.trim().is_empty() {
-            self.find_project_cwd(&project_id)
-        } else {
-            None
+        let workspace_cwd = (!ticket.project_id.trim().is_empty())
+            .then(|| self.find_project_cwd(&ticket.project_id))
+            .flatten();
+        let plan = {
+            let ctx = AuditTaskPlanContext {
+                bug: None,
+                task: None,
+                ticket: Some(&ticket),
+                project_id: Some(&ticket.project_id),
+                workspace_cwd: workspace_cwd.as_deref(),
+                focus_or_note: focus,
+                linked_bugs: &[],
+                linked_bug_records: &[],
+                active_ticket_id: None,
+            };
+            let res = s2_audit_task_plan()
+                .run(&ctx, AuditTaskPlanRequest { kind: AuditPlanKind::TicketAudit })
+                .map_err(KernelError::Invalid)?;
+            res
         };
-        let audit_agent_key = Self::resolve_auditor_agent_key(Some(&project_id));
-        let extra_focus = Self::format_opt_focus(focus, "\n\n## 用户补充审计关注点\n");
-        let clean_title: String = ticket.title.chars().take(72).collect();
-        let audit_title = format!("[深度审计] [{ticket_id}] {clean_title}");
-        let directive = format!(
-            "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已结案协作单及其代码交付进行严格审查（严禁修改生产代码）。\n\n\
-## 被审计 Ticket 信息\n\
-- Ticket ID：{ticket_id}\n\
-- 标题：{title}\n\
-- 状态：{status}\n\
-- 项目 ID：{proj}\n\
-- 工作目录：{cwd}\n\
-- 原始需求描述：\n{desc}\n\n\
-- 结案 / 交付摘要：\n{resolution}{extra_focus}\n\n\
-完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
-            ticket_id = ticket.ticket_id,
-            title = ticket.title,
-            status = format!("{:?}", ticket.status),
-            proj = if project_id.is_empty() {
-                DEFAULT_GLOBAL_PROJECT_ID
-            } else {
-                project_id.as_str()
-            },
-            cwd = workspace_cwd.as_deref().unwrap_or("（未指定）"),
-            desc = ticket.description.chars().take(2400).collect::<String>(),
-            resolution = ticket
-                .resolution
-                .as_deref()
-                .unwrap_or("（无结案摘要）")
-                .chars()
-                .take(2000)
-                .collect::<String>(),
-            extra_focus = extra_focus,
-        );
-        self.spawn_deep_audit_task(
-            Some(Self::new_audit_task_id()),
-            audit_title,
-            directive,
-            (!project_id.is_empty()).then_some(project_id),
-            Some(ticket.ticket_id.clone()),
-            workspace_cwd,
-            audit_agent_key,
-            None,
-        )
+        self.execute_admitted_audit_plan(plan)
     }
 
-    /// Bounce a completed Audit task back to its project's Explicit Agent / CEO for rework.
     pub fn create_audit_rework_task(
         self: &std::sync::Arc<Self>,
         audit_task_id: &str,
@@ -1049,26 +848,12 @@ impl KernelRuntime {
             )));
         };
         let snap = &audit_task.snapshot;
-        let project_id = snap.project_id.clone();
-        let proj_str = project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-        let owner_agent_key = ha_types::agent_key_for_project(
-            proj_str,
-            ha_types::ConsoleAgentRole::Explicit,
-        );
+        let proj_str = snap.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
         let linked_bugs = self.resolve_bug_ids_for_task(audit_task_id);
-        for bid in &linked_bugs {
-            if let Some(b) = self.get_bug(bid) {
-                if b.status.is_closed_like() {
-                    let _ = self.reopen_bug(
-                        &b.bug_id,
-                        &format!("深度审计任务 {audit_task_id} 打回整改"),
-                        None,
-                        Some("auditor"),
-                        "user",
-                    );
-                }
-            }
-        }
+        let linked_bug_records: Vec<BugRecord> = linked_bugs
+            .iter()
+            .filter_map(|bid| self.get_bug(bid))
+            .collect();
         let active_ticket_id = snap
             .ticket_id
             .as_deref()
@@ -1081,55 +866,33 @@ impl KernelRuntime {
                     .find_map(|bid| self.find_active_ticket_for_bug(proj_str, bid))
                     .map(|t| t.ticket_id)
             });
-        let bug_anchor_line = if linked_bugs.is_empty() {
-            "（原任务未挂接 Bug/Feature，整改派发给隐式 Agent 前请先调用 bug.search / bug.create 建立有效单号并传入 bugIds）".to_string()
-        } else {
-            format!("关联单号（已确保处于活跃态，可直接作为 bugIds 派发）：{}", linked_bugs.join(", "))
+        let plan = {
+            let ctx = AuditTaskPlanContext {
+                bug: None,
+                task: Some(snap),
+                ticket: None,
+                project_id: snap.project_id.as_deref(),
+                workspace_cwd: snap.workspace_cwd.as_deref(),
+                focus_or_note: note,
+                linked_bugs: &linked_bugs,
+                linked_bug_records: &linked_bug_records,
+                active_ticket_id: active_ticket_id.as_deref(),
+            };
+            let res = s2_audit_task_plan()
+                .run(&ctx, AuditTaskPlanRequest { kind: AuditPlanKind::AuditRework })
+                .map_err(KernelError::Invalid)?;
+            res
         };
-        let audit_report = snap
-            .checkpoint
-            .as_ref()
-            .map(|c| c.summary.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
-            .unwrap_or("（审计任务未生成摘要，请查看原审计会话详情）");
-        let user_note = note
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("\n\n## 用户补充打回意见\n{s}"))
-            .unwrap_or_default();
-        let clean_title: String = snap.title.chars().take(68).collect();
-        let rework_title = format!("[审计打回整改] {clean_title}");
-        let directive = format!(
-            "用户已审阅独立深度审计报告（审计任务 `{audit_id}`），决定将任务打回项目负责人继续整改。\n\n\
-## 原审计任务标题\n{orig_title}\n- {bug_anchor_line}\n\n\
-## 独立深度审计结论与意见\n{report}{user_note}\n\n\
-## 整改要求\n\
-1. 作为项目负责人，请立即逐条核查上述审计发现；\n\
-2. 携带有效 `bugIds` 调用 `task.create(taskKind=\"debug\"|\"dev\", bugIds=[...])` 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；\n\
-3. 通过独立复核并按项目标准流程完成 commit / push 后，再回报用户并关闭本整改任务。",
-            audit_id = snap.task_id,
-            orig_title = snap.title,
-            bug_anchor_line = bug_anchor_line,
-            report = audit_report.chars().take(4000).collect::<String>(),
-            user_note = user_note,
-        );
-        // Do NOT stamp unlinked `TaskKind::Coding` onto the shared Explicit control-plane session,
-        // which previously poisoned child dispatches with `TicketBindingSource::None -> HA-ERR-GATE-002`.
-        self.create_task(
-            ha_operators::task_ops::TaskCreateInput {
-                title: rework_title,
-                directive,
-                project_id,
-                ticket_id: active_ticket_id,
-                agent_key: Some(owner_agent_key),
-                workspace_cwd: snap.workspace_cwd.clone(),
-                creator_id: Some("user".to_string()),
-                ..Default::default()
-            },
-            true,
-            crate::CreateTrustLevel::Internal,
-        )
+        for bid in &plan.bug_ids_to_reopen {
+            let _ = self.reopen_bug(
+                bid,
+                &format!("深度审计任务 {audit_task_id} 打回整改"),
+                None,
+                Some("auditor"),
+                "user",
+            );
+        }
+        self.execute_admitted_audit_plan(plan)
     }
 
     fn auto_dispatch_state_path(&self) -> PathBuf {
@@ -1173,7 +936,6 @@ impl KernelRuntime {
         });
     }
 
-    /// Clears the persisted auto-dispatch cooldown for a project.
     pub fn clear_auto_dispatch_cooldown(&self, proj_id: &str) {
         self.mutate_auto_dispatch_state(|map| map.remove(proj_id).is_some());
     }
@@ -1181,161 +943,122 @@ impl KernelRuntime {
     fn effective_dispatch_pool_health_tier(
         &self,
     ) -> ha_operators::provider_health_op::ProviderPoolHealthTier {
-        let global_pool_tier = self.provider_pool_health_tier();
-        if global_pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage {
-            ha_operators::provider_health_op::ProviderPoolHealthTier::Outage
-        } else {
-            self.role_health_tier("explicit")
-        }
-    }
-
-    /// Single Source of Truth evaluating a project's auto-dispatch gate state via `BUG_DISPATCH_GATE_TABLE`.
-    /// Shared by both `get_auto_dispatch_status_map` (UI) and `evaluate_project_automations` (form trigger)
-    /// so UI status and execution gate never diverge.
-    fn compute_project_dispatch_gate(
-        proj: &crate::ProjectNode,
-        pool_tier: ha_operators::provider_health_op::ProviderPoolHealthTier,
-        in_progress: usize,
-        open_count: usize,
-        pending_triage: usize,
-        dispatch_cooldown_env: Option<u64>,
-        last_rec: Option<&AutoDispatchProjectState>,
-        now_ms: i64,
-    ) -> (&'static str, String, usize, u64, u64, Option<i64>) {
-        let _ = pool_tier;
-        let effective_target = proj.auto_dispatch_idle_threshold;
-        let cooldown_secs = dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs);
-        // Persisted across daemon restarts: wall-clock elapsed seconds since `last_dispatched_at_ms`
-        // so restarting the daemon NEVER resets cooldown or re-fires duplicate dispatches.
-        let cooldown_remaining_secs = last_rec
-            .map(|rec| {
-                let elapsed_secs = ((now_ms - rec.last_dispatched_at_ms).max(0) / 1000) as u64;
-                cooldown_secs.saturating_sub(elapsed_secs)
-            })
-            .unwrap_or(0);
-        let next_eligible_at_ms = if cooldown_remaining_secs > 0 {
-            Some(now_ms + (cooldown_remaining_secs as i64) * 1000)
-        } else {
-            None
-        };
-
-        let (phase_enum, label) = ha_operators::fsm::evaluate_bug_dispatch_gate(
-            &ha_operators::fsm::BugDispatchGateFacts {
-                enabled: proj.auto_dispatch_bugs_enabled,
-                in_progress,
-                effective_target,
-                pending_triage,
-                open_count,
-                cooldown_remaining_secs,
-            },
-        );
-        (
-            phase_enum.as_str(),
-            label,
-            effective_target,
-            cooldown_secs,
-            cooldown_remaining_secs,
-            next_eligible_at_ms,
+        resolve_effective_dispatch_pool_tier(
+            self.provider_pool_health_tier(),
+            self.role_health_tier("explicit"),
         )
     }
 
-    /// Returns live per-project auto-dispatch status (in-progress count, target, backpressure gate,
-    /// provider health tier, and human-readable status label) for immediate UI visibility.
-    pub fn get_auto_dispatch_status_map(&self) -> Value {
-        let pool_tier = self.effective_dispatch_pool_health_tier();
-        let pool_tier_str = match pool_tier {
-            ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy => "healthy",
-            ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded => "degraded",
-            ha_operators::provider_health_op::ProviderPoolHealthTier::Outage => "outage",
-        };
-        let dispatch_cooldown_env = std::env::var("HA_AUTO_DISPATCH_COOLDOWN_SECS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok());
-        let projects: Vec<crate::ProjectNode> = {
+    fn collect_auto_dispatch_project_specs(
+        &self,
+        only_enabled: bool,
+        audit_cooldown_secs: u64,
+    ) -> Vec<AutoDispatchProjectSpec> {
+        use std::time::Duration;
+        let (projects, live_audit_projects): (Vec<crate::ProjectNode>, std::collections::HashSet<String>) = {
             let st = self.read_state();
-            st.workspaces
+            let projs = st
+                .workspaces
                 .global_projects
                 .iter()
                 .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .filter(|p| !only_enabled || p.auto_audit_enabled || p.auto_dispatch_bugs_enabled)
                 .cloned()
-                .collect()
+                .collect();
+            let live_audits = if only_enabled {
+                st.tasks
+                    .values()
+                    .filter(|t| {
+                        !t.archived
+                            && t.stage != Some(ha_types::TaskStage::Closed)
+                            && !t.status.is_terminal()
+                            && t.is_deep_audit()
+                    })
+                    .filter_map(|t| t.project_id.clone())
+                    .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
+            (projs, live_audits)
         };
-        let all_active_bugs = self.list_bugs(None, None, false);
-        let all_tickets = self.list_structured_tickets(None);
-        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&all_tickets);
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let persisted_map = self.load_auto_dispatch_state();
-        let mut out = serde_json::Map::new();
-        for proj in projects {
-            let mut in_progress = 0usize;
-            let mut open_count = 0usize;
-            for b in &all_active_bugs {
-                if b.project_id == proj.id {
-                    match b.status {
-                        BugStatus::InProgress => in_progress += 1,
-                        BugStatus::Open | BugStatus::Reopened => open_count += 1,
-                        _ => {}
-                    }
-                }
-            }
-            // Pure memory truth: only count untriaged Open tickets that are ACTUALLY in-flight
-            // (i.e. target project's Explicit Main Session is genuinely Running/Queued right now).
-            let pending_triage = all_tickets
-                .iter()
-                .filter(|t| {
-                    t.project_id == proj.id
-                        && t.status == ha_types::TicketStatus::Open
-                        && t.linked_task_id.as_deref().map(str::trim).unwrap_or("").is_empty()
-                        && in_flight_ticket_ids.contains(&t.ticket_id)
-                })
-                .count();
-            let rec = persisted_map.get(&proj.id);
-            let (phase, label, effective_target, cooldown_secs, cooldown_remaining_secs, next_eligible_at_ms) =
-                Self::compute_project_dispatch_gate(
-                    &proj,
-                    pool_tier,
-                    in_progress,
-                    open_count,
-                    pending_triage,
-                    dispatch_cooldown_env,
-                    rec,
-                    now_ms,
-                );
-            let last_dispatched_at_ms = rec.map(|r| r.last_dispatched_at_ms);
-            let last_dispatched_count = rec.map(|r| r.last_dispatched_count).unwrap_or(0);
+        let cooldown_projects: std::collections::HashSet<String> = if only_enabled {
+            let map = self.last_auto_audit.lock().unwrap_or_else(|e| e.into_inner());
+            map.iter()
+                .filter(|(_, t)| t.elapsed() < Duration::from_secs(audit_cooldown_secs))
+                .map(|(k, _)| k.clone())
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
 
-            out.insert(
-                proj.id.clone(),
-                json!({
-                    "enabled": proj.auto_dispatch_bugs_enabled,
-                    "inProgressCount": in_progress,
-                    "openCount": open_count,
-                    "pendingTriageCount": pending_triage,
-                    "configuredThreshold": proj.auto_dispatch_idle_threshold,
-                    "effectiveThreshold": effective_target,
-                    "cooldownSecs": cooldown_secs,
-                    "cooldownRemainingSecs": cooldown_remaining_secs,
-                    "nextEligibleAtMs": next_eligible_at_ms,
-                    "lastDispatchedAtMs": last_dispatched_at_ms,
-                    "lastDispatchedCount": last_dispatched_count,
-                    "poolHealthTier": pool_tier_str,
-                    "phase": phase,
-                    "label": label,
-                }),
-            );
-        }
-        Value::Object(out)
+        projects
+            .into_iter()
+            .map(|p| {
+                let canonical_pid = ha_types::canonical_project_id(&p.id);
+                let resolved_cwd = (!p.cwd.trim().is_empty())
+                    .then(|| p.cwd.trim().to_string())
+                    .or_else(|| self.find_project_cwd(canonical_pid));
+                AutoDispatchProjectSpec {
+                    is_paused: only_enabled && self.is_project_paused(&p.id),
+                    has_live_audit: live_audit_projects.contains(&p.id),
+                    audit_within_cooldown: cooldown_projects.contains(&p.id),
+                    id: p.id,
+                    name: p.name,
+                    cwd: p.cwd,
+                    resolved_cwd,
+                    auto_audit_enabled: p.auto_audit_enabled,
+                    auto_audit_bug_threshold: p.auto_audit_bug_threshold,
+                    auto_dispatch_bugs_enabled: p.auto_dispatch_bugs_enabled,
+                    auto_dispatch_idle_threshold: p.auto_dispatch_idle_threshold,
+                    auto_dispatch_cooldown_secs: p.auto_dispatch_cooldown_secs,
+                }
+            })
+            .collect()
     }
 
-    /// Evaluates per-project automation switches (`autoAuditEnabled` and `autoDispatchBugsEnabled`).
-    /// Both switches default to `false` (OFF), so projects without explicit opt-in are skipped.
+    pub fn get_auto_dispatch_status_map(&self) -> Value {
+        let pool_tier = self.effective_dispatch_pool_health_tier();
+        let dispatch_cooldown_env = std::env::var("HA_AUTO_DISPATCH_COOLDOWN_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok());
+        let projects = self.collect_auto_dispatch_project_specs(false, 0);
+        let active_bugs = self.list_bugs(None, None, false);
+        let tickets = self.list_structured_tickets(None);
+        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&tickets);
+        let persisted_states = self.load_auto_dispatch_state();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+
+        let plan = {
+            let ctx = BugAutoDispatchContext {
+                projects: &projects,
+                active_bugs: &active_bugs,
+                tickets: &tickets,
+                in_flight_ticket_ids: &in_flight_ticket_ids,
+                persisted_states: &persisted_states,
+            };
+            let res = s2_bug_auto_dispatch_plan()
+                .run(
+                    &ctx,
+                    BugAutoDispatchPlanRequest {
+                        now_ms,
+                        pool_tier,
+                        dispatch_cooldown_env,
+                        evaluate_automations: false,
+                    },
+                )
+                .expect("S2BugAutoDispatchPlan status projection is infallible");
+            res
+        };
+        plan.0.status_map
+    }
+
     pub fn evaluate_project_automations(self: &std::sync::Arc<Self>) -> Value {
         if self.is_restarting_freeze() {
             return json!({ "ok": true, "evaluated": 0, "skipped": "restarting_freeze", "auditsTriggered": [], "bugsDispatched": [] });
         }
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
 
-        let cooldown_secs = std::env::var("HA_AUTO_AUDIT_COOLDOWN_SECS")
+        let audit_cooldown_secs = std::env::var("HA_AUTO_AUDIT_COOLDOWN_SECS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(1800);
@@ -1343,207 +1066,103 @@ impl KernelRuntime {
             .ok()
             .and_then(|s| s.parse::<u64>().ok());
 
-        // Snapshot projects with at least one automation switch explicitly enabled.
-        let enabled_projects: Vec<crate::ProjectNode> = {
-            let st = self.read_state();
-            st.workspaces
-                .global_projects
-                .iter()
-                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-                .filter(|p| p.auto_audit_enabled || p.auto_dispatch_bugs_enabled)
-                .cloned()
-                .collect()
-        };
-        if enabled_projects.is_empty() {
+        let projects = self.collect_auto_dispatch_project_specs(true, audit_cooldown_secs);
+        if projects.is_empty() {
             return json!({ "ok": true, "evaluated": 0, "auditsTriggered": [], "bugsDispatched": [] });
         }
 
-        // Never auto-freeze auto-audit or auto-dispatch based on provider health;
-        // real inference outcomes naturally drive observability in the 10-minute rolling window.
+        let pool_tier = self.effective_dispatch_pool_health_tier();
+        let active_bugs = self.list_bugs(None, None, false);
+        let tickets = self.list_structured_tickets(None);
+        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&tickets);
+        let persisted_states = self.load_auto_dispatch_state();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+
+        let plan = {
+            let ctx = BugAutoDispatchContext {
+                projects: &projects,
+                active_bugs: &active_bugs,
+                tickets: &tickets,
+                in_flight_ticket_ids: &in_flight_ticket_ids,
+                persisted_states: &persisted_states,
+            };
+            let res = s2_bug_auto_dispatch_plan()
+                .run(
+                    &ctx,
+                    BugAutoDispatchPlanRequest {
+                        now_ms,
+                        pool_tier,
+                        dispatch_cooldown_env,
+                        evaluate_automations: true,
+                    },
+                )
+                .expect("S2BugAutoDispatchPlan automation evaluation is infallible");
+            res
+        };
+
         let mut audits_triggered: Vec<Value> = Vec::new();
         let mut bugs_dispatched: Vec<Value> = Vec::new();
         let mut dispatch_errors: Vec<Value> = Vec::new();
 
-        for proj in enabled_projects {
-            if self.is_project_paused(&proj.id) {
-                continue;
+        for audit in plan.0.auto_audit_plans {
+            if let Ok(first) = self.spawn_deep_audit_task(
+                Some(Self::new_audit_task_id()),
+                audit.title,
+                audit.directive,
+                Some(audit.canonical_project_id),
+                None,
+                audit.workspace_cwd,
+                audit.auditor_agent_key,
+                None,
+            ) {
+                self.last_auto_audit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(audit.project_id.clone(), Instant::now());
+                audits_triggered.push(json!({
+                    "projectId": audit.project_id,
+                    "taskId": first.snapshot.task_id,
+                    "activeBugs": audit.active_bug_count,
+                    "threshold": audit.threshold,
+                }));
             }
-            // 1. Auto-Audit
-            if proj.auto_audit_enabled {
-                let active_bug_count = self
-                    .list_bugs(Some(&proj.id), Some(BugKind::Bug), false)
-                    .len();
-                let has_live_audit = {
-                    let st = self.read_state();
-                    st.tasks.values().any(|t| {
-                        !t.archived
-                            && t.stage != Some(ha_types::TaskStage::Closed)
-                            && !t.status.is_terminal()
-                            && t.project_id.as_deref() == Some(proj.id.as_str())
-                            && t.is_deep_audit()
-                    })
-                };
-                let within_cooldown = {
-                    let map = self
-                        .last_auto_audit
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    map.get(&proj.id)
-                        .map(|t| t.elapsed() < Duration::from_secs(cooldown_secs))
-                        .unwrap_or(false)
-                };
-                if active_bug_count <= proj.auto_audit_bug_threshold
-                    && !has_live_audit
-                    && !within_cooldown
-                {
-                    let title = format!("{} 框架架构与功能合规自动审计", proj.name);
-                    let directive = format!(
-                        "你是项目「{}」（{}）的独立只读审计员（触发原因：当前活跃 Bug 数为 {}，已低于/等于自动审计阈值 {}）。\n\
-                         请对本项目执行框架架构合规性审计与核心功能缺陷审计：\n\
-                         1. 检查是否违反项目 AGENTS.md 硬红线、唯一 owner、分层收口、状态机不变量及控制面/业务面隔离；\n\
-                         2. 检查核心功能路径是否存在真实 Bug、竞态、静默吞错或资源泄漏；\n\
-                         3. 对每项有源码/日志实证确认的违规或缺陷，直接调用 `bug.create`（projectId=\"{}\"）入账登记，严禁猜测或空报；\n\
-                         4. 仅做只读排查与建单，不直接改代码，最后通过 `turn.end` 汇总本轮审计结论。",
-                        proj.name, proj.id, active_bug_count, proj.auto_audit_bug_threshold, proj.id
-                    );
-                    let pid = ha_types::canonical_project_id(&proj.id).to_string();
-                    let resolved_cwd = (!proj.cwd.trim().is_empty())
-                        .then(|| proj.cwd.trim().to_string())
-                        .or_else(|| self.find_project_cwd(&pid));
-                    if let Ok(first) = self.spawn_deep_audit_task(
-                        Some(Self::new_audit_task_id()),
-                        format!("[深度审计] {title}"),
-                        directive,
-                        Some(pid),
-                        None,
-                        resolved_cwd,
-                        Self::resolve_auditor_agent_key(Some(&proj.id)),
-                        None,
-                    ) {
-                        self.last_auto_audit
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(proj.id.clone(), Instant::now());
-                        audits_triggered.push(json!({
-                            "projectId": proj.id,
-                            "taskId": first.snapshot.task_id,
-                            "activeBugs": active_bug_count,
-                            "threshold": proj.auto_audit_bug_threshold,
-                        }));
-                    }
-                }
-            }
+        }
 
-            // 2. Auto-Dispatch Bugs: driven strictly by `compute_project_dispatch_gate` (same gate as UI).
-            if proj.auto_dispatch_bugs_enabled {
-                let proj_bugs = self.list_bugs(Some(&proj.id), None, false);
-                let in_progress_count = proj_bugs
-                    .iter()
-                    .filter(|b| b.status == BugStatus::InProgress)
-                    .count();
-                let open_count = proj_bugs
-                    .iter()
-                    .filter(|b| ha_operators::fsm::is_bug_op_enabled(b.status, ha_operators::fsm::BugOp::StartProgress))
-                    .count();
-                let proj_tickets = self.list_structured_tickets(Some(&proj.id));
-                let in_flight_ids = self.compute_in_flight_ticket_ids(&proj_tickets);
-                let pending_triage = proj_tickets
-                    .iter()
-                    .filter(|t| {
-                        t.status == ha_types::TicketStatus::Open
-                            && t.linked_task_id.as_deref().map(str::trim).unwrap_or("").is_empty()
-                            && in_flight_ids.contains(&t.ticket_id)
-                    })
-                    .count();
-                let dispatch_tier = self.effective_dispatch_pool_health_tier();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                let persisted_map = self.load_auto_dispatch_state();
-                let (phase, _, target_in_progress, dispatch_cooldown_secs, _, _) =
-                    Self::compute_project_dispatch_gate(
-                        &proj,
-                        dispatch_tier,
-                        in_progress_count,
-                        open_count,
-                        pending_triage,
-                        dispatch_cooldown_env,
-                        persisted_map.get(&proj.id),
-                        now_ms,
-                    );
-                if phase == ha_operators::fsm::BugDispatchGatePhase::Ready.as_str()
-                    && in_progress_count < target_in_progress
-                {
-                    let slots = target_in_progress - in_progress_count;
-                    // Priority 1: resume Bugs that ALREADY have an unclosed persistent Ticket
-                    // (`Open` | `Triaged` | `InProgress`) so restarts continue existing Tickets
-                    // instead of minting new ones.
-                    // Priority 2: only fill remaining slots with Open/Reopened Bugs that have no active Ticket.
-                    let active_ticket_bug_ids: std::collections::HashSet<String> = proj_tickets
-                        .iter()
-                        .filter(|t| !ha_operators::fsm::is_ticket_terminal(t.status))
-                        .flat_map(|t| t.bug_ids.iter().map(|b| b.to_ascii_lowercase()))
-                        .collect();
-                    let open_bugs: Vec<&BugRecord> = proj_bugs
-                        .iter()
-                        .filter(|b| ha_operators::fsm::is_bug_op_enabled(b.status, ha_operators::fsm::BugOp::StartProgress))
-                        .collect();
-                    let mut candidate_ids: Vec<String> = Vec::with_capacity(slots);
-                    for b in &open_bugs {
-                        if candidate_ids.len() >= slots {
-                            break;
-                        }
-                        if active_ticket_bug_ids.contains(&b.bug_id.to_ascii_lowercase()) {
-                            candidate_ids.push(b.bug_id.clone());
-                        }
+        for disp in plan.0.auto_dispatch_plans {
+            match self.dispatch_bugs_to_implicit(&disp.candidate_bug_ids, "auto-dispatch") {
+                Ok(res) => {
+                    if res["errorCount"].as_u64().unwrap_or(0) > 0 {
+                        dispatch_errors.push(json!({"projectId": disp.project_id, "errors": res["errors"]}));
                     }
-                    for b in &open_bugs {
-                        if candidate_ids.len() >= slots {
-                            break;
-                        }
-                        if !active_ticket_bug_ids.contains(&b.bug_id.to_ascii_lowercase()) {
-                            candidate_ids.push(b.bug_id.clone());
-                        }
+                    let accepted_count = res["dispatchedCount"].as_u64().unwrap_or(0) as usize;
+                    if accepted_count == 0 {
+                        continue;
                     }
-                    if !candidate_ids.is_empty() {
-                        match self.dispatch_bugs_to_implicit(&candidate_ids, "auto-dispatch") {
-                          Ok(res) => {
-                            if res["errorCount"].as_u64().unwrap_or(0) > 0 {
-                                dispatch_errors.push(json!({"projectId": proj.id, "errors": res["errors"]}));
-                            }
-                            let accepted_count = res["dispatchedCount"].as_u64().unwrap_or(0) as usize;
-                            if accepted_count == 0 {
-                                continue;
-                            }
-                            let ticket_ids: Vec<String> = res
-                                .get("dispatched")
-                                .and_then(|v| v.as_array())
-                                .map(|arr| {
-                                    arr.iter()
-                                        .filter_map(|item| {
-                                            item.get("ticketId")
-                                                .and_then(|s| s.as_str())
-                                                .map(ToString::to_string)
-                                        })
-                                        .collect()
+                    let ticket_ids: Vec<String> = res
+                        .get("dispatched")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| {
+                                    item.get("ticketId")
+                                        .and_then(|s| s.as_str())
+                                        .map(ToString::to_string)
                                 })
-                                .unwrap_or_default();
-                            self.record_auto_dispatch_state(
-                                &proj.id,
-                                now_ms,
-                                accepted_count,
-                                ticket_ids,
-                            );
-                            bugs_dispatched.push(json!({
-                                "projectId": proj.id,
-                                "bugIds": candidate_ids,
-                                "inProgressBugs": in_progress_count,
-                                "targetInProgress": target_in_progress,
-                                "cooldownSecs": dispatch_cooldown_secs,
-                                "result": res,
-                            }));
-                          }
-                          Err(error) => dispatch_errors.push(json!({"projectId": proj.id, "error": error.to_string()})),
-                        }
-                    }
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.record_auto_dispatch_state(&disp.project_id, now_ms, accepted_count, ticket_ids);
+                    bugs_dispatched.push(json!({
+                        "projectId": disp.project_id,
+                        "bugIds": disp.candidate_bug_ids,
+                        "inProgressBugs": disp.in_progress_bugs,
+                        "targetInProgress": disp.target_in_progress,
+                        "cooldownSecs": disp.cooldown_secs,
+                        "result": res,
+                    }));
+                }
+                Err(error) => {
+                    dispatch_errors.push(json!({"projectId": disp.project_id, "error": error.to_string()}));
                 }
             }
         }

@@ -57,7 +57,7 @@ pub struct ClusterPeerState {
     pub throttle: Option<ThrottleDecision>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CrossMachineTicketStatus {
     Dispatched,

@@ -1,11 +1,14 @@
-//! Pure FSM Operator for Task Checklist `PlanStep` lifecycle (`Pending | InProgress | Edited | Done | Skipped | Removed`).
+//! Pure Ontology-Bound FSM Operator for Task Checklist `PlanStep` lifecycle (`Pending | InProgress | Edited | Done | Skipped | Removed`).
 
-use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
+use super::table_engine::{
+    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    TransitionRule,
+};
 use super::EnabledOp;
 use ha_types::PlanStepStatus;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanStepOp {
     Start,
@@ -42,6 +45,10 @@ pub(crate) const PLAN_STEP_TRANSITIONS: &[TransitionRule<PlanStepStatus, PlanSte
     TransitionRule::new(PlanStepStatus::Skipped, PlanStepOp::Remove, PlanStepStatus::Removed),
 ];
 
+declare_ontology_transitions!(
+    pub(crate) fn plan_step_transitions("Task", PLAN_STEP_TRANSITIONS: TransitionRule<PlanStepStatus, PlanStepOp>)
+);
+
 fn plan_step_deny_reason(_status: PlanStepStatus, op: PlanStepOp) -> &'static str {
     match op {
         PlanStepOp::Start => "仅待执行或已修订步骤可开始执行",
@@ -51,17 +58,23 @@ fn plan_step_deny_reason(_status: PlanStepStatus, op: PlanStepOp) -> &'static st
     }
 }
 
-/// Pure table-driven operation-enablement query for `PlanStepStatus`.
+/// Pure ontology-bound operation-enablement query for `PlanStepStatus`.
 pub fn enabled_plan_step_operations(status: &PlanStepStatus) -> Vec<EnabledOp<PlanStepOp>> {
-    table_enabled_operations(*status, ALL_PLAN_STEP_OPS, PLAN_STEP_TRANSITIONS, plan_step_deny_reason)
+    ontology_enabled_operations(
+        plan_step_transitions(),
+        *status,
+        ALL_PLAN_STEP_OPS,
+        &(),
+        plan_step_deny_reason,
+    )
 }
 
-/// Pure table-driven deterministic transition evaluator for `PlanStepStatus`.
+/// Pure ontology-bound deterministic transition evaluator for `PlanStepStatus`.
 pub fn evaluate_plan_step_transition(
     status: &PlanStepStatus,
     op: PlanStepOp,
 ) -> Result<PlanStepStatus, String> {
-    table_evaluate_transition(*status, op, PLAN_STEP_TRANSITIONS, plan_step_deny_reason)
+    ontology_evaluate_transition(plan_step_transitions(), *status, op, &(), plan_step_deny_reason)
 }
 
 /// Pure terminal-reconciliation helper: maps an open step on task termination to `Done` (succeeded)

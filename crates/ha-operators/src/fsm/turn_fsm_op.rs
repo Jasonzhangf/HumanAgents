@@ -10,7 +10,10 @@
 
 use super::error_fsm_op::{classify_error_kind, ErrorKind};
 use super::object_coupling_table::{OutputContract, OutputEffect, OutputFacts};
-use super::table_engine::{table_enabled_operations, TransitionRule};
+use super::table_engine::{
+    declare_ontology_transitions, ontology_enabled_operations, ontology_is_op_enabled,
+    TransitionRule,
+};
 use super::EnabledOp;
 use crate::retry_op::{MAX_TRANSIENT_RETRIES, TRANSIENT_RETRIES_BEFORE_FAILOVER};
 use crate::table_rows::{ordered, select};
@@ -41,7 +44,7 @@ pub const EMPTY_RESPONSE_NUDGE_TEXT: &str = "你上一轮返回了空响应（�
 pub const NON_EXPLICIT_EXIT_NUDGE_TEXT: &str = "严禁静默停机或原地等待：非显式 Agent / Sub-Agent 遇到任何情况只能「往下传」或「往上传」，不能纯文本停下来！请立即调用合同工具：1) 继续拆派子单用 task.create；2) 已完成用 turn.end(outcome=\"succeeded\", summary=\"<必填结果与证据>\") 交还派发者；3) 遇阻塞/需补充信息用 ask.agent(question=\"<阻塞原因与需补充信息>\") 或 permission.request(reason=\"<阻塞原因>\") 向上游派发者提交问题报告。";
 pub const EXPLICIT_EXIT_NUDGE_TEXT: &str = "执行权守恒约束：当前任务尚未关闭且没有任何在途子任务或接收方，执行权仍在你手中，你不能仅靠纯文本停下来。请立即选择合法出口之一：1) 调用 task.create / task.handoff 移交执行权；2) 若需用户确认/验收/授权，调用 ask.user(question, options=[...]) 移交执行权给用户；3) 若已完全收口无需确认，调用 task.close 正式关闭任务。";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnLoopState {
     Preparing,
@@ -66,7 +69,7 @@ pub fn classify_turn_error_kind(code: &str, _message: &str) -> TurnErrorKind {
     classify_error_kind(code, "")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnOp {
     Empty,
@@ -199,6 +202,10 @@ pub(crate) const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
     TransitionRule::new(TurnLoopState::Unknown, TurnOp::Finalize, TurnLoopState::Failed),
 ];
 
+declare_ontology_transitions!(
+    pub(crate) fn turn_transitions("Turn", TURN_TRANSITIONS: TransitionRule<TurnLoopState, TurnOp>)
+);
+
 fn turn_deny_reason(_state: TurnLoopState, op: TurnOp) -> &'static str {
     match op {
         TurnOp::Empty | TurnOp::SwitchEmpty | TurnOp::Retry => "当前阶段不允许重试模型请求",
@@ -215,7 +222,12 @@ fn turn_deny_reason(_state: TurnLoopState, op: TurnOp) -> &'static str {
 
 /// Pure table-driven per-state operation enablement query for the Turn Loop FSM.
 pub fn enabled_turn_operations(state: TurnLoopState) -> Vec<EnabledOp<TurnOp>> {
-    table_enabled_operations(state, ALL_TURN_OPS, TURN_TRANSITIONS, turn_deny_reason)
+    ontology_enabled_operations(turn_transitions(), state, ALL_TURN_OPS, &(), turn_deny_reason)
+}
+
+/// Pure ontology-bound single-edge enablement check for `TurnLoopState`.
+pub fn is_turn_op_enabled(state: TurnLoopState, op: TurnOp) -> bool {
+    ontology_is_op_enabled(turn_transitions(), state, op, &())
 }
 
 /// Retry ordinal at which to consult the configured backup chain.
@@ -458,12 +470,18 @@ impl TurnStepCounters {
     }
 
     pub fn transition(&mut self, op: TurnOp) -> Result<(), String> {
-        let rule = appsdk_table_engine::find_rule(TURN_TRANSITIONS, |r| {
-            r.from == self.phase && r.op == op
-        })
-        .map_err(|e| format!("TURN_TRANSITIONS conflict: {e}"))?
-        .ok_or_else(|| format!("{} (from {:?} on {:?})", turn_deny_reason(self.phase, op), self.phase, op))?;
-        let next = rule.to;
+        let next = match turn_transitions().transition(self.phase, op, &()) {
+            Ok(to) => to,
+            Err("ONTOLOGY_TRANSITION_MISSING") => {
+                return Err(format!(
+                    "{} (from {:?} on {:?})",
+                    turn_deny_reason(self.phase, op),
+                    self.phase,
+                    op
+                ));
+            }
+            Err(e) => return Err(format!("TURN_TRANSITIONS conflict: {e}")),
+        };
 
         match op {
             TurnOp::Retry => {
@@ -659,17 +677,25 @@ mod tests {
 
     #[test]
     fn turn_fsm_rejects_ambiguous_transition_rules() {
+        use pipeline_runtime::ontology::TransitionRule as OntologyEdge;
         let duplicated = [
-            TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Retry, TurnLoopState::CallingModel),
-            TransitionRule::new(TurnLoopState::CallingModel, TurnOp::Retry, TurnLoopState::FailingOver),
+            OntologyEdge {
+                from: TurnLoopState::CallingModel,
+                op: TurnOp::Retry,
+                to: TurnLoopState::CallingModel,
+                guard: super::super::table_engine::ontology_guard_allow::<()>,
+            },
+            OntologyEdge {
+                from: TurnLoopState::CallingModel,
+                op: TurnOp::Retry,
+                to: TurnLoopState::FailingOver,
+                guard: super::super::table_engine::ontology_guard_allow::<()>,
+            },
         ];
-        assert!(super::super::table_engine::table_evaluate_transition(
-            TurnLoopState::CallingModel,
-            TurnOp::Retry,
-            &duplicated,
-            turn_deny_reason,
-        )
-        .is_err());
+        assert!(matches!(
+            ha_config::ha_ontology().transitions("Turn", &duplicated),
+            Err("TABLE_RULE_AMBIGUOUS")
+        ));
     }
 
     #[test]

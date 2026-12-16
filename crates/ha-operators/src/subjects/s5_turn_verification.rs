@@ -14,8 +14,7 @@
 //! `plan_tool_batch_execution`, `TurnOp` / `TURN_TRANSITIONS`, and
 //! `adjudicate_engineering_delivery_acceptance`. Pure operators perform zero IO.
 
-use crate::fsm::table_engine::table_is_op_enabled;
-use crate::fsm::turn_fsm_op::{TurnLoopState, TurnOp, TurnStepCounters, TURN_TRANSITIONS};
+use crate::fsm::turn_fsm_op::{is_turn_op_enabled, TurnLoopState, TurnOp, TurnStepCounters};
 use crate::fsm::{
     authorize_turn_tool_calls, resolve_effective_role_sandbox_unrestricted_for_project,
     DispatchReviewPolicy, RuntimePolicyTableOverride, TurnToolAuthDecision, TurnToolPolicy,
@@ -429,8 +428,8 @@ fn evaluate_turn_step_guard(
         ) => {
             // Continuing to the next iteration must land in a state where either `CompactContext`
             // or `CallModel` is legal under `TURN_TRANSITIONS`.
-            if table_is_op_enabled(phase, TurnOp::CompactContext, TURN_TRANSITIONS)
-                || table_is_op_enabled(phase, TurnOp::CallModel, TURN_TRANSITIONS)
+            if is_turn_op_enabled(phase, TurnOp::CompactContext)
+                || is_turn_op_enabled(phase, TurnOp::CallModel)
             {
                 TurnOp::CompactContext
             } else {
@@ -440,7 +439,7 @@ fn evaluate_turn_step_guard(
             }
         }
     };
-    if !table_is_op_enabled(phase, required_op, TURN_TRANSITIONS) {
+    if !is_turn_op_enabled(phase, required_op) {
         return Err(format!(
             "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下执行 `{required_op:?}`"
         ));

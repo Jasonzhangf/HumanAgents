@@ -1,10 +1,14 @@
 //! Pure FSM Operator for Provider Circuit Breaker (`CircuitState`: `Unknown | Healthy | Degraded | Open | HalfOpen`).
 
+use super::table_engine::ontology_guard_allow;
 use super::EnabledOp;
 use crate::provider_health_op::CircuitState;
+use ha_config::ha_ontology;
+use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CircuitOp {
     RouteRequest,
@@ -95,6 +99,153 @@ pub const CIRCUIT_TRANSITIONS: &[CircuitTransitionRule] = &[
     CircuitTransitionRule::new(CircuitState::HalfOpen, CircuitOp::ResetToUnknown, None, None, CircuitState::Unknown),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct CircuitFactOp {
+    pub op: CircuitOp,
+    pub threshold_reached: bool,
+    pub cooldown_expired: bool,
+}
+
+const ALL_CIRCUIT_STATES: &[CircuitState] = &[
+    CircuitState::Unknown,
+    CircuitState::Healthy,
+    CircuitState::Degraded,
+    CircuitState::Open,
+    CircuitState::HalfOpen,
+];
+
+const fn rule_matches_const(
+    rule: &CircuitTransitionRule,
+    state: CircuitState,
+    op: CircuitOp,
+    threshold_reached: bool,
+    cooldown_expired: bool,
+) -> bool {
+    let st_eq = (rule.from as u8) == (state as u8);
+    let op_eq = (rule.op as u8) == (op as u8);
+    let tr_eq = match rule.threshold_reached {
+        None => true,
+        Some(expected) => expected == threshold_reached,
+    };
+    let cd_eq = match rule.cooldown_expired {
+        None => true,
+        Some(expected) => expected == cooldown_expired,
+    };
+    st_eq && op_eq && tr_eq && cd_eq
+}
+
+const fn count_circuit_ontology_edges() -> usize {
+    let mut n = 0;
+    let mut si = 0;
+    while si < ALL_CIRCUIT_STATES.len() {
+        let mut oi = 0;
+        while oi < ALL_CIRCUIT_OPS.len() {
+            let mut ti = 0;
+            while ti < 2 {
+                let mut ci = 0;
+                while ci < 2 {
+                    let mut ri = 0;
+                    while ri < CIRCUIT_TRANSITIONS.len() {
+                        if rule_matches_const(
+                            &CIRCUIT_TRANSITIONS[ri],
+                            ALL_CIRCUIT_STATES[si],
+                            ALL_CIRCUIT_OPS[oi],
+                            ti == 1,
+                            ci == 1,
+                        ) {
+                            n += 1;
+                        }
+                        ri += 1;
+                    }
+                    ci += 1;
+                }
+                ti += 1;
+            }
+            oi += 1;
+        }
+        si += 1;
+    }
+    n
+}
+
+const CIRCUIT_ONTOLOGY_LEN: usize = count_circuit_ontology_edges();
+
+const fn compile_circuit_ontology_transitions(
+) -> [OntologyTransitionRule<CircuitState, CircuitFactOp, ()>; CIRCUIT_ONTOLOGY_LEN] {
+    let mut out = [const {
+        OntologyTransitionRule {
+            from: CircuitState::Unknown,
+            op: CircuitFactOp {
+                op: CircuitOp::RouteRequest,
+                threshold_reached: false,
+                cooldown_expired: false,
+            },
+            to: CircuitState::Unknown,
+            guard: ontology_guard_allow,
+        }
+    }; CIRCUIT_ONTOLOGY_LEN];
+    let mut k = 0;
+    let mut si = 0;
+    while si < ALL_CIRCUIT_STATES.len() {
+        let mut oi = 0;
+        while oi < ALL_CIRCUIT_OPS.len() {
+            let mut ti = 0;
+            while ti < 2 {
+                let mut ci = 0;
+                while ci < 2 {
+                    let tr = ti == 1;
+                    let cd = ci == 1;
+                    let mut ri = 0;
+                    while ri < CIRCUIT_TRANSITIONS.len() {
+                        if rule_matches_const(
+                            &CIRCUIT_TRANSITIONS[ri],
+                            ALL_CIRCUIT_STATES[si],
+                            ALL_CIRCUIT_OPS[oi],
+                            tr,
+                            cd,
+                        ) {
+                            out[k] = OntologyTransitionRule {
+                                from: ALL_CIRCUIT_STATES[si],
+                                op: CircuitFactOp {
+                                    op: ALL_CIRCUIT_OPS[oi],
+                                    threshold_reached: tr,
+                                    cooldown_expired: cd,
+                                },
+                                to: CIRCUIT_TRANSITIONS[ri].to,
+                                guard: ontology_guard_allow,
+                            };
+                            k += 1;
+                        }
+                        ri += 1;
+                    }
+                    ci += 1;
+                }
+                ti += 1;
+            }
+            oi += 1;
+        }
+        si += 1;
+    }
+    out
+}
+
+const CIRCUIT_ONTOLOGY_TRANSITIONS_BUF: [OntologyTransitionRule<
+    CircuitState,
+    CircuitFactOp,
+    (),
+>; CIRCUIT_ONTOLOGY_LEN] = compile_circuit_ontology_transitions();
+
+pub(crate) fn circuit_transitions(
+) -> &'static Transitions<'static, CircuitState, CircuitFactOp, ()> {
+    static TRANSITIONS: OnceLock<Transitions<'static, CircuitState, CircuitFactOp, ()>> =
+        OnceLock::new();
+    TRANSITIONS.get_or_init(|| {
+        ha_ontology()
+            .transitions("RuntimeGovernanceState", &CIRCUIT_ONTOLOGY_TRANSITIONS_BUF)
+            .expect("RuntimeGovernanceState circuit transition table must bind cleanly against ha_ontology()")
+    })
+}
+
 fn circuit_deny_reason(state: CircuitState, op: CircuitOp) -> &'static str {
     match (state, op) {
         (CircuitState::Open, CircuitOp::RouteRequest) => "熔断器处于打开（open）冷却期，禁止路由请求",
@@ -141,6 +292,28 @@ pub fn check_circuit_op_enabled_with_rules(
     state: CircuitState,
     op: CircuitOp,
 ) -> Result<bool, &'static str> {
+    if std::ptr::eq(rules, CIRCUIT_TRANSITIONS) {
+        let table = circuit_transitions();
+        let mut any_match = false;
+        for threshold_reached in [false, true] {
+            for cooldown_expired in [false, true] {
+                match table.transition(
+                    state,
+                    CircuitFactOp {
+                        op,
+                        threshold_reached,
+                        cooldown_expired,
+                    },
+                    &(),
+                ) {
+                    Ok(_) => any_match = true,
+                    Err("ONTOLOGY_TRANSITION_MISSING") => {}
+                    Err(code) => return Err(code),
+                }
+            }
+        }
+        return Ok(any_match);
+    }
     let mut any_match = false;
     for threshold_reached in [false, true] {
         for cooldown_expired in [false, true] {
@@ -186,6 +359,21 @@ pub fn evaluate_circuit_transition_with_rules(
     op: CircuitOp,
     facts: CircuitTransitionFacts,
 ) -> Result<CircuitState, String> {
+    if std::ptr::eq(rules, CIRCUIT_TRANSITIONS) {
+        return match circuit_transitions().transition(
+            state,
+            CircuitFactOp {
+                op,
+                threshold_reached: facts.threshold_reached,
+                cooldown_expired: facts.cooldown_expired,
+            },
+            &(),
+        ) {
+            Ok(to) => Ok(to),
+            Err("ONTOLOGY_TRANSITION_MISSING") => Err(circuit_deny_reason(state, op).to_string()),
+            Err(code) => Err(code.to_string()),
+        };
+    }
     let matched = appsdk_table_engine::find_rule(rules, |rule| {
         rule_matches(rule, state, op, facts)
     })

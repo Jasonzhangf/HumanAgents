@@ -5,7 +5,10 @@
 //! - No provider error & holder idle -> `WakeHolder` (bounded by cooldown & max wakes)
 //! - Provider error present (failed linked/holder task or open circuit) -> `ReportProviderErrorToCeo`
 
-use super::table_engine::{table_enabled_operations, table_is_op_enabled, TransitionRule};
+use super::table_engine::{
+    declare_ontology_transitions, ontology_enabled_operations, ontology_is_op_enabled,
+    TransitionRule,
+};
 use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +17,7 @@ pub const HOLDER_WATCHDOG_MAX_AGE_SECS: i64 = 86_400;
 pub const HOLDER_WATCHDOG_WAKE_COOLDOWN_SECS: i64 = 180;
 pub const HOLDER_WATCHDOG_MAX_WAKES: u8 = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TicketHolderWatchdogState {
     HolderBusy,
@@ -29,7 +32,7 @@ pub enum TicketHolderWatchdogState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TicketHolderWatchdogOp {
     WakeHolder,
@@ -74,6 +77,13 @@ pub(crate) const WATCHDOG_TRANSITIONS: &[TransitionRule<TicketHolderWatchdogStat
     ),
 ];
 
+declare_ontology_transitions!(
+    pub(crate) fn ticket_holder_watchdog_transitions(
+        "WatchdogWokenState",
+        WATCHDOG_TRANSITIONS: TransitionRule<TicketHolderWatchdogState, TicketHolderWatchdogOp>
+    )
+);
+
 /// Classifies the current unattended-ticket holder facts into a discrete FSM state.
 /// Invalid/contradictory facts explicitly map to `TicketHolderWatchdogState::Unknown`.
 pub fn classify_ticket_holder_watchdog_state(
@@ -116,7 +126,7 @@ pub fn classify_ticket_holder_watchdog_state(
 pub fn enabled_ticket_holder_watchdog_ops(
     state: TicketHolderWatchdogState,
 ) -> Vec<EnabledOp<TicketHolderWatchdogOp>> {
-    table_enabled_operations(state, ALL_WATCHDOG_OPS, WATCHDOG_TRANSITIONS, |st, op| {
+    ontology_enabled_operations(ticket_holder_watchdog_transitions(), state, ALL_WATCHDOG_OPS, &(), |st, op| {
         match (st, op) {
             (TicketHolderWatchdogState::HolderBusy, _) => "持票 Agent 当前正在执行",
             (TicketHolderWatchdogState::HolderPaused, _) => "持票 Agent 或项目处于暂停状态",
@@ -156,7 +166,7 @@ pub fn evaluate_ticket_holder_watchdog(
     ALL_WATCHDOG_OPS
         .iter()
         .copied()
-        .find(|&op| table_is_op_enabled(state, op, WATCHDOG_TRANSITIONS))
+        .find(|&op| ontology_is_op_enabled(ticket_holder_watchdog_transitions(), state, op, &()))
 }
 
 /// Parses `"<count>:<epoch_secs>"` wake tracking marker persisted in runtime state.

@@ -4,6 +4,111 @@ use super::EnabledOp;
 pub use ha_types::table_select::{
     select_unique, try_ordered, try_select, TableSelectError, TransitionRule,
 };
+use pipeline_runtime::ontology::Transitions;
+
+/// Default unconditional guard for unguarded `Ontology::transitions` tables.
+pub fn ontology_guard_allow<C>(_: &C) -> Result<(), &'static str> {
+    Ok(())
+}
+
+/// Projects an Ontology-bound `Transitions` table into HumanAgent's `EnabledOp` list.
+pub fn ontology_enabled_operations<S, Op, Ctx, F>(
+    table: &Transitions<'_, S, Op, Ctx>,
+    state: S,
+    all_ops: &[Op],
+    ctx: &Ctx,
+    deny_reason: F,
+) -> Vec<EnabledOp<Op>>
+where
+    S: Copy + Eq + Ord,
+    Op: Copy + Eq + Ord,
+    F: Fn(S, Op) -> &'static str,
+{
+    all_ops
+        .iter()
+        .map(|&op| match table.transition(state, op, ctx) {
+            Ok(_) => EnabledOp::allow(op),
+            Err("ONTOLOGY_TRANSITION_MISSING") => EnabledOp::deny(op, deny_reason(state, op)),
+            Err(code) => EnabledOp::deny(op, code),
+        })
+        .collect()
+}
+
+/// Evaluates one state transition through an Ontology-bound `Transitions` table.
+pub fn ontology_evaluate_transition<S, Op, Ctx, F>(
+    table: &Transitions<'_, S, Op, Ctx>,
+    state: S,
+    op: Op,
+    ctx: &Ctx,
+    deny_reason: F,
+) -> Result<S, String>
+where
+    S: Copy + Eq + Ord,
+    Op: Copy + Eq + Ord,
+    F: Fn(S, Op) -> &'static str,
+{
+    match table.transition(state, op, ctx) {
+        Ok(next) => Ok(next),
+        Err("ONTOLOGY_TRANSITION_MISSING") => Err(deny_reason(state, op).to_string()),
+        Err(code) => Err(code.to_string()),
+    }
+}
+
+/// Reports enabled only when the Ontology-bound `Transitions` table admits `(state, op)`.
+pub fn ontology_is_op_enabled<S, Op, Ctx>(
+    table: &Transitions<'_, S, Op, Ctx>,
+    state: S,
+    op: Op,
+    ctx: &Ctx,
+) -> bool
+where
+    S: Copy + Eq + Ord,
+    Op: Copy + Eq + Ord,
+{
+    table.transition(state, op, ctx).is_ok()
+}
+
+/// Compiles a static `&[TransitionRule<S, Op>]` table at `const` time and binds it once
+/// against `ha_config::ha_ontology().transitions($object, &BUF)`.
+macro_rules! declare_ontology_transitions {
+    ($fn_vis:vis fn $fn_name:ident($object:literal, $rules:ident : TransitionRule<$state:ty, $op:ty>)) => {
+        $fn_vis fn $fn_name() -> &'static ::pipeline_runtime::ontology::Transitions<'static, $state, $op, ()> {
+            const BUF: [::pipeline_runtime::ontology::TransitionRule<$state, $op, ()>; $rules.len()] = {
+                let mut out = [const {
+                    ::pipeline_runtime::ontology::TransitionRule {
+                        from: $rules[0].from,
+                        op: $rules[0].op,
+                        to: $rules[0].to,
+                        guard: $crate::fsm::table_engine::ontology_guard_allow,
+                    }
+                }; $rules.len()];
+                let mut i = 0;
+                while i < $rules.len() {
+                    out[i] = ::pipeline_runtime::ontology::TransitionRule {
+                        from: $rules[i].from,
+                        op: $rules[i].op,
+                        to: $rules[i].to,
+                        guard: $crate::fsm::table_engine::ontology_guard_allow,
+                    };
+                    i += 1;
+                }
+                out
+            };
+            static TRANSITIONS: ::std::sync::OnceLock<
+                ::pipeline_runtime::ontology::Transitions<'static, $state, $op, ()>,
+            > = ::std::sync::OnceLock::new();
+            TRANSITIONS.get_or_init(|| {
+                ::ha_config::ha_ontology()
+                    .transitions($object, &BUF)
+                    .expect(concat!(
+                        $object,
+                        " transition table must bind cleanly against ha_ontology()"
+                    ))
+            })
+        }
+    };
+}
+pub(crate) use declare_ontology_transitions;
 
 /// Projects the shared unique-row decision into HumanAgent's enabled-op type.
 /// Preserves table conflict errors distinctly from normal no-match denials.
@@ -231,5 +336,22 @@ mod tests {
         let rules = [TransitionRule::new(S::A, O::Go, S::B)];
         let result = table_evaluate_transition(S::A, O::Reset, &rules, |_, _| "denied by table");
         assert_eq!(result.unwrap_err(), "denied by table");
+    }
+
+    #[test]
+    fn all_runtime_fsm_tables_bind_cleanly_against_ha_ontology() {
+        let _ = crate::fsm::pause_fsm_op::pause_transitions();
+        let _ = crate::fsm::plan_step_fsm_op::plan_step_transitions();
+        let _ = crate::fsm::cluster_lease_fsm_op::cross_machine_ticket_transitions();
+        let _ = crate::fsm::memory_reconcile_fsm_op::memory_reconcile_run_transitions();
+        let _ = crate::fsm::memory_reconcile_fsm_op::memory_conflict_transitions();
+        let _ = crate::fsm::edge_state_fsm_op::patrol_event_transitions();
+        let _ = crate::fsm::edge_state_fsm_op::browser_arbitrator_transitions();
+        let _ = crate::fsm::edge_state_fsm_op::gateway_lifecycle_transitions();
+        let _ = crate::fsm::turn_fsm_op::turn_transitions();
+        let _ = crate::fsm::design_fsm_op::design_round_transitions();
+        let _ = crate::fsm::error_fsm_op::error_transitions();
+        let _ = crate::fsm::ticket_holder_watchdog_op::ticket_holder_watchdog_transitions();
+        let _ = crate::fsm::circuit_fsm_op::circuit_transitions();
     }
 }

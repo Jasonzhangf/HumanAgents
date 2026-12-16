@@ -1,7 +1,10 @@
 //! Pure FSM Operator for Multi-Model `DesignSession` lifecycle and UI/runtime operation enablement.
 
 use super::object_coupling_table::ha_ontology;
-use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
+use super::table_engine::{
+    declare_ontology_transitions, ontology_enabled_operations, ontology_evaluate_transition,
+    TransitionRule,
+};
 use super::EnabledOp;
 use ha_types::{DesignRoundStatus, DesignSessionStatus};
 use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
@@ -55,7 +58,7 @@ impl DesignState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesignRoundOp {
     BeginReview,
@@ -183,6 +186,13 @@ const DESIGN_ROUND_TRANSITIONS: &[TransitionRule<DesignRoundStatus, DesignRoundO
     TransitionRule::new(DesignRoundStatus::Reviewing, DesignRoundOp::Fail, DesignRoundStatus::Failed),
 ];
 
+declare_ontology_transitions!(
+    pub(crate) fn design_round_transitions(
+        "DesignSession",
+        DESIGN_ROUND_TRANSITIONS: TransitionRule<DesignRoundStatus, DesignRoundOp>
+    )
+);
+
 fn design_round_deny_reason(_status: DesignRoundStatus, op: DesignRoundOp) -> &'static str {
     match op {
         DesignRoundOp::BeginReview => "仅主笔撰写态可进入评审阶段",
@@ -193,7 +203,7 @@ fn design_round_deny_reason(_status: DesignRoundStatus, op: DesignRoundOp) -> &'
 
 /// Pure table-driven operation-enablement query for `DesignRoundStatus`.
 pub fn enabled_design_round_operations(status: DesignRoundStatus) -> Vec<EnabledOp<DesignRoundOp>> {
-    table_enabled_operations(status, ALL_DESIGN_ROUND_OPS, DESIGN_ROUND_TRANSITIONS, design_round_deny_reason)
+    ontology_enabled_operations(design_round_transitions(), status, ALL_DESIGN_ROUND_OPS, &(), design_round_deny_reason)
 }
 
 /// Pure table-driven state-transition evaluator for `DesignRoundStatus`.
@@ -201,7 +211,7 @@ pub fn evaluate_design_round_transition(
     status: DesignRoundStatus,
     op: DesignRoundOp,
 ) -> Result<DesignRoundStatus, String> {
-    table_evaluate_transition(status, op, DESIGN_ROUND_TRANSITIONS, design_round_deny_reason)
+    ontology_evaluate_transition(design_round_transitions(), status, op, &(), design_round_deny_reason)
 }
 
 /// Pure ontology-bound state-transition validator for `DesignSessionStatus`.

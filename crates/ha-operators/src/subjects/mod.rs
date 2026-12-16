@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 32 Subject chips are validated at compile time by
+//! All 36 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -50,6 +50,7 @@
 //! ```
 pub mod s1_governance;
 pub mod s2_archive;
+pub mod s2_bug_automation;
 pub mod s3_commitment;
 pub mod s4_execution;
 pub mod s4_swarm_spawn;
@@ -60,6 +61,7 @@ pub mod s6_escalation_intake;
 pub mod s6_intake_settlement;
 pub mod s7_patrol_telemetry;
 pub mod s7_watchdog_repair_plan;
+pub mod s8_design_lifecycle;
 pub mod s8_knowledge_design;
 pub mod s9_edge_channels;
 pub mod s10_provider_routing;
@@ -84,6 +86,10 @@ mod tests {
         let sizes = [
             ("BugTransitionRequest", size_of::<super::s2_archive::BugTransitionRequest>(), bug_sz.min(128)),
             ("BugDispatchRequest", size_of::<super::s2_archive::BugDispatchRequest>(), bug_sz.min(32)),
+            ("BugAutoDispatchPlanRequest", size_of::<super::s2_bug_automation::BugAutoDispatchPlanRequest>(), 64),
+            ("AuditTaskPlanRequest", size_of::<super::s2_bug_automation::AuditTaskPlanRequest>(), 64),
+            ("DesignDeliverablePlanRequest", size_of::<super::s8_design_lifecycle::DesignDeliverablePlanRequest>(), 64),
+            ("DesignRoundSettlementRequest", size_of::<super::s8_design_lifecycle::DesignRoundSettlementRequest>(), 64),
             ("TicketSettlementRequest", size_of::<super::s3_commitment::TicketSettlementRequest>(), ticket_sz.min(448)),
             ("TaskWakeupRequest", size_of::<super::s4_execution::TaskWakeupRequest>(), 192),
             ("TaskMutationRequest", size_of::<super::s4_execution::TaskMutationRequest>(), 256),
