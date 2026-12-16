@@ -3620,18 +3620,18 @@ async fn explicit_shared_session_dispatches_detached_parallel_peers_and_clarifie
         json!(true)
     );
 
-    // Implicit Lead erroneously passes `taskKind="feature"` for readonly Auditor -> clear readonly-role error!
-    let auditor_bad = rt
+    // Implicit Lead passes `taskKind="feature"` for readonly Auditor -> internally managed to Search (`SubagentRoleDefault`).
+    let auditor_managed = rt
         .handle_kernel_tool(
             &lead_1_id,
             &lead_1,
             &implicit_key,
             &ToolCall {
-                call_id: "spawn-auditor-bad".into(),
+                call_id: "spawn-auditor-managed".into(),
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
                     "role": "auditor",
-                    "title": "错误传参测试",
+                    "title": "只读角色内部收敛测试",
                     "directive": "只读审计",
                     "taskKind": "feature",
                     "bugIds": [feat_1.bug_id],
@@ -3641,12 +3641,20 @@ async fn explicit_shared_session_dispatches_detached_parallel_peers_and_clarifie
         )
         .await
         .unwrap();
-    assert!(!auditor_bad.ok);
-    assert!(auditor_bad.output.contains("HA-ERR-GATE-002"));
     assert!(
-        auditor_bad.output.contains("只读子角色") && auditor_bad.output.contains("而非继承自父任务"),
-        "readonly subagent error must clarify role rule instead of blaming parent: {}",
-        auditor_bad.output
+        auditor_managed.ok,
+        "readonly auditor with explicit engineering taskKind must resolve internally to Search: {}",
+        auditor_managed.output
+    );
+    let auditor_managed_id = serde_json::from_str::<Value>(&auditor_managed.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let auditor_managed_snap = rt.get_task(&auditor_managed_id).unwrap().snapshot;
+    assert_eq!(auditor_managed_snap.task_kind, Some(TaskKind::Search));
+    assert_eq!(
+        auditor_managed_snap.parent_task_id.as_deref(),
+        Some(lead_1_id.as_str())
     );
 
     // Implicit Lead spawns Auditor omitting `taskKind` -> succeeds as child of Lead 1 (`Search`).

@@ -783,12 +783,14 @@ mod tests {
             .unwrap();
         let projection: Value = serde_json::from_str(&input_text).unwrap();
         let resumed_parent = rt.store.rebuild_task_snapshot(&parent.task_id).unwrap();
-        let (messages, _) = rt.assemble_turn_context(
+        let (mut messages, mut layout) = rt.assemble_turn_context(
             &parent.task_id,
             &resumed_parent,
             &implicit,
             ConsoleAgentRole::Implicit,
         ).unwrap();
+        let budget = ha_operators::context_op::budget::Budget::for_window(131072, 0, &[]);
+        rt.append_pending_swarm_inputs(&parent.task_id, &mut layout, &mut messages, &budget, None).unwrap();
         assert!(messages.iter().any(|message| message.content.contains(&input_text)),
             "structured review handoff must reach resumed context");
         let receipt = resumed_parent.review_receipts.last().unwrap();

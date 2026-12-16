@@ -2933,6 +2933,7 @@
                     creator_id: Some(implicit_key.clone()),
                     initial_owner: Some(implicit_key.clone()),
                     agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Coding),
                     ..Default::default()
                 },
                 false,
@@ -2949,6 +2950,7 @@
                     creator_id: Some(implicit_key.clone()),
                     initial_owner: Some(implicit_key.clone()),
                     agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Coding),
                     ..Default::default()
                 },
                 false,
@@ -2975,7 +2977,11 @@
             .unwrap();
         // Depth cap was raised from 2 to 8 so legitimate multi-layer subagent trees are not
         // prematurely blocked at depth 3.
-        assert!(depth_blocked.ok, "depth 3 should be allowed under raised depth cap (8)");
+        assert!(
+            depth_blocked.ok,
+            "depth 3 should be allowed under raised depth cap (8): {}",
+            depth_blocked.output
+        );
 
         let p2_bug = rt
             .handle_kernel_tool(
