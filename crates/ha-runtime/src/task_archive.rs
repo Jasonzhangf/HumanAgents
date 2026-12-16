@@ -1,7 +1,18 @@
 use crate::{KernelRuntime, ProjectedTask};
+use ha_operators::subjects::s4_archive_dag_settlement::{
+    build_evicted_task_summary_record, classify_heavy_task_blob_priority,
+    matches_archived_task_query, merge_task_plan_steps_chronological, parse_close_outcome_code,
+    plan_tier1_auto_archive_candidates, precheck_task_close_authority,
+    reconcile_terminal_plan_steps, s2_storage_retention_sweep_plan,
+    s4_task_close_settlement_plan, should_emit_storage_ceo_alert,
+    trim_archived_snapshot_in_memory, CloseOutcomeCode, StorageRetentionContext,
+    StorageRetentionSweepRequest, TaskCloseRejection, TaskCloseSettlementContext,
+    TaskCloseSettlementOutput, TaskCloseSettlementRequest, DEFAULT_STORAGE_RETENTION_POLICY_TABLE,
+};
 use ha_types::KernelError;
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 impl KernelRuntime {
     fn prune_terminal_task_maps_in_state(st: &mut crate::RuntimeState, task_id: &str) {
@@ -26,11 +37,11 @@ impl KernelRuntime {
     pub fn remove_task_entry(&self, task_id: &str) -> bool {
         let (existed, abort_tx) = {
             let mut st = self.write_state();
-            let has_children = st
+            if st
                 .tasks
                 .values()
-                .any(|t| t.task_id != task_id && t.parent_task_id.as_deref() == Some(task_id));
-            if has_children {
+                .any(|t| t.task_id != task_id && t.parent_task_id.as_deref() == Some(task_id))
+            {
                 return false;
             }
             st.queue.retain(|id| id != task_id);
@@ -52,8 +63,6 @@ impl KernelRuntime {
         existed
     }
 
-    /// Persist archive/unarchive state into the task's Organ Journal.
-    /// Strictly gated by `task_fsm_op::evaluate_task_transition` (`TaskOp::Archive` / `Unarchive`).
     pub fn set_task_archived(
         &self,
         task_id: &str,
@@ -77,15 +86,17 @@ impl KernelRuntime {
             )
             .map_err(ha_types::KernelError::Invalid)?
         };
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), plan.event_kind, BTreeMap::new())?;
+        let _ = self.store.append(
+            &self.store.journal_path(task_id),
+            plan.event_kind,
+            BTreeMap::new(),
+        )?;
         if let Some(mut rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             if archived {
-                rebuilt.images.clear();
-                if rebuilt.output.chars().count() > 512 {
-                    rebuilt.output = rebuilt.output.chars().take(512).collect();
-                }
+                trim_archived_snapshot_in_memory(
+                    &mut rebuilt,
+                    &DEFAULT_STORAGE_RETENTION_POLICY_TABLE,
+                );
             }
             {
                 let mut st = self.write_state();
@@ -98,14 +109,10 @@ impl KernelRuntime {
                 self.prune_external_task_caches(task_id);
             }
         }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "archived": archived }),
-        );
+        self.broadcast_update("task.updated", json!({ "taskId": task_id, "archived": archived }));
         Ok(self.get_task(task_id).unwrap())
     }
 
-    /// Search archived tasks by keyword (case-insensitive match on title, taskId, directive, or summary).
     pub fn search_archived_tasks(
         &self,
         query: &str,
@@ -117,22 +124,10 @@ impl KernelRuntime {
         }
         self.list_tasks_for_agent_raw(agent_key, true)
             .into_iter()
-            .filter(|t| t.snapshot.archived)
-            .filter(|t| {
-                t.snapshot.task_id.to_ascii_lowercase().contains(&q)
-                    || t.snapshot.title.to_ascii_lowercase().contains(&q)
-                    || t.snapshot.directive.to_ascii_lowercase().contains(&q)
-                    || t.snapshot
-                        .checkpoint
-                        .as_ref()
-                        .map(|c| c.summary.to_ascii_lowercase().contains(&q))
-                        .unwrap_or(false)
-            })
+            .filter(|t| matches_archived_task_query(&t.snapshot, &q))
             .collect()
     }
 
-    /// Update live task checklist steps, preserving edited history (`previous_title`)
-    /// and keeping dropped steps visibly marked as `removed`.
     pub fn update_task_plan_steps(
         &self,
         task_id: &str,
@@ -140,61 +135,13 @@ impl KernelRuntime {
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
         let prev_steps = {
             let st = self.read_state();
-            let snap = st
-                .tasks
+            st.tasks
                 .get(task_id)
-                .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?;
-            snap.plan_steps.clone()
+                .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?
+                .plan_steps
+                .clone()
         };
-
-        let mut incoming_merged: Vec<ha_types::PlanStep> = Vec::with_capacity(incoming.len());
-        let mut seen_ids = HashSet::new();
-
-        for (idx, mut step) in incoming.into_iter().enumerate() {
-            if step.id.trim().is_empty() {
-                step.id = format!("step-{}", idx + 1);
-            }
-            seen_ids.insert(step.id.clone());
-            if let Some(old) = prev_steps.iter().find(|p| p.id == step.id) {
-                if old.title != step.title && step.previous_title.is_none() {
-                    step.previous_title = Some(old.title.clone());
-                    if let Ok(next_st) = ha_operators::fsm::evaluate_plan_step_transition(
-                        &step.status,
-                        ha_operators::fsm::PlanStepOp::Edit,
-                    ) {
-                        step = ha_types::PlanStep {
-                            status: next_st,
-                            ..step
-                        };
-                    }
-                } else if step.previous_title.is_none() {
-                    step.previous_title = old.previous_title.clone();
-                }
-            }
-            incoming_merged.push(step);
-        }
-
-        // Place superseded/removed historical steps BEFORE active/pending steps so the
-        // checklist always reads chronologically top-to-bottom (history -> done -> active -> pending).
-        let mut merged: Vec<ha_types::PlanStep> =
-            Vec::with_capacity(incoming_merged.len() + prev_steps.len());
-        for old in prev_steps {
-            if !seen_ids.contains(&old.id) {
-                let removed_status = ha_operators::fsm::evaluate_plan_step_transition(
-                    &old.status,
-                    ha_operators::fsm::PlanStepOp::Remove,
-                )
-                .unwrap_or(ha_types::PlanStepStatus::Removed);
-                merged.push(ha_types::PlanStep {
-                    id: old.id,
-                    title: old.title,
-                    status: removed_status,
-                    previous_title: old.previous_title,
-                });
-            }
-        }
-        merged.extend(incoming_merged);
-
+        let (merged, any_done) = merge_task_plan_steps_chronological(prev_steps, incoming);
         let mut data = BTreeMap::new();
         if let Ok(v) = serde_json::to_value(&merged) {
             data.insert("steps".into(), v);
@@ -205,43 +152,23 @@ impl KernelRuntime {
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             self.write_state().tasks.insert(task_id.to_string(), rebuilt);
         }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "planUpdated": true }),
-        );
-        if merged.iter().any(|s| s.status == ha_types::PlanStepStatus::Done) {
+        self.broadcast_update("task.updated", json!({ "taskId": task_id, "planUpdated": true }));
+        if any_done {
             self.notify_dag_reevaluation(task_id, "checklist_checked");
         }
         Ok(self.get_task(task_id).unwrap())
     }
 
-    /// Reconcile any still-open plan steps (`pending` / `in_progress` / `edited`) when a task
-    /// terminates so a finished/closed task never displays dangling unfinished checklist items.
     pub(crate) fn reconcile_plan_steps_on_terminal(&self, task_id: &str, outcome: &str) {
-        let current_steps = {
+        let reconciled = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks.get(task_id).map(|t| t.plan_steps.clone())
+            st.tasks
+                .get(task_id)
+                .and_then(|t| reconcile_terminal_plan_steps(&t.plan_steps, outcome))
         };
-        let Some(mut steps) = current_steps else {
+        let Some(steps) = reconciled else {
             return;
         };
-        let mut changed = false;
-        let task_succeeded = outcome == "succeeded";
-        for step in &mut steps {
-            if let Some(next_st) = ha_operators::fsm::reconcile_plan_step_on_task_terminal(
-                &step.status,
-                task_succeeded,
-            ) {
-                *step = ha_types::PlanStep {
-                    status: next_st,
-                    ..step.clone()
-                };
-                changed = true;
-            }
-        }
-        if !changed {
-            return;
-        }
         let mut data = BTreeMap::new();
         if let Ok(v) = serde_json::to_value(&steps) {
             data.insert("steps".into(), v);
@@ -264,24 +191,12 @@ impl KernelRuntime {
     pub fn get_task_detail(&self, task_id: &str, detail_id: &str) -> Option<Value> {
         let path = self.store.trace_path(task_id);
         for (max_entries, max_bytes) in [(200usize, 4 * 1024 * 1024u64), (600, 16 * 1024 * 1024)] {
-            let trace = self.store.replay_tail(&path, max_entries, max_bytes);
-            for entry in trace.into_iter().rev() {
-                if entry.kind == "turn.detail" {
-                    let id_match = entry
-                        .data
-                        .get("detailId")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s == detail_id)
-                        .unwrap_or(false)
-                        || entry
-                            .data
-                            .get("checkpointId")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s == detail_id)
-                            .unwrap_or(false);
-                    if id_match {
-                        return Some(serde_json::to_value(&entry.data).unwrap_or(Value::Null));
-                    }
+            for entry in self.store.replay_tail(&path, max_entries, max_bytes).into_iter().rev() {
+                if entry.kind == "turn.detail"
+                    && (entry.data.get("detailId").and_then(Value::as_str) == Some(detail_id)
+                        || entry.data.get("checkpointId").and_then(Value::as_str) == Some(detail_id))
+                {
+                    return Some(serde_json::to_value(&entry.data).unwrap_or(Value::Null));
                 }
             }
         }
@@ -315,73 +230,73 @@ impl KernelRuntime {
         note: Option<&str>,
         delivery_outcome: Option<ha_types::DeliveryOutcome>,
     ) -> Result<ProjectedTask, KernelError> {
-        let normalized_outcome = match outcome_str.trim().to_ascii_lowercase().as_str() {
-            "succeeded" => "succeeded",
-            "failed" => "failed",
-            "stopped" => "stopped",
-            other => {
-                return Err(KernelError::Invalid(format!(
-                    "无效的 task.close outcome：{other}（仅支持 succeeded | failed | stopped）"
-                )));
-            }
-        };
+        let outcome_code = parse_close_outcome_code(outcome_str).map_err(KernelError::Invalid)?;
         let snap = self
             .read_state()
             .tasks
             .get(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
-        if snap.archived || snap.stage == Some(ha_types::TaskStage::Closed) {
-            return Err(KernelError::Invalid(format!(
-                "任务 {task_id} 已关闭或已归档，不能重复关闭"
-            )));
-        }
-        if !ha_operators::task_ops::can_actor_close_task(&snap, actor, &[]) {
-            return Err(KernelError::TaskCloseForbidden {
-                task_id: task_id.to_string(),
-                caller_id: actor.to_string(),
-            });
-        }
-        let delivery = if normalized_outcome == "succeeded" {
-            delivery_outcome.or(snap.delivery_outcome)
-        } else {
-            Some(ha_types::DeliveryOutcome::Rejected)
+
+        let map_rejection = |rej: TaskCloseRejection| match rej {
+            TaskCloseRejection::AlreadyClosedOrArchived { task_id } => {
+                KernelError::Invalid(format!("任务 {task_id} 已关闭或已归档，不能重复关闭"))
+            }
+            TaskCloseRejection::Forbidden { task_id, caller_id } => {
+                KernelError::TaskCloseForbidden { task_id, caller_id }
+            }
+            TaskCloseRejection::HasLiveDescendants { task_id, live_ids } => KernelError::Invalid(
+                format!(
+                    "无法关闭父任务 {task_id}：仍有 {} 个在途子孙任务未完成（{}）",
+                    live_ids.len(),
+                    live_ids.join(", ")
+                ),
+            ),
         };
-        let verified_receipt = if normalized_outcome == "succeeded" {
+
+        let existing_delivery = precheck_task_close_authority(&snap, actor).map_err(&map_rejection)?;
+        let has_verified_receipt = if outcome_code == CloseOutcomeCode::Succeeded {
             self.evaluate_task_delivery_acceptance(
                 task_id,
                 ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
-                delivery,
+                delivery_outcome.or(existing_delivery),
             )
             .into_result()
             .map_err(KernelError::Invalid)?
+            .is_some()
         } else {
-            None
+            false
         };
+
         let precheck_live = {
             let st = self.read_state();
             Self::collect_live_descendant_ids_in_state(&st, task_id)
         };
-        if !precheck_live.is_empty() {
-            return Err(KernelError::Invalid(format!(
-                "无法关闭父任务 {task_id}：仍有 {} 个在途子孙任务未完成（{}）",
-                precheck_live.len(),
-                precheck_live.join(", ")
-            )));
-        }
-        let process_label = if normalized_outcome == "succeeded" {
-            "完成验收并关闭任务"
-        } else {
-            "关闭非成功终态任务"
+        let settlement = s4_task_close_settlement_plan()
+            .run(
+                &TaskCloseSettlementContext {
+                    task: &snap,
+                    actor,
+                    live_descendant_ids: &precheck_live,
+                },
+                TaskCloseSettlementRequest {
+                    outcome_code,
+                    requested_delivery: delivery_outcome,
+                    has_verified_receipt,
+                },
+            )
+            .map_err(KernelError::Invalid)?;
+
+        let (normalized_outcome, process_label, effective_delivery) = match settlement {
+            TaskCloseSettlementOutput::Rejected(rej) => return Err(map_rejection(rej)),
+            TaskCloseSettlementOutput::Admitted {
+                normalized_outcome,
+                process_label,
+                effective_delivery,
+                ..
+            } => (normalized_outcome, process_label, effective_delivery),
         };
-        let effective_delivery = if normalized_outcome == "succeeded"
-            && verified_receipt.is_some()
-            && delivery != Some(ha_types::DeliveryOutcome::Rejected)
-        {
-            Some(ha_types::DeliveryOutcome::VerifiedDelivered)
-        } else {
-            delivery
-        };
+
         self.reconcile_plan_steps_on_terminal(task_id, normalized_outcome);
         self.ensure_terminal_checkpoint_and_summary(
             task_id,
@@ -390,18 +305,15 @@ impl KernelRuntime {
             process_label,
             &[],
         );
-        // Atomic parent-close vs child-create invariant: check live descendants, commit `task.closed`,
-        // and update in-memory task state under one write lock so a concurrent `create_task`
-        // cannot slip a live child under a closing parent.
+
         let abort_tx = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             let live_children = Self::collect_live_descendant_ids_in_state(&st, task_id);
             if !live_children.is_empty() {
-                return Err(KernelError::Invalid(format!(
-                    "无法关闭父任务 {task_id}：仍有 {} 个在途子孙任务未完成（{}）",
-                    live_children.len(),
-                    live_children.join(", ")
-                )));
+                return Err(map_rejection(TaskCloseRejection::HasLiveDescendants {
+                    task_id: task_id.to_string(),
+                    live_ids: live_children,
+                }));
             }
             let closed = ha_operators::task_ops::task_close_with_delivery_op(
                 &self.store,
@@ -442,8 +354,7 @@ impl KernelRuntime {
     }
 
     pub fn list_evicted_task_summaries(&self, limit: usize) -> Vec<Value> {
-        let path = self.evicted_summaries_path();
-        let Ok(raw) = std::fs::read_to_string(&path) else {
+        let Ok(raw) = std::fs::read_to_string(self.evicted_summaries_path()) else {
             return Vec::new();
         };
         let mut items: Vec<Value> = raw
@@ -456,16 +367,9 @@ impl KernelRuntime {
     }
 
     fn managed_sessions_bytes(&self) -> u64 {
-        // Only measure `tasks/` — the directory Tier 2 actually manages and reclaims.
-        // Counting unmanaged legacy `sessions/` caused infinite eviction of freshly completed tasks
-        // whenever legacy `sessions/` exceeded `max_sessions_mb`.
         dir_size_bytes(&self.config.data_root.join("tasks"))
     }
 
-    /// Runs the configured two-tier storage retention sweep:
-    /// 1) Auto-archive terminal tasks older than `auto_archive_after_days`.
-    /// 2) When `session_root` exceeds `max_sessions_mb`, summarize and evict oldest terminal tasks
-    ///    down to 80% watermark (never touching live, queued, or waiting/blocked tasks).
     pub fn run_storage_retention_sweep(&self) -> Value {
         let limit_bytes = self.config.max_sessions_mb.saturating_mul(1024 * 1024);
         self.run_storage_retention_sweep_with_limits(limit_bytes, self.config.auto_archive_after_days)
@@ -483,6 +387,7 @@ impl KernelRuntime {
         )
     }
 
+    /// Two-tier storage retention sweep powered by `S2StorageRetentionSweepPlan`.
     pub fn run_storage_retention_sweep_at(
         &self,
         now: chrono::DateTime<chrono::Utc>,
@@ -490,124 +395,68 @@ impl KernelRuntime {
         auto_archive_after_days: u64,
     ) -> Value {
         let mut archived_count = 0usize;
-
-        // Tier 1: Auto-archive old terminal tasks to release in-memory images & long outputs.
-        // Anchor age against the persisted terminal completion timestamp (`closed_at` / checkpoint
-        // `created_at` / `updated_at`) rather than post-completion metadata mutations.
-        if auto_archive_after_days > 0 {
-            let cutoff = now - chrono::Duration::days(auto_archive_after_days as i64);
-            let archive_candidates: Vec<String> = {
-                let st = self.read_state();
-                st.tasks
-                    .values()
-                    .filter(|t| !t.archived && t.status.is_terminal())
-                    .filter(|t| {
-                        chrono::DateTime::parse_from_rfc3339(terminal_activity_timestamp(t))
-                            .map(|dt| dt.with_timezone(&chrono::Utc) <= cutoff)
-                            .unwrap_or(false)
-                    })
-                    .map(|t| t.task_id.clone())
-                    .collect()
-            };
-            for tid in archive_candidates {
-                let snap_opt = {
-                    let st = self.read_state();
-                    st.tasks.get(&tid).cloned()
-                };
-                if let Some(snap) = snap_opt {
-                    let pid = snap
-                        .project_id
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
-                    let distilled = distill_evicted_task_summary(&snap, 0);
-                    let summary_text = distilled
-                        .get("summary")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&snap.title);
-                    self.record_checkpoint_to_stream_memory(
-                        pid,
-                        &tid,
-                        "auto-archive",
-                        &snap.title,
-                        summary_text,
-                    );
-                }
-                if self.set_task_archived(&tid, true).is_ok() {
-                    archived_count += 1;
-                }
+        let tier1_candidates = {
+            let st = self.read_state();
+            plan_tier1_auto_archive_candidates(
+                &st.tasks,
+                now.timestamp(),
+                auto_archive_after_days,
+                &DEFAULT_STORAGE_RETENTION_POLICY_TABLE,
+            )
+        };
+        for cand in tier1_candidates {
+            self.record_checkpoint_to_stream_memory(
+                &cand.project_id,
+                &cand.task_id,
+                "auto-archive",
+                &cand.title,
+                &cand.summary_text,
+            );
+            if self.set_task_archived(&cand.task_id, true).is_ok() {
+                archived_count += 1;
             }
         }
 
-        // Tier 2: Non-destructive heavy-blob retention.
-        // HARD INVARIANT: Lightweight task records (`journal.jsonl` containing user input,
-        // core Checkpoint events, modified files, and final delivery report) are NEVER deleted.
-        // Only heavy execution blobs (`trace.jsonl`, `live-turn-context.json`, large tool outputs)
-        // are ever moved to backup or pruned.
         let total_bytes_before = self.managed_sessions_bytes();
         let mut current_bytes = total_bytes_before;
         let mut evicted_count = 0usize;
         let mut backed_up_count = 0usize;
         let mut reclaimed_bytes = 0u64;
-        let mut backup_required_warning = false;
-        let is_constrained_mode = self.config.headless || self.config.low_power;
 
-        if max_sessions_bytes > 0 && current_bytes > max_sessions_bytes {
-            if self.config.sessions_backup_dir.is_none() {
-                backup_required_warning = true;
-                let alert_msg = if is_constrained_mode {
-                    let mode_name = if self.config.headless { "headless" } else { "low_power" };
-                    let msg = format!(
-                        "无头/低功耗节点（模式：{mode_name}）本地重型执行日志已达 {} MB（上限 {} MB），且未配置独立备份目录。系统即将优先清理最旧任务的大体积工具输出与 trace 日志（任务记录、用户输入、Checkpoint、修改文件清单与最终报告永久保留）。如需保留全部重型日志，请配置 [storage].sessions_backup_dir。",
-                        current_bytes / (1024 * 1024),
-                        self.config.max_sessions_mb
-                    );
-                    self.broadcast_update(
-                        "runtime.storage_heavy_logs_pruning",
-                        json!({
-                            "totalBytes": current_bytes,
-                            "limitBytes": max_sessions_bytes,
-                            "maxSessionsMb": self.config.max_sessions_mb,
-                            "mode": mode_name,
-                            "message": msg
-                        }),
-                    );
-                    msg
-                } else {
-                    // Primary node without backup dir: WARN loudly and NEVER silently delete!
-                    let msg = format!(
-                        "主节点本地 sessions 占用已达 {} MB（上限 {} MB），且未配置备份目录，系统已拒绝静默删除。请立即配置 [storage].sessions_backup_dir 以按天无损搬移备份。",
-                        current_bytes / (1024 * 1024),
-                        self.config.max_sessions_mb
-                    );
-                    self.broadcast_update(
-                        "runtime.storage_backup_required",
-                        json!({
-                            "totalBytes": current_bytes,
-                            "limitBytes": max_sessions_bytes,
-                            "maxSessionsMb": self.config.max_sessions_mb,
-                            "message": msg
-                        }),
-                    );
-                    msg
-                };
-                self.report_storage_alert_to_ceo("存储上限与日志备份告警", &alert_msg);
-            }
-            let can_reclaim_heavy_blobs =
-                self.config.sessions_backup_dir.is_some() || is_constrained_mode;
-            let target_bytes = (max_sessions_bytes.saturating_mul(80)) / 100;
+        let sweep_plan = {
+            let st = self.read_state();
+            let ctx = StorageRetentionContext {
+                tasks: &st.tasks,
+                max_sessions_mb: self.config.max_sessions_mb,
+                has_backup_dir: self.config.sessions_backup_dir.is_some(),
+                headless: self.config.headless,
+                low_power: self.config.low_power,
+                policy: &DEFAULT_STORAGE_RETENTION_POLICY_TABLE,
+            };
+            let res = s2_storage_retention_sweep_plan()
+                .run(
+                    &ctx,
+                    StorageRetentionSweepRequest {
+                        now_epoch_secs: now.timestamp(),
+                        current_managed_bytes: total_bytes_before,
+                        max_sessions_bytes,
+                        auto_archive_after_days: 0,
+                    },
+                )
+                .expect("S2StorageRetentionSweepPlan pure evaluation");
+            res
+        };
+
+        if let Some(alert) = sweep_plan.alert_plan.as_ref() {
+            self.broadcast_update(alert.broadcast_kind, alert.broadcast_payload.clone());
+            self.report_storage_alert_to_ceo("存储上限与日志备份告警", &alert.alert_message);
+        }
+
+        if sweep_plan.can_reclaim_heavy_blobs {
             let summaries_path = self.evicted_summaries_path();
             if let Some(parent) = summaries_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-
-            // In production (>= 10 MiB cap), protect terminal tasks finished within the last 24 hours
-            // so freshly completed tasks keep full traces available for immediate inspection.
-            let protect_recent_cutoff = if max_sessions_bytes >= 10 * 1024 * 1024 {
-                Some(now - chrono::Duration::hours(24))
-            } else {
-                None
-            };
             let backup_mount_ok = match self.config.sessions_backup_dir.as_ref() {
                 Some(backup_root) => match ensure_backup_mount_ready(backup_root) {
                     Ok(()) => true,
@@ -619,99 +468,56 @@ impl KernelRuntime {
                 },
                 None => true,
             };
-            if can_reclaim_heavy_blobs && backup_mount_ok {
-                let mut candidates: Vec<(bool, String, String)> = {
-                    let st = self.read_state();
-                    st.tasks
-                        .values()
-                        .filter(|t| t.status.is_terminal())
-                        .filter(|t| {
-                            let Some(cutoff) = protect_recent_cutoff else {
-                                return true;
-                            };
-                            chrono::DateTime::parse_from_rfc3339(terminal_activity_timestamp(t))
-                                .map(|dt| dt.with_timezone(&chrono::Utc) <= cutoff)
-                                .unwrap_or(true)
-                        })
-                        .map(|t| {
-                            (
-                                !t.archived,
-                                terminal_activity_timestamp(t).to_string(),
-                                t.task_id.clone(),
-                            )
-                        })
-                        .collect()
-                };
-                // Archived tasks first (`false < true`), then oldest terminal timestamp first
-                candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-                for (_, _, tid) in candidates {
-                    if current_bytes <= target_bytes {
+            if backup_mount_ok {
+                let evicted_at_iso = chrono::Utc::now().to_rfc3339();
+                for cand in sweep_plan.tier2_blob_candidates {
+                    if current_bytes <= sweep_plan.target_bytes {
                         break;
                     }
-                    let snap_opt = {
-                        let st = self.read_state();
-                        st.tasks.get(&tid).cloned()
-                    };
-                    let Some(snap) = snap_opt else {
+                    let Some(snap) = self.read_state().tasks.get(&cand.task_id).cloned() else {
                         continue;
                     };
                     if !snap.status.is_terminal() {
                         continue;
                     }
-                    let task_dir = self.store.task_dir(&tid);
+                    let task_dir = self.store.task_dir(&cand.task_id);
                     let heavy_blobs = collect_heavy_task_blobs(&task_dir);
-                    if heavy_blobs.is_empty() {
-                        continue;
-                    }
-                    let mut blob_bytes = 0u64;
-                    for p in &heavy_blobs {
-                        blob_bytes = blob_bytes.saturating_add(dir_size_bytes(p));
-                    }
+                    let blob_bytes: u64 = heavy_blobs.iter().map(|p| dir_size_bytes(p)).sum();
                     if blob_bytes == 0 {
                         continue;
                     }
 
                     let mut backup_dest_str: Option<String> = None;
                     if let Some(backup_root) = self.config.sessions_backup_dir.as_ref() {
-                        let term_ts = terminal_activity_timestamp(&snap);
-                        let day_bucket = term_ts
-                            .get(..10)
-                            .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-')
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| now.format("%Y-%m-%d").to_string());
-                        let dest_dir = backup_root.join(&day_bucket).join(&tid);
-                        if let Err(e) = copy_heavy_blobs_to_backup(&task_dir, &heavy_blobs, &dest_dir) {
+                        let dest_dir = backup_root.join(&cand.day_bucket).join(&cand.task_id);
+                        if let Err(e) = copy_heavy_blobs_to_backup(&task_dir, &heavy_blobs, &dest_dir)
+                        {
                             let err_msg = format!(
-                                "重型日志备份失败（fail-closed，已保留本地副本未删除）：task={} -> {}，错误：{}",
-                                tid,
-                                dest_dir.display(),
-                                e
+                                "重型日志备份失败（fail-closed，已保留本地副本未删除）：task={} -> {}，错误：{e}",
+                                cand.task_id,
+                                dest_dir.display()
                             );
                             eprintln!("[ha-runtime] {err_msg}");
                             self.report_storage_alert_to_ceo("重型日志备份失败告警", &err_msg);
-                            // Fail closed: NEVER delete local heavy blobs if backup copy failed!
                             break;
                         }
                         backup_dest_str = Some(dest_dir.display().to_string());
                         backed_up_count += 1;
                     }
 
-                    let mut summary_rec = distill_evicted_task_summary(&snap, blob_bytes);
-                    if let Some(obj) = summary_rec.as_object_mut() {
-                        if let Some(bp) = backup_dest_str.as_ref() {
-                            obj.insert("backupPath".into(), Value::String(bp.clone()));
-                            obj.insert("action".into(), Value::String("heavy_logs_moved_to_backup".into()));
-                        } else {
-                            obj.insert("action".into(), Value::String("heavy_logs_pruned_task_preserved".into()));
-                        }
-                    }
-                    if append_jsonl_line(&summaries_path, &summary_rec).is_err() {
-                        // Fail closed: never prune if record persistence fails
+                    let summary_rec = build_evicted_task_summary_record(
+                        &snap,
+                        blob_bytes,
+                        &evicted_at_iso,
+                        backup_dest_str.as_deref(),
+                        &DEFAULT_STORAGE_RETENTION_POLICY_TABLE,
+                    );
+                    if ha_types::atomic_fs::append_jsonl_line(&summaries_path, &summary_rec).is_err()
+                    {
                         break;
                     }
 
-                    // Delete ONLY the heavy blobs — `journal.jsonl` and `RuntimeState.tasks` stay intact!
                     let mut freed_here = 0u64;
                     for p in &heavy_blobs {
                         let sz = dir_size_bytes(p);
@@ -733,30 +539,27 @@ impl KernelRuntime {
             }
         }
 
-        let total_bytes_after = self.managed_sessions_bytes();
         json!({
             "ok": true,
             "archivedCount": archived_count,
             "backedUpCount": backed_up_count,
             "evictedCount": evicted_count,
-            "backupRequiredWarning": backup_required_warning,
+            "backupRequiredWarning": sweep_plan.backup_required_warning,
             "sessionsBackupDir": self.config.sessions_backup_dir.as_ref().map(|p| p.display().to_string()),
             "reclaimedBytes": reclaimed_bytes,
             "totalBytesBefore": total_bytes_before,
-            "totalBytesAfter": total_bytes_after,
+            "totalBytesAfter": self.managed_sessions_bytes(),
             "limitBytes": max_sessions_bytes,
             "autoArchiveAfterDays": auto_archive_after_days,
             "summariesPath": self.evicted_summaries_path().display().to_string(),
         })
     }
 
-    /// Report headless/primary storage warnings or backup failures to CEO so the user can always see them
-    /// (local CEO inbox + visible system chat message, plus best-effort relay to remote `ceo_url` on headless workers).
     fn report_storage_alert_to_ceo(&self, subject: &str, body: &str) {
         use std::sync::atomic::Ordering;
         let now_secs = chrono::Utc::now().timestamp();
         let prev = self.last_storage_alert_epoch.load(Ordering::Relaxed);
-        if prev > 0 && now_secs - prev < 6 * 3600 {
+        if !should_emit_storage_ceo_alert(now_secs, prev, &DEFAULT_STORAGE_RETENTION_POLICY_TABLE) {
             return;
         }
         self.last_storage_alert_epoch.store(now_secs, Ordering::Relaxed);
@@ -776,7 +579,6 @@ impl KernelRuntime {
             &[],
         );
 
-        // If this headless/worker node is attached to a remote CEO, relay the alert to remote CEO's inbox/chat.
         if let Some(ceo_url) = self
             .config
             .ceo_url
@@ -824,51 +626,19 @@ impl KernelRuntime {
     }
 }
 
-/// Returns ONLY heavy execution log / tool-output entries inside a task directory,
-/// ordered by cleanup priority (tool outputs first, then `trace.jsonl`, `live-turn-context.json`, `*.log`).
-/// NEVER returns `journal.jsonl` (which holds user inputs, Checkpoints, changed files, and delivery reports).
-/// Resolves a task's authoritative terminal completion timestamp so post-completion metadata
-/// events (such as Tier-1 `task.archived` bumping `updated_at`) never mask its true completion
-/// age or day bucket (`YYYY-MM-DD`).
-fn terminal_activity_timestamp(snap: &ha_types::TaskSnapshot) -> &str {
-    snap.closed_at
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            snap.checkpoint
-                .as_ref()
-                .map(|c| c.created_at.as_str())
-                .filter(|s| !s.trim().is_empty())
-        })
-        .unwrap_or(snap.updated_at.as_str())
-}
-
 fn collect_heavy_task_blobs(task_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir(task_dir) else {
         return Vec::new();
     };
-    let mut tool_outputs = Vec::new();
-    let mut trace_and_ctx = Vec::new();
-    let mut other_logs = Vec::new();
-    for ent in entries.flatten() {
-        let name = ent.file_name().to_string_lossy().to_string();
-        if name == "journal.jsonl" || name == "snapshot.json" {
-            continue;
-        }
-        let path = ent.path();
-        if matches!(name.as_str(), "tool-outputs" | "tool_outputs")
-            || (name.starts_with("tool-") && name.ends_with(".txt"))
-        {
-            tool_outputs.push(path);
-        } else if matches!(name.as_str(), "trace.jsonl" | "live-turn-context.json") {
-            trace_and_ctx.push(path);
-        } else if name.ends_with(".log") {
-            other_logs.push(path);
-        }
-    }
-    tool_outputs.extend(trace_and_ctx);
-    tool_outputs.extend(other_logs);
-    tool_outputs
+    let mut ranked: Vec<(u8, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|ent| {
+            let name = ent.file_name().to_string_lossy().to_string();
+            classify_heavy_task_blob_priority(&name).map(|prio| (prio, ent.path()))
+        })
+        .collect();
+    ranked.sort_by_key(|(prio, _)| *prio);
+    ranked.into_iter().map(|(_, p)| p).collect()
 }
 
 const SYSTEM_MOUNT_CONTAINERS: &[&str] = &["/Volumes", "/mnt"];
@@ -900,12 +670,8 @@ fn check_distinct_mount_devices(
     mount_root: &std::path::Path,
 ) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
-    let container_meta = std::fs::metadata(container).map_err(|e| {
-        format!(
-            "备份挂载容器不可访问：{}（{e}）",
-            container.display()
-        )
-    })?;
+    let container_meta = std::fs::metadata(container)
+        .map_err(|e| format!("备份挂载容器不可访问：{}（{e}）", container.display()))?;
     let mount_meta = std::fs::metadata(mount_root).map_err(|e| {
         format!(
             "备份挂载点不存在或未挂载（拒绝写入本地盘）：{}（{e}）",
@@ -925,8 +691,7 @@ fn check_distinct_mount_devices(
 
 fn ensure_backup_mount_ready(backup_root: &std::path::Path) -> Result<(), String> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let Some((container, mount_root)) =
-        resolve_mount_root_for_path(backup_root, home.as_deref())
+    let Some((container, mount_root)) = resolve_mount_root_for_path(backup_root, home.as_deref())
     else {
         return Ok(());
     };
@@ -941,9 +706,6 @@ fn ensure_backup_mount_ready(backup_root: &std::path::Path) -> Result<(), String
     }
 }
 
-/// Streams raw file bytes without copying POSIX permissions/extended attributes so
-/// destinations on macOS `smbfs` (which rejects `fchmod`/xattr propagation with EPERM)
-/// succeed reliably; removes any partial destination file on error.
 fn copy_file_bytes(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<u64> {
     use std::io::Write;
     let mut reader = std::fs::File::open(src)?;
@@ -964,7 +726,6 @@ fn copy_heavy_blobs_to_backup(
     dest_dir: &std::path::Path,
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(dest_dir)?;
-    // Also copy a backup snapshot of `journal.jsonl` alongside the heavy blobs so the backup folder is self-contained.
     let journal_src = task_dir.join("journal.jsonl");
     if journal_src.is_file() {
         copy_file_bytes(&journal_src, &dest_dir.join("journal.jsonl"))?;
@@ -1021,50 +782,6 @@ fn dir_size_bytes(path: &std::path::Path) -> u64 {
         }
     }
     total
-}
-
-fn distill_evicted_task_summary(snap: &ha_types::TaskSnapshot, reclaimed_bytes: u64) -> Value {
-    let mut parts = Vec::new();
-    if let Some(ref ck) = snap.checkpoint {
-        if !ck.title.trim().is_empty() {
-            parts.push(ck.title.trim().to_string());
-        }
-        if !ck.summary.trim().is_empty() && ck.summary.trim() != ck.title.trim() {
-            parts.push(ck.summary.trim().to_string());
-        }
-    }
-    let out_clean = snap.output.trim();
-    if parts.is_empty() && !out_clean.is_empty() {
-        let clipped: String = out_clean.chars().take(360).collect();
-        parts.push(clipped);
-    }
-    if parts.is_empty() && !snap.directive.trim().is_empty() {
-        let clipped: String = snap.directive.trim().chars().take(240).collect();
-        parts.push(clipped);
-    }
-    let summary: String = parts.join(" — ").chars().take(480).collect();
-    json!({
-        "taskId": snap.task_id,
-        "projectId": snap.project_id,
-        "agentKey": snap.agent_key,
-        "title": snap.title,
-        "status": snap.status,
-        "createdAt": snap.created_at,
-        "updatedAt": snap.updated_at,
-        "evictedAt": chrono::Utc::now().to_rfc3339(),
-        "reclaimedBytes": reclaimed_bytes,
-        "summary": summary,
-    })
-}
-
-fn append_jsonl_line(path: &std::path::Path, val: &Value) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(f, "{}", val)?;
-    f.flush()
 }
 
 #[cfg(test)]

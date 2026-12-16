@@ -1,6 +1,6 @@
 //! First-class Subject operators composed as typed `CompositeChip`s.
 //!
-//! All 36 Subject chips are validated at compile time by
+//! All 40 Subject chips are validated at compile time by
 //! `#[appsdk_chip_compiler::compile_chips(typed)]` and `pipeline_runtime::ontology::StaticChain`.
 //!
 //! A disconnected or mismatched port name fails to compile:
@@ -52,6 +52,7 @@ pub mod s1_governance;
 pub mod s2_archive;
 pub mod s2_bug_automation;
 pub mod s3_commitment;
+pub mod s4_archive_dag_settlement;
 pub mod s4_execution;
 pub mod s4_swarm_spawn;
 pub mod s5_tool_sandbox;
@@ -60,6 +61,7 @@ pub mod s5_turn_verification;
 pub mod s6_escalation_intake;
 pub mod s6_intake_settlement;
 pub mod s7_patrol_telemetry;
+pub mod s7_stall_deadlock_plan;
 pub mod s7_watchdog_repair_plan;
 pub mod s8_design_lifecycle;
 pub mod s8_knowledge_design;
@@ -98,6 +100,10 @@ mod tests {
             ("OwnershipReturnSettlementRequest", size_of::<super::s5_turn_settlement::OwnershipReturnSettlementRequest>(), 64),
             ("HybridPeerHandoffRequest", size_of::<super::s5_turn_settlement::HybridPeerHandoffRequest>(), 64),
             ("WatchdogRepairPlanRequest", size_of::<super::s7_watchdog_repair_plan::WatchdogRepairPlanRequest>(), 64),
+            ("ActiveStallSweepRequest", size_of::<super::s7_stall_deadlock_plan::ActiveStallSweepRequest>(), 64),
+            ("ZombieDeadlockPlanRequest", size_of::<super::s7_stall_deadlock_plan::ZombieDeadlockPlanRequest>(), 64),
+            ("TaskCloseSettlementRequest", size_of::<super::s4_archive_dag_settlement::TaskCloseSettlementRequest>(), 64),
+            ("StorageRetentionSweepRequest", size_of::<super::s4_archive_dag_settlement::StorageRetentionSweepRequest>(), 64),
             ("EscalationTriageRequest", size_of::<super::s6_escalation_intake::EscalationTriageRequest>(), 384),
             ("ChatIntakeRouteRequest", size_of::<ChatIntakeRouteRequest>(), 256),
             ("SessionSlashPlanRequest", size_of::<super::s6_intake_settlement::SessionSlashPlanRequest>(), 128),
