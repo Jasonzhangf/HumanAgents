@@ -38,6 +38,7 @@ import {
 import {
   applyUiNavTransition,
   deriveNavLabel,
+  isSidebarDrawerViewport,
   resolveProjectCenterTabBar,
   resolveSessionSurface,
   resolveUiViewShell,
@@ -737,7 +738,7 @@ export function renderTaskPills(taskPillBarEl) {
 }
 
 export function isMobileSplitViewport() {
-  return typeof window !== 'undefined' && window.innerWidth <= 960;
+  return typeof window !== 'undefined' && isSidebarDrawerViewport(window.innerWidth);
 }
 
 let _pcTabsResizeObserver = null;

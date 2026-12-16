@@ -6,7 +6,11 @@
 import { abortInFlightNavigationReads, apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from '../api/client.js';
 import { state } from '../state/store.js';
 import { restoreNavSnapshot } from '../views/session-view.js';
-import { applyUiNavTransition } from '../operators/ui-route-table.js';
+import {
+  applyUiNavTransition,
+  isCompactHeaderViewport,
+  isSidebarDrawerViewport,
+} from '../operators/ui-route-table.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import { getClientBootstrap, openNativeEndpointPicker, postBridgeCommand } from '../api/bridge.js';
 import {
@@ -69,7 +73,7 @@ export function registerSidebarEvents(ctx) {
     handleEl.dataset.resizerBound = '1';
     const effectiveMaxW = () => Math.max(minW, Math.min(maxW, Math.floor((window.innerWidth || 1440) * maxViewportRatio)));
     const applyResponsiveSavedWidth = () => {
-      if (window.innerWidth <= 960 || targetEl.classList.contains('collapsed') || targetEl.classList.contains('is-expanded')) {
+      if (isSidebarDrawerViewport(window.innerWidth) || targetEl.classList.contains('collapsed') || targetEl.classList.contains('is-expanded')) {
         targetEl.style.width = '';
         return;
       }
@@ -89,7 +93,7 @@ export function registerSidebarEvents(ctx) {
       try { localStorage.removeItem(storageKey); } catch {}
     });
     handleEl.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0 || window.innerWidth <= 759) return;
+      if (ev.button !== 0 || isSidebarDrawerViewport(window.innerWidth)) return;
       ev.preventDefault();
       const startX = ev.clientX;
       const startW = targetEl.getBoundingClientRect().width || defaultW;
@@ -131,9 +135,10 @@ export function registerSidebarEvents(ctx) {
     });
   }, { passive: true });
 
-  const isPhoneViewport = () => window.innerWidth <= 759;
+  const isDrawerViewport = () => isSidebarDrawerViewport(window.innerWidth);
+  const isCompactDensityViewport = () => isCompactHeaderViewport(window.innerWidth);
   const setSidebarOpen = (open) => {
-    if (!isPhoneViewport()) {
+    if (!isDrawerViewport()) {
       sidebarEl?.classList.remove('open');
       sidebarBackdrop?.classList.add('hidden');
       return;
@@ -143,7 +148,7 @@ export function registerSidebarEvents(ctx) {
     sidebarBackdrop?.classList.toggle('hidden', !open);
   };
   const toggleSidebarAction = () => {
-    if (isPhoneViewport()) setSidebarOpen(!sidebarEl?.classList.contains('open'));
+    if (isDrawerViewport()) setSidebarOpen(!sidebarEl?.classList.contains('open'));
     else {
       sidebarEl?.classList.remove('open');
       sidebarBackdrop?.classList.add('hidden');
@@ -152,7 +157,7 @@ export function registerSidebarEvents(ctx) {
   };
   document.getElementById('toggle-sidebar-btn')?.addEventListener('click', toggleSidebarAction);
   document.getElementById('header-title')?.addEventListener('click', () => {
-    if (isPhoneViewport()) toggleSidebarAction();
+    if (isDrawerViewport()) toggleSidebarAction();
   });
 
   const applyUiDensity = (mode, persist = true) => {
@@ -161,7 +166,7 @@ export function registerSidebarEvents(ctx) {
     else document.documentElement.setAttribute('data-ui-density', valid);
     if (persist) { try { localStorage.setItem('ha.uiDensity', valid); } catch {} }
   };
-  let initialDensity = isPhoneViewport() ? 'compact' : 'normal';
+  let initialDensity = isCompactDensityViewport() ? 'compact' : 'normal';
   try {
     const saved = localStorage.getItem('ha.uiDensity');
     if (saved && DENSITY_ORDER.includes(saved)) initialDensity = saved;
@@ -191,7 +196,7 @@ export function registerSidebarEvents(ctx) {
 
   sidebarBackdrop?.addEventListener('click', () => setSidebarOpen(false));
   window.addEventListener('resize', () => {
-    if (isPhoneViewport()) sidebarEl?.classList.remove('collapsed');
+    if (isDrawerViewport()) sidebarEl?.classList.remove('collapsed');
     else { sidebarEl?.classList.remove('open'); sidebarBackdrop?.classList.add('hidden'); }
   });
 
@@ -367,7 +372,7 @@ export function registerSidebarEvents(ctx) {
   ];
 
   sidebarEl?.addEventListener('click', (ev) => {
-    if (isPhoneViewport() && ev.target.closest(PHONE_DRAWER_AUTO_CLOSE_SEL)) setSidebarOpen(false);
+    if (isDrawerViewport() && ev.target.closest(PHONE_DRAWER_AUTO_CLOSE_SEL)) setSidebarOpen(false);
   });
   bindActionTable(sidebarEl, SIDEBAR_DRAWER_ACTION_TABLE, {
     onUnmatched: (ev) => {

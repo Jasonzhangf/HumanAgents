@@ -130,6 +130,16 @@ function renderExecutionCardHtml(member, opts = {}) {
 }
 
 /**
+ * @table:ui object=MembersGroupTab kind=members_group_tabs module=members_view
+ * Unified group tabs separating Management and Execution card grids cleanly across screen sizes.
+ */
+export const MEMBERS_GROUP_TAB_TABLE = Object.freeze([
+  Object.freeze({ id: 'all',        label: '全部成员' }),
+  Object.freeze({ id: 'management', label: '项目管理' }),
+  Object.freeze({ id: 'execution',  label: '执行成员' }),
+]);
+
+/**
  * Pure HTML builder for Project Center Members view (used by browser mount and blackbox tests).
  */
 export function renderMembersViewHtml(membersData, opts = {}) {
@@ -138,6 +148,7 @@ export function renderMembersViewHtml(membersData, opts = {}) {
   const runningCount = [...management, ...execution].filter((m) => resolveMemberRuntimeStatusMeta(m?.runtimeStatus).isAlive).length;
   const healthyRestCount = [...management, ...execution].filter((m) => isHealthyOnDemandRuntime(m?.businessStatus, m?.runtimeStatus)).length;
   const offlineCount = [...management, ...execution].filter((m) => resolveMemberRuntimeStatusMeta(m?.runtimeStatus).isOffline).length;
+  const activeTab = MEMBERS_GROUP_TAB_TABLE.some((t) => t.id === opts.groupTab) ? opts.groupTab : 'all';
 
   const summaryBarHtml = `
     <div class="pc-scope-banner" data-members-summary="1">
@@ -153,26 +164,44 @@ export function renderMembersViewHtml(membersData, opts = {}) {
       </div>
     </div>`;
 
+  const groupTabsHtml = `
+    <div class="ha-tab-strip" role="tablist" aria-label="成员分组" data-members-tabs="1">
+      ${MEMBERS_GROUP_TAB_TABLE.map((tab) => {
+        const cnt = tab.id === 'all'
+          ? (management.length + execution.length)
+          : (tab.id === 'management' ? management.length : execution.length);
+        const isSel = activeTab === tab.id;
+        return `<button type="button" role="tab" class="ha-tab-btn${isSel ? ' active' : ''}" data-members-tab="${esc(tab.id)}" aria-selected="${isSel ? 'true' : 'false'}">
+          <span>${esc(tab.label)}</span>
+          <span class="pc-pill-count">${cnt}</span>
+        </button>`;
+      }).join('')}
+    </div>`;
+
   const stateBannerHtml = opts.loading
     ? '<div class="muted" style="font-size:12px;">正在同步成员状态…</div>'
     : (opts.error ? `<div class="task-error" style="font-size:12px;">加载成员视图失败：${esc(opts.error)}</div>` : '');
 
+  const showMgmt = activeTab === 'all' || activeTab === 'management';
+  const showExec = activeTab === 'all' || activeTab === 'execution';
+
   return `
-    <div class="pc-view-shell" data-pc-members-shell="1">
+    <div class="pc-view-shell" data-pc-members-shell="1" data-members-tab-active="${esc(activeTab)}">
       ${summaryBarHtml}
+      ${groupTabsHtml}
       ${stateBannerHtml}
-      <section data-members-section="management" aria-label="项目管理">
+      ${showMgmt ? `<section data-members-section="management" aria-label="项目管理">
         <div class="debug-section-title" style="margin-bottom:8px;">一、项目管理（Explicit / Implicit Leader · ${management.length}）</div>
         ${management.length > 0
           ? `<div class="pc-members-grid">${management.map((m) => renderManagementCardHtml(m, opts)).join('')}</div>`
           : '<div class="sub-card muted" style="font-size:12px;">当前项目暂无已登记的管理成员。</div>'}
-      </section>
-      <section data-members-section="execution" aria-label="执行成员">
+      </section>` : ''}
+      ${showExec ? `<section data-members-section="execution" aria-label="执行成员">
         <div class="debug-section-title" style="margin-bottom:8px;">二、执行成员（Worker / Planner / Reviewer / Patrol · ${execution.length}）</div>
         ${execution.length > 0
           ? `<div class="pc-members-grid">${execution.map((m) => renderExecutionCardHtml(m, opts)).join('')}</div>`
           : '<div class="sub-card muted" style="font-size:12px;">当前暂无活跃或近期执行的子成员（按需创建、完成后自动释放）。</div>'}
-      </section>
+      </section>` : ''}
     </div>`;
 }
 
@@ -198,9 +227,11 @@ export function renderMembersView(containerOrArgs, maybeData = {}, maybeCallback
     targetTitleEl.textContent = `Members · ${projectName}`;
   }
 
+  const activeTab = data.groupTab || container.dataset.membersTab || 'all';
   const nextHtml = renderMembersViewHtml(membersData, {
     center,
     projectName,
+    groupTab: activeTab,
     loading: Boolean(data.loading),
     error: data.error || '',
     memberBusinessStatuses: data.memberBusinessStatuses || null,
@@ -223,6 +254,9 @@ export function renderMembersView(containerOrArgs, maybeData = {}, maybeCallback
   const openAgentSession = callbacks.openAgentSession || callbacks.onEnterSession;
 
   container._membersCtx = {
+    containerOrArgs,
+    maybeData,
+    maybeCallbacks,
     center,
     data,
     callbacks,
@@ -235,6 +269,19 @@ export function renderMembersView(containerOrArgs, maybeData = {}, maybeCallback
   if (container.dataset.membersBound !== '1') {
     container.dataset.membersBound = '1';
     bindActionTable(container, [
+      ['[data-members-tab]', (el, ev) => {
+        ev.preventDefault();
+        const nextTab = el.getAttribute('data-members-tab') || 'all';
+        container.dataset.membersTab = nextTab;
+        delete container.dataset.lastMembersHtml;
+        const mctx = container._membersCtx;
+        if (!mctx) return;
+        if (mctx.containerOrArgs === container) {
+          renderMembersView(container, { ...mctx.data, groupTab: nextTab }, mctx.callbacks);
+        } else {
+          renderMembersView({ ...mctx.data, groupTab: nextTab, targetContentEl: container });
+        }
+      }],
       ['[data-member-open-task]', (el, ev) => {
         ev.preventDefault();
         const tid = el.getAttribute('data-member-open-task');

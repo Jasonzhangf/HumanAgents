@@ -45,6 +45,18 @@ export const BOARD_COLUMN_SPECS = Object.freeze([
   Object.freeze({ key: 'done',           label: '已结束', emptyText: '暂无已结束任务' }),
 ]);
 
+/**
+ * @table:ui object=BoardLaneTab kind=board_lane_tabs module=board_view
+ * Unified lane tabs shared identically across phone, split-screen, and wide viewports.
+ */
+export const BOARD_LANE_TAB_TABLE = Object.freeze([
+  Object.freeze({ id: 'all',            label: '全部' }),
+  Object.freeze({ id: 'in_progress',    label: '执行中' }),
+  Object.freeze({ id: 'pending',        label: '待执行' }),
+  Object.freeze({ id: 'pending_review', label: '待审查' }),
+  Object.freeze({ id: 'done',           label: '已结束' }),
+]);
+
 export const BOARD_FILTER_SPECS = Object.freeze([
   Object.freeze({ id: 'all',           label: '全部任务', countKey: 'all' }),
   Object.freeze({ id: 'mine',          label: '我的任务', countKey: 'mine' }),
@@ -346,9 +358,32 @@ export function renderBoardViewHtml(model, uiState = {}) {
     memberRuntimeStatuses: model.memberRuntimeStatuses,
   };
 
+  const activeLaneTab = BOARD_LANE_TAB_TABLE.some((t) => t.id === uiState.laneTab)
+    ? uiState.laneTab
+    : 'all';
+  const laneTabBarHtml = `
+    <div class="ha-tab-strip pc-board-lane-tabs" role="tablist" aria-label="看板状态分栏" data-board-lane-tabs="1">
+      ${BOARD_LANE_TAB_TABLE.map((tab) => {
+        const count = tab.id === 'all'
+          ? flatTasks.length
+          : (tab.id === 'done' && activeFilter !== 'mine'
+            ? endedTotal
+            : (filteredColumns[tab.id] || []).length);
+        const isSel = activeLaneTab === tab.id;
+        return `<button type="button" role="tab" class="ha-tab-btn${isSel ? ' active' : ''}" data-board-lane-tab="${esc(tab.id)}" aria-selected="${isSel ? 'true' : 'false'}">
+          <span>${esc(tab.label)}</span>
+          <span class="pc-pill-count">${count}</span>
+        </button>`;
+      }).join('')}
+    </div>`;
+  const visibleColumnSpecs = activeLaneTab === 'all'
+    ? BOARD_COLUMN_SPECS
+    : BOARD_COLUMN_SPECS.filter((col) => col.key === activeLaneTab);
+
   const kanbanHtml = `
-    <div class="pc-kanban-grid" data-board-view="kanban">
-      ${BOARD_COLUMN_SPECS.map((col) => {
+    ${laneTabBarHtml}
+    <div class="pc-kanban-grid" data-board-view="kanban" data-board-lane-tab="${esc(activeLaneTab)}">
+      ${visibleColumnSpecs.map((col) => {
         const items = filteredColumns[col.key] || [];
         const colBreakdown = col.key === 'done'
           ? (activeFilter === 'mine'
@@ -363,15 +398,15 @@ export function renderBoardViewHtml(model, uiState = {}) {
             <span>${esc(col.label)}${colBreakdownHtml}</span>
             <span class="board-count-pill">${col.key === 'done' && activeFilter !== 'mine' ? endedTotal : items.length}</span>
           </header>
-          <div class="pc-kanban-col-body">
+          <div class="pc-kanban-col-body ha-card-grid">
             ${items.length > 0
               ? items.map((t) => renderBoardKanbanCardWithTerminalBadge(t, {
                   ...cardOpts,
                   canFocusScope: board.scope === 'project' && (leaderRootIds.has(t.taskId) || !t.parentTaskId),
                 })).join('')
-              : `<div class="muted" style="font-size:12px;padding:8px 2px;">${esc(col.emptyText)}</div>`}
+              : `<div class="muted" style="font-size:12px;padding:4px 2px;">${esc(col.emptyText)}</div>`}
             ${col.key === 'done' && board.doneHasMore && activeFilter !== 'mine'
-              ? `<div style="margin-top:8px;display:flex;justify-content:center;">
+              ? `<div style="grid-column:1 / -1;margin-top:4px;display:flex;justify-content:center;">
                   <button type="button" class="subtle-btn" data-board-load-more-done="1">加载更多已结束任务（已加载 ${items.length} / 共 ${Number(board.doneTotal || endedTotal)}）</button>
                 </div>`
               : ''}
@@ -500,6 +535,7 @@ export function renderBoardView(arg1, arg2, arg3) {
 
   const activeFilter = targetContentEl.dataset.boardFilter || 'all';
   const viewMode = targetContentEl.dataset.boardViewMode || 'kanban';
+  const laneTab = targetContentEl.dataset.boardLaneTab || 'all';
   const model = {
     projId,
     projDisplayName,
@@ -518,7 +554,7 @@ export function renderBoardView(arg1, arg2, arg3) {
     memberRuntimeStatuses: renderArgs.memberRuntimeStatuses || null,
   };
 
-  const nextBoardHtml = renderBoardViewHtml(model, { filter: activeFilter, viewMode });
+  const nextBoardHtml = renderBoardViewHtml(model, { filter: activeFilter, viewMode, laneTab });
 
   if (targetContentEl.dataset.renderedPanelKind === 'board' && targetContentEl.dataset.lastBoardHtml === nextBoardHtml) {
     return;
@@ -581,9 +617,18 @@ export function renderBoardView(arg1, arg2, arg3) {
         ev.preventDefault();
         const nextFilter = btn.getAttribute('data-board-filter') || 'all';
         targetContentEl.dataset.boardFilter = nextFilter;
+        targetContentEl.dataset.boardLaneTab = 'all';
         if (targetContentEl.dataset.boardViewMode === 'swarm') {
           targetContentEl.dataset.boardViewMode = 'kanban';
         }
+        delete targetContentEl.dataset.lastBoardHtml;
+        const latest = targetContentEl._boardCtx?.renderArgs;
+        if (latest) renderBoardView(latest);
+      }],
+      ['[data-board-lane-tab]', (btn, ev) => {
+        ev.preventDefault();
+        const nextLane = btn.getAttribute('data-board-lane-tab') || 'all';
+        targetContentEl.dataset.boardLaneTab = nextLane;
         delete targetContentEl.dataset.lastBoardHtml;
         const latest = targetContentEl._boardCtx?.renderArgs;
         if (latest) renderBoardView(latest);

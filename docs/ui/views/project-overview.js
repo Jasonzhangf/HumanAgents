@@ -61,6 +61,15 @@ export const DELIVERY_OUTCOME_LABEL_TABLE = Object.freeze({
   rejected: '已打回',
 });
 
+// @table:ui object=OverviewSectionTab kind=overview_section_tabs module=project_overview
+export const OVERVIEW_SECTION_TAB_TABLE = Object.freeze([
+  Object.freeze({ id: 'all', label: '全部' }),
+  Object.freeze({ id: 'human', label: '需你裁决' }),
+  Object.freeze({ id: 'internal', label: '内部观察' }),
+  Object.freeze({ id: 'running', label: '运行中' }),
+  Object.freeze({ id: 'completed', label: '近期完成' }),
+]);
+
 function resolveRoleLabel(role, owner) {
   const key = String(role || '').trim().toLowerCase();
   if (key && Object.prototype.hasOwnProperty.call(OWNER_ROLE_LABEL_TABLE, key)) {
@@ -300,24 +309,31 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     </section>
   ` : '';
 
+  const rawOverviewTab = data?.overviewTab || containerEl.dataset.overviewTab || 'all';
+  const activeOverviewTab = OVERVIEW_SECTION_TAB_TABLE.some((t) => t.id === rawOverviewTab)
+    ? rawOverviewTab
+    : 'all';
   const nodePillHtml = isGlobalCeoScope && Number(summaryCounts.totalNodes || 1) > 0
     ? `<span class="pc-summary-pill is-node">节点 ${esc(summaryCounts.onlineNodes || 1)}/${esc(summaryCounts.totalNodes || 1)}${tiered?.machineName ? ` · ${esc(tiered.machineName)}` : ''}</span>`
     : '';
   const summaryStripHtml = `
-    <div class="pc-summary-strip" data-pc-section="kpis">
-      <button type="button" class="pc-summary-chip${humanUrgentCount > 0 ? ' is-urgent' : ''}" data-pc-kpi-target="${humanUrgentCount > 0 ? 'attention' : 'board'}">
+    <div class="pc-summary-strip ha-tab-strip" role="tablist" aria-label="总览分类" data-pc-section="kpis" data-pc-overview-tabs="1">
+      <button type="button" role="tab" class="pc-summary-chip${activeOverviewTab === 'all' ? ' is-active' : ''}" data-pc-overview-tab="all" aria-selected="${activeOverviewTab === 'all' ? 'true' : 'false'}">
+        <span class="pc-summary-label">全部</span>
+      </button>
+      <button type="button" role="tab" class="pc-summary-chip${humanUrgentCount > 0 ? ' is-urgent' : ''}${activeOverviewTab === 'human' ? ' is-active' : ''}" data-pc-overview-tab="human" aria-selected="${activeOverviewTab === 'human' ? 'true' : 'false'}">
         <span class="pc-summary-label">需你裁决</span>
         <strong class="pc-summary-val">${esc(humanUrgentCount)}</strong>
       </button>
-      ${internalUrgentCount > 0 ? `<button type="button" class="pc-summary-chip" data-pc-kpi-target="internal">
+      ${internalUrgentCount > 0 ? `<button type="button" role="tab" class="pc-summary-chip${activeOverviewTab === 'internal' ? ' is-active' : ''}" data-pc-overview-tab="internal" aria-selected="${activeOverviewTab === 'internal' ? 'true' : 'false'}">
         <span class="pc-summary-label">内部观察</span>
         <strong class="pc-summary-val">${esc(internalUrgentCount)}</strong>
       </button>` : ''}
-      <button type="button" class="pc-summary-chip${Number(summaryCounts.running || 0) > 0 ? ' is-running' : ''}" data-pc-kpi-target="running">
+      <button type="button" role="tab" class="pc-summary-chip${Number(summaryCounts.running || 0) > 0 ? ' is-running' : ''}${activeOverviewTab === 'running' ? ' is-active' : ''}" data-pc-overview-tab="running" aria-selected="${activeOverviewTab === 'running' ? 'true' : 'false'}">
         <span class="pc-summary-label">运行中</span>
         <strong class="pc-summary-val">${esc(summaryCounts.running || 0)}</strong>
       </button>
-      <button type="button" class="pc-summary-chip" data-pc-kpi-target="completed">
+      <button type="button" role="tab" class="pc-summary-chip${activeOverviewTab === 'completed' ? ' is-active' : ''}" data-pc-overview-tab="completed" aria-selected="${activeOverviewTab === 'completed' ? 'true' : 'false'}">
         <span class="pc-summary-label">近期完成</span>
         <strong class="pc-summary-val">${esc(summaryCounts.completed || 0)}</strong>
       </button>
@@ -406,13 +422,13 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         <div class="pc-section-head">
           <h4 class="pc-section-title">需要你裁决 <span class="pc-section-count">${humanUrgentEntries.length}</span></h4>
         </div>
-        <div class="pc-list">
+        <div class="pc-list ha-card-grid">
           ${humanUrgentEntries.map((entry) => renderUrgentMetaCard(entry, true)).join('')}
         </div>
       </section>
     `
-    : (isGlobalCeoScope && internalUrgentEntries.length === 0
-      ? `<section class="pc-section pc-tier-calm" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"><span>✓ 当前所辖项目均运行正常，无待你裁决或依赖阻塞项。</span></section>`
+    : ((isGlobalCeoScope && internalUrgentEntries.length === 0) || activeOverviewTab === 'human'
+      ? `<section class="pc-section pc-tier-calm" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"><span>✓ 当前无待你裁决事项。</span></section>`
       : '');
 
   const internalUrgentHtml = internalUrgentEntries.length > 0
@@ -421,14 +437,18 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         <div class="pc-section-head">
           <h4 class="pc-section-title">内部自动裁决 · 只读观测 <span class="pc-section-count">${internalUrgentEntries.length}</span></h4>
         </div>
-        <div class="pc-list">
+        <div class="pc-list ha-card-grid">
           ${internalUrgentEntries.map((entry) => renderUrgentMetaCard(entry, false)).join('')}
         </div>
       </section>
     `
     : '';
 
-  const urgentHtml = humanUrgentHtml + internalUrgentHtml;
+  const showHumanSection = activeOverviewTab === 'all' || activeOverviewTab === 'human';
+  const showInternalSection = activeOverviewTab === 'all' || activeOverviewTab === 'internal';
+  const showRunningSection = activeOverviewTab === 'all' || activeOverviewTab === 'running';
+  const showCompletedSection = activeOverviewTab === 'all' || activeOverviewTab === 'completed';
+  const urgentHtml = (showHumanSection ? humanUrgentHtml : '') + (showInternalSection ? internalUrgentHtml : '');
 
   // Tier 2: Running Scope (CEO grouped by project; Single Project shows executing + work goals)
   let runningHtml = '';
@@ -464,7 +484,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
                     ${grpTimerHtml}
                   </span>
                 </summary>
-                <div class="pc-project-group-body">
+                <div class="pc-project-group-body pc-project-group-body-grid">
                   ${activeTasks.map((tk) => {
                     const displayTitle = tk.displayTitle || cleanTaskDisplayTitle(tk.title || tk.taskId || '');
                     const actorLabel = formatAttributedOwnerLabel(tk);
@@ -506,7 +526,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   } else {
     const executingItemsHtml = executingNow.length === 0
       ? '<div class="pc-empty">当前没有正在执行的任务。</div>'
-      : `<div class="pc-list">${executingNow.map((tk) => {
+      : `<div class="pc-list ha-card-grid">${executingNow.map((tk) => {
           const ownerLabel = formatAttributedOwnerLabel(tk);
           const roleLabel = resolveRoleLabel(tk.ownerRole, tk.owner);
           const activityIso = tk.lastActivityAt || tk.updatedAt || '';
@@ -548,7 +568,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         </div>
         ${workGoals.length === 0
           ? '<div class="pc-empty">当前没有进行中的根目标。</div>'
-          : `<div class="pc-list">${workGoals.map((wg) => renderWorkGoalCardHtml(wg, { isHistorical: false })).join('')}</div>`}
+          : `<div class="pc-list ha-card-grid">${workGoals.map((wg) => renderWorkGoalCardHtml(wg, { isHistorical: false })).join('')}</div>`}
       </section>
     `;
   }
@@ -560,7 +580,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
             <span class="pc-section-title">历史工作目标 <span class="pc-section-count">${historicalGoalsTotal}</span></span>
             <span class="muted" style="font-size:11.5px;">展开查看已结束目标 ▾</span>
           </summary>
-          <div class="pc-list" style="margin-top:8px;">
+          <div class="pc-list ha-card-grid" style="margin-top:8px;">
             ${historicalGoals.map((wg) => renderWorkGoalCardHtml(wg, { isHistorical: true })).join('')}
             ${historicalGoalsHasMore
               ? `<div style="margin-top:8px;display:flex;justify-content:center;">
@@ -583,13 +603,13 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       ${recentDeliverables.length === 0
         ? '<div class="pc-empty">暂无已验证交付记录。</div>'
         : `
-          <div class="pc-list">
+          <div class="pc-list ha-card-grid">
             ${latestDeliverables.map((d, idx) => renderDeliverableCardHtml(d, idx, idx === 0)).join('')}
           </div>
           ${olderDeliverables.length > 0
             ? `<details class="pc-deliverable-history">
                 <summary>展开更早交付记录（${olderDeliverables.length} 条）</summary>
-                <div class="pc-list" style="margin-top:6px;">
+                <div class="pc-list ha-card-grid" style="margin-top:6px;">
                   ${olderDeliverables.map((d, idx) => renderDeliverableCardHtml(d, idx + latestDeliverables.length, false)).join('')}
                 </div>
               </details>`
@@ -607,20 +627,21 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     : '';
 
   const nextHtml = `
-    <div class="pc-overview" data-pc-overview-proj="${esc(projectId)}">
+    <div class="pc-overview" data-pc-overview-proj="${esc(projectId)}" data-pc-overview-tab-active="${esc(activeOverviewTab)}">
       ${goalCardHtml}
       ${summaryStripHtml}
       ${urgentHtml}
-      ${runningHtml}
-      ${deliverablesHtml}
-      ${historicalGoalsHtml}
-      ${swarmBoardHtml}
+      ${showRunningSection ? runningHtml : ''}
+      ${showCompletedSection ? deliverablesHtml : ''}
+      ${showCompletedSection ? historicalGoalsHtml : ''}
+      ${activeOverviewTab === 'all' ? swarmBoardHtml : ''}
     </div>
   `;
 
   if (containerEl.dataset.lastOverviewHtml === nextHtml && containerEl.dataset.overviewProjId === projectId) {
     return;
   }
+  containerEl.dataset.overviewTab = activeOverviewTab;
   withPreservedScroll(containerEl, () => {
     containerEl.innerHTML = nextHtml;
   });
@@ -639,6 +660,15 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   containerEl.querySelector('[data-pc-open-req]')?.addEventListener('click', (ev) => {
     const req = ev.currentTarget.getAttribute('data-pc-open-req');
     if (req) openDoc?.(req, projectCwd);
+  });
+
+  containerEl.querySelectorAll('[data-pc-overview-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextTab = btn.getAttribute('data-pc-overview-tab') || 'all';
+      containerEl.dataset.overviewTab = nextTab;
+      delete containerEl.dataset.lastOverviewHtml;
+      renderProjectCenterOverview(containerEl, { ...data, overviewTab: nextTab }, callbacks);
+    });
   });
 
   containerEl.querySelectorAll('[data-pc-kpi-target]').forEach((btn) => {
