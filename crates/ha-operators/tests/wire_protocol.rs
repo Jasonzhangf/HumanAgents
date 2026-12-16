@@ -4,7 +4,7 @@ use reqwest::Client;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use ProviderProtocol::{Anthropic, Responses};
+use ProviderProtocol::{Anthropic, OpenAiChat, Responses};
 
 fn request(protocol: ProviderProtocol, listener: &TcpListener) -> ModelRequest {
     ModelRequest {
@@ -75,6 +75,10 @@ const END: &str =
     "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
 const ANT_TEXT: &str = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n";
 const STOP: &str = "data: {\"type\":\"message_stop\"}\n\n";
+const CHAT_TEXT: &str =
+    "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n";
+const CHAT_STOP: &str =
+    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
 
 #[tokio::test]
 async fn rejects_partial_or_invalid_messages_atomically() {
@@ -112,6 +116,11 @@ async fn rejects_partial_or_invalid_messages_atomically() {
         (Anthropic, "JSON error", r#"{"type":"error","error":{"message":"failed"}}"#.into()),
         (Anthropic, "JSON bad input", r#"{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"x","name":"read","input":null}]}"#.into()),
         (Anthropic, "JSON max tokens", r#"{"stop_reason":"max_tokens","content":[{"type":"text","text":"partial"}]}"#.into()),
+        (OpenAiChat, "clean EOF", CHAT_TEXT.to_owned()),
+        (OpenAiChat, "length truncation", format!("{CHAT_TEXT}data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"length\"}}]}}\n\n")),
+        (OpenAiChat, "error chunk", format!("{CHAT_TEXT}data: {{\"error\":{{\"message\":\"overloaded\"}}}}\n\n{CHAT_STOP}")),
+        (OpenAiChat, "JSON error", r#"{"error":{"message":"failed"}}"#.into()),
+        (OpenAiChat, "JSON length", r#"{"choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}]}"#.into()),
     ];
     let mut unexpected = vec![];
     for (protocol, label, body) in cases {
@@ -230,6 +239,8 @@ async fn preserves_compatible_frames_and_split_utf8() {
         (Anthropic, "data: {\"type\":\"ping\"}\r\n\r\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"世界\"}}\r\n\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n"),
         (Responses, r#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"世界"}]}]}"#),
         (Anthropic, r#"{"stop_reason":"end_turn","content":[{"type":"text","text":"世界"}]}"#),
+        (OpenAiChat, "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+        (OpenAiChat, r#"{"choices":[{"message":{"role":"assistant","content":"世界"},"finish_reason":"stop"}]}"#),
     ] {
         let events = replay(protocol, body).await;
         assert!(matches!(events.last(), Some(ModelEvent::Completed {text, ..}) if text == "世界"), "{events:?}");

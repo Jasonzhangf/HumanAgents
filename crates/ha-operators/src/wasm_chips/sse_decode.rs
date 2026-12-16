@@ -1,6 +1,6 @@
-//! Typed HumanAgent bridge over `inference-sse-decode-chip@0.1.0` (`appsdk-chip-wasm/v1`).
+//! Typed HumanAgent bridge over `inference-sse-decode-chip@0.3.0` (`appsdk-chip-wasm/v1`).
 
-use super::runtime::{SealedChipHost, WasmChipError};
+use super::runtime::SealedChipHost;
 use crate::retry_op::RetryError;
 use ha_types::{ModelEvent, ModelUsage, ProviderProtocol, ToolCall};
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub const SSE_DECODE_CHIP_ID: &str = "inference-sse-decode-chip";
-pub const SSE_DECODE_CHIP_VERSION: &str = "0.1.0";
+pub const SSE_DECODE_CHIP_VERSION: &str = "0.3.0";
 
 pub static SSE_DECODE_CHIP_HOST: SealedChipHost =
     SealedChipHost::new(SSE_DECODE_CHIP_ID, SSE_DECODE_CHIP_VERSION);
@@ -20,6 +20,15 @@ pub enum DecodeProtocol {
     Anthropic,
     Responses,
     CodexResponses,
+    #[serde(rename = "openai-chat")]
+    OpenAiChat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecodeErrorMode {
+    Structured,
+    RefuseCode,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -31,16 +40,24 @@ pub struct SseDecodePolicyTable {
     pub chars_per_token_est_x10: u32,
     pub min_stream_ms_for_tps: u64,
     pub sse_tail_window: usize,
+    pub unknown_error_retryable: bool,
+    pub error_mode: DecodeErrorMode,
+    pub preserve_chunk_boundaries: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct SseDecodeRequest {
     pub model: String,
-    pub sse_data_lines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sse_data_lines: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_response: Option<Value>,
     pub wire_to_internal_tools: BTreeMap<String, String>,
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_chunk_boundaries: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,10 +105,33 @@ pub struct DecodedTiming {
 pub struct DecodedStepOutput {
     pub text: String,
     pub reasoning: String,
+    #[serde(default)]
+    pub text_chunks: Vec<String>,
+    #[serde(default)]
+    pub reasoning_chunks: Vec<String>,
     pub tool_calls: Vec<DecodedToolCall>,
     #[serde(default)]
     pub usage: Option<DecodedUsage>,
     pub timing: DecodedTiming,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecodedErrorDetail {
+    pub error_code: String,
+    pub retryable: bool,
+    pub message: String,
+    #[serde(default)]
+    pub sse_tail: Vec<String>,
+    #[serde(default)]
+    pub upstream_kind: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DecodeOutcome {
+    Ok(DecodedStepOutput),
+    Error(DecodedErrorDetail),
 }
 
 pub fn to_decode_protocol(proto: ProviderProtocol) -> DecodeProtocol {
@@ -99,6 +139,7 @@ pub fn to_decode_protocol(proto: ProviderProtocol) -> DecodeProtocol {
         ProviderProtocol::Anthropic => DecodeProtocol::Anthropic,
         ProviderProtocol::Responses => DecodeProtocol::Responses,
         ProviderProtocol::CodexResponses => DecodeProtocol::CodexResponses,
+        ProviderProtocol::OpenAiChat => DecodeProtocol::OpenAiChat,
     }
 }
 
@@ -124,7 +165,10 @@ pub fn ha_sse_decode_policy(
         allow_double_underscore_tool_fallback: allow_double_underscore_fallback,
         chars_per_token_est_x10: 35,
         min_stream_ms_for_tps: 250,
-        sse_tail_window: 3,
+        sse_tail_window: 32,
+        unknown_error_retryable: false,
+        error_mode: DecodeErrorMode::Structured,
+        preserve_chunk_boundaries: true,
     }
 }
 
@@ -132,10 +176,12 @@ fn cached_policy_bytes(protocol: ProviderProtocol) -> &'static [u8] {
     static ANTHROPIC: OnceLock<Vec<u8>> = OnceLock::new();
     static RESPONSES: OnceLock<Vec<u8>> = OnceLock::new();
     static CODEX: OnceLock<Vec<u8>> = OnceLock::new();
+    static OPENAI_CHAT: OnceLock<Vec<u8>> = OnceLock::new();
     let cell = match protocol {
         ProviderProtocol::Anthropic => &ANTHROPIC,
         ProviderProtocol::Responses => &RESPONSES,
         ProviderProtocol::CodexResponses => &CODEX,
+        ProviderProtocol::OpenAiChat => &OPENAI_CHAT,
     };
     cell.get_or_init(|| {
         serde_json::to_vec(&ha_sse_decode_policy(protocol, true))
@@ -299,160 +345,46 @@ fn classify_sse_error_envelope(
     (row.wire_code, row.retryable)
 }
 
-/// Fail-Closed diagnostic classifier invoked ONLY AFTER `inference-sse-decode-chip` rejects
-/// an SSE batch with `ERR_RULE_REFUSED` (`-5`) or `ERR_INVALID_INPUT` (`-3`).
-/// Inspects strictly frame type / error / status metadata (never buffers text/tool payloads).
-fn classify_rejected_sse_stream(
-    protocol: ProviderProtocol,
-    sse_data_lines: &[String],
-    err: WasmChipError,
-) -> RetryError {
-    match err {
-        WasmChipError::InvalidInput => return invalid("invalid model SSE frame"),
-        WasmChipError::RuleRefused => {}
-        other => return invalid(other.to_string()),
-    }
-
-    let is_anthropic = protocol == ProviderProtocol::Anthropic;
-    let mut sse_tail: Vec<String> = Vec::new();
-    let mut saw_terminal = false;
-    let mut saw_incomplete = false;
-    let mut explicit_error: Option<(String, &'static str, bool)> = None;
-
-    for raw in sse_data_lines {
-        let Ok(evt) = serde_json::from_str::<Value>(raw) else {
-            return invalid("invalid JSON in model SSE stream");
-        };
-        let Some(obj) = evt.as_object() else {
-            return invalid("model SSE frame is not a JSON object");
-        };
-        let event_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
-        if !event_type.is_empty() {
-            sse_tail.push(event_type.to_string());
-            if sse_tail.len() > 3 {
-                sse_tail.remove(0);
+fn decode_outcome_to_result(outcome: DecodeOutcome) -> Result<DecodedStepOutput, RetryError> {
+    match outcome {
+        DecodeOutcome::Ok(out) => Ok(out),
+        DecodeOutcome::Error(detail) => {
+            let mut formatted = detail.message.clone();
+            if !detail.sse_tail.is_empty() {
+                formatted.push_str(&format!(" [sse_tail: {}]", detail.sse_tail.join(" | ")));
             }
-        }
-
-        // Check error envelope (`error` event type or `response.error` / `error` object)
-        let err_obj = obj
-            .get("error")
-            .filter(|v| !v.is_null())
-            .or_else(|| {
-                obj.get("response")
-                    .and_then(|r| r.get("error"))
-                    .filter(|v| !v.is_null())
-            });
-        if matches!(
-            event_type,
-            "error" | "response.failed" | "response.cancelled"
-        ) || err_obj.is_some()
-        {
-            let msg = err_obj
-                .and_then(|e| e.get("message"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(if event_type.is_empty() {
-                    "provider error"
-                } else {
-                    event_type
-                });
-            let err_type_or_code = err_obj
-                .and_then(|e| e.get("type").or_else(|| e.get("code")))
-                .and_then(Value::as_str);
-            let status_code = err_obj
-                .and_then(|e| e.get("status").or_else(|| e.get("status_code")))
-                .and_then(Value::as_u64);
-            let base_retryable = err_type_or_code.is_some_and(|t| {
-                TRANSIENT_ERROR_KINDS
-                    .iter()
-                    .any(|k| k.eq_ignore_ascii_case(t))
-            });
-            let (err_code, retryable) = classify_sse_error_envelope(
-                err_type_or_code,
-                status_code,
-                msg,
-                base_retryable,
-            );
-            explicit_error = Some((msg.to_string(), err_code, retryable));
-            break;
-        }
-
-        if is_anthropic {
-            if event_type == "message_delta" {
-                if let Some(stop_reason) = obj
-                    .get("delta")
-                    .and_then(|d| d.get("stop_reason"))
-                    .and_then(Value::as_str)
-                {
-                    if matches!(
-                        stop_reason,
-                        "max_tokens" | "model_context_window_exceeded" | "pause_turn"
-                    ) {
-                        saw_incomplete = true;
-                    }
-                }
-            } else if event_type == "message_stop" {
-                saw_terminal = true;
-                if let Some(stop_reason) = obj.get("stop_reason").and_then(Value::as_str) {
-                    if matches!(
-                        stop_reason,
-                        "max_tokens" | "model_context_window_exceeded" | "pause_turn"
-                    ) {
-                        saw_incomplete = true;
-                    }
-                }
-            }
-        } else {
-            if event_type == "response.incomplete" {
-                saw_incomplete = true;
-            }
-            if matches!(event_type, "response.completed" | "response.done") {
-                saw_terminal = true;
-                let resp = obj.get("response").unwrap_or(&Value::Null);
-                let status = resp
-                    .get("status")
-                    .or_else(|| obj.get("status"))
-                    .and_then(Value::as_str);
-                if matches!(status, Some("incomplete" | "in_progress" | "queued"))
-                    || !resp["incomplete_details"].is_null()
-                {
-                    saw_incomplete = true;
-                }
+            if detail.error_code == "provider.error" {
+                let (wire_code, retryable) = classify_sse_error_envelope(
+                    detail.upstream_kind.as_deref(),
+                    None,
+                    &detail.message,
+                    detail.retryable,
+                );
+                Err(provider_error(wire_code, formatted, retryable))
+            } else {
+                Err(RetryError {
+                    code: detail.error_code,
+                    message: formatted,
+                    retryable: detail.retryable,
+                })
             }
         }
     }
-
-    if let Some((msg, err_code, retryable)) = explicit_error {
-        let mut formatted = msg;
-        if !sse_tail.is_empty() {
-            formatted.push_str(&format!(" [sse_tail: {}]", sse_tail.join(" | ")));
-        }
-        return provider_error(err_code, formatted, retryable);
-    }
-    if saw_incomplete || !saw_terminal {
-        return incomplete("model stream ended before valid completion terminal");
-    }
-    invalid("model stream failed structural validation")
 }
 
 pub fn decode_sse_batch_with_policy_wasm(
     policy: &SseDecodePolicyTable,
-    protocol_for_diag: ProviderProtocol,
+    _protocol_for_diag: ProviderProtocol,
     req: &SseDecodeRequest,
 ) -> Result<DecodedStepOutput, RetryError> {
-    match SSE_DECODE_CHIP_HOST.eval_json(policy, req) {
-        Ok(out) => Ok(out),
-        Err(err) => Err(classify_rejected_sse_stream(
-            protocol_for_diag,
-            &req.sse_data_lines,
-            err,
-        )),
-    }
+    let outcome: DecodeOutcome = SSE_DECODE_CHIP_HOST
+        .eval_json(policy, req)
+        .map_err(|err| invalid(err.to_string()))?;
+    decode_outcome_to_result(outcome)
 }
 
-/// Decodes a complete SSE frame batch strictly inside `inference-sse-decode-chip@0.1.0`.
-/// Fail-Closed: never falls back to a local decoder on rejection.
+/// Decodes a complete SSE frame batch strictly inside `inference-sse-decode-chip@0.3.0`.
+/// Fail-Closed: relies directly on structured WASM `DecodeOutcome`, zero host secondary parsing.
 pub fn decode_sse_batch_wasm(
     protocol: ProviderProtocol,
     model: &str,
@@ -467,53 +399,51 @@ pub fn decode_sse_batch_wasm(
         } else {
             model.to_string()
         },
-        sse_data_lines: sse_data_lines.to_vec(),
+        sse_data_lines: Some(sse_data_lines.to_vec()),
+        json_response: None,
         wire_to_internal_tools: wire_to_internal_tools.clone(),
         duration_ms,
         first_token_ms,
+        preserve_chunk_boundaries: None,
     };
     let table_bytes = cached_policy_bytes(protocol);
     let input_bytes = serde_json::to_vec(&req).map_err(|e| invalid(e.to_string()))?;
-    match SSE_DECODE_CHIP_HOST.eval_bytes(table_bytes, &input_bytes) {
-        Ok(out_bytes) => {
-            serde_json::from_slice(&out_bytes).map_err(|e| invalid(e.to_string()))
-        }
-        Err(err) => Err(classify_rejected_sse_stream(protocol, sse_data_lines, err)),
-    }
+    let out_bytes = SSE_DECODE_CHIP_HOST
+        .eval_bytes(table_bytes, &input_bytes)
+        .map_err(|err| invalid(err.to_string()))?;
+    let outcome: DecodeOutcome =
+        serde_json::from_slice(&out_bytes).map_err(|e| invalid(e.to_string()))?;
+    decode_outcome_to_result(outcome)
 }
 
-pub fn decoded_to_model_events(out: DecodedStepOutput) -> Vec<ModelEvent> {
-    decoded_to_model_events_with_chunks(out, &[])
-}
-
-pub fn decoded_to_model_events_with_chunks(
-    mut out: DecodedStepOutput,
-    text_chunks: &[String],
-) -> Vec<ModelEvent> {
+pub fn decoded_to_model_events(mut out: DecodedStepOutput) -> Vec<ModelEvent> {
     let mut events = Vec::new();
-    if !out.reasoning.is_empty() {
+    let reasoning_chunks = std::mem::take(&mut out.reasoning_chunks);
+    if !reasoning_chunks.is_empty() {
+        for delta in reasoning_chunks {
+            if !delta.is_empty() {
+                events.push(ModelEvent::ReasoningDelta { delta });
+            }
+        }
+    } else if !out.reasoning.is_empty() {
         events.push(ModelEvent::ReasoningDelta {
             delta: std::mem::take(&mut out.reasoning),
         });
     }
-    if !out.text.is_empty() {
-        let chunks_match = !text_chunks.is_empty()
-            && text_chunks.iter().map(String::len).sum::<usize>() == out.text.len()
-            && text_chunks.concat() == out.text;
-        if chunks_match {
-            for delta in text_chunks {
-                if !delta.is_empty() {
-                    events.push(ModelEvent::TextDelta {
-                        delta: delta.clone(),
-                    });
-                }
+
+    let text_chunks = std::mem::take(&mut out.text_chunks);
+    if !text_chunks.is_empty() {
+        for delta in text_chunks {
+            if !delta.is_empty() {
+                events.push(ModelEvent::TextDelta { delta });
             }
-        } else {
-            events.push(ModelEvent::TextDelta {
-                delta: out.text.clone(),
-            });
         }
+    } else if !out.text.is_empty() {
+        events.push(ModelEvent::TextDelta {
+            delta: out.text.clone(),
+        });
     }
+
     let calls: Vec<ToolCall> = out
         .tool_calls
         .into_iter()
@@ -540,138 +470,39 @@ pub fn decoded_to_model_events_with_chunks(
     events
 }
 
-fn last_responses_assistant_text(data: &Value) -> Option<String> {
-    let output = data.get("output")?.as_array()?;
-    let last_msg = output
-        .iter()
-        .rev()
-        .find(|item| item.get("type").and_then(Value::as_str) == Some("message"))?;
-    let parts = last_msg.get("content")?.as_array()?;
-    let mut buf = String::new();
-    for part in parts {
-        if part.get("type").and_then(Value::as_str) == Some("output_text") {
-            if let Some(t) = part.get("text").and_then(Value::as_str) {
-                buf.push_str(t);
-            }
-        }
-    }
-    Some(buf)
-}
-
-/// Decodes a non-streaming Anthropic or Responses/Codex JSON body through `inference-sse-decode-chip@0.1.0`.
+/// Decodes a non-streaming Anthropic, Responses/Codex, or OpenAI Chat JSON body directly through
+/// `inference-sse-decode-chip@0.3.0` (`json_response` input).
 pub fn decode_json_response_via_wasm(
     protocol: ProviderProtocol,
     model: &str,
     data: &Value,
     wire_to_internal_tools: &BTreeMap<String, String>,
 ) -> Result<Vec<ModelEvent>, RetryError> {
-    if !data.is_object() {
-        return Err(invalid("model JSON response must be an object"));
-    }
-    if data["type"] == "error" || !data["error"].is_null() {
-        let err_obj = data.get("error").filter(|v| !v.is_null());
-        let msg = err_obj
-            .and_then(|e| e.get("message"))
-            .and_then(Value::as_str)
-            .unwrap_or("provider error");
-        let err_type_or_code = err_obj
-            .and_then(|e| e.get("type").or_else(|| e.get("code")))
-            .and_then(Value::as_str);
-        let status_code = err_obj
-            .and_then(|e| e.get("status").or_else(|| e.get("status_code")))
-            .and_then(Value::as_u64);
-        let base_retryable = err_type_or_code.is_some_and(|t| {
-            TRANSIENT_ERROR_KINDS
-                .iter()
-                .any(|k| k.eq_ignore_ascii_case(t))
-        });
-        let (err_code, retryable) =
-            classify_sse_error_envelope(err_type_or_code, status_code, msg, base_retryable);
-        return Err(provider_error(err_code, msg, retryable));
-    }
-
-    match protocol {
-        ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
-            if data.get("status").and_then(Value::as_str).is_none() {
-                return Err(incomplete("model Responses JSON missing terminal `status`"));
-            }
-            let frame = json!({ "type": "response.completed", "response": data }).to_string();
-            let mut decoded =
-                decode_sse_batch_wasm(protocol, model, &[frame], wire_to_internal_tools, 1, Some(1))?;
-            if let Some(declared_raw) = data.get("output_text") {
-                let declared = declared_raw
-                    .as_str()
-                    .ok_or_else(|| invalid("response `output_text` must be a string"))?;
-                if declared != decoded.text {
-                    let last_msg = last_responses_assistant_text(data);
-                    if last_msg.as_deref() == Some(declared) {
-                        decoded.text = declared.to_string();
-                    } else {
-                        return Err(invalid("response `output_text` disagrees with output messages"));
-                    }
-                }
-            }
-            Ok(decoded_to_model_events(decoded))
-        }
-        ProviderProtocol::Anthropic => {
-            let content = data
-                .get("content")
-                .and_then(Value::as_array)
-                .ok_or_else(|| invalid("Anthropic JSON response missing `content` array"))?;
-            let mut frames = Vec::with_capacity(content.len() * 2 + 3);
-            if let Some(usage) = data.get("usage").filter(|u| u.is_object()) {
-                frames.push(
-                    json!({
-                        "type": "message_start",
-                        "message": { "usage": usage }
-                    })
-                    .to_string(),
-                );
-            }
-            for (idx, block) in content.iter().enumerate() {
-                frames.push(
-                    json!({
-                        "type": "content_block_start",
-                        "index": idx,
-                        "content_block": block
-                    })
-                    .to_string(),
-                );
-                frames.push(
-                    json!({
-                        "type": "content_block_stop",
-                        "index": idx
-                    })
-                    .to_string(),
-                );
-            }
-            let stop_reason = data
-                .get("stop_reason")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| invalid("Anthropic JSON response missing `stop_reason`"))?;
-            let mut delta_evt = json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": stop_reason }
-            });
-            if let Some(out_tok) = data
-                .get("usage")
-                .and_then(|u| u.get("output_tokens"))
-                .and_then(Value::as_u64)
-            {
-                delta_evt["usage"] = json!({ "output_tokens": out_tok });
-            }
-            frames.push(delta_evt.to_string());
-            frames.push(json!({ "type": "message_stop" }).to_string());
-
-            let decoded =
-                decode_sse_batch_wasm(protocol, model, &frames, wire_to_internal_tools, 1, Some(1))?;
-            Ok(decoded_to_model_events(decoded))
-        }
-    }
+    let req = SseDecodeRequest {
+        model: if model.trim().is_empty() {
+            "unknown".to_string()
+        } else {
+            model.to_string()
+        },
+        sse_data_lines: None,
+        json_response: Some(data.clone()),
+        wire_to_internal_tools: wire_to_internal_tools.clone(),
+        duration_ms: 1,
+        first_token_ms: Some(1),
+        preserve_chunk_boundaries: None,
+    };
+    let table_bytes = cached_policy_bytes(protocol);
+    let input_bytes = serde_json::to_vec(&req).map_err(|e| invalid(e.to_string()))?;
+    let out_bytes = SSE_DECODE_CHIP_HOST
+        .eval_bytes(table_bytes, &input_bytes)
+        .map_err(|err| invalid(err.to_string()))?;
+    let outcome: DecodeOutcome =
+        serde_json::from_slice(&out_bytes).map_err(|e| invalid(e.to_string()))?;
+    let decoded = decode_outcome_to_result(outcome)?;
+    Ok(decoded_to_model_events(decoded))
 }
 
-/// Computes normalized throughput & cache hit timing strictly inside `inference-sse-decode-chip@0.1.0`.
+/// Computes normalized throughput & cache hit timing strictly inside `inference-sse-decode-chip@0.3.0`.
 pub fn compute_model_timing_wasm(
     model: &str,
     text: &str,
@@ -732,16 +563,27 @@ pub fn compute_model_timing_wasm(
             resp["usage"] = Value::Object(usage_obj);
         }
     }
-    let frame = json!({ "type": "response.completed", "response": resp }).to_string();
-    let decoded = decode_sse_batch_wasm(
-        ProviderProtocol::Responses,
-        model,
-        &[frame],
-        &BTreeMap::new(),
+    let req = SseDecodeRequest {
+        model: if model.trim().is_empty() {
+            "unknown".to_string()
+        } else {
+            model.to_string()
+        },
+        sse_data_lines: None,
+        json_response: Some(resp),
+        wire_to_internal_tools: BTreeMap::new(),
         duration_ms,
         first_token_ms,
-    )?;
-    Ok(decoded.timing)
+        preserve_chunk_boundaries: Some(false),
+    };
+    let table_bytes = cached_policy_bytes(ProviderProtocol::Responses);
+    let input_bytes = serde_json::to_vec(&req).map_err(|e| invalid(e.to_string()))?;
+    let out_bytes = SSE_DECODE_CHIP_HOST
+        .eval_bytes(table_bytes, &input_bytes)
+        .map_err(|err| invalid(err.to_string()))?;
+    let outcome: DecodeOutcome =
+        serde_json::from_slice(&out_bytes).map_err(|e| invalid(e.to_string()))?;
+    Ok(decode_outcome_to_result(outcome)?.timing)
 }
 
 #[cfg(test)]
@@ -749,17 +591,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classify_rejected_sse_stream_extracts_rate_limit_and_server_error_codes() {
+    fn wasm_structured_errors_classify_rate_limit_server_and_incomplete_with_sse_tail() {
         let pending_lines = vec![serde_json::json!({
             "type": "error",
             "error": { "message": "Too many pending requests, please retry later" }
         })
         .to_string()];
-        let err = classify_rejected_sse_stream(
+        let err = decode_sse_batch_wasm(
             ProviderProtocol::Responses,
+            "gpt-5.4",
             &pending_lines,
-            WasmChipError::RuleRefused,
-        );
+            &BTreeMap::new(),
+            10,
+            Some(5),
+        )
+        .unwrap_err();
         assert_eq!(err.code, "provider.429");
         assert!(err.retryable);
         assert!(err.message.contains("[sse_tail: error]"));
@@ -769,13 +615,35 @@ mod tests {
             "error": { "type": "server_error", "message": "upstream overloaded" }
         })
         .to_string()];
-        let err_srv = classify_rejected_sse_stream(
+        let err_srv = decode_sse_batch_wasm(
             ProviderProtocol::Anthropic,
+            "claude-sonnet-4",
             &server_lines,
-            WasmChipError::RuleRefused,
-        );
+            &BTreeMap::new(),
+            10,
+            Some(5),
+        )
+        .unwrap_err();
         assert_eq!(err_srv.code, "provider.503");
         assert!(err_srv.retryable);
+
+        let incomplete_lines = vec![serde_json::json!({
+            "type": "response.created",
+            "response": { "status": "in_progress" }
+        })
+        .to_string()];
+        let err_inc = decode_sse_batch_wasm(
+            ProviderProtocol::Responses,
+            "gpt-5.4",
+            &incomplete_lines,
+            &BTreeMap::new(),
+            10,
+            Some(5),
+        )
+        .unwrap_err();
+        assert_eq!(err_inc.code, "provider.incomplete");
+        assert!(err_inc.retryable);
+        assert!(err_inc.message.contains("[sse_tail: response.created]"));
 
         // Exhaustive check across SSE_ERROR_CLASSIFICATION_TABLE + JSON error envelope decoding
         for (bucket, expected_code) in [
@@ -808,5 +676,110 @@ mod tests {
         .unwrap_err();
         assert_eq!(non_stream_err.code, "provider.429");
         assert!(non_stream_err.retryable);
+    }
+
+    #[test]
+    fn openai_chat_sse_and_json_decode_preserve_chunks_tools_and_usage() {
+        let mut wire_tools = BTreeMap::new();
+        wire_tools.insert("shell_exec".to_string(), "shell.exec".to_string());
+        let sse = vec![
+            json!({
+                "choices": [{
+                    "delta": { "reasoning_content": "thinking ", "content": "Hello " },
+                    "finish_reason": Value::Null
+                }]
+            })
+            .to_string(),
+            json!({
+                "choices": [{
+                    "delta": {
+                        "content": "world",
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_chat_1",
+                            "function": { "name": "shell_exec", "arguments": "{\"cmd\":" }
+                        }]
+                    },
+                    "finish_reason": Value::Null
+                }]
+            })
+            .to_string(),
+            json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "function": { "arguments": "\"ls\"}" }
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            })
+            .to_string(),
+            json!({
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 30,
+                    "total_tokens": 150,
+                    "prompt_tokens_details": { "cached_tokens": 90 }
+                }
+            })
+            .to_string(),
+        ];
+        let decoded = decode_sse_batch_wasm(
+            ProviderProtocol::OpenAiChat,
+            "gpt-5.4",
+            &sse,
+            &wire_tools,
+            500,
+            Some(50),
+        )
+        .expect("openai-chat sse decode");
+        assert_eq!(decoded.text, "Hello world");
+        assert_eq!(decoded.text_chunks, vec!["Hello ", "world"]);
+        assert_eq!(decoded.reasoning, "thinking ");
+        assert_eq!(decoded.reasoning_chunks, vec!["thinking "]);
+        assert_eq!(decoded.tool_calls.len(), 1);
+        assert_eq!(decoded.tool_calls[0].name, "shell.exec");
+        assert_eq!(decoded.tool_calls[0].arguments["cmd"], "ls");
+        assert_eq!(decoded.timing.cached_input_tokens, Some(90));
+        assert_eq!(decoded.timing.cache_hit_rate, Some(75.0));
+
+        let events = decoded_to_model_events(decoded);
+        let deltas: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ModelEvent::TextDelta { delta } => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas, vec!["Hello ", "world"]);
+
+        let non_stream_chat = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Direct reply"
+                },
+                "finish_reason": "stop"
+            }],
+            "usage": {
+                "prompt_tokens": 40,
+                "completion_tokens": 10,
+                "total_tokens": 50
+            }
+        });
+        let json_events = decode_json_response_via_wasm(
+            ProviderProtocol::OpenAiChat,
+            "gpt-5.4",
+            &non_stream_chat,
+            &wire_tools,
+        )
+        .expect("openai-chat json decode");
+        assert!(matches!(
+            json_events.last(),
+            Some(ModelEvent::Completed { text, .. }) if text == "Direct reply"
+        ));
     }
 }

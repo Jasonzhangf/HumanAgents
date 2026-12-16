@@ -67,7 +67,7 @@ export const PROVIDER_KIND_TABLE = Object.freeze({
   http: Object.freeze({
     kind: 'http',
     label: 'HTTP 接口',
-    wizardTabLabel: 'HTTP 兼容接口（Anthropic / Responses / RCC）',
+    wizardTabLabel: 'HTTP 兼容接口（Anthropic / Responses / OpenAI Chat / RCC）',
     supportsOAuth: false,
     defaultProtocol: 'responses',
     defaultDraft: Object.freeze({

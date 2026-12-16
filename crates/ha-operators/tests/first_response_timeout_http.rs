@@ -16,6 +16,9 @@ fn sse(protocol: ProviderProtocol, text: &str) -> String {
         ProviderProtocol::Anthropic => format!(
             "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n"
         ),
+        ProviderProtocol::OpenAiChat => format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}},\"finish_reason\":null}}]}}\n\n"
+        ),
     }
 }
 
@@ -59,6 +62,10 @@ fn terminal_sse(protocol: ProviderProtocol, tool_call: bool) -> String {
             "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{}\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":1}}}}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n",
             if tool_call { "tool_use" } else { "end_turn" }
         ),
+        (ProviderProtocol::OpenAiChat, tool_call) => format!(
+            "data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"{}\"}}],\"usage\":{{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}}}\n\ndata: [DONE]\n\n",
+            if tool_call { "tool_calls" } else { "stop" }
+        ),
     }
 }
 
@@ -99,11 +106,15 @@ async fn run_http_case(
             ProviderProtocol::Anthropic => {
                 r#"{"id":"msg_test","type":"message","role":"assistant","model":"test-model","content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#.into()
             }
+            ProviderProtocol::OpenAiChat => {
+                r#"{"id":"chatcmpl_test","choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#.into()
+            }
         }
     };
     let path = match protocol {
         ProviderProtocol::Responses | ProviderProtocol::CodexResponses => "/v1/responses",
         ProviderProtocol::Anthropic => "/v1/messages",
+        ProviderProtocol::OpenAiChat => "/v1/chat/completions",
     };
     let expected_path = path.to_string();
     let server = tokio::spawn(async move {
@@ -220,7 +231,11 @@ fn has_first_response(events: &[ModelEvent]) -> bool {
 
 #[tokio::test]
 async fn both_protocols_ignore_pre_response_empty_events_and_cancel_at_deadline() {
-    for protocol in [ProviderProtocol::Responses, ProviderProtocol::Anthropic] {
+    for protocol in [
+        ProviderProtocol::Responses,
+        ProviderProtocol::Anthropic,
+        ProviderProtocol::OpenAiChat,
+    ] {
         let (events, response_write_succeeded) = run_http_case(
             protocol,
             true,
@@ -228,6 +243,7 @@ async fn both_protocols_ignore_pre_response_empty_events_and_cancel_at_deadline(
             match protocol {
                 ProviderProtocol::Responses | ProviderProtocol::CodexResponses => ": keep-alive\n\nevent: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_test\",\"status\":\"in_progress\"}}\n\n",
                 ProviderProtocol::Anthropic => ": keep-alive\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\n",
+                ProviderProtocol::OpenAiChat => ": keep-alive\n\ndata: {\"choices\":[]}\n\n",
             },
             140,
             0,
@@ -391,13 +407,20 @@ async fn keepalive_comments_extend_pre_first_response_wait_past_single_timeout()
 
 #[tokio::test]
 async fn slow_mid_stream_chunks_after_first_response_never_timeout() {
-    for protocol in [ProviderProtocol::Responses, ProviderProtocol::Anthropic] {
+    for protocol in [
+        ProviderProtocol::Responses,
+        ProviderProtocol::Anthropic,
+        ProviderProtocol::OpenAiChat,
+    ] {
         let prelude = match protocol {
             ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
                 "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"head-\"}\n\n"
             }
             ProviderProtocol::Anthropic => {
                 "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"head-\"}}\n\n"
+            }
+            ProviderProtocol::OpenAiChat => {
+                "data: {\"choices\":[{\"delta\":{\"content\":\"head-\"},\"finish_reason\":null}]}\n\n"
             }
         };
         let continuation = match protocol {
@@ -406,6 +429,9 @@ async fn slow_mid_stream_chunks_after_first_response_never_timeout() {
             }
             ProviderProtocol::Anthropic => {
                 "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"tail\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            }
+            ProviderProtocol::OpenAiChat => {
+                "data: {\"choices\":[{\"delta\":{\"content\":\"tail\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\ndata: [DONE]\n\n"
             }
         };
 

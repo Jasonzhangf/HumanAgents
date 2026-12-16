@@ -67,6 +67,12 @@ const PROVIDER_PROTOCOL_WIRE_TABLE: &[ProviderProtocolWireRow] = &[
         fallback_provider_id: "rcc-responses",
         fallback_kind: "http",
     },
+    ProviderProtocolWireRow {
+        wire: "openai-chat",
+        protocol: ProviderProtocol::OpenAiChat,
+        fallback_provider_id: "rcc-openai-chat",
+        fallback_kind: "http",
+    },
 ];
 
 pub fn resolve_wire_protocol(
@@ -77,8 +83,9 @@ pub fn resolve_wire_protocol(
         .and_then(|w| {
             appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_TABLE, |r| r.wire == w)
                 .expect("unambiguous wire protocol")
+                .map(|r| r.protocol)
+                .or_else(|| ProviderProtocol::parse_wire(w))
         })
-        .map(|r| r.protocol)
         .unwrap_or(default_protocol)
 }
 

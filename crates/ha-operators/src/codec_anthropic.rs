@@ -120,7 +120,6 @@ pub(crate) async fn anthropic_codec_op(
 
     let started = Instant::now();
     let mut lines: Vec<String> = Vec::new();
-    let mut text_chunks: Vec<String> = Vec::new();
     let mut emitted_first_token = false;
     let result = crate::read_sse(
         resp,
@@ -129,19 +128,6 @@ pub(crate) async fn anthropic_codec_op(
         |raw| {
             let mut out = Vec::new();
             if let Ok(evt) = serde_json::from_str::<Value>(raw) {
-                if evt.get("type").and_then(Value::as_str) == Some("content_block_delta") {
-                    if let Some(delta) = evt.get("delta") {
-                        if delta.get("type").and_then(Value::as_str) == Some("text_delta") {
-                            if let Some(text) = delta
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                            {
-                                text_chunks.push(text.to_string());
-                            }
-                        }
-                    }
-                }
                 if evt.get("type").and_then(Value::as_str) == Some("ping") {
                     first_response.heartbeat();
                 } else if raw_anthropic_event_is_first_response(&evt) {
@@ -168,12 +154,7 @@ pub(crate) async fn anthropic_codec_op(
             dur,
             Some(dur),
         )?;
-        Ok(
-            crate::wasm_chips::sse_decode::decoded_to_model_events_with_chunks(
-                decoded,
-                &text_chunks,
-            ),
-        )
+        Ok(crate::wasm_chips::sse_decode::decoded_to_model_events(decoded))
     });
     match result {
         Ok(events) => events.into_iter().for_each(&mut on_event),

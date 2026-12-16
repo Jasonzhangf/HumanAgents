@@ -9,6 +9,32 @@ pub enum ProviderProtocol {
     Anthropic,
     #[serde(rename = "codex-responses")]
     CodexResponses,
+    #[serde(rename = "openai-chat")]
+    OpenAiChat,
+}
+
+impl ProviderProtocol {
+    pub fn parse_wire(raw: &str) -> Option<Self> {
+        let normalized = raw.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "anthropic" => Some(Self::Anthropic),
+            "responses" => Some(Self::Responses),
+            "codex-responses" | "codex_responses" => Some(Self::CodexResponses),
+            "openai-chat" | "openai_chat" | "chat-completions" | "chat_completions" => {
+                Some(Self::OpenAiChat)
+            }
+            _ => None,
+        }
+    }
+
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::Responses => "responses",
+            Self::CodexResponses => "codex-responses",
+            Self::OpenAiChat => "openai-chat",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

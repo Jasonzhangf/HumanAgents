@@ -6583,6 +6583,9 @@ fn gate_phase2_sealed_wasm_chips_single_source() {
     for (rel_path, forbidden) in [
         ("crates/ha-operators/src/context_op.rs", "fn plan_live_step_split"),
         ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn decode_wire_tool_name_host"),
+        ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn classify_rejected_sse_stream"),
+        ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn decoded_to_model_events_with_chunks"),
+        ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn last_responses_assistant_text"),
         ("crates/ha-operators/src/wasm_chips/wire_encode.rs", "fn build_wire_tool_name_map_wasm"),
         ("crates/ha-operators/src/fsm/error_fsm_op.rs", "fn evaluate_tool_failure_breaker"),
         ("crates/ha-operators/src/stream_fold_op.rs", "struct AnthropicStreamAccumulator"),
@@ -6599,6 +6602,14 @@ fn gate_phase2_sealed_wasm_chips_single_source() {
         ha_operators::wasm_chips::runtime::EXPECTED_ABI_VERSION,
         1,
         "appsdk-chip-wasm/v1 ABI version mismatch"
+    );
+    assert_eq!(
+        ha_operators::wasm_chips::wire_encode::WIRE_ENCODE_CHIP_VERSION,
+        "0.2.0"
+    );
+    assert_eq!(
+        ha_operators::wasm_chips::sse_decode::SSE_DECODE_CHIP_VERSION,
+        "0.3.0"
     );
     ha_operators::wasm_chips::budget::BUDGET_CHIP_HOST
         .module()

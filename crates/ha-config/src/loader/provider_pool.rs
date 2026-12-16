@@ -11,6 +11,7 @@ use super::SUBAGENT_ROLE_KEYS;
 const BUILTIN_RCC_SEED_TABLE: &[(&str, &str, &str)] = &[
     ("rcc-anthropic", "RCC Anthropic", "anthropic"),
     ("rcc-responses", "RCC Responses", "responses"),
+    ("rcc-openai-chat", "RCC OpenAI Chat", "openai-chat"),
 ];
 
 // @table:protocols object=BuiltinAgySeed module=provider_pool protocol=agy_provider dir=seed
@@ -135,12 +136,9 @@ pub(super) fn load_provider_sections(
             );
 
             if kind == "http" {
-                let p_proto = match get_str(sec, "protocol") {
-                    Some("anthropic") => ProviderProtocol::Anthropic,
-                    Some("responses") => ProviderProtocol::Responses,
-                    Some("codex-responses") => ProviderProtocol::CodexResponses,
-                    _ => protocol,
-                };
+                let p_proto = get_str(sec, "protocol")
+                    .and_then(ProviderProtocol::parse_wire)
+                    .unwrap_or(protocol);
                 named_providers.insert(
                     pid.to_string(),
                     ModelEndpointConfig {
@@ -240,12 +238,8 @@ pub(super) fn hydrate_providers(
         {
             default_endpoint.model = dm.to_string();
         }
-        if let Some(ref proto) = entry.protocol {
-            if proto.eq_ignore_ascii_case("anthropic") {
-                default_endpoint.protocol = ProviderProtocol::Anthropic;
-            } else if proto.eq_ignore_ascii_case("responses") {
-                default_endpoint.protocol = ProviderProtocol::Responses;
-            }
+        if let Some(parsed) = entry.protocol.as_deref().and_then(ProviderProtocol::parse_wire) {
+            default_endpoint.protocol = parsed;
         }
         if entry.api_key.is_some() {
             default_endpoint.api_key = entry.api_key.clone();
@@ -266,10 +260,15 @@ pub(super) fn hydrate_providers(
         protocol: ProviderProtocol::Responses,
         ..default_endpoint.clone()
     };
+    let rcc_openai_chat_ep = ModelEndpointConfig {
+        protocol: ProviderProtocol::OpenAiChat,
+        ..default_endpoint.clone()
+    };
     let mut providers = BTreeMap::from([
         ("default".to_string(), default_endpoint.clone()),
         ("rcc-anthropic".to_string(), rcc_anthropic_ep.clone()),
         ("rcc-responses".to_string(), rcc_responses_ep.clone()),
+        ("rcc-openai-chat".to_string(), rcc_openai_chat_ep),
         ("anthropic".to_string(), rcc_anthropic_ep),
         ("rcc".to_string(), rcc_responses_ep),
     ]);

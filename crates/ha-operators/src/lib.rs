@@ -9,6 +9,7 @@ pub mod checkpoint_op;
 pub mod chrome_cdp_op;
 pub mod cluster_op;
 pub mod codec_anthropic;
+pub mod codec_openai_chat;
 pub mod codec_responses;
 pub mod codex_oauth_op;
 pub mod context_op;
@@ -75,6 +76,7 @@ pub mod pure {
 pub mod effects {
     pub use crate::checkpoint_op;
     pub use crate::codec_anthropic;
+    pub use crate::codec_openai_chat;
     pub use crate::codec_responses;
     pub use crate::task_ops;
     pub use crate::tool_ops;
@@ -151,6 +153,15 @@ async fn invoke_model_codec_inner(
             }
             ProviderProtocol::Anthropic => {
                 codec_anthropic::anthropic_codec_op(
+                    client,
+                    req,
+                    first_response,
+                    on_event,
+                )
+                .await
+            }
+            ProviderProtocol::OpenAiChat => {
+                codec_openai_chat::openai_chat_codec_op(
                     client,
                     req,
                     first_response,

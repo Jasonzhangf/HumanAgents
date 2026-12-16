@@ -241,8 +241,8 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         |s, v, _| if let Some(m) = val_as_str(v) { s.model = m.to_string(); },
         |s, ov| if let Some(ref m) = ov.model { s.model = m.clone(); }),
     cfg_row(&[], &["provider"], &["protocol"],
-        |s, v, _| if let Some(p) = val_as_str(v) {
-            s.protocol = if p == "anthropic" { ProviderProtocol::Anthropic } else { ProviderProtocol::Responses };
+        |s, v, _| if let Some(p) = val_as_str(v).and_then(ProviderProtocol::parse_wire) {
+            s.protocol = p;
         }, NO_OV),
     cfg_row(&[], &["provider"], &["timeoutMs"],
         |s, v, _| if let Some(t) = val_as_u64(v).filter(|&t| t > 0) { s.timeout_ms = t; }, NO_OV),

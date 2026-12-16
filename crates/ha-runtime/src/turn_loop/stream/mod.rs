@@ -1174,4 +1174,257 @@ mod tests {
         backup_srv.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn cross_protocol_failover_rebuilds_request_for_backup_protocol() {
+        async fn spawn_capture_server(
+            fail_500: bool,
+            reply_protocol: &'static str,
+            reply_text: &'static str,
+        ) -> (
+            String,
+            Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+            tokio::task::JoinHandle<()>,
+        ) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let captured_ref = Arc::clone(&captured);
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let captured_conn = Arc::clone(&captured_ref);
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        let mut chunk = [0_u8; 8192];
+                        let mut head_end = None;
+                        let mut content_length = 0usize;
+                        loop {
+                            let Ok(n) = socket.read(&mut chunk).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            if head_end.is_none() {
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    head_end = Some(pos);
+                                    let head = String::from_utf8_lossy(&buf[..pos]);
+                                    content_length = head
+                                        .lines()
+                                        .find_map(|line| {
+                                            let (k, v) = line.split_once(':')?;
+                                            k.eq_ignore_ascii_case("content-length")
+                                                .then(|| v.trim().parse::<usize>().ok())
+                                                .flatten()
+                                        })
+                                        .unwrap_or(0);
+                                }
+                            }
+                            if let Some(pos) = head_end {
+                                if buf.len() >= pos + 4 + content_length {
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(pos) = head_end {
+                            let head = String::from_utf8_lossy(&buf[..pos]).into_owned();
+                            let body_slice = &buf[pos + 4..buf.len().min(pos + 4 + content_length)];
+                            let json_body: serde_json::Value =
+                                serde_json::from_slice(body_slice).unwrap_or(serde_json::Value::Null);
+                            captured_conn.lock().unwrap().push((head, json_body));
+                        }
+                        let (status, ct, body) = if fail_500 {
+                            (
+                                "500 Internal Server Error",
+                                "application/json",
+                                r#"{"error":{"message":"primary down"}}"#.to_string(),
+                            )
+                        } else {
+                            let sse = match reply_protocol {
+                                "anthropic" => format!(
+                                    "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\nevent: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":{}}}}}\n\nevent: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\nevent: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":2}}}}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n",
+                                    serde_json::to_string(reply_text).unwrap()
+                                ),
+                                "openai-chat" => format!(
+                                    "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}},\"finish_reason\":null}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}}}\n\ndata: [DONE]\n\n",
+                                    serde_json::to_string(reply_text).unwrap()
+                                ),
+                                _ => {
+                                    let evt = serde_json::json!({
+                                        "type": "response.completed",
+                                        "response": {
+                                            "status": "completed",
+                                            "output": [{
+                                                "type": "message",
+                                                "role": "assistant",
+                                                "content": [{ "type": "output_text", "text": reply_text }]
+                                            }]
+                                        }
+                                    })
+                                    .to_string();
+                                    format!("data: {evt}\n\n")
+                                }
+                            };
+                            ("200 OK", "text/event-stream", sse)
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\ncontent-type: {ct}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    });
+                }
+            });
+            (format!("http://127.0.0.1:{}", addr.port()), captured, handle)
+        }
+
+        let run_pair = |primary_proto: &'static str,
+                        backup_proto: &'static str,
+                        expected_path: &'static str,
+                        expected_auth_hdr: &'static str| async move {
+                    let dir = std::env::temp_dir().join(format!(
+                        "ha-cross-proto-failover-{}",
+                        uuid::Uuid::new_v4().simple()
+                    ));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let (primary_url, primary_caps, primary_srv) =
+                        spawn_capture_server(true, primary_proto, "unused").await;
+                    let (backup_url, backup_caps, backup_srv) =
+                        spawn_capture_server(false, backup_proto, "backup cross-protocol reply").await;
+
+                    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+                        data_root: Some(dir.clone()),
+                        provider: Some("rcc".into()),
+                        ..Default::default()
+                    }));
+                    let rt = KernelRuntime::new(cfg, true);
+                    let ws = rt.create_workspace("cross-proto-ws", &dir.to_string_lossy());
+                    let proj = ws.projects[0].id.clone();
+                    let explicit = ha_types::default_explicit_agent_for_project(&proj);
+                    {
+                        let mut st = rt.write_state();
+                        let mk_entry = |id: &str, proto: &str, url: &str, model: &str| {
+                            ProviderPoolEntry {
+                                id: id.into(),
+                                kind: "http".into(),
+                                label: None,
+                                enabled: true,
+                                protocol: Some(proto.into()),
+                                base_url: Some(url.into()),
+                                api_key: Some(format!("key-{proto}")),
+                                profile: None,
+                                model: Some(model.into()),
+                                models: vec![model.into()],
+                                headers: BTreeMap::new(),
+                                effort: None,
+                                prompt_mode: None,
+                                custom_system_prompt: None,
+                                timeout_ms: Some(5_000),
+                                first_response_timeout_ms: 5_000,
+                            }
+                        };
+                        st.provider_pool.insert(
+                            "p-primary".into(),
+                            mk_entry("p-primary", primary_proto, &primary_url, "m-primary"),
+                        );
+                        st.provider_pool.insert(
+                            "p-backup".into(),
+                            mk_entry("p-backup", backup_proto, &backup_url, "m-backup"),
+                        );
+                        st.default_provider_id = Some("p-primary".into());
+                        st.default_model_id = Some("m-primary".into());
+                        st.subagent_defaults.insert(
+                            "explicit".into(),
+                            ha_config::SubagentDefaultConfig {
+                                provider: Some("p-primary".into()),
+                                model: Some("m-primary".into()),
+                                fallback_provider: Some("p-backup".into()),
+                                fallback_model: Some("m-backup".into()),
+                                failover_strategy: Some("on_failure".into()),
+                                ..Default::default()
+                            },
+                        );
+                    }
+
+                    let created = rt
+                        .create_task(
+                            crate::TaskCreateInput {
+                                title: format!("Cross-proto {primary_proto} -> {backup_proto}"),
+                                directive: "Reply briefly".into(),
+                                project_id: Some(proj),
+                                creator_id: Some("user".into()),
+                                agent_key: Some(explicit.clone()),
+                                initial_owner: Some(explicit.clone()),
+                                ..Default::default()
+                            },
+                            false,
+                            crate::CreateTrustLevel::Internal,
+                        )
+                        .unwrap();
+                    let tid = created.snapshot.task_id.clone();
+                    let snap = rt.get_task(&tid).unwrap().snapshot;
+                    let (_tx, mut abort_rx) = tokio::sync::watch::channel(false);
+                    let ctx = rt
+                        .run_live_turn(&tid, &snap, &explicit, &dir, &mut abort_rx)
+                        .await
+                        .expect("failover turn must succeed");
+                    assert!(
+                        !ctx.messages.is_empty(),
+                        "live turn context must stay populated after failover"
+                    );
+                    assert!(
+                        !primary_caps.lock().unwrap().is_empty(),
+                        "{primary_proto}->{backup_proto}: primary must be attempted first"
+                    );
+                    let backup_reqs = backup_caps.lock().unwrap();
+                    let (raw_head, raw_body) = backup_reqs
+                        .last()
+                        .expect("backup provider must receive rebuilt request");
+                    let head_lower = raw_head.to_ascii_lowercase();
+                    assert!(
+                        raw_head.starts_with(expected_path),
+                        "{primary_proto}->{backup_proto}: expected {expected_path}, got {raw_head}"
+                    );
+                    assert!(
+                        head_lower.contains(&expected_auth_hdr.to_ascii_lowercase()),
+                        "{primary_proto}->{backup_proto}: expected header {expected_auth_hdr}, got {raw_head}"
+                    );
+                    assert_eq!(raw_body["model"], "m-backup");
+                    match backup_proto {
+                        "anthropic" => {
+                            assert!(raw_body["system"].is_array());
+                            assert!(raw_body["messages"].is_array());
+                            assert!(raw_body.get("input").is_none());
+                            assert!(head_lower.contains("anthropic-version: 2023-06-01"));
+                        }
+                        "openai-chat" => {
+                            assert!(raw_body["messages"].is_array());
+                            assert_eq!(raw_body["stream_options"]["include_usage"], true);
+                            assert!(raw_body.get("input").is_none());
+                            assert!(raw_body.get("system").is_none());
+                        }
+                        "responses" => {
+                            assert!(raw_body["input"].is_array());
+                            assert!(raw_body.get("messages").is_none());
+                            assert!(raw_body.get("system").is_none());
+                        }
+                        other => panic!("unexpected backup proto {other}"),
+                    }
+
+                    primary_srv.abort();
+                    backup_srv.abort();
+                    let _ = std::fs::remove_dir_all(&dir);
+        };
+        tokio::join!(
+            run_pair("responses", "anthropic", "POST /v1/messages ", "x-api-key: key-anthropic"),
+            run_pair("anthropic", "openai-chat", "POST /v1/chat/completions ", "authorization: Bearer key-openai-chat"),
+            run_pair("openai-chat", "responses", "POST /v1/responses ", "authorization: Bearer key-responses"),
+        );
+    }
 }

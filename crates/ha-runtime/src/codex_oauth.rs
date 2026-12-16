@@ -631,11 +631,8 @@ impl KernelRuntime {
                 .filter(|s| !s.is_empty())
                 .or_else(|| stored_entry.as_ref().and_then(|e| e.protocol.as_deref()))
                 .unwrap_or("responses");
-            let protocol = match proto_str {
-                "anthropic" => ProviderProtocol::Anthropic,
-                "codex-responses" => ProviderProtocol::CodexResponses,
-                _ => ProviderProtocol::Responses,
-            };
+            let protocol = ProviderProtocol::parse_wire(proto_str)
+                .unwrap_or(ProviderProtocol::Responses);
             let base_url = req
                 .base_url
                 .as_deref()

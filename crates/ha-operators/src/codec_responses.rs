@@ -225,7 +225,6 @@ pub(crate) async fn invoke(
         }
     } else {
         let mut lines: Vec<String> = Vec::new();
-        let mut text_chunks: Vec<String> = Vec::new();
         let mut emitted_first_token = false;
         let read_res = crate::read_sse(
             resp,
@@ -233,19 +232,6 @@ pub(crate) async fn invoke(
             &first_response,
             |raw| {
                 let mut out = Vec::new();
-                if let Ok(event) = serde_json::from_str::<Value>(raw) {
-                    if event.get("type").and_then(Value::as_str)
-                        == Some("response.output_text.delta")
-                    {
-                        if let Some(delta) = event
-                            .get("delta")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                        {
-                            text_chunks.push(delta.to_string());
-                        }
-                    }
-                }
                 if raw_responses_event_is_heartbeat(raw) {
                     first_response.heartbeat();
                 } else if raw_responses_event_is_first_response(raw) {
@@ -271,12 +257,7 @@ pub(crate) async fn invoke(
                 dur,
                 Some(dur),
             )?;
-            Ok(
-                crate::wasm_chips::sse_decode::decoded_to_model_events_with_chunks(
-                    decoded,
-                    &text_chunks,
-                ),
-            )
+            Ok(crate::wasm_chips::sse_decode::decoded_to_model_events(decoded))
         })
     };
 
@@ -504,10 +485,12 @@ mod tool_name_codec_tests {
                 ProviderProtocol::Responses,
                 &SseDecodeRequest {
                     model: "gpt-test".into(),
-                    sse_data_lines: sse_for("du", "board__read"),
+                    sse_data_lines: Some(sse_for("du", "board__read")),
+                    json_response: None,
                     wire_to_internal_tools: Default::default(),
                     duration_ms: 10,
                     first_token_ms: Some(10),
+                    preserve_chunk_boundaries: None,
                 },
             )
             .unwrap();

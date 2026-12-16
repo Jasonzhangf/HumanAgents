@@ -1,4 +1,4 @@
-//! Typed HumanAgent bridge over `inference-wire-encode-chip@0.1.0` (`appsdk-chip-wasm/v1`).
+//! Typed HumanAgent bridge over `inference-wire-encode-chip@0.2.0` (`appsdk-chip-wasm/v1`).
 
 use super::hygiene::sanitize_pairing_cow;
 use super::runtime::{SealedChipHost, WasmChipError};
@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub const WIRE_ENCODE_CHIP_ID: &str = "inference-wire-encode-chip";
-pub const WIRE_ENCODE_CHIP_VERSION: &str = "0.1.0";
+pub const WIRE_ENCODE_CHIP_VERSION: &str = "0.2.0";
 
 pub static WIRE_ENCODE_CHIP_HOST: SealedChipHost =
     SealedChipHost::new(WIRE_ENCODE_CHIP_ID, WIRE_ENCODE_CHIP_VERSION);
@@ -21,6 +21,8 @@ pub enum WireProtocol {
     Anthropic,
     Responses,
     CodexResponses,
+    #[serde(rename = "openai-chat")]
+    OpenAiChat,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -226,14 +228,31 @@ pub fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTabl
             session_header_names: Vec::new(),
             sticky_turn_state_header: None,
             system_split_markers: vec![
-                "\n## 工作区规则".to_string(),
-                "\n## Workspace".to_string(),
+                "\n## Project AGENTS.md".to_string(),
+                "\n## Workspace Skills".to_string(),
             ],
             volatile_prefix_markers: vec![
+                "<latest-user-decisions".to_string(),
+                "<manager-scope-diagnosis".to_string(),
+                "<unread-inbox".to_string(),
+                "<runtime-inputs".to_string(),
+                "<task-inputs".to_string(),
+                "<runtime-executor-notice".to_string(),
+                "<runtime-provider-notice".to_string(),
+                "<manager-delivery-rejection".to_string(),
+                "<checkpoint-resume".to_string(),
+                "<intake-context-reference".to_string(),
                 "<historical-checkpoints-reference>".to_string(),
                 "<current-checkpoint-handoff".to_string(),
             ],
-            ephemeral_tail_markers: vec!["[Turn ".to_string()],
+            ephemeral_tail_markers: vec![
+                crate::fsm::turn_fsm_op::EMPTY_RESPONSE_NUDGE_TEXT.to_string(),
+                crate::fsm::turn_fsm_op::EXPLICIT_EXIT_NUDGE_TEXT.to_string(),
+                crate::fsm::turn_fsm_op::NON_EXPLICIT_EXIT_NUDGE_TEXT.to_string(),
+                "<checkpoint-resume".to_string(),
+                "已连续失败 ".to_string(),
+                "[Turn ".to_string(),
+            ],
             anthropic_thinking_budgets: ha_anthropic_thinking_budgets(),
             anthropic_thinking_model_patterns: vec![ModelPatternRule {
                 contains_any: vec!["claude".to_string()],
@@ -287,6 +306,24 @@ pub fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTabl
             responses_reasoning_model_patterns: Vec::new(),
             encode_wire_tool_names: true,
         },
+        ProviderProtocol::OpenAiChat => WireEncodePolicyTable {
+            protocol: WireProtocol::OpenAiChat,
+            default_base_url: "https://api.openai.com".to_string(),
+            default_instructions: String::new(),
+            default_max_tokens: 4096,
+            anthropic_version: "2023-06-01".to_string(),
+            static_headers: Vec::new(),
+            session_header_names: vec!["session-id".to_string(), "x-session-id".to_string()],
+            sticky_turn_state_header: None,
+            system_split_markers: Vec::new(),
+            volatile_prefix_markers: Vec::new(),
+            ephemeral_tail_markers: Vec::new(),
+            anthropic_thinking_budgets: Vec::new(),
+            anthropic_thinking_model_patterns: Vec::new(),
+            responses_reasoning_rules: ha_responses_reasoning_rules(),
+            responses_reasoning_model_patterns: ha_responses_model_patterns(),
+            encode_wire_tool_names: true,
+        },
     }
 }
 
@@ -294,10 +331,12 @@ fn cached_policy_bytes(protocol: ProviderProtocol) -> &'static [u8] {
     static ANTHROPIC: OnceLock<Vec<u8>> = OnceLock::new();
     static RESPONSES: OnceLock<Vec<u8>> = OnceLock::new();
     static CODEX: OnceLock<Vec<u8>> = OnceLock::new();
+    static OPENAI_CHAT: OnceLock<Vec<u8>> = OnceLock::new();
     let cell = match protocol {
         ProviderProtocol::Anthropic => &ANTHROPIC,
         ProviderProtocol::Responses => &RESPONSES,
         ProviderProtocol::CodexResponses => &CODEX,
+        ProviderProtocol::OpenAiChat => &OPENAI_CHAT,
     };
     cell.get_or_init(|| {
         serde_json::to_vec(&ha_wire_encode_policy(protocol))
@@ -394,7 +433,7 @@ fn to_wire_message_ref(msg: &ModelMessage) -> WireMessageRef<'_> {
     }
 }
 
-/// Encodes an outbound `ModelRequest` via `inference-wire-encode-chip@0.1.0`,
+/// Encodes an outbound `ModelRequest` via `inference-wire-encode-chip@0.2.0`,
 /// first enforcing 1:1 tool-call pairing via `inference-hygiene-chip@0.1.0`.
 /// Keeps provider API credentials strictly on the host side outside WASM linear memory.
 pub fn encode_wire_request_wasm(
@@ -405,10 +444,12 @@ pub fn encode_wire_request_wasm(
     let msgs_cow = sanitize_pairing_cow(&req.messages)?;
 
     let mut extra_headers = req.endpoint.extra_headers.clone();
-    if req.endpoint.protocol == ProviderProtocol::Responses
-        && !extra_headers
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case("x-routecodex-session-id"))
+    if matches!(
+        req.endpoint.protocol,
+        ProviderProtocol::Responses | ProviderProtocol::OpenAiChat
+    ) && !extra_headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("x-routecodex-session-id"))
     {
         if let Some(rc_sid) = req.cache_key.as_deref().or(req.session_id.as_deref()) {
             extra_headers.insert("x-routecodex-session-id".to_string(), rc_sid.to_string());
@@ -461,7 +502,9 @@ pub fn encode_wire_request_wasm(
                     env.headers.push(("x-api-key".to_string(), key.to_string()));
                 }
             }
-            ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
+            ProviderProtocol::Responses
+            | ProviderProtocol::CodexResponses
+            | ProviderProtocol::OpenAiChat => {
                 if !env
                     .headers
                     .iter()
@@ -475,4 +518,166 @@ pub fn encode_wire_request_wasm(
     }
 
     Ok(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_types::{ModelEndpointConfig, ToolCall, ToolDefinition};
+
+    fn test_endpoint(
+        protocol: ProviderProtocol,
+        base_url: &str,
+        model: &str,
+        api_key: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> ModelEndpointConfig {
+        ModelEndpointConfig {
+            protocol,
+            base_url: base_url.to_string(),
+            api_key: api_key.map(str::to_string),
+            model: model.to_string(),
+            timeout_ms: Some(10_000),
+            first_response_timeout_ms: 10_000,
+            extra_headers: BTreeMap::new(),
+            reasoning_effort: reasoning_effort.map(str::to_string),
+        }
+    }
+
+    fn test_msg(
+        role: MessageRole,
+        content: &str,
+        tool_calls: Vec<ToolCall>,
+        tool_call_id: Option<&str>,
+    ) -> ModelMessage {
+        ModelMessage {
+            role,
+            content: content.to_string(),
+            images: Vec::new(),
+            tool_calls,
+            tool_call_id: tool_call_id.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn anthropic_system_split_and_volatile_ephemeral_markers_place_cache_breakpoints() {
+        let req = ModelRequest {
+            endpoint: test_endpoint(
+                ProviderProtocol::Anthropic,
+                "http://127.0.0.1:4444",
+                "claude-sonnet-4",
+                Some("secret-ant-key"),
+                None,
+            ),
+            messages: vec![
+                test_msg(
+                    MessageRole::System,
+                    "Frozen Role Prompt\n\n## Project AGENTS.md\nProject Rules\n\n## Workspace Skills\n- test: desc",
+                    Vec::new(),
+                    None,
+                ),
+                test_msg(MessageRole::User, "Initial Goal", Vec::new(), None),
+                test_msg(MessageRole::Assistant, "Step 1", Vec::new(), None),
+                test_msg(
+                    MessageRole::User,
+                    "<latest-user-decisions count=\"1\">\nfollow up\n</latest-user-decisions>",
+                    Vec::new(),
+                    None,
+                ),
+                test_msg(MessageRole::Assistant, "Step 2", Vec::new(), None),
+                test_msg(
+                    MessageRole::User,
+                    crate::fsm::turn_fsm_op::EMPTY_RESPONSE_NUDGE_TEXT,
+                    Vec::new(),
+                    None,
+                ),
+            ],
+            tools: vec![ToolDefinition {
+                name: "shell.exec".to_string(),
+                description: "Run shell".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            }],
+            stream: true,
+            cache_key: Some("session-ant-1".to_string()),
+            session_id: Some("session-ant-1".to_string()),
+        };
+        let env = encode_wire_request_wasm(&req, None, None).expect("anthropic encode");
+        assert_eq!(env.protocol, WireProtocol::Anthropic);
+        assert_eq!(env.system_block_count, 2);
+        assert!(env.breakpoint_count >= 3);
+        let body: Value = serde_json::from_str(env.body.get()).expect("json body");
+        let sys = body["system"].as_array().expect("system blocks");
+        assert_eq!(sys.len(), 2);
+        assert_eq!(sys[0]["text"], "Frozen Role Prompt");
+        assert!(sys[1]["text"].as_str().unwrap().starts_with("## Project AGENTS.md"));
+        assert_eq!(sys[0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(sys[1]["cache_control"]["type"], "ephemeral");
+        // BP3 stops before `<latest-user-decisions`, so user "Initial Goal" gets cache_control,
+        // and BP4 skips trailing `EMPTY_RESPONSE_NUDGE_TEXT`, landing on "Step 2".
+        let msgs = body["messages"].as_array().expect("messages");
+        assert!(msgs[0]["content"][0].get("cache_control").is_some());
+        assert!(msgs[3]["content"][0].get("cache_control").is_some());
+        assert!(msgs[4]["content"][0].get("cache_control").is_none());
+        assert!(env
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("x-api-key") && v == "secret-ant-key"));
+    }
+
+    #[test]
+    fn openai_chat_encodes_url_headers_stream_options_tools_and_null_assistant_content() {
+        let mut args = BTreeMap::new();
+        args.insert("cmd".to_string(), Value::String("pwd".to_string()));
+        let req = ModelRequest {
+            endpoint: test_endpoint(
+                ProviderProtocol::OpenAiChat,
+                "http://127.0.0.1:4444/v1",
+                "gpt-5.4",
+                Some("chat-key"),
+                Some("medium"),
+            ),
+            messages: vec![
+                test_msg(MessageRole::System, "System prompt", Vec::new(), None),
+                test_msg(MessageRole::User, "Check pwd", Vec::new(), None),
+                test_msg(
+                    MessageRole::Assistant,
+                    "",
+                    vec![ToolCall {
+                        call_id: "call_1".to_string(),
+                        name: "shell.exec".to_string(),
+                        arguments: args,
+                    }],
+                    None,
+                ),
+                test_msg(MessageRole::Tool, "/tmp", Vec::new(), Some("call_1")),
+            ],
+            tools: vec![ToolDefinition {
+                name: "shell.exec".to_string(),
+                description: "Run shell".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            }],
+            stream: true,
+            cache_key: Some("cache-chat-1".to_string()),
+            session_id: Some("sess-chat-1".to_string()),
+        };
+        let env = encode_wire_request_wasm(&req, None, None).expect("openai-chat encode");
+        assert_eq!(env.protocol, WireProtocol::OpenAiChat);
+        assert_eq!(env.url, "http://127.0.0.1:4444/v1/chat/completions");
+        assert!(env.headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("authorization") && v == "Bearer chat-key"
+        }));
+        assert!(env.headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("x-routecodex-session-id") && v == "cache-chat-1"
+        }));
+        let body: Value = serde_json::from_str(env.body.get()).expect("json body");
+        assert_eq!(body["model"], "gpt-5.4");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert_eq!(body["reasoning_effort"], "medium");
+        let msgs = body["messages"].as_array().expect("messages");
+        assert_eq!(msgs[2]["content"], Value::Null);
+        assert_eq!(msgs[2]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(msgs[3]["role"], "tool");
+        assert_eq!(msgs[3]["tool_call_id"], "call_1");
+    }
 }

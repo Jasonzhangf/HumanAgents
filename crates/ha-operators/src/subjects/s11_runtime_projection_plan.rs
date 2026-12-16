@@ -633,10 +633,10 @@ pub fn project_enabled_provider_pool_json(
     let def_id = default_provider_id
         .map(|id| canonical_provider_id(id).to_string())
         .filter(|id| provider_pool.get(id).map(|e| e.enabled).unwrap_or(false))
-        .unwrap_or_else(|| {
-            if default_protocol == ProviderProtocol::Anthropic {
-                "rcc-anthropic".to_string()
-            } else {
+        .unwrap_or_else(|| match default_protocol {
+            ProviderProtocol::Anthropic => "rcc-anthropic".to_string(),
+            ProviderProtocol::OpenAiChat => "rcc-openai-chat".to_string(),
+            ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
                 "rcc-responses".to_string()
             }
         });

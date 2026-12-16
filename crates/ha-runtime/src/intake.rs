@@ -1614,80 +1614,77 @@ impl KernelRuntime {
             use ha_operators::fsm::{
                 classify_turn_error_kind, TurnErrorDecision as Decision, TurnOp, TurnStepCounters,
             };
-            let budget = Budget::new(self.config.context_window_tokens, &live_endpoint, &[]);
-            let cost = budget.tokens(&intake_messages);
-            if budget.decide(Stage::Auxiliary, cost) == Action::Reject {
-                Err(RetryError {
-                    code: "context.budget".into(),
-                    message: format!(
-                        "intake 预计输入 {cost} tokens，超过可用预算 {}",
-                        budget.limit
-                    ),
-                    retryable: false,
-                })
-            } else {
-                let mut turn = TurnStepCounters::default();
-                let mut timeout_streak = 0usize;
-                let _owned_abort_tx;
-                let mut owned_abort_rx;
-                let intake_abort_rx = match guard {
-                    Some(g) => {
-                        _owned_abort_tx = None;
-                        owned_abort_rx = g.abort_rx();
-                        &mut owned_abort_rx
-                    }
-                    None => {
-                        let (tx, rx) = tokio::sync::watch::channel(false);
-                        _owned_abort_tx = Some(tx);
-                        owned_abort_rx = rx;
-                        &mut owned_abort_rx
-                    }
+            let mut turn = TurnStepCounters::default();
+            let mut timeout_streak = 0usize;
+            let _owned_abort_tx;
+            let mut owned_abort_rx;
+            let intake_abort_rx = match guard {
+                Some(g) => {
+                    _owned_abort_tx = None;
+                    owned_abort_rx = g.abort_rx();
+                    &mut owned_abort_rx
+                }
+                None => {
+                    let (tx, rx) = tokio::sync::watch::channel(false);
+                    _owned_abort_tx = Some(tx);
+                    owned_abort_rx = rx;
+                    &mut owned_abort_rx
+                }
+            };
+            loop {
+                if *intake_abort_rx.borrow() {
+                    break Err(RetryError {
+                        code: "task.aborted".into(),
+                        message: "用户已停止接入处理".into(),
+                        retryable: false,
+                    });
+                }
+                // Re-evaluate context budget against the active (possibly failover) endpoint.
+                let budget = Budget::new(self.config.context_window_tokens, &live_endpoint, &[]);
+                let cost = budget.tokens(&intake_messages);
+                if budget.decide(Stage::Auxiliary, cost) == Action::Reject {
+                    break Err(RetryError {
+                        code: "context.budget".into(),
+                        message: format!(
+                            "intake 预计输入 {cost} tokens，超过可用预算 {}",
+                            budget.limit
+                        ),
+                        retryable: false,
+                    });
+                }
+                if let Err(reason) = turn.transition(TurnOp::CallModel) {
+                    break Err(RetryError {
+                        code: "intake.fsm".into(),
+                        message: reason,
+                        retryable: false,
+                    });
+                }
+                let mut attempt_endpoint = live_endpoint.clone();
+                attempt_endpoint.first_response_timeout_ms =
+                    effective_intake_first_response_timeout_ms(
+                        live_endpoint.first_response_timeout_ms,
+                        timeout_streak,
+                    );
+                let req = ModelRequest {
+                    endpoint: attempt_endpoint,
+                    messages: intake_messages.clone(),
+                    tools: Vec::new(),
+                    stream: true,
+                    cache_key: intake_cache_key.clone(),
+                    session_id: intake_session_id.clone(),
                 };
-                loop {
-                    if *intake_abort_rx.borrow() {
-                        break Err(RetryError {
-                            code: "task.aborted".into(),
-                            message: "用户已停止接入处理".into(),
-                            retryable: false,
-                        });
-                    }
-                    if let Err(reason) = turn.transition(TurnOp::CallModel) {
-                        break Err(RetryError {
-                            code: "intake.fsm".into(),
-                            message: reason,
-                            retryable: false,
-                        });
-                    }
-                    let mut attempt_endpoint = live_endpoint.clone();
-                    attempt_endpoint.first_response_timeout_ms =
-                        effective_intake_first_response_timeout_ms(
-                            live_endpoint.first_response_timeout_ms,
-                            timeout_streak,
-                        );
-                    let req = ModelRequest {
-                        endpoint: attempt_endpoint,
-                        messages: intake_messages.clone(),
-                        tools: Vec::new(),
-                        stream: true,
-                        cache_key: intake_cache_key.clone(),
-                        session_id: intake_session_id.clone(),
-                    };
-                    let Some(congestion_permit) = self
-                        .acquire_provider_congestion_permit(
-                            &live_provider_id,
-                            agent_key,
-                            intake_abort_rx,
-                        )
-                        .await
-                    else {
-                        let _ = turn.transition(TurnOp::Abort);
-                        break Err(RetryError {
-                            code: "task.aborted".into(),
-                            message: "用户已停止接入处理".into(),
-                            retryable: false,
-                        });
-                    };
-                    let t0 = std::time::Instant::now();
+                let Some(congestion_permit) = self
+                    .acquire_provider_congestion_permit(&live_provider_id, agent_key, intake_abort_rx)
+                    .await
+                else {
+                    let _ = turn.transition(TurnOp::Abort);
+                    break Err(RetryError {
+                        code: "task.aborted".into(),
+                        message: "用户已停止接入处理".into(),
+                        retryable: false,
+                    });
+                };
+                let t0 = std::time::Instant::now();
                     let call_res = self
                         .invoke_model_single_turn_cancellable(
                             &req,
@@ -1849,7 +1846,6 @@ impl KernelRuntime {
                         }
                     }
                 }
-            }
         };
         let (raw_text, usage) = match intake_res {
             Ok(pair) => pair,

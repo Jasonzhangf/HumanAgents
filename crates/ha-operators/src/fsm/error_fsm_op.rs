@@ -172,6 +172,8 @@ pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
     const CODES: &[(&str, ErrorKind)] = &[
         ("task.aborted", Aborted),
         ("provider.stream_error", StreamDecode),
+        ("provider.error", StreamDecode),
+        ("provider.incomplete", StreamDecode),
         ("provider.parse", StreamDecode),
         ("provider.stream_idle_timeout", StreamIdleTimeout),
         ("provider.header_timeout", HeaderTimeout),
