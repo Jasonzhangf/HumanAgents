@@ -540,11 +540,17 @@ fn op_patrol_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
             .get_patrol_job(&id)
             .map(|j| j.project_id)
             .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
-        let runner_agent_key = ha_runtime::patrol_jobs::resolve_patrol_runner_from_args(
-            &existing_pid,
-            opt_str(&body, "runnerAgentKey"),
-            body.get("independentPatrolAgent").and_then(Value::as_bool),
-        );
+        let runner_agent_key = if body.get("runnerAgentKey").is_some()
+            || body.get("independentPatrolAgent").is_some()
+        {
+            ha_runtime::patrol_jobs::resolve_patrol_runner_from_args(
+                &existing_pid,
+                opt_str(&body, "runnerAgentKey"),
+                body.get("independentPatrolAgent").and_then(Value::as_bool),
+            )
+        } else {
+            None
+        };
         st.runtime
             .update_patrol_job(
                 &id,
@@ -558,6 +564,9 @@ fn op_patrol_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                     enabled: body.get("enabled").and_then(Value::as_bool),
                     check_state: body.get("checkState").and_then(|v| serde_json::from_value(v.clone()).ok()),
                     action_items: body.get("actionItems").and_then(|v| serde_json::from_value(v.clone()).ok()),
+                    changed: body.get("changed").and_then(Value::as_bool),
+                    delta_summary: opt_str(&body, "deltaSummary").map(String::from),
+                    playbook_content: opt_str(&body, "playbookContent").map(String::from),
                 },
             )
             .map(|job| json!({ "ok": true, "job": job }))

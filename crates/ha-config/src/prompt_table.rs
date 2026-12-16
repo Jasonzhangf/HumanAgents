@@ -197,7 +197,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_patrol",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_patrol.md",
-        summary: "巡检哨兵零 Token 脚本监控与分级灭火",
+        summary: "增量巡检哨兵、4处固定自更新与软规则升级闭环",
     },
     PromptItemDef {
         id: "role_auditor",
@@ -251,7 +251,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_ceo",
         ],
-        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "internal-tools", "qqbot-channel"],
+        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "patrol-sentinel-scripts", "internal-tools", "qqbot-channel"],
     },
     PromptRoleSpec {
         role_id: "explicit",
@@ -271,7 +271,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_explicit",
         ],
-        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "internal-tools", "qqbot-channel"],
+        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "patrol-sentinel-scripts", "internal-tools", "qqbot-channel"],
     },
     PromptRoleSpec {
         role_id: "implicit",
@@ -327,7 +327,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_patrol",
         ],
-        routed_skills: &["internal-tools", "qqbot-channel"],
+        routed_skills: &["patrol-sentinel-scripts", "internal-tools", "qqbot-channel"],
     },
     PromptRoleSpec {
         role_id: "auditor",

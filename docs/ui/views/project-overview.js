@@ -91,8 +91,110 @@ export const OVERVIEW_SECTION_TAB_TABLE = Object.freeze([
   Object.freeze({ id: 'human', label: '需你裁决' }),
   Object.freeze({ id: 'internal', label: '内部观察' }),
   Object.freeze({ id: 'running', label: '运行中' }),
+  Object.freeze({ id: 'patrol', label: '巡检' }),
   Object.freeze({ id: 'completed', label: '近期完成' }),
 ]);
+
+// @table:ui object=OverviewPatrolTone kind=overview_patrol_tones module=project_overview
+export const PATROL_TONE_BADGE_TABLE = Object.freeze({
+  live: 'pc-biz-executing',
+  danger: 'pc-biz-failed',
+  warn: 'pc-biz-waiting',
+  ok: 'pc-biz-completed',
+  muted: 'pc-biz-idle',
+});
+
+function renderPatrolCardHtml(p, { isGlobalCeoScope = false } = {}) {
+  const toneCls = PATROL_TONE_BADGE_TABLE[String(p.tone || '').trim()] || 'pc-biz-idle';
+  const isLive = Boolean(p.isLiveRunning);
+  const pulseHtml = isLive ? '<span class="pulse-dot"></span>' : '';
+  const stateLabel = p.runtimeLabel || (p.enabled ? '空闲待下次' : '已暂停');
+  const enabledLabel = p.enabled ? '调度已启用' : '调度已暂停';
+  const scheduleLabel = p.scheduleHuman || '周期未知';
+  const nextRunText = p.nextRunAt ? formatTimelineTime(p.nextRunAt) : '未排程';
+  const lastCheckText = p.lastRunAt ? formatTimelineTime(p.lastRunAt) : '尚未执行';
+  const lastChangeText = p.lastChangedAt ? formatTimelineTime(p.lastChangedAt) : '暂无变更';
+  const deltaSummary = p.lastDelta || p.checkState?.lastDelta || p.lastSummary || '等待首次基线核查';
+  const focusText = p.checkState?.nextCheckFocus || '';
+  const openActions = Array.isArray(p.actionItems)
+    ? p.actionItems.filter((a) => String(a?.status || '').toLowerCase() !== 'verified_closed')
+    : [];
+  const deltaLog = Array.isArray(p.deltaLog) ? p.deltaLog.slice(-6).reverse() : [];
+  const projectLabel = p.projectName || p.projectId || '全局';
+  const deliverTarget = formatOwnerLabel(p.deliverToAgentKey || '');
+  const showEnterProject = Boolean(isGlobalCeoScope && p.projectId && p.projectId !== 'global');
+
+  const actionPreviewHtml = openActions.length > 0
+    ? `<div class="pc-guidance-box" style="margin-top:4px;">
+        <div class="pc-guidance-row"><span class="pc-guidance-key">行动项 (${openActions.length})</span><span>${esc(openActions[0].issueFound || '')}${openActions[0].remediationPlan ? ` → ${esc(openActions[0].remediationPlan)}` : ''}</span></div>
+        ${openActions.length > 1 ? `<div class="pc-guidance-row"><span class="pc-guidance-key">其余待跟进</span><span>另有 ${openActions.length - 1} 项未闭环</span></div>` : ''}
+      </div>`
+    : '';
+
+  const deltaRowsHtml = deltaLog.length === 0
+    ? '<div class="muted" style="font-size:11.5px;">暂无增量检查轨迹。</div>'
+    : deltaLog.map((d) => {
+        const badge = d.changed ? '<span class="pc-status-badge pc-biz-waiting">有变更</span>' : '<span class="pc-status-badge pc-biz-idle">无变化</span>';
+        const memTag = d.memoryWritten ? '<span class="pc-scope-chip">已落记忆</span>' : '';
+        return `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);font-size:11.5px;">
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">${badge}${memTag}<span>${esc(d.deltaSummary || d.outcome || '')}</span></span>
+          <span class="timeline-time-pill" style="flex-shrink:0;">${esc(formatTimelineTime(d.checkedAt))}</span>
+        </div>`;
+      }).join('');
+
+  return `
+    <article class="pc-item-card${isLive ? ' is-live-running' : ''}" data-pc-patrol-card="${esc(p.id || '')}">
+      <div class="pc-item-row">
+        <span class="pc-item-title${isLive ? ' pc-item-title-live' : ''}" title="${esc(p.title || '')}">${pulseHtml}<span>${esc(p.title || p.id || '巡检任务')}</span></span>
+        <span class="pc-item-meta">
+          <span class="pc-status-badge ${esc(toneCls)}">${esc(stateLabel)}</span>
+          <span class="pc-scope-chip">${esc(enabledLabel)}</span>
+        </span>
+      </div>
+      <div class="pc-item-meta">
+        ${isGlobalCeoScope ? `<span class="pc-source-pill">${esc(projectLabel)}</span>` : ''}
+        <span>周期 ${esc(scheduleLabel)}</span>
+        <span>·</span>
+        <span>下次 ${esc(nextRunText)}</span>
+        ${deliverTarget ? `<span>·</span><span>升级 → ${esc(deliverTarget)}</span>` : ''}
+      </div>
+      <div class="pc-item-meta">
+        <span>上次检查 ${esc(lastCheckText)}</span>
+        <span>·</span>
+        <span>上次变更 ${esc(lastChangeText)}</span>
+        <span>·</span>
+        <span>累计 ${Number(p.runCount || 0)} 次</span>
+      </div>
+      <div class="pc-item-summary card-clamp-2" title="${esc(deltaSummary)}">增量：${esc(deltaSummary)}</div>
+      ${focusText ? `<div class="muted" style="font-size:11.5px;">下次关注：${esc(focusText)}</div>` : ''}
+      ${actionPreviewHtml}
+      <div class="pc-urgent-actions">
+        <button type="button" class="subtle-btn pc-touch-btn" data-pc-patrol-trigger="${esc(p.id || '')}">立即巡检</button>
+        <button type="button" class="subtle-btn pc-touch-btn" data-pc-patrol-toggle="${esc(p.id || '')}" data-patrol-enabled="${p.enabled ? '1' : '0'}">${p.enabled ? '暂停' : '启用'}</button>
+        <button type="button" class="subtle-btn pc-touch-btn" data-pc-patrol-drawer-toggle="${esc(p.id || '')}">规则与增量 ▾</button>
+        ${p.lastTaskId ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-patrol-session="${esc(p.lastTaskId)}" data-agent-key="${esc(p.runnerAgentKey || p.deliverToAgentKey || '')}">最近执行 →</button>` : ''}
+        ${showEnterProject ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-open-project="${esc(p.projectId)}">进入项目 →</button>` : ''}
+      </div>
+      <div class="pc-patrol-drawer hidden" data-pc-patrol-drawer="${esc(p.id || '')}" style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);">
+        <div style="margin-bottom:8px;">
+          <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">最近增量日志（仅变更落记忆）</div>
+          ${deltaRowsHtml}
+        </div>
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+            <span style="font-size:11.5px;color:var(--muted);">软性处置规则与巡检技巧（Playbook，支持巡检自更新与人工微调）</span>
+            ${p.playbookPath ? `<code style="font-size:10.5px;">${esc(String(p.playbookPath).split('/').slice(-2).join('/'))}</code>` : ''}
+          </div>
+          <textarea class="ws-modal-input" rows="6" data-pc-patrol-playbook-input="${esc(p.id || '')}" style="font-size:11.5px;width:100%;box-sizing:border-box;">${esc(p.playbookContent || '')}</textarea>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;">
+            <span class="muted" data-pc-patrol-playbook-msg="${esc(p.id || '')}" style="font-size:11px;"></span>
+            <button type="button" class="send-btn pc-touch-btn" data-pc-patrol-playbook-save="${esc(p.id || '')}">保存软规则</button>
+          </div>
+        </div>
+      </div>
+    </article>
+  `;
+}
 
 function resolveRoleLabel(role, owner) {
   const key = String(role || '').trim().toLowerCase();
@@ -281,6 +383,8 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   const historicalGoalsTotal = Number(overview.historicalGoalsTotal ?? historicalGoals.length);
   const historicalGoalsHasMore = Boolean(overview.historicalGoalsHasMore);
   const needsAttention = Array.isArray(overview.needsAttention) ? overview.needsAttention : [];
+  const patrols = Array.isArray(overview.patrols) ? overview.patrols : [];
+  const patrolAlertCount = patrols.filter((p) => p.tone === 'danger' || p.tone === 'warn' || p.isLiveRunning).length;
   const recentDeliverables = Array.isArray(tiered?.completed)
     ? tiered.completed
     : (Array.isArray(overview.recentDeliverables) ? overview.recentDeliverables : []);
@@ -356,6 +460,10 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       <button type="button" role="tab" class="pc-summary-chip${Number(summaryCounts.running || 0) > 0 ? ' is-running' : ''}${activeOverviewTab === 'running' ? ' is-active' : ''}" data-pc-overview-tab="running" aria-selected="${activeOverviewTab === 'running' ? 'true' : 'false'}">
         <span class="pc-summary-label">运行中</span>
         <strong class="pc-summary-val">${esc(summaryCounts.running || 0)}</strong>
+      </button>
+      <button type="button" role="tab" class="pc-summary-chip${patrolAlertCount > 0 ? ' is-urgent' : ''}${activeOverviewTab === 'patrol' ? ' is-active' : ''}" data-pc-overview-tab="patrol" aria-selected="${activeOverviewTab === 'patrol' ? 'true' : 'false'}">
+        <span class="pc-summary-label">巡检</span>
+        <strong class="pc-summary-val">${esc(patrols.length)}</strong>
       </button>
       <button type="button" role="tab" class="pc-summary-chip${activeOverviewTab === 'completed' ? ' is-active' : ''}" data-pc-overview-tab="completed" aria-selected="${activeOverviewTab === 'completed' ? 'true' : 'false'}">
         <span class="pc-summary-label">近期完成</span>
@@ -473,8 +581,35 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   const showHumanSection = activeOverviewTab === 'all' || activeOverviewTab === 'human';
   const showInternalSection = activeOverviewTab === 'all' || activeOverviewTab === 'internal';
   const showRunningSection = activeOverviewTab === 'all' || activeOverviewTab === 'running';
+  const showPatrolSection = activeOverviewTab === 'all' || activeOverviewTab === 'patrol';
   const showCompletedSection = activeOverviewTab === 'all' || activeOverviewTab === 'completed';
   const urgentHtml = (showHumanSection ? humanUrgentHtml : '') + (showInternalSection ? internalUrgentHtml : '');
+
+  const highlightedPatrols = isGlobalCeoScope ? patrols.filter((p) => p.highlightInGlobal) : patrols;
+  const calmPatrols = isGlobalCeoScope ? patrols.filter((p) => !p.highlightInGlobal) : [];
+  const patrolHtml = `
+    <section class="pc-section pc-tier-section" id="pc-overview-patrol" data-pc-tier="patrol" data-pc-section="patrol">
+      <div class="pc-section-head">
+        <h4 class="pc-section-title">${isGlobalCeoScope ? '全局巡检总览' : '项目巡检'} <span class="pc-section-count">${patrols.length}</span></h4>
+        <button type="button" class="subtle-btn" data-pc-nav-panel="patrol">新建 / 管理巡检 →</button>
+      </div>
+      ${patrols.length === 0
+        ? '<div class="pc-empty">当前暂无配置的周期巡检任务，可在右侧或「新建 / 管理巡检」按模板创建。</div>'
+        : `
+          ${highlightedPatrols.length > 0
+            ? `<div class="pc-list ha-card-grid">${highlightedPatrols.map((p) => renderPatrolCardHtml(p, { isGlobalCeoScope })).join('')}</div>`
+            : (isGlobalCeoScope ? '<div class="pc-empty">✓ 当前所有跨项目巡检均运行平稳、无新增告警。</div>' : '')}
+          ${calmPatrols.length > 0
+            ? `<details class="pc-deliverable-history" data-fold-key="overview-global-calm-patrols"${highlightedPatrols.length === 0 ? ' open' : ''}>
+                <summary>其余正常巡检任务（${calmPatrols.length} 项）</summary>
+                <div class="pc-list ha-card-grid" style="margin-top:8px;">
+                  ${calmPatrols.map((p) => renderPatrolCardHtml(p, { isGlobalCeoScope })).join('')}
+                </div>
+              </details>`
+            : ''}
+        `}
+    </section>
+  `;
 
   // Tier 2: Running Scope (CEO grouped by project; Single Project shows executing + work goals)
   let runningHtml = '';
@@ -658,6 +793,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       ${summaryStripHtml}
       ${urgentHtml}
       ${showRunningSection ? runningHtml : ''}
+      ${showPatrolSection ? patrolHtml : ''}
       ${showCompletedSection ? deliverablesHtml : ''}
       ${showCompletedSection ? historicalGoalsHtml : ''}
       ${activeOverviewTab === 'all' ? swarmBoardHtml : ''}
@@ -706,10 +842,79 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         containerEl.querySelector('#pc-overview-internal')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else if (target === 'running') {
         containerEl.querySelector('#pc-overview-running')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (target === 'patrol') {
+        containerEl.querySelector('#pc-overview-patrol')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else if (target === 'completed') {
         containerEl.querySelector('#pc-overview-completed')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else if (target) {
         openPanel?.(target);
+      }
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-patrol-trigger]').forEach((btn) => {
+    btn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      const jid = btn.getAttribute('data-pc-patrol-trigger');
+      if (!jid) return;
+      btn.disabled = true;
+      btn.textContent = '触发中…';
+      await apiClient.triggerPatrolJob(jid).catch(() => null);
+      refreshCenter?.();
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-patrol-toggle]').forEach((btn) => {
+    btn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      const jid = btn.getAttribute('data-pc-patrol-toggle');
+      if (!jid) return;
+      const curEnabled = btn.getAttribute('data-patrol-enabled') === '1';
+      btn.disabled = true;
+      await apiClient.updatePatrolJob(jid, { enabled: !curEnabled }).catch(() => null);
+      refreshCenter?.();
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-patrol-drawer-toggle]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const jid = btn.getAttribute('data-pc-patrol-drawer-toggle');
+      const drawer = jid ? containerEl.querySelector(`[data-pc-patrol-drawer="${jid}"]`) : null;
+      if (!drawer) return;
+      drawer.classList.toggle('hidden');
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-patrol-playbook-save]').forEach((btn) => {
+    btn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      const jid = btn.getAttribute('data-pc-patrol-playbook-save');
+      if (!jid) return;
+      const inputEl = containerEl.querySelector(`[data-pc-patrol-playbook-input="${jid}"]`);
+      const msgEl = containerEl.querySelector(`[data-pc-patrol-playbook-msg="${jid}"]`);
+      const playbookContent = String(inputEl?.value || '').trim();
+      if (!playbookContent) return;
+      btn.disabled = true;
+      if (msgEl) msgEl.textContent = '保存中…';
+      try {
+        await apiClient.updatePatrolJob(jid, { playbookContent });
+        if (msgEl) msgEl.textContent = '已保存';
+        refreshCenter?.();
+      } catch (err) {
+        if (msgEl) msgEl.textContent = `保存失败：${err?.message || '未知错误'}`;
+        btn.disabled = false;
+      }
+    });
+  });
+
+  containerEl.querySelectorAll('[data-pc-patrol-session]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const tid = btn.getAttribute('data-pc-patrol-session');
+      const aKey = btn.getAttribute('data-agent-key') || '';
+      if (tid || aKey) {
+        openAgentSession?.(aKey || null, tid || null);
       }
     });
   });

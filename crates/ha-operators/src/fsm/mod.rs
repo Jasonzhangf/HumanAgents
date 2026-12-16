@@ -158,7 +158,10 @@ pub use object_coupling_table::{
     TURN_END_CONSERVATION_TABLE, USER_FACING_TASK_CLOSE_DELIVERY_TABLE,
 };
 pub use patrol_fsm_op::{
-    enabled_patrol_operations, evaluate_patrol_trigger, PatrolOp, PatrolStateView,
+    classify_patrol_overview_card, enabled_patrol_operations, evaluate_patrol_run_finalization,
+    evaluate_patrol_schedule_gate, evaluate_patrol_trigger, PatrolOp, PatrolOverviewCardFacts,
+    PatrolOverviewCardProjection, PatrolRunFinalizationFacts, PatrolRunFinalizationPlan,
+    PatrolRunOutcomeClass, PatrolScheduleGateDecision, PatrolScheduleGateFacts, PatrolStateView,
     PatrolTriggerDecision,
 };
 pub use queue_admission_op::{

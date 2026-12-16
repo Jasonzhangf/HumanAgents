@@ -602,6 +602,27 @@ impl KernelRuntime {
             None
         };
 
+        let patrol_cards = if need_overview && !boot_check {
+            let filter_pid = (!is_global_ceo_scope).then_some(pid);
+            let cards = self.project_patrol_jobs_for_overview(filter_pid);
+            for card in &cards {
+                card.get("id").and_then(Value::as_str).hash(&mut project_hasher);
+                card.get("updatedAt").and_then(Value::as_str).hash(&mut project_hasher);
+                card.get("enabled").and_then(Value::as_bool).hash(&mut project_hasher);
+                card.get("lastStatus").and_then(Value::as_str).hash(&mut project_hasher);
+                card.get("lastRunAt").and_then(Value::as_str).hash(&mut project_hasher);
+                card.get("nextRunAt").and_then(Value::as_str).hash(&mut project_hasher);
+                card.get("lastChangedAt").and_then(Value::as_str).hash(&mut project_hasher);
+                card.get("lastDelta").and_then(Value::as_str).hash(&mut project_hasher);
+                card.get("isLiveRunning").and_then(Value::as_bool).hash(&mut project_hasher);
+                card.get("deltaLog").and_then(Value::as_array).map(|a| a.len()).hash(&mut project_hasher);
+                card.get("actionItems").and_then(Value::as_array).map(|a| a.len()).hash(&mut project_hasher);
+            }
+            cards
+        } else {
+            Vec::new()
+        };
+
         let design_sessions = if need_overview && !boot_check {
             let filter_pid = (!is_global_ceo_scope).then_some(pid);
             let sessions = self.list_design_sessions(filter_pid);
@@ -922,7 +943,10 @@ impl KernelRuntime {
         resp.insert("section".into(), json!(section_key));
         resp.insert("tasksVersion".into(), json!(admitted.tasks_version));
         resp.insert("projectVersion".into(), json!(project_version));
-        if let Some(ov) = overview_val {
+        if let Some(mut ov) = overview_val {
+            if let Some(obj) = ov.as_object_mut() {
+                obj.insert("patrols".into(), json!(patrol_cards));
+            }
             resp.insert("overview".into(), ov);
         }
         if let Some(bd) = board_val {

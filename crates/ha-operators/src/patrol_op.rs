@@ -201,9 +201,48 @@ pub fn format_schedule_human(schedule: &PatrolSchedule) -> String {
     }
 }
 
-/// Builds the self-contained patrol execution directive with explicit action items,
-/// self-update triggers, and issue-delivery contract.
+/// Generates the initial 4-section Markdown playbook persisted when a patrol job is created.
+pub fn build_patrol_playbook_template(job: &PatrolJob) -> String {
+    let schedule_desc = format_schedule_human(&job.schedule);
+    format!(
+        "# 巡检手册 · {title} ({job_id})\n\n\
+        ## 1. 巡检目标与基线\n\
+        - 所属项目：{project_id}\n\
+        - 激活周期：{schedule_desc}\n\
+        - 目标描述：{description}\n\
+        - 默认升级接收方：{deliver_to}\n\n\
+        ## 2. 每次例行增量核查步骤\n\
+        - 读取上轮 `checkState` 基线与最近增量记录（deltaLog）。\n\
+        - 执行本巡检定义的真实只读/安全探测，采集当前实时指标。\n\
+        - 严格比对当前状态与上次基线：区分「无变化」「新增变化」「持续恶化」「已恢复」「形成新规律」。\n\n\
+        ## 3. 软性处置与升级规则（由巡检根据运行经验持续自更新）\n\
+        - 安全自愈边界：仅执行明确授权且可逆的稳态修复；严禁破坏性动作或绕过安全红线。\n\
+        - 同项目问题升级：超出自愈边界的缺陷，先 `bug.search(includeClosed=true)` 查重，再 `bug.create` / `bug.reopen` 登记并通过 `comm.send` 通知 `{deliver_to}` 处理（禁止为同项目问题创建内部合成 Ticket）。\n\
+        - 跨项目或阻断升级：若属跨项目基础设施问题、或接收方连续未闭环，升级给 `global:ceo`。\n\
+        - 人工裁决边界：涉及权限、费用、停机或超出边界的高风险变更，由上游显式 Agent 或 CEO 发起 `ask.user`，巡检绝不直接伪造审批。\n\n\
+        ## 4. 巡检技巧与避坑记录（每轮发现新经验后自更新）\n\
+        - 初始检查要求：\n{check_prompt}\n",
+        title = job.title,
+        job_id = job.id,
+        project_id = job.project_id,
+        schedule_desc = schedule_desc,
+        description = job.description,
+        deliver_to = job.deliver_to_agent_key,
+        check_prompt = job.check_prompt,
+    )
+}
+
+/// Builds the self-contained incremental patrol execution directive with explicit
+/// action items, 4-target self-update checklist, and soft playbook context.
 pub fn build_patrol_execution_directive(job: &PatrolJob) -> String {
+    build_patrol_execution_directive_with_playbook(job, None)
+}
+
+/// Builds the patrol execution directive with optional persisted playbook Markdown injected.
+pub fn build_patrol_execution_directive_with_playbook(
+    job: &PatrolJob,
+    playbook_content: Option<&str>,
+) -> String {
     let schedule_desc = format_schedule_human(&job.schedule);
     let runner = job
         .runner_agent_key
@@ -216,12 +255,28 @@ pub fn build_patrol_execution_directive(job: &PatrolJob) -> String {
     } else {
         job.inbox_address.clone()
     };
+    let next_run = job.next_run_at.as_deref().unwrap_or("待计算");
+    let last_changed = job.last_changed_at.as_deref().unwrap_or("暂无变更记录");
     let check_state_block = match job.check_state.as_ref() {
         Some(cs) => format!(
-            "- 上次状态：{:?}（更新时间：{}）\n- 状态摘要：{}\n- 上次变化：{}\n- 本次重点检查：{}",
-            cs.status, cs.updated_at, cs.state_summary, cs.last_delta, cs.next_check_focus
+            "- 上次状态：{:?}（更新时间：{} | 上次变更：{}）\n- 状态摘要：{}\n- 上次增量：{}\n- 本次重点检查：{}",
+            cs.status, cs.updated_at, last_changed, cs.state_summary, cs.last_delta, cs.next_check_focus
         ),
-        None => "（尚无检查状态表记录，本轮请通过 `patrol.update(jobId=..., checkState=...)` 初始化）".to_string(),
+        None => "（尚无检查状态表记录，本轮请通过 `patrol.update(jobId=..., checkState=..., changed=true)` 初始化基线）".to_string(),
+    };
+    let recent_deltas_block = if job.delta_log.is_empty() {
+        "（尚无历史增量日志）".to_string()
+    } else {
+        job.delta_log
+            .iter()
+            .rev()
+            .take(5)
+            .map(|d| {
+                let tag = if d.changed { "有变更" } else { "无变化" };
+                format!("- [{} | {} | {}] {}", d.checked_at, tag, d.outcome, d.delta_summary)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     let action_items_block = if job.action_items.is_empty() {
         "（当前无未闭环 Action Item）".to_string()
@@ -237,36 +292,75 @@ pub fn build_patrol_execution_directive(job: &PatrolJob) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let playbook_path = job
+        .playbook_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("（首次更新后自动写入 playbook）");
+    let playbook_section = match playbook_content.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let trimmed: String = raw.chars().take(2400).collect();
+            let suffix = if raw.chars().count() > 2400 {
+                "\n...（完整规则见上述 playbook 文件）"
+            } else {
+                ""
+            };
+            format!("{trimmed}{suffix}")
+        }
+        None => "（尚未写入自定义技巧扩展，可在本轮有新发现时通过 `patrol.update(..., playbookContent=...)` 沉淀）".to_string(),
+    };
+    let is_global = ha_types::is_global_project(&job.project_id);
+    let escalation_rule = if is_global {
+        format!(
+            "3. **落实 Action Item 与软升级**：能在安全边界内自愈的优先处理；跨项目或全局故障通过 `bug.search` -> `bug.create`/`bug.reopen` + `comm.send` 升级给「{}」。",
+            job.deliver_to_agent_key
+        )
+    } else {
+        format!(
+            "3. **落实 Action Item 与软升级**：能在安全边界内自愈的优先处理；同项目问题必须 `bug.search(includeClosed=true)` 查重 -> `bug.create`/`bug.reopen` + `comm.send` 通知「{}」（禁止为同项目问题创建内部合成 Ticket）；跨项目或长期未闭环故障升级给 `global:ceo`。",
+            job.deliver_to_agent_key
+        )
+    };
     format!(
         "[定时巡检触发] 巡检任务「{}」(id={})\n\
-        固定接收地址：{}（HTTP 入口：/api/patrol/{}/receive）\n\
-        周期规则：{}\n\
-        巡检执行体：{}\n\
-        问题投递目标：{}\n\n\
-        【目标表 · 语义目标】\n{}\n\n\
-        【检查状态更新表（上轮基线）】\n{}\n\n\
-        【持续行动项表（Action Items）】\n{}\n\n\
-        【本次巡检执行要求】\n{}\n\n\
-        【三表持续闭环纪律（目标 -> 检查状态表 -> 行动项表）】\n\
-        1. 对照上轮检查状态表核实当次真实状态与增量变化（「新增 / 恶化 / 恢复 / 未知原因」）；若字段不可读，必须先核实本地脚本/权限再标明具体缺口原因。\n\
-        2. 必须更新检查状态表与行动项表：每轮结束前调用 `patrol.update(jobId=\"{}\", checkState={{status, stateSummary, lastDelta, nextCheckFocus}}, actionItems=[...])` 刷新本轮状态、问题如何修改及下一次检查什么。\n\
-        3. 发现新/恶化问题必须落实 Action Item：`bug.search(includeClosed=true)` 查重 -> `bug.create`/`bug.reopen` -> `ticket.create(kind=\"bug\", bugIds=[...], assigneeAgentKey=\"{}\", ...)` 投递给「{}」解决。\n\
-        4. 若目标、阈值或检查范围变化，同步更新 `checkPrompt` 与 `plan.update`。\n\
-        5. 完成后调用 `turn.end(outcome=\"succeeded\", summary=\"...\")` 汇报本轮状态表变更与 Action Item。",
+        接收地址：{} | 周期：{} | 下次计划：{}\n\
+        巡检执行体：{} | 默认升级接收方：{}\n\
+        Playbook 文件：{}\n\n\
+        【1. 目标与基线描述】\n{}\n\n\
+        【2. 上轮检查基线（checkState）】\n{}\n\n\
+        【3. 最近增量轨迹（最多 5 条）】\n{}\n\n\
+        【4. 持续行动项（Action Items）】\n{}\n\n\
+        【5. 巡检脚本与具体要求（checkPrompt）】\n{}\n\n\
+        【6. 软性处置规则与技巧手册（Playbook）】\n{}\n\n\
+        【7. 例行执行与 4 处固定自更新闭环（严格按增量原则执行）】\n\
+        1. **增量比对与规律判断**：对照第 2/3 节基线核实当前真实状态，明确判断本轮相对上次「有无变化」、是否形成新规律或连续波动；不可读字段须核实真实命令/文件权限后再注明。\n\
+        2. **无变化静默纪律**：若完全无变化且无新规律，严禁写记忆、严禁群发骚扰通知；只需更新 `checkState` 与 `changed=false`。\n\
+        {escalation_rule}\n\
+        4. **例行结束后的 4 处固定自更新（不必猜写在哪里）**：\n\
+           - (a) **更新增量状态与 Action Item**：每轮结束前必须调用 `patrol.update(jobId=\"{}\", changed=true|false, deltaSummary=\"...\", checkState={{status, stateSummary, lastDelta, nextCheckFocus}}, actionItems=[...])`。\n\
+           - (b) **更新巡检目标与软规则**：若阈值、观察范围、周期规律或升级对象应调整，直接调用 `patrol.update(jobId=\"{}\", description=..., checkPrompt=..., scheduleKind/intervalMinutes=...)`。\n\
+           - (c) **仅在有变化/发现规律时写记忆**：仅当 `changed=true`、状态翻转、发现新规律或故障闭环时，调用 `memory.commit_default(projectId=\"{}\", title=\"...\", content=\"...\")` 记录本次增量事实（无变化禁止写记忆）。\n\
+           - (d) **更新巡检技巧/避坑 Playbook**：发现有效排查命令、误报规律或新处置经验时，调用 `patrol.update(jobId=\"{}\", playbookContent=\"<完整更新后的Markdown>\")` 持久化到 `{}`。\n\
+        5. **收口交回**：调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`；无变化时 summary 简记「无变化」，有变化时简明列出增量与已落实 Action Item。",
         job.title,
         job.id,
         inbox_addr,
-        job.project_id,
         schedule_desc,
+        next_run,
         runner,
         job.deliver_to_agent_key,
+        playbook_path,
         job.description,
         check_state_block,
+        recent_deltas_block,
         action_items_block,
         job.check_prompt,
+        playbook_section,
         job.id,
-        job.deliver_to_agent_key,
-        job.deliver_to_agent_key,
+        job.id,
+        job.project_id,
+        job.id,
+        playbook_path,
     )
 }
 

@@ -1093,19 +1093,51 @@ async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, isPanelCu
   const fmtSchedule = formatPatrolScheduleLabel;
   const fmtTime = (iso) => { if (!iso) return '—'; try { return new Date(iso).toLocaleString(); } catch { return iso; } };
   const jobsHtml = jobs.length === 0
-    ? '<div class="sub-card"><span class="muted">当前项目暂无定时巡检任务。点击上方「通过显式 Agent 对话创建」可由显式 Agent 协助梳理需求、周期、时区与问题投递目标，确认后自动生效；或直接配置。</span></div>'
-    : jobs.map((j) => `<div class="sub-card" style="display:flex;flex-direction:column;gap:6px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${esc(j.title)}</strong><span class="subtle-btn" style="font-size:10.5px;padding:1px 7px;color:${j.enabled ? '#4ade80' : 'var(--muted)'};">${j.enabled ? '● 运行中' : '○ 已暂停'}</span></div>
-        <div class="muted card-clamp-2" style="font-size:12px;" title="点击展开或收起全文">${esc(j.description || j.checkPrompt || '')}</div>
-        <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11.5px;color:var(--muted);"><span>周期：${esc(fmtSchedule(j.schedule))}</span><span>问题投递：<code>${esc(j.deliverToAgentKey)}</code></span><span>下次触发：${esc(fmtTime(j.nextRunAt))}</span><span>已运行：${Number(j.runCount || 0)} 次</span></div>
-        ${j.lastSummary ? `<div style="font-size:11.5px;color:var(--text);">最近状态：${esc(j.lastSummary)}（${esc(fmtTime(j.lastRunAt))}）</div>` : ''}
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">${renderOpButtons(j, [
-          { op: 'trigger', label: '立即巡检', cls: 'subtle-btn', attrs: `data-patrol-trigger="${esc(j.id)}"`, showDisabled: true },
-          { op: 'disable', label: '暂停', cls: 'subtle-btn', attrs: `data-patrol-toggle="${esc(j.id)}" data-enabled="1"` },
-          { op: 'enable', label: '启用', cls: 'subtle-btn', attrs: `data-patrol-toggle="${esc(j.id)}" data-enabled="0"` },
-          { op: 'delete', label: '删除', cls: 'subtle-btn', attrs: `data-patrol-delete="${esc(j.id)}" style="color:#f87171;"` },
-        ])}</div>
-      </div>`).join('');
+    ? '<div class="sub-card"><span class="muted">当前项目暂无定时巡检任务。点击上方「通过显式 Agent 对话创建」可由显式 Agent 按标准 4 段模板协助梳理目标、周期、软升级规则与自更新清单；或直接配置。</span></div>'
+    : jobs.map((j) => {
+        const isLive = Boolean(j.isLiveRunning);
+        const stateText = j.runtimeLabel || (j.enabled ? '空闲待下次' : '已暂停');
+        const stateColor = isLive
+          ? '#4ade80'
+          : (j.tone === 'danger' ? '#fca5a5' : (j.tone === 'warn' ? '#fcd34d' : (j.enabled ? '#6ee7b7' : 'var(--muted)')));
+        const deltaText = j.lastDelta || j.checkState?.lastDelta || j.lastSummary || '';
+        const openActions = Array.isArray(j.actionItems)
+          ? j.actionItems.filter((a) => String(a?.status || '').toLowerCase() !== 'verified_closed')
+          : [];
+        const deltaLog = Array.isArray(j.deltaLog) ? j.deltaLog.slice(-4).reverse() : [];
+        return `<div class="sub-card" style="display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <strong>${esc(j.title)}</strong>
+            <span style="display:inline-flex;gap:6px;align-items:center;">
+              <span class="subtle-btn" style="font-size:10.5px;padding:1px 7px;color:${stateColor};">${isLive ? '<span class="pulse-dot"></span> ' : '● '}${esc(stateText)}</span>
+              <span class="subtle-btn" style="font-size:10.5px;padding:1px 7px;color:var(--muted);">${j.enabled ? '调度启用' : '调度暂停'}</span>
+            </span>
+          </div>
+          <div class="muted card-clamp-2" style="font-size:12px;" title="${esc(j.description || j.checkPrompt || '')}">${esc(j.description || j.checkPrompt || '')}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11.5px;color:var(--muted);">
+            <span>周期：${esc(j.scheduleHuman || fmtSchedule(j.schedule))}</span>
+            <span>升级至：<code>${esc(j.deliverToAgentKey)}</code></span>
+            <span>下次触发：${esc(fmtTime(j.nextRunAt))}</span>
+            <span>上次检查：${esc(fmtTime(j.lastRunAt))}</span>
+            <span>上次变更：${esc(j.lastChangedAt ? fmtTime(j.lastChangedAt) : '暂无')}</span>
+            <span>累计：${Number(j.runCount || 0)} 次</span>
+          </div>
+          ${deltaText ? `<div style="font-size:11.5px;color:var(--text);">最新增量：${esc(deltaText)}</div>` : ''}
+          ${openActions.length > 0 ? `<div style="font-size:11.5px;color:#fcd34d;">待跟进 Action Item（${openActions.length}）：${esc(openActions[0].issueFound || '')}</div>` : ''}
+          ${deltaLog.length > 0 ? `<details style="font-size:11px;color:var(--muted);"><summary>增量记录（最近 ${deltaLog.length} 次）</summary>${deltaLog.map((d) => `<div style="margin-top:3px;">${d.changed ? '[变更]' : '[无变化]'}${d.memoryWritten ? '[已写记忆]' : ''} ${esc(fmtTime(d.checkedAt))} · ${esc(d.deltaSummary || d.outcome || '')}</div>`).join('')}</details>` : ''}
+          <details style="font-size:11px;">
+            <summary class="muted">软性规则与技巧 Playbook（可编辑）</summary>
+            <textarea class="ws-modal-input" rows="5" data-patrol-playbook-input="${esc(j.id)}" style="margin-top:6px;width:100%;box-sizing:border-box;font-size:11.5px;">${esc(j.playbookContent || '')}</textarea>
+            <div style="display:flex;justify-content:flex-end;margin-top:4px;"><button type="button" class="subtle-btn" data-patrol-playbook-save="${esc(j.id)}">保存 Playbook</button></div>
+          </details>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">${renderOpButtons(j, [
+            { op: 'trigger', label: '立即巡检', cls: 'subtle-btn', attrs: `data-patrol-trigger="${esc(j.id)}"`, showDisabled: true },
+            { op: 'disable', label: '暂停', cls: 'subtle-btn', attrs: `data-patrol-toggle="${esc(j.id)}" data-enabled="1"` },
+            { op: 'enable', label: '启用', cls: 'subtle-btn', attrs: `data-patrol-toggle="${esc(j.id)}" data-enabled="0"` },
+            { op: 'delete', label: '删除', cls: 'subtle-btn', attrs: `data-patrol-delete="${esc(j.id)}" style="color:#f87171;"` },
+          ])}</div>
+        </div>`;
+      }).join('');
 
   if (deferIfEditing(targetContentEl, () => { void openPanel('patrol', taskId, els); })) return;
   targetContentEl.innerHTML = [
@@ -1174,6 +1206,15 @@ async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, isPanelCu
   bindClickActions(targetContentEl, [
     ['[data-patrol-trigger]', async (btn) => { btn.disabled = true; await apiClient.triggerPatrolJob(btn.getAttribute('data-patrol-trigger')).catch(() => null); await openPanel('patrol', taskId, els); }],
     ['[data-patrol-toggle]', async (btn) => { await apiClient.updatePatrolJob(btn.getAttribute('data-patrol-toggle'), { enabled: btn.getAttribute('data-enabled') !== '1' }).catch(() => null); await openPanel('patrol', taskId, els); }],
+    ['[data-patrol-playbook-save]', async (btn) => {
+      const jid = btn.getAttribute('data-patrol-playbook-save');
+      const inputEl = targetContentEl.querySelector(`[data-patrol-playbook-input="${jid}"]`);
+      const playbookContent = String(inputEl?.value || '').trim();
+      if (!jid || !playbookContent) return;
+      btn.disabled = true;
+      await apiClient.updatePatrolJob(jid, { playbookContent }).catch(() => null);
+      await openPanel('patrol', taskId, els);
+    }],
     ['[data-patrol-delete]', async (btn) => { await apiClient.deletePatrolJob(btn.getAttribute('data-patrol-delete')).catch(() => null); await openPanel('patrol', taskId, els); }],
   ]);
 }

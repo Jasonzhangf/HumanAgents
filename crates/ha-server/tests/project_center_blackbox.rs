@@ -1846,3 +1846,109 @@ async fn global_ceo_project_center_aggregates_projects_with_source_attribution_a
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn overview_and_dashboard_expose_patrol_cards_and_playbooks_http_blackbox() {
+    let root = TestRoot(
+        std::env::temp_dir().join(format!("ha-pc-patrol-{}", uuid::Uuid::new_v4().simple())),
+    );
+    let alpha_dir = root.0.join("alpha");
+    std::fs::create_dir_all(&alpha_dir).unwrap();
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace("AlphaOps", &alpha_dir.display().to_string());
+    let alpha_id = ws.projects[0].id.clone();
+    let alpha_name = ws.projects[0].name.clone();
+
+    let job = rt
+        .create_patrol_job(ha_runtime::patrol_jobs::CreatePatrolJobParams {
+            project_id: alpha_id.clone(),
+            title: "服务健康增量巡检".into(),
+            description: "核对服务健康与基线变化".into(),
+            check_prompt: "只读核对指标变化并按模板自更新".into(),
+            schedule: ha_types::PatrolSchedule {
+                kind: ha_types::PatrolScheduleKind::Interval,
+                interval_minutes: Some(30),
+                time_of_day: None,
+                weekdays: Vec::new(),
+                timezone: "Asia/Shanghai".into(),
+            },
+            deliver_to_agent_key: None,
+            runner_agent_key: ha_runtime::patrol_jobs::resolve_patrol_runner_from_args(
+                &alpha_id,
+                None,
+                Some(true),
+            ),
+            created_by_agent: format!("{alpha_id}:explicit"),
+            enabled: true,
+        })
+        .unwrap();
+
+    rt.update_patrol_job(
+        &job.id,
+        ha_runtime::patrol_jobs::UpdatePatrolJobParams {
+            changed: Some(true),
+            delta_summary: Some("新增延迟异常 1 项".into()),
+            playbook_content: Some("# 巡检软规则\n- 优先查看错误日志\n".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let app = build_headless_router(std::sync::Arc::clone(&rt));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    let proj_ov: Value = client
+        .get(format!("{base}/api/projects/{alpha_id}/center?section=overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(proj_ov["ok"], true);
+    let patrols = proj_ov["overview"]["patrols"].as_array().unwrap();
+    assert_eq!(patrols.len(), 1);
+    assert_eq!(patrols[0]["id"], job.id);
+    assert_eq!(patrols[0]["lastDelta"], "新增延迟异常 1 项");
+    assert!(patrols[0]["playbookContent"].as_str().unwrap().contains("优先查看错误日志"));
+
+    let global_ov: Value = client
+        .get(format!("{base}/api/projects/global/center?section=overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(global_ov["ok"], true);
+    let global_patrols = global_ov["overview"]["patrols"].as_array().unwrap();
+    assert!(global_patrols
+        .iter()
+        .any(|p| p["id"] == job.id && p["projectName"] == alpha_name));
+
+    let dash: Value = client
+        .get(format!("{base}/api/dashboard?includeTasks=false"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(dash["ok"], true);
+    assert!(dash["patrolJobs"].as_array().unwrap().iter().any(|p| p["id"] == job.id));
+
+    handle.abort();
+}
