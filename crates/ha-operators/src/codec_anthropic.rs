@@ -4,9 +4,6 @@ use crate::table_rows::ordered;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
-const ANTHROPIC_HTTP_RETRY: &[(fn(u16) -> bool, bool)] =
-    &[(|code| code == 429 || code >= 500, true), (|_| true, false)];
-
 const ANTHROPIC_HTTP_ERROR_TEXT: &[(fn(&str) -> bool, fn(u16, &str) -> String)] = &[
     (
         |text| text.is_empty(),
@@ -87,9 +84,7 @@ pub(crate) async fn anthropic_codec_op(
         on_event(ModelEvent::Error {
             code: format!("provider.{code}"),
             message: anthropic_http_error_message(ANTHROPIC_HTTP_ERROR_TEXT, code, &text),
-            retryable: ordered(ANTHROPIC_HTTP_RETRY, |r| (r.0)(code))
-                .expect("Anthropic HTTP retry policy is total")
-                .1,
+            retryable: crate::fsm::error_fsm_op::classify_http_status_retryable(code),
         });
         return;
     }

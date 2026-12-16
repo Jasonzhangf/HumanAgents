@@ -1,6 +1,6 @@
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
-use crate::table_rows::{ordered, select};
+use crate::table_rows::select;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -15,9 +15,6 @@ pub(crate) struct TurnState {
 
 const RESPONSE_FINISH_REASON: &[(bool, &'static str)] =
     &[(true, "completed"), (false, "tool_calls")];
-
-const RESPONSE_HTTP_RETRY: &[(fn(u16) -> bool, bool)] =
-    &[(|code| code == 429 || code >= 500, true), (|_| true, false)];
 
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
 pub(crate) async fn invoke(
@@ -200,9 +197,7 @@ pub(crate) async fn invoke(
         on_event(ModelEvent::Error {
             code: format!("provider.{code}"),
             message: msg,
-            retryable: ordered(RESPONSE_HTTP_RETRY, |r| (r.0)(code))
-                .expect("Responses HTTP retry policy is total")
-                .1,
+            retryable: crate::fsm::error_fsm_op::classify_http_status_retryable(code),
         });
         return;
     }

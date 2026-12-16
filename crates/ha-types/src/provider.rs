@@ -15,27 +15,47 @@ pub enum ProviderProtocol {
 
 impl ProviderProtocol {
     pub fn parse_wire(raw: &str) -> Option<Self> {
-        let normalized = raw.trim().to_ascii_lowercase();
-        match normalized.as_str() {
-            "anthropic" => Some(Self::Anthropic),
-            "responses" => Some(Self::Responses),
-            "codex-responses" | "codex_responses" => Some(Self::CodexResponses),
-            "openai-chat" | "openai_chat" | "chat-completions" | "chat_completions" => {
-                Some(Self::OpenAiChat)
-            }
-            _ => None,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_SPEC_TABLE, |r| {
+            r.wire.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("unambiguous provider protocol wire")
+        .map(|r| r.protocol)
     }
 
-    pub const fn as_wire(self) -> &'static str {
-        match self {
-            Self::Anthropic => "anthropic",
-            Self::Responses => "responses",
-            Self::CodexResponses => "codex-responses",
-            Self::OpenAiChat => "openai-chat",
-        }
+    pub fn as_wire(self) -> &'static str {
+        appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_SPEC_TABLE, |r| r.protocol == self)
+            .expect("unambiguous provider protocol")
+            .expect("registered provider protocol")
+            .wire
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderProtocolWireSpec {
+    pub wire: &'static str,
+    pub protocol: ProviderProtocol,
+}
+
+// @table:protocols object=ProviderProtocolWireSpec module=provider
+pub const PROVIDER_PROTOCOL_WIRE_SPEC_TABLE: &[ProviderProtocolWireSpec] = &[
+    ProviderProtocolWireSpec {
+        wire: "anthropic",
+        protocol: ProviderProtocol::Anthropic,
+    },
+    ProviderProtocolWireSpec {
+        wire: "responses",
+        protocol: ProviderProtocol::Responses,
+    },
+    ProviderProtocolWireSpec {
+        wire: "codex-responses",
+        protocol: ProviderProtocol::CodexResponses,
+    },
+    ProviderProtocolWireSpec {
+        wire: "openai-chat",
+        protocol: ProviderProtocol::OpenAiChat,
+    },
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -581,5 +601,29 @@ pub enum KernelError {
 
 pub(crate) fn default_true_bool() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_protocol_wire_spec_table_roundtrips_canonical_and_rejects_aliases() {
+        for (raw, expected) in [
+            ("anthropic", ProviderProtocol::Anthropic),
+            ("  ANTHROPIC ", ProviderProtocol::Anthropic),
+            ("responses", ProviderProtocol::Responses),
+            ("codex-responses", ProviderProtocol::CodexResponses),
+            ("openai-chat", ProviderProtocol::OpenAiChat),
+            ("OpenAi-Chat", ProviderProtocol::OpenAiChat),
+        ] {
+            let parsed = ProviderProtocol::parse_wire(raw).expect("canonical wire must parse");
+            assert_eq!(parsed, expected);
+            assert_eq!(parsed.as_wire(), raw.trim().to_ascii_lowercase());
+        }
+        for alias in ["openai_chat", "chat-completions", "chat_completions", "codex_responses", ""] {
+            assert_eq!(ProviderProtocol::parse_wire(alias), None, "alias `{alias}` must be rejected");
+        }
+    }
 }
 

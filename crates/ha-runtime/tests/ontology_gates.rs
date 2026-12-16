@@ -6591,6 +6591,10 @@ fn gate_phase2_sealed_wasm_chips_single_source() {
         ("crates/ha-operators/src/fsm/error_fsm_op.rs", "fn evaluate_tool_failure_breaker"),
         ("crates/ha-operators/src/stream_fold_op.rs", "struct AnthropicStreamAccumulator"),
         ("crates/ha-operators/src/stream_fold_op.rs", "struct ResponsesStreamAccumulator"),
+        ("crates/ha-operators/src/codec_responses.rs", "const RESPONSE_HTTP_RETRY"),
+        ("crates/ha-operators/src/codec_anthropic.rs", "const ANTHROPIC_HTTP_RETRY"),
+        ("crates/ha-operators/src/codec_openai_chat.rs", "const OPENAI_CHAT_HTTP_RETRY"),
+        ("crates/ha-operators/src/subjects/s10_provider_routing.rs", ".or_else(|| ProviderProtocol::parse_wire"),
     ] {
         let content = std::fs::read_to_string(root.join(rel_path)).unwrap();
         assert!(

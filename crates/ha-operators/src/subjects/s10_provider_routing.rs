@@ -81,10 +81,11 @@ pub fn resolve_wire_protocol(
 ) -> ProviderProtocol {
     wire.map(str::trim)
         .and_then(|w| {
-            appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_TABLE, |r| r.wire == w)
-                .expect("unambiguous wire protocol")
-                .map(|r| r.protocol)
-                .or_else(|| ProviderProtocol::parse_wire(w))
+            appsdk_table_engine::find_rule(PROVIDER_PROTOCOL_WIRE_TABLE, |r| {
+                r.wire.eq_ignore_ascii_case(w)
+            })
+            .expect("unambiguous wire protocol")
+            .map(|r| r.protocol)
         })
         .unwrap_or(default_protocol)
 }

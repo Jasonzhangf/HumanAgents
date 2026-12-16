@@ -1,28 +1,7 @@
-use crate::table_rows::ordered;
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
 use serde_json::Value;
 use std::time::{Duration, Instant};
-
-const OPENAI_CHAT_HTTP_RETRY: &[(fn(u16) -> bool, bool)] =
-    &[(|code| code == 429 || code >= 500, true), (|_| true, false)];
-
-const OPENAI_CHAT_HTTP_ERROR_TEXT: &[(fn(&str) -> bool, fn(u16, &str) -> String)] = &[
-    (
-        |text| text.is_empty(),
-        |code, _| format!("OpenAI Chat HTTP {code}"),
-    ),
-    (|_| true, |_, text| text.to_owned()),
-];
-
-fn openai_chat_http_error_message(
-    rules: &[(fn(&str) -> bool, fn(u16, &str) -> String)],
-    code: u16,
-    text: &str,
-) -> String {
-    let rule = ordered(rules, |r| (r.0)(text)).expect("OpenAI Chat error text table is total");
-    (rule.1)(code, text)
-}
 
 /// Independent OpenAI Chat Completions API (`/v1/chat/completions`) codec.
 pub(crate) async fn openai_chat_codec_op(
@@ -85,10 +64,8 @@ pub(crate) async fn openai_chat_codec_op(
         let text = resp.text().await.unwrap_or_default();
         on_event(ModelEvent::Error {
             code: format!("provider.{code}"),
-            message: openai_chat_http_error_message(OPENAI_CHAT_HTTP_ERROR_TEXT, code, &text),
-            retryable: ordered(OPENAI_CHAT_HTTP_RETRY, |r| (r.0)(code))
-                .expect("OpenAI Chat HTTP retry policy is total")
-                .1,
+            message: crate::fsm::error_fsm_op::format_http_status_error("OpenAI Chat", code, &text),
+            retryable: crate::fsm::error_fsm_op::classify_http_status_retryable(code),
         });
         return;
     }

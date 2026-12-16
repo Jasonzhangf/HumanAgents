@@ -251,6 +251,56 @@ pub fn classify_http_send_error(is_builder: bool, is_timeout: bool) -> (&'static
     (rule.code, rule.retryable)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct HttpStatusRetryRule {
+    retryable: bool,
+    matches: fn(u16) -> bool,
+}
+
+// @table:decisions object=HttpStatusRetry module=error_fsm_op
+const HTTP_STATUS_RETRY_TABLE: &[HttpStatusRetryRule] = &[
+    HttpStatusRetryRule {
+        retryable: true,
+        matches: |code| code == 429 || code >= 500,
+    },
+    HttpStatusRetryRule {
+        retryable: false,
+        matches: |code| code != 429 && code < 500,
+    },
+];
+
+pub fn classify_http_status_retryable(code: u16) -> bool {
+    appsdk_table_engine::find_rule(HTTP_STATUS_RETRY_TABLE, |r| (r.matches)(code))
+        .expect("unambiguous HTTP status retry table")
+        .expect("total HTTP status retry table")
+        .retryable
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HttpErrorTextRule {
+    matches: fn(&str) -> bool,
+    format_msg: fn(&str, u16, &str) -> String,
+}
+
+// @table:decisions object=HttpErrorText module=error_fsm_op
+const HTTP_ERROR_TEXT_TABLE: &[HttpErrorTextRule] = &[
+    HttpErrorTextRule {
+        matches: |text| text.is_empty(),
+        format_msg: |label, code, _| format!("{label} HTTP {code}"),
+    },
+    HttpErrorTextRule {
+        matches: |text| !text.is_empty(),
+        format_msg: |_, _, text| text.to_owned(),
+    },
+];
+
+pub fn format_http_status_error(protocol_label: &str, code: u16, body: &str) -> String {
+    let rule = appsdk_table_engine::find_rule(HTTP_ERROR_TEXT_TABLE, |r| (r.matches)(body))
+        .expect("unambiguous HTTP error text table")
+        .expect("total HTTP error text table");
+    (rule.format_msg)(protocol_label, code, body)
+}
+
 /// `failed_attempt` is one-based. A retry after failure ten is request eleven.
 /// Design's explicit 4xx allowance counts attempts, not retries.
 pub fn evaluate_retry_policy(
@@ -413,6 +463,20 @@ mod tests {
         assert_eq!(classify_http_send_error(true, true), ("provider.invalid_url", false));
         assert_eq!(classify_http_send_error(false, true), ("provider.header_timeout", true));
         assert_eq!(classify_http_send_error(false, false), ("provider.network", true));
+        for (code, expected) in [
+            (200, false),
+            (400, false),
+            (401, false),
+            (404, false),
+            (429, true),
+            (500, true),
+            (502, true),
+            (503, true),
+        ] {
+            assert_eq!(classify_http_status_retryable(code), expected, "status {code}");
+        }
+        assert_eq!(format_http_status_error("OpenAI Chat", 502, ""), "OpenAI Chat HTTP 502");
+        assert_eq!(format_http_status_error("OpenAI Chat", 429, "rate limited"), "rate limited");
         assert_eq!(classify_error_kind("provider.invalid_url", "builder error for url (agy://native)"), ErrorKind::NonRetryableConfig);
         assert_eq!(classify_error_kind("provider.encode", "encode failed"), ErrorKind::NonRetryableConfig);
         assert_eq!(evaluate_retry_policy(ErrorKind::NonRetryableConfig, 1, false, false), ErrorRetryDecision::StopNoRetry);
