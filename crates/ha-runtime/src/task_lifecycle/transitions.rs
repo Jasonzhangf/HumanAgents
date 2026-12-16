@@ -630,6 +630,11 @@ impl KernelRuntime {
             self.broadcast_update("task.stopped", json!({ "taskId": tid, "reason": reason }));
             stopped.push(tid.clone());
         }
+        if close_tasks {
+            for tid in &stopped {
+                self.cascade_close_reviewed_children(tid, "stopped");
+            }
+        }
         Ok(stopped)
     }
 

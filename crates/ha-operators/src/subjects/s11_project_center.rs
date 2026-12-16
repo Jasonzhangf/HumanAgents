@@ -10,10 +10,7 @@
 //! `IndexedProjectTopology` is memoized once via `OnceLock`, eliminating multi-pass full-table
 //! clones and scans across `Overview`, `Board`, `Members`, and `Graph`.
 
-use crate::dag_sched_op::{
-    evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner, DependencyReadiness,
-    DependencyWaitReason,
-};
+use crate::dag_sched_op::evaluate_dependency_wait_edge_in_scope;
 use crate::fsm::{lookup_dispatch_purpose_policy, EnabledOp, TaskOp};
 use crate::subjects::s11_projection::s11_dead_upstream_audit_projection;
 use crate::project_center_op::{
@@ -22,13 +19,13 @@ use crate::project_center_op::{
     evaluate_graph_local_dep_status, evaluate_graph_socket_state,
     evaluate_graph_tree_global_status, evaluate_member_business_status,
     evaluate_member_runtime_status, evaluate_overview_priority_tier, evaluate_project_goal_stage,
-    evaluate_task_needs_attention, resolve_graph_semantic_role, task_has_ever_run,
-    GraphCriticalEdgeInput, GraphCriticalNodeInput, GraphEdgeVisualFacts,
-    GraphLocalDepStatusFacts, GraphSocketStateFacts, GraphTreeGlobalStatusFacts,
-    MemberBusinessStatus, MemberBusinessStatusFacts, MemberRuntimeStatus,
-    MemberRuntimeStatusFacts, OverviewPriorityTier, OverviewPriorityTierFacts,
-    ProjectCenterBoardColumn, ProjectGoalStageFacts, TaskNeedsAttentionFacts,
-    TaskNeedsAttentionKind,
+    evaluate_task_needs_attention, evaluate_task_upstream_deps_shared,
+    resolve_graph_semantic_role, task_has_ever_run, GraphCriticalEdgeInput,
+    GraphCriticalNodeInput, GraphEdgeVisualFacts, GraphLocalDepStatusFacts,
+    GraphSocketStateFacts, GraphTreeGlobalStatusFacts, MemberBusinessStatus,
+    MemberBusinessStatusFacts, MemberRuntimeStatus, MemberRuntimeStatusFacts,
+    OverviewPriorityTier, OverviewPriorityTierFacts, ProjectCenterBoardColumn,
+    ProjectGoalStageFacts, TaskNeedsAttentionFacts, TaskNeedsAttentionKind,
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
@@ -41,123 +38,6 @@ use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
-
-// ---------------------------------------------------------------------------
-// 1. Shared Pure Upstream-Dependency & Dead-Upstream Audit Evaluators
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-pub struct EvaluatedUpstreamDeps {
-    pub has_unsatisfied_dep: bool,
-    pub waiting_reason: Option<String>,
-    pub dead_producer: bool,
-    pub recovery_owner: Option<String>,
-    pub dead_dep_ids: Vec<String>,
-    pub edge_meta: Vec<(String, bool, Option<String>)>,
-}
-
-fn downstream_awaits_upstream(s: &TaskSnapshot) -> bool {
-    s.stage != Some(TaskStage::Closed)
-        && (!s.status.is_terminal()
-            || (s.status == TaskStatus::Failed
-                && s.error.as_ref().is_some_and(|e| {
-                    matches!(
-                        e.code.as_str(),
-                        "upstream_dependency_unrecoverable_no_producer"
-                            | "upstream_dependency_failed"
-                    )
-                })))
-}
-
-pub fn wait_reason_label_zh(reason: DependencyWaitReason) -> Option<&'static str> {
-    match reason {
-        DependencyWaitReason::None => None,
-        DependencyWaitReason::AwaitingUpstreamSubmission => Some("等待前置任务提交结果"),
-        DependencyWaitReason::AwaitingManagerAcceptance => Some("等待前置任务通过验收"),
-        DependencyWaitReason::AwaitingVerifiedClosure => {
-            Some("等待前置任务完成独立审查并结案")
-        }
-        DependencyWaitReason::UpstreamFailedOrStopped => {
-            Some("前置任务已失败或停止，需恢复处理")
-        }
-        DependencyWaitReason::UpstreamTerminalWithoutProducer => {
-            Some("前置任务已结束但无有效产出（无存活生产者）")
-        }
-    }
-}
-
-pub fn evaluate_task_upstream_deps(
-    s: &TaskSnapshot,
-    snaps_by_id: &HashMap<String, TaskSnapshot>,
-    has_live_non_reviewer_child: bool,
-    boot_check: bool,
-) -> EvaluatedUpstreamDeps {
-    let awaits_upstream = downstream_awaits_upstream(s);
-    let mut has_unsatisfied_dep = has_live_non_reviewer_child;
-    let mut waiting_reason: Option<String> = None;
-    let mut dead_producer = false;
-    let mut recovery_owner: Option<String> = None;
-    let mut dead_dep_ids = Vec::new();
-    let mut edge_meta = Vec::with_capacity(s.depends_on.len());
-
-    for dep_id in &s.depends_on {
-        let req = s
-            .dependency_requirements
-            .get(dep_id)
-            .copied()
-            .unwrap_or_default();
-        let dep_snap = snaps_by_id.get(dep_id);
-        match evaluate_dependency_wait_edge_in_scope(dep_snap, req, snaps_by_id) {
-            Ok(p) => {
-                let sat = p.readiness == DependencyReadiness::Satisfied;
-                let reason_str = wait_reason_label_zh(p.wait_reason).map(ToString::to_string);
-                edge_meta.push((dep_id.clone(), sat, reason_str.clone()));
-                if awaits_upstream {
-                    if !sat {
-                        has_unsatisfied_dep = true;
-                        if waiting_reason.is_none() {
-                            waiting_reason = reason_str;
-                        }
-                    }
-                    if p.requires_explicit_failure_recovery {
-                        dead_producer = true;
-                        dead_dep_ids.push(dep_id.clone());
-                        if recovery_owner.is_none() {
-                            if let Ok((_, owner)) = resolve_dependency_recovery_owner(dep_snap, s) {
-                                recovery_owner = Some(owner);
-                            }
-                        }
-                    }
-                }
-            }
-            Err(err) => {
-                let msg = if boot_check {
-                    "依赖状态异常".to_owned()
-                } else {
-                    format!("依赖状态异常：{err}")
-                };
-                edge_meta.push((dep_id.clone(), false, Some(msg.clone())));
-                if awaits_upstream {
-                    has_unsatisfied_dep = true;
-                    dead_producer = true;
-                    dead_dep_ids.push(dep_id.clone());
-                    if waiting_reason.is_none() {
-                        waiting_reason = Some(msg);
-                    }
-                }
-            }
-        }
-    }
-
-    EvaluatedUpstreamDeps {
-        has_unsatisfied_dep,
-        waiting_reason,
-        dead_producer,
-        recovery_owner,
-        dead_dep_ids,
-        edge_meta,
-    }
-}
 
 pub fn role_label_for_task(snap: &TaskSnapshot) -> &'static str {
     match snap.subagent_role {
@@ -894,7 +774,7 @@ fn build_indexed_project_topology(ctx: &ProjectCenterReadContext) -> IndexedProj
             })
         });
 
-        let eval = evaluate_task_upstream_deps(
+        let eval = evaluate_task_upstream_deps_shared(
             s,
             &ctx.snaps_by_id,
             has_live_non_reviewer_child,

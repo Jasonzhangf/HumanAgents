@@ -926,7 +926,8 @@ async fn sample_06_child_reverse_dependency_on_parent_rejected_before_creation()
         "all cycle-rejected child creations must persist ZERO tasks"
     );
 
-    // 4) Valid sibling dependency (`child_2` dependsOn `child_1` under same parent `imp`) MUST still succeed!
+    // 4) Unfinished sibling dependency is rejected at dispatch; once C1 finishes,
+    //    just-in-time sibling DAG C2 -> C1 succeeds and preserves lineage!
     let c1 = rt
         .handle_kernel_tool(
             &imp.snapshot.task_id,
@@ -951,6 +952,60 @@ async fn sample_06_child_reverse_dependency_on_parent_rejected_before_creation()
         .as_str()
         .unwrap()
         .to_string();
+    let c2_early = rt
+        .handle_kernel_tool(
+            &imp.snapshot.task_id,
+            &imp.snapshot,
+            &implicit_key,
+            &ToolCall {
+                call_id: "s06-early-c2".into(),
+                name: "swarm.spawn".into(),
+                arguments: mk_args(json!({
+                    "title": "提前派发后继子任务 C2",
+                    "directive": "应拒绝提前等待",
+                    "role": "worker",
+                    "taskKind": "fast",
+                    "dependsOn": [c1_id],
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !c2_early.ok && c2_early.output.contains("实时派发拒绝提前派发"),
+        "pre-spawning C2 before C1 completes must be rejected: {}",
+        c2_early.output
+    );
+    let c1_snap = rt.get_task(&c1_id).unwrap().snapshot;
+    let c1_done = rt
+        .handle_kernel_tool(
+            &c1_id,
+            &c1_snap,
+            &implicit_key,
+            &ToolCall {
+                call_id: "s06-finish-c1".into(),
+                name: "turn.end".into(),
+                arguments: mk_args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "investigated_only",
+                    "summary": "第一步已完成"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(c1_done.ok, "finishing c1 failed: {}", c1_done.output);
+    if rt.get_task(&c1_id).unwrap().snapshot.stage != Some(ha_types::TaskStage::Closed) {
+        rt.close_task_by_actor_with_outcome(
+            &c1_id,
+            &implicit_key,
+            Some("第一步验收闭合"),
+            Some(ha_types::DeliveryOutcome::InvestigatedOnly),
+        )
+        .unwrap();
+    }
     let c2 = rt
         .handle_kernel_tool(
             &imp.snapshot.task_id,
@@ -971,7 +1026,7 @@ async fn sample_06_child_reverse_dependency_on_parent_rejected_before_creation()
         )
         .await
         .unwrap();
-    assert!(c2.ok, "valid sibling DAG C2 -> C1 must succeed: {}", c2.output);
+    assert!(c2.ok, "valid just-in-time sibling DAG C2 -> C1 must succeed: {}", c2.output);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

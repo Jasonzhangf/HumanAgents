@@ -580,6 +580,299 @@ pub fn resolve_dependency_recovery_owner(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentCloseChildSettlementFacts {
+    pub archived: bool,
+    pub is_closed: bool,
+    pub is_active: bool,
+    pub has_live_descendants: bool,
+    pub parent_outcome_is_succeeded: bool,
+    pub status: TaskStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParentCloseChildSettlementAction {
+    Skip,
+    CloseWithParentOutcome,
+    CloseWithOutcome(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentCloseChildSettlementRule {
+    pub archived: Option<bool>,
+    pub is_closed: Option<bool>,
+    pub is_active: Option<bool>,
+    pub has_live_descendants: Option<bool>,
+    pub parent_outcome_is_succeeded: Option<bool>,
+    pub status: Option<TaskStatus>,
+    pub action: ParentCloseChildSettlementAction,
+}
+
+// @table:decisions object=ParentCloseChildSettlement module=dag_sched_op
+pub const PARENT_CLOSE_CHILD_SETTLEMENT_TABLE: &[ParentCloseChildSettlementRule] = &[
+    ParentCloseChildSettlementRule {
+        archived: Some(true),
+        is_closed: None,
+        is_active: None,
+        has_live_descendants: None,
+        parent_outcome_is_succeeded: None,
+        status: None,
+        action: ParentCloseChildSettlementAction::Skip,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(true),
+        is_active: None,
+        has_live_descendants: None,
+        parent_outcome_is_succeeded: None,
+        status: None,
+        action: ParentCloseChildSettlementAction::Skip,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(true),
+        has_live_descendants: None,
+        parent_outcome_is_succeeded: None,
+        status: None,
+        action: ParentCloseChildSettlementAction::Skip,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(true),
+        parent_outcome_is_succeeded: None,
+        status: None,
+        action: ParentCloseChildSettlementAction::Skip,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: None,
+        status: Some(TaskStatus::ReadyForReview),
+        action: ParentCloseChildSettlementAction::CloseWithParentOutcome,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: Some(true),
+        status: Some(TaskStatus::Succeeded),
+        action: ParentCloseChildSettlementAction::CloseWithOutcome("succeeded"),
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: Some(false),
+        status: Some(TaskStatus::Succeeded),
+        action: ParentCloseChildSettlementAction::CloseWithParentOutcome,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: None,
+        status: Some(TaskStatus::Failed),
+        action: ParentCloseChildSettlementAction::CloseWithOutcome("failed"),
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: None,
+        status: Some(TaskStatus::Stopped),
+        action: ParentCloseChildSettlementAction::CloseWithOutcome("stopped"),
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: None,
+        status: Some(TaskStatus::Created),
+        action: ParentCloseChildSettlementAction::Skip,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: None,
+        status: Some(TaskStatus::Queued),
+        action: ParentCloseChildSettlementAction::Skip,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: None,
+        status: Some(TaskStatus::Running),
+        action: ParentCloseChildSettlementAction::Skip,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: None,
+        status: Some(TaskStatus::Waiting),
+        action: ParentCloseChildSettlementAction::Skip,
+    },
+    ParentCloseChildSettlementRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_active: Some(false),
+        has_live_descendants: Some(false),
+        parent_outcome_is_succeeded: None,
+        status: Some(TaskStatus::Blocked),
+        action: ParentCloseChildSettlementAction::Skip,
+    },
+];
+
+pub fn evaluate_parent_close_child_settlement(
+    facts: ParentCloseChildSettlementFacts,
+) -> Result<ParentCloseChildSettlementAction, String> {
+    let row = appsdk_table_engine::find_rule(PARENT_CLOSE_CHILD_SETTLEMENT_TABLE, |r| {
+        opt_eq(r.archived, facts.archived)
+            && opt_eq(r.is_closed, facts.is_closed)
+            && opt_eq(r.is_active, facts.is_active)
+            && opt_eq(r.has_live_descendants, facts.has_live_descendants)
+            && opt_eq(
+                r.parent_outcome_is_succeeded,
+                facts.parent_outcome_is_succeeded,
+            )
+            && opt_eq(r.status, facts.status)
+    })
+    .map_err(|code| format!("PARENT_CLOSE_CHILD_SETTLEMENT_TABLE conflict: {code}"))?
+    .ok_or_else(|| {
+        format!(
+            "PARENT_CLOSE_CHILD_SETTLEMENT_TABLE missing rule for {:?}",
+            facts
+        )
+    })?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchDependencyAdmissionAction {
+    Allow,
+    RejectWaiting,
+    RejectDead,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchDependencyAdmissionRule {
+    pub readiness: DependencyReadiness,
+    pub action: DispatchDependencyAdmissionAction,
+}
+
+// @table:decisions object=DispatchDependencyAdmission module=dag_sched_op
+pub const DISPATCH_DEPENDENCY_ADMISSION_TABLE: &[DispatchDependencyAdmissionRule] = &[
+    DispatchDependencyAdmissionRule {
+        readiness: DependencyReadiness::Satisfied,
+        action: DispatchDependencyAdmissionAction::Allow,
+    },
+    DispatchDependencyAdmissionRule {
+        readiness: DependencyReadiness::Waiting,
+        action: DispatchDependencyAdmissionAction::RejectWaiting,
+    },
+    DispatchDependencyAdmissionRule {
+        readiness: DependencyReadiness::Failed,
+        action: DispatchDependencyAdmissionAction::RejectDead,
+    },
+];
+
+pub fn evaluate_dispatch_dependency_admission(
+    readiness: DependencyReadiness,
+) -> Result<DispatchDependencyAdmissionAction, String> {
+    let row = appsdk_table_engine::find_rule(DISPATCH_DEPENDENCY_ADMISSION_TABLE, |r| {
+        r.readiness == readiness
+    })
+    .map_err(|code| format!("DISPATCH_DEPENDENCY_ADMISSION_TABLE conflict: {code}"))?
+    .ok_or_else(|| {
+        format!(
+            "DISPATCH_DEPENDENCY_ADMISSION_TABLE missing rule for {:?}",
+            readiness
+        )
+    })?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeadNodeDispositionFacts {
+    pub is_dead_node: bool,
+    pub has_live_parent: bool,
+    pub dispatcher_already_notified: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadNodeDispositionAction {
+    Ignore,
+    NotifyDispatcherForRebuild,
+    ForceKillOrphanDeadNode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeadNodeDispositionRule {
+    pub is_dead_node: Option<bool>,
+    pub has_live_parent: Option<bool>,
+    pub dispatcher_already_notified: Option<bool>,
+    pub action: DeadNodeDispositionAction,
+}
+
+// @table:decisions object=DeadNodeDisposition module=dag_sched_op
+pub const DEAD_NODE_DISPOSITION_TABLE: &[DeadNodeDispositionRule] = &[
+    DeadNodeDispositionRule {
+        is_dead_node: Some(false),
+        has_live_parent: None,
+        dispatcher_already_notified: None,
+        action: DeadNodeDispositionAction::Ignore,
+    },
+    DeadNodeDispositionRule {
+        is_dead_node: Some(true),
+        has_live_parent: Some(false),
+        dispatcher_already_notified: None,
+        action: DeadNodeDispositionAction::ForceKillOrphanDeadNode,
+    },
+    DeadNodeDispositionRule {
+        is_dead_node: Some(true),
+        has_live_parent: Some(true),
+        dispatcher_already_notified: Some(true),
+        action: DeadNodeDispositionAction::Ignore,
+    },
+    DeadNodeDispositionRule {
+        is_dead_node: Some(true),
+        has_live_parent: Some(true),
+        dispatcher_already_notified: Some(false),
+        action: DeadNodeDispositionAction::NotifyDispatcherForRebuild,
+    },
+];
+
+pub fn evaluate_dead_node_disposition(
+    facts: DeadNodeDispositionFacts,
+) -> Result<DeadNodeDispositionAction, String> {
+    let row = appsdk_table_engine::find_rule(DEAD_NODE_DISPOSITION_TABLE, |r| {
+        opt_eq(r.is_dead_node, facts.is_dead_node)
+            && opt_eq(r.has_live_parent, facts.has_live_parent)
+            && opt_eq(
+                r.dispatcher_already_notified,
+                facts.dispatcher_already_notified,
+            )
+    })
+    .map_err(|code| format!("DEAD_NODE_DISPOSITION_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("DEAD_NODE_DISPOSITION_TABLE missing rule for {:?}", facts))?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitGraphEdgeKind {
     ExplicitDependency(DependencyWaitReason),
     ParentAwaitsChild,
@@ -759,9 +1052,11 @@ pub fn validate_dag_dependencies(
     )
 }
 
-/// Rejects spawning a new downstream task whose `dependsOn` already points to a dead,
-/// archived, failed, or terminal-without-producer upstream so we never mint dead-on-arrival nodes.
-pub fn validate_dependency_edges_not_dead(
+/// Just-in-time dispatch dependency admission check: every `dependsOn` edge MUST
+/// already satisfy its requirement (`DependencyReadiness::Satisfied`). Both unfinished
+/// (`Waiting`) and dead (`Failed`) upstreams are rejected fail-closed so unstarted agents
+/// are never pre-spawned to sit idle waiting on incomplete prerequisites.
+pub fn validate_dependency_edges_for_dispatch(
     depends_on: &[String],
     dependency_requirements: &std::collections::BTreeMap<String, ha_types::DependencyRequirement>,
     existing: &HashMap<String, TaskSnapshot>,
@@ -773,13 +1068,21 @@ pub fn validate_dependency_edges_not_dead(
             .unwrap_or_default();
         let dep_opt = existing.get(dep_id);
         let plan = evaluate_dependency_wait_edge_in_scope(dep_opt, req, existing)?;
-        if plan.readiness == DependencyReadiness::Failed {
-            let status_desc = dep_opt
-                .map(|d| format!("{:?} / stage={:?} / archived={}", d.status, d.stage, d.archived))
-                .unwrap_or_else(|| "missing".to_string());
-            return Err(format!(
-                "死上游依赖拒绝：前置任务 `{dep_id}` 已处于不可恢复/已终止状态（{status_desc}），拒绝创建注定卡死的下游任务；请先恢复或重派前置任务后再挂接依赖。"
-            ));
+        let status_desc = dep_opt
+            .map(|d| format!("{:?} / stage={:?} / archived={}", d.status, d.stage, d.archived))
+            .unwrap_or_else(|| "missing".to_string());
+        match evaluate_dispatch_dependency_admission(plan.readiness)? {
+            DispatchDependencyAdmissionAction::Allow => {}
+            DispatchDependencyAdmissionAction::RejectWaiting => {
+                return Err(format!(
+                    "实时派发拒绝提前派发：前置任务 `{dep_id}` 尚未完成（{status_desc}），禁止提前派发下游任务排队等待；请等前置任务完成后再实时派发。"
+                ));
+            }
+            DispatchDependencyAdmissionAction::RejectDead => {
+                return Err(format!(
+                    "死上游依赖拒绝：前置任务 `{dep_id}` 已处于不可恢复/已终止状态（{status_desc}），拒绝创建注定卡死的下游任务；请先恢复或重派前置任务后再挂接依赖。"
+                ));
+            }
         }
     }
     Ok(())
@@ -1626,17 +1929,100 @@ mod tests {
     }
 
     #[test]
-    fn validate_dependency_edges_not_dead_rejects_failed_or_stopped_upstream() {
+    fn validate_dependency_edges_for_dispatch_rejects_waiting_and_dead_upstream() {
         let failed = make_task("t-dead", TaskStatus::Failed, Some(TaskStage::Closed));
-        let live = make_task("t-live", TaskStatus::Running, Some(TaskStage::Executing));
+        let running = make_task("t-running", TaskStatus::Running, Some(TaskStage::Executing));
+        let done = make_task("t-done", TaskStatus::Succeeded, Some(TaskStage::Closed));
         let tasks = HashMap::from([
             (failed.task_id.clone(), failed),
-            (live.task_id.clone(), live),
+            (running.task_id.clone(), running),
+            (done.task_id.clone(), done),
         ]);
         let reqs = std::collections::BTreeMap::new();
-        assert!(validate_dependency_edges_not_dead(&["t-live".into()], &reqs, &tasks).is_ok());
-        let err = validate_dependency_edges_not_dead(&["t-dead".into()], &reqs, &tasks)
+        assert!(validate_dependency_edges_for_dispatch(&["t-done".into()], &reqs, &tasks).is_ok());
+        let wait_err = validate_dependency_edges_for_dispatch(&["t-running".into()], &reqs, &tasks)
+            .expect_err("unfinished upstream must be rejected under just-in-time dispatch");
+        assert!(wait_err.contains("实时派发拒绝提前派发"));
+        let dead_err = validate_dependency_edges_for_dispatch(&["t-dead".into()], &reqs, &tasks)
             .expect_err("dead upstream must be rejected pre-write");
-        assert!(err.contains("死上游依赖拒绝"));
+        assert!(dead_err.contains("死上游依赖拒绝"));
+    }
+
+    #[test]
+    fn parent_close_dispatch_and_dead_node_tables_are_total_and_unique() {
+        for r in [
+            DependencyReadiness::Satisfied,
+            DependencyReadiness::Waiting,
+            DependencyReadiness::Failed,
+        ] {
+            let _ = evaluate_dispatch_dependency_admission(r)
+                .expect("DISPATCH_DEPENDENCY_ADMISSION_TABLE must be total and unique");
+        }
+
+        for archived in [false, true] {
+            for is_closed in [false, true] {
+                for is_active in [false, true] {
+                    for has_live_descendants in [false, true] {
+                        for parent_outcome_is_succeeded in [false, true] {
+                            for status in [
+                                TaskStatus::Created,
+                                TaskStatus::Queued,
+                                TaskStatus::Running,
+                                TaskStatus::Waiting,
+                                TaskStatus::Blocked,
+                                TaskStatus::ReadyForReview,
+                                TaskStatus::Succeeded,
+                                TaskStatus::Stopped,
+                                TaskStatus::Failed,
+                            ] {
+                                let act = evaluate_parent_close_child_settlement(
+                                    ParentCloseChildSettlementFacts {
+                                        archived,
+                                        is_closed,
+                                        is_active,
+                                        has_live_descendants,
+                                        parent_outcome_is_succeeded,
+                                        status,
+                                    },
+                                )
+                                .expect("PARENT_CLOSE_CHILD_SETTLEMENT_TABLE must be total and unique");
+                                if archived || is_closed || is_active || has_live_descendants {
+                                    assert_eq!(act, ParentCloseChildSettlementAction::Skip);
+                                } else if status == TaskStatus::Succeeded
+                                    && !parent_outcome_is_succeeded
+                                {
+                                    assert_eq!(
+                                        act,
+                                        ParentCloseChildSettlementAction::CloseWithParentOutcome
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for is_dead_node in [false, true] {
+            for has_live_parent in [false, true] {
+                for dispatcher_already_notified in [false, true] {
+                    let act = evaluate_dead_node_disposition(DeadNodeDispositionFacts {
+                        is_dead_node,
+                        has_live_parent,
+                        dispatcher_already_notified,
+                    })
+                    .expect("DEAD_NODE_DISPOSITION_TABLE must be total and unique");
+                    if !is_dead_node {
+                        assert_eq!(act, DeadNodeDispositionAction::Ignore);
+                    } else if !has_live_parent {
+                        assert_eq!(act, DeadNodeDispositionAction::ForceKillOrphanDeadNode);
+                    } else if dispatcher_already_notified {
+                        assert_eq!(act, DeadNodeDispositionAction::Ignore);
+                    } else {
+                        assert_eq!(act, DeadNodeDispositionAction::NotifyDispatcherForRebuild);
+                    }
+                }
+            }
+        }
     }
 }

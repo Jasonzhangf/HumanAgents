@@ -149,8 +149,13 @@ fn op_task_close((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
             "actor",
             "missing required `actor` field for task/close",
         )?;
+        let outcome = match body.get("outcome") {
+            None | Some(Value::Null) => "succeeded",
+            Some(Value::String(s)) => s.as_str(),
+            Some(_) => return Err("invalid non-string `outcome` for task/close".to_string()),
+        };
         st.runtime
-            .close_task_by_actor_with_outcome(&id, actor, opt_str(&body, "note"), delivery_outcome(&body)?)
+            .close_task_by_actor_with_result(&id, actor, outcome, opt_str(&body, "note"), delivery_outcome(&body)?)
             .map(wrap_task)
             .map_err(err_str)
     })())
@@ -1852,6 +1857,70 @@ mod tests {
         )
         .await;
         assert_eq!(st_res_refused, StatusCode::BAD_REQUEST, "Scenario 15: stopped task must refuse resume");
+
+        // 3b. HTTP task/close supports explicit non-succeeded outcome ("failed" | "stopped") and rejects invalid outcome
+        let failed_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "HTTP close failed task".into(),
+                    directive: "Fail and close explicitly".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Simple),
+                    ..Default::default()
+                },
+                false,
+                ha_runtime::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let (st_bad_close, _) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("task".into(), failed_task.task_id.clone())),
+                Json(json!({ "op": "close", "actor": "admin", "outcome": "bogus" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_bad_close, StatusCode::BAD_REQUEST);
+        let (st_close_failed, body_close_failed) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("task".into(), failed_task.task_id.clone())),
+                Json(json!({ "op": "close", "actor": "admin", "outcome": "failed", "note": "superseded wave failure" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_close_failed, StatusCode::OK, "{body_close_failed}");
+        let closed_failed = rt.get_task(&failed_task.task_id).unwrap();
+        assert_eq!(closed_failed.snapshot.stage, Some(ha_types::TaskStage::Closed));
+        assert_eq!(closed_failed.snapshot.status, ha_types::TaskStatus::Failed);
+
+        let (st_non_str, _) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("task".into(), failed_task.task_id.clone())),
+                Json(json!({ "op": "close", "actor": "admin", "outcome": 123 })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_non_str, StatusCode::BAD_REQUEST, "non-string outcome must fail closed");
+
+        let (st_reclose, _) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("task".into(), failed_task.task_id)),
+                Json(json!({ "op": "close", "actor": "admin", "outcome": "stopped" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_reclose, StatusCode::BAD_REQUEST, "re-closing already Closed task must reject");
 
         // 4. System coupling-table & debug-context prompt check (bug_0024)
         let Json(coup) = super::super::api::get_system_coupling_table().await;

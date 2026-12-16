@@ -428,7 +428,78 @@ async fn cross_project_dispatch_preserves_dependencies_and_waits_without_startin
         "rejected cross-project dispatch must mint zero tickets"
     );
 
-    // 2. Valid cross-project dispatch with dependsOn + dependencyRequirements MUST preserve both
+    // 2. Just-in-time cross-project dispatch: unfinished `dependsOn` MUST reject fail-closed;
+    //    once upstream satisfies `Accepted`, cross-project dispatch succeeds & preserves both fields.
+    let early_cross = rt
+        .handle_kernel_tool(
+            &a_main.task_id,
+            &a_main,
+            &a_explicit,
+            &ToolCall {
+                call_id: "c-cross-early-dep".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "title": "过早跨项目委托",
+                    "directive": "前置未验收前应拒绝提前派发",
+                    "toAgentKey": b_explicit,
+                    "taskKind": "fast",
+                    "dependsOn": [upstream.task_id.clone()],
+                    "dependencyRequirements": { (upstream.task_id.clone()): "accepted" },
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !early_cross.ok && early_cross.output.contains("实时派发拒绝提前派发"),
+        "unfinished cross-project dependency must be rejected under JIT dispatch: {}",
+        early_cross.output
+    );
+    assert_eq!(rt.list_structured_tickets(None).len(), tickets_before);
+
+    let a_implicit = default_implicit_agent_for_project(&proj_a);
+    let up_submit = rt
+        .handle_kernel_tool(
+            &upstream.task_id,
+            &upstream,
+            &a_implicit,
+            &ToolCall {
+                call_id: "c-up-submit".into(),
+                name: "turn.end".into(),
+                arguments: args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "executed_pending_review",
+                    "summary": "前置任务已完成提交"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(up_submit.ok, "upstream submit failed: {}", up_submit.output);
+    let up_after = rt.get_task(&upstream.task_id).unwrap().snapshot;
+    let up_ckpt = up_after.checkpoint.as_ref().unwrap().checkpoint_id.clone();
+    let up_accept = rt
+        .handle_kernel_tool(
+            &a_main.task_id,
+            &a_main,
+            &a_explicit,
+            &ToolCall {
+                call_id: "c-up-accept".into(),
+                name: "task.accept".into(),
+                arguments: args(json!({
+                    "taskId": upstream.task_id,
+                    "deliveryEventId": up_ckpt,
+                    "deliveryVersion": up_after.delivery_version,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(up_accept.ok, "upstream accept failed: {}", up_accept.output);
+
     let ok_cross = rt
         .handle_kernel_tool(
             &a_main.task_id,
@@ -439,7 +510,7 @@ async fn cross_project_dispatch_preserves_dependencies_and_waits_without_startin
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
                     "title": "跨项目依赖保留委托",
-                    "directive": "等待前置任务验收后再运行",
+                    "directive": "前置已验收后实时派发并保留依赖血缘",
                     "toAgentKey": b_explicit,
                     "taskKind": "fast",
                     "dependsOn": [upstream.task_id.clone()],
@@ -452,7 +523,7 @@ async fn cross_project_dispatch_preserves_dependencies_and_waits_without_startin
         .unwrap();
     assert!(
         ok_cross.ok,
-        "cross-project dispatch with valid dependency must succeed: {}",
+        "cross-project dispatch with satisfied dependency must succeed: {}",
         ok_cross.output
     );
     let delegated_tid = serde_json::from_str::<Value>(&ok_cross.output).unwrap()["snapshot"]["taskId"]
@@ -474,17 +545,12 @@ async fn cross_project_dispatch_preserves_dependencies_and_waits_without_startin
         Some(&DependencyRequirement::Accepted),
         "cross-project dependencyRequirements must be preserved durably"
     );
-    assert_eq!(
-        delegated.status,
-        TaskStatus::Queued,
-        "waiting cross-project task must stay Queued and NOT start a Runtime"
-    );
     assert!(
         !rt.store
             .replay(&rt.store.journal_path(&delegated_tid))
             .iter()
             .any(|e| e.kind == "task.started"),
-        "waiting cross-project task must NOT record task.started while upstream is unsatisfied"
+        "test created cross-project ticket without auto-running external runtime yet"
     );
 }
 
@@ -1204,7 +1270,52 @@ async fn task_ablation_same_title_workers_implicit_replay_parallel_reviewers_lim
         "exact deliveryEventId replay on ticketless Implicit task must return original task"
     );
 
-    // (c) Two parallel Reviewers on the same target succeed and produce distinct Reviewer tasks.
+    // (c) Two parallel Reviewers on the same settled target succeed and produce distinct Reviewer tasks.
+    let w1_snap = rt.get_task(&w1_id).unwrap().snapshot;
+    let w1_submit = rt
+        .handle_kernel_tool(
+            &w1_id,
+            &w1_snap,
+            &imp_key,
+            &ToolCall {
+                call_id: "c-w1-submit".into(),
+                name: "turn.end".into(),
+                arguments: args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "executed_pending_review",
+                    "summary": "w1 finished"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(w1_submit.ok, "w1 submit failed: {}", w1_submit.output);
+    let w1_after = rt.get_task(&w1_id).unwrap().snapshot;
+    if w1_after.status == TaskStatus::ReadyForReview {
+        let w1_accept = rt
+            .handle_kernel_tool(
+                &leader.task_id,
+                &leader,
+                &imp_key,
+                &ToolCall {
+                    call_id: "c-w1-accept".into(),
+                    name: "task.accept".into(),
+                    arguments: args(json!({
+                        "taskId": w1_id,
+                        "deliveryEventId": w1_after.checkpoint.as_ref().unwrap().checkpoint_id,
+                        "deliveryVersion": w1_after.delivery_version,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(w1_accept.ok, "w1 accept failed: {}", w1_accept.output);
+    } else {
+        assert_eq!(w1_after.status, TaskStatus::Succeeded);
+    }
+
     let rev1 = rt
         .handle_kernel_tool(
             &leader.task_id,
@@ -1381,4 +1492,685 @@ async fn task_ablation_same_title_workers_implicit_replay_parallel_reviewers_lim
     );
     assert_eq!(rt.list_tasks(None).len(), tasks_before_cycle);
     assert_eq!(rt.list_structured_tickets(None).len(), tickets_before_cycle);
+}
+
+#[tokio::test]
+async fn just_in_time_dispatch_and_safe_idle_yielded_settlement_guards() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-dispatch-mgr-jit-safe-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let _guard = TempDirGuard(dir.clone());
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("JitSafeWS", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let imp_key = default_implicit_agent_for_project(&proj_id);
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+
+    // 1. Just-in-time dispatch rejects unfinished `dependsOn` and `deliveryMode="queue"` with 0 writes
+    let leader = rt
+        .create_task(
+            TaskCreateInput {
+                title: "JIT Leader".into(),
+                directive: "coordinate".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let w1 = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp_key,
+            &ToolCall {
+                call_id: "jit-w1".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "JIT Upstream Worker",
+                    "directive": "do step 1",
+                    "taskKind": "fast",
+                    "deferred": true
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(w1.ok, "{}", w1.output);
+    let w1_id = serde_json::from_str::<Value>(&w1.output).unwrap()["snapshot"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let count_before = rt.list_tasks(None).len();
+    let rej_wait = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp_key,
+            &ToolCall {
+                call_id: "jit-w2-rej".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "Premature Downstream",
+                    "directive": "must fail",
+                    "taskKind": "fast",
+                    "dependsOn": [w1_id],
+                    "deferred": true
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!rej_wait.ok && rej_wait.output.contains("实时派发拒绝提前派发"));
+
+    let rej_queue = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp_key,
+            &ToolCall {
+                call_id: "jit-q-rej".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "worker",
+                    "title": "Premature Queued Downstream",
+                    "directive": "must fail queue order",
+                    "taskKind": "fast",
+                    "deliveryMode": "queue",
+                    "deferred": true
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!rej_queue.ok && rej_queue.output.contains("实时派发拒绝提前派发"));
+    assert_eq!(rt.list_tasks(None).len(), count_before, "rejected pre-spawns must write zero tasks");
+
+    // 2. Stopping a parent NEVER stamps an inactive IdleYielded child as ClosedSucceeded!
+    let p_stop = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent Stopping Tree".into(),
+                directive: "root".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let yielded_child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Yielded Sub-Leader".into(),
+                directive: "delegate".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(p_stop.task_id.clone()),
+                manager_id: Some(explicit_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                requires_manager_acceptance: true,
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let yield_res = rt
+        .handle_kernel_tool(
+            &yielded_child.task_id,
+            &yielded_child,
+            &imp_key,
+            &ToolCall {
+                call_id: "yield-child".into(),
+                name: "turn.end".into(),
+                arguments: args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "handed_off",
+                    "summary": "sub-leader yielded waiting"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(yield_res.ok, "{}", yield_res.output);
+    let yielded_child_submitted = rt.get_task(&yielded_child.task_id).unwrap().snapshot;
+    let yield_accept = rt
+        .handle_kernel_tool(
+            &p_stop.task_id,
+            &p_stop,
+            &explicit_key,
+            &ToolCall {
+                call_id: "accept-yield-child".into(),
+                name: "task.accept".into(),
+                arguments: args(json!({
+                    "taskId": yielded_child.task_id,
+                    "deliveryEventId": yielded_child_submitted.checkpoint.as_ref().unwrap().checkpoint_id,
+                    "deliveryVersion": yielded_child_submitted.delivery_version,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(yield_accept.ok, "{}", yield_accept.output);
+    assert_eq!(
+        rt.get_task(&yielded_child.task_id).unwrap().snapshot.status,
+        TaskStatus::Succeeded
+    );
+    assert_ne!(
+        rt.get_task(&yielded_child.task_id).unwrap().snapshot.stage,
+        Some(TaskStage::Closed)
+    );
+
+    rt.stop_task(&p_stop.task_id, "parent_cancelled")
+        .await
+        .unwrap();
+    let child_after = rt.get_task(&yielded_child.task_id).unwrap().snapshot;
+    assert_eq!(child_after.stage, Some(TaskStage::Closed));
+    assert_eq!(
+        child_after.status,
+        TaskStatus::Stopped,
+        "IdleYielded child under a Stopped parent must settle Stopped, NEVER ClosedSucceeded"
+    );
+
+    // 3. Closing a parent MUST fail (zero plan/checkpoint mutations) when IdleYielded child still
+    //    has a live Created/Running grandchild!
+    let p_guard = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent Guarded".into(),
+                directive: "root".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let yielded_mid = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Mid Yielded Child".into(),
+                directive: "mid".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(p_guard.task_id.clone()),
+                manager_id: Some(explicit_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                requires_manager_acceptance: true,
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let grandchild_live = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Live Grandchild".into(),
+                directive: "still working".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(yielded_mid.task_id.clone()),
+                manager_id: Some(imp_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(imp_key.clone()),
+                requires_manager_acceptance: true,
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let gc_done = rt
+        .handle_kernel_tool(
+            &grandchild_live.task_id,
+            &grandchild_live,
+            &imp_key,
+            &ToolCall {
+                call_id: "gc-init-done".into(),
+                name: "turn.end".into(),
+                arguments: args(json!({
+                    "outcome": "succeeded",
+                    "summary": "initial slice done"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(gc_done.ok, "{}", gc_done.output);
+    let gc_submitted = rt.get_task(&grandchild_live.task_id).unwrap().snapshot;
+    let gc_accept = rt
+        .handle_kernel_tool(
+            &yielded_mid.task_id,
+            &yielded_mid,
+            &imp_key,
+            &ToolCall {
+                call_id: "gc-init-accept".into(),
+                name: "task.accept".into(),
+                arguments: args(json!({
+                    "taskId": grandchild_live.task_id,
+                    "deliveryEventId": gc_submitted.checkpoint.as_ref().unwrap().checkpoint_id,
+                    "deliveryVersion": gc_submitted.delivery_version,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(gc_accept.ok, "{}", gc_accept.output);
+
+    let mid_yield = rt
+        .handle_kernel_tool(
+            &yielded_mid.task_id,
+            &yielded_mid,
+            &imp_key,
+            &ToolCall {
+                call_id: "yield-mid".into(),
+                name: "turn.end".into(),
+                arguments: args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "handed_off",
+                    "summary": "mid yielded while grandchild settled"
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(mid_yield.ok, "{}", mid_yield.output);
+    let yielded_mid_submitted = rt.get_task(&yielded_mid.task_id).unwrap().snapshot;
+    let mid_accept = rt
+        .handle_kernel_tool(
+            &p_guard.task_id,
+            &p_guard,
+            &explicit_key,
+            &ToolCall {
+                call_id: "accept-yield-mid".into(),
+                name: "task.accept".into(),
+                arguments: args(json!({
+                    "taskId": yielded_mid.task_id,
+                    "deliveryEventId": yielded_mid_submitted.checkpoint.as_ref().unwrap().checkpoint_id,
+                    "deliveryVersion": yielded_mid_submitted.delivery_version,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(mid_accept.ok, "{}", mid_accept.output);
+    assert_eq!(
+        rt.get_task(&yielded_mid.task_id).unwrap().snapshot.status,
+        TaskStatus::Succeeded
+    );
+    assert_ne!(
+        rt.get_task(&yielded_mid.task_id).unwrap().snapshot.stage,
+        Some(TaskStage::Closed)
+    );
+
+    let yielded_mid_now = rt.get_task(&yielded_mid.task_id).unwrap().snapshot;
+    let gc_reopen = rt
+        .handle_kernel_tool(
+            &yielded_mid_now.task_id,
+            &yielded_mid_now,
+            &imp_key,
+            &ToolCall {
+                call_id: "gc-reopen".into(),
+                name: "swarm.send".into(),
+                arguments: args(json!({
+                    "taskId": grandchild_live.task_id,
+                    "message": "reopen grandchild",
+                    "deliveryMode": "queue",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(gc_reopen.ok, "{}", gc_reopen.output);
+    assert!(
+        matches!(
+            rt.get_task(&grandchild_live.task_id).unwrap().snapshot.status,
+            TaskStatus::Queued | TaskStatus::Running
+        ),
+        "grandchild must be live after swarm.send"
+    );
+    assert_eq!(
+        rt.get_task(&yielded_mid.task_id).unwrap().snapshot.status,
+        TaskStatus::Succeeded
+    );
+    assert_ne!(
+        rt.get_task(&yielded_mid.task_id).unwrap().snapshot.stage,
+        Some(TaskStage::Closed)
+    );
+
+    let close_err = rt
+        .close_task_by_actor_with_result(&p_guard.task_id, &explicit_key, "stopped", Some("premature"), None)
+        .unwrap_err();
+    assert!(close_err.to_string().contains("仍有 1 个在途子孙任务"), "{close_err}");
+    assert!(
+        rt.get_task(&p_guard.task_id).unwrap().snapshot.checkpoint.is_none(),
+        "rejected parent close must leave zero checkpoint side effects"
+    );
+    assert_ne!(
+        rt.get_task(&yielded_mid.task_id).unwrap().snapshot.stage,
+        Some(TaskStage::Closed),
+        "intermediate IdleYielded child must NOT close while grandchild is live"
+    );
+}
+
+#[tokio::test]
+async fn watchdog_tiered_dead_node_notifies_live_parent_once_and_force_kills_orphans() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-dispatch-mgr-watchdog-dead-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let _guard = TempDirGuard(dir.clone());
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("WatchdogDeadWS", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let imp_key = default_implicit_agent_for_project(&proj_id);
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+
+    // 1. Live parent with a dead child -> Watchdog notifies dispatcher parent once for rebuild
+    let live_parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Live Dispatcher Parent".into(),
+                directive: "monitor children".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let dead_up_a = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Dead Upstream A".into(),
+                directive: "failed upstream".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(live_parent.task_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let dead_child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Dead Child Under Live Parent".into(),
+                directive: "needs rebuild".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(live_parent.task_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                depends_on: vec![dead_up_a.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.stop_task(&dead_up_a.task_id, "upstream_failed").await.unwrap();
+
+    // 2. Orphan dead node (parent does not exist) -> Watchdog force-kills & closes it cleanly
+    let dead_up_b = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Dead Upstream B".into(),
+                directive: "failed upstream b".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let orphan_dead = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Orphan Dead Child".into(),
+                directive: "parent missing".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some("task-nonexistent-parent".into()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                depends_on: vec![dead_up_b.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.stop_task(&dead_up_b.task_id, "upstream_b_failed").await.unwrap();
+
+    let sweep1 = rt.inspect_task_anomalies();
+    let ids1 = sweep1["anomalyIds"].as_array().unwrap();
+    assert!(ids1.iter().any(|v| v.as_str() == Some(dead_child.task_id.as_str())));
+    assert!(ids1.iter().any(|v| v.as_str() == Some(orphan_dead.task_id.as_str())));
+
+    // Live parent must receive structured dead_node_rebuild wake input and child stays open for rebuild
+    let parent_inputs: Vec<_> = rt
+        .store
+        .replay(&rt.store.journal_path(&live_parent.task_id))
+        .into_iter()
+        .filter(|e| {
+            e.kind == "task.input"
+                && e.data
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.contains("死节点重建通知") && s.contains(&dead_child.task_id))
+        })
+        .collect();
+    assert_eq!(parent_inputs.len(), 1, "live parent must receive exactly 1 rebuild notification");
+
+    // Orphan dead node must be force-killed & closed
+    let orphan_after = rt.get_task(&orphan_dead.task_id).unwrap().snapshot;
+    assert_eq!(orphan_after.stage, Some(TaskStage::Closed));
+
+    // Second sweep MUST be idempotent (no duplicate rebuild notification)
+    let sweep2 = rt.inspect_task_anomalies();
+    let ids2 = sweep2["anomalyIds"].as_array().unwrap();
+    assert!(
+        !ids2.iter().any(|v| v.as_str() == Some(dead_child.task_id.as_str())),
+        "rebuild notification must be idempotent across sweeps"
+    );
+}
+
+#[tokio::test]
+async fn stop_task_on_parent_transitively_closes_failed_children() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-dispatch-mgr-stop-parent-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let _guard = TempDirGuard(dir.clone());
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = rt.create_workspace("StopParentWS", &ws_dir.to_string_lossy());
+    let proj_id = ws.projects[0].id.clone();
+    let imp_key = default_implicit_agent_for_project(&proj_id);
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+
+    let blocking_hold = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Upstream Hold For Parent Stop".into(),
+                directive: "prevent fake turn before stop_task".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let parent_stop = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent To stop_task".into(),
+                directive: "manage wave d".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                task_kind: Some(TaskKind::Fast),
+                depends_on: vec![blocking_hold.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let unverified_dep_d = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Closed Unverified Dep D".into(),
+                directive: "investigate only d".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent_stop.task_id.clone()),
+                manager_id: Some(imp_key.clone()),
+                creator_id: Some(imp_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let orphan_failed_d = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Already Failed Child D".into(),
+                directive: "failed child d".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(parent_stop.task_id.clone()),
+                manager_id: Some(imp_key.clone()),
+                creator_id: Some(imp_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                depends_on: vec![unverified_dep_d.task_id.clone()],
+                dependency_requirements: BTreeMap::from([(
+                    unverified_dep_d.task_id.clone(),
+                    DependencyRequirement::Verified,
+                )]),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.close_task_by_actor_with_outcome(
+        &unverified_dep_d.task_id,
+        &imp_key,
+        Some("investigated only d"),
+        Some(DeliveryOutcome::InvestigatedOnly),
+    )
+    .unwrap();
+    rt.enqueue(&orphan_failed_d.task_id).unwrap();
+    assert_eq!(
+        rt.get_task(&orphan_failed_d.task_id).unwrap().snapshot.status,
+        TaskStatus::Failed
+    );
+    rt.stop_task(&parent_stop.task_id, "stop_parent_d")
+        .await
+        .unwrap();
+    let d_after = rt.get_task(&orphan_failed_d.task_id).unwrap().snapshot;
+    assert_eq!(d_after.stage, Some(TaskStage::Closed));
+    assert_eq!(d_after.status, TaskStatus::Failed);
 }

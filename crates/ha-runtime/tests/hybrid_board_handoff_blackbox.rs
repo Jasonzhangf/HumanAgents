@@ -687,6 +687,7 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
                     "role": "worker",
+                    "deferred": true,
                     "shards": [
                         { "title": "Shard Worker A", "directive": "build part A", "writeScope": ["src/a.rs"] },
                         { "title": "Shard Worker B", "directive": "build part B", "writeScope": ["src/b.rs"] }
@@ -720,7 +721,81 @@ async fn parallel_disjoint_reviewers_shards_fork_context_and_lost_wakeup_guard_w
         .count();
     assert_eq!(wa_inputs, 0, "brief mirror must NOT inject duplicate task.input");
 
-    // 2. Parallel Reviewers (disjoint, overlapping, or empty dependsOn) all succeed cleanly
+    // 2. Just-in-time Parallel Reviewers: pre-spawning Reviewer before worker completes is rejected;
+    //    once workers complete, disjoint/overlapping/empty dependsOn Reviewers all succeed cleanly.
+    let rev_early = rt
+        .handle_kernel_tool(
+            &leader.task_id,
+            &leader,
+            &imp1,
+            &ToolCall {
+                call_id: "spawn-rev-early".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "role": "reviewer",
+                    "title": "Early Reviewer",
+                    "directive": "must reject before worker A delivers",
+                    "dependsOn": [worker_a_id]
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !rev_early.ok && rev_early.output.contains("实时派发拒绝提前派发"),
+        "pre-spawning Reviewer before Worker completes must be rejected: {}",
+        rev_early.output
+    );
+
+    for (cid_tag, wid) in [("finish-wa", &worker_a_id), ("finish-wb", &worker_b_id)] {
+        let w_snap = rt.get_task(wid).unwrap().snapshot;
+        let w_end = rt
+            .handle_kernel_tool(
+                wid,
+                &w_snap,
+                &imp1,
+                &ToolCall {
+                    call_id: cid_tag.into(),
+                    name: "turn.end".into(),
+                    arguments: args(json!({
+                        "outcome": "succeeded",
+                        "deliveryOutcome": "executed_pending_review",
+                        "summary": "实现完成，提交审查"
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(w_end.ok, "worker turn.end failed: {}", w_end.output);
+        let w_after = rt.get_task(wid).unwrap().snapshot;
+        if w_after.status == ha_types::TaskStatus::ReadyForReview {
+            let ckpt = w_after.checkpoint.as_ref().unwrap();
+            let acc = rt
+                .handle_kernel_tool(
+                    &leader.task_id,
+                    &leader,
+                    &imp1,
+                    &ToolCall {
+                        call_id: format!("{cid_tag}-acc"),
+                        name: "task.accept".into(),
+                        arguments: args(json!({
+                            "taskId": wid,
+                            "deliveryEventId": ckpt.checkpoint_id,
+                            "deliveryVersion": w_after.delivery_version,
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(acc.ok, "task.accept failed: {}", acc.output);
+        } else {
+            assert_eq!(w_after.status, ha_types::TaskStatus::Succeeded);
+        }
+    }
+
     let rev_a = rt
         .handle_kernel_tool(
             &leader.task_id,

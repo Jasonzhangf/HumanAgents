@@ -12,7 +12,7 @@
 //! formatting, wait-graph dead-edge validation, and `TaskCreateInput` construction out of
 //! `ha-runtime/src/dispatch/task/create.rs`.
 
-use crate::dag_sched_op::validate_dependency_edges_not_dead;
+use crate::dag_sched_op::{validate_dependency_edges_for_dispatch, validate_task_wait_graph_admission};
 use crate::fsm::dispatch_policy_op::{
     dispatch_next_action_hint, evaluate_dispatch_kind_admission_with_source,
     evaluate_swarm_role_and_target_admission, evaluate_swarm_send_task_admission,
@@ -1253,7 +1253,14 @@ fn build_admitted_swarm_spawn_plan(
         }
     };
 
-    validate_dependency_edges_not_dead(&depends_on, &dependency_requirements, ctx.tasks)
+    validate_task_wait_graph_admission(
+        "",
+        effective_parent_task_id.as_deref(),
+        &depends_on,
+        ctx.tasks,
+    )
+    .map_err(|msg| format_agent_error(AgentErrorCode::InvalidInput, &msg))?;
+    validate_dependency_edges_for_dispatch(&depends_on, &dependency_requirements, ctx.tasks)
         .map_err(|msg| format_agent_error(AgentErrorCode::InvalidInput, &msg))?;
 
     let target_cwd = match dispatch_plan.workspace_source {

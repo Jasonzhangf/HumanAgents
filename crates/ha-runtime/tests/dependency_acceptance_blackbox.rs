@@ -104,17 +104,19 @@ async fn manager_acceptance_intent_persists_and_unsatisfied_dependency_waits() {
             .requires_manager_acceptance
     );
 
-    let dependent_call = rt
+    // Under just-in-time dispatch, external `swarm.spawn` with an unfinished `dependsOn` MUST
+    // reject fail-closed instead of pre-spawning an unstarted waiting agent.
+    let early_spawn = rt
         .handle_kernel_tool(
             &manager.task_id,
             &manager,
             &manager_key,
             &ha_types::ToolCall {
-                call_id: "spawn-dependent".into(),
+                call_id: "spawn-dependent-too-early".into(),
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
-                    "title": "Dependent worker",
-                    "directive": "Wait for the accepted prerequisite",
+                    "title": "Early Dependent worker",
+                    "directive": "Must reject while upstream is unfinished",
                     "role": "worker",
                     "taskKind": "fast",
                     "dependsOn": [worker_id.clone()],
@@ -127,16 +129,37 @@ async fn manager_acceptance_intent_persists_and_unsatisfied_dependency_waits() {
         .await
         .unwrap();
     assert!(
-        dependent_call.ok,
-        "dependent creation failed: {}",
-        dependent_call.output
+        !early_spawn.ok && early_spawn.output.contains("实时派发拒绝提前派发"),
+        "unfinished dependsOn must be rejected fail-closed at dispatch: {}",
+        early_spawn.output
     );
-    let dependent_json: Value = serde_json::from_str(&dependent_call.output).unwrap();
-    let dependent_id = dependent_json["snapshot"]["taskId"]
-        .as_str()
-        .or_else(|| dependent_json["taskId"].as_str())
+
+    // Internal kernel graph fixture for scheduler Accepted/Submitted/Verified wait-edge tests.
+    let dependent_snap = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Dependent worker".into(),
+                directive: "Wait for the accepted prerequisite".into(),
+                project_id: Some(project_id.clone()),
+                parent_task_id: Some(manager.task_id.clone()),
+                manager_id: Some(manager_key.clone()),
+                agent_key: Some(manager_key.clone()),
+                initial_owner: Some(manager_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                task_kind: Some(TaskKind::Fast),
+                depends_on: vec![worker_id.clone()],
+                dependency_requirements: BTreeMap::from([(
+                    worker_id.clone(),
+                    ha_types::DependencyRequirement::Accepted,
+                )]),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
         .unwrap()
-        .to_string();
+        .snapshot;
+    let dependent_id = dependent_snap.task_id;
 
     let submitted_dependent = rt.create_task(TaskCreateInput {
         title: "Submitted-edge dependent".into(),

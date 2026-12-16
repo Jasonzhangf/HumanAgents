@@ -117,6 +117,7 @@ impl crate::KernelRuntime {
             )
         }).map_err(|e| e.to_string())?;
         self.reconcile_plan_steps_on_terminal(tid, outcome);
+        self.cascade_close_reviewed_children(tid, outcome);
         self.broadcast_update(
             "task.updated",
             json!({ "taskId": tid, "closed": true, "outcome": outcome }),
@@ -188,8 +189,8 @@ fn close_task(
                 json!({ "taskId": tid, "closed": true, "outcome": outcome }),
             );
             ctx.rt.notify_dag_reevaluation(tid, "task_closed");
-            let _ = ctx.rt.inspect_task_anomalies();
             ctx.rt.drain_queue();
+            let _ = ctx.rt.inspect_task_anomalies();
             ok_json(s)
         }
         Err(e) => Err(format_close_turn_kernel_error(e)),

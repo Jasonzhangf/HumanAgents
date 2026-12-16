@@ -274,54 +274,91 @@ impl KernelRuntime {
         note: Option<&str>,
         outcome: Option<ha_types::DeliveryOutcome>,
     ) -> Result<ProjectedTask, KernelError> {
+        self.close_task_by_actor_with_result(task_id, actor, "succeeded", note, outcome)
+    }
+
+    pub fn close_task_by_actor_with_result(
+        self: &std::sync::Arc<Self>,
+        task_id: &str,
+        actor: &str,
+        outcome_str: &str,
+        note: Option<&str>,
+        delivery_outcome: Option<ha_types::DeliveryOutcome>,
+    ) -> Result<ProjectedTask, KernelError> {
+        let normalized_outcome = match outcome_str.trim().to_ascii_lowercase().as_str() {
+            "succeeded" => "succeeded",
+            "failed" => "failed",
+            "stopped" => "stopped",
+            other => {
+                return Err(KernelError::Invalid(format!(
+                    "无效的 task.close outcome：{other}（仅支持 succeeded | failed | stopped）"
+                )));
+            }
+        };
         let snap = self
             .read_state()
             .tasks
             .get(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        if snap.archived || snap.stage == Some(ha_types::TaskStage::Closed) {
+            return Err(KernelError::Invalid(format!(
+                "任务 {task_id} 已关闭或已归档，不能重复关闭"
+            )));
+        }
         if !ha_operators::task_ops::can_actor_close_task(&snap, actor, &[]) {
             return Err(KernelError::TaskCloseForbidden {
                 task_id: task_id.to_string(),
                 caller_id: actor.to_string(),
             });
         }
-        let delivery = outcome.or(snap.delivery_outcome);
-        self.evaluate_task_delivery_acceptance(
-            task_id,
-            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
-            delivery,
-        )
-        .into_result()
-        .map_err(KernelError::Invalid)?;
-        self.reconcile_plan_steps_on_terminal(task_id, "succeeded");
+        let delivery = if normalized_outcome == "succeeded" {
+            delivery_outcome.or(snap.delivery_outcome)
+        } else {
+            Some(ha_types::DeliveryOutcome::Rejected)
+        };
+        if normalized_outcome == "succeeded" {
+            self.evaluate_task_delivery_acceptance(
+                task_id,
+                ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+                delivery,
+            )
+            .into_result()
+            .map_err(KernelError::Invalid)?;
+        }
+        let precheck_live = {
+            let st = self.read_state();
+            Self::collect_live_descendant_ids_in_state(&st, task_id)
+        };
+        if !precheck_live.is_empty() {
+            return Err(KernelError::Invalid(format!(
+                "无法关闭父任务 {task_id}：仍有 {} 个在途子孙任务未完成（{}）",
+                precheck_live.len(),
+                precheck_live.join(", ")
+            )));
+        }
+        let process_label = if normalized_outcome == "succeeded" {
+            "完成验收并关闭任务"
+        } else {
+            "关闭非成功终态任务"
+        };
+        self.reconcile_plan_steps_on_terminal(task_id, normalized_outcome);
         self.ensure_terminal_checkpoint_and_summary(
             task_id,
-            "succeeded",
+            normalized_outcome,
             note,
-            "完成验收并关闭任务",
+            process_label,
             &[],
         );
-        // Atomic parent-close vs child-create invariant: check live children, commit `task.closed`,
+        // Atomic parent-close vs child-create invariant: check live descendants, commit `task.closed`,
         // and update in-memory task state under one write lock so a concurrent `create_task`
         // cannot slip a live child under a closing parent.
         let abort_tx = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let live_children: Vec<String> = st
-                .tasks
-                .values()
-                .filter(|t| {
-                    !t.archived
-                        && t.parent_task_id.as_deref() == Some(task_id)
-                        && t.stage != Some(ha_types::TaskStage::Closed)
-                        && t.stage != Some(ha_types::TaskStage::ReadyForReview)
-                        && !t.status.is_terminal()
-                })
-                .map(|t| t.task_id.clone())
-                .collect();
+            let live_children = Self::collect_live_descendant_ids_in_state(&st, task_id);
             if !live_children.is_empty() {
                 return Err(KernelError::Invalid(format!(
-                    "无法关闭父任务 {task_id}：仍有 {} 个在途子任务未完成（{}）",
+                    "无法关闭父任务 {task_id}：仍有 {} 个在途子孙任务未完成（{}）",
                     live_children.len(),
                     live_children.join(", ")
                 )));
@@ -331,7 +368,7 @@ impl KernelRuntime {
                 task_id,
                 actor,
                 &[],
-                "succeeded",
+                normalized_outcome,
                 note,
                 delivery,
             )?;
@@ -345,12 +382,15 @@ impl KernelRuntime {
         if let Some(tx) = abort_tx {
             let _ = tx.send(true);
         }
-        self.cascade_close_reviewed_children(task_id, "succeeded");
+        self.cascade_close_reviewed_children(task_id, normalized_outcome);
         self.complete_inbox_items_by_ref(Some(task_id), None);
-        self.broadcast_update("task.updated", json!({ "taskId": task_id, "closed": true }));
+        self.broadcast_update(
+            "task.updated",
+            json!({ "taskId": task_id, "closed": true, "outcome": normalized_outcome }),
+        );
         self.notify_dag_reevaluation(task_id, "task_closed");
-        let _ = self.inspect_task_anomalies();
         self.drain_queue();
+        let _ = self.inspect_task_anomalies();
         self.get_task(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
     }

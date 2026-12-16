@@ -1900,19 +1900,164 @@ pub fn evaluate_graph_socket_state(
     Ok(row.state)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownstreamAwaitsUpstreamFacts {
+    pub archived: bool,
+    pub is_closed: bool,
+    pub is_terminal: bool,
+    pub is_upstream_dep_failure: bool,
+    pub ancestor_closed_or_terminal: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownstreamAwaitsUpstreamRule {
+    pub archived: Option<bool>,
+    pub is_closed: Option<bool>,
+    pub is_terminal: Option<bool>,
+    pub is_upstream_dep_failure: Option<bool>,
+    pub ancestor_closed_or_terminal: Option<bool>,
+    pub awaits: bool,
+}
+
+// @table:decisions object=DownstreamAwaitsUpstream module=project_center_op
+// Mutually-exclusive exhaustive partition evaluated via appsdk_table_engine::find_rule.
+pub const DOWNSTREAM_AWAITS_UPSTREAM_TABLE: &[DownstreamAwaitsUpstreamRule] = &[
+    DownstreamAwaitsUpstreamRule {
+        archived: Some(true),
+        is_closed: None,
+        is_terminal: None,
+        is_upstream_dep_failure: None,
+        ancestor_closed_or_terminal: None,
+        awaits: false,
+    },
+    DownstreamAwaitsUpstreamRule {
+        archived: Some(false),
+        is_closed: Some(true),
+        is_terminal: None,
+        is_upstream_dep_failure: None,
+        ancestor_closed_or_terminal: None,
+        awaits: false,
+    },
+    DownstreamAwaitsUpstreamRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_terminal: Some(false),
+        is_upstream_dep_failure: None,
+        ancestor_closed_or_terminal: None,
+        awaits: true,
+    },
+    DownstreamAwaitsUpstreamRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_terminal: Some(true),
+        is_upstream_dep_failure: Some(true),
+        ancestor_closed_or_terminal: Some(false),
+        awaits: true,
+    },
+    DownstreamAwaitsUpstreamRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_terminal: Some(true),
+        is_upstream_dep_failure: Some(true),
+        ancestor_closed_or_terminal: Some(true),
+        awaits: false,
+    },
+    DownstreamAwaitsUpstreamRule {
+        archived: Some(false),
+        is_closed: Some(false),
+        is_terminal: Some(true),
+        is_upstream_dep_failure: Some(false),
+        ancestor_closed_or_terminal: None,
+        awaits: false,
+    },
+];
+
+pub fn evaluate_downstream_awaits_upstream(
+    facts: DownstreamAwaitsUpstreamFacts,
+) -> Result<bool, String> {
+    let row = appsdk_table_engine::find_rule(DOWNSTREAM_AWAITS_UPSTREAM_TABLE, |r| {
+        opt_eq(r.archived, facts.archived)
+            && opt_eq(r.is_closed, facts.is_closed)
+            && opt_eq(r.is_terminal, facts.is_terminal)
+            && opt_eq(r.is_upstream_dep_failure, facts.is_upstream_dep_failure)
+            && opt_eq(
+                r.ancestor_closed_or_terminal,
+                facts.ancestor_closed_or_terminal,
+            )
+    })
+    .map_err(|code| format!("DOWNSTREAM_AWAITS_UPSTREAM_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("DOWNSTREAM_AWAITS_UPSTREAM_TABLE missing rule for {:?}", facts))?;
+    Ok(row.awaits)
+}
+
+/// Returns `true` when any ancestor along `parent_task_id` is formally closed,
+/// archived, or in a non-resumable failure/stopped state. Explicitly excludes
+/// `IdleYielded` (`status == Succeeded && stage != Closed`) so yielded Implicit
+/// Leaders continue to surface live `dead_producer` alerts while coordinating.
+pub fn has_terminated_ancestor(
+    s: &ha_types::TaskSnapshot,
+    snaps_by_id: &HashMap<String, ha_types::TaskSnapshot>,
+) -> bool {
+    let mut visited = HashSet::new();
+    let mut cur_parent = s.parent_task_id.as_deref();
+    while let Some(pid) = cur_parent.map(str::trim).filter(|id| !id.is_empty()) {
+        if !visited.insert(pid.to_string()) {
+            break;
+        }
+        let Some(parent) = snaps_by_id.get(pid) else {
+            break;
+        };
+        if parent.archived
+            || parent.stage == Some(TaskStage::Closed)
+            || matches!(parent.status, TaskStatus::Failed | TaskStatus::Stopped)
+        {
+            return true;
+        }
+        cur_parent = parent.parent_task_id.as_deref();
+    }
+    false
+}
+
+/// Single-owner classifier for task failure error codes caused by an unrecoverable or failed
+/// upstream dependency producer.
+pub fn is_upstream_dependency_failure_error_code(code: &str) -> bool {
+    matches!(
+        code,
+        "upstream_dependency_unrecoverable_no_producer" | "upstream_dependency_failed"
+    )
+}
+
+fn build_downstream_awaits_facts(
+    s: &ha_types::TaskSnapshot,
+    ancestor_closed_or_terminal: bool,
+) -> DownstreamAwaitsUpstreamFacts {
+    let is_upstream_dep_failure = s.status == TaskStatus::Failed
+        && s.error
+            .as_ref()
+            .is_some_and(|e| is_upstream_dependency_failure_error_code(&e.code));
+    DownstreamAwaitsUpstreamFacts {
+        archived: s.archived,
+        is_closed: s.stage == Some(TaskStage::Closed),
+        is_terminal: s.status.is_terminal(),
+        is_upstream_dep_failure,
+        ancestor_closed_or_terminal,
+    }
+}
+
 /// Returns `true` if a task is still actively waiting on upstream dependencies or failed
-/// specifically due to an unrecoverable/failed upstream producer.
+/// specifically due to an unrecoverable/failed upstream producer (without closed/failed ancestors).
 pub fn downstream_awaits_upstream(s: &ha_types::TaskSnapshot) -> bool {
-    s.stage != Some(TaskStage::Closed)
-        && (!s.status.is_terminal()
-            || (s.status == TaskStatus::Failed
-                && s.error.as_ref().is_some_and(|e| {
-                    matches!(
-                        e.code.as_str(),
-                        "upstream_dependency_unrecoverable_no_producer"
-                            | "upstream_dependency_failed"
-                    )
-                })))
+    evaluate_downstream_awaits_upstream(build_downstream_awaits_facts(s, false)).unwrap_or(false)
+}
+
+/// Scope-aware single-source evaluator: already-failed children under a closed, archived,
+/// failed, or stopped ancestor tree no longer surface as live dead-producer bottlenecks.
+pub fn downstream_awaits_upstream_in_scope(
+    s: &ha_types::TaskSnapshot,
+    snaps_by_id: &HashMap<String, ha_types::TaskSnapshot>,
+) -> bool {
+    let anc_done = has_terminated_ancestor(s, snaps_by_id);
+    evaluate_downstream_awaits_upstream(build_downstream_awaits_facts(s, anc_done)).unwrap_or(false)
 }
 
 pub fn task_in_project_scope(task: &ha_types::TaskSnapshot, project_id: &str) -> bool {
@@ -1966,7 +2111,7 @@ pub fn evaluate_task_upstream_deps_shared(
         evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner,
         DependencyReadiness,
     };
-    let awaits_upstream = downstream_awaits_upstream(s);
+    let awaits_upstream = downstream_awaits_upstream_in_scope(s, snaps_by_id);
     let mut has_unsatisfied_dep = has_live_non_reviewer_child;
     let mut waiting_reason: Option<String> = None;
     let mut dead_producer = false;
@@ -3780,5 +3925,92 @@ mod tests {
                 }
             }
         }
+
+        for archived in [false, true] {
+            for is_closed in [false, true] {
+                for is_terminal in [false, true] {
+                    for is_upstream_dep_failure in [false, true] {
+                        for ancestor_closed_or_terminal in [false, true] {
+                            let awaits = evaluate_downstream_awaits_upstream(
+                                DownstreamAwaitsUpstreamFacts {
+                                    archived,
+                                    is_closed,
+                                    is_terminal,
+                                    is_upstream_dep_failure,
+                                    ancestor_closed_or_terminal,
+                                },
+                            )
+                            .expect("DOWNSTREAM_AWAITS_UPSTREAM_TABLE must be total and unique");
+                            if archived || is_closed {
+                                assert!(!awaits);
+                            } else if !is_terminal {
+                                assert!(awaits);
+                            } else {
+                                assert_eq!(
+                                    awaits,
+                                    is_upstream_dep_failure && !ancestor_closed_or_terminal
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let make_snap = |tid: &str, status: TaskStatus, stage: Option<TaskStage>| -> TaskSnapshot {
+            serde_json::from_value(json!({
+                "taskId": tid,
+                "title": tid,
+                "directive": "test",
+                "status": status,
+                "stage": stage,
+                "ownerEpoch": 1,
+                "turnCount": 0,
+                "createdAt": "2026-12-16T00:00:00Z",
+                "updatedAt": "2026-12-16T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let mut upstream_dead = make_snap("up-dead", TaskStatus::Stopped, Some(TaskStage::Closed));
+        upstream_dead.delivery_outcome = Some(DeliveryOutcome::Rejected);
+
+        let mut failed_child = make_snap("down-fail", TaskStatus::Failed, None);
+        failed_child.depends_on = vec!["up-dead".into()];
+        failed_child.error = Some(ha_types::TaskErrorInfo {
+            code: "upstream_dependency_failed".into(),
+            message: "upstream failed".into(),
+            retryable: false,
+        });
+
+        // Closed ancestor -> failed child is settled history (dead_producer = false)
+        let closed_parent = make_snap("p-closed", TaskStatus::Succeeded, Some(TaskStage::Closed));
+        failed_child.parent_task_id = Some("p-closed".into());
+        let closed_tree = HashMap::from([
+            ("up-dead".into(), upstream_dead.clone()),
+            ("p-closed".into(), closed_parent),
+            ("down-fail".into(), failed_child.clone()),
+        ]);
+        let eval_closed =
+            evaluate_task_upstream_deps_shared(&failed_child, &closed_tree, false, false);
+        assert!(
+            !eval_closed.dead_producer,
+            "failed child under closed parent must not stay a live deadProducer"
+        );
+
+        // IdleYielded ancestor (status=Succeeded, stage=None, deliveryOutcome=handed_off) is NOT terminated!
+        let mut yielded_parent = make_snap("p-yielded", TaskStatus::Succeeded, None);
+        yielded_parent.delivery_outcome = Some(DeliveryOutcome::HandedOff);
+        failed_child.parent_task_id = Some("p-yielded".into());
+        let yielded_tree = HashMap::from([
+            ("up-dead".into(), upstream_dead),
+            ("p-yielded".into(), yielded_parent),
+            ("down-fail".into(), failed_child.clone()),
+        ]);
+        let eval_yielded =
+            evaluate_task_upstream_deps_shared(&failed_child, &yielded_tree, false, false);
+        assert!(
+            eval_yielded.dead_producer,
+            "IdleYielded leader must NOT suppress unclosed failed child deadProducer alert"
+        );
     }
 }

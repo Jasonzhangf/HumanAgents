@@ -480,6 +480,33 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             payload: json!({}),
             expect_http: StatusCode::OK,
         },
+    ];
+
+    for step in &task_table {
+        let (code, body) = exec_op(&client, &srv.base, step.resource, &tid, step.op, step.payload.clone()).await;
+        assert_eq!(
+            code, step.expect_http,
+            "Task table step `{}` failed: status={code}, body={body}",
+            step.label
+        );
+    }
+
+    // Exercise task/close guards on a dedicated non-enqueued live task so `reopen`'s
+    // background worker execution cannot auto-close the task before `close` runs.
+    let close_task = srv
+        .rt
+        .create_task(
+            TaskCreateInput {
+                title: "Blackbox FSM Close Task".into(),
+                directive: "Run close table test".into(),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let close_tid = close_task.snapshot.task_id.clone();
+    for step in &[
         OpStep {
             label: "reject task/close missing required actor",
             resource: "task",
@@ -494,10 +521,15 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             payload: json!({ "actor": "user", "note": "closed cleanly" }),
             expect_http: StatusCode::OK,
         },
-    ];
-
-    for step in &task_table {
-        let (code, body) = exec_op(&client, &srv.base, step.resource, &tid, step.op, step.payload.clone()).await;
+        OpStep {
+            label: "illegal task/close on already Closed task",
+            resource: "task",
+            op: "close",
+            payload: json!({ "actor": "user", "note": "duplicate close" }),
+            expect_http: StatusCode::BAD_REQUEST,
+        },
+    ] {
+        let (code, body) = exec_op(&client, &srv.base, step.resource, &close_tid, step.op, step.payload.clone()).await;
         assert_eq!(
             code, step.expect_http,
             "Task table step `{}` failed: status={code}, body={body}",

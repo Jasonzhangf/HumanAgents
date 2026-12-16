@@ -552,7 +552,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt("toAgentKey", Str, "Optional target agent key (e.g. '<projectId>:explicit' for cross-project delegation)."),
     opt("leaderAgentKey", Str, "Optional Implicit Leader agent key for the root execution task."),
     opt("parentTaskId", Str, "Optional explicit parent taskId override."),
-    opt("dependsOn", StrArray, "Only task IDs whose results are required to start. Independent investigations can read the same files in parallel; pre-wire multi-wave downstream/reviewer tasks upfront so the scheduler auto-fires them on completion."),
+    opt("dependsOn", StrArray, "Only settled/completed task IDs whose results are required to start (just-in-time dispatch rejects unfinished or dead upstream dependencies). Independent investigations can read the same files in parallel."),
     opt("dependencyRequirements", StrMap, "Optional taskId to submitted|accepted|verified requirement map for individual dependsOn edges; omitted edges retain legacy success behavior."),
     opt("requiresManagerAcceptance", Bool, "When true, request a Manager decision after the execution turn; the Manager can use task.accept or task.reject on the submitted result."),
     opt("writeScope", StrArray, "Optional suggested file, directory, or git worktree paths for responsibility and conflict coordination."),
@@ -597,7 +597,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 2. Unified Swarm Orchestration Primitives (4 canonical model primitives + aliases)
     kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
-        "Create a managed task or batch parallel subagents (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader and Coordinator fanning out ready `worker` (Reader/Author) / `reviewer` waves in parallel (`shards` or batched calls) and pre-wiring settled multi-wave `dependsOn` edges with suggested `writeScope` paths for conflict coordination.",
+        "Create a managed task or batch parallel subagents (alias: task.create). Explicit hands off classified engineering execution (with valid open Bug/Feature) to `<project>:implicit`, which acts as sole Swarm Leader and Coordinator fanning out ready `worker` (Reader/Author) / `reviewer` waves in parallel (`shards` or batched calls) and dispatching downstream/reviewer waves just-in-time once upstream tasks settle (referencing settled `dependsOn` edges) with suggested `writeScope` paths for conflict coordination.",
         SWARM_SPAWN_PARAMS),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer or message a running/paused subagent task (`taskId`, `deliveryMode`: 'steer'|'queue') OR deliver a message to another agent (`toAgentKey`, coalescing into single Explicit/CEO runtime when `wake=true`). Alias: comm.send.",
@@ -1002,6 +1002,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         "actor_required",
         &[
             opt("actor", Str, ""),
+            opt("outcome", Str, ""),
             opt("note", Str, ""),
             opt("deliveryOutcome", Str, ""),
         ],

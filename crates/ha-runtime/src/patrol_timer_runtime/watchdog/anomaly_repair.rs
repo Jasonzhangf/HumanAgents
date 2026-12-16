@@ -169,9 +169,9 @@ impl KernelRuntime {
         }
     }
 
-    /// Phase 1.5 (`ABNORMAL_CHILD_ALERT_TABLE`): immediately alert parent whenever any individual
-    /// child enters Stopped/Failed without waiting for sibling tasks to finish.
-    fn alert_abnormal_children_immediate(&self, anomaly_ids: &mut Vec<String>) {
+    /// Phase 1.5 (`ABNORMAL_CHILD_ALERT_TABLE` + `DEAD_NODE_DISPOSITION_TABLE`): immediately alert
+    /// parent whenever any individual child enters Stopped/Failed and enforce tiered dead-node handling.
+    fn alert_abnormal_children_immediate(self: &Arc<Self>, anomaly_ids: &mut Vec<String>) {
         let abnormal_children: Vec<(String, String, String, String, TaskStatus, String)> = {
             let st = self.read_state();
             st.tasks
@@ -239,6 +239,220 @@ impl KernelRuntime {
                 json!({ "childTaskId": cid, "parentTaskId": pid, "status": status, "targetAgent": target_agent }),
             );
             anomaly_ids.push(cid);
+        }
+        self.manage_dead_nodes_tiered(anomaly_ids);
+    }
+
+    /// Tiered dead-node management driven by `DEAD_NODE_DISPOSITION_TABLE`:
+    /// - Dead child under a live parent -> wake dispatcher/parent once for rebuild.
+    /// - Orphan dead node (parent missing, none, or terminated) -> force-kill & close cleanly.
+    fn manage_dead_nodes_tiered(self: &Arc<Self>, anomaly_ids: &mut Vec<String>) {
+        use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
+        use ha_operators::dag_sched_op::{
+            evaluate_dead_node_disposition, DeadNodeDispositionAction, DeadNodeDispositionFacts,
+        };
+        use ha_operators::project_center_op::{
+            evaluate_task_upstream_deps_shared, has_terminated_ancestor,
+            is_upstream_dependency_failure_error_code,
+        };
+
+        let decisions: Vec<(
+            TaskSnapshot,
+            DeadNodeDispositionAction,
+            Option<(String, String)>,
+            Vec<String>,
+            String,
+        )> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
+                .filter_map(|t| {
+                    let live_parent = t
+                        .parent_task_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .and_then(|pid| st.tasks.get(pid))
+                        .filter(|p| {
+                            !p.archived
+                                && p.stage != Some(TaskStage::Closed)
+                                && !matches!(p.status, TaskStatus::Failed | TaskStatus::Stopped)
+                                && !has_terminated_ancestor(p, &st.tasks)
+                        });
+                    let has_live_parent = live_parent.is_some();
+                    let eval = evaluate_task_upstream_deps_shared(t, &st.tasks, false, false);
+                    let is_upstream_dep_failure = t.status == TaskStatus::Failed
+                        && t.error
+                            .as_ref()
+                            .is_some_and(|e| is_upstream_dependency_failure_error_code(&e.code));
+                    let is_dead_node = eval.dead_producer || (!has_live_parent && is_upstream_dep_failure);
+                    let sig = format!("dead-node-rebuild:{}", t.task_id);
+                    let dispatcher_already_notified = st.patrol_woken_parents.contains_key(&sig);
+                    let action = evaluate_dead_node_disposition(DeadNodeDispositionFacts {
+                        is_dead_node,
+                        has_live_parent,
+                        dispatcher_already_notified,
+                    })
+                    .ok()?;
+                    match action {
+                        DeadNodeDispositionAction::Ignore => None,
+                        DeadNodeDispositionAction::NotifyDispatcherForRebuild => {
+                            let parent = live_parent?;
+                            let target_agent = parent
+                                .current_owner
+                                .clone()
+                                .or_else(|| parent.agent_key.clone())
+                                .filter(|a| a != "user")
+                                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                            Some((
+                                t.clone(),
+                                action,
+                                Some((parent.task_id.clone(), target_agent)),
+                                eval.dead_dep_ids,
+                                sig,
+                            ))
+                        }
+                        DeadNodeDispositionAction::ForceKillOrphanDeadNode => Some((
+                            t.clone(),
+                            action,
+                            None,
+                            eval.dead_dep_ids,
+                            sig,
+                        )),
+                    }
+                })
+                .collect()
+        };
+
+        for (snap, action, parent_info, dead_dep_ids, sig) in decisions {
+            let tid = snap.task_id.clone();
+            match action {
+                DeadNodeDispositionAction::Ignore => {}
+                DeadNodeDispositionAction::NotifyDispatcherForRebuild => {
+                    let Some((pid, target_agent)) = parent_info else {
+                        continue;
+                    };
+                    {
+                        let mut st = self.write_state();
+                        if st.patrol_woken_parents.contains_key(&sig) {
+                            continue;
+                        }
+                        st.patrol_woken_parents.insert(sig.clone(), "notified".into());
+                    }
+                    let deps_desc = if dead_dep_ids.is_empty() {
+                        "前置依赖已失效".to_string()
+                    } else {
+                        dead_dep_ids.join(", ")
+                    };
+                    let notice = format!(
+                        "[死节点重建通知] 框架侦测到死节点「{}」（{tid}），失效前置依赖：[{deps_desc}]。请派发者任务（{pid}）立即检查并按当前最新事实实时重建（rebuild）替代任务。",
+                        snap.title
+                    );
+                    if self
+                        .wake_task_with_correlated_input(
+                            &pid,
+                            &notice,
+                            "dead_node_rebuild",
+                            Some("侦测到死节点，通知派发者重建"),
+                            "framework-monitor",
+                            Some(&sig),
+                        )
+                        .is_err()
+                    {
+                        let _ = self.send_agent_comm(
+                            "framework-monitor",
+                            &target_agent,
+                            "死节点重建通知",
+                            &notice,
+                        );
+                    }
+                    self.broadcast_update(
+                        "task.child_abnormal",
+                        json!({
+                            "childTaskId": tid,
+                            "parentTaskId": pid,
+                            "status": snap.status,
+                            "targetAgent": target_agent,
+                            "deadNodeRebuild": true,
+                            "deadDeps": dead_dep_ids,
+                        }),
+                    );
+                    anomaly_ids.push(tid);
+                }
+                DeadNodeDispositionAction::ForceKillOrphanDeadNode => {
+                    let summary = "死节点父任务不存在或已终结，框架强制终止并收口";
+                    let close_outcome = match snap.status {
+                        TaskStatus::Failed => "failed",
+                        TaskStatus::Succeeded => "succeeded",
+                        _ => "stopped",
+                    };
+                    if !snap.status.is_terminal() {
+                        if let Err(err) = commit_checkpoint(
+                            &self.store,
+                            &tid,
+                            CommitCheckpointInput {
+                                outcome: "stopped".into(),
+                                summary: summary.to_string(),
+                                turn_count: snap.turn_count,
+                                compressed: Some(ha_types::CompressedCheckpoint {
+                                    summary: summary.to_string(),
+                                    purpose: Some(snap.title.clone()),
+                                    process: Some("死节点父任务不存在，强制收口".into()),
+                                    result: Some(summary.to_string()),
+                                    key_facts: Vec::new(),
+                                    artifacts: Vec::new(),
+                                    file_changes: Vec::new(),
+                                }),
+                                recovery_state: None,
+                            },
+                        ) {
+                            eprintln!(
+                                "ERROR: could not persist forced dead-node checkpoint for task {tid}; preserving queue state for recovery: {err}"
+                            );
+                            continue;
+                        }
+                    }
+                    match ha_operators::task_ops::task_close_op(
+                        &self.store,
+                        &tid,
+                        "admin",
+                        &[],
+                        close_outcome,
+                        Some(summary),
+                    ) {
+                        Ok(closed) => {
+                            let abort_tx = {
+                                let mut st = self.write_state();
+                                st.tasks.insert(tid.clone(), closed);
+                                st.queue.retain(|id| id != &tid);
+                                st.pending_requeue.remove(&tid);
+                                Self::cancel_coalesced_notification_wake_in_state(&mut st, &tid);
+                                st.active.remove(&tid);
+                                st.abort_txs.remove(&tid)
+                            };
+                            if let Some(tx) = abort_tx {
+                                let _ = tx.send(true);
+                            }
+                            self.broadcast_update(
+                                "task.updated",
+                                json!({
+                                    "taskId": tid,
+                                    "closed": true,
+                                    "outcome": close_outcome,
+                                    "forcedDeadNodeKill": true,
+                                }),
+                            );
+                            anomaly_ids.push(tid);
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "ERROR: could not persist forced dead-node close for task {tid}; preserving queue state for recovery: {err}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 

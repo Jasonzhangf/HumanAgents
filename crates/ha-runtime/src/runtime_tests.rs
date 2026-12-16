@@ -2037,8 +2037,21 @@
             CreateTrustLevel::Internal,
             )
             .unwrap();
-        // Close parent first, then leave child in ReadyForReview owned by implicit
-        let _ = rt.close_task_by_actor(&parent.snapshot.task_id, "admin", Some("parent closed"));
+        // Close parent first via store-backed task_close_op, then leave child in ReadyForReview owned by implicit
+        let closed_parent = ha_operators::task_ops::task_close_op(
+            &rt.store,
+            &parent.snapshot.task_id,
+            "admin",
+            &[],
+            "succeeded",
+            Some("parent closed"),
+        )
+        .unwrap();
+        rt.state
+            .write()
+            .unwrap()
+            .tasks
+            .insert(parent.snapshot.task_id.clone(), closed_parent);
         let handed = ha_operators::task_ops::task_handoff_op(
             &rt.store,
             &child.snapshot.task_id,

@@ -1372,24 +1372,43 @@ impl KernelRuntime {
         Ok(Some(target))
     }
 
-    pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut ids: Vec<String> = st
-            .tasks
-            .values()
-            .filter(|t| {
-                !t.archived
-                    && t.parent_task_id.as_deref() == Some(parent_task_id)
-                    && !matches!(t.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
+    /// Transitive live non-closed descendant collector (`parentTaskId` BFS, cycle-safe).
+    /// Note: `IdleYielded` intermediate children (`Succeeded` without `Closed`) and `ReadyForReview`
+    /// children are not themselves counted as live unless active/queued, but their subtrees are still
+    /// traversed so a live grandchild always blocks premature closure of its ancestors.
+    pub(crate) fn collect_live_descendant_ids_in_state(
+        st: &crate::RuntimeState,
+        parent_task_id: &str,
+    ) -> Vec<String> {
+        let mut visited: HashSet<String> = HashSet::from([parent_task_id.to_string()]);
+        let mut bfs: VecDeque<String> = VecDeque::from([parent_task_id.to_string()]);
+        let mut ids: Vec<String> = Vec::new();
+        while let Some(pid) = bfs.pop_front() {
+            for t in st.tasks.values() {
+                if t.archived || t.parent_task_id.as_deref() != Some(pid.as_str()) {
+                    continue;
+                }
+                if !visited.insert(t.task_id.clone()) {
+                    continue;
+                }
+                bfs.push_back(t.task_id.clone());
+                let is_live = !matches!(t.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
                     && (st.active.contains(&t.task_id)
                         || st.queue.iter().any(|q| q == &t.task_id)
                         || ha_operators::status_projection_op::classify_task_status(t.status)
-                            .is_non_terminal_live_child)
-            })
-            .map(|t| t.task_id.clone())
-            .collect();
+                            .is_non_terminal_live_child);
+                if is_live {
+                    ids.push(t.task_id.clone());
+                }
+            }
+        }
         ids.sort();
         ids
+    }
+
+    pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        Self::collect_live_descendant_ids_in_state(&st, parent_task_id)
     }
 
     pub(crate) fn has_live_children(&self, parent_task_id: &str) -> bool {
@@ -1500,33 +1519,93 @@ impl KernelRuntime {
     }
 
     pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {
-        let child_ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks
-                .values()
-                .filter(|t| {
-                    !t.archived
-                        && t.parent_task_id.as_deref() == Some(parent_task_id)
-                        && t.stage != Some(TaskStage::Closed)
-                        && t.status == TaskStatus::ReadyForReview
-                })
-                .map(|t| t.task_id.clone())
-                .collect()
+        use ha_operators::dag_sched_op::{
+            evaluate_parent_close_child_settlement, ParentCloseChildSettlementAction,
+            ParentCloseChildSettlementFacts,
         };
-        for cid in child_ids {
-            if let Ok(closed) = ha_operators::task_ops::task_close_op(
+        let mut descendants: Vec<(usize, String)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let mut visited: HashSet<String> = HashSet::from([parent_task_id.to_string()]);
+            let mut bfs: VecDeque<(usize, String)> = VecDeque::from([(0usize, parent_task_id.to_string())]);
+            let mut found = Vec::new();
+            while let Some((depth, pid)) = bfs.pop_front() {
+                for t in st.tasks.values() {
+                    if t.archived || t.parent_task_id.as_deref() != Some(pid.as_str()) {
+                        continue;
+                    }
+                    if !visited.insert(t.task_id.clone()) {
+                        continue;
+                    }
+                    let next_depth = depth + 1;
+                    found.push((next_depth, t.task_id.clone()));
+                    bfs.push_back((next_depth, t.task_id.clone()));
+                }
+            }
+            found
+        };
+        // Settle deepest descendants first so intermediate layers re-evaluate cleanly after leaves close.
+        descendants.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let parent_outcome_is_succeeded = outcome == "succeeded";
+        for (_, cid) in descendants {
+            let plan = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let Some(t) = st.tasks.get(&cid) else {
+                    continue;
+                };
+                let is_active = st.active.contains(&cid) || st.queue.iter().any(|q| q == &cid);
+                let has_live_descendants = !Self::collect_live_descendant_ids_in_state(&st, &cid).is_empty();
+                let facts = ParentCloseChildSettlementFacts {
+                    archived: t.archived,
+                    is_closed: t.stage == Some(TaskStage::Closed),
+                    is_active,
+                    has_live_descendants,
+                    parent_outcome_is_succeeded,
+                    status: t.status,
+                };
+                match evaluate_parent_close_child_settlement(facts) {
+                    Ok(ParentCloseChildSettlementAction::CloseWithParentOutcome) => Some((
+                        outcome.to_string(),
+                        if t.status == TaskStatus::ReadyForReview {
+                            "父任务已正式关闭，级联收口待验收子任务"
+                        } else {
+                            "父任务已非成功关闭，级联收口未关闭子任务"
+                        },
+                    )),
+                    Ok(ParentCloseChildSettlementAction::CloseWithOutcome(fixed_out)) => {
+                        let summary = if fixed_out == "succeeded" {
+                            "父任务已关闭，级联收口已完成子任务"
+                        } else {
+                            "父任务已关闭，级联收口已终结子任务"
+                        };
+                        Some((fixed_out.to_string(), summary))
+                    }
+                    Ok(ParentCloseChildSettlementAction::Skip) | Err(_) => None,
+                }
+            };
+            let Some((child_outcome, summary)) = plan else {
+                continue;
+            };
+            let child_delivery = if child_outcome == "succeeded" {
+                None
+            } else {
+                Some(ha_types::DeliveryOutcome::Rejected)
+            };
+            if let Ok(closed) = ha_operators::task_ops::task_close_with_delivery_op(
                 &self.store,
                 &cid,
                 "admin",
                 &[],
-                outcome,
-                Some("父任务已正式关闭，级联收口待验收子任务"),
+                &child_outcome,
+                Some(summary),
+                child_delivery,
             ) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(cid.clone(), closed);
+                {
+                    let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                    st.queue.retain(|id| id != &cid);
+                    st.pending_requeue.remove(&cid);
+                    Self::cancel_coalesced_notification_wake_in_state(&mut st, &cid);
+                    st.tasks.insert(cid.clone(), closed);
+                }
                 self.broadcast_update(
                     "task.updated",
                     json!({ "taskId": cid, "closed": true, "cascadeFromParent": parent_task_id }),

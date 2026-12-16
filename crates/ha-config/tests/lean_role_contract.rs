@@ -42,10 +42,10 @@ fn compiled_roles_route_execution_through_leader_and_workers_with_independent_re
     assert!(scheduling.contains("不以工具数量"));
     assert!(scheduling.contains("并行读取同一文件"));
     assert!(scheduling.contains("全链路并发协议"));
-    assert!(scheduling.contains("预先在创建时写好 `dependsOn`"));
+    assert!(scheduling.contains("禁止提前派发带未完成依赖的下游节点"));
     assert!(scheduling.contains("严禁在调研未完成前投机预入队实施 Worker"));
     assert!(implicit.contains("Default to parallel fan-out"));
-    assert!(implicit.contains("pre-wire"));
+    assert!(!implicit.contains("pre-wire") && implicit.contains("just-in-time"));
     assert!(implicit.contains("NEVER pre-queue implementation Author Workers behind an unfinished Reader investigation"));
     assert!(implicit.contains("serial single-pipe funnel"));
     assert!(explicit.contains("never prescribe an internal serial execution pipeline"));
@@ -69,9 +69,11 @@ fn compiled_roles_route_execution_through_leader_and_workers_with_independent_re
         !role_enum.iter().any(|v| v.as_str() == Some("planner")),
         "swarm.spawn role enum must exclude removed `planner` role"
     );
-    assert!(props["taskKind"]["description"].as_str().unwrap().contains("archive IDs only"));
+    assert!(props["taskKind"]["description"].as_str().unwrap().contains("omit taskKind"));
     assert!(props["forkFromTaskId"]["description"].as_str().unwrap().contains("source reference only"));
-    assert!(props["dependsOn"]["description"].as_str().unwrap().contains("required to start"));
+    let depends_desc = props["dependsOn"]["description"].as_str().unwrap();
+    assert!(depends_desc.contains("required to start") && !depends_desc.contains("pre-wir"));
+    assert!(!spawn.description.contains("pre-wir") && spawn.description.contains("just-in-time"));
     assert!(reviewer.contains("top-level `directive`"));
     assert!(implicit.contains("investigation, implementation and verification"));
     assert!(worker.contains("without step-by-step approval"));
