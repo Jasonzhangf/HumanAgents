@@ -171,6 +171,8 @@ pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
         ("provider.parse", StreamDecode),
         ("provider.stream_idle_timeout", StreamIdleTimeout),
         ("provider.header_timeout", HeaderTimeout),
+        ("provider.first_response_timeout", HeaderTimeout),
+        ("provider.timeout", HeaderTimeout),
         ("provider.network", Network),
         ("provider.resolve_failed", NonRetryableConfig),
         ("provider.design_pinned_unavailable", NonRetryableConfig),
@@ -306,6 +308,14 @@ mod tests {
         assert_eq!(
             classify_error_kind("mystery.code", "unrecognized failure"),
             ErrorKind::Unknown
+        );
+        assert_eq!(
+            classify_error_kind("provider.first_response_timeout", "timed out"),
+            ErrorKind::HeaderTimeout
+        );
+        assert_eq!(
+            classify_error_kind("provider.timeout", "gateway timeout"),
+            ErrorKind::HeaderTimeout
         );
 
         assert_eq!(

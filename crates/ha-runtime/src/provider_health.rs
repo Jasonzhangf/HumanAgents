@@ -2,16 +2,24 @@ use crate::cluster::now_epoch_ms;
 use crate::codex_oauth::ProviderProbeReq;
 use crate::KernelRuntime;
 use ha_config::canonical_provider_id;
+use ha_operators::fsm::ErrorKind;
 use ha_operators::provider_health_op::{
     effective_circuit_state, evaluate_pool_health_tier, evaluate_role_health_tier,
     is_provider_routable, record_probe_failure, record_probe_success,
     resolve_ordered_fallback_chain, rolling_10m_latency_stats, try_is_provider_routable,
     ProviderHealthState, ProviderPoolHealthTier,
 };
+use ha_operators::subjects::s10_provider_routing::{
+    s10_provider_congestion_admit, s10_provider_congestion_feedback,
+    AdmittedProviderCongestionGate, ProviderCongestionFeedbackRequest,
+    ProviderCongestionGateRequest,
+};
+use pipeline_runtime::ontology::CompositeChip;
 use ha_types::{ModelEndpointConfig, TaskSnapshot};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 fn is_non_chat_probe_model(m: &str) -> bool {
     let low = m.trim().to_ascii_lowercase();
@@ -50,7 +58,183 @@ fn pick_probe_model_for_entry(entry: &ha_config::ProviderPoolEntry) -> Option<St
         .or_else(|| entry.models.first().cloned())
 }
 
+pub(crate) fn task_jitter_seed(task_id: &str) -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let hash = task_id
+        .bytes()
+        .fold(0u64, |acc, b| acc.wrapping_mul(131).wrapping_add(b as u64));
+    nanos ^ hash
+}
+
+pub(crate) struct ProviderInflightGuard<'a> {
+    rt: &'a KernelRuntime,
+    provider_id: String,
+}
+
+impl Drop for ProviderInflightGuard<'_> {
+    fn drop(&mut self) {
+        {
+            let mut st = self.rt.write_state();
+            let cur = st
+                .provider_inflight
+                .entry(self.provider_id.clone())
+                .or_insert(0);
+            *cur = cur.saturating_sub(1);
+        }
+        self.rt.provider_gate_notify.notify_waiters();
+    }
+}
+
 impl KernelRuntime {
+    pub(crate) fn record_provider_congestion_retry_feedback(
+        &self,
+        provider_id: &str,
+        error_kind: ErrorKind,
+        attempt: usize,
+        base_delay_ms: u64,
+        task_id: &str,
+    ) -> u64 {
+        let canon = canonical_provider_id(provider_id).to_string();
+        let now_ms = now_epoch_ms();
+        let seed = task_jitter_seed(task_id);
+        let feedback_chip = s10_provider_congestion_feedback();
+        let (effective_delay_ms, notify_waiters) = {
+            let mut st = self.write_state();
+            let prev = st.provider_congestion.get(&canon).copied().unwrap_or_default();
+            match feedback_chip.run(
+                &(),
+                ProviderCongestionFeedbackRequest {
+                    prev_state: prev,
+                    is_success: false,
+                    error_kind,
+                    attempt,
+                    base_delay_ms,
+                    now_ms,
+                    jitter_seed: seed,
+                },
+            ) {
+                Ok(out) => {
+                    st.provider_congestion.insert(canon, out.next_state);
+                    (out.effective_retry_delay_ms, out.notify_waiters)
+                }
+                Err(_) => (base_delay_ms, false),
+            }
+        };
+        if notify_waiters {
+            self.provider_gate_notify.notify_waiters();
+        }
+        effective_delay_ms
+    }
+
+    pub(crate) fn record_provider_congestion_success(&self, provider_id: &str) {
+        let canon = canonical_provider_id(provider_id).to_string();
+        let now_ms = now_epoch_ms();
+        let feedback_chip = s10_provider_congestion_feedback();
+        let notify = {
+            let mut st = self.write_state();
+            let prev = st.provider_congestion.get(&canon).copied().unwrap_or_default();
+            if prev.level == 0 && prev.cooldown_until_ms == 0 && prev.max_inflight_cap == 0 {
+                false
+            } else {
+                match feedback_chip.run(
+                    &(),
+                    ProviderCongestionFeedbackRequest {
+                        prev_state: prev,
+                        is_success: true,
+                        error_kind: ErrorKind::Unknown,
+                        attempt: 0,
+                        base_delay_ms: 0,
+                        now_ms,
+                        jitter_seed: 0,
+                    },
+                ) {
+                    Ok(out) => {
+                        st.provider_congestion.insert(canon, out.next_state);
+                        out.notify_waiters
+                    }
+                    Err(_) => false,
+                }
+            }
+        };
+        if notify {
+            self.provider_gate_notify.notify_waiters();
+        }
+    }
+
+    pub(crate) async fn acquire_provider_congestion_permit(
+        &self,
+        provider_id: &str,
+        task_id: &str,
+        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Option<ProviderInflightGuard<'_>> {
+        let canon = canonical_provider_id(provider_id).to_string();
+        let stagger_ms = 250 + (task_id
+            .bytes()
+            .fold(0u64, |acc, b| acc.wrapping_mul(131).wrapping_add(b as u64))
+            % 1_250);
+        let gate_chip = s10_provider_congestion_admit();
+        loop {
+            if *abort_rx.borrow() {
+                return None;
+            }
+            let notified = self.provider_gate_notify.notified();
+            tokio::pin!(notified);
+            let decision = {
+                let now_ms = now_epoch_ms();
+                let mut st = self.write_state();
+                let congestion = st.provider_congestion.get(&canon).copied().unwrap_or_default();
+                let inflight = st.provider_inflight.get(&canon).copied().unwrap_or(0);
+                let res = gate_chip
+                    .run(
+                        &(),
+                        ProviderCongestionGateRequest {
+                            congestion,
+                            inflight,
+                            now_ms,
+                            stagger_ms,
+                        },
+                    )
+                    .unwrap_or(AdmittedProviderCongestionGate::Admit);
+                match res {
+                    AdmittedProviderCongestionGate::Admit => {
+                        *st.provider_inflight.entry(canon.clone()).or_insert(0) += 1;
+                    }
+                    AdmittedProviderCongestionGate::WaitInflightSlot => {
+                        let _ = notified.as_mut().enable();
+                    }
+                    AdmittedProviderCongestionGate::WaitCooldown { .. } => {}
+                }
+                res
+            };
+            match decision {
+                AdmittedProviderCongestionGate::Admit => {
+                    return Some(ProviderInflightGuard {
+                        rt: self,
+                        provider_id: canon,
+                    });
+                }
+                AdmittedProviderCongestionGate::WaitCooldown { wait_ms } => {
+                    tokio::select! {
+                        biased;
+                        _ = abort_rx.wait_for(|a| *a) => return None,
+                        _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
+                    }
+                }
+                AdmittedProviderCongestionGate::WaitInflightSlot => {
+                    tokio::select! {
+                        biased;
+                        _ = abort_rx.wait_for(|a| *a) => return None,
+                        _ = &mut notified => {}
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    }
+                }
+            }
+        }
+    }
+
     pub fn record_provider_outcome(
         &self,
         provider_id: &str,
@@ -590,6 +774,96 @@ mod rwlock_deadlock_regression_tests {
             .await
             .unwrap()
             .is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shared_provider_congestion_gate_throttles_waits_for_slot_cancels_and_recovers() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-provider-congestion-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // 1. RateLimited escalates level and reduces AIMD cap (1->2, 2->1) via S10 feedback chip
+        let d1 = rt.record_provider_congestion_retry_feedback(
+            "p-cong",
+            ErrorKind::RateLimited,
+            1,
+            2_000,
+            "task-1",
+        );
+        assert!(d1 >= 4_000, "expected >=4000ms staggered retry delay on level 1, got {d1}");
+        let d2 = rt.record_provider_congestion_retry_feedback(
+            "p-cong",
+            ErrorKind::RateLimited,
+            2,
+            2_000,
+            "task-2",
+        );
+        assert!(d2 >= 8_000, "expected >=8000ms staggered retry delay on level 2, got {d2}");
+        {
+            let st = rt.read_state();
+            let c = st.provider_congestion.get("p-cong").unwrap();
+            assert_eq!(c.level, 2);
+            assert_eq!(c.max_inflight_cap, 1);
+        }
+
+        // 2. Cancellation during active cooldown exits immediately without leaking permits
+        let (abort_tx, mut abort_rx_cancel) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = abort_tx.send(true);
+        });
+        assert!(rt
+            .acquire_provider_congestion_permit("p-cong", "task-cancel", &mut abort_rx_cancel)
+            .await
+            .is_none());
+        assert_eq!(rt.read_state().provider_inflight.get("p-cong").copied().unwrap_or(0), 0);
+
+        // 3. Expire cooldown while keeping AIMD max_inflight_cap == 1 -> second acquirer waits until drop
+        {
+            let mut st = rt.write_state();
+            st.provider_congestion.get_mut("p-cong").unwrap().cooldown_until_ms = 0;
+        }
+        let (_tx1, mut rx1) = tokio::sync::watch::channel(false);
+        let permit1 = rt
+            .acquire_provider_congestion_permit("p-cong", "task-1", &mut rx1)
+            .await
+            .expect("first slot must be admitted");
+        assert_eq!(rt.read_state().provider_inflight.get("p-cong").copied(), Some(1));
+
+        let rt_clone = Arc::clone(&rt);
+        let waiter = tokio::spawn(async move {
+            let (_tx2, mut rx2) = tokio::sync::watch::channel(false);
+            let p2 = rt_clone
+                .acquire_provider_congestion_permit("p-cong", "task-2", &mut rx2)
+                .await
+                .expect("second slot admitted once first drops");
+            drop(p2);
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(!waiter.is_finished(), "cap=1 must hold second concurrent caller until first drops");
+        drop(permit1);
+        waiter.await.unwrap();
+        assert_eq!(rt.read_state().provider_inflight.get("p-cong").copied(), Some(0));
+
+        // 4. Successes step level down back to unconstrained (level=0, cap=0)
+        rt.record_provider_congestion_success("p-cong");
+        rt.record_provider_congestion_success("p-cong");
+        {
+            let st = rt.read_state();
+            let c = st.provider_congestion.get("p-cong").unwrap();
+            assert_eq!(c.level, 0);
+            assert_eq!(c.max_inflight_cap, 0);
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

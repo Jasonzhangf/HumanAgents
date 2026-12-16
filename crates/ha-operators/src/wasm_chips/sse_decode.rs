@@ -160,12 +160,143 @@ pub fn incomplete(message: impl Into<String>) -> RetryError {
     }
 }
 
-fn provider_error(message: impl Into<String>, retryable: bool) -> RetryError {
+fn provider_error(code: &'static str, message: impl Into<String>, retryable: bool) -> RetryError {
     RetryError {
-        code: "provider.error".to_string(),
+        code: code.to_string(),
         message: message.into(),
         retryable,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SseErrorKindBucket {
+    RateLimited,
+    Timeout,
+    ServerUnavailable,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SseErrorClassificationRule {
+    bucket: SseErrorKindBucket,
+    base_retryable: Option<bool>,
+    wire_code: &'static str,
+    retryable: bool,
+}
+
+// @table:decisions object=SseErrorClassification module=sse_decode
+const SSE_ERROR_CLASSIFICATION_TABLE: &[SseErrorClassificationRule] = &[
+    SseErrorClassificationRule {
+        bucket: SseErrorKindBucket::RateLimited,
+        base_retryable: None,
+        wire_code: "provider.429",
+        retryable: true,
+    },
+    SseErrorClassificationRule {
+        bucket: SseErrorKindBucket::Timeout,
+        base_retryable: None,
+        wire_code: "provider.timeout",
+        retryable: true,
+    },
+    SseErrorClassificationRule {
+        bucket: SseErrorKindBucket::ServerUnavailable,
+        base_retryable: None,
+        wire_code: "provider.503",
+        retryable: true,
+    },
+    SseErrorClassificationRule {
+        bucket: SseErrorKindBucket::Other,
+        base_retryable: Some(true),
+        wire_code: "provider.error",
+        retryable: true,
+    },
+    SseErrorClassificationRule {
+        bucket: SseErrorKindBucket::Other,
+        base_retryable: Some(false),
+        wire_code: "provider.error",
+        retryable: false,
+    },
+];
+
+fn classify_sse_error_envelope(
+    err_type_or_code: Option<&str>,
+    status_code: Option<u64>,
+    msg: &str,
+    base_retryable: bool,
+) -> (&'static str, bool) {
+    const TYPE_BUCKET_MAP: &[(&[&str], SseErrorKindBucket)] = &[
+        (
+            &["rate_limit_error", "overloaded_error", "too_many_requests", "429"],
+            SseErrorKindBucket::RateLimited,
+        ),
+        (
+            &["timeout", "request_timeout", "gateway_timeout"],
+            SseErrorKindBucket::Timeout,
+        ),
+        (
+            &[
+                "server_error",
+                "api_error",
+                "unavailable",
+                "internal_server_error",
+                "service_unavailable",
+                "500",
+                "502",
+                "503",
+                "504",
+            ],
+            SseErrorKindBucket::ServerUnavailable,
+        ),
+    ];
+    const MSG_BUCKET_MAP: &[(&[&str], SseErrorKindBucket)] = &[
+        (
+            &[
+                "too many pending requests",
+                "too many requests",
+                "rate limit",
+                "overloaded",
+            ],
+            SseErrorKindBucket::RateLimited,
+        ),
+        (
+            &[
+                "temporarily unavailable",
+                "service unavailable",
+                "currently unavailable",
+            ],
+            SseErrorKindBucket::ServerUnavailable,
+        ),
+    ];
+
+    let trimmed_type = err_type_or_code.map(str::trim).filter(|s| !s.is_empty());
+    let bucket = trimmed_type
+        .and_then(|raw| {
+            TYPE_BUCKET_MAP
+                .iter()
+                .find(|(keys, _)| keys.iter().any(|k| k.eq_ignore_ascii_case(raw)))
+                .map(|&(_, b)| b)
+        })
+        .or(match status_code {
+            Some(429) => Some(SseErrorKindBucket::RateLimited),
+            Some(500..=599) => Some(SseErrorKindBucket::ServerUnavailable),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            let lower = msg.to_ascii_lowercase();
+            MSG_BUCKET_MAP
+                .iter()
+                .find(|(tokens, _)| tokens.iter().any(|t| lower.contains(t)))
+                .map_or(SseErrorKindBucket::Other, |&(_, b)| b)
+        });
+
+    let row = appsdk_table_engine::find_rule(SSE_ERROR_CLASSIFICATION_TABLE, |r| {
+        r.bucket == bucket
+            && r.base_retryable
+                .map_or(true, |expected| expected == base_retryable)
+    })
+    .expect("SSE_ERROR_CLASSIFICATION_TABLE has zero rule conflicts")
+    .expect("SSE_ERROR_CLASSIFICATION_TABLE covers every SseErrorKindBucket");
+    (row.wire_code, row.retryable)
 }
 
 /// Fail-Closed diagnostic classifier invoked ONLY AFTER `inference-sse-decode-chip` rejects
@@ -186,7 +317,7 @@ fn classify_rejected_sse_stream(
     let mut sse_tail: Vec<String> = Vec::new();
     let mut saw_terminal = false;
     let mut saw_incomplete = false;
-    let mut explicit_error: Option<(String, bool)> = None;
+    let mut explicit_error: Option<(String, &'static str, bool)> = None;
 
     for raw in sse_data_lines {
         let Ok(evt) = serde_json::from_str::<Value>(raw) else {
@@ -226,15 +357,24 @@ fn classify_rejected_sse_stream(
                 } else {
                     event_type
                 });
-            let retryable = err_obj
-                .and_then(|e| e.get("type"))
-                .and_then(Value::as_str)
-                .is_some_and(|t| {
-                    TRANSIENT_ERROR_KINDS
-                        .iter()
-                        .any(|k| k.eq_ignore_ascii_case(t))
-                });
-            explicit_error = Some((msg.to_string(), retryable));
+            let err_type_or_code = err_obj
+                .and_then(|e| e.get("type").or_else(|| e.get("code")))
+                .and_then(Value::as_str);
+            let status_code = err_obj
+                .and_then(|e| e.get("status").or_else(|| e.get("status_code")))
+                .and_then(Value::as_u64);
+            let base_retryable = err_type_or_code.is_some_and(|t| {
+                TRANSIENT_ERROR_KINDS
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(t))
+            });
+            let (err_code, retryable) = classify_sse_error_envelope(
+                err_type_or_code,
+                status_code,
+                msg,
+                base_retryable,
+            );
+            explicit_error = Some((msg.to_string(), err_code, retryable));
             break;
         }
 
@@ -283,12 +423,12 @@ fn classify_rejected_sse_stream(
         }
     }
 
-    if let Some((msg, retryable)) = explicit_error {
+    if let Some((msg, err_code, retryable)) = explicit_error {
         let mut formatted = msg;
         if !sse_tail.is_empty() {
             formatted.push_str(&format!(" [sse_tail: {}]", sse_tail.join(" | ")));
         }
-        return provider_error(formatted, retryable);
+        return provider_error(err_code, formatted, retryable);
     }
     if saw_incomplete || !saw_terminal {
         return incomplete("model stream ended before valid completion terminal");
@@ -429,12 +569,25 @@ pub fn decode_json_response_via_wasm(
         return Err(invalid("model JSON response must be an object"));
     }
     if data["type"] == "error" || !data["error"].is_null() {
-        let msg = data
-            .get("error")
+        let err_obj = data.get("error").filter(|v| !v.is_null());
+        let msg = err_obj
             .and_then(|e| e.get("message"))
             .and_then(Value::as_str)
             .unwrap_or("provider error");
-        return Err(provider_error(msg, false));
+        let err_type_or_code = err_obj
+            .and_then(|e| e.get("type").or_else(|| e.get("code")))
+            .and_then(Value::as_str);
+        let status_code = err_obj
+            .and_then(|e| e.get("status").or_else(|| e.get("status_code")))
+            .and_then(Value::as_u64);
+        let base_retryable = err_type_or_code.is_some_and(|t| {
+            TRANSIENT_ERROR_KINDS
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(t))
+        });
+        let (err_code, retryable) =
+            classify_sse_error_envelope(err_type_or_code, status_code, msg, base_retryable);
+        return Err(provider_error(err_code, msg, retryable));
     }
 
     match protocol {
@@ -589,4 +742,71 @@ pub fn compute_model_timing_wasm(
         first_token_ms,
     )?;
     Ok(decoded.timing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_rejected_sse_stream_extracts_rate_limit_and_server_error_codes() {
+        let pending_lines = vec![serde_json::json!({
+            "type": "error",
+            "error": { "message": "Too many pending requests, please retry later" }
+        })
+        .to_string()];
+        let err = classify_rejected_sse_stream(
+            ProviderProtocol::Responses,
+            &pending_lines,
+            WasmChipError::RuleRefused,
+        );
+        assert_eq!(err.code, "provider.429");
+        assert!(err.retryable);
+        assert!(err.message.contains("[sse_tail: error]"));
+
+        let server_lines = vec![serde_json::json!({
+            "type": "error",
+            "error": { "type": "server_error", "message": "upstream overloaded" }
+        })
+        .to_string()];
+        let err_srv = classify_rejected_sse_stream(
+            ProviderProtocol::Anthropic,
+            &server_lines,
+            WasmChipError::RuleRefused,
+        );
+        assert_eq!(err_srv.code, "provider.503");
+        assert!(err_srv.retryable);
+
+        // Exhaustive check across SSE_ERROR_CLASSIFICATION_TABLE + JSON error envelope decoding
+        for (bucket, expected_code) in [
+            (SseErrorKindBucket::RateLimited, "provider.429"),
+            (SseErrorKindBucket::Timeout, "provider.timeout"),
+            (SseErrorKindBucket::ServerUnavailable, "provider.503"),
+        ] {
+            for base_retryable in [false, true] {
+                let row = appsdk_table_engine::find_rule(SSE_ERROR_CLASSIFICATION_TABLE, |r| {
+                    r.bucket == bucket
+                        && r.base_retryable
+                            .map_or(true, |exp| exp == base_retryable)
+                })
+                .unwrap()
+                .unwrap();
+                assert_eq!(row.wire_code, expected_code);
+                assert!(row.retryable);
+            }
+        }
+        let non_stream_429 = serde_json::json!({
+            "type": "error",
+            "error": { "message": "Too many pending requests, please retry later" }
+        });
+        let non_stream_err = decode_json_response_via_wasm(
+            ProviderProtocol::Responses,
+            "deepseek-v4.1-flash",
+            &non_stream_429,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(non_stream_err.code, "provider.429");
+        assert!(non_stream_err.retryable);
+    }
 }

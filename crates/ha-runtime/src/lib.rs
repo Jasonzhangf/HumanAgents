@@ -158,6 +158,8 @@ pub(crate) struct RuntimeState {
     pub(crate) inference_pause: pause_control::InferencePauseState,
     pub(crate) runtime_topology: topology::RuntimeTopologySnapshot,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
+    pub(crate) provider_congestion: HashMap<String, ha_operators::retry_op::ProviderCongestionState>,
+    pub(crate) provider_inflight: HashMap<String, usize>,
     pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
     pub(crate) active_intakes: HashMap<String, ActiveIntakeRecord>,
     pub(crate) completed_intake_results: HashMap<String, Value>,
@@ -215,6 +217,7 @@ pub struct KernelRuntime {
     pub(crate) last_auto_audit: std::sync::Mutex<HashMap<String, Instant>>,
     pub(crate) last_storage_alert_epoch: std::sync::atomic::AtomicI64,
     pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
+    pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
 }
 
 impl KernelRuntime {
@@ -318,6 +321,8 @@ impl KernelRuntime {
                 inference_pause: initial_inference_pause,
                 runtime_topology: topology::RuntimeTopologySnapshot::default(),
                 task_error_backoff: HashMap::new(),
+                provider_congestion: HashMap::new(),
+                provider_inflight: HashMap::new(),
                 approval_audits: HashMap::new(),
                 active_intakes: HashMap::new(),
                 completed_intake_results: HashMap::new(),
@@ -353,6 +358,7 @@ impl KernelRuntime {
             } else {
                 60_000
             }),
+            provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
         });
         runtime.load_and_recover(skip_recovery);
         if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {

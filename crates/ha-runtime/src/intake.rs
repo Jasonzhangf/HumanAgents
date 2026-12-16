@@ -3,7 +3,7 @@ use ha_operators::intake_op::{
     self, ExplicitIntakeDecision, IntakeFailure, IntakeParseResult, ParsedSessionSlashCommand,
     SessionSlashCommandKind,
 };
-use ha_operators::retry_op::{retry_delay_ms, RetryError};
+use ha_operators::retry_op::RetryError;
 use ha_operators::subjects::s6_intake_settlement::{
     build_intake_context_reference_pure, build_intake_system_prompt,
     effective_intake_first_response_timeout_ms, evaluate_fake_intake_parse_result,
@@ -1428,6 +1428,15 @@ impl KernelRuntime {
                         cache_key: intake_cache_key.clone(),
                         session_id: intake_session_id.clone(),
                     };
+                    let (_intake_abort_tx, mut intake_abort_rx) =
+                        tokio::sync::watch::channel(false);
+                    let congestion_permit = self
+                        .acquire_provider_congestion_permit(
+                            &live_provider_id,
+                            agent_key,
+                            &mut intake_abort_rx,
+                        )
+                        .await;
                     let t0 = std::time::Instant::now();
                     let call_res = self
                         .invoke_model_single_turn_with_options(
@@ -1441,9 +1450,11 @@ impl KernelRuntime {
                             &mut |_| {},
                         )
                         .await;
+                    drop(congestion_permit);
                     let elapsed_ms = t0.elapsed().as_millis() as u64;
                     let err = match call_res {
                         Ok((final_text, usage)) => {
+                            self.record_provider_congestion_success(&live_provider_id);
                             self.record_provider_outcome(
                                 &live_provider_id,
                                 true,
@@ -1513,6 +1524,7 @@ impl KernelRuntime {
                                 Some(&err.message),
                             );
                             self.record_provider_failover_event(&live_provider_id);
+                            let failed_provider_id = live_provider_id.clone();
                             let (fb_ep, fb_pid, fb_key) = fb_candidate.expect("checked Some");
                             let prev_err = err.message.clone();
                             live_endpoint = fb_ep;
@@ -1531,7 +1543,13 @@ impl KernelRuntime {
                                     )),
                                 );
                             }
-                            let delay_ms = retry_delay_ms(attempt, 2_000);
+                            let delay_ms = self.record_provider_congestion_retry_feedback(
+                                &failed_provider_id,
+                                error_kind,
+                                attempt,
+                                2_000,
+                                agent_key,
+                            );
                             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         }
                         Decision::Retry => {
@@ -1544,7 +1562,13 @@ impl KernelRuntime {
                             if let Some(g) = guard {
                                 g.update_stage("retrying", attempt as u32, None, Some(&err.message));
                             }
-                            let delay_ms = retry_delay_ms(attempt, 2_000);
+                            let delay_ms = self.record_provider_congestion_retry_feedback(
+                                &live_provider_id,
+                                error_kind,
+                                attempt,
+                                2_000,
+                                agent_key,
+                            );
                             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         }
                     }

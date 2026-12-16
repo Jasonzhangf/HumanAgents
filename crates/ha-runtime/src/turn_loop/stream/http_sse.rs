@@ -210,71 +210,87 @@ impl KernelRuntime {
                                 }
                                 StreamStepRoute::ModelCall => {
                                     turn.transition(TurnOp::CallModel)?;
-                                    let call_started = std::time::Instant::now();
-                                    match self.invoke_stream_attempt(&mut codec, req, abort_rx).await {
-                                        None => {
-                                            turn.transition(TurnOp::Abort)?;
-                                            ControlFlow::Break(())
+                                    if let Some(congestion_permit) = self
+                                        .acquire_provider_congestion_permit(
+                                            &resolved_provider_id,
+                                            task_id,
+                                            abort_rx,
+                                        )
+                                        .await
+                                    {
+                                        let call_started = std::time::Instant::now();
+                                        let attempt_res = self
+                                            .invoke_stream_attempt(&mut codec, req, abort_rx)
+                                            .await;
+                                        drop(congestion_permit);
+                                        match attempt_res {
+                                            None => {
+                                                turn.transition(TurnOp::Abort)?;
+                                                ControlFlow::Break(())
+                                            }
+                                            Some(Ok(ok_out)) => {
+                                                let call_latency_ms = call_started.elapsed().as_millis() as u64;
+                                                saw_tool_calls = !ok_out.2.is_empty();
+                                                self.handle_stream_step_model_output(
+                                                    task_id,
+                                                    snap,
+                                                    holder,
+                                                    ws_root,
+                                                    abort_rx,
+                                                    tool_policy,
+                                                    &mut messages,
+                                                    &mut prompt,
+                                                    &mut endpoint,
+                                                    &mut resolved_provider_id,
+                                                    &mut resolved_key_id,
+                                                    turn,
+                                                    &mut tried_providers,
+                                                    is_ceo_emergency_pool,
+                                                    &debug_path,
+                                                    role,
+                                                    layout,
+                                                    &mut turn_file_changes,
+                                                    &mut turn_tool_trace,
+                                                    &mut tool_progress,
+                                                    &mut last_failed_tool,
+                                                    &mut consecutive_tool_failures,
+                                                    &mut pending_rotation,
+                                                    &mut rotated_this_step,
+                                                    &stat_project_id,
+                                                    stat_agent_cat,
+                                                    stat_work_role,
+                                                    call_latency_ms,
+                                                    ok_out,
+                                                )
+                                                .await?
+                                            }
+                                            Some(Err(err)) => {
+                                                let call_latency_ms = call_started.elapsed().as_millis() as u64;
+                                                self.handle_stream_step_model_error(
+                                                    task_id,
+                                                    snap,
+                                                    holder,
+                                                    abort_rx,
+                                                    tools,
+                                                    &messages,
+                                                    &mut endpoint,
+                                                    &mut resolved_provider_id,
+                                                    &mut resolved_key_id,
+                                                    turn,
+                                                    &mut tried_providers,
+                                                    &turn_file_changes,
+                                                    &stat_project_id,
+                                                    stat_agent_cat,
+                                                    stat_work_role,
+                                                    call_latency_ms,
+                                                    err,
+                                                )
+                                                .await?
+                                            }
                                         }
-                                        Some(Ok(ok_out)) => {
-                                            let call_latency_ms = call_started.elapsed().as_millis() as u64;
-                                            saw_tool_calls = !ok_out.2.is_empty();
-                                            self.handle_stream_step_model_output(
-                                                task_id,
-                                                snap,
-                                                holder,
-                                                ws_root,
-                                                abort_rx,
-                                                tool_policy,
-                                                &mut messages,
-                                                &mut prompt,
-                                                &mut endpoint,
-                                                &mut resolved_provider_id,
-                                                &mut resolved_key_id,
-                                                turn,
-                                                &mut tried_providers,
-                                                is_ceo_emergency_pool,
-                                                &debug_path,
-                                                role,
-                                                layout,
-                                                &mut turn_file_changes,
-                                                &mut turn_tool_trace,
-                                                &mut tool_progress,
-                                                &mut last_failed_tool,
-                                                &mut consecutive_tool_failures,
-                                                &mut pending_rotation,
-                                                &mut rotated_this_step,
-                                                &stat_project_id,
-                                                stat_agent_cat,
-                                                stat_work_role,
-                                                call_latency_ms,
-                                                ok_out,
-                                            )
-                                            .await?
-                                        }
-                                        Some(Err(err)) => {
-                                            let call_latency_ms = call_started.elapsed().as_millis() as u64;
-                                            self.handle_stream_step_model_error(
-                                                task_id,
-                                                snap,
-                                                holder,
-                                                abort_rx,
-                                                tools,
-                                                &messages,
-                                                &mut endpoint,
-                                                &mut resolved_provider_id,
-                                                &mut resolved_key_id,
-                                                turn,
-                                                &mut tried_providers,
-                                                &turn_file_changes,
-                                                &stat_project_id,
-                                                stat_agent_cat,
-                                                stat_work_role,
-                                                call_latency_ms,
-                                                err,
-                                            )
-                                            .await?
-                                        }
+                                    } else {
+                                        turn.transition(TurnOp::Abort)?;
+                                        ControlFlow::Break(())
                                     }
                                 }
                                 other => {
@@ -470,6 +486,7 @@ impl KernelRuntime {
                     .map_err(|err| err.to_string())?;
             }
             self.clear_task_error_backoff(task_id);
+            self.record_provider_congestion_success(resolved_provider_id);
             self.record_provider_outcome(
                 resolved_provider_id,
                 true,
@@ -963,7 +980,13 @@ impl KernelRuntime {
         let step_index = turn.step_index;
         if matches!(decision, Decision::Retry | Decision::Failover { .. }) {
             let attempt = turn.retry_budget.used();
-            let delay_ms = ha_operators::retry_op::retry_delay_ms(attempt, 2_000);
+            let delay_ms = self.record_provider_congestion_retry_feedback(
+                resolved_provider_id,
+                error_kind,
+                attempt,
+                2_000,
+                task_id,
+            );
             self.record_turn_retry(task_id, attempt, delay_ms, &err)
                 .map_err(|e| e.to_string())?;
             tokio::select! {

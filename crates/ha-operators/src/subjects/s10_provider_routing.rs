@@ -11,6 +11,7 @@
 //! `appsdk_table_engine::find_rule` tables. Zero IO and zero wall-clock/RNG side effects.
 
 use crate::codex_oauth_op::CODEX_DEFAULT_BASE_URL;
+use crate::fsm::ErrorKind;
 use crate::provider_health_op::{
     resolve_ordered_fallback_chain, select_default_provider, CircuitState,
     DefaultProviderCandidateFact, ProviderHealthState,
@@ -18,6 +19,10 @@ use crate::provider_health_op::{
 use crate::provider_routing_op::{
     map_agy_thinking_effort, resolve_effective_thinking_effort, resolve_model_for_provider_entry,
     resolve_next_fallback_provider_spec, resolve_role_default_config,
+};
+use crate::retry_op::{
+    compute_effective_retry_delay_ms, evaluate_provider_congestion_transition,
+    ProviderCongestionSignal, ProviderCongestionState,
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_config::{
@@ -976,6 +981,348 @@ pub fn s10_provider_failover(
     )
 }
 
+// ---------------------------------------------------------------------------
+// 3. S10ProviderCongestionAdmit & S10ProviderCongestionFeedback:
+//    Pure table-driven congestion admission, AIMD cap, cooldown & feedback chips
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderCongestionGateAction {
+    Admit,
+    WaitCooldown,
+    WaitInflightSlot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderCongestionGateRule {
+    pub cooldown_active: Option<bool>,
+    pub slot_exhausted: Option<bool>,
+    pub action: ProviderCongestionGateAction,
+}
+
+// @table:decisions object=ProviderCongestionGate module=s10_provider_routing
+pub const PROVIDER_CONGESTION_GATE_TABLE: &[ProviderCongestionGateRule] = &[
+    ProviderCongestionGateRule {
+        cooldown_active: Some(true),
+        slot_exhausted: None,
+        action: ProviderCongestionGateAction::WaitCooldown,
+    },
+    ProviderCongestionGateRule {
+        cooldown_active: Some(false),
+        slot_exhausted: Some(true),
+        action: ProviderCongestionGateAction::WaitInflightSlot,
+    },
+    ProviderCongestionGateRule {
+        cooldown_active: Some(false),
+        slot_exhausted: Some(false),
+        action: ProviderCongestionGateAction::Admit,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderCongestionSignalRule {
+    pub is_success: bool,
+    pub error_kind: Option<ErrorKind>,
+    pub signal: ProviderCongestionSignal,
+    pub is_congestion: bool,
+    pub notify_waiters: bool,
+}
+
+// @table:decisions object=ProviderCongestionSignal module=s10_provider_routing
+pub const PROVIDER_CONGESTION_SIGNAL_TABLE: &[ProviderCongestionSignalRule] = &[
+    ProviderCongestionSignalRule {
+        is_success: true,
+        error_kind: None,
+        signal: ProviderCongestionSignal::Success,
+        is_congestion: false,
+        notify_waiters: true,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::RateLimited),
+        signal: ProviderCongestionSignal::RateLimited,
+        is_congestion: true,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::HeaderTimeout),
+        signal: ProviderCongestionSignal::TimeoutOrOverload,
+        is_congestion: true,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::StreamIdleTimeout),
+        signal: ProviderCongestionSignal::TimeoutOrOverload,
+        is_congestion: true,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::Upstream5xx),
+        signal: ProviderCongestionSignal::TimeoutOrOverload,
+        is_congestion: true,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::StreamDecode),
+        signal: ProviderCongestionSignal::TimeoutOrOverload,
+        is_congestion: true,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::Aborted),
+        signal: ProviderCongestionSignal::NonCongestion,
+        is_congestion: false,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::Network),
+        signal: ProviderCongestionSignal::NonCongestion,
+        is_congestion: false,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::Client4xx),
+        signal: ProviderCongestionSignal::NonCongestion,
+        is_congestion: false,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::NonRetryableConfig),
+        signal: ProviderCongestionSignal::NonCongestion,
+        is_congestion: false,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::ToolFailure),
+        signal: ProviderCongestionSignal::NonCongestion,
+        is_congestion: false,
+        notify_waiters: false,
+    },
+    ProviderCongestionSignalRule {
+        is_success: false,
+        error_kind: Some(ErrorKind::Unknown),
+        signal: ProviderCongestionSignal::NonCongestion,
+        is_congestion: false,
+        notify_waiters: false,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderCongestionGateRequest {
+    pub congestion: ProviderCongestionState,
+    pub inflight: usize,
+    pub now_ms: u64,
+    pub stagger_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NormalizedCongestionGateFacts {
+    pub cooldown_active: bool,
+    pub cooldown_wait_ms: u64,
+    pub slot_exhausted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmittedProviderCongestionGate {
+    Admit,
+    WaitCooldown { wait_ms: u64 },
+    WaitInflightSlot,
+}
+
+fn normalize_congestion_gate_facts(
+    _ctx: &(),
+    req: ProviderCongestionGateRequest,
+) -> Result<NormalizedCongestionGateFacts, String> {
+    let cooldown_active = req.congestion.cooldown_until_ms > req.now_ms;
+    let cooldown_wait_ms = req
+        .congestion
+        .cooldown_until_ms
+        .saturating_sub(req.now_ms)
+        .saturating_add(req.stagger_ms);
+    let slot_exhausted =
+        req.congestion.max_inflight_cap > 0 && req.inflight >= req.congestion.max_inflight_cap;
+    Ok(NormalizedCongestionGateFacts {
+        cooldown_active,
+        cooldown_wait_ms,
+        slot_exhausted,
+    })
+}
+
+fn adjudicate_congestion_gate_decision(
+    _ctx: &(),
+    facts: NormalizedCongestionGateFacts,
+) -> Result<AdmittedProviderCongestionGate, String> {
+    let row = appsdk_table_engine::find_rule(PROVIDER_CONGESTION_GATE_TABLE, |r| {
+        r.cooldown_active.map_or(true, |c| c == facts.cooldown_active)
+            && r.slot_exhausted.map_or(true, |s| s == facts.slot_exhausted)
+    })
+    .map_err(|code| format!("PROVIDER_CONGESTION_GATE_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("PROVIDER_CONGESTION_GATE_TABLE missing rule for {facts:?}"))?;
+    Ok(match row.action {
+        ProviderCongestionGateAction::Admit => AdmittedProviderCongestionGate::Admit,
+        ProviderCongestionGateAction::WaitCooldown => AdmittedProviderCongestionGate::WaitCooldown {
+            wait_ms: facts.cooldown_wait_ms,
+        },
+        ProviderCongestionGateAction::WaitInflightSlot => {
+            AdmittedProviderCongestionGate::WaitInflightSlot
+        }
+    })
+}
+
+/// Pure compile-time-typed S10 congestion admission & AIMD slot gate chip.
+#[compile_chips(typed)]
+pub fn s10_provider_congestion_admit(
+) -> impl CompositeChip<(), ProviderCongestionGateRequest, AdmittedProviderCongestionGate> {
+    StaticChain::bind_chips(
+        "S10ProviderCongestionAdmit",
+        "provider_congestion_gate_request",
+        "admitted_provider_congestion_gate",
+        [
+            Chip::new(
+                "NormalizeCongestionGateFacts",
+                "provider_congestion_gate_request",
+                "normalized_congestion_gate_facts",
+                Effect::Pure,
+                normalize_congestion_gate_facts,
+            ),
+            Chip::new(
+                "AdjudicateCongestionGateDecision",
+                "normalized_congestion_gate_facts",
+                "admitted_provider_congestion_gate",
+                Effect::Pure,
+                adjudicate_congestion_gate_decision,
+            ),
+        ],
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderCongestionFeedbackRequest {
+    pub prev_state: ProviderCongestionState,
+    pub is_success: bool,
+    pub error_kind: ErrorKind,
+    pub attempt: usize,
+    pub base_delay_ms: u64,
+    pub now_ms: u64,
+    pub jitter_seed: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassifiedProviderCongestionSignal {
+    pub prev_state: ProviderCongestionState,
+    pub signal: ProviderCongestionSignal,
+    pub is_congestion: bool,
+    pub notify_waiters: bool,
+    pub attempt: usize,
+    pub base_delay_ms: u64,
+    pub now_ms: u64,
+    pub jitter_seed: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdmittedProviderCongestionFeedback {
+    pub next_state: ProviderCongestionState,
+    pub shared_cooldown_remaining_ms: u64,
+    pub effective_retry_delay_ms: u64,
+    pub notify_waiters: bool,
+}
+
+fn classify_provider_congestion_signal(
+    _ctx: &(),
+    req: ProviderCongestionFeedbackRequest,
+) -> Result<ClassifiedProviderCongestionSignal, String> {
+    let row = appsdk_table_engine::find_rule(PROVIDER_CONGESTION_SIGNAL_TABLE, |r| {
+        r.is_success == req.is_success
+            && r.error_kind.map_or(true, |k| k == req.error_kind)
+    })
+    .map_err(|code| format!("PROVIDER_CONGESTION_SIGNAL_TABLE conflict: {code}"))?
+    .ok_or_else(|| {
+        format!(
+            "PROVIDER_CONGESTION_SIGNAL_TABLE missing rule for (is_success={}, error_kind={:?})",
+            req.is_success, req.error_kind
+        )
+    })?;
+    Ok(ClassifiedProviderCongestionSignal {
+        prev_state: req.prev_state,
+        signal: row.signal,
+        is_congestion: row.is_congestion,
+        notify_waiters: row.notify_waiters,
+        attempt: req.attempt,
+        base_delay_ms: req.base_delay_ms,
+        now_ms: req.now_ms,
+        jitter_seed: req.jitter_seed,
+    })
+}
+
+fn transition_provider_congestion_and_delay(
+    _ctx: &(),
+    classified: ClassifiedProviderCongestionSignal,
+) -> Result<AdmittedProviderCongestionFeedback, String> {
+    let next_state = evaluate_provider_congestion_transition(
+        classified.prev_state,
+        classified.signal,
+        classified.now_ms,
+        classified.jitter_seed,
+    )?;
+    let shared_cooldown_remaining_ms = next_state
+        .cooldown_until_ms
+        .saturating_sub(classified.now_ms);
+    let effective_retry_delay_ms = if classified.attempt > 0 {
+        compute_effective_retry_delay_ms(
+            classified.attempt,
+            classified.base_delay_ms,
+            shared_cooldown_remaining_ms,
+            classified.is_congestion,
+            classified.jitter_seed,
+        )
+    } else {
+        0
+    };
+    Ok(AdmittedProviderCongestionFeedback {
+        next_state,
+        shared_cooldown_remaining_ms,
+        effective_retry_delay_ms,
+        notify_waiters: classified.notify_waiters,
+    })
+}
+
+/// Pure compile-time-typed S10 congestion feedback & backoff-delay chip.
+#[compile_chips(typed)]
+pub fn s10_provider_congestion_feedback(
+) -> impl CompositeChip<(), ProviderCongestionFeedbackRequest, AdmittedProviderCongestionFeedback>
+{
+    StaticChain::bind_chips(
+        "S10ProviderCongestionFeedback",
+        "provider_congestion_feedback_request",
+        "admitted_provider_congestion_feedback",
+        [
+            Chip::new(
+                "ClassifyProviderCongestionSignal",
+                "provider_congestion_feedback_request",
+                "classified_provider_congestion_signal",
+                Effect::Pure,
+                classify_provider_congestion_signal,
+            ),
+            Chip::new(
+                "TransitionProviderCongestionAndDelay",
+                "classified_provider_congestion_signal",
+                "admitted_provider_congestion_feedback",
+                Effect::Pure,
+                transition_provider_congestion_and_delay,
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1406,5 +1753,106 @@ mod tests {
             resolve_fallback_probe_policy_with_rules(&[], "ceo"),
             Err("TABLE_NO_MATCH")
         );
+    }
+
+    #[test]
+    fn provider_congestion_tables_and_chips_are_exhaustive_and_compact() {
+        assert!(core::mem::size_of::<ProviderCongestionGateRequest>() <= 96);
+        assert!(core::mem::size_of::<NormalizedCongestionGateFacts>() <= 96);
+        assert!(core::mem::size_of::<AdmittedProviderCongestionGate>() <= 96);
+        assert!(core::mem::size_of::<ProviderCongestionFeedbackRequest>() <= 96);
+        assert!(core::mem::size_of::<ClassifiedProviderCongestionSignal>() <= 96);
+        assert!(core::mem::size_of::<AdmittedProviderCongestionFeedback>() <= 96);
+
+        // Gate table: all 4 combinations of (cooldown_active, slot_exhausted)
+        for cooldown_active in [false, true] {
+            for slot_exhausted in [false, true] {
+                let d = s10_provider_congestion_admit()
+                    .run(
+                        &(),
+                        ProviderCongestionGateRequest {
+                            congestion: ProviderCongestionState {
+                                level: if cooldown_active || slot_exhausted { 2 } else { 0 },
+                                cooldown_until_ms: if cooldown_active { 5_000 } else { 1_000 },
+                                max_inflight_cap: if slot_exhausted { 1 } else { 0 },
+                            },
+                            inflight: usize::from(slot_exhausted),
+                            now_ms: 2_000,
+                            stagger_ms: 300,
+                        },
+                    )
+                    .unwrap();
+                let expected = if cooldown_active {
+                    AdmittedProviderCongestionGate::WaitCooldown { wait_ms: 3_300 }
+                } else if slot_exhausted {
+                    AdmittedProviderCongestionGate::WaitInflightSlot
+                } else {
+                    AdmittedProviderCongestionGate::Admit
+                };
+                assert_eq!(d, expected);
+            }
+        }
+
+        // Signal table: all 11 ErrorKinds + is_success=true
+        let all_kinds = [
+            ErrorKind::Aborted,
+            ErrorKind::StreamDecode,
+            ErrorKind::StreamIdleTimeout,
+            ErrorKind::HeaderTimeout,
+            ErrorKind::RateLimited,
+            ErrorKind::Network,
+            ErrorKind::Upstream5xx,
+            ErrorKind::Client4xx,
+            ErrorKind::NonRetryableConfig,
+            ErrorKind::ToolFailure,
+            ErrorKind::Unknown,
+        ];
+        for kind in all_kinds {
+            let out = s10_provider_congestion_feedback()
+                .run(
+                    &(),
+                    ProviderCongestionFeedbackRequest {
+                        prev_state: ProviderCongestionState::default(),
+                        is_success: false,
+                        error_kind: kind,
+                        attempt: 1,
+                        base_delay_ms: 2_000,
+                        now_ms: 1_000,
+                        jitter_seed: 20,
+                    },
+                )
+                .unwrap();
+            let expect_cong = matches!(
+                kind,
+                ErrorKind::RateLimited
+                    | ErrorKind::HeaderTimeout
+                    | ErrorKind::StreamIdleTimeout
+                    | ErrorKind::Upstream5xx
+                    | ErrorKind::StreamDecode
+            );
+            assert_eq!(out.next_state.level, u32::from(expect_cong));
+            assert!(!out.notify_waiters);
+        }
+        let recover = s10_provider_congestion_feedback()
+            .run(
+                &(),
+                ProviderCongestionFeedbackRequest {
+                    prev_state: ProviderCongestionState {
+                        level: 1,
+                        cooldown_until_ms: 5_000,
+                        max_inflight_cap: 2,
+                    },
+                    is_success: true,
+                    error_kind: ErrorKind::Unknown,
+                    attempt: 0,
+                    base_delay_ms: 0,
+                    now_ms: 6_000,
+                    jitter_seed: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(recover.next_state.level, 0);
+        assert_eq!(recover.next_state.max_inflight_cap, 0);
+        assert!(recover.notify_waiters);
     }
 }
