@@ -1825,6 +1825,7 @@ mod tests {
             workspace_root: &dir,
             logs_root: None,
             sandbox: &sb,
+            is_runtime_data_root: false,
         };
         let (tx, rx) = watch::channel(false);
         let started = std::time::Instant::now();

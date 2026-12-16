@@ -405,6 +405,12 @@ impl KernelRuntime {
                 .collect();
         let parallel = admitted_batch.mode == ha_types::ToolBatchExecutionMode::ParallelReadonly;
         let parallel_batch = parallel.then_some(admitted_batch.authorized_calls);
+        let is_runtime_data_root = {
+            let ws_canon = std::fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.clone());
+            let data_canon = std::fs::canonicalize(&self.config.data_root)
+                .unwrap_or_else(|_| self.config.data_root.clone());
+            ws_canon == data_canon
+        };
 
         let tctx = ToolContext {
             task_id,
@@ -416,6 +422,7 @@ impl KernelRuntime {
                 None
             },
             sandbox: &effective_sandbox,
+            is_runtime_data_root,
         };
         self.note_task_live_tool_calls(task_id, tool_calls.len() as u64);
         if let Some(first_tool) = tool_calls.first() {
@@ -462,6 +469,7 @@ impl KernelRuntime {
                             workspace_root: &ws_owned,
                             logs_root: logs_owned.as_deref(),
                             sandbox: &sb_owned,
+                            is_runtime_data_root,
                         };
                         let res = run_tool_operator(&ctx, &call).await;
                         (idx, res, t0.elapsed().as_millis())

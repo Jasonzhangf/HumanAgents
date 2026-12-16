@@ -40,6 +40,7 @@ async fn output_text_does_not_grant_permission_semantics() {
         workspace_root: &dir.0,
         logs_root: None,
         sandbox: &Default::default(),
+        is_runtime_data_root: false,
     };
     let mut call = ToolCall {
         call_id: "read".into(),

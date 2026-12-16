@@ -16,6 +16,83 @@ const SNAPSHOT_STREAM_BUF_BYTES: usize = 64 * 1024;
 const MAX_PREVIEW_FILE_BYTES: u64 = 64 * 1024;
 const MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotIoErrorDisposition {
+    SkipVanished,
+    FailClosed,
+}
+
+#[derive(Clone, Copy)]
+struct SnapshotIoErrorRule {
+    id: &'static str,
+    is_not_found: bool,
+    disposition: SnapshotIoErrorDisposition,
+}
+
+// @table:decisions object=SnapshotIoError module=shell_snapshot
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+const SNAPSHOT_IO_ERROR_DISPOSITION_TABLE: &[SnapshotIoErrorRule] = &[
+    SnapshotIoErrorRule {
+        id: "vanished_not_found",
+        is_not_found: true,
+        disposition: SnapshotIoErrorDisposition::SkipVanished,
+    },
+    SnapshotIoErrorRule {
+        id: "unexpected_io_error",
+        is_not_found: false,
+        disposition: SnapshotIoErrorDisposition::FailClosed,
+    },
+];
+
+pub fn evaluate_snapshot_io_error(kind: std::io::ErrorKind) -> SnapshotIoErrorDisposition {
+    let is_not_found = kind == std::io::ErrorKind::NotFound;
+    let rule = appsdk_table_engine::find_rule(SNAPSHOT_IO_ERROR_DISPOSITION_TABLE, |r| {
+        r.is_not_found == is_not_found
+    })
+    .expect("SNAPSHOT_IO_ERROR_DISPOSITION_TABLE unique")
+    .expect("SNAPSHOT_IO_ERROR_DISPOSITION_TABLE total");
+    let _ = rule.id;
+    rule.disposition
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellSnapshotMode {
+    SkipRuntimeDataRoot,
+    SnapshotBeforeAfter,
+}
+
+#[derive(Clone, Copy)]
+struct ShellSnapshotModeRule {
+    id: &'static str,
+    is_runtime_data_root: bool,
+    mode: ShellSnapshotMode,
+}
+
+// @table:decisions object=ShellSnapshotMode module=shell_snapshot
+// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+const SHELL_SNAPSHOT_MODE_TABLE: &[ShellSnapshotModeRule] = &[
+    ShellSnapshotModeRule {
+        id: "skip_daemon_data_root",
+        is_runtime_data_root: true,
+        mode: ShellSnapshotMode::SkipRuntimeDataRoot,
+    },
+    ShellSnapshotModeRule {
+        id: "snapshot_project_workspace",
+        is_runtime_data_root: false,
+        mode: ShellSnapshotMode::SnapshotBeforeAfter,
+    },
+];
+
+pub fn evaluate_shell_snapshot_mode(is_runtime_data_root: bool) -> ShellSnapshotMode {
+    let rule = appsdk_table_engine::find_rule(SHELL_SNAPSHOT_MODE_TABLE, |r| {
+        r.is_runtime_data_root == is_runtime_data_root
+    })
+    .expect("SHELL_SNAPSHOT_MODE_TABLE unique")
+    .expect("SHELL_SNAPSHOT_MODE_TABLE total");
+    let _ = rule.id;
+    rule.mode
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileSnapshotEntry {
     pub len: u64,
@@ -110,9 +187,16 @@ fn fingerprint_file(
     path: &Path,
     read_buf: &mut Vec<u8>,
     max_preview_bytes: usize,
-) -> Result<FileSnapshotEntry, String> {
-    let mut file =
-        fs::File::open(path).map_err(|e| format!("snapshot read {}: {e}", path.display()))?;
+) -> Result<Option<FileSnapshotEntry>, String> {
+    let mut file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => match evaluate_snapshot_io_error(e.kind()) {
+            SnapshotIoErrorDisposition::SkipVanished => return Ok(None),
+            SnapshotIoErrorDisposition::FailClosed => {
+                return Err(format!("snapshot read {}: {e}", path.display()));
+            }
+        },
+    };
     if read_buf.len() < SNAPSHOT_STREAM_BUF_BYTES {
         read_buf.resize(SNAPSHOT_STREAM_BUF_BYTES, 0);
     }
@@ -131,9 +215,15 @@ fn fingerprint_file(
 
     let mut total_len: u64 = 0;
     loop {
-        let n = file
-            .read(read_buf.as_mut_slice())
-            .map_err(|e| format!("snapshot read {}: {e}", path.display()))?;
+        let n = match file.read(read_buf.as_mut_slice()) {
+            Ok(n) => n,
+            Err(e) => match evaluate_snapshot_io_error(e.kind()) {
+                SnapshotIoErrorDisposition::SkipVanished => return Ok(None),
+                SnapshotIoErrorDisposition::FailClosed => {
+                    return Err(format!("snapshot read {}: {e}", path.display()));
+                }
+            },
+        };
         if n == 0 {
             break;
         }
@@ -152,11 +242,11 @@ fn fingerprint_file(
     h1.write_u64(total_len);
     h2.write_u64(total_len ^ 0x9e37_79b9_7f4a_7c15);
     let text_preview = preview_buf.and_then(|bytes| String::from_utf8(bytes).ok());
-    Ok(FileSnapshotEntry {
+    Ok(Some(FileSnapshotEntry {
         len: total_len,
         sig: [h1.finish(), h2.finish()],
         text_preview,
-    })
+    }))
 }
 
 /// Captures streaming content fingerprints (and bounded small-text previews) for every regular
@@ -189,8 +279,9 @@ pub fn snapshot_workspace(
                 if ha_types::delivery_path_included(name) {
                     let remaining_preview =
                         MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES.saturating_sub(out.preview_bytes());
-                    let entry = fingerprint_file(scan, &mut read_buf, remaining_preview)?;
-                    out.insert_entry(name.to_path_buf(), entry);
+                    if let Some(entry) = fingerprint_file(scan, &mut read_buf, remaining_preview)? {
+                        out.insert_entry(name.to_path_buf(), entry);
+                    }
                 }
             }
             Ok(_) => return Err(format!("snapshot scope is not a regular file or directory: {}", scan.display())),
@@ -213,10 +304,25 @@ fn visit(
     read_buf: &mut Vec<u8>,
     out: &mut WorkspaceSnapshot,
 ) -> Result<(), String> {
-    for entry in
-        fs::read_dir(dir).map_err(|e| format!("snapshot directory {}: {e}", dir.display()))?
-    {
-        let entry = entry.map_err(|e| format!("snapshot directory {}: {e}", dir.display()))?;
+    let entries = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => match evaluate_snapshot_io_error(e.kind()) {
+            SnapshotIoErrorDisposition::SkipVanished => return Ok(()),
+            SnapshotIoErrorDisposition::FailClosed => {
+                return Err(format!("snapshot directory {}: {e}", dir.display()));
+            }
+        },
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(ent) => ent,
+            Err(e) => match evaluate_snapshot_io_error(e.kind()) {
+                SnapshotIoErrorDisposition::SkipVanished => continue,
+                SnapshotIoErrorDisposition::FailClosed => {
+                    return Err(format!("snapshot directory {}: {e}", dir.display()));
+                }
+            },
+        };
         let p = entry.path();
         let rel = p.strip_prefix(root).unwrap_or(&p);
         if !ha_types::delivery_path_included(rel) {
@@ -232,16 +338,23 @@ fn visit(
         {
             continue;
         }
-        let kind = entry
-            .file_type()
-            .map_err(|e| format!("snapshot type {}: {e}", p.display()))?;
+        let kind = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(e) => match evaluate_snapshot_io_error(e.kind()) {
+                SnapshotIoErrorDisposition::SkipVanished => continue,
+                SnapshotIoErrorDisposition::FailClosed => {
+                    return Err(format!("snapshot type {}: {e}", p.display()));
+                }
+            },
+        };
         if kind.is_dir() {
             visit(root, &p, restricted, protected, read_buf, out)?;
         } else if kind.is_file() {
             let remaining_preview =
                 MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES.saturating_sub(out.preview_bytes());
-            let fp = fingerprint_file(&p, read_buf, remaining_preview)?;
-            out.insert_entry(rel.to_path_buf(), fp);
+            if let Some(fp) = fingerprint_file(&p, read_buf, remaining_preview)? {
+                out.insert_entry(rel.to_path_buf(), fp);
+            }
         }
     }
     Ok(())
@@ -334,7 +447,7 @@ mod tests {
 
     async fn execute(dir: &Path, sandbox: &SandboxConfig, name: &str, args: serde_json::Value) -> ha_types::ToolResult {
         super::super::run_tool_operator(&ToolContext { task_id: "test", agent_key: None, workspace_root: dir,
-            logs_root: None, sandbox }, &ha_types::ToolCall { call_id: "test".into(), name: name.into(),
+            logs_root: None, sandbox, is_runtime_data_root: false }, &ha_types::ToolCall { call_id: "test".into(), name: name.into(),
             arguments: serde_json::from_value(args).unwrap() }).await
     }
 
@@ -443,7 +556,7 @@ mod tests {
     async fn interrupted_write(cancel: bool) {
             let dir = fixture("interrupt");
             let sandbox = SandboxConfig::default();
-            let ctx = ToolContext { task_id: "test", agent_key: None, workspace_root: &dir, logs_root: None, sandbox: &sandbox };
+            let ctx = ToolContext { task_id: "test", agent_key: None, workspace_root: &dir, logs_root: None, sandbox: &sandbox, is_runtime_data_root: false };
             let call = ha_types::ToolCall { call_id: "interrupt".into(), name: "exec_command".into(),
                 arguments: serde_json::from_value(serde_json::json!({"command":"echo $$ > pid; sleep 30 & wait", "timeoutMs": if cancel { 5000 } else { 500 }})).unwrap() };
             let (tx, rx) = tokio::sync::watch::channel(false);
@@ -680,6 +793,32 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].path, "added.txt");
         assert!(changes[0].diff.as_deref().unwrap().contains("+ new"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_tables_skip_vanished_files_and_runtime_data_root() {
+        assert_eq!(
+            evaluate_snapshot_io_error(std::io::ErrorKind::NotFound),
+            SnapshotIoErrorDisposition::SkipVanished
+        );
+        assert_eq!(
+            evaluate_snapshot_io_error(std::io::ErrorKind::PermissionDenied),
+            SnapshotIoErrorDisposition::FailClosed
+        );
+        assert_eq!(
+            evaluate_shell_snapshot_mode(true),
+            ShellSnapshotMode::SkipRuntimeDataRoot
+        );
+        assert_eq!(
+            evaluate_shell_snapshot_mode(false),
+            ShellSnapshotMode::SnapshotBeforeAfter
+        );
+
+        let dir = fixture("vanished-file");
+        let missing = dir.join("gone.tmp");
+        let mut buf = Vec::new();
+        assert_eq!(fingerprint_file(&missing, &mut buf, 1024).unwrap(), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

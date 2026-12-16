@@ -49,6 +49,7 @@ async fn stage4_restricted_write_scope_blocks_out_of_scope_file_and_subprocess_w
         workspace_root: &dir,
         logs_root: None,
         sandbox: &sb,
+        is_runtime_data_root: false,
     };
 
     // Negative proof 1: file tool writing to protected governance gate MUST fail

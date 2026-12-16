@@ -1369,6 +1369,7 @@ mod tests {
             workspace_root: dir,
             logs_root: None,
             sandbox,
+            is_runtime_data_root: false,
         }
     }
 
