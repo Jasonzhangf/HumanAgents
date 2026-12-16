@@ -193,6 +193,25 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             "human-only tool `{human_tool}` leaked into non-human role mask"
         );
     }
+    let non_workspace_writers = RoleSurfaceMask(
+        RoleSurfaceMask::CEO.0
+            | RoleSurfaceMask::EXPLICIT.0
+            | RoleSurfaceMask::IMPLICIT.0
+            | RoleSurfaceMask::MEMORY.0
+            | RoleSurfaceMask::AUDITOR.0
+            | RoleSurfaceMask::SUB_REVIEWER.0
+            | RoleSurfaceMask::SUB_AUDITOR.0
+            | RoleSurfaceMask::DESIGN_READONLY.0,
+    );
+    for write_tool in ["write_file", "edit_file"] {
+        let r = seen.get(write_tool).expect("workspace write tool exists");
+        assert_eq!(
+            r.roles.0 & non_workspace_writers.0,
+            0,
+            "workspace write tool `{write_tool}` leaked into orchestrator or read-only role mask"
+        );
+    }
+
     for worker_forbidden in [
         "swarm.spawn",
         "task.create",

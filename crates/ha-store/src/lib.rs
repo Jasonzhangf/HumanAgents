@@ -23,6 +23,7 @@ pub struct JsonlStore {
     root_dir: PathBuf,
     path_locks: ha_types::WeakPathLockMap,
     seq_cache: Mutex<HashMap<PathBuf, u64>>,
+    pub(crate) snapshot_cache: Mutex<HashMap<PathBuf, snapshot::CachedTaskSnapshotAcc>>,
 }
 
 impl JsonlStore {
@@ -33,6 +34,7 @@ impl JsonlStore {
             root_dir,
             path_locks: ha_types::WeakPathLockMap::new(),
             seq_cache: Mutex::new(HashMap::new()),
+            snapshot_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -235,6 +237,55 @@ mod tests {
         assert_eq!(fast_snap.owner_epoch, 4);
         assert_eq!(fast_snap.last_board_seq, Some(42));
         assert_eq!(fast_snap.wake_on_board.as_deref(), Some("all"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incremental_snapshot_cache_folds_appends_and_resets_on_atomic_rewrite() {
+        let dir = std::env::temp_dir().join(format!("ha-store-inc-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let tid = "task-inc-1";
+        let jpath = store.journal_path(tid);
+        store
+            .append(
+                &jpath,
+                "task.created",
+                BTreeMap::from([
+                    ("title".into(), Value::String("v1".into())),
+                    ("directive".into(), Value::String("dir1".into())),
+                ]),
+            )
+            .unwrap();
+        let s1 = store.rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(s1.title, "v1");
+        assert_eq!(s1.last_board_seq, None);
+
+        // Zero-delta hit returns identical snapshot
+        let s1_hit = store.rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(s1_hit.title, "v1");
+
+        // Incremental tail append folds only new bytes
+        store
+            .append(
+                &jpath,
+                "task.updated",
+                BTreeMap::from([("lastBoardSeq".into(), Value::from(42u64))]),
+            )
+            .unwrap();
+        let s2 = store.rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(s2.last_board_seq, Some(42));
+
+        // Atomic rewrite replaces inode and invalidates snapshot_cache cleanly
+        store
+            .update_atomic(&jpath, |mut entries| {
+                entries[0].data.insert("title".into(), Value::String("rewritten".into()));
+                entries.truncate(1);
+                entries
+            })
+            .unwrap();
+        let s3 = store.rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(s3.title, "rewritten");
+        assert_eq!(s3.last_board_seq, None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

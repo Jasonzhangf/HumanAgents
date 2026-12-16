@@ -211,8 +211,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     }
 
     let rollback_uuid = uuid::Uuid::new_v4().simple().to_string();
-    let mut st = ctx.rt.write_state();
-    let committed = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
+    let (committed, retain_from_queue, update_in_memory_task) = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
         let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, ctx.snap).map_err(format_close_turn_operation_error_pure)?;
         let mutation_ctx = TurnEndJournalMutationContext {
                 policy: &DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE,
@@ -235,7 +234,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 journal.append(&journal.journal_path(ctx.task_id), "checkpoint.rollback", rollback_event).map_err(|e| {
                     format_agent_error(AgentErrorCode::OperationFailed, &format!("checkpoint.rollback 落盘失败：{e}"))
                 })?;
-                Ok::<_, String>(authorized)
+                Ok::<_, String>((authorized, false, false))
             }
             AdmittedTurnEndJournalMutationPlan::CommitCheckpoint {
                 pre_updates, checkpoint_input, turn_end_task_status, retain_from_queue, update_in_memory_task,
@@ -248,20 +247,22 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 commit_checkpoint_with_task_status(journal, ctx.task_id, checkpoint_input, turn_end_task_status).map_err(|e| {
                     format_agent_error(AgentErrorCode::OperationFailed, &format!("checkpoint 落盘失败：{e}"))
                 })?;
-                if retain_from_queue {
-                    st.queue.retain(|id| id != ctx.task_id);
-                }
                 let committed = journal.rebuild_task_snapshot(ctx.task_id).ok_or_else(|| {
                     format_close_turn_operation_error_pure(KernelError::UnknownTask(ctx.task_id.into()))
                 })?;
-                if update_in_memory_task {
-                    st.tasks.insert(ctx.task_id.into(), committed.clone());
-                }
-                Ok(committed)
+                Ok((committed, retain_from_queue, update_in_memory_task))
             }
         }
     }).map_err(format_close_turn_operation_error_pure)??;
-    drop(st);
+    if retain_from_queue || update_in_memory_task {
+        let mut st = ctx.rt.write_state();
+        if retain_from_queue {
+            st.queue.retain(|id| id != ctx.task_id);
+        }
+        if update_in_memory_task {
+            st.tasks.insert(ctx.task_id.into(), committed.clone());
+        }
+    }
 
     let post_ctx = TurnEndPostCommitContext {
         task_id: ctx.task_id, snap_project_id: ctx.snap.project_id.as_deref(),

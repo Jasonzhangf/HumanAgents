@@ -1577,19 +1577,23 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
 async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
     // 1. Explicit & CEO have full tools (guided by prompts rather than tool-allowlist bans),
     //    while `task.create` schema keeps delegation boundaries clean.
-    let explicit_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit);
-    for required in ["exec_command", "read_file", "write_file", "edit_file"] {
-        assert!(
-            explicit_tools.contains(&required),
-            "Explicit must retain full tool {required}"
-        );
-    }
-    let ceo_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
-    for required in ["exec_command", "read_file", "write_file", "edit_file"] {
-        assert!(
-            ceo_tools.contains(&required),
-            "Ceo must retain full tool {required}"
-        );
+    for (role_name, tools) in [
+        ("Explicit", ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit)),
+        ("Ceo", ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo)),
+        ("Implicit", ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit)),
+    ] {
+        for required in ["exec_command", "read_file"] {
+            assert!(
+                tools.contains(&required),
+                "{role_name} must retain inspection tool {required}"
+            );
+        }
+        for forbidden_write in ["write_file", "edit_file"] {
+            assert!(
+                !tools.contains(&forbidden_write),
+                "{role_name} must physically forbid workspace write tool {forbidden_write}"
+            );
+        }
     }
     for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo, ha_types::ConsoleAgentRole::Implicit] {
         let defs = ha_operators::tool_ops::core_tool_definitions_for_role(role);
@@ -2234,7 +2238,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         "NEVER pre-queue implementation Author Workers behind an unfinished Reader investigation",
         "serial single-pipe funnel",
         "Default to parallel fan-out across every phase",
-        "Use 1 Worker only for single-spot edits",
+        "Clear Target Fast-Path (`Layer 1 Core MVP`)",
         "`writeScope` describes responsibility and possible overlap; it is not a per-file permission list",
         "with one integrator if shared",
         "deliveryOutcome=\"handed_off\"",

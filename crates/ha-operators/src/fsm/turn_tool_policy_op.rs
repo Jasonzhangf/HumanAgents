@@ -4,7 +4,7 @@
 //! strictly from the global single-source `ha_config::OPERATION_CONTRACT_TABLE` (`RoleSurfaceMask`).
 
 use super::EnabledOp;
-use crate::tool_ops::{core_tool_definitions, denied_result};
+use crate::tool_ops::{core_tool_definitions_slice, denied_result};
 use ha_config::{
     authorized_tools_for_mask, lookup_op_contract, model_exposed_tools_for_mask, RoleSurfaceMask,
 };
@@ -166,8 +166,8 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     let model_visible = model_exposed_tools_for_mask(mask);
     let allow_ask_user = input.is_active_ceo_node && allowed_names.contains(&"ask.user");
 
-    let definitions = core_tool_definitions();
-    let tools = crate::table_rows::matching(&definitions, |t| {
+    let definitions = core_tool_definitions_slice();
+    let tools = crate::table_rows::matching(definitions, |t| {
             model_visible.contains(&t.name.as_str())
                 && (input.is_active_ceo_node
                     || !lookup_op_contract(&t.name).is_some_and(|r| r.requires_active_ceo_node))

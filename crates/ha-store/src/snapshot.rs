@@ -134,7 +134,16 @@ struct LightJournalLine<'a> {
     data: LightJournalDataMeta,
 }
 
-struct TaskSnapshotAcc {
+#[derive(Clone)]
+pub(crate) struct CachedTaskSnapshotAcc {
+    pub dev: u64,
+    pub ino: u64,
+    pub committed_offset: u64,
+    pub acc: TaskSnapshotAcc,
+}
+
+#[derive(Clone)]
+pub(crate) struct TaskSnapshotAcc {
     has_any: bool,
     has_created: bool,
     has_started: bool,
@@ -1270,26 +1279,136 @@ impl JsonlStore {
             .map(|(snap, _, _)| snap)
     }
 
+    fn fold_snapshot_line(acc: &mut TaskSnapshotAcc, trimmed: &str) -> Result<(), serde_json::Error> {
+        let light = serde_json::from_str::<LightJournalLine<'_>>(trimmed)?;
+        if appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
+            r.kind == light.kind.as_ref()
+        })
+        .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free")
+        .is_some()
+        {
+            let entry = serde_json::from_str::<JournalEntry>(trimmed)?;
+            acc.apply_entry_owned(entry);
+        } else {
+            acc.apply_light_meta(&light);
+        }
+        Ok(())
+    }
+
     pub fn rebuild_task_snapshot_with_wakeups(
         &self,
         task_id: &str,
     ) -> Option<(TaskSnapshot, Option<String>, Option<String>)> {
-        let mut acc = TaskSnapshotAcc::new(task_id);
-        self.replay_jsonl_lines(&self.journal_path(task_id), |trimmed| {
-            let light = serde_json::from_str::<LightJournalLine<'_>>(trimmed)?;
-            if appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
-                r.kind == light.kind.as_ref()
-            })
-            .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free")
-            .is_some()
-            {
-                let entry = serde_json::from_str::<JournalEntry>(trimmed)?;
-                acc.apply_entry_owned(entry);
-            } else {
-                acc.apply_light_meta(&light);
+        use std::io::{BufRead, Seek, SeekFrom};
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let path = self.journal_path(task_id);
+        let meta = match std::fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.snapshot_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&path);
+                return None;
             }
-            Ok(())
-        });
+            Err(_) => {
+                let mut acc = TaskSnapshotAcc::new(task_id);
+                self.replay_jsonl_lines(&path, |trimmed| Self::fold_snapshot_line(&mut acc, trimmed));
+                return acc.into_output();
+            }
+        };
+
+        #[cfg(unix)]
+        let (dev, ino) = (meta.dev(), meta.ino());
+        #[cfg(not(unix))]
+        let (dev, ino) = (0u64, 0u64);
+        let file_len = meta.len();
+
+        let cached_opt = self
+            .snapshot_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&path)
+            .cloned();
+
+        let (mut acc, mut committed_offset) = match cached_opt {
+            Some(c) if c.dev == dev && c.ino == ino && c.committed_offset == file_len => {
+                return c.acc.into_output();
+            }
+            Some(c) if c.dev == dev && c.ino == ino && c.committed_offset < file_len => {
+                (c.acc, c.committed_offset)
+            }
+            _ => (TaskSnapshotAcc::new(task_id), 0u64),
+        };
+
+        let mut file = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(_) => return acc.into_output(),
+        };
+        if committed_offset > 0 && file.seek(SeekFrom::Start(committed_offset)).is_err() {
+            acc = TaskSnapshotAcc::new(task_id);
+            committed_offset = 0;
+            let _ = file.seek(SeekFrom::Start(0));
+        }
+
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+        let mut line = String::new();
+        let mut trailing_unterminated: Option<String> = None;
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if line.ends_with('\n') {
+                        committed_offset += n as u64;
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            if let Err(err) = Self::fold_snapshot_line(&mut acc, trimmed) {
+                                eprintln!(
+                                    "[ha-store] corrupt mid-file JSONL line in {} skipped: {err}",
+                                    path.display()
+                                );
+                            }
+                        }
+                    } else {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            trailing_unterminated = Some(trimmed.to_string());
+                        }
+                        break;
+                    }
+                    if line.capacity() > 1024 * 1024 {
+                        line = String::new();
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[ha-store] incremental replay read error on {}: {e}", path.display());
+                    break;
+                }
+            }
+        }
+
+        {
+            let mut cache = self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= 2048 && !cache.contains_key(&path) {
+                cache.clear();
+            }
+            cache.insert(
+                path,
+                CachedTaskSnapshotAcc {
+                    dev,
+                    ino,
+                    committed_offset,
+                    acc: acc.clone(),
+                },
+            );
+        }
+
+        if let Some(tail) = trailing_unterminated {
+            let _ = Self::fold_snapshot_line(&mut acc, &tail);
+        }
         acc.into_output()
     }
 }

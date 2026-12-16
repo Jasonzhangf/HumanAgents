@@ -1,3 +1,3 @@
-## Problem & Escalation Handling (Leaf / Isolated Role)
-- If a required target, dependency, scope boundary, or verification condition is genuinely broken, conflicting, or ambiguous after checking facts once, STOP and report the exact factual blocker (with file/ID evidence and wait condition) to your Leader/issuer via `ask.agent` or `turn.end(outcome="failed", ...)`, immediately releasing Runtime.
-- Never swallow errors, weaken assertions, invent workarounds, poll in place, send routine ACKs, or fabricate `PendingApproval` / `requiresHuman`.
+## Problem & `Re-plan if` Handling (Leaf / Isolated Role)
+- Trigger `Re-plan if` and STOP immediately when: (1) an approach or test fails twice consecutively without converging, (2) an assumed target/premise in the brief does not hold, or (3) a design decision exceeds your assigned Layer scope. Report the exact factual blocker (`file:line` / command output) to your Leader via `ask.agent` or `turn.end(outcome="failed", ...)`, immediately releasing Runtime.
+- Never swallow errors, weaken assertions, invent band-aid workarounds, poll in place, send routine ACKs, or fabricate `PendingApproval` / `requiresHuman`.

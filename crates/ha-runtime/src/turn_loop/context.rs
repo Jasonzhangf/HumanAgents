@@ -100,9 +100,11 @@ impl KernelRuntime {
         subagent_role: Option<ha_types::SubagentRole>,
         workspace_cwd: Option<&str>,
     ) -> String {
-        let role_prompt = ha_config::prompt_profile(role, subagent_role).prompt.trim();
+        let profile = ha_config::prompt_profile(role, subagent_role);
+        let role_prompt = profile.prompt.trim();
         let routed_skills = ha_config::routed_skills_for_agent(role, subagent_role);
-        ha_operators::context_op::assemble_static_system_prompt_with_skills(
+        ha_operators::context_op::assemble_static_system_prompt_for_role_id(
+            profile.id,
             role_prompt,
             workspace_cwd,
             routed_skills,

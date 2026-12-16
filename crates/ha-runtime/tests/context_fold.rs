@@ -49,7 +49,12 @@ fn checkpoint_details_fold_only_on_a_trigger_and_the_boundary_survives_restart()
     let render = |rt: &KernelRuntime| {
         rt.build_task_checkpoints_context(&rt.store.rebuild_task_snapshot("fold").unwrap())
     };
-    for i in 1..=350 {
+    let recent = ha_operators::context_op::layers::HISTORY.recent;
+    let total = 350usize;
+    let last_folded = total - recent;
+    let first_expanded = last_folded + 1;
+    let second_expanded = first_expanded + 1;
+    for i in 1..=total {
         append(&rt, i);
     }
     rt.store
@@ -64,9 +69,9 @@ fn checkpoint_details_fold_only_on_a_trigger_and_the_boundary_survives_restart()
         .unwrap();
     let folded = render(&rt);
     assert!(folded.contains("title-1 — summary-1"));
-    assert!(!folded.contains("detail-250!"));
-    assert!(folded.contains("detail-251!"));
-    assert_eq!(folded.matches("detail-").count(), 100);
+    assert!(!folded.contains(&format!("detail-{last_folded}!")));
+    assert!(folded.contains(&format!("detail-{first_expanded}!")));
+    assert_eq!(folded.matches("detail-").count(), recent);
     drop(rt);
     let rt = KernelRuntime::new(cfg, true);
     assert_eq!(render(&rt), folded);
@@ -74,29 +79,29 @@ fn checkpoint_details_fold_only_on_a_trigger_and_the_boundary_survives_restart()
     let appended = render(&rt);
     assert!(appended.starts_with(&folded));
     assert!(appended.contains("detail-351!"));
-    assert_eq!(appended.matches("detail-").count(), 101);
+    assert_eq!(appended.matches("detail-").count(), recent + 1);
     // A checkpoint written during a fold belongs after its input snapshot.
     append(&rt, 352);
     rt.store
         .append(
             &path,
             "turn.compacted",
-            BTreeMap::from([("historyThroughId".into(), json!("c251"))]),
+            BTreeMap::from([("historyThroughId".into(), json!(format!("c{first_expanded}")))]),
         )
         .unwrap();
     let next = render(&rt);
-    assert!(!next.contains("detail-251!"));
-    assert!(next.contains("detail-252!"));
+    assert!(!next.contains(&format!("detail-{first_expanded}!")));
+    assert!(next.contains(&format!("detail-{second_expanded}!")));
     assert!(next.contains("detail-351!"));
     assert!(next.contains("detail-352!"));
     rt.store
         .append(
             &path,
             "checkpoint.removed",
-            BTreeMap::from([("checkpointId".into(), json!("c251"))]),
+            BTreeMap::from([("checkpointId".into(), json!(format!("c{first_expanded}")))]),
         )
         .unwrap();
     let after_removal = render(&rt);
-    assert!(!after_removal.contains("detail-250!"));
-    assert!(after_removal.contains("detail-252!"));
+    assert!(!after_removal.contains(&format!("detail-{last_folded}!")));
+    assert!(after_removal.contains(&format!("detail-{second_expanded}!")));
 }

@@ -788,7 +788,7 @@ fn adjudicate_chat_intake_dispatch(
             &ExplicitIntakeDecision::RouteTask {
                 task_id: tid.clone(),
                 action: "steer".to_string(),
-                directive: validated.text,
+                directive: validated.text.clone(),
             },
             ctx.target_task.as_ref(),
             false,
@@ -809,9 +809,114 @@ fn adjudicate_chat_intake_dispatch(
         None
     };
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum UnsteeredIntakeMode {
+        DirectLocalDispatch,
+        ClassifyViaAuxiliaryModel,
+    }
+
+    struct UnsteeredIntakeRouteRule {
+        is_replay_cutoff: Option<bool>,
+        is_fake_provider: Option<bool>,
+        can_route_cross_project: Option<bool>,
+        has_preemptable_or_busy_turn: Option<bool>,
+        has_steerable_live_task: Option<bool>,
+        mode: UnsteeredIntakeMode,
+    }
+
+    // @table:decisions object=ChatIntake kind=unsteered_fastpath_routing module=s6_escalation_intake
+    const CHAT_INTAKE_UNSTEERED_ROUTE_TABLE: &[UnsteeredIntakeRouteRule] = &[
+        UnsteeredIntakeRouteRule {
+            is_replay_cutoff: Some(true),
+            is_fake_provider: None,
+            can_route_cross_project: None,
+            has_preemptable_or_busy_turn: None,
+            has_steerable_live_task: None,
+            mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
+        },
+        UnsteeredIntakeRouteRule {
+            is_replay_cutoff: Some(false),
+            is_fake_provider: Some(true),
+            can_route_cross_project: None,
+            has_preemptable_or_busy_turn: None,
+            has_steerable_live_task: None,
+            mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
+        },
+        UnsteeredIntakeRouteRule {
+            is_replay_cutoff: Some(false),
+            is_fake_provider: Some(false),
+            can_route_cross_project: Some(true),
+            has_preemptable_or_busy_turn: None,
+            has_steerable_live_task: None,
+            mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
+        },
+        UnsteeredIntakeRouteRule {
+            is_replay_cutoff: Some(false),
+            is_fake_provider: Some(false),
+            can_route_cross_project: Some(false),
+            has_preemptable_or_busy_turn: Some(true),
+            has_steerable_live_task: None,
+            mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
+        },
+        UnsteeredIntakeRouteRule {
+            is_replay_cutoff: Some(false),
+            is_fake_provider: Some(false),
+            can_route_cross_project: Some(false),
+            has_preemptable_or_busy_turn: Some(false),
+            has_steerable_live_task: Some(true),
+            mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
+        },
+        UnsteeredIntakeRouteRule {
+            is_replay_cutoff: Some(false),
+            is_fake_provider: Some(false),
+            can_route_cross_project: Some(false),
+            has_preemptable_or_busy_turn: Some(false),
+            has_steerable_live_task: Some(false),
+            mode: UnsteeredIntakeMode::DirectLocalDispatch,
+        },
+    ];
+
     let dispatch = match steer_tid {
         Some(task_id) => ChatIntakeDispatchKind::SteerTask { task_id },
-        None => ChatIntakeDispatchKind::ClassifyNewOrSteer,
+        None => {
+            let can_route_cross_project = crate::fsm::lookup_scope_visibility(
+                ha_types::ConsoleAgentRole::from_agent_key(validated.agent.canonical.as_str()),
+            )
+            .can_route_cross_project;
+            let has_preemptable_or_busy_turn =
+                preemption != ChatPreemptionDisposition::Idle;
+            let has_steerable_live_task = ctx
+                .agent_live_tasks
+                .iter()
+                .any(|t| t.status.is_live() && can_steer(&validated.agent, t));
+            let matched = appsdk_table_engine::find_rule(CHAT_INTAKE_UNSTEERED_ROUTE_TABLE, |r| {
+                r.is_replay_cutoff.is_none_or(|v| v == validated.is_replay_cutoff)
+                    && r.is_fake_provider.is_none_or(|v| v == ctx.is_fake_provider)
+                    && r.can_route_cross_project.is_none_or(|v| v == can_route_cross_project)
+                    && r.has_preemptable_or_busy_turn
+                        .is_none_or(|v| v == has_preemptable_or_busy_turn)
+                    && r.has_steerable_live_task
+                        .is_none_or(|v| v == has_steerable_live_task)
+            })
+            .map_err(|code| code.to_string())?
+            .ok_or_else(|| "CHAT_INTAKE_UNSTEERED_ROUTE_TABLE_NO_MATCH".to_string())?;
+
+            match matched.mode {
+                UnsteeredIntakeMode::DirectLocalDispatch => {
+                    let first_line = validated
+                        .text
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("New Task");
+                    let title: String = first_line.chars().take(60).collect();
+                    ChatIntakeDispatchKind::DirectLocalDispatch { title }
+                }
+                UnsteeredIntakeMode::ClassifyViaAuxiliaryModel => {
+                    ChatIntakeDispatchKind::ClassifyNewOrSteer
+                }
+            }
+        }
     };
 
     Ok(AdmittedChatIntakeRoute {
@@ -1336,14 +1441,28 @@ mod tests {
         assert_eq!(slash_new.chosen_provider.as_deref(), Some("prov-1"));
         assert_eq!(slash_new.delivery_event_id.as_deref(), Some("ev-1"));
 
-        // Unix filesystem path is NOT mistaken for a slash command
+        // Unix filesystem path is NOT mistaken for a slash command, and idle project Explicit
+        // short-circuits directly to DirectLocalDispatch via CHAT_INTAKE_UNSTEERED_ROUTE_TABLE.
         let unix_path = s6_chat_intake_route()
             .run(&empty_ctx, base_req("/Volumes/extension/code/humanagent"))
             .unwrap();
         assert_eq!(
             unix_path.dispatch,
-            ChatIntakeDispatchKind::ClassifyNewOrSteer
+            ChatIntakeDispatchKind::DirectLocalDispatch {
+                title: "/Volumes/extension/code/humanagent".into()
+            }
         );
+        // Cross-project CEO still routes through ClassifyNewOrSteer even when idle.
+        let ceo_idle = s6_chat_intake_route()
+            .run(
+                &empty_ctx,
+                ChatIntakeRouteRequest {
+                    raw_agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..base_req("/Volumes/extension/code/humanagent")
+                },
+            )
+            .unwrap();
+        assert_eq!(ceo_idle.dispatch, ChatIntakeDispatchKind::ClassifyNewOrSteer);
 
         // /compact rejected when an active human-origin Explicit turn is running
         let mut active_human = sample_task("proj-a", &exp, TaskStatus::Running);

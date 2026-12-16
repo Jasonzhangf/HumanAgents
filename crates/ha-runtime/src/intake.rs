@@ -1148,6 +1148,27 @@ impl KernelRuntime {
                     session_title: None,
                 }
             }
+            ha_types::ChatIntakeDispatchKind::DirectLocalDispatch { title } => {
+                guard.update_stage("routing", 0, None, None);
+                if self.config.provider_mode != "fake" {
+                    if let Err(err) = self
+                        .resolve_live_intake_endpoint_with_meta(&eff_agent)
+                        .await
+                        .map_err(|_| KernelError::from(IntakeFailure::Endpoint))
+                    {
+                        guard.fail(&err.to_string());
+                        return Err(err);
+                    }
+                }
+                IntakeParseResult {
+                    decision: ExplicitIntakeDecision::Dispatch {
+                        title,
+                        directive: text.into(),
+                        target_agent_key: None,
+                    },
+                    session_title: None,
+                }
+            }
             ha_types::ChatIntakeDispatchKind::ClassifyNewOrSteer => {
                 guard.update_stage("routing", 0, None, None);
                 if self.config.provider_mode == "fake" {

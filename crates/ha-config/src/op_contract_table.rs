@@ -36,6 +36,8 @@ impl RoleSurfaceMask {
     pub const MGR_PATROL: Self = Self(Self::MGR.0 | Self::PATROL.0);
     pub const ORCH: Self = Self(Self::MGR_PATROL.0 | Self::IMPLICIT.0);
     pub const EXEC_WRITERS: Self = Self(Self::ORCH.0 | Self::SUB_WORKER.0);
+    pub const WORKSPACE_WRITERS: Self =
+        Self(Self::PATROL.0 | Self::SUB_WORKER.0 | Self::DESIGN_AUTHOR.0);
     pub const EDGE_EXEC: Self =
         Self(Self::EXPLICIT.0 | Self::PATROL.0 | Self::IMPLICIT.0 | Self::SUB_WORKER.0);
     pub const CONSOLE_ALL: Self = Self(
@@ -588,13 +590,13 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     ws_ro("read_file", R::ALL, perm("all_agents", "sandbox_read", SRC),
         "Read a text file in the workspace (alias: file.read).",
         &[req("path", Str, ""), opt("purpose", Str, PURPOSE_DESC)]),
-    ws_mut("write_file", R::EXEC_WRITERS.or(R::DESIGN_AUTHOR), perm("exec_agents", "sandbox_write_scope", SRC),
+    ws_mut("write_file", R::WORKSPACE_WRITERS, perm("exec_agents", "sandbox_write_scope", SRC),
         "Create or overwrite a file in the workspace (alias: file.write).",
         &[req("path", Str, ""), req("content", Str, ""), opt("purpose", Str, PURPOSE_DESC)]),
-    ws_mut("edit_file", R::EXEC_WRITERS.or(R::DESIGN_AUTHOR), perm("exec_agents", "sandbox_write_scope", SRC),
+    ws_mut("edit_file", R::WORKSPACE_WRITERS, perm("exec_agents", "sandbox_write_scope", SRC),
         "Replace an exact substring in a file (alias: file.edit).",
         &[req("path", Str, ""), req("oldText", Str, ""), req("newText", Str, ""), opt("purpose", Str, PURPOSE_DESC)]),
-    ws_mut("exec_command", R::ALL_NON_DESIGN, perm("all_agents", "sandbox_and_safety_guard", SRC),
+    ws_mut("exec_command", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
         "Run a shell command in the workspace (alias: shell; default timeout 180000ms / 3m, pass timeoutMs or timeoutSecs if longer is needed). Prefer code.* and read_file for code/text search.",
         &[req("command", Str, ""), opt("purpose", Str, PURPOSE_DESC), opt("timeoutMs", Int, "Optional timeout override in milliseconds (defaults to 180000ms = 3 minutes; set higher for long builds/tests)."), opt("timeoutSecs", Int, "Optional timeout override in seconds (defaults to 180s = 3 minutes).")]),
     ws_ro("code.search", R::ALL, perm("all_agents", "readonly_code_intel", SRC),

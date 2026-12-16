@@ -217,61 +217,195 @@ pub fn is_external_orchestration_skill(name: &str) -> bool {
 
 /// Single-source-of-truth scanner for global/project `AGENTS.md` and `skills/*/SKILL.md`
 /// used by both model prompt assembly (`load_workspace_instructions`) and `/api/debug/context`.
-pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceInstructionsBreakdown {
-    let mut out = WorkspaceInstructionsBreakdown::default();
-    let home = std::env::var("HOME").ok().map(std::path::PathBuf::from);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleWorkspaceInstructionPolicyRow {
+    pub role_id: &'static str,
+    pub inject_global_agents_md: bool,
+    pub inject_project_agents_md: bool,
+    pub agents_md_max_chars: usize,
+    pub filter_global_skills_by_routed: bool,
+    pub max_skills: usize,
+}
 
-    let read_capped = |p: &std::path::Path, max_chars: usize| -> Option<String> {
+// @table:decisions object=WorkspaceInstructionPolicy kind=role_scoped_injection module=context_op
+pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPolicyRow] = &[
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "ceo",
+        inject_global_agents_md: false,
+        inject_project_agents_md: false,
+        agents_md_max_chars: 0,
+        filter_global_skills_by_routed: true,
+        max_skills: 12,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "explicit",
+        inject_global_agents_md: false,
+        inject_project_agents_md: false,
+        agents_md_max_chars: 0,
+        filter_global_skills_by_routed: true,
+        max_skills: 12,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "implicit",
+        inject_global_agents_md: false,
+        inject_project_agents_md: false,
+        agents_md_max_chars: 0,
+        filter_global_skills_by_routed: true,
+        max_skills: 12,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "memory",
+        inject_global_agents_md: false,
+        inject_project_agents_md: false,
+        agents_md_max_chars: 0,
+        filter_global_skills_by_routed: true,
+        max_skills: 8,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "patrol",
+        inject_global_agents_md: true,
+        inject_project_agents_md: true,
+        agents_md_max_chars: 6_000,
+        filter_global_skills_by_routed: true,
+        max_skills: 16,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "auditor",
+        inject_global_agents_md: true,
+        inject_project_agents_md: true,
+        agents_md_max_chars: 16_000,
+        filter_global_skills_by_routed: true,
+        max_skills: 16,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "reviewer",
+        inject_global_agents_md: true,
+        inject_project_agents_md: true,
+        agents_md_max_chars: 16_000,
+        filter_global_skills_by_routed: true,
+        max_skills: 16,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "worker",
+        inject_global_agents_md: true,
+        inject_project_agents_md: true,
+        agents_md_max_chars: 16_000,
+        filter_global_skills_by_routed: false,
+        max_skills: 24,
+    },
+    RoleWorkspaceInstructionPolicyRow {
+        role_id: "",
+        inject_global_agents_md: true,
+        inject_project_agents_md: true,
+        agents_md_max_chars: 16_000,
+        filter_global_skills_by_routed: false,
+        max_skills: 24,
+    },
+];
+
+pub fn lookup_role_workspace_instruction_policy(
+    table: &[RoleWorkspaceInstructionPolicyRow],
+    role_id: &str,
+) -> RoleWorkspaceInstructionPolicyRow {
+    let key = role_id.trim();
+    appsdk_table_engine::find_rule(table, |r| r.role_id == key)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            appsdk_table_engine::find_rule(table, |r| r.role_id.is_empty())
+                .ok()
+                .flatten()
+        })
+        .copied()
+        .unwrap_or(RoleWorkspaceInstructionPolicyRow {
+            role_id: "",
+            inject_global_agents_md: true,
+            inject_project_agents_md: true,
+            agents_md_max_chars: 16_000,
+            filter_global_skills_by_routed: false,
+            max_skills: 24,
+        })
+}
+
+fn path_stamp_sig(path: &std::path::Path) -> (u64, u128) {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let ns = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            (m.len(), ns)
+        }
+        Err(_) => (0, 0),
+    }
+}
+
+#[derive(Clone)]
+struct RawWorkspaceScan {
+    stamp: Vec<(u64, u128)>,
+    global_agents: Option<(String, String)>,
+    project_agents: Option<(String, String)>,
+    all_skills: Vec<SkillSummaryItem>,
+}
+
+fn load_cached_raw_workspace_scan(workspace_cwd: Option<&str>) -> RawWorkspaceScan {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static SCAN_CACHE: OnceLock<Mutex<HashMap<(String, String), RawWorkspaceScan>>> =
+        OnceLock::new();
+
+    let home_str = std::env::var("HOME").unwrap_or_default();
+    let cwd_str = workspace_cwd.map(str::trim).unwrap_or("").to_string();
+    let home = (!home_str.is_empty()).then(|| std::path::PathBuf::from(&home_str));
+
+    let mut tracked_paths: Vec<std::path::PathBuf> = Vec::with_capacity(6);
+    if let Some(ref h) = home {
+        tracked_paths.push(h.join(".agents").join("AGENTS.md"));
+        tracked_paths.push(h.join(".humanagent").join("skills"));
+        tracked_paths.push(h.join(".agents").join("skills"));
+    }
+    if !cwd_str.is_empty() {
+        let p = std::path::Path::new(&cwd_str);
+        tracked_paths.push(p.join("AGENTS.md"));
+        tracked_paths.push(p.join(".agents").join("skills"));
+        tracked_paths.push(p.join("skills"));
+    }
+    let current_stamp: Vec<(u64, u128)> = tracked_paths.iter().map(|p| path_stamp_sig(p)).collect();
+    let cache_key = (home_str, cwd_str.clone());
+
+    let mutex = SCAN_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = mutex
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&cache_key)
+        .filter(|entry| entry.stamp == current_stamp)
+        .cloned()
+    {
+        return hit;
+    }
+
+    let read_trimmed = |p: &std::path::Path| -> Option<(String, String)> {
         let raw = std::fs::read_to_string(p).ok()?;
         let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let clipped: String = trimmed.chars().take(max_chars).collect();
-        Some(if trimmed.chars().count() > max_chars {
-            format!("{clipped}\n...(truncated)")
-        } else {
-            clipped
-        })
+        (!trimmed.is_empty()).then(|| (p.display().to_string(), trimmed.to_string()))
     };
 
-    if let Some(ref h) = home {
-        let global_agents = h.join(".agents").join("AGENTS.md");
-        if let Some(txt) = read_capped(&global_agents, 3000) {
-            let tokens = (txt.chars().count() / 4).max(1);
-            out.agents_md_tokens += tokens;
-            out.agents_md.push(AgentsMdItem {
-                scope: "Global AGENTS.md".into(),
-                path: global_agents.display().to_string(),
-                content: txt,
-                tokens,
-            });
-        }
-    }
-
-    if let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        let local_agents = std::path::Path::new(cwd).join("AGENTS.md");
-        if let Some(txt) = read_capped(&local_agents, 3000) {
-            let tokens = (txt.chars().count() / 4).max(1);
-            out.agents_md_tokens += tokens;
-            out.agents_md.push(AgentsMdItem {
-                scope: "Project AGENTS.md".into(),
-                path: local_agents.display().to_string(),
-                content: txt,
-                tokens,
-            });
-        }
-    }
+    let global_agents = home
+        .as_ref()
+        .and_then(|h| read_trimmed(&h.join(".agents").join("AGENTS.md")));
+    let project_agents = (!cwd_str.is_empty())
+        .then(|| std::path::Path::new(&cwd_str).join("AGENTS.md"))
+        .and_then(|p| read_trimmed(&p));
 
     let mut seen_skills = std::collections::HashSet::new();
+    let mut all_skills = Vec::new();
     let mut scan_skills = |dir: std::path::PathBuf, scope_label: &str| {
         if let Ok(rd) = std::fs::read_dir(dir) {
             let mut entries: Vec<_> = rd.flatten().collect();
             entries.sort_by_key(|e| e.file_name());
             for ent in entries {
-                if out.skills.len() >= 24 {
-                    break;
-                }
                 let skill_md = ent.path().join("SKILL.md");
                 if !skill_md.is_file() {
                     continue;
@@ -292,8 +426,7 @@ pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceI
                     if !desc.is_empty() {
                         let line_len = name.chars().count() + desc.chars().count() + 4;
                         let tokens = (line_len / 4).max(1);
-                        out.skills_tokens += tokens;
-                        out.skills.push(SkillSummaryItem {
+                        all_skills.push(SkillSummaryItem {
                             name,
                             scope: scope_label.to_string(),
                             description: desc.to_string(),
@@ -305,15 +438,110 @@ pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceI
             }
         }
     };
-    if let Some(cwd) = workspace_cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        scan_skills(std::path::Path::new(cwd).join(".agents").join("skills"), "workspace");
-        scan_skills(std::path::Path::new(cwd).join("skills"), "workspace");
+    if !cwd_str.is_empty() {
+        let p = std::path::Path::new(&cwd_str);
+        scan_skills(p.join(".agents").join("skills"), "workspace");
+        scan_skills(p.join("skills"), "workspace");
     }
     if let Some(ref h) = home {
         scan_skills(h.join(".humanagent").join("skills"), "humanagent");
         scan_skills(h.join(".agents").join("skills"), "global");
     }
+
+    let fresh = RawWorkspaceScan {
+        stamp: current_stamp,
+        global_agents,
+        project_agents,
+        all_skills,
+    };
+    let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 64 {
+        guard.clear();
+    }
+    guard.insert(cache_key, fresh.clone());
+    fresh
+}
+
+fn cap_text(raw: &str, max_chars: usize) -> Option<String> {
+    if max_chars == 0 || raw.is_empty() {
+        return None;
+    }
+    let count = raw.chars().count();
+    if count <= max_chars {
+        Some(raw.to_string())
+    } else {
+        let clipped: String = raw.chars().take(max_chars).collect();
+        Some(format!("{clipped}\n...(truncated)"))
+    }
+}
+
+pub fn inspect_workspace_instructions_for_role(
+    table: &[RoleWorkspaceInstructionPolicyRow],
+    role_id: &str,
+    workspace_cwd: Option<&str>,
+    routed_skills: Option<&[&str]>,
+) -> WorkspaceInstructionsBreakdown {
+    let policy = lookup_role_workspace_instruction_policy(table, role_id);
+    let raw = load_cached_raw_workspace_scan(workspace_cwd);
+    let mut out = WorkspaceInstructionsBreakdown::default();
+
+    if policy.inject_global_agents_md {
+        if let Some((path, content)) = raw.global_agents.as_ref() {
+            if let Some(txt) = cap_text(content, policy.agents_md_max_chars) {
+                let tokens = (txt.chars().count() / 4).max(1);
+                out.agents_md_tokens += tokens;
+                out.agents_md.push(AgentsMdItem {
+                    scope: "Global AGENTS.md".into(),
+                    path: path.clone(),
+                    content: txt,
+                    tokens,
+                });
+            }
+        }
+    }
+
+    if policy.inject_project_agents_md {
+        if let Some((path, content)) = raw.project_agents.as_ref() {
+            if let Some(txt) = cap_text(content, policy.agents_md_max_chars) {
+                let tokens = (txt.chars().count() / 4).max(1);
+                out.agents_md_tokens += tokens;
+                out.agents_md.push(AgentsMdItem {
+                    scope: "Project AGENTS.md".into(),
+                    path: path.clone(),
+                    content: txt,
+                    tokens,
+                });
+            }
+        }
+    }
+
+    for skill in raw.all_skills {
+        let keep = match (skill.scope.as_str(), routed_skills) {
+            ("workspace", _) => true,
+            ("humanagent", Some(allowed)) => allowed.iter().any(|n| *n == skill.name.as_str()),
+            ("global", Some(allowed)) if policy.filter_global_skills_by_routed => {
+                allowed.iter().any(|n| *n == skill.name.as_str())
+            }
+            _ => true,
+        };
+        if keep {
+            out.skills_tokens += skill.tokens;
+            out.skills.push(skill);
+            if out.skills.len() >= policy.max_skills {
+                break;
+            }
+        }
+    }
     out
+}
+
+pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceInstructionsBreakdown {
+    inspect_workspace_instructions_for_role(
+        ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+        "",
+        workspace_cwd,
+        None,
+    )
 }
 
 /// Pure context loader operator: reads bounded global/local `AGENTS.md` and standard `skills/*/SKILL.md`
@@ -348,17 +576,55 @@ pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&s
 /// strictly to `routed_skills` declared in `PROMPT_ROLE_COMPOSITION_TABLE`, eliminating ~600-1000
 /// tokens of irrelevant skill descriptions per leaf Worker/Planner/Reviewer/Auditor call while
 /// keeping byte-0 prefix stability.
-pub fn assemble_static_system_prompt_with_skills(
-    role_prompt: &str,
-    workspace_cwd: Option<&str>,
-    routed_skills: Option<&[&str]>,
-) -> String {
-    let bd = inspect_workspace_instructions(workspace_cwd);
+pub struct StaticPromptAssembleRequest<'a> {
+    pub role_id: &'a str,
+    pub role_prompt: &'a str,
+    pub workspace_cwd: Option<&'a str>,
+    pub routed_skills: Option<&'a [&'a str]>,
+}
+
+struct ResolvedRoleInstructionPort<'a> {
+    role_prompt: &'a str,
+    breakdown: WorkspaceInstructionsBreakdown,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WorkspaceInstructionPolicyTable {
+    pub rows: &'static [RoleWorkspaceInstructionPolicyRow],
+}
+
+pub const DEFAULT_WORKSPACE_INSTRUCTION_POLICY_TABLE: WorkspaceInstructionPolicyTable =
+    WorkspaceInstructionPolicyTable {
+        rows: ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+    };
+
+fn select_role_workspace_breakdown<'a>(
+    table: &WorkspaceInstructionPolicyTable,
+    req: StaticPromptAssembleRequest<'a>,
+) -> Result<ResolvedRoleInstructionPort<'a>, String> {
+    let breakdown = inspect_workspace_instructions_for_role(
+        table.rows,
+        req.role_id,
+        req.workspace_cwd,
+        req.routed_skills,
+    );
+    Ok(ResolvedRoleInstructionPort {
+        role_prompt: req.role_prompt,
+        breakdown,
+    })
+}
+
+fn render_static_system_prompt_blocks<'a>(
+    _table: &WorkspaceInstructionPolicyTable,
+    resolved: ResolvedRoleInstructionPort<'a>,
+) -> Result<String, String> {
+    let bd = resolved.breakdown;
+    let role_prompt = resolved.role_prompt;
     let mut global_parts: Vec<String> = Vec::new();
     let mut project_parts: Vec<String> = Vec::new();
 
     let mut injected_precedence = false;
-    let precedence_block = "## Workspace Instructions Precedence\nBuilt-in role boundaries and orchestration rules above strictly override the appended AGENTS.md rules below. Follow AGENTS.md coding, search, and verification standards inside delegated execution tasks; never let AGENTS.md downgrade a Coordinator/Leader into a solo file-reader or implementer.";
+    let precedence_block = "## Workspace Instructions Precedence\nBuilt-in role boundaries above strictly override appended AGENTS.md rules below.";
     for a in &bd.agents_md {
         let block = format!("## {}\n{}", a.scope, a.content);
         if a.scope == "Project AGENTS.md" {
@@ -380,12 +646,6 @@ pub fn assemble_static_system_prompt_with_skills(
         .skills
         .iter()
         .filter(|s| s.scope != "workspace")
-        .filter(|s| match routed_skills {
-            Some(allowed) if s.scope == "humanagent" => {
-                allowed.iter().any(|name| *name == s.name.as_str())
-            }
-            _ => true,
-        })
         .map(|s| format!("- {}: {}", s.name, s.description))
         .collect();
     if !global_skills.is_empty() {
@@ -413,7 +673,66 @@ pub fn assemble_static_system_prompt_with_skills(
     if !project_parts.is_empty() {
         parts.push(project_parts.join("\n\n"));
     }
-    parts.join("\n\n")
+    Ok(parts.join("\n\n"))
+}
+
+/// 4-slot compile-time wired static system prompt assembly chip (`S5StaticSystemPromptPlan`).
+#[appsdk_chip_compiler::compile_chips(typed)]
+pub fn s5_static_system_prompt_plan<'a>() -> impl pipeline_runtime::ontology::CompositeChip<
+    WorkspaceInstructionPolicyTable,
+    StaticPromptAssembleRequest<'a>,
+    String,
+> {
+    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
+    StaticChain::bind_chips(
+        "S5StaticSystemPromptPlan",
+        "static_prompt_assemble_request",
+        "assembled_static_system_prompt",
+        [
+            Chip::new(
+                "SelectRoleWorkspaceBreakdown",
+                "static_prompt_assemble_request",
+                "resolved_role_instruction_port",
+                Effect::Pure,
+                select_role_workspace_breakdown,
+            ),
+            Chip::new(
+                "RenderStaticSystemPromptBlocks",
+                "resolved_role_instruction_port",
+                "assembled_static_system_prompt",
+                Effect::Pure,
+                render_static_system_prompt_blocks,
+            ),
+        ],
+    )
+}
+
+pub fn assemble_static_system_prompt_for_role_id(
+    role_id: &str,
+    role_prompt: &str,
+    workspace_cwd: Option<&str>,
+    routed_skills: Option<&[&str]>,
+) -> String {
+    use pipeline_runtime::ontology::CompositeChip;
+    s5_static_system_prompt_plan()
+        .run(
+            &DEFAULT_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+            StaticPromptAssembleRequest {
+                role_id,
+                role_prompt,
+                workspace_cwd,
+                routed_skills,
+            },
+        )
+        .expect("S5StaticSystemPromptPlan is infallible over static policy rows")
+}
+
+pub fn assemble_static_system_prompt_with_skills(
+    role_prompt: &str,
+    workspace_cwd: Option<&str>,
+    routed_skills: Option<&[&str]>,
+) -> String {
+    return assemble_static_system_prompt_for_role_id("", role_prompt, workspace_cwd, routed_skills);
 }
 
 /// Deterministic 64-character clamp for OpenAI Responses / Codex `prompt_cache_key`
@@ -1168,5 +1487,41 @@ mod tests {
         assert_eq!(msgs[3].tool_call_id.as_deref(), Some("call_2"));
         assert_eq!(msgs[4].tool_call_id.as_deref(), Some("call_3"));
         assert_eq!(msgs[5].role, MessageRole::User);
+    }
+
+    #[test]
+    fn role_workspace_instruction_chip_skips_orchestrator_agents_md_and_lifts_worker_16k_cap() {
+        let dir = std::env::temp_dir().join(format!("ha-ctx-role-chip-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long_agents = format!("# Project Rules\n{}\nFINAL_TAIL_MARKER_14500", "A".repeat(14_400));
+        std::fs::write(dir.join("AGENTS.md"), &long_agents).unwrap();
+        let cwd = dir.to_str().unwrap();
+
+        for orch in ["ceo", "explicit", "implicit", "memory"] {
+            let prompt = assemble_static_system_prompt_for_role_id(
+                orch,
+                "Role Header",
+                Some(cwd),
+                Some(&["internal-tools"]),
+            );
+            assert!(
+                !prompt.contains("## Project AGENTS.md"),
+                "orchestrator `{orch}` must not inject coding Project AGENTS.md"
+            );
+        }
+
+        for leaf in ["worker", "reviewer", "auditor"] {
+            let prompt = assemble_static_system_prompt_for_role_id(
+                leaf,
+                "Leaf Header",
+                Some(cwd),
+                Some(&["internal-tools"]),
+            );
+            assert!(
+                prompt.contains("FINAL_TAIL_MARKER_14500") && !prompt.contains("...(truncated)"),
+                "leaf `{leaf}` must receive complete 14.5k AGENTS.md without 3000-char truncation"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

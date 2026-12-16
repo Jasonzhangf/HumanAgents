@@ -143,6 +143,7 @@ pub fn admit_chat_intake_route(
         target_task,
         active_tasks,
         agent_live_tasks,
+        is_fake_provider: rt.config.provider_mode == "fake",
     };
 
     s6_chat_intake_route()

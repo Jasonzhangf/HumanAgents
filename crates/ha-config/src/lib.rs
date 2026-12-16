@@ -168,7 +168,7 @@ mod tests {
                 }
             }
         }
-        // Explicit and CEO: full tools (guided by prompt, not withheld by tool allowlist) + ask.user
+        // Explicit and CEO: read-only inspection + orchestration + ask.user, physically forbidding workspace write tools
         for role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
             let tools = default_allowed_tools(role);
             for required in [
@@ -178,8 +178,6 @@ mod tests {
                 "approval.escalate",
                 "policy.manage",
                 "read_file",
-                "write_file",
-                "edit_file",
                 "exec_command",
             ] {
                 assert!(
@@ -187,6 +185,18 @@ mod tests {
                     "{role:?} must expose `{required}`"
                 );
             }
+            for forbidden in ["write_file", "edit_file"] {
+                assert!(
+                    !tools.contains(&forbidden),
+                    "{role:?} must NOT expose workspace write tool `{forbidden}`"
+                );
+            }
+        }
+        for forbidden in ["write_file", "edit_file"] {
+            assert!(
+                !default_allowed_tools(ConsoleAgentRole::Implicit).contains(&forbidden),
+                "Implicit must NOT expose workspace write tool `{forbidden}`"
+            );
         }
         // Reviewer keeps ask.agent and is strictly read-only
         let rev = read_only_subagent_tools(SubagentRole::Reviewer).unwrap();

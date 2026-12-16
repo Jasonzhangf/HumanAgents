@@ -4,16 +4,25 @@ use ha_config::{
 use ha_types::{ConsoleAgentRole, ToolDefinition, ToolResult};
 
 /// Canonical model-exposed tool schemas projected directly from `ha_config::OPERATION_CONTRACT_TABLE`.
-pub fn core_tool_definitions() -> Vec<ToolDefinition> {
-    OPERATION_CONTRACT_TABLE
-        .iter()
-        .filter(|row| row.expose_to_model)
-        .map(|row| ToolDefinition {
-            name: row.name.to_string(),
-            description: row.description.to_string(),
-            parameters: compile_param_schema(row.params),
+pub fn core_tool_definitions_slice() -> &'static [ToolDefinition] {
+    static CACHE: std::sync::OnceLock<Vec<ToolDefinition>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            OPERATION_CONTRACT_TABLE
+                .iter()
+                .filter(|row| row.expose_to_model)
+                .map(|row| ToolDefinition {
+                    name: row.name.to_string(),
+                    description: row.description.to_string(),
+                    parameters: compile_param_schema(row.params),
+                })
+                .collect()
         })
-        .collect()
+        .as_slice()
+}
+
+pub fn core_tool_definitions() -> Vec<ToolDefinition> {
+    core_tool_definitions_slice().to_vec()
 }
 
 pub fn core_tool_definitions_for_role(role: ConsoleAgentRole) -> Vec<ToolDefinition> {

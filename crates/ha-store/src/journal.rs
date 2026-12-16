@@ -445,6 +445,7 @@ impl JsonlStore {
         }
         let max_seq = kept.iter().map(|e| e.seq).max().unwrap_or(0);
         self.insert_seq_cache(file_path, max_seq);
+        self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner()).remove(file_path);
         Ok(kept)
     }
 

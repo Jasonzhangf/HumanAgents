@@ -158,6 +158,9 @@ pub enum ChatIntakeDispatchKind {
     SteerTask {
         task_id: String,
     },
+    DirectLocalDispatch {
+        title: String,
+    },
     ClassifyNewOrSteer,
 }
 
@@ -167,6 +170,7 @@ pub struct ChatIntakeContext {
     pub target_task: Option<TaskSnapshot>,
     pub active_tasks: Vec<TaskSnapshot>,
     pub agent_live_tasks: Vec<TaskSnapshot>,
+    pub is_fake_provider: bool,
 }
 
 /// Raw request entering `S6_CHAT_INTAKE_ROUTE`.

@@ -184,6 +184,41 @@ fn ha_responses_model_patterns() -> Vec<ModelPatternRule> {
 }
 
 /// Constructs HumanAgent's cold wire-encoding policy table for the given protocol.
+fn ha_system_split_markers() -> Vec<String> {
+    vec![
+        "\n## Project AGENTS.md".to_string(),
+        "\n## Workspace Skills".to_string(),
+    ]
+}
+
+fn ha_volatile_prefix_markers() -> Vec<String> {
+    vec![
+        "<latest-user-decisions".to_string(),
+        "<manager-scope-diagnosis".to_string(),
+        "<unread-inbox".to_string(),
+        "<runtime-inputs".to_string(),
+        "<task-inputs".to_string(),
+        "<runtime-executor-notice".to_string(),
+        "<runtime-provider-notice".to_string(),
+        "<manager-delivery-rejection".to_string(),
+        "<checkpoint-resume".to_string(),
+        "<intake-context-reference".to_string(),
+        "<historical-checkpoints-reference>".to_string(),
+        "<current-checkpoint-handoff".to_string(),
+    ]
+}
+
+fn ha_ephemeral_tail_markers() -> Vec<String> {
+    vec![
+        crate::fsm::turn_fsm_op::EMPTY_RESPONSE_NUDGE_TEXT.to_string(),
+        crate::fsm::turn_fsm_op::EXPLICIT_EXIT_NUDGE_TEXT.to_string(),
+        crate::fsm::turn_fsm_op::NON_EXPLICIT_EXIT_NUDGE_TEXT.to_string(),
+        "<checkpoint-resume".to_string(),
+        "已连续失败 ".to_string(),
+        "[Turn ".to_string(),
+    ]
+}
+
 pub fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
     match protocol {
         ProviderProtocol::Anthropic => WireEncodePolicyTable {
@@ -195,32 +230,9 @@ pub fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTabl
             static_headers: Vec::new(),
             session_header_names: Vec::new(),
             sticky_turn_state_header: None,
-            system_split_markers: vec![
-                "\n## Project AGENTS.md".to_string(),
-                "\n## Workspace Skills".to_string(),
-            ],
-            volatile_prefix_markers: vec![
-                "<latest-user-decisions".to_string(),
-                "<manager-scope-diagnosis".to_string(),
-                "<unread-inbox".to_string(),
-                "<runtime-inputs".to_string(),
-                "<task-inputs".to_string(),
-                "<runtime-executor-notice".to_string(),
-                "<runtime-provider-notice".to_string(),
-                "<manager-delivery-rejection".to_string(),
-                "<checkpoint-resume".to_string(),
-                "<intake-context-reference".to_string(),
-                "<historical-checkpoints-reference>".to_string(),
-                "<current-checkpoint-handoff".to_string(),
-            ],
-            ephemeral_tail_markers: vec![
-                crate::fsm::turn_fsm_op::EMPTY_RESPONSE_NUDGE_TEXT.to_string(),
-                crate::fsm::turn_fsm_op::EXPLICIT_EXIT_NUDGE_TEXT.to_string(),
-                crate::fsm::turn_fsm_op::NON_EXPLICIT_EXIT_NUDGE_TEXT.to_string(),
-                "<checkpoint-resume".to_string(),
-                "已连续失败 ".to_string(),
-                "[Turn ".to_string(),
-            ],
+            system_split_markers: ha_system_split_markers(),
+            volatile_prefix_markers: ha_volatile_prefix_markers(),
+            ephemeral_tail_markers: ha_ephemeral_tail_markers(),
             anthropic_thinking_budgets: ha_anthropic_thinking_budgets(),
             anthropic_thinking_model_patterns: vec![ModelPatternRule {
                 contains_any: vec!["claude".to_string()],
@@ -240,9 +252,9 @@ pub fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTabl
             static_headers: Vec::new(),
             session_header_names: vec!["session-id".to_string(), "x-session-id".to_string()],
             sticky_turn_state_header: Some("x-codex-turn-state".to_string()),
-            system_split_markers: Vec::new(),
-            volatile_prefix_markers: Vec::new(),
-            ephemeral_tail_markers: Vec::new(),
+            system_split_markers: ha_system_split_markers(),
+            volatile_prefix_markers: ha_volatile_prefix_markers(),
+            ephemeral_tail_markers: ha_ephemeral_tail_markers(),
             anthropic_thinking_budgets: Vec::new(),
             anthropic_thinking_model_patterns: Vec::new(),
             responses_reasoning_rules: ha_responses_reasoning_rules(),
@@ -265,9 +277,9 @@ pub fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTabl
                 "x-client-request-id".to_string(),
             ],
             sticky_turn_state_header: Some("x-codex-turn-state".to_string()),
-            system_split_markers: Vec::new(),
-            volatile_prefix_markers: Vec::new(),
-            ephemeral_tail_markers: Vec::new(),
+            system_split_markers: ha_system_split_markers(),
+            volatile_prefix_markers: ha_volatile_prefix_markers(),
+            ephemeral_tail_markers: ha_ephemeral_tail_markers(),
             anthropic_thinking_budgets: Vec::new(),
             anthropic_thinking_model_patterns: Vec::new(),
             responses_reasoning_rules: ha_responses_reasoning_rules(),
@@ -283,9 +295,9 @@ pub fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTabl
             static_headers: Vec::new(),
             session_header_names: vec!["session-id".to_string(), "x-session-id".to_string()],
             sticky_turn_state_header: None,
-            system_split_markers: Vec::new(),
-            volatile_prefix_markers: Vec::new(),
-            ephemeral_tail_markers: Vec::new(),
+            system_split_markers: ha_system_split_markers(),
+            volatile_prefix_markers: ha_volatile_prefix_markers(),
+            ephemeral_tail_markers: ha_ephemeral_tail_markers(),
             anthropic_thinking_budgets: Vec::new(),
             anthropic_thinking_model_patterns: Vec::new(),
             responses_reasoning_rules: ha_responses_reasoning_rules(),
