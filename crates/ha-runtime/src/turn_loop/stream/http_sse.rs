@@ -1,8 +1,12 @@
 use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::{TurnOp, TurnStepCounters};
-use ha_operators::subjects::s5_turn_verification::StreamStepStage;
-use ha_types::StreamStepRoute;
+use ha_operators::subjects::s5_turn_verification::{
+    resolve_checkpoint_rotation_empty_lookup, s5_checkpoint_rotation_response,
+    CheckpointRotationAction, CheckpointRotationResponseRequest, StreamStepStage,
+};
+use ha_types::{StreamStepRoute, TurnStepRef};
+use pipeline_runtime::ontology::CompositeChip;
 use std::ops::ControlFlow;
 
 type ModelAttemptSuccess = (
@@ -140,7 +144,11 @@ impl KernelRuntime {
                 StreamStepRoute::PrepareAndCompact => {
                     turn.transition(TurnOp::CompactContext)?;
                     let step_index = turn.request_index();
-                    if turn.step_retries == 0 && step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
+                    if pending_rotation.is_none()
+                        && turn.step_retries == 0
+                        && step_index > 1
+                        && last_clock_at.elapsed().as_secs() >= 600
+                    {
                         let step_iso = chrono::Utc::now()
                             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                         let anchor = ha_operators::context_op::build_step_clock_anchor(
@@ -230,7 +238,7 @@ impl KernelRuntime {
                                             }
                                             Some(Ok(ok_out)) => {
                                                 let call_latency_ms = call_started.elapsed().as_millis() as u64;
-                                                saw_tool_calls = !ok_out.2.is_empty();
+                                                saw_tool_calls = !ok_out.2.is_empty() && pending_rotation.is_none();
                                                 self.handle_stream_step_model_output(
                                                     task_id,
                                                     snap,
@@ -479,7 +487,12 @@ impl KernelRuntime {
             model_duration_ms,
             first_token_ms,
         );
-        if !(tool_calls.is_empty() && text.trim().is_empty()) {
+        let has_valid_response = if pending_rotation.is_some() {
+            !text.trim().is_empty()
+        } else {
+            !(tool_calls.is_empty() && text.trim().is_empty())
+        };
+        if has_valid_response {
             if pending_rotation.is_none() {
                 layout.confirm_resume(self, task_id)?;
                 self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
@@ -596,40 +609,129 @@ impl KernelRuntime {
             self.broadcast_update("model.text", payload);
         }
 
-        if let Some(rot) = pending_rotation.take() {
-            if *abort_rx.borrow() {
-                turn.transition(TurnOp::Abort)?;
-                return Ok(ControlFlow::Break(()));
+        if pending_rotation.is_some() {
+            turn.tried_provider_count = tried_providers.len();
+            let turn_step = TurnStepRef::new(task_id, turn.step_index)?;
+            let mut action = s5_checkpoint_rotation_response().run(
+                &(),
+                CheckpointRotationResponseRequest {
+                    turn_step,
+                    counters: *turn,
+                    has_summary_text: !text.trim().is_empty(),
+                    aborted: *abort_rx.borrow(),
+                    is_design_agent: tool_policy.is_design_agent,
+                    is_ceo_emergency_pool,
+                },
+            )?;
+            let mut failover_candidate = None;
+            if action == CheckpointRotationAction::TryFailoverEmptySummary {
+                let candidate = self
+                    .resolve_next_fallback_endpoint_with_meta_for_task(snap, tried_providers)
+                    .await?;
+                let already_tried = candidate
+                    .as_ref()
+                    .map(|(_, pid, _)| tried_providers.contains(pid));
+                action = resolve_checkpoint_rotation_empty_lookup(turn, already_tried);
+                if action == CheckpointRotationAction::TryFailoverEmptySummary {
+                    failover_candidate = candidate;
+                }
             }
-            match self.commit_rotated_checkpoint_and_rebuild_context(
-                task_id,
-                snap,
-                holder,
-                role,
-                endpoint,
-                tools,
-                turn_file_changes,
-                rot,
-                &text,
-                prompt.as_ref(),
-            ) {
-                Ok(outcome) => {
-                    use super::super::context::RotationResult;
-                    match outcome {
-                        RotationResult::ExpandSummary(next) => *pending_rotation = Some(next),
-                        RotationResult::Published(new_messages, new_layout) => {
-                            *messages = new_messages;
-                            *layout = new_layout;
-                        }
-                    }
-                    *rotated_this_step = true;
-                    turn.transition(TurnOp::RotateCheckpoint)?;
+            match action {
+                CheckpointRotationAction::Abort => {
+                    pending_rotation.take();
+                    turn.transition(TurnOp::Abort)?;
+                    return Ok(ControlFlow::Break(()));
+                }
+                CheckpointRotationAction::TryFailoverEmptySummary => {
+                    let (fb_ep, fb_pid, fb_key) =
+                        failover_candidate.ok_or("missing admitted backup endpoint")?;
+                    turn.transition(TurnOp::SwitchEmpty)?;
+                    let fm = BTreeMap::from([
+                        ("fromProvider".into(), Value::String(resolved_provider_id.clone())),
+                        ("fromModel".into(), Value::String(endpoint.model.clone())),
+                        ("toProvider".into(), Value::String(fb_pid.clone())),
+                        ("toModel".into(), Value::String(fb_ep.model.clone())),
+                        ("error".into(), Value::String("checkpoint_rotation_empty_summary".into())),
+                    ]);
+                    self.store
+                        .append(&self.store.journal_path(task_id), "provider.failover", fm)
+                        .map_err(|e| e.to_string())?;
+                    tried_providers.insert(fb_pid.clone());
+                    *endpoint = fb_ep;
+                    *resolved_provider_id = fb_pid;
+                    *resolved_key_id = fb_key;
+                    self.note_task_live_endpoint(task_id, resolved_provider_id, &endpoint.model);
                     return Ok(ControlFlow::Continue(()));
                 }
-                Err(reason) => {
+                CheckpointRotationAction::RetryEmptySummary {
+                    next_empty_count,
+                    delay_secs,
+                } => {
+                    turn.transition(TurnOp::Empty)?;
+                    let receipt = BTreeMap::from([
+                        ("attempt".into(), json!(next_empty_count)),
+                        ("delaySecs".into(), json!(delay_secs)),
+                        ("reason".into(), json!("checkpoint_rotation_empty_summary")),
+                    ]);
+                    self.store
+                        .append(
+                            &self.store.journal_path(task_id),
+                            "task.empty_response_retry",
+                            receipt,
+                        )
+                        .map_err(|err| err.to_string())?;
+                    tokio::select! {
+                        biased;
+                        _ = abort_rx.wait_for(|v| *v) => return Ok(ControlFlow::Break(())),
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(delay_secs)) => {}
+                    }
+                    return Ok(ControlFlow::Continue(()));
+                }
+                CheckpointRotationAction::FailTerminalEmptySummary { max_retries } => {
+                    pending_rotation.take();
                     turn.transition(TurnOp::Fail)?;
+                    let reason = super::super::context::context_error(
+                        "context.budget.empty_handoff",
+                        format!("轮内阶段总结连续 {max_retries} 次为空"),
+                    );
                     self.fail_context_preparation(task_id, &reason, turn_file_changes);
                     return Ok(ControlFlow::Break(()));
+                }
+                CheckpointRotationAction::CommitSummary => {
+                    let rot = pending_rotation
+                        .take()
+                        .expect("pending_rotation verified Some");
+                    match self.commit_rotated_checkpoint_and_rebuild_context(
+                        task_id,
+                        snap,
+                        holder,
+                        role,
+                        endpoint,
+                        tools,
+                        turn_file_changes,
+                        rot,
+                        &text,
+                        prompt.as_ref(),
+                    ) {
+                        Ok(outcome) => {
+                            use super::super::context::RotationResult;
+                            match outcome {
+                                RotationResult::ExpandSummary(next) => *pending_rotation = Some(next),
+                                RotationResult::Published(new_messages, new_layout) => {
+                                    *messages = new_messages;
+                                    *layout = new_layout;
+                                }
+                            }
+                            *rotated_this_step = true;
+                            turn.transition(TurnOp::RotateCheckpoint)?;
+                            return Ok(ControlFlow::Continue(()));
+                        }
+                        Err(reason) => {
+                            turn.transition(TurnOp::Fail)?;
+                            self.fail_context_preparation(task_id, &reason, turn_file_changes);
+                            return Ok(ControlFlow::Break(()));
+                        }
+                    }
                 }
             }
         }

@@ -504,7 +504,7 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
     assert!(journal.contains("task.closed") && !journal.contains("task.failed"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unusable_summary_never_releases_the_original_or_oversize_request() {
     // The handoff alone fits, but its full text plus the fixed prompt cannot.
     let trigger = ha_operators::context_op::budget::Budget::for_window(131072, 0, &[]).trigger;
@@ -519,9 +519,11 @@ async fn unusable_summary_never_releases_the_original_or_oversize_request() {
             }
         })
         .await;
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[1]["stream"], true);
-        assert!(is_summary_rotation(&requests[1]));
+        let expected_requests = if summary.is_empty() { 7 } else { 2 };
+        assert_eq!(requests.len(), expected_requests);
+        assert!(requests[1..]
+            .iter()
+            .all(|r| r["stream"] == true && is_summary_rotation(r)));
         assert!(journal.contains("task.failed") && journal.contains("context.budget"));
         assert!(!journal.contains("turn.compacted"));
         if summary == near_limit {
@@ -914,4 +916,266 @@ async fn periodic_checkpoint_interval_rotates_via_streaming_summary_checkpoint()
     assert_eq!(journal.matches("\"outcome\":\"continued\"").count(), 1);
     assert_eq!(journal.matches("turn.compacted").count(), 1);
     assert!(journal.contains("task.closed") && !journal.contains("task.failed"));
+}
+
+async fn run_periodic_rotation_http(
+    backup: bool,
+    mut respond: impl FnMut(&Value) -> Value,
+) -> (Vec<Value>, String, TaskStatus) {
+    let root = Root(std::env::temp_dir().join(format!("ha-rot-empty-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        model: Some("gpt-periodic".into()),
+        ..Default::default()
+    }));
+    cfg.checkpoint_interval_steps = 2;
+    cfg.compact_keep_recent_steps = 0;
+    if backup {
+        cfg.provider_pool.insert(
+            "standby".into(),
+            serde_json::from_value(json!({
+                "id": "standby",
+                "kind": "http",
+                "protocol": "responses",
+                "model": "gpt-standby",
+                "baseUrl": format!("http://{}", listener.local_addr().unwrap())
+            }))
+            .unwrap(),
+        );
+        cfg.subagent_defaults
+            .entry("explicit".into())
+            .or_default()
+            .fallback_provider = Some("standby".into());
+    }
+    let rt = KernelRuntime::new(cfg, true);
+    let cwd = root.0.to_str().unwrap();
+    let ws = rt.create_workspace("periodic-empty", cwd);
+    let project = ws.projects[0].id.clone();
+    let key = ha_types::default_explicit_agent_for_project(&project);
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "periodic-empty".into(),
+                directive: "run steps and rotate checkpoint".into(),
+                agent_key: Some(key.clone()),
+                creator_id: Some(key),
+                project_id: Some(project),
+                workspace_cwd: Some(cwd.into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let id = task.snapshot.task_id.clone();
+    let path = rt.store.journal_path(&id);
+    rt.enqueue(&id).unwrap();
+
+    let mut requests = Vec::new();
+    let server = async {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut length = None;
+            let mut session = None;
+            loop {
+                let mut line = String::new();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = Some(n.trim().parse::<usize>().unwrap());
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("session-id") {
+                        session = Some(v.trim().to_string());
+                    }
+                }
+            }
+            let mut bytes = vec![0; length.unwrap()];
+            socket.read_exact(&mut bytes).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            if session.as_deref() != Some(&format!("ha-task-{id}")) {
+                break;
+            }
+            requests.push(body.clone());
+            let reply_json = respond(&body);
+            let payload = reply_json.to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            socket.write_all(http.as_bytes()).await.unwrap();
+        }
+    };
+    let done = async {
+        loop {
+            let status = rt.get_task(&id).unwrap().snapshot.status;
+            if matches!(status, TaskStatus::Succeeded | TaskStatus::Failed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::pin!(done);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::select! {
+            _ = server => done.await,
+            _ = &mut done => (),
+        }
+    })
+    .await
+    .expect("periodic rotation empty test finishes");
+
+    let final_status = rt.get_task(&id).unwrap().snapshot.status;
+    (requests, std::fs::read_to_string(&path).unwrap(), final_status)
+}
+
+#[tokio::test(start_paused = true)]
+async fn checkpoint_rotation_empty_summary_retries_and_recovers_without_killing_task() {
+    let mut normal_steps = 0usize;
+    let mut summary_attempts = 0usize;
+    let (requests, journal, status) = run_periodic_rotation_http(false, |body| {
+        if is_summary_rotation(body) {
+            summary_attempts += 1;
+            if summary_attempts <= 2 {
+                response("")
+            } else {
+                response("RECOVERED-CHECKPOINT-SUMMARY")
+            }
+        } else {
+            normal_steps += 1;
+            if normal_steps <= 2 {
+                json!({"status":"completed","output":[call(&format!("step-{normal_steps}"), "read_file", json!({"path":"alpha.txt"}))]})
+            } else {
+                close_after_handoff()
+            }
+        }
+    })
+    .await;
+
+    assert_eq!(status, TaskStatus::Succeeded);
+    assert_eq!(requests.iter().filter(|r| is_summary_rotation(r)).count(), 3);
+    assert_eq!(journal.matches("task.empty_response_retry").count(), 2);
+    assert!(journal.contains("checkpoint_rotation_empty_summary"));
+    assert!(journal.contains("RECOVERED-CHECKPOINT-SUMMARY"));
+    assert!(!journal.contains("empty_handoff"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn checkpoint_rotation_empty_summary_fails_over_to_backup_and_recovers() {
+    let mut normal_steps = 0usize;
+    let (requests, journal, status) = run_periodic_rotation_http(true, |body| {
+        if is_summary_rotation(body) {
+            if body["model"] == "gpt-standby" {
+                response("STANDBY-CHECKPOINT-SUMMARY")
+            } else {
+                response("")
+            }
+        } else {
+            normal_steps += 1;
+            if normal_steps <= 2 {
+                json!({"status":"completed","output":[call(&format!("step-{normal_steps}"), "read_file", json!({"path":"alpha.txt"}))]})
+            } else {
+                close_after_handoff()
+            }
+        }
+    })
+    .await;
+
+    assert_eq!(status, TaskStatus::Succeeded);
+    assert!(requests
+        .iter()
+        .any(|r| is_summary_rotation(r) && r["model"] == "gpt-standby"));
+    assert!(journal.contains("provider.failover"));
+    assert!(journal.contains("checkpoint_rotation_empty_summary"));
+    assert!(journal.contains("STANDBY-CHECKPOINT-SUMMARY"));
+    assert!(!journal.contains("empty_handoff"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn checkpoint_rotation_exhausted_empty_summary_fails_loud_with_empty_handoff() {
+    let mut normal_steps = 0usize;
+    let (requests, journal, status) = run_periodic_rotation_http(false, |body| {
+        if is_summary_rotation(body) {
+            response("")
+        } else {
+            normal_steps += 1;
+            json!({"status":"completed","output":[call(&format!("step-{normal_steps}"), "read_file", json!({"path":"alpha.txt"}))]})
+        }
+    })
+    .await;
+
+    assert_eq!(status, TaskStatus::Failed);
+    // Initial empty + 5 retries (EMPTY_RETRIES has attempts 0..=4) = 6 rotation calls before failing.
+    assert_eq!(requests.iter().filter(|r| is_summary_rotation(r)).count(), 6);
+    assert_eq!(journal.matches("task.empty_response_retry").count(), 5);
+    assert_terminal_event(&journal, "task.failed", "context.budget.empty_handoff", 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn board_monitor_race_after_direct_delivery_does_not_permanently_stick_task() {
+    let (root, listener, rt, id) = http_task(131_072, false).await;
+    let cfg = rt.config.clone();
+    let path = rt.store.journal_path(&id);
+    let board = root.0.join("swarm-boards").join(format!("{id}.jsonl"));
+    rt.store
+        .append(
+            &board,
+            "swarm.board_message",
+            [
+                ("fromName".into(), json!("worker-1")),
+                ("mentions".into(), json!(["all"])),
+                ("text".into(), json!("BOARD-PRIVATE")),
+            ]
+            .into(),
+        )
+        .unwrap();
+    for delivery in [
+        format!("board:{id}:1:{id}"),
+        format!("board-monitor:{id}:1:{id}"),
+    ] {
+        if delivery.starts_with("board-monitor:") {
+            rt.store
+                .append(
+                    &path,
+                    "task.updated",
+                    [("lastBoardSeq".into(), json!(1))].into(),
+                )
+                .unwrap();
+        }
+        rt.store
+            .append(
+                &path,
+                "task.input",
+                [
+                    ("source".into(), json!("comm_send")),
+                    ("text".into(), json!("BOARD-PRIVATE")),
+                    ("deliveryEventId".into(), json!(delivery)),
+                ]
+                .into(),
+            )
+            .unwrap();
+    }
+    drop(rt);
+
+    let rt = KernelRuntime::new(cfg, true);
+    let (requests, journal, _) = drive_http(&listener, &rt, &id, |_| close_after_handoff()).await;
+    assert_eq!(rt.get_task(&id).unwrap().snapshot.status, TaskStatus::Succeeded);
+    assert!(!journal.contains("context.input_source"), "{journal}");
+    assert_eq!(
+        requests[0]["input"]
+            .to_string()
+            .matches("swarm.board(seqs=[1])")
+            .count(),
+        1
+    );
+    assert!(!requests[0]["input"].to_string().contains("BOARD-PRIVATE"));
+    let _ = path;
 }

@@ -218,6 +218,7 @@ pub struct KernelRuntime {
     pub(crate) last_storage_alert_epoch: std::sync::atomic::AtomicI64,
     pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
+    pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
 }
 
 impl KernelRuntime {
@@ -359,6 +360,7 @@ impl KernelRuntime {
                 60_000
             }),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
+            congestion_clock_origin: std::sync::OnceLock::new(),
         });
         runtime.load_and_recover(skip_recovery);
         if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {

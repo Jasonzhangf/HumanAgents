@@ -905,15 +905,44 @@ impl KernelRuntime {
             let root_id = self.resolve_swarm_root_task_id(&snap.task_id);
             let board_path = self.swarm_board_path(&root_id);
 
-            // 1. If member has unseen matching @mentions on the Swarm Board, wake it directly.
-            if board_path.exists()
-                && matches!(
-                    snap.status,
+            // 1. Re-read live task state immediately before emitting `board-monitor:` so
+            // concurrent direct Board delivery (`swarm_board.rs`) cannot race a stale snapshot.
+            let (fresh_snap, live_active_or_queued) = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let cur = st.tasks.get(&snap.task_id).cloned();
+                let busy = st.active.contains(&snap.task_id)
+                    || st.queue.iter().any(|id| id == &snap.task_id);
+                (cur, busy)
+            };
+            let archived_or_closed = fresh_snap
+                .as_ref()
+                .is_some_and(|s| s.archived || s.stage == Some(TaskStage::Closed));
+            let status_eligible = fresh_snap.as_ref().is_some_and(|s| {
+                matches!(
+                    s.status,
                     TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::Stopped
                 )
+            });
+            let board_exists = board_path.exists();
+            let unseen = if let Some(ref fresh) = fresh_snap.as_ref().filter(|_| {
+                !live_active_or_queued && !archived_or_closed && status_eligible && board_exists
+            }) {
+                let cursor = fresh.last_board_seq.unwrap_or(0);
+                self.unseen_matching_board_messages(&root_id, fresh, cursor)
+            } else {
+                Vec::new()
+            };
+            if ha_operators::subjects::s7_watchdog_repair_plan::evaluate_board_monitor_wake_gate(
+                ha_operators::subjects::s7_watchdog_repair_plan::BoardMonitorWakeGateFacts {
+                    live_snapshot_present: fresh_snap.is_some(),
+                    active_or_queued: live_active_or_queued,
+                    archived_or_closed,
+                    status_eligible,
+                    board_file_exists: board_exists,
+                    has_unseen_matching: !unseen.is_empty(),
+                },
+            ) == ha_operators::subjects::s7_watchdog_repair_plan::BoardMonitorWakeGateDecision::WakeMonitor
             {
-                let cursor = snap.last_board_seq.unwrap_or(0);
-                let unseen = self.unseen_matching_board_messages(&root_id, snap, cursor);
                 if let Some(last) = unseen.last() {
                     let ev_id = format!("board-monitor:{root_id}:{}:{}", last.seq, snap.task_id);
                     let digest = Self::format_board_entries_digest(&unseen);
