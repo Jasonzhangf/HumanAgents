@@ -1,6 +1,11 @@
 use super::*;
 use ha_operators::context_op::budget::Budget;
 use ha_operators::fsm::object_coupling_table::SWARM_BOARD_INPUT;
+use ha_operators::subjects::s5_turn_verification::{
+    classify_board_delivery, resolve_board_batch_since_cursor, s5_board_delivery_resolution,
+    BoardBatchOutcome, BoardDeliveryResolutionRequest, ParsedBoardDelivery,
+};
+use pipeline_runtime::ontology::CompositeChip;
 
 /// Positions produced by the layer table, independent of the user's message text.
 #[derive(Clone)]
@@ -96,50 +101,37 @@ fn legacy_inbox_notice(msg: &ModelMessage) -> bool {
 
 const LEGACY_WAKE_NOTICE: &str = "收到协作消息。请用 comm.inbox(includeRead=true) 查看原文。";
 
-// Older Board deliveries used an unclassified source. Only their structured
-// event ID identifies them. A directed instruction can quote any Board post.
-enum BoardDelivery<'a> {
-    Single { recipient: &'a str, root: &'a str, seq: u64 },
-    Batch { recipient: &'a str, root: Option<&'a str>, through: u64 },
-}
-
-fn board_delivery(entry: &ha_types::JournalEntry) -> Option<BoardDelivery<'_>> {
-    let field = |key: &str| entry.data.get(key).and_then(Value::as_str);
-    if !matches!(field("source")?, "legacy_untagged" | "comm_send" | SWARM_BOARD_INPUT) { return None; }
-    let (kind, rest) = field("deliveryEventId")?.split_once(':')?;
-    match kind {
-        "board" | "board-monitor" => {
-            let (batch, recipient) = rest.rsplit_once(':')?;
-            let (root, seq) = batch.rsplit_once(':')?;
-            let seq = seq.parse().ok()?;
-            Some(if kind == "board" {
-                BoardDelivery::Single { recipient, root, seq }
-            } else {
-                BoardDelivery::Batch { recipient, root: Some(root), through: seq }
-            })
-        }
-        "swarm-board-catchup" => {
-            let (recipient, seq) = rest.rsplit_once(':')?;
-            Some(BoardDelivery::Batch { recipient, root: None, through: seq.parse().ok()? })
-        }
-        _ => None,
-    }
-}
-
 struct SwarmInput<'a> {
     board: Option<(String, u64)>,
     content: std::borrow::Cow<'a, str>,
 }
 
 fn swarm_inputs<'a>(
-    rt: &KernelRuntime, task_id: &str, entry: &'a ha_types::JournalEntry,
+    rt: &KernelRuntime,
+    task_id: &str,
+    entry: &'a ha_types::JournalEntry,
+    board_seen: &std::collections::BTreeSet<(String, u64)>,
 ) -> Result<Vec<SwarmInput<'a>>, KernelError> {
     let text = || entry.data.get("text").or_else(|| entry.data.get("directive"))
         .and_then(Value::as_str)
         .ok_or_else(|| KernelError::Invalid("missing task input text".into()));
-    let (root, through) = match board_delivery(entry) {
+    let (recipient, root, through) = match classify_board_delivery(
+        entry.data.get("source").and_then(Value::as_str),
+        entry.data.get("deliveryEventId").and_then(Value::as_str),
+    ) {
         None => return Ok(vec![SwarmInput { board: None, content: text()?.into() }]),
-        Some(BoardDelivery::Single { recipient, root, seq }) if recipient == task_id => {
+        Some(ParsedBoardDelivery::Single { recipient, root, seq }) => {
+            s5_board_delivery_resolution()
+                .run(
+                    &(),
+                    BoardDeliveryResolutionRequest {
+                        task_id: task_id.to_string(),
+                        delivery_task_id: recipient.to_string(),
+                        batch_reaches_through: true,
+                        through_already_seen: false,
+                    },
+                )
+                .map_err(KernelError::Invalid)?;
             // Typed producers store only the title. Earlier untyped producers
             // copied the whole post, so reconstruct the locator from the ID.
             let content = if entry.data.get("source").and_then(Value::as_str) == Some(SWARM_BOARD_INPUT) {
@@ -149,33 +141,58 @@ fn swarm_inputs<'a>(
             };
             return Ok(vec![SwarmInput { board: Some((root.into(), seq)), content }]);
         }
-        Some(BoardDelivery::Batch { recipient, root, through }) if recipient == task_id => (root, through),
-        _ => return Err(KernelError::Invalid("Board delivery recipient mismatch".into())),
+        Some(ParsedBoardDelivery::Batch { recipient, root, through, .. }) => {
+            (recipient, root, through)
+        }
     };
-    // Only unpresented catch-up batches need historical membership. Turn-end
-    // wrote the upper cursor before delivering, watchdog wrote it afterwards.
+    // Only unpresented catch-up batches need historical membership.
+    // Turn-end and watchdog writes may have already advanced `lastBoardSeq >= through`,
+    // so the cursor policy table uniformly rolls back to the prior cursor `< through` (or 0).
     let history = rt.store.replay(&rt.store.journal_path(task_id));
     let prior = &history[..history.partition_point(|e| e.seq < entry.seq)];
     let member = ha_store::JsonlStore::task_snapshot_from_entries(task_id, prior)
         .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?;
-    let mut cursors = prior.iter().rev().filter_map(|e| e.data.get("lastBoardSeq")?.as_u64());
-    let latest = cursors.next();
-    let since = if root.is_none() && latest == Some(through) { cursors.next() } else { latest };
+    let prior_cursors_rev: Vec<u64> = prior
+        .iter()
+        .rev()
+        .filter_map(|e| e.data.get("lastBoardSeq")?.as_u64())
+        .collect();
+    let since = resolve_board_batch_since_cursor(&prior_cursors_rev, through);
     let root_id = root.map(str::to_owned).unwrap_or_else(|| rt.resolve_swarm_root_task_id(task_id));
-    let mut batch = rt.unseen_matching_board_messages(&root_id, &member, since.unwrap_or(0));
+    let mut batch = rt.unseen_matching_board_messages(&root_id, &member, since);
     batch.retain(|e| e.seq <= through);
-    if batch.last().map(|e| e.seq) != Some(through) {
-        return Err(KernelError::Invalid(format!("missing Board history through #{through}")));
+    let batch_reaches_through = batch.last().map(|e| e.seq) == Some(through);
+    let through_already_seen = board_seen.contains(&(root_id.clone(), through));
+    let outcome = s5_board_delivery_resolution()
+        .run(
+            &(),
+            BoardDeliveryResolutionRequest {
+                task_id: task_id.to_string(),
+                delivery_task_id: recipient.to_string(),
+                batch_reaches_through,
+                through_already_seen,
+            },
+        )
+        .map_err(KernelError::Invalid)?;
+    match outcome {
+        BoardBatchOutcome::EmitBatch => Ok(batch.iter().map(|post| SwarmInput {
+            board: Some((root_id.clone(), post.seq)),
+            content: KernelRuntime::format_board_entries_digest(std::slice::from_ref(post)).into(),
+        }).collect()),
+        BoardBatchOutcome::SkipAlreadyDelivered => Ok(Vec::new()),
+        BoardBatchOutcome::ErrorMissingHistory => {
+            Err(KernelError::Invalid(format!("missing Board history through #{through}")))
+        }
     }
-    Ok(batch.iter().map(|post| SwarmInput {
-        board: Some((root_id.clone(), post.seq)),
-        content: KernelRuntime::format_board_entries_digest(std::slice::from_ref(post)).into(),
-    }).collect())
 }
 
 pub(crate) fn task_input_spec(entry: &ha_types::JournalEntry) -> Result<&'static ha_operators::fsm::TaskInputSourceSpec, ha_types::KernelError> {
-    let source = board_delivery(entry).map(|_| SWARM_BOARD_INPUT)
-        .or_else(|| entry.data.get("source").and_then(Value::as_str));
+    let source = classify_board_delivery(
+        entry.data.get("source").and_then(Value::as_str),
+        entry.data.get("deliveryEventId").and_then(Value::as_str),
+    )
+    .map(|_| SWARM_BOARD_INPUT)
+    .or_else(|| entry.data.get("source").and_then(Value::as_str));
     ha_operators::fsm::classify_task_input_source(
         source,
         entry.data.get("isSteer") == Some(&Value::Bool(true)),
@@ -200,7 +217,7 @@ fn append_swarm_inputs(
         if entry.seq <= layout.inbox.task_input_seq || entry.kind != "task.input" { continue; }
         let spec = task_input_spec(entry)?;
         if !spec.live_delivery { continue; }
-        for SwarmInput { board, content } in swarm_inputs(rt, task_id, entry)? {
+        for SwarmInput { board, content } in swarm_inputs(rt, task_id, entry, &layout.inbox.board_seen)? {
             if board.as_ref().is_some_and(|key| layout.inbox.board_seen.contains(key)) { continue; }
             let mut layers = Layers::default();
             layers.put(Layer::Internal, format!("<task-inputs>\n[{} @ {}]\n{content}\n</task-inputs>", spec.model_tag_zh, entry.ts), vec![]);
@@ -279,7 +296,7 @@ fn legacy_mail_wake<'a>(
     })
 }
 
-fn context_error(code: &str, message: impl Into<String>) -> RetryError {
+pub(in crate::turn_loop) fn context_error(code: &str, message: impl Into<String>) -> RetryError {
     RetryError {
         code: code.into(),
         message: message.into(),
@@ -835,6 +852,146 @@ mod manager_rejection_context_tests {
         let s_next = serde_json::to_string(&next_msgs).unwrap();
         assert!(s_next.contains("NOTIFY-OUTCOME-2") && s_next.contains("NOTIFY-COMM-2"));
         assert!(!s_next.contains("NOTIFY-OUTCOME-1") && !s_next.contains("NOTIFY-COMM-1"));
+    }
+
+    #[test]
+    fn board_monitor_delivery_tolerates_concurrent_cursor_advance_and_keeps_missing_history_strict() {
+        let dir = std::env::temp_dir().join(format!("ha-board-race-{}", uuid::Uuid::new_v4()));
+        let rt = KernelRuntime::new(
+            ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let holder = "race-proj:implicit".to_string();
+        let role = ConsoleAgentRole::Implicit;
+        let snap = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Race Test".into(),
+                    directive: "check".into(),
+                    agent_key: Some(holder.clone()),
+                    initial_owner: Some(holder.clone()),
+                    project_id: Some("race-proj".into()),
+                    task_kind: Some(TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = &snap.task_id;
+        for seq in 1..=25 {
+            rt.store
+                .append(
+                    &rt.swarm_board_path(tid),
+                    "swarm.board_message",
+                    BTreeMap::from([
+                        ("fromName".into(), json!(format!("worker-{seq}"))),
+                        ("fromRole".into(), json!("worker")),
+                        ("kind".into(), json!("status")),
+                        ("text".into(), json!(format!("msg-{seq}"))),
+                        ("mentions".into(), json!(["all"])),
+                    ]),
+                )
+                .unwrap();
+        }
+        rt.record_task_board_cursor(tid, 24).unwrap();
+
+        // Scenario 1: direct delivery (#25) + cursor 25 raced ahead of board-monitor (#25).
+        rt.record_task_input_with_event_id(
+            tid,
+            &KernelRuntime::board_notice(25),
+            SWARM_BOARD_INPUT,
+            None,
+            &[],
+            false,
+            Some(&format!("board:{tid}:25:{tid}")),
+        )
+        .unwrap();
+        rt.record_task_board_cursor(tid, 25).unwrap();
+        let mon25 = rt
+            .record_task_input_with_event_id(
+                tid,
+                &KernelRuntime::board_notice(25),
+                SWARM_BOARD_INPUT,
+                None,
+                &[],
+                false,
+                Some(&format!("board-monitor:{tid}:25:{tid}")),
+            )
+            .unwrap()
+            .unwrap();
+
+        let budget = Budget::for_window(131072, 0, &[]);
+        let (mut msgs, mut layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout, &mut msgs, &budget, None)
+            .unwrap();
+        let body = serde_json::to_string(&msgs).unwrap();
+        assert_eq!(body.matches("swarm.board(seqs=[25])").count(), 1);
+        assert_eq!(layout.inbox.task_input_seq, mon25.seq);
+        rt.confirm_inbox_notices(tid, &holder, &mut layout.inbox).unwrap();
+
+        // Scenario 2: higher cursor (#26) arrived before another stale monitor (#25).
+        rt.record_task_board_cursor(tid, 26).unwrap();
+        rt.record_task_input_with_event_id(
+            tid,
+            &KernelRuntime::board_notice(25),
+            SWARM_BOARD_INPUT,
+            None,
+            &[],
+            false,
+            Some(&format!("board-monitor:{tid}:25:{tid}")),
+        )
+        .unwrap();
+        let (mut msgs2, mut layout2) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout2, &mut msgs2, &budget, None)
+            .unwrap();
+
+        // Scenario 3: wakeOnBoard changed to "mentions" after #25 was seen; stale monitor (#25)
+        // finds no matching #25 now, so SkipAlreadyDelivered skips cleanly via board_seen.
+        rt.store
+            .append(
+                &rt.store.journal_path(tid),
+                "task.updated",
+                BTreeMap::from([("wakeOnBoard".into(), json!("mentions"))]),
+            )
+            .unwrap();
+        rt.record_task_input_with_event_id(
+            tid,
+            &KernelRuntime::board_notice(25),
+            SWARM_BOARD_INPUT,
+            None,
+            &[],
+            false,
+            Some(&format!("board-monitor:{tid}:25:{tid}")),
+        )
+        .unwrap();
+        let (mut msgs3, mut layout3) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout3, &mut msgs3, &budget, None)
+            .unwrap();
+
+        // Scenario 4: genuine missing Board history (#99 never written and never seen) still fails loudly.
+        rt.record_task_input_with_event_id(
+            tid,
+            &KernelRuntime::board_notice(99),
+            SWARM_BOARD_INPUT,
+            None,
+            &[],
+            false,
+            Some(&format!("board-monitor:{tid}:99:{tid}")),
+        )
+        .unwrap();
+        let (mut msgs4, mut layout4) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        let err = rt
+            .append_pending_swarm_inputs(tid, &mut layout4, &mut msgs4, &budget, None)
+            .unwrap_err();
+        assert!(err.to_string().contains("missing Board history through #99"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -14,7 +14,11 @@
 //! `plan_tool_batch_execution`, `TurnOp` / `TURN_TRANSITIONS`, and
 //! `adjudicate_engineering_delivery_acceptance`. Pure operators perform zero IO.
 
-use crate::fsm::turn_fsm_op::{is_turn_op_enabled, TurnLoopState, TurnOp, TurnStepCounters};
+use crate::fsm::object_coupling_table::SWARM_BOARD_INPUT;
+use crate::fsm::turn_fsm_op::{
+    evaluate_empty_response_retry, is_turn_op_enabled, TurnLoopState, TurnOp, TurnStepCounters,
+    TurnStepDecision,
+};
 use crate::fsm::{
     authorize_turn_tool_calls, resolve_effective_role_sandbox_unrestricted_for_project,
     DispatchReviewPolicy, RuntimePolicyTableOverride, TurnToolAuthDecision, TurnToolPolicy,
@@ -818,6 +822,509 @@ pub fn s5_review_acceptance(
     )
 }
 
+// ---------------------------------------------------------------------------
+// 4. S5BoardDeliveryResolutionChip:
+//    ValidateBoardBatchIdentity -> AdjudicateBoardBatchOutcome
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardDeliveryKind {
+    Single,
+    MonitorBatch,
+    CatchupBatch,
+    NotBoardDelivery,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BoardDeliveryKindRule {
+    source_admitted: Option<bool>,
+    prefix: Option<&'static str>,
+    kind: BoardDeliveryKind,
+}
+
+// @table:decisions object=BoardDeliveryKind module=s5_turn_verification
+// Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+const BOARD_DELIVERY_KIND_TABLE: &[BoardDeliveryKindRule] = &[
+    BoardDeliveryKindRule {
+        source_admitted: Some(false),
+        prefix: None,
+        kind: BoardDeliveryKind::NotBoardDelivery,
+    },
+    BoardDeliveryKindRule {
+        source_admitted: Some(true),
+        prefix: Some("board"),
+        kind: BoardDeliveryKind::Single,
+    },
+    BoardDeliveryKindRule {
+        source_admitted: Some(true),
+        prefix: Some("board-monitor"),
+        kind: BoardDeliveryKind::MonitorBatch,
+    },
+    BoardDeliveryKindRule {
+        source_admitted: Some(true),
+        prefix: Some("swarm-board-catchup"),
+        kind: BoardDeliveryKind::CatchupBatch,
+    },
+    BoardDeliveryKindRule {
+        source_admitted: Some(true),
+        prefix: Some("__other__"),
+        kind: BoardDeliveryKind::NotBoardDelivery,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParsedBoardDelivery<'a> {
+    Single {
+        recipient: &'a str,
+        root: &'a str,
+        seq: u64,
+    },
+    Batch {
+        kind: BoardDeliveryKind,
+        recipient: &'a str,
+        root: Option<&'a str>,
+        through: u64,
+    },
+}
+
+/// Pure table-driven classifier for structured Swarm Board `task.input` deliveries.
+pub fn classify_board_delivery<'a>(
+    source: Option<&'a str>,
+    delivery_event_id: Option<&'a str>,
+) -> Option<ParsedBoardDelivery<'a>> {
+    let source_admitted =
+        matches!(source, Some("legacy_untagged" | "comm_send")) || source == Some(SWARM_BOARD_INPUT);
+    let event_id = delivery_event_id?;
+    let (prefix, rest) = event_id.split_once(':')?;
+    let normalized_prefix = match prefix {
+        "board" | "board-monitor" | "swarm-board-catchup" => prefix,
+        _ => "__other__",
+    };
+    let rule = appsdk_table_engine::find_rule(BOARD_DELIVERY_KIND_TABLE, |r| {
+        r.source_admitted.is_none_or(|v| v == source_admitted)
+            && r.prefix.is_none_or(|p| p == normalized_prefix)
+    })
+    .expect("BOARD_DELIVERY_KIND_TABLE is mutually exclusive")
+    .expect("BOARD_DELIVERY_KIND_TABLE is total");
+
+    match rule.kind {
+        BoardDeliveryKind::NotBoardDelivery => None,
+        BoardDeliveryKind::Single => {
+            let (batch, recipient) = rest.rsplit_once(':')?;
+            let (root, seq) = batch.rsplit_once(':')?;
+            Some(ParsedBoardDelivery::Single {
+                recipient,
+                root,
+                seq: seq.parse().ok()?,
+            })
+        }
+        BoardDeliveryKind::MonitorBatch => {
+            let (batch, recipient) = rest.rsplit_once(':')?;
+            let (root, seq) = batch.rsplit_once(':')?;
+            Some(ParsedBoardDelivery::Batch {
+                kind: BoardDeliveryKind::MonitorBatch,
+                recipient,
+                root: Some(root),
+                through: seq.parse().ok()?,
+            })
+        }
+        BoardDeliveryKind::CatchupBatch => {
+            let (recipient, seq) = rest.rsplit_once(':')?;
+            Some(ParsedBoardDelivery::Batch {
+                kind: BoardDeliveryKind::CatchupBatch,
+                recipient,
+                root: None,
+                through: seq.parse().ok()?,
+            })
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LatestCursorRelation {
+    NoPriorCursor,
+    StrictlyBelowThrough,
+    AtOrAboveThrough,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoardCursorSelection {
+    FromZero,
+    UseLatest,
+    UseLatestStrictlyBelowThroughOrZero,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BoardBatchCursorPolicyRule {
+    relation: LatestCursorRelation,
+    selection: BoardCursorSelection,
+}
+
+// @table:decisions object=BoardBatchCursorPolicy module=s5_turn_verification
+// Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+const BOARD_BATCH_CURSOR_POLICY_TABLE: &[BoardBatchCursorPolicyRule] = &[
+    BoardBatchCursorPolicyRule {
+        relation: LatestCursorRelation::NoPriorCursor,
+        selection: BoardCursorSelection::FromZero,
+    },
+    BoardBatchCursorPolicyRule {
+        relation: LatestCursorRelation::StrictlyBelowThrough,
+        selection: BoardCursorSelection::UseLatest,
+    },
+    BoardBatchCursorPolicyRule {
+        relation: LatestCursorRelation::AtOrAboveThrough,
+        selection: BoardCursorSelection::UseLatestStrictlyBelowThroughOrZero,
+    },
+];
+
+/// Resolves the `since` Board cursor for BOTH `MonitorBatch` and `CatchupBatch` uniformly.
+/// When a concurrent delivery already pushed `lastBoardSeq >= through`, rolls back to the
+/// most recent prior cursor strictly `< through` (or `0`), preventing empty catch-up false failures.
+pub fn resolve_board_batch_since_cursor(prior_cursors_rev: &[u64], through: u64) -> u64 {
+    let latest = prior_cursors_rev.first().copied();
+    let rel = match latest {
+        None => LatestCursorRelation::NoPriorCursor,
+        Some(c) if c < through => LatestCursorRelation::StrictlyBelowThrough,
+        Some(_) => LatestCursorRelation::AtOrAboveThrough,
+    };
+    let rule = appsdk_table_engine::find_rule(BOARD_BATCH_CURSOR_POLICY_TABLE, |r| {
+        r.relation == rel
+    })
+    .expect("BOARD_BATCH_CURSOR_POLICY_TABLE is mutually exclusive")
+    .expect("BOARD_BATCH_CURSOR_POLICY_TABLE is total");
+    match rule.selection {
+        BoardCursorSelection::FromZero => 0,
+        BoardCursorSelection::UseLatest => latest.expect("StrictlyBelowThrough guarantees Some"),
+        BoardCursorSelection::UseLatestStrictlyBelowThroughOrZero => prior_cursors_rev
+            .iter()
+            .copied()
+            .find(|&c| c < through)
+            .unwrap_or(0),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardBatchOutcome {
+    EmitBatch,
+    SkipAlreadyDelivered,
+    ErrorMissingHistory,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BoardBatchOutcomeRule {
+    batch_reaches_through: Option<bool>,
+    through_already_seen: Option<bool>,
+    outcome: BoardBatchOutcome,
+}
+
+// @table:decisions object=BoardBatchOutcome module=s5_turn_verification
+// Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+const BOARD_BATCH_OUTCOME_TABLE: &[BoardBatchOutcomeRule] = &[
+    BoardBatchOutcomeRule {
+        batch_reaches_through: Some(true),
+        through_already_seen: None,
+        outcome: BoardBatchOutcome::EmitBatch,
+    },
+    BoardBatchOutcomeRule {
+        batch_reaches_through: Some(false),
+        through_already_seen: Some(true),
+        outcome: BoardBatchOutcome::SkipAlreadyDelivered,
+    },
+    BoardBatchOutcomeRule {
+        batch_reaches_through: Some(false),
+        through_already_seen: Some(false),
+        outcome: BoardBatchOutcome::ErrorMissingHistory,
+    },
+];
+
+/// Input to `S5BoardDeliveryResolutionChip`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardDeliveryResolutionRequest {
+    pub task_id: String,
+    pub delivery_task_id: String,
+    pub batch_reaches_through: bool,
+    pub through_already_seen: bool,
+}
+
+/// Intermediate port after verifying Board delivery recipient identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidatedBoardBatchContext {
+    pub batch_reaches_through: bool,
+    pub through_already_seen: bool,
+}
+
+fn validate_board_batch_identity(
+    _: &(),
+    req: BoardDeliveryResolutionRequest,
+) -> Result<ValidatedBoardBatchContext, String> {
+    if req.task_id.trim().is_empty() || req.delivery_task_id != req.task_id {
+        return Err("Board delivery recipient mismatch".to_string());
+    }
+    Ok(ValidatedBoardBatchContext {
+        batch_reaches_through: req.batch_reaches_through,
+        through_already_seen: req.through_already_seen,
+    })
+}
+
+fn adjudicate_board_batch_outcome(
+    _: &(),
+    ctx: ValidatedBoardBatchContext,
+) -> Result<BoardBatchOutcome, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = appsdk_table_engine::find_rule(BOARD_BATCH_OUTCOME_TABLE, |r| {
+        m(r.batch_reaches_through, ctx.batch_reaches_through)
+            && m(r.through_already_seen, ctx.through_already_seen)
+    })
+    .expect("BOARD_BATCH_OUTCOME_TABLE is mutually exclusive")
+    .expect("BOARD_BATCH_OUTCOME_TABLE is total");
+    Ok(rule.outcome)
+}
+
+/// Compile-time wired S5 Board delivery resolution chip (`S5BoardDeliveryResolution`).
+#[compile_chips(typed)]
+pub fn s5_board_delivery_resolution(
+) -> impl CompositeChip<(), BoardDeliveryResolutionRequest, BoardBatchOutcome> {
+    StaticChain::bind_chips(
+        "S5BoardDeliveryResolution",
+        "board_delivery_resolution_request",
+        "board_batch_outcome",
+        [
+            Chip::new(
+                "ValidateBoardBatchIdentity",
+                "board_delivery_resolution_request",
+                "validated_board_batch_context",
+                Effect::Pure,
+                validate_board_batch_identity,
+            ),
+            Chip::new(
+                "AdjudicateBoardBatchOutcome",
+                "validated_board_batch_context",
+                "board_batch_outcome",
+                Effect::Pure,
+                adjudicate_board_batch_outcome,
+            ),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 5. S5CheckpointRotationResponseChip:
+//    EvaluateRotationResponseGuard -> DecideCheckpointRotationAction
+// ---------------------------------------------------------------------------
+
+/// Input to `S5CheckpointRotationResponseChip`.
+#[derive(Debug, Clone)]
+pub struct CheckpointRotationResponseRequest {
+    pub turn_step: TurnStepRef,
+    pub counters: TurnStepCounters,
+    pub has_summary_text: bool,
+    pub aborted: bool,
+    pub is_design_agent: bool,
+    pub is_ceo_emergency_pool: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointRotationRouteKind {
+    Abort,
+    CommitSummary,
+    TryFailoverEmptySummary,
+    EvaluateEmptyRetry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointRotationAction {
+    Abort,
+    CommitSummary,
+    TryFailoverEmptySummary,
+    RetryEmptySummary {
+        next_empty_count: u8,
+        delay_secs: u64,
+    },
+    FailTerminalEmptySummary {
+        max_retries: u8,
+    },
+}
+
+/// Intermediate port after checking `TURN_TRANSITIONS` legality for checkpoint rotation responses.
+#[derive(Debug, Clone)]
+pub struct GuardedCheckpointRotationResponse {
+    pub turn_step: TurnStepRef,
+    pub counters: TurnStepCounters,
+    pub has_summary_text: bool,
+    pub aborted: bool,
+    pub empty_failover_eligible: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CheckpointRotationResponseRule {
+    aborted: Option<bool>,
+    has_summary_text: Option<bool>,
+    empty_failover_eligible: Option<bool>,
+    route: CheckpointRotationRouteKind,
+}
+
+// @table:decisions object=CheckpointRotationResponse module=s5_turn_verification
+// Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
+const CHECKPOINT_ROTATION_RESPONSE_TABLE: &[CheckpointRotationResponseRule] = &[
+    CheckpointRotationResponseRule {
+        aborted: Some(true),
+        has_summary_text: None,
+        empty_failover_eligible: None,
+        route: CheckpointRotationRouteKind::Abort,
+    },
+    CheckpointRotationResponseRule {
+        aborted: Some(false),
+        has_summary_text: Some(true),
+        empty_failover_eligible: None,
+        route: CheckpointRotationRouteKind::CommitSummary,
+    },
+    CheckpointRotationResponseRule {
+        aborted: Some(false),
+        has_summary_text: Some(false),
+        empty_failover_eligible: Some(true),
+        route: CheckpointRotationRouteKind::TryFailoverEmptySummary,
+    },
+    CheckpointRotationResponseRule {
+        aborted: Some(false),
+        has_summary_text: Some(false),
+        empty_failover_eligible: Some(false),
+        route: CheckpointRotationRouteKind::EvaluateEmptyRetry,
+    },
+];
+
+fn checkpoint_rotation_action_from_turn_decision(
+    decision: TurnStepDecision,
+) -> CheckpointRotationAction {
+    match decision {
+        TurnStepDecision::TryFailoverOnEmptyResponse => {
+            CheckpointRotationAction::TryFailoverEmptySummary
+        }
+        TurnStepDecision::RetryEmptyResponse {
+            next_empty_count,
+            delay_secs,
+            ..
+        } => CheckpointRotationAction::RetryEmptySummary {
+            next_empty_count,
+            delay_secs,
+        },
+        TurnStepDecision::FailTerminalEmptyResponse { max_retries } => {
+            CheckpointRotationAction::FailTerminalEmptySummary { max_retries }
+        }
+        other => unreachable!("unexpected empty response decision: {other:?}"),
+    }
+}
+
+/// Refines backup provider lookup result for empty checkpoint-rotation summaries using `TurnStepDecision`.
+pub fn resolve_checkpoint_rotation_empty_lookup(
+    counters: &TurnStepCounters,
+    already_tried: Option<bool>,
+) -> CheckpointRotationAction {
+    checkpoint_rotation_action_from_turn_decision(TurnStepDecision::empty_lookup_result(
+        counters,
+        already_tried,
+    ))
+}
+
+fn evaluate_rotation_response_guard(
+    _: &(),
+    req: CheckpointRotationResponseRequest,
+) -> Result<GuardedCheckpointRotationResponse, String> {
+    let phase = req.counters.phase;
+    if phase == TurnLoopState::Unknown {
+        return Err("turn loop phase is Unknown; refusing checkpoint rotation response".to_string());
+    }
+    if req.aborted {
+        if !matches!(
+            phase,
+            TurnLoopState::Done | TurnLoopState::Failed | TurnLoopState::Aborted
+        ) && !is_turn_op_enabled(phase, TurnOp::Abort)
+        {
+            return Err(format!("TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下中止轮转"));
+        }
+    } else if req.has_summary_text {
+        if !is_turn_op_enabled(phase, TurnOp::RotateCheckpoint) {
+            return Err(format!(
+                "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下提交阶段总结 Checkpoint"
+            ));
+        }
+    } else if !is_turn_op_enabled(phase, TurnOp::Empty)
+        && !is_turn_op_enabled(phase, TurnOp::SwitchEmpty)
+        && !is_turn_op_enabled(phase, TurnOp::Fail)
+    {
+        return Err(format!(
+            "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下处理空阶段总结"
+        ));
+    }
+
+    let allow_failover_switch = !req.is_design_agent
+        && (!req.counters.used_failover
+            || (req.is_ceo_emergency_pool && req.counters.tried_provider_count < 16));
+    let empty_failover_eligible =
+        !req.has_summary_text && req.counters.empty_nudge_count >= 2 && allow_failover_switch;
+
+    Ok(GuardedCheckpointRotationResponse {
+        turn_step: req.turn_step,
+        counters: req.counters,
+        has_summary_text: req.has_summary_text,
+        aborted: req.aborted,
+        empty_failover_eligible,
+    })
+}
+
+fn decide_checkpoint_rotation_action(
+    _: &(),
+    guarded: GuardedCheckpointRotationResponse,
+) -> Result<CheckpointRotationAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let rule = appsdk_table_engine::find_rule(CHECKPOINT_ROTATION_RESPONSE_TABLE, |r| {
+        m(r.aborted, guarded.aborted)
+            && m(r.has_summary_text, guarded.has_summary_text)
+            && m(r.empty_failover_eligible, guarded.empty_failover_eligible)
+    })
+    .expect("CHECKPOINT_ROTATION_RESPONSE_TABLE is mutually exclusive")
+    .expect("CHECKPOINT_ROTATION_RESPONSE_TABLE is total");
+
+    Ok(match rule.route {
+        CheckpointRotationRouteKind::Abort => CheckpointRotationAction::Abort,
+        CheckpointRotationRouteKind::CommitSummary => CheckpointRotationAction::CommitSummary,
+        CheckpointRotationRouteKind::TryFailoverEmptySummary => {
+            CheckpointRotationAction::TryFailoverEmptySummary
+        }
+        CheckpointRotationRouteKind::EvaluateEmptyRetry => {
+            checkpoint_rotation_action_from_turn_decision(evaluate_empty_response_retry(
+                &guarded.counters,
+            ))
+        }
+    })
+}
+
+/// Compile-time wired S5 checkpoint rotation response chip (`S5CheckpointRotationResponse`).
+#[compile_chips(typed)]
+pub fn s5_checkpoint_rotation_response(
+) -> impl CompositeChip<(), CheckpointRotationResponseRequest, CheckpointRotationAction> {
+    StaticChain::bind_chips(
+        "S5CheckpointRotationResponse",
+        "checkpoint_rotation_response_request",
+        "checkpoint_rotation_action",
+        [
+            Chip::new(
+                "EvaluateRotationResponseGuard",
+                "checkpoint_rotation_response_request",
+                "guarded_checkpoint_rotation_response",
+                Effect::Pure,
+                evaluate_rotation_response_guard,
+            ),
+            Chip::new(
+                "DecideCheckpointRotationAction",
+                "guarded_checkpoint_rotation_response",
+                "checkpoint_rotation_action",
+                Effect::Pure,
+                decide_checkpoint_rotation_action,
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -894,6 +1401,25 @@ mod tests {
         );
         pipeline_runtime::graph_topology(&review_insp.graph).unwrap();
         assert_eq!(review_insp.graph.id, "S5ReviewAcceptance");
+
+        let board_insp = s5_board_delivery_resolution().inspect();
+        assert_eq!(
+            board_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            ["ValidateBoardBatchIdentity", "AdjudicateBoardBatchOutcome"]
+        );
+        pipeline_runtime::graph_topology(&board_insp.graph).unwrap();
+        assert_eq!(board_insp.graph.id, "S5BoardDeliveryResolution");
+
+        let rot_insp = s5_checkpoint_rotation_response().inspect();
+        assert_eq!(
+            rot_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            [
+                "EvaluateRotationResponseGuard",
+                "DecideCheckpointRotationAction",
+            ]
+        );
+        pipeline_runtime::graph_topology(&rot_insp.graph).unwrap();
+        assert_eq!(rot_insp.graph.id, "S5CheckpointRotationResponse");
     }
 
     #[test]
@@ -1257,6 +1783,205 @@ mod tests {
             )
             .unwrap();
         assert!(ok.is_allowed());
+    }
+
+    #[test]
+    fn board_delivery_classification_cursor_policy_and_resolution_chip_work_uniformly() {
+        assert_eq!(
+            classify_board_delivery(Some("swarm_board"), Some("board:root1:25:task1")),
+            Some(ParsedBoardDelivery::Single {
+                recipient: "task1",
+                root: "root1",
+                seq: 25,
+            })
+        );
+        assert_eq!(
+            classify_board_delivery(Some("swarm_board"), Some("board-monitor:root1:25:task1")),
+            Some(ParsedBoardDelivery::Batch {
+                kind: BoardDeliveryKind::MonitorBatch,
+                recipient: "task1",
+                root: Some("root1"),
+                through: 25,
+            })
+        );
+        assert_eq!(
+            classify_board_delivery(Some("comm_send"), Some("swarm-board-catchup:task1:25")),
+            Some(ParsedBoardDelivery::Batch {
+                kind: BoardDeliveryKind::CatchupBatch,
+                recipient: "task1",
+                root: None,
+                through: 25,
+            })
+        );
+        assert_eq!(
+            classify_board_delivery(Some("unknown"), Some("board-monitor:root1:25:task1")),
+            None
+        );
+
+        // Cursor rollback works identically whether MonitorBatch or CatchupBatch:
+        assert_eq!(resolve_board_batch_since_cursor(&[], 25), 0);
+        assert_eq!(resolve_board_batch_since_cursor(&[24, 10], 25), 24);
+        assert_eq!(resolve_board_batch_since_cursor(&[25, 19], 25), 19);
+        assert_eq!(resolve_board_batch_since_cursor(&[27, 25, 18], 25), 18);
+        assert_eq!(resolve_board_batch_since_cursor(&[25], 25), 0);
+
+        // Chip outcome table is mutually exclusive and total:
+        assert_eq!(
+            s5_board_delivery_resolution()
+                .run(
+                    &(),
+                    BoardDeliveryResolutionRequest {
+                        task_id: "task-1".into(),
+                        delivery_task_id: "task-1".into(),
+                        batch_reaches_through: true,
+                        through_already_seen: false,
+                    }
+                )
+                .unwrap(),
+            BoardBatchOutcome::EmitBatch
+        );
+        assert_eq!(
+            s5_board_delivery_resolution()
+                .run(
+                    &(),
+                    BoardDeliveryResolutionRequest {
+                        task_id: "task-1".into(),
+                        delivery_task_id: "task-1".into(),
+                        batch_reaches_through: false,
+                        through_already_seen: true,
+                    }
+                )
+                .unwrap(),
+            BoardBatchOutcome::SkipAlreadyDelivered
+        );
+        assert_eq!(
+            s5_board_delivery_resolution()
+                .run(
+                    &(),
+                    BoardDeliveryResolutionRequest {
+                        task_id: "task-1".into(),
+                        delivery_task_id: "task-1".into(),
+                        batch_reaches_through: false,
+                        through_already_seen: false,
+                    }
+                )
+                .unwrap(),
+            BoardBatchOutcome::ErrorMissingHistory
+        );
+        assert!(s5_board_delivery_resolution()
+            .run(
+                &(),
+                BoardDeliveryResolutionRequest {
+                    task_id: "task-1".into(),
+                    delivery_task_id: "task-other".into(),
+                    batch_reaches_through: true,
+                    through_already_seen: false,
+                }
+            )
+            .unwrap_err()
+            .contains("mismatch"));
+    }
+
+    #[test]
+    fn checkpoint_rotation_response_chip_retries_fails_over_and_terminates_explicitly() {
+        let step_ref = TurnStepRef::new("task-rot", 2).unwrap();
+        let calling = TurnStepCounters {
+            phase: TurnLoopState::CallingModel,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            s5_checkpoint_rotation_response()
+                .run(
+                    &(),
+                    CheckpointRotationResponseRequest {
+                        turn_step: step_ref.clone(),
+                        counters: calling,
+                        has_summary_text: true,
+                        aborted: false,
+                        is_design_agent: false,
+                        is_ceo_emergency_pool: false,
+                    }
+                )
+                .unwrap(),
+            CheckpointRotationAction::CommitSummary
+        );
+
+        assert_eq!(
+            s5_checkpoint_rotation_response()
+                .run(
+                    &(),
+                    CheckpointRotationResponseRequest {
+                        turn_step: step_ref.clone(),
+                        counters: calling,
+                        has_summary_text: false,
+                        aborted: false,
+                        is_design_agent: false,
+                        is_ceo_emergency_pool: false,
+                    }
+                )
+                .unwrap(),
+            CheckpointRotationAction::RetryEmptySummary {
+                next_empty_count: 1,
+                delay_secs: 1,
+            }
+        );
+
+        let third_empty = TurnStepCounters {
+            empty_nudge_count: 2,
+            ..calling
+        };
+        assert_eq!(
+            s5_checkpoint_rotation_response()
+                .run(
+                    &(),
+                    CheckpointRotationResponseRequest {
+                        turn_step: step_ref.clone(),
+                        counters: third_empty,
+                        has_summary_text: false,
+                        aborted: false,
+                        is_design_agent: false,
+                        is_ceo_emergency_pool: false,
+                    }
+                )
+                .unwrap(),
+            CheckpointRotationAction::TryFailoverEmptySummary
+        );
+        assert_eq!(
+            resolve_checkpoint_rotation_empty_lookup(&third_empty, Some(false)),
+            CheckpointRotationAction::TryFailoverEmptySummary
+        );
+        assert_eq!(
+            resolve_checkpoint_rotation_empty_lookup(&third_empty, None),
+            CheckpointRotationAction::RetryEmptySummary {
+                next_empty_count: 3,
+                delay_secs: 4,
+            }
+        );
+
+        let exhausted = TurnStepCounters {
+            empty_nudge_count: crate::fsm::turn_fsm_op::MAX_EMPTY_RESPONSE_RETRIES,
+            used_failover: true,
+            ..calling
+        };
+        assert_eq!(
+            s5_checkpoint_rotation_response()
+                .run(
+                    &(),
+                    CheckpointRotationResponseRequest {
+                        turn_step: step_ref,
+                        counters: exhausted,
+                        has_summary_text: false,
+                        aborted: false,
+                        is_design_agent: false,
+                        is_ceo_emergency_pool: false,
+                    }
+                )
+                .unwrap(),
+            CheckpointRotationAction::FailTerminalEmptySummary {
+                max_retries: crate::fsm::turn_fsm_op::MAX_EMPTY_RESPONSE_RETRIES,
+            }
+        );
     }
 }
 

@@ -502,7 +502,10 @@ impl TurnStepCounters {
                 self.empty_nudge_count = 0;
             }
             TurnOp::Empty => self.empty_nudge_count += 1,
-            TurnOp::RotateCheckpoint => self.step_retries = 0,
+            TurnOp::RotateCheckpoint => {
+                self.step_retries = 0;
+                self.empty_nudge_count = 0;
+            }
             TurnOp::ExecuteTools | TurnOp::Nudge | TurnOp::Finish => {
                 self.empty_nudge_count = 0;
                 self.step_retries = 0;
@@ -756,6 +759,17 @@ mod tests {
                 max_retries: MAX_EMPTY_RESPONSE_RETRIES,
             }
         );
+
+        // RotateCheckpoint resets both step_retries and empty_nudge_count
+        let mut rot_c = TurnStepCounters::default();
+        rot_c.transition(TurnOp::CallModel).unwrap();
+        rot_c.transition(TurnOp::Empty).unwrap();
+        rot_c.transition(TurnOp::CompactContext).unwrap();
+        rot_c.transition(TurnOp::CallModel).unwrap();
+        assert_eq!(rot_c.empty_nudge_count, 1);
+        rot_c.transition(TurnOp::RotateCheckpoint).unwrap();
+        assert_eq!(rot_c.empty_nudge_count, 0);
+        assert_eq!(rot_c.step_retries, 0);
     }
 
     #[test]

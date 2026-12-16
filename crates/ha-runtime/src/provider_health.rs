@@ -89,6 +89,20 @@ impl Drop for ProviderInflightGuard<'_> {
 }
 
 impl KernelRuntime {
+    fn congestion_clock_ms(&self) -> u64 {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let origin = self
+                .congestion_clock_origin
+                .get_or_init(tokio::time::Instant::now);
+            tokio::time::Instant::now()
+                .saturating_duration_since(*origin)
+                .as_millis() as u64
+                + 1
+        } else {
+            now_epoch_ms()
+        }
+    }
+
     pub(crate) fn record_provider_congestion_retry_feedback(
         &self,
         provider_id: &str,
@@ -98,7 +112,7 @@ impl KernelRuntime {
         task_id: &str,
     ) -> u64 {
         let canon = canonical_provider_id(provider_id).to_string();
-        let now_ms = now_epoch_ms();
+        let now_ms = self.congestion_clock_ms();
         let seed = task_jitter_seed(task_id);
         let feedback_chip = s10_provider_congestion_feedback();
         let (effective_delay_ms, notify_waiters) = {
@@ -131,7 +145,7 @@ impl KernelRuntime {
 
     pub(crate) fn record_provider_congestion_success(&self, provider_id: &str) {
         let canon = canonical_provider_id(provider_id).to_string();
-        let now_ms = now_epoch_ms();
+        let now_ms = self.congestion_clock_ms();
         let feedback_chip = s10_provider_congestion_feedback();
         let notify = {
             let mut st = self.write_state();
@@ -183,7 +197,7 @@ impl KernelRuntime {
             let notified = self.provider_gate_notify.notified();
             tokio::pin!(notified);
             let decision = {
-                let now_ms = now_epoch_ms();
+                let now_ms = self.congestion_clock_ms();
                 let mut st = self.write_state();
                 let congestion = st.provider_congestion.get(&canon).copied().unwrap_or_default();
                 let inflight = st.provider_inflight.get(&canon).copied().unwrap_or(0);
