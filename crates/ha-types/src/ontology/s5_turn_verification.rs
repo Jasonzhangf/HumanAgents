@@ -258,6 +258,8 @@ pub enum StreamStepRoute {
     Abort,
     /// Endpoint targets the managed AGY CLI backend; prepare if needed and run AGY branch.
     AgyBranch { needs_prepare: bool },
+    /// Endpoint targets the managed Pi CLI backend; prepare if needed and run Pi branch.
+    PiBranch { needs_prepare: bool },
     /// HTTP SSE branch step 1: inject clock anchor if due and prepare/compact context budget.
     PrepareAndCompact,
     /// HTTP SSE branch step 2: invoke model streaming codec on the prepared request.
@@ -355,6 +357,7 @@ mod tests {
         assert!(StreamStepRoute::SuccessFinalize.is_terminal());
         assert!(StreamStepRoute::FailTerminal.is_terminal());
         assert!(!StreamStepRoute::AgyBranch { needs_prepare: true }.is_terminal());
+        assert!(!StreamStepRoute::PiBranch { needs_prepare: true }.is_terminal());
         assert!(!StreamStepRoute::PrepareAndCompact.is_terminal());
         assert!(!StreamStepRoute::ModelCall.is_terminal());
         assert!(!StreamStepRoute::RetryBackoffOrRotate {

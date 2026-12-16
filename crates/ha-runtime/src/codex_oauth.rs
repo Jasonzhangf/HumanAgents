@@ -411,6 +411,26 @@ impl KernelRuntime {
                 }
             }
         }
+        if kind == "pi" {
+            match crate::pi_backend::list_pi_models().await {
+                Ok(models) => {
+                    return Ok(json!({
+                        "ok": true,
+                        "source": "pi-cli",
+                        "models": models,
+                        "note": "已从本机 `pi --list-models` 拉取实时可用模型列表",
+                    }));
+                }
+                Err(e) => {
+                    return Ok(json!({
+                        "ok": false,
+                        "source": "pi-cli",
+                        "models": [],
+                        "error": e,
+                    }));
+                }
+            }
+        }
         let stored_entry = req
             .id
             .as_deref()
@@ -622,6 +642,29 @@ impl KernelRuntime {
                     }));
                 }
                 Err(e) => return Err(KernelError::Invalid(format!("AGY 探针失败：{e}"))),
+            }
+        } else if kind == "pi" {
+            let model = req
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.models.first().map(String::as_str)))
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.model.as_deref()))
+                .ok_or_else(|| KernelError::Invalid("请先从 `pi --list-models` 选择要测试的模型".into()))?;
+            let effort = stored_entry
+                .as_ref()
+                .and_then(|e| e.effort.as_deref());
+            match crate::pi_backend::probe_pi_model(model, effort).await {
+                Ok((preview, latency_ms)) => {
+                    return Ok(json!({
+                        "ok": true,
+                        "model": model,
+                        "latencyMs": latency_ms,
+                        "replyPreview": preview,
+                    }));
+                }
+                Err(e) => return Err(KernelError::Invalid(format!("Pi 探针失败：{e}"))),
             }
         } else {
             let proto_str = req

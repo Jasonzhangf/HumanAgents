@@ -341,8 +341,12 @@ assert.equal(resolveOverviewViewRoute({ state: { viewMode: 'task', selectedTaskI
 assert.equal(SSE_WINDOW_EVENT_TABLE['providers.updated'], 'ha:providers-updated');
 assert.equal(SSE_WINDOW_EVENT_TABLE['daemon.update_ready'], 'ha:daemon-update-ready');
 
-assert.equal(Object.keys(PROVIDER_KIND_TABLE).length, 3);
+assert.equal(Object.keys(PROVIDER_KIND_TABLE).length, 4);
 assert.equal(PROVIDER_ROLE_SLOT_TABLE.length, 8);
+const piDraft = makeEmptyProviderDraft('pi');
+assert.equal(piDraft.kind, 'pi');
+assert.equal(piDraft.promptMode, 'humanagent');
+assert.equal(piDraft.effort, 'medium');
 assert.equal(
   makeEmptyProviderDraft('codex-oauth').firstResponseTimeoutMs,
   undefined,

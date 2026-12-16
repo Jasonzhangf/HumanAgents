@@ -422,6 +422,10 @@ impl KernelRuntime {
                         &self.config.data_root,
                         agy_backend::AgySessionScope::Agent(&holder),
                     );
+                    pi_backend::clear_pi_session(
+                        &self.config.data_root,
+                        pi_backend::PiSessionScope::Agent(&holder),
+                    );
                 }
             }
         }

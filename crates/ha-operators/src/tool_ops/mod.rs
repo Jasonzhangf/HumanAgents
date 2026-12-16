@@ -14,7 +14,8 @@ use crate::subjects::s5_tool_sandbox::{
     ToolSandboxRequest,
 };
 pub use fs_sandbox::{
-    build_line_diff, detect_bulk_delete_shell_command, discover_linked_git_worktree_roots,
+    build_line_diff, detect_bulk_delete_shell_command,
+    detect_bulk_delete_shell_command_for_sandbox, discover_linked_git_worktree_roots,
     extract_outside_workspace_path, writable_roots, ShellGuardRejection,
 };
 use ha_types::{FileChangeRecord, SandboxConfig, ToolCall, ToolResult};

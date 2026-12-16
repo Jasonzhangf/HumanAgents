@@ -1,0 +1,1189 @@
+use super::cli_args::{
+    build_pi_checkpoint_rpc_args, extract_pi_message_text, normalize_pi_usage, PiTurnOutput,
+};
+use super::controller_ext::{
+    build_pi_kernel_tool_descriptors, ensure_pi_step_controller_extension,
+};
+use super::{
+    extract_pi_tool_result_preview, stop_failure_error, unregistered_changes_note,
+    unsettled_difference_error, PiRequest, CANCELLED_REASON,
+};
+use crate::turn_loop::context::{RotationResult, StepBudgetPlan, TurnLayout};
+use crate::KernelRuntime;
+use ha_operators::tool_ops::{
+    detect_bulk_delete_shell_command_for_sandbox, detect_dangerous_file_write_with_workspace,
+    detect_dangerous_shell_command_with_config, is_readonly_safe_shell_command, writable_roots,
+    WorkspaceSnapshot,
+};
+use ha_types::{
+    ConsoleAgentRole, FileChangeRecord, KernelError, MessageRole, ModelEndpointConfig,
+    ModelMessage, ModelRequest, SandboxConfig, SandboxMode, TaskSnapshot, ToolCall, ToolDefinition,
+};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::Command;
+use tokio::sync::{watch, Mutex};
+
+struct TempPromptFileGuard(Option<PathBuf>);
+
+impl Drop for TempPromptFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StepEntryAnchor {
+    message_entry_id: String,
+    tool_result_entry_ids: Vec<String>,
+}
+
+struct RpcControllerState {
+    task_id: String,
+    holder: String,
+    cwd: PathBuf,
+    readonly: bool,
+    role: ConsoleAgentRole,
+    endpoint: ModelEndpointConfig,
+    provider_id: String,
+    effective_model: String,
+    effective_sandbox: SandboxConfig,
+    before_snapshot: WorkspaceSnapshot,
+    tools: Vec<ToolDefinition>,
+    messages: Vec<ModelMessage>,
+    layout: TurnLayout,
+    step_anchors: Vec<StepEntryAnchor>,
+    folded_entry_ids: HashSet<String>,
+    wire_to_kernel_tool: BTreeMap<String, String>,
+    terminal_outcome_committed: bool,
+    controller_abort_reason: Option<String>,
+    last_context_tokens: u64,
+    last_assistant_text: String,
+    turn_file_changes: Vec<FileChangeRecord>,
+    last_step_started: std::time::Instant,
+    step_count: usize,
+}
+
+fn canonicalize_or_normalize_local(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let mut norm = PathBuf::new();
+        for comp in path.components() {
+            match comp {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    norm.pop();
+                }
+                other => norm.push(other.as_os_str()),
+            }
+        }
+        norm
+    })
+}
+
+fn evaluate_pi_tool_guard(
+    state: &RpcControllerState,
+    tool_name: &str,
+    input: &Value,
+) -> Result<(), (String, bool)> {
+    match tool_name {
+        "bash" | "powershell" => {
+            let cmd = input.get("command").and_then(Value::as_str).unwrap_or("");
+            if state.readonly && !is_readonly_safe_shell_command(cmd) {
+                return Err((
+                    "只读角色禁止执行写操作或非只读 Shell 命令".to_string(),
+                    false,
+                ));
+            }
+            if let Some(reason) = detect_bulk_delete_shell_command_for_sandbox(
+                cmd,
+                Some(state.cwd.as_path()),
+                Some(&state.effective_sandbox),
+            ) {
+                return Err((reason, false));
+            }
+            if let Some(reason) =
+                detect_dangerous_shell_command_with_config(cmd, &state.effective_sandbox.safety_guard)
+            {
+                return Err((reason, false));
+            }
+            Ok(())
+        }
+        "write" | "edit" => {
+            if state.readonly {
+                return Err(("只读角色禁止写入或编辑文件".to_string(), false));
+            }
+            let raw_path = input.get("path").and_then(Value::as_str).unwrap_or("").trim();
+            if raw_path.is_empty() {
+                return Err(("缺少目标文件路径".to_string(), false));
+            }
+            let target = if Path::new(raw_path).is_absolute() {
+                PathBuf::from(raw_path)
+            } else {
+                state.cwd.join(raw_path)
+            };
+            if let Some(reason) = detect_dangerous_file_write_with_workspace(
+                &target,
+                &state.cwd,
+                &state.effective_sandbox.safety_guard,
+            ) {
+                return Err((reason, false));
+            }
+            let norm_target = canonicalize_or_normalize_local(&target);
+            for protected in &state.effective_sandbox.readonly_protected_dirs {
+                let p = if Path::new(protected).is_absolute() {
+                    PathBuf::from(protected)
+                } else {
+                    state.cwd.join(protected)
+                };
+                if norm_target.starts_with(canonicalize_or_normalize_local(&p)) {
+                    return Err((
+                        format!("目标路径位于只读保护目录：{protected}"),
+                        false,
+                    ));
+                }
+            }
+            if !state.effective_sandbox.restricted_write_dirs.is_empty() {
+                let in_scope = state
+                    .effective_sandbox
+                    .restricted_write_dirs
+                    .iter()
+                    .any(|raw| {
+                        let p = if Path::new(raw).is_absolute() {
+                            PathBuf::from(raw)
+                        } else {
+                            state.cwd.join(raw)
+                        };
+                        norm_target.starts_with(canonicalize_or_normalize_local(&p))
+                    });
+                if !in_scope {
+                    return Err((
+                        format!("目标路径超出 writeScope 限制：{raw_path}"),
+                        false,
+                    ));
+                }
+            } else if state.effective_sandbox.mode != SandboxMode::Unrestricted {
+                let roots = writable_roots(&state.cwd, &state.effective_sandbox);
+                if !roots.is_empty() && !roots.iter().any(|r| norm_target.starts_with(r)) {
+                    return Err((
+                        format!("目标路径超出允许可写目录：{raw_path}"),
+                        false,
+                    ));
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn pi_message_to_model_messages(
+    msg: &Value,
+    tool_results: &[Value],
+) -> (ModelMessage, Vec<ModelMessage>, Vec<ToolCall>, String) {
+    let text = extract_pi_message_text(msg);
+    let mut tool_calls = Vec::new();
+    if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+        for block in arr {
+            if block.get("type").and_then(Value::as_str) == Some("toolCall") {
+                let call_id = block
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let name = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_string();
+                let arguments = block
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default();
+                tool_calls.push(ToolCall {
+                    call_id,
+                    name,
+                    arguments,
+                });
+            }
+        }
+    }
+    let assistant_msg = ModelMessage {
+        role: MessageRole::Assistant,
+        content: text.clone(),
+        images: Vec::new(),
+        tool_calls: tool_calls.clone(),
+        tool_call_id: None,
+    };
+    let mut result_msgs = Vec::with_capacity(tool_results.len());
+    for tr in tool_results {
+        let call_id = tr
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let content = extract_pi_tool_result_preview(Some(tr));
+        result_msgs.push(ModelMessage {
+            role: MessageRole::Tool,
+            content,
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: call_id,
+        });
+    }
+    (assistant_msg, result_msgs, tool_calls, text)
+}
+
+async fn write_http_json_response(
+    stream: &mut TcpStream,
+    status_line: &str,
+    body: &Value,
+) -> std::io::Result<()> {
+    let payload = body.to_string();
+    let header = format!(
+        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(payload.as_bytes()).await?;
+    stream.flush().await
+}
+
+async fn read_http_post_json(
+    stream: &mut TcpStream,
+) -> Result<(String, Option<String>, Value), String> {
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    let n = reader
+        .read_line(&mut request_line)
+        .await
+        .map_err(|e| format!("读取控制请求行失败：{e}"))?;
+    if n == 0 {
+        return Err("空 HTTP 控制连接".into());
+    }
+    let mut parts = request_line.split_whitespace();
+    let _method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("/").to_string();
+
+    let mut content_length: usize = 0;
+    let mut token: Option<String> = None;
+    loop {
+        let mut line = String::new();
+        let read = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|e| format!("读取控制请求头失败：{e}"))?;
+        if read == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse::<usize>().unwrap_or(0);
+            } else if k.trim().eq_ignore_ascii_case("x-ha-ctrl-token") {
+                token = Some(v.trim().to_string());
+            }
+        }
+    }
+    let mut buf = vec![0u8; content_length];
+    if content_length > 0 {
+        reader
+            .read_exact(&mut buf)
+            .await
+            .map_err(|e| format!("读取控制请求体失败：{e}"))?;
+    }
+    let body = if buf.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&buf).map_err(|e| format!("控制请求体 JSON 解析失败：{e}"))?
+    };
+    Ok((path, token, body))
+}
+
+impl KernelRuntime {
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_pi_ctrl_http(
+        self: Arc<Self>,
+        mut stream: TcpStream,
+        expected_token: String,
+        state: Arc<Mutex<RpcControllerState>>,
+        abort_rx: watch::Receiver<bool>,
+    ) {
+        let (path, token, body) = match read_http_post_json(&mut stream).await {
+            Ok(req) => req,
+            Err(err) => {
+                let _ = write_http_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": err }),
+                )
+                .await;
+                return;
+            }
+        };
+        if token.as_deref() != Some(expected_token.as_str()) {
+            let _ = write_http_json_response(
+                &mut stream,
+                "403 Forbidden",
+                &json!({ "error": "invalid controller token" }),
+            )
+            .await;
+            return;
+        }
+
+        let reply = match path.as_str() {
+            "/tool-guard" => {
+                let tool_name = body.get("toolName").and_then(Value::as_str).unwrap_or("");
+                let input = body.get("input").unwrap_or(&Value::Null);
+                let st = state.lock().await;
+                match evaluate_pi_tool_guard(&st, tool_name, input) {
+                    Ok(()) => json!({ "allow": true }),
+                    Err((reason, terminate)) => json!({
+                        "allow": false,
+                        "reason": reason,
+                        "terminate": terminate,
+                    }),
+                }
+            }
+            "/kernel-tool" => {
+                let call_id = body
+                    .get("callId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("pi-kcall")
+                    .to_string();
+                let wire_name = body
+                    .get("wireName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let requested_kernel_name = body
+                    .get("kernelName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let arguments = body
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default();
+
+                let (task_id, holder, kernel_name, changes) = {
+                    let st = state.lock().await;
+                    let resolved_name = st
+                        .wire_to_kernel_tool
+                        .get(&wire_name)
+                        .cloned()
+                        .unwrap_or(requested_kernel_name);
+                    let changes = if resolved_name == "turn.end" {
+                        ha_operators::tool_ops::snapshot_workspace(
+                            &st.cwd,
+                            &st.effective_sandbox,
+                        )
+                        .and_then(|after| {
+                            ha_operators::tool_ops::diff_snapshots(&st.before_snapshot, &after)
+                        })
+                        .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    (st.task_id.clone(), st.holder.clone(), resolved_name, changes)
+                };
+
+                let Some(latest_snap) = self.store.rebuild_task_snapshot(&task_id) else {
+                    let _ = write_http_json_response(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "ok": false, "output": format!("找不到任务快照：{task_id}"), "shouldStop": false }),
+                    )
+                    .await;
+                    return;
+                };
+                let call = ToolCall {
+                    call_id,
+                    name: kernel_name.clone(),
+                    arguments,
+                };
+                match self
+                    .handle_kernel_tool(&task_id, &latest_snap, &holder, &call, &changes)
+                    .await
+                {
+                    Some(res) => {
+                        let is_terminal_tool = res.ok
+                            && matches!(
+                                kernel_name.as_str(),
+                                "turn.end" | "ask.user" | "permission.request"
+                            );
+                        if is_terminal_tool {
+                            let mut st = state.lock().await;
+                            st.terminal_outcome_committed = true;
+                            if !changes.is_empty() {
+                                st.turn_file_changes = changes;
+                            }
+                        }
+                        json!({
+                            "ok": res.ok,
+                            "output": res.output,
+                            "shouldStop": is_terminal_tool,
+                        })
+                    }
+                    None => json!({
+                        "ok": false,
+                        "output": format!("未知内核工具：{kernel_name}"),
+                        "shouldStop": false,
+                    }),
+                }
+            }
+            "/step-end" => self.handle_pi_step_end(&state, &abort_rx, &body).await,
+            _ => json!({ "error": format!("unknown controller route: {path}") }),
+        };
+
+        let _ = write_http_json_response(&mut stream, "200 OK", &reply).await;
+    }
+
+    async fn handle_pi_step_end(
+        self: &Arc<Self>,
+        state: &Arc<Mutex<RpcControllerState>>,
+        abort_rx: &watch::Receiver<bool>,
+        body: &Value,
+    ) -> Value {
+        let mut st = state.lock().await;
+        let task_id = st.task_id.clone();
+        let holder = st.holder.clone();
+        let message = body.get("message").cloned().unwrap_or(Value::Null);
+        let message_entry_id = body
+            .get("messageEntryId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let tool_results = body
+            .get("toolResults")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let tool_result_entry_ids: Vec<String> = body
+            .get("toolResultEntryIds")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let stop_requested = body
+            .get("stopRequestedByTool")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if let (Some(prov), Some(mid)) = (
+            message.get("provider").and_then(Value::as_str),
+            message.get("model").and_then(Value::as_str),
+        ) {
+            if !prov.is_empty() && !mid.is_empty() {
+                st.effective_model = format!("{prov}/{mid}");
+            }
+        }
+
+        let step_ms = st.last_step_started.elapsed().as_millis() as u64;
+        st.last_step_started = std::time::Instant::now();
+        st.step_count = st.step_count.saturating_add(1);
+
+        let stop_reason = message
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let step_usage = message.get("usage").and_then(normalize_pi_usage);
+        let model_timing = step_usage.map(|u| {
+            st.last_context_tokens = u.total_tokens;
+            let tps = (step_ms > 0 && u.output_tokens > 0).then(|| {
+                ((u.output_tokens as f64 / (step_ms as f64 / 1000.0)) * 10.0).round() / 10.0
+            });
+            json!({
+                "durationMs": step_ms,
+                "outputTokens": u.output_tokens,
+                "tokensPerSec": tps,
+                "cacheHitRate": u.cache_hit_rate,
+                "model": st.effective_model,
+            })
+        });
+
+        let (assistant_msg, result_msgs, _tool_calls, text) =
+            pi_message_to_model_messages(&message, &tool_results);
+        if !text.trim().is_empty() {
+            st.last_assistant_text = text.clone();
+            let mut entry = BTreeMap::new();
+            entry.insert("text".into(), Value::String(text));
+            if let Some(ref mt) = model_timing {
+                entry.insert("modelTiming".into(), mt.clone());
+            }
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&task_id), "model.text", entry);
+            self.broadcast_update("model.text", json!({ "taskId": task_id }));
+        }
+
+        if message.get("role").and_then(Value::as_str) == Some("assistant")
+            && !matches!(stop_reason, "error" | "aborted")
+        {
+            let Some(snap) = self.store.rebuild_task_snapshot(&task_id) else {
+                let reason = format!("找不到任务快照：{task_id}");
+                st.controller_abort_reason = Some(reason.clone());
+                return json!({ "abort": true, "reason": reason });
+            };
+            let (cat, work_role) = crate::stats::classify_task_agent_and_role(&holder, &snap);
+            let proj = ha_types::project_id_from_agent_key(&holder);
+            let stat_proj = if !proj.is_empty()
+                && !ha_types::is_global_project(proj)
+                && proj != "framework-monitor"
+            {
+                proj.to_string()
+            } else {
+                snap.project_id.clone().unwrap_or_else(|| proj.to_string())
+            };
+            let now_utc = chrono::Utc::now();
+            let (in_tok, out_tok, cached_tok, total_tok) = step_usage.map_or((0, 0, 0, 0), |u| {
+                (
+                    u.input_tokens,
+                    u.output_tokens,
+                    u.cached_input_tokens,
+                    u.total_tokens,
+                )
+            });
+            self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+                ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                ts_ms: now_utc.timestamp_millis(),
+                provider_id: st.provider_id.clone(),
+                key_id: "pi-cli-checkpoint".to_string(),
+                model: st.effective_model.clone(),
+                project_id: stat_proj,
+                agent_key: holder.clone(),
+                agent_category: cat.to_string(),
+                work_role: work_role.to_string(),
+                task_id: Some(task_id.clone()),
+                ok: true,
+                error_code: None,
+                input_tokens: in_tok,
+                output_tokens: out_tok,
+                cached_input_tokens: cached_tok,
+                total_tokens: total_tok,
+                latency_ms: step_ms,
+            });
+        }
+
+        if *abort_rx.borrow() {
+            st.controller_abort_reason = Some(CANCELLED_REASON.into());
+            return json!({ "abort": true, "reason": CANCELLED_REASON });
+        }
+        if stop_requested || st.terminal_outcome_committed {
+            return json!({ "abort": true, "entries": [], "continue": false });
+        }
+
+        let Some(latest_snap) = self.store.rebuild_task_snapshot(&task_id) else {
+            let reason = format!("找不到任务快照：{task_id}");
+            st.controller_abort_reason = Some(reason.clone());
+            return json!({ "abort": true, "reason": reason });
+        };
+        if Self::is_task_inference_paused_in_state(&self.read_state(), &latest_snap) {
+            let reason = "任务推理已被暂停".to_string();
+            st.controller_abort_reason = Some(reason.clone());
+            return json!({ "abort": true, "reason": reason });
+        }
+
+        st.messages.push(assistant_msg);
+        st.messages.extend(result_msgs);
+        if !message_entry_id.is_empty() {
+            st.step_anchors.push(StepEntryAnchor {
+                message_entry_id,
+                tool_result_entry_ids,
+            });
+        }
+
+        // Only run budget & checkpoint rotation when Pi is actually going to continue into
+        // another assistant turn (i.e. this step produced tool results).
+        if tool_results.is_empty() {
+            return json!({ "abort": false, "entries": [], "continue": false });
+        }
+
+        let mut req = ModelRequest {
+            endpoint: st.endpoint.clone(),
+            messages: st.messages.clone(),
+            tools: st.tools.clone(),
+            stream: true,
+            cache_key: None,
+            session_id: Some(task_id.clone()),
+        };
+        let keep = self.config.compact_keep_recent_steps;
+        let mut layout_clone = st.layout.clone();
+        let plan = match self.prepare_step_context_budget(
+            &task_id,
+            &latest_snap,
+            &mut layout_clone,
+            &mut req,
+            None,
+            keep,
+        ) {
+            Ok(plan) => {
+                st.layout = layout_clone;
+                plan
+            }
+            Err(err) => {
+                let reason = format!("{}: {}", err.code, err.message);
+                st.controller_abort_reason = Some(reason.clone());
+                return json!({
+                    "abort": true,
+                    "reason": reason,
+                });
+            }
+        };
+
+        match plan {
+            StepBudgetPlan::Normal { folded: false } => {
+                json!({ "abort": false, "entries": [], "continue": false })
+            }
+            StepBudgetPlan::Normal { folded: true } => {
+                st.messages = req.messages;
+                let keep_steps = keep.max(1);
+                let fold_end = st.step_anchors.len().saturating_sub(keep_steps);
+                let mut entries = Vec::new();
+                let anchors_to_fold: Vec<String> = st.step_anchors[..fold_end]
+                    .iter()
+                    .flat_map(|a| a.tool_result_entry_ids.iter().cloned())
+                    .collect();
+                for tid in anchors_to_fold {
+                    if st.folded_entry_ids.insert(tid.clone()) {
+                        entries.push(json!({
+                            "type": "context_edit",
+                            "targetId": tid,
+                            "replacement": {
+                                "content": [{ "type": "text", "text": "[HumanAgent 已折叠历史工具输出]" }]
+                            }
+                        }));
+                    }
+                }
+                json!({ "abort": false, "entries": entries, "continue": false })
+            }
+            StepBudgetPlan::RotateCheckpoint(mut rot) => {
+                let summary_req = ModelRequest {
+                    endpoint: st.endpoint.clone(),
+                    messages: req.messages,
+                    tools: Vec::new(),
+                    stream: true,
+                    cache_key: None,
+                    session_id: None,
+                };
+                let mut abort_rx_cloned = abort_rx.clone();
+                let summary_text = match self
+                    .invoke_pi_single_turn(&summary_req, Some(&mut abort_rx_cloned), &mut |_| {})
+                    .await
+                {
+                    Ok((text, _)) if !text.trim().is_empty() => text,
+                    Ok(_) => {
+                        let reason = "context.budget.empty_handoff: Pi Checkpoint 摘要返回空正文".to_string();
+                        st.controller_abort_reason = Some(reason.clone());
+                        return json!({
+                            "abort": true,
+                            "reason": reason,
+                        });
+                    }
+                    Err(err) => {
+                        let reason = format!("{}: {}", err.code, err.message);
+                        st.controller_abort_reason = Some(reason.clone());
+                        return json!({
+                            "abort": true,
+                            "reason": reason,
+                        });
+                    }
+                };
+
+                let mut published = None;
+                for _ in 0..4 {
+                    let changes_snapshot = st.turn_file_changes.clone();
+                    match self.commit_rotated_checkpoint_and_rebuild_context(
+                        &task_id,
+                        &latest_snap,
+                        &holder,
+                        st.role,
+                        &st.endpoint,
+                        &st.tools,
+                        &changes_snapshot,
+                        rot.clone(),
+                        &summary_text,
+                        None,
+                    ) {
+                        Ok(RotationResult::ExpandSummary(next_rot)) => {
+                            rot = next_rot;
+                        }
+                        Ok(RotationResult::Published(new_messages, new_layout)) => {
+                            published = Some((new_messages, new_layout, rot.retained_steps));
+                            break;
+                        }
+                        Err(err) => {
+                            let reason = format!("{}: {}", err.code, err.message);
+                            st.controller_abort_reason = Some(reason.clone());
+                            return json!({
+                                "abort": true,
+                                "reason": reason,
+                            });
+                        }
+                    }
+                }
+
+                let Some((new_messages, new_layout, retained_steps)) = published else {
+                    let reason = "context.budget: Checkpoint 摘要在最大缩尾次数内仍无法适配窗口".to_string();
+                    st.controller_abort_reason = Some(reason.clone());
+                    return json!({
+                        "abort": true,
+                        "reason": reason,
+                    });
+                };
+
+                let first_kept_entry_id = if retained_steps == 0 || st.step_anchors.is_empty() {
+                    st.step_anchors.clear();
+                    st.folded_entry_ids.clear();
+                    Value::Null
+                } else {
+                    let keep_idx = st.step_anchors.len().saturating_sub(retained_steps);
+                    let kept_id = st
+                        .step_anchors
+                        .get(keep_idx)
+                        .map(|a| json!(a.message_entry_id))
+                        .unwrap_or(Value::Null);
+                    st.step_anchors.drain(..keep_idx);
+                    kept_id
+                };
+                st.messages = new_messages;
+                st.layout = new_layout;
+
+                let compaction_entry = json!({
+                    "type": "compaction",
+                    "summary": format!("[HumanAgent Checkpoint]\n{summary_text}"),
+                    "firstKeptEntryId": first_kept_entry_id,
+                    "details": {
+                        "source": "humanagent",
+                        "reason": format!("{:?}", rot.reason),
+                    }
+                });
+                json!({
+                    "abort": false,
+                    "entries": [compaction_entry],
+                    "continue": false,
+                })
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_pi_checkpoint_rpc_turn(
+        self: &Arc<Self>,
+        bin: &Path,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        provider_id: &str,
+        endpoint: &ModelEndpointConfig,
+        effort: Option<&str>,
+        request: &PiRequest,
+        abort_rx: &mut watch::Receiver<bool>,
+    ) -> Result<(PiTurnOutput, u64), KernelError> {
+        let cwd = &request.cwd;
+        let role = ConsoleAgentRole::from_agent_key(holder);
+        let effective_sandbox = self
+            .resolve_effective_permission_view(
+                snap.agent_key.as_deref().or(Some(holder)),
+                snap.project_id.as_deref(),
+                Some(cwd),
+                snap.subagent_role,
+                snap.is_design_member(),
+                &snap.write_scope,
+                &snap.approved_extra_paths,
+            )
+            .effective_sandbox;
+        let before_snapshot =
+            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
+                .map_err(KernelError::Invalid)?;
+
+        let controller_ext_path = ensure_pi_step_controller_extension(&self.config.data_root)
+            .map_err(KernelError::Invalid)?;
+        let (kernel_tools_json, wire_mapping) =
+            build_pi_kernel_tool_descriptors(&request.tools).map_err(KernelError::Invalid)?;
+
+        let mut system_prompt_text = request.system_prompt.clone();
+        if !wire_mapping.is_empty() {
+            system_prompt_text.push_str("\n\n[Pi 内核工具映射表]\n在本运行环境中，HumanAgent 内核工具已注册为如下 `ha_*` 工具名（请直接调用对应 `ha_*` 工具，底层语义完全一致）：\n");
+            for (wire, kernel) in &wire_mapping {
+                system_prompt_text.push_str(&format!("- `{wire}` -> `{kernel}`\n"));
+            }
+        }
+
+        let sys_file_path = std::env::temp_dir()
+            .join(format!("ha-pi-sys-{}.md", uuid::Uuid::new_v4().simple()));
+        ha_types::atomic_write_str(&sys_file_path, &system_prompt_text).map_err(|e| {
+            KernelError::Invalid(format!("写入 Pi 系统提示词临时文件失败：{e}"))
+        })?;
+        let _sys_guard = TempPromptFileGuard(Some(sys_file_path.clone()));
+
+        if let Some(dir) = &request.session_dir {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| KernelError::Invalid(format!("创建 Pi 会话目录失败：{e}")))?;
+        }
+        let session_dir_str = request
+            .session_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string());
+        let args = build_pi_checkpoint_rpc_args(
+            &endpoint.model,
+            effort,
+            request.readonly,
+            &controller_ext_path.to_string_lossy(),
+            &sys_file_path.to_string_lossy(),
+            request.session_id.as_deref(),
+            session_dir_str.as_deref(),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| KernelError::Invalid(format!("绑定 Pi 控制回环端口失败：{e}")))?;
+        let ctrl_addr = listener
+            .local_addr()
+            .map_err(|e| KernelError::Invalid(format!("读取 Pi 控制端口失败：{e}")))?;
+        let ctrl_url = format!("http://{ctrl_addr}");
+        let ctrl_token = uuid::Uuid::new_v4().simple().to_string();
+
+        let wire_to_kernel_tool: BTreeMap<String, String> = wire_mapping.into_iter().collect();
+        let ctrl_state = Arc::new(Mutex::new(RpcControllerState {
+            task_id: task_id.to_string(),
+            holder: holder.to_string(),
+            cwd: cwd.clone(),
+            readonly: request.readonly,
+            role,
+            endpoint: endpoint.clone(),
+            provider_id: provider_id.to_string(),
+            effective_model: endpoint.model.clone(),
+            effective_sandbox: effective_sandbox.clone(),
+            before_snapshot: before_snapshot.clone(),
+            tools: request.tools.clone(),
+            messages: request.mirrored_messages.clone(),
+            layout: request.layout.clone(),
+            step_anchors: Vec::new(),
+            folded_entry_ids: HashSet::new(),
+            wire_to_kernel_tool,
+            terminal_outcome_committed: false,
+            controller_abort_reason: None,
+            last_context_tokens: 0,
+            last_assistant_text: String::new(),
+            turn_file_changes: Vec::new(),
+            last_step_started: std::time::Instant::now(),
+            step_count: 0,
+        }));
+
+        let (ctrl_stop_tx, mut ctrl_stop_rx) = watch::channel(false);
+        let rt_clone = Arc::clone(self);
+        let st_clone = Arc::clone(&ctrl_state);
+        let token_clone = ctrl_token.clone();
+        let abort_clone = abort_rx.clone();
+        let ctrl_task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = ctrl_stop_rx.changed() => {
+                        if *ctrl_stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                    accepted = listener.accept() => {
+                        match accepted {
+                            Ok((stream, _)) => {
+                                let rt = Arc::clone(&rt_clone);
+                                let st = Arc::clone(&st_clone);
+                                let tok = token_clone.clone();
+                                let ab = abort_clone.clone();
+                                tokio::spawn(async move {
+                                    rt.handle_pi_ctrl_http(stream, tok, st, ab).await;
+                                });
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(cwd)
+            .args(&args)
+            .env("HA_PI_CTRL_URL", &ctrl_url)
+            .env("HA_PI_CTRL_TOKEN", &ctrl_token)
+            .env("HA_PI_KERNEL_TOOLS_JSON", &kernel_tools_json)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| KernelError::Invalid(format!("启动 Pi RPC 进程失败：{e}")))?;
+        let mut child_stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| KernelError::Invalid("Pi RPC stdin pipe 不可用".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| KernelError::Invalid("Pi RPC stdout pipe 不可用".into()))?;
+        let stderr = child.stderr.take();
+        let stderr_handle = tokio::spawn(async move {
+            let mut buf = String::new();
+            if let Some(mut err_pipe) = stderr {
+                let _ = err_pipe.read_to_string(&mut buf).await;
+            }
+            buf
+        });
+
+        let init_cmds = [
+            json!({ "id": "ha-init-1", "type": "set_auto_compaction", "enabled": false }),
+            json!({ "id": "ha-init-2", "type": "set_auto_retry", "enabled": false }),
+            json!({ "id": "ha-prompt-1", "type": "prompt", "message": request.user_prompt }),
+        ];
+        for c in &init_cmds {
+            let line = format!("{}\n", c);
+            if let Err(e) = child_stdin.write_all(line.as_bytes()).await {
+                let _ = ctrl_stop_tx.send(true);
+                let _ = child.kill().await;
+                return Err(KernelError::Invalid(format!("写入 Pi RPC 初始化指令失败：{e}")));
+            }
+        }
+        let _ = child_stdin.flush().await;
+
+        let mut reader = BufReader::new(stdout).lines();
+        let mut session_id = request.session_id.clone();
+        let mut streamed_text = String::new();
+        let mut result_error: Option<String> = None;
+        let mut saw_settled = false;
+        let mut abort_sent = false;
+
+        loop {
+            tokio::select! {
+                _ = abort_rx.changed(), if !abort_sent => {
+                    if *abort_rx.borrow() {
+                        abort_sent = true;
+                        result_error = Some(CANCELLED_REASON.into());
+                        let abort_cmd = "{\"id\":\"ha-abort\",\"type\":\"abort\"}\n";
+                        let _ = child_stdin.write_all(abort_cmd.as_bytes()).await;
+                        let _ = child_stdin.flush().await;
+                    }
+                }
+                next_line = reader.next_line() => {
+                    match next_line {
+                        Ok(Some(line)) => {
+                            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                                continue;
+                            };
+                            match v.get("type").and_then(Value::as_str) {
+                                Some("response") => {
+                                    let cmd_name = v.get("command").and_then(Value::as_str).unwrap_or("");
+                                    let ok = v.get("success").and_then(Value::as_bool).unwrap_or(true);
+                                    if !ok && matches!(cmd_name, "prompt" | "set_auto_compaction" | "set_auto_retry") {
+                                        let err_msg = v.get("error").and_then(Value::as_str).unwrap_or("Pi RPC command failed");
+                                        result_error = Some(format!("Pi RPC `{cmd_name}` 失败：{err_msg}"));
+                                        break;
+                                    }
+                                    if cmd_name == "get_state" {
+                                        if let Some(id) = v.get("data").and_then(|d| d.get("sessionId")).and_then(Value::as_str) {
+                                            if !id.trim().is_empty() {
+                                                session_id = Some(id.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                                Some("message_update") => {
+                                    if let Some(ame) = v.get("assistantMessageEvent") {
+                                        if ame.get("type").and_then(Value::as_str) == Some("text_delta") {
+                                            if let Some(delta) = ame.get("delta").and_then(Value::as_str) {
+                                                streamed_text.push_str(delta);
+                                            }
+                                        }
+                                    }
+                                }
+                                Some("tool_execution_start") => {
+                                    let call_id = v.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let tool_name = v.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
+                                    let args_val = v.get("args").cloned().unwrap_or(Value::Object(Default::default()));
+                                    let mut cm = BTreeMap::new();
+                                    cm.insert("callId".into(), Value::String(call_id));
+                                    cm.insert("name".into(), Value::String(tool_name.clone()));
+                                    cm.insert("arguments".into(), args_val);
+                                    cm.insert("backend".into(), Value::String("pi-rpc".into()));
+                                    let _ = self.store.append(&self.store.journal_path(task_id), "tool.call", cm);
+                                    self.broadcast_update("tool.started", json!({ "taskId": task_id, "name": tool_name }));
+                                }
+                                Some("tool_execution_end") => {
+                                    let call_id = v.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
+                                    let tool_name = v.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_string();
+                                    let ok = !v.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                                    let duration_ms = v.get("durationMs").and_then(Value::as_u64).unwrap_or(0);
+                                    let output_preview = extract_pi_tool_result_preview(v.get("result"));
+                                    let mut rm = BTreeMap::new();
+                                    rm.insert("callId".into(), Value::String(call_id));
+                                    rm.insert("name".into(), Value::String(tool_name.clone()));
+                                    rm.insert("ok".into(), Value::Bool(ok));
+                                    rm.insert("durationMs".into(), Value::from(duration_ms));
+                                    rm.insert("output".into(), Value::String(output_preview));
+                                    rm.insert("backend".into(), Value::String("pi-rpc".into()));
+                                    let _ = self.store.append(&self.store.journal_path(task_id), "tool.result", rm);
+                                    self.broadcast_update("tool.completed", json!({ "taskId": task_id, "name": tool_name }));
+                                }
+                                Some("message_end") => {
+                                    if let Some(msg) = v.get("message") {
+                                        if msg.get("role").and_then(Value::as_str) == Some("assistant") {
+                                            let stop = msg.get("stopReason").and_then(Value::as_str).unwrap_or("");
+                                            if stop == "error" {
+                                                result_error = msg
+                                                    .get("errorMessage")
+                                                    .and_then(Value::as_str)
+                                                    .map(ToString::to_string)
+                                                    .or_else(|| Some("Pi RPC 模型返回 error 状态".into()));
+                                            } else if stop == "aborted" {
+                                                let committed = ctrl_state.lock().await.terminal_outcome_committed;
+                                                if !committed && result_error.is_none() {
+                                                    result_error = Some(CANCELLED_REASON.into());
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Some("agent_settled") => {
+                                    saw_settled = true;
+                                    let aborted = v.get("aborted").and_then(Value::as_bool).unwrap_or(false);
+                                    let committed = ctrl_state.lock().await.terminal_outcome_committed;
+                                    if aborted && !committed && result_error.is_none() {
+                                        result_error = Some(CANCELLED_REASON.into());
+                                    }
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            result_error = Some(format!("读取 Pi RPC 输出流失败：{e}"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Orderly shutdown via stdin EOF; kill if Pi doesn't exit within 5s.
+        drop(child_stdin);
+        let status = match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await
+        {
+            Ok(Ok(st)) => st,
+            Ok(Err(e)) => {
+                let _ = ctrl_stop_tx.send(true);
+                ctrl_task.abort();
+                let observed = ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
+                    .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after));
+                return Err(unsettled_difference_error(
+                    &format!("等待 Pi RPC 退出失败：{e}"),
+                    &unregistered_changes_note(&observed),
+                ));
+            }
+            Err(_) => {
+                if let Err(e) = child.kill().await {
+                    let _ = ctrl_stop_tx.send(true);
+                    ctrl_task.abort();
+                    return Err(stop_failure_error(
+                        result_error.as_deref().unwrap_or("Pi RPC 超时未退出"),
+                        &e,
+                    ));
+                }
+                child
+                    .wait()
+                    .await
+                    .map_err(|e| stop_failure_error("Pi RPC kill 后等待失败", &e))?
+            }
+        };
+        let _ = ctrl_stop_tx.send(true);
+        let _ = ctrl_task.await;
+
+        let stderr_text = stderr_handle.await.unwrap_or_default();
+        let st_guard = ctrl_state.lock().await;
+        let terminal_outcome_committed = st_guard.terminal_outcome_committed;
+        let controller_abort_reason = st_guard.controller_abort_reason.clone();
+        let effective_model = st_guard.effective_model.clone();
+        let last_context_tokens = st_guard.last_context_tokens;
+        let last_assistant_text = st_guard.last_assistant_text.clone();
+        drop(st_guard);
+
+        let result_error = if terminal_outcome_committed {
+            None
+        } else {
+            controller_abort_reason.or(result_error)
+        };
+
+        let observe = || {
+            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
+                .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after))
+        };
+        let process_error = result_error.or_else(|| {
+            (!status.success() && !terminal_outcome_committed).then(|| {
+                format!(
+                    "Pi RPC 进程异常退出（{}）{}",
+                    status,
+                    stderr_text.trim()
+                )
+            })
+        });
+        let observed = observe();
+        let changes = match (process_error, observed) {
+            (Some(reason), observed) => {
+                return Err(unsettled_difference_error(
+                    &reason,
+                    &unregistered_changes_note(&observed),
+                ))
+            }
+            (None, Err(e)) => {
+                return Err(unsettled_difference_error(
+                    "Pi RPC 轮次已完成，但差异采集失败",
+                    &format!("observation failed: {e}"),
+                ))
+            }
+            (None, Ok(changes)) => changes,
+        };
+        let unregistered = format!("{} changed path(s) left unregistered", changes.len());
+        if !saw_settled && !terminal_outcome_committed {
+            return Err(unsettled_difference_error(
+                "Pi RPC 输出流缺少 agent_settled 结束事件",
+                &unregistered,
+            ));
+        }
+
+        let response_text = if !last_assistant_text.trim().is_empty() {
+            last_assistant_text
+        } else if !streamed_text.trim().is_empty() {
+            streamed_text
+        } else if terminal_outcome_committed {
+            "任务已通过内核工具完成交付。".to_string()
+        } else {
+            return Err(unsettled_difference_error(
+                "Pi RPC 未返回有效正文结果",
+                &unregistered,
+            ));
+        };
+
+        Ok((
+            PiTurnOutput {
+                response_text,
+                session_id,
+                effective_model,
+                file_changes: changes,
+                terminal_outcome_committed,
+            },
+            last_context_tokens,
+        ))
+    }
+}

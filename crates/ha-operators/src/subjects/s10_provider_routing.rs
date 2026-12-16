@@ -116,6 +116,10 @@ const PROVIDER_TRANSPORT_TABLE: &[ProviderTransportRow] = &[
         mode: ProviderTransportMode::AgyCli,
     },
     ProviderTransportRow {
+        kind: "pi",
+        mode: ProviderTransportMode::PiCli,
+    },
+    ProviderTransportRow {
         kind: "http",
         mode: ProviderTransportMode::HttpEndpoint,
     },
@@ -395,7 +399,9 @@ fn build_admitted_for_pool_spec(
         };
         let wire_protocol = match transport_mode {
             ProviderTransportMode::CodexOauth => ProviderProtocol::CodexResponses,
-            ProviderTransportMode::AgyCli => ProviderProtocol::Responses,
+            ProviderTransportMode::AgyCli | ProviderTransportMode::PiCli => {
+                ProviderProtocol::Responses
+            }
             ProviderTransportMode::HttpEndpoint => resolve_wire_protocol(
                 spec.protocol.as_deref(),
                 validated.default_endpoint.protocol,
@@ -490,6 +496,38 @@ fn build_admitted_for_pool_spec(
                 wire_protocol: ProviderProtocol::Responses,
                 selected_model: Some(model),
                 effective_effort: agy_eff.map(ToString::to_string),
+                resolved_base_url: Some(base_url),
+                requires_oauth_token: false,
+                auth_and_probe_routable: routable,
+                static_config_lookup_id: None,
+                fallback_kind_for_default: None,
+                health_warning: None,
+            })
+        }
+        ProviderTransportMode::PiCli => {
+            let model = primary_model.ok_or_else(|| {
+                format!(
+                    "Pi provider '{}' 未配置模型，请先拉取 `pi --list-models` 并选择模型",
+                    spec.id
+                )
+            })?;
+            let pm = clean_opt(spec.prompt_mode.as_deref()).unwrap_or_else(|| "humanagent".into());
+            let pi_eff = effective_effort
+                .as_deref()
+                .and_then(crate::pi_cli_op::map_pi_thinking_effort);
+            let base_url = match pi_eff {
+                Some(eff) => format!("pi://{pm}?effort={eff}"),
+                None => format!("pi://{pm}"),
+            };
+            Ok(AdmittedProviderSelect {
+                mode: validated.mode,
+                role_key: validated.role_key.clone(),
+                source: ProviderSelectionSource::PoolEntry,
+                selected_provider_id: spec.id.clone(),
+                transport_mode,
+                wire_protocol: ProviderProtocol::Responses,
+                selected_model: Some(model),
+                effective_effort: pi_eff.map(ToString::to_string),
                 resolved_base_url: Some(base_url),
                 requires_oauth_token: false,
                 auth_and_probe_routable: routable,
@@ -1320,6 +1358,10 @@ pub enum SingleTurnTransportRoute {
         prompt_mode: String,
         effort: Option<String>,
     },
+    PiCli {
+        prompt_mode: String,
+        effort: Option<String>,
+    },
     HttpCodec,
     RejectInvalidEndpoint {
         reason: String,
@@ -1329,6 +1371,7 @@ pub enum SingleTurnTransportRoute {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SingleTurnTransportKind {
     AgyCli,
+    PiCli,
     HttpCodec,
     RejectInvalidEndpoint,
 }
@@ -1336,6 +1379,7 @@ pub enum SingleTurnTransportKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SingleTurnTransportRule {
     pub is_agy_marker: bool,
+    pub is_pi_marker: bool,
     pub has_http_scheme: Option<bool>,
     pub kind: SingleTurnTransportKind,
 }
@@ -1344,33 +1388,46 @@ pub struct SingleTurnTransportRule {
 pub const SINGLE_TURN_TRANSPORT_TABLE: &[SingleTurnTransportRule] = &[
     SingleTurnTransportRule {
         is_agy_marker: true,
+        is_pi_marker: false,
         has_http_scheme: None,
         kind: SingleTurnTransportKind::AgyCli,
     },
     SingleTurnTransportRule {
         is_agy_marker: false,
+        is_pi_marker: true,
+        has_http_scheme: None,
+        kind: SingleTurnTransportKind::PiCli,
+    },
+    SingleTurnTransportRule {
+        is_agy_marker: false,
+        is_pi_marker: false,
         has_http_scheme: Some(true),
         kind: SingleTurnTransportKind::HttpCodec,
     },
     SingleTurnTransportRule {
         is_agy_marker: false,
+        is_pi_marker: false,
         has_http_scheme: Some(false),
         kind: SingleTurnTransportKind::RejectInvalidEndpoint,
     },
 ];
 
-/// Table-driven single-turn transport lookup (`agy://` vs HTTP codec vs invalid scheme; borrows `&str` without cloning `base_url`).
+/// Table-driven single-turn transport lookup (`agy://` vs `pi://` vs HTTP codec vs invalid scheme; borrows `&str` without cloning `base_url`).
 pub fn resolve_single_turn_transport_with_table(
     table: &[SingleTurnTransportRule],
     raw_base_url: &str,
 ) -> Result<SingleTurnTransportRoute, String> {
     let trimmed = raw_base_url.trim();
     let agy_marker = crate::stream_fold_op::parse_agy_endpoint_marker(trimmed);
+    let pi_marker = crate::pi_cli_op::parse_pi_endpoint_marker(trimmed);
     let has_http_scheme = trimmed.starts_with("http://") || trimmed.starts_with("https://");
     let is_agy_marker = agy_marker.is_some();
+    let is_pi_marker = pi_marker.is_some();
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let rule = appsdk_table_engine::find_rule(table, |r| {
-        r.is_agy_marker == is_agy_marker && m(r.has_http_scheme, has_http_scheme)
+        r.is_agy_marker == is_agy_marker
+            && r.is_pi_marker == is_pi_marker
+            && m(r.has_http_scheme, has_http_scheme)
     })
     .map_err(|code| format!("SINGLE_TURN_TRANSPORT_TABLE conflict: {code}"))?
     .ok_or_else(|| "SINGLE_TURN_TRANSPORT_TABLE missing rule".to_string())?;
@@ -1379,6 +1436,13 @@ pub fn resolve_single_turn_transport_with_table(
         SingleTurnTransportKind::AgyCli => {
             let (prompt_mode, effort) = agy_marker.expect("is_agy_marker guarantees Some");
             SingleTurnTransportRoute::AgyCli {
+                prompt_mode,
+                effort,
+            }
+        }
+        SingleTurnTransportKind::PiCli => {
+            let (prompt_mode, effort) = pi_marker.expect("is_pi_marker guarantees Some");
+            SingleTurnTransportRoute::PiCli {
                 prompt_mode,
                 effort,
             }
@@ -2000,6 +2064,13 @@ mod tests {
             SingleTurnTransportRoute::AgyCli {
                 prompt_mode: "native".to_string(),
                 effort: Some("medium".to_string()),
+            }
+        );
+        assert_eq!(
+            resolve_single_turn_transport("pi://humanagent?effort=high").unwrap(),
+            SingleTurnTransportRoute::PiCli {
+                prompt_mode: "humanagent".to_string(),
+                effort: Some("high".to_string()),
             }
         );
         assert_eq!(

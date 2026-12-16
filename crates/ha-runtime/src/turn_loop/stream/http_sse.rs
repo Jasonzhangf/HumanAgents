@@ -68,6 +68,7 @@ impl KernelRuntime {
 
         let mut codec = ha_operators::ModelCodecSession::default();
         let mut agy_request = None;
+        let mut pi_request = None;
         let result: Result<(), String> = async {
             loop {
                 let mut next = committed;
@@ -81,6 +82,8 @@ impl KernelRuntime {
                     StreamStepStage::Entry {
                         is_agy_backend: crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url).is_some(),
                         agy_prepared: agy_request.is_some(),
+                        is_pi_backend: crate::pi_backend::parse_pi_endpoint_marker(&endpoint.base_url).is_some(),
+                        pi_prepared: pi_request.is_some(),
                     },
                     *abort_rx.borrow(),
                 )?;
@@ -114,6 +117,54 @@ impl KernelRuntime {
                                 task_id, snap, holder, &endpoint, &resolved_provider_id,
                                 &mut turn_file_changes, agy_request.as_ref().expect("admitted AGY request"),
                                 agy_prompt_mode, agy_effort, abort_rx,
+                            ).await {
+                                ControlFlow::Break(()) => {
+                                    self.confirm_turn_resume(task_id, layout)?;
+                                    self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
+                                        .map_err(|err| err.to_string())?;
+                                    turn.transition(TurnOp::Finish)?;
+                                    self.clear_task_error_backoff(task_id);
+                                    ControlFlow::Break(())
+                                }
+                                ControlFlow::Continue(err) => {
+                                    let call_latency_ms = started.elapsed().as_millis() as u64;
+                                    self.handle_stream_step_model_error(
+                                        task_id, snap, holder, abort_rx, tools, &messages,
+                                        &mut endpoint, &mut resolved_provider_id, &mut resolved_key_id,
+                                        turn, &mut tried_providers, &turn_file_changes,
+                                        &stat_project_id, stat_agent_cat, stat_work_role,
+                                        call_latency_ms, err,
+                                    ).await?
+                                }
+                            }
+                        } else {
+                            ControlFlow::Break(())
+                        }
+                    }
+                    StreamStepRoute::PiBranch { needs_prepare } => {
+                        let (pi_prompt_mode, pi_effort) =
+                            crate::pi_backend::parse_pi_endpoint_marker(&endpoint.base_url)
+                                .expect("PiBranch route requires valid Pi endpoint marker");
+                        if needs_prepare {
+                            turn.transition(TurnOp::CompactContext)?;
+                            match self.prepare_pi_context(
+                                task_id, snap, holder, &resolved_provider_id, &endpoint,
+                                &pi_prompt_mode, role, tools, layout, &mut messages, prompt.as_ref(),
+                            ) {
+                                Ok(input) => pi_request = Some(input),
+                                Err(reason) => {
+                                    turn.transition(TurnOp::Fail)?;
+                                    self.fail_context_preparation(task_id, &reason, &turn_file_changes);
+                                }
+                            }
+                        }
+                        if pi_request.is_some() && turn.phase != ha_operators::fsm::TurnLoopState::Failed {
+                            turn.transition(TurnOp::CallModel)?;
+                            let started = std::time::Instant::now();
+                            match self.run_pi_stream_branch(
+                                task_id, snap, holder, &endpoint, &resolved_provider_id,
+                                &mut turn_file_changes, pi_request.as_ref().expect("admitted Pi request"),
+                                pi_prompt_mode, pi_effort, abort_rx,
                             ).await {
                                 ControlFlow::Break(()) => {
                                     self.confirm_turn_resume(task_id, layout)?;
@@ -276,6 +327,7 @@ impl KernelRuntime {
                     }
                     if reset_agy_request {
                         agy_request = None;
+                        pi_request = None;
                     }
                 }
                 committed = next;

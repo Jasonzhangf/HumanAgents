@@ -134,7 +134,7 @@ export function syncProviderSelector(rtStatusRes = null) {
     `<option value="">${esc(roleDefaultLabel)}</option>`,
     ...providers.map((p) => {
       const kindSpec = getProviderKindSpec(p.kind);
-      const kindPrefix = kindSpec.kind === 'codex-oauth' ? '[Codex] ' : (kindSpec.kind === 'agy' ? '[AGY] ' : '');
+      const kindPrefix = kindSpec.kind === 'codex-oauth' ? '[Codex] ' : (kindSpec.kind === 'agy' ? '[AGY] ' : (kindSpec.kind === 'pi' ? '[Pi] ' : ''));
       const title = p.label || p.id;
       const label = p.model ? `${kindPrefix}${title} · ${p.model}` : `${kindPrefix}${title}`;
       return `<option value="${esc(p.id)}">${esc(label)}${p.isDefault ? ' (全局默认)' : ''}</option>`;

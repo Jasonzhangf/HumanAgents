@@ -10,6 +10,7 @@ use super::SUBAGENT_ROLE_KEYS;
 const PROVIDER_KIND_CANONICAL_TABLE: &[(&[&str], &str)] = &[
     (&["codex-oauth", "codex"], "codex-oauth"),
     (&["agy"], "agy"),
+    (&["pi"], "pi"),
     (&["http", "rcc"], "http"),
 ];
 
@@ -74,7 +75,7 @@ pub fn upsert_provider_in_config_toml(
     .map(|(_, canon)| (*canon).to_string())
     .ok_or_else(|| {
             format!(
-                "unsupported provider kind: {raw_kind} (expected http|codex-oauth|agy)"
+                "unsupported provider kind: {raw_kind} (expected http|codex-oauth|agy|pi)"
             )
         })?;
     let mut root = fs::read_to_string(data_root.join("config.toml"))

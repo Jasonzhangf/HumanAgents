@@ -235,6 +235,18 @@ export function createPoolListRenderer(state) {
           </div>
           ${renderHeadersBlock()}${renderModelsEditorBlock()}${renderProbeBanner()}${renderProbeSaveFooter(isEdit)}
         `;
+      } else if (spec.kind === 'pi') {
+        inner = `
+          <div class="muted" style="font-size:12px;">支持 HumanAgent 逐轮 Checkpoint 控制模式（通过 RPC + step-controller 扩展按 HumanAgent 阈值折叠/轮转 Checkpoint 与沙箱拦截）或 Pi 原生直接执行模式 + 内置工具桥。</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <label class="ws-modal-field"><span>唯一 Provider ID</span><input type="text" id="prov-id" class="ws-modal-input" placeholder="例如：pi-humanagent / pi-native" value="${esc(state.draft.id)}" ${isEdit ? 'readonly' : ''} required /></label>
+            <label class="ws-modal-field"><span>显示名称</span><input type="text" id="prov-label" class="ws-modal-input" placeholder="例如：Pi Checkpoint 子代理" value="${esc(state.draft.label)}" /></label>
+            <label class="ws-modal-field"><span>提示词与控制模式（可添加多条 Pi 配置共存）</span><select id="prov-prompt-mode" class="ws-modal-input"><option value="humanagent" ${!state.draft.promptMode || state.draft.promptMode === 'humanagent' ? 'selected' : ''}>HumanAgent 逐轮 Checkpoint 控制模式（RPC + 压缩/安全护栏/内核工具）</option><option value="native" ${state.draft.promptMode === 'native' ? 'selected' : ''}>Pi 原生直接执行模式 + HumanAgent 内置工具桥</option></select></label>
+            <label class="ws-modal-field"><span>默认思考档位</span><select id="prov-effort" class="ws-modal-input">${renderEffortOptionsHtml(esc, state.draft.effort, '（默认：按角色）')}</select></label>
+          </div>
+          <label class="ws-modal-field"><span>深度客制化提示词（可选，追加注入到该 Pi 实例的系统提示词）</span><textarea id="prov-custom-system-prompt" class="ws-modal-input" rows="3" placeholder="例如：优先走最小改动路径、严格输出结构化验证证据、保持双模式共存约束…">${esc(state.draft.customSystemPrompt || '')}</textarea></label>
+          ${renderModelsEditorBlock()}${renderProbeBanner()}${renderProbeSaveFooter(isEdit)}
+        `;
       } else {
         inner = `
           <div class="muted" style="font-size:12px;">每轮 Live Run 启动独立 AGY 会话（结束后由 HumanAgent 压缩 Checkpoint 并丢弃旧上下文）；支持切换 HumanAgent 角色提示词或 AGY 默认提示词 + 内置编排工具桥。</div>

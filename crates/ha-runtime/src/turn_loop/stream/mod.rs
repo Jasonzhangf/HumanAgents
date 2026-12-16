@@ -195,6 +195,10 @@ impl KernelRuntime {
                 )
                 .await
             }
+            SingleTurnTransportRoute::PiCli { .. } => {
+                self.invoke_pi_single_turn(req, abort_rx, on_text_delta)
+                    .await
+            }
             SingleTurnTransportRoute::HttpCodec => match retry_budget {
                 Some(retries) => {
                     let client = self.client.clone();

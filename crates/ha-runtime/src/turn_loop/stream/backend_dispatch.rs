@@ -319,6 +319,103 @@ impl KernelRuntime {
             Err(err) => std::ops::ControlFlow::Continue(err),
         }
     }
+
+    pub(super) async fn run_pi_stream_branch(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &String,
+        endpoint: &ha_types::ModelEndpointConfig,
+        resolved_provider_id: &str,
+        turn_file_changes: &mut Vec<FileChangeRecord>,
+        request: &crate::pi_backend::PiRequest,
+        pi_prompt_mode: String,
+        pi_effort: Option<String>,
+        abort_rx: &mut watch::Receiver<bool>,
+    ) -> std::ops::ControlFlow<(), RetryError> {
+        let pi_started = std::time::Instant::now();
+        let pi_exec_res = self
+            .run_pi_turn(
+                task_id,
+                snap,
+                holder,
+                resolved_provider_id,
+                endpoint,
+                &pi_prompt_mode,
+                pi_effort.as_deref(),
+                request,
+                abort_rx,
+            )
+            .await
+            .map_err(|err| crate::pi_backend::classify_pi_error(&err, *abort_rx.borrow()));
+        let file_changes = match pi_exec_res {
+            Ok(ref pi_out) if !*abort_rx.borrow() => pi_out.file_changes.clone(),
+            _ => Vec::new(),
+        };
+        if *abort_rx.borrow() {
+            let mut cancelled = pi_exec_res
+                .err()
+                .unwrap_or_else(|| RetryError {
+                    code: "task.aborted".into(),
+                    message: "任务已取消".into(),
+                    retryable: false,
+                });
+            cancelled.retryable = false;
+            cancelled.code = "task.aborted".into();
+            self.broadcast_update("task.state_anomaly", json!({
+                "taskId": task_id,
+                "reason": cancelled.code,
+                "message": cancelled.message,
+                "retryable": false,
+            }));
+            return std::ops::ControlFlow::Continue(cancelled);
+        }
+        crate::turn_loop::tool_exec::merge_bounded_turn_file_changes(
+            turn_file_changes,
+            &file_changes,
+        );
+        match pi_exec_res {
+            Ok(pi_out) => {
+                self.record_provider_outcome(
+                    resolved_provider_id,
+                    true,
+                    pi_started.elapsed().as_millis() as u64,
+                    Some(&endpoint.model),
+                    None,
+                );
+                if pi_out.terminal_outcome_committed {
+                    return std::ops::ControlFlow::Break(());
+                }
+                let Some(latest_snap) = self.store.rebuild_task_snapshot(task_id) else {
+                    self.report_turn_failure(
+                        task_id,
+                        "pi.turn_failed",
+                        &ha_types::KernelError::UnknownTask(task_id.into()).to_string(),
+                    );
+                    return std::ops::ControlFlow::Break(());
+                };
+                use ha_operators::fsm::object_coupling_table::{OutputContract, OutputFacts};
+                let effect = OutputFacts::from_task(
+                    &latest_snap,
+                    holder,
+                    Self::is_shared_main_session_task(&latest_snap),
+                    self.has_inflight_delegations(task_id),
+                    self.has_pending_timer(task_id),
+                )
+                .resolve(OutputContract::CompletedRun);
+                self.execute_turn_output(
+                    snap,
+                    holder,
+                    effect,
+                    &pi_out.response_text,
+                    &format!("Pi ({pi_prompt_mode}) 执行完成"),
+                    turn_file_changes,
+                );
+                std::ops::ControlFlow::Break(())
+            }
+            Err(err) => std::ops::ControlFlow::Continue(err),
+        }
+    }
 }
 
 #[cfg(test)]

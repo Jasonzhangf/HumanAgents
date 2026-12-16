@@ -219,6 +219,8 @@ async fn s5_stream_step_route_and_live_http_sse_turn_execute_end_to_end() {
             StreamStepStage::Entry {
                 is_agy_backend: false,
                 agy_prepared: false,
+                is_pi_backend: false,
+                pi_prepared: false,
             },
             true,
         )
@@ -233,6 +235,8 @@ async fn s5_stream_step_route_and_live_http_sse_turn_execute_end_to_end() {
             StreamStepStage::Entry {
                 is_agy_backend: true,
                 agy_prepared: false,
+                is_pi_backend: false,
+                pi_prepared: false,
             },
             false,
         )
@@ -247,6 +251,24 @@ async fn s5_stream_step_route_and_live_http_sse_turn_execute_end_to_end() {
             StreamStepStage::Entry {
                 is_agy_backend: false,
                 agy_prepared: false,
+                is_pi_backend: true,
+                pi_prepared: false,
+            },
+            false,
+        )
+        .unwrap()
+        .route,
+        StreamStepRoute::PiBranch { needs_prepare: true }
+    );
+    assert_eq!(
+        route_stream_step(
+            "t1",
+            &counters,
+            StreamStepStage::Entry {
+                is_agy_backend: false,
+                agy_prepared: false,
+                is_pi_backend: false,
+                pi_prepared: false,
             },
             false,
         )

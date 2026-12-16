@@ -20,6 +20,19 @@ const BUILTIN_AGY_SEED_TABLE: &[(&str, &str, &str)] = &[
     ("agy-native", "AGY · 原生默认模式", "native"),
 ];
 
+// @table:protocols object=BuiltinPiSeed module=provider_pool protocol=pi_provider dir=seed
+const BUILTIN_PI_SEED_TABLE: &[(&str, &str, &str)] = &[
+    ("pi-humanagent", "Pi · 长程 Checkpoint 托管模式", "humanagent"),
+    ("pi-native", "Pi · 原生直接执行模式", "native"),
+];
+
+const PI_DEFAULT_MODELS: &[&str] = &[
+    "rcc/gpt-5.5",
+    "google-ai-ultra/gemini-4-neon",
+    "google-ai-ultra/gemini-4-carbon",
+    "deepseek/deepseek-v4-pro",
+];
+
 const AGY_DEFAULT_MODELS: &[&str] = &[
     "gemini-4-neon-medium",
     "gemini-4-neon-high",
@@ -63,6 +76,11 @@ pub(super) fn load_provider_sections(
                 || (raw_kind.is_empty() && pid.to_ascii_lowercase().starts_with("agy"))
             {
                 "agy".to_string()
+            } else if raw_kind.eq_ignore_ascii_case("pi")
+                || (raw_kind.is_empty()
+                    && (pid.eq_ignore_ascii_case("pi") || pid.to_ascii_lowercase().starts_with("pi-")))
+            {
+                "pi".to_string()
             } else {
                 "http".to_string()
             };
@@ -325,6 +343,40 @@ pub(super) fn hydrate_providers(
                     profile: None,
                     model: Some(AGY_DEFAULT_MODELS[0].into()),
                     models: agy_models.clone(),
+                    headers: BTreeMap::new(),
+                    effort: Some("medium".into()),
+                    prompt_mode: Some(prompt_mode.into()),
+                    custom_system_prompt: None,
+                    timeout_ms: None,
+                    first_response_timeout_ms: crate::schema::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+                });
+        }
+    }
+
+    let local_pi_present = [
+        home.join("bin").join("pi"),
+        home.join(".pi").join("agent").join("bin").join("pi"),
+        Path::new("/opt/homebrew/bin/pi").to_path_buf(),
+        Path::new("/usr/local/bin/pi").to_path_buf(),
+    ]
+    .iter()
+    .any(|p| p.is_file());
+    if local_pi_present {
+        let pi_models: Vec<String> = PI_DEFAULT_MODELS.iter().map(|s| (*s).to_string()).collect();
+        for &(id, label, prompt_mode) in BUILTIN_PI_SEED_TABLE {
+            provider_pool
+                .entry(id.to_string())
+                .or_insert_with(|| ProviderPoolEntry {
+                    id: id.into(),
+                    kind: "pi".into(),
+                    label: Some(label.into()),
+                    enabled: true,
+                    protocol: None,
+                    base_url: None,
+                    api_key: None,
+                    profile: None,
+                    model: Some(PI_DEFAULT_MODELS[0].into()),
+                    models: pi_models.clone(),
                     headers: BTreeMap::new(),
                     effort: Some("medium".into()),
                     prompt_mode: Some(prompt_mode.into()),

@@ -464,6 +464,51 @@ model = "claude-sonnet-4-6"
         )
         .unwrap();
 
+        upsert_provider_in_config_toml(
+            &dir,
+            &ProviderPoolEntry {
+                id: "pi-ckpt".into(),
+                kind: "pi".into(),
+                label: Some("Pi Checkpoint".into()),
+                enabled: true,
+                protocol: None,
+                base_url: None,
+                api_key: None,
+                profile: None,
+                model: Some("rcc/gpt-5.5".into()),
+                models: vec!["rcc/gpt-5.5".into()],
+                headers: BTreeMap::new(),
+                effort: Some("medium".into()),
+                prompt_mode: Some("humanagent".into()),
+                custom_system_prompt: Some("Follow checkpoint protocol.".into()),
+                timeout_ms: None,
+                first_response_timeout_ms: 0,
+            },
+        )
+        .unwrap();
+        upsert_provider_in_config_toml(
+            &dir,
+            &ProviderPoolEntry {
+                id: "pi-native-test".into(),
+                kind: "pi".into(),
+                label: Some("Pi Native".into()),
+                enabled: true,
+                protocol: None,
+                base_url: None,
+                api_key: None,
+                profile: None,
+                model: Some("rcc/gpt-5.5".into()),
+                models: vec!["rcc/gpt-5.5".into()],
+                headers: BTreeMap::new(),
+                effort: Some("high".into()),
+                prompt_mode: Some("native".into()),
+                custom_system_prompt: None,
+                timeout_ms: None,
+                first_response_timeout_ms: 0,
+            },
+        )
+        .unwrap();
+
         let mut subs = BTreeMap::new();
         subs.insert(
             "worker".into(),
@@ -513,6 +558,14 @@ model = "claude-sonnet-4-6"
         assert_eq!(agy.kind, "agy");
         assert_eq!(agy.effort.as_deref(), Some("medium"));
         assert_eq!(agy.first_response_timeout_ms, 0);
+        let pi_ckpt = reloaded.provider_pool.get("pi-ckpt").unwrap();
+        assert_eq!(pi_ckpt.kind, "pi");
+        assert_eq!(pi_ckpt.prompt_mode.as_deref(), Some("humanagent"));
+        assert_eq!(pi_ckpt.effort.as_deref(), Some("medium"));
+        let pi_nat = reloaded.provider_pool.get("pi-native-test").unwrap();
+        assert_eq!(pi_nat.kind, "pi");
+        assert_eq!(pi_nat.prompt_mode.as_deref(), Some("native"));
+        assert_eq!(pi_nat.effort.as_deref(), Some("high"));
         assert_eq!(
             reloaded
                 .subagent_defaults

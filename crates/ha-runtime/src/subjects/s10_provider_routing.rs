@@ -250,7 +250,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                         key_id,
                     ))
                 }
-                ProviderTransportMode::AgyCli => {
+                ProviderTransportMode::AgyCli | ProviderTransportMode::PiCli => {
                     let key_id =
                         ha_operators::stats_op::redact_key_identifier(&entry.kind, None, None);
                     Ok((

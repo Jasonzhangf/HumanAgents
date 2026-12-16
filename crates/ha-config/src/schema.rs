@@ -31,7 +31,7 @@ fn default_true() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct ProviderPoolEntry {
     pub id: String,
-    /// "http" | "codex-oauth" | "agy"
+    /// "http" | "codex-oauth" | "agy" | "pi"
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -53,8 +53,8 @@ pub struct ProviderPoolEntry {
     pub headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// For `kind = "agy"`: "humanagent" (inject HumanAgent role prompt & compressed context)
-    /// or "native" (use AGY default prompt + expose HumanAgent kernel tools via HTTP bridge).
+    /// For `kind = "agy"` / `"pi"`: "humanagent" (inject HumanAgent role prompt & compressed context / checkpoint RPC)
+    /// or "native" (use backend default prompt + expose HumanAgent kernel tools via HTTP bridge).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_mode: Option<String>,
     /// Optional deep custom system prompt appended into AGY / provider prompts.

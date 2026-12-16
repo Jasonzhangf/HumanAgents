@@ -35,6 +35,7 @@ export const PROVIDER_ROLE_SLOT_TABLE = Object.freeze([
 export function canonicalProviderKind(kind) {
   if (kind === 'codex' || kind === 'codex-oauth') return 'codex-oauth';
   if (kind === 'agy') return 'agy';
+  if (kind === 'pi') return 'pi';
   return 'http';
 }
 
@@ -102,6 +103,28 @@ export const PROVIDER_KIND_TABLE = Object.freeze({
     supportsQuota: () => true,
     formatDetails: (p, modelCount) => [
       p.promptMode === 'native' ? 'AGY 原生默认模式 + 内置工具桥' : 'HumanAgent 深度客制化提示词',
+      p.customSystemPrompt ? '已配自定义提示词' : '',
+      p.effort ? `档位 ${p.effort}` : '',
+      `${modelCount} 个模型`,
+    ].filter(Boolean).join(' · '),
+  }),
+  pi: Object.freeze({
+    kind: 'pi',
+    label: 'Pi CLI',
+    wizardTabLabel: 'Pi CLI 托管后端（Checkpoint / Native）',
+    supportsOAuth: false,
+    defaultProtocol: 'responses',
+    defaultDraft: Object.freeze({
+      id: '',
+      label: '',
+      protocol: 'responses',
+      baseUrl: '',
+      effort: 'medium',
+      promptMode: 'humanagent',
+    }),
+    supportsQuota: () => false,
+    formatDetails: (p, modelCount) => [
+      p.promptMode === 'native' ? 'Pi 原生直接执行模式 + 内置工具桥' : 'HumanAgent 逐轮 Checkpoint 控制模式',
       p.customSystemPrompt ? '已配自定义提示词' : '',
       p.effort ? `档位 ${p.effort}` : '',
       `${modelCount} 个模型`,
@@ -178,7 +201,7 @@ export function hydrateProviderEditDraft(target, models) {
     models,
     headers: Object.entries(target.headers || {}).map(([k, v]) => ({ k, v })),
     effort: target.effort || '',
-    promptMode: target.promptMode || (spec.kind === 'agy' ? 'humanagent' : ''),
+    promptMode: target.promptMode || ((spec.kind === 'agy' || spec.kind === 'pi') ? 'humanagent' : ''),
     customSystemPrompt: target.customSystemPrompt || '',
     timeoutMs: target.timeoutMs,
     firstResponseTimeoutMs: target.firstResponseTimeoutMs ?? getProviderDefaultFirstResponseTimeoutMs(),
@@ -199,8 +222,8 @@ export function normalizeProviderSavePayload(draft, headersMap) {
     models: draft.models,
     headers: headersMap,
     effort: draft.effort || undefined,
-    promptMode: spec.kind === 'agy' ? (draft.promptMode || 'humanagent') : undefined,
-    customSystemPrompt: spec.kind === 'agy' ? (String(draft.customSystemPrompt || '').trim() || undefined) : undefined,
+    promptMode: (spec.kind === 'agy' || spec.kind === 'pi') ? (draft.promptMode || 'humanagent') : undefined,
+    customSystemPrompt: (spec.kind === 'agy' || spec.kind === 'pi') ? (String(draft.customSystemPrompt || '').trim() || undefined) : undefined,
     timeoutMs: Number.isFinite(Number(draft.timeoutMs)) && Number(draft.timeoutMs) > 0
       ? Number(draft.timeoutMs)
       : undefined,

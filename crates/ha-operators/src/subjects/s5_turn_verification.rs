@@ -206,10 +206,12 @@ pub fn s5_tool_exec_gate(
 /// Stage within one live turn stream step evaluated by `S5_STREAM_STEP_ROUTE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamStepStage {
-    /// Entry of one loop iteration: abort check vs AGY branch vs HTTP prepare/compact.
+    /// Entry of one loop iteration: abort check vs AGY/Pi branch vs HTTP prepare/compact.
     Entry {
         is_agy_backend: bool,
         agy_prepared: bool,
+        is_pi_backend: bool,
+        pi_prepared: bool,
     },
     /// After HTTP context preparation succeeded: abort check vs model invocation.
     Prepared,
@@ -250,6 +252,8 @@ pub struct StreamStepEntryRouteRule {
     pub aborted: Option<bool>,
     pub is_agy_backend: Option<bool>,
     pub agy_prepared: Option<bool>,
+    pub is_pi_backend: Option<bool>,
+    pub pi_prepared: Option<bool>,
     pub route: fn() -> (StreamStepRoute, bool),
 }
 
@@ -259,25 +263,49 @@ pub const STEP_ENTRY_ROUTE_TABLE: &[StreamStepEntryRouteRule] = &[
         aborted: Some(true),
         is_agy_backend: None,
         agy_prepared: None,
+        is_pi_backend: None,
+        pi_prepared: None,
         route: || (StreamStepRoute::Abort, false),
     },
     StreamStepEntryRouteRule {
         aborted: Some(false),
         is_agy_backend: Some(false),
         agy_prepared: None,
+        is_pi_backend: Some(false),
+        pi_prepared: None,
         route: || (StreamStepRoute::PrepareAndCompact, true),
     },
     StreamStepEntryRouteRule {
         aborted: Some(false),
         is_agy_backend: Some(true),
         agy_prepared: Some(false),
+        is_pi_backend: Some(false),
+        pi_prepared: None,
         route: || (StreamStepRoute::AgyBranch { needs_prepare: true }, true),
     },
     StreamStepEntryRouteRule {
         aborted: Some(false),
         is_agy_backend: Some(true),
         agy_prepared: Some(true),
+        is_pi_backend: Some(false),
+        pi_prepared: None,
         route: || (StreamStepRoute::AgyBranch { needs_prepare: false }, true),
+    },
+    StreamStepEntryRouteRule {
+        aborted: Some(false),
+        is_agy_backend: Some(false),
+        agy_prepared: None,
+        is_pi_backend: Some(true),
+        pi_prepared: Some(false),
+        route: || (StreamStepRoute::PiBranch { needs_prepare: true }, true),
+    },
+    StreamStepEntryRouteRule {
+        aborted: Some(false),
+        is_agy_backend: Some(false),
+        agy_prepared: None,
+        is_pi_backend: Some(true),
+        pi_prepared: Some(true),
+        route: || (StreamStepRoute::PiBranch { needs_prepare: false }, true),
     },
 ];
 
@@ -489,6 +517,15 @@ fn evaluate_turn_step_guard(
             StreamStepStage::Entry {
                 is_agy_backend: true,
                 agy_prepared: true,
+                ..
+            },
+            false,
+        )
+        | (
+            StreamStepStage::Entry {
+                is_pi_backend: true,
+                pi_prepared: true,
+                ..
             },
             false,
         )
@@ -535,6 +572,8 @@ fn route_backend_or_model_step(
     if let StreamStepStage::Entry {
         is_agy_backend,
         agy_prepared,
+        is_pi_backend,
+        pi_prepared,
     } = guarded.stage
     {
         if matches!(
@@ -548,6 +587,8 @@ fn route_backend_or_model_step(
             m(r.aborted, guarded.aborted)
                 && m(r.is_agy_backend, is_agy_backend)
                 && m(r.agy_prepared, agy_prepared)
+                && m(r.is_pi_backend, is_pi_backend)
+                && m(r.pi_prepared, pi_prepared)
         })
         .map_err(str::to_string)?
         .ok_or_else(|| "STEP_ENTRY_ROUTE_TABLE matched no rule".to_string())?;
@@ -1641,6 +1682,8 @@ mod tests {
                     stage: StreamStepStage::Entry {
                         is_agy_backend: false,
                         agy_prepared: false,
+                        is_pi_backend: false,
+                        pi_prepared: false,
                     },
                     aborted: true,
                 },
@@ -1658,6 +1701,8 @@ mod tests {
                     stage: StreamStepStage::Entry {
                         is_agy_backend: true,
                         agy_prepared: false,
+                        is_pi_backend: false,
+                        pi_prepared: false,
                     },
                     aborted: false,
                 },
@@ -1666,6 +1711,29 @@ mod tests {
         assert_eq!(
             agy.route,
             StreamStepRoute::AgyBranch {
+                needs_prepare: true
+            }
+        );
+
+        let pi = s5_stream_step_route()
+            .run(
+                &DEFAULT_S5_STREAM_STEP_ROUTE_POLICY_TABLE,
+                StreamStepRouteRequest {
+                    turn_step: step_ref.clone(),
+                    counters: preparing,
+                    stage: StreamStepStage::Entry {
+                        is_agy_backend: false,
+                        agy_prepared: false,
+                        is_pi_backend: true,
+                        pi_prepared: false,
+                    },
+                    aborted: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            pi.route,
+            StreamStepRoute::PiBranch {
                 needs_prepare: true
             }
         );
@@ -1679,6 +1747,8 @@ mod tests {
                     stage: StreamStepStage::Entry {
                         is_agy_backend: false,
                         agy_prepared: false,
+                        is_pi_backend: false,
+                        pi_prepared: false,
                     },
                     aborted: false,
                 },
@@ -1779,6 +1849,8 @@ mod tests {
                     stage: StreamStepStage::Entry {
                         is_agy_backend: false,
                         agy_prepared: false,
+                        is_pi_backend: false,
+                        pi_prepared: false,
                     },
                     aborted: false,
                 },
