@@ -174,7 +174,7 @@ pub struct TaskTransitionPlan {
 pub enum AutomaticWake {
     Timer { awaits_reply: bool },
     Pending { shared: bool, unread: bool, awaits_reply: bool },
-    Boot,
+    Boot { has_unfinished_turn: bool },
 }
 
 type TaskEdge = TransitionRule<TaskLifecycleState, TaskOp>;
@@ -191,12 +191,17 @@ const fn wake_rule(from: TaskLifecycleState, accepts: fn(AutomaticWake) -> bool,
 }
 
 const PENDING: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Pending { .. } | AutomaticWake::Timer { .. });
-const BOOT: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Boot);
+const BOOT: fn(AutomaticWake) -> bool = |w| matches!(w, AutomaticWake::Boot { .. });
 
 // @table:decisions module=task-lifecycle object=AutomaticWake
 const AUTOMATIC_WAKE: &[WakeRule] = &[
     wake_rule(TaskLifecycleState::Created, PENDING, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Queued, PENDING, TaskOp::Enqueue),
+    wake_rule(
+        TaskLifecycleState::Queued,
+        |w| matches!(w, AutomaticWake::Boot { has_unfinished_turn: true }),
+        TaskOp::Enqueue,
+    ),
     wake_rule(TaskLifecycleState::Running, PENDING, TaskOp::Enqueue),
     wake_rule(TaskLifecycleState::Stopped, |w| matches!(w, AutomaticWake::Pending { .. }), TaskOp::Enqueue),
     wake_rule(

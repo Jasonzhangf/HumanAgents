@@ -292,7 +292,15 @@ pub fn resolve_boot_recovery_plan(
             return None;
         }
         let holder = effective_runtime_slot(snap);
-        automatic_wake_op(snap, AutomaticWake::Boot, pauses.task(snap) || paused_agents.contains(holder))?;
+        let unfinished_boot_wake = shared_main_with_unfinished_turn.contains(&snap.task_id)
+            || parents_with_live_children.contains(snap.task_id.as_str());
+        automatic_wake_op(
+            snap,
+            AutomaticWake::Boot {
+                has_unfinished_turn: unfinished_boot_wake,
+            },
+            pauses.task(snap) || paused_agents.contains(holder),
+        )?;
         let unfinished = shared_main_with_unfinished_turn.contains(&snap.task_id);
         let rule = select(BOOT_RESUME, |r| r.0(snap, holder, unfinished))?;
         Some(rule.1(snap, holder))
@@ -773,5 +781,30 @@ mod tests {
             .map(|i| i.dedupe_key.as_str())
             .collect();
         assert_eq!(wake_keys, vec!["boot-dying-waiting:t-top-wait:1"]);
+    }
+
+    #[test]
+    fn queued_lead_with_unfinished_turn_or_live_children_resumes_on_boot() {
+        let queued_lead_with_input = mk_task("lead-queued-in", "proj-a:implicit", TaskStatus::Queued);
+        let queued_lead_with_child = mk_task("lead-queued-kids", "proj-a:implicit", TaskStatus::Queued);
+        let mut live_child = mk_task("child-running", "proj-a:implicit", TaskStatus::Running);
+        live_child.parent_task_id = Some("lead-queued-kids".into());
+        let queued_unstarted = mk_task("queued-idle", "proj-a:implicit", TaskStatus::Queued);
+
+        let plan = resolve_boot_recovery_plan(
+            &[
+                queued_lead_with_input,
+                queued_lead_with_child,
+                live_child,
+                queued_unstarted,
+            ],
+            &[],
+            &HashSet::from(["lead-queued-in".to_string()]),
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        let resumed_ids: Vec<&str> = plan.resume_tasks.iter().map(|r| r.task_id.as_str()).collect();
+        assert_eq!(resumed_ids, vec!["lead-queued-in", "lead-queued-kids", "child-running"]);
     }
 }

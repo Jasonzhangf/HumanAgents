@@ -366,7 +366,8 @@ impl KernelRuntime {
                     !s.archived
                         && s.stage != Some(TaskStage::Closed)
                         && !s.status.is_terminal()
-                        && Self::is_shared_main_session_task(s)
+                        && (Self::is_shared_main_session_task(s)
+                            || s.status == TaskStatus::Queued)
                         && self.has_unfinished_inbound_turn(&s.task_id)
                 })
                 .map(|s| s.task_id.clone())
@@ -764,6 +765,65 @@ mod boot_recovery_handoff_tests {
         assert_eq!(boot_inputs.len(), 1, "expected 1 merged boot wakeup on explicit main: {boot_inputs:?}");
         assert!(boot_inputs[0].contains(&lead_id), "boot wakeup should mention RFR task {lead_id}");
         assert!(boot_inputs[0].contains(&orphan_wait_id), "boot wakeup should mention dying Waiting task {orphan_wait_id}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn boot_recovery_resumes_queued_lead_with_pending_child_input() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-boot-queued-lead-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let implicit = "proj-qlead:implicit".to_string();
+
+        let lead_id = {
+            let rt = KernelRuntime::new(cfg.clone(), true);
+            let lead = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: "Queued Lead".into(),
+                        directive: "Coordinate work".into(),
+                        project_id: Some("proj-qlead".into()),
+                        creator_id: Some("proj-qlead:explicit".into()),
+                        agent_key: Some(implicit.clone()),
+                        initial_owner: Some(implicit.clone()),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap()
+                .snapshot;
+            let _ = rt.record_task_input(
+                &lead.task_id,
+                "[派发任务结果通知] 子任务已完成",
+                "task_outcome",
+                None,
+                &[],
+                false,
+            );
+            let _ = rt.store.append(
+                &rt.store.journal_path(&lead.task_id),
+                "task.queued",
+                BTreeMap::new(),
+            );
+            lead.task_id
+        };
+
+        crate::pause_control::write_planned_restart_marker(&dir, "test_boot_queued_lead");
+        let rt_boot = KernelRuntime::new(cfg, false);
+        let projected = rt_boot.get_task(&lead_id).expect("queued lead must exist");
+        assert!(
+            matches!(projected.snapshot.status, TaskStatus::Queued | TaskStatus::Running),
+            "queued lead with pending input must resume on boot instead of dropping to Stopped (got {:?})",
+            projected.snapshot.status
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
