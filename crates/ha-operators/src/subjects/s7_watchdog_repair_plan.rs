@@ -18,16 +18,19 @@ use crate::dag_sched_op::{
 use crate::fsm::{
     effective_execution_holder, evaluate_abnormal_child_alert, evaluate_child_wave_settlement,
     evaluate_orphan_live_pool_anomaly, evaluate_review_wakeup_candidate,
-    evaluate_review_wakeup_route, evaluate_task_outcome_notification_table,
-    evaluate_ticket_holder_watchdog, format_holder_wake_marker, is_child_status_settled_for_wave,
+    evaluate_review_wakeup_retry_policy, evaluate_review_wakeup_route,
+    evaluate_task_outcome_notification_table, evaluate_ticket_holder_watchdog,
+    format_holder_wake_marker, is_child_status_settled_for_wave,
     is_parent_eligible_for_child_wave_wakeup, is_provider_error, is_ticket_terminal,
-    parse_holder_wake_marker, AbnormalChildAlertAction, AbnormalChildAlertFacts,
-    ChildWaveSettlementAction, ChildWaveSettlementFacts, OrphanLivePoolAction, OrphanLivePoolFacts,
-    ReviewWakeupCandidateAction, ReviewWakeupCandidateFacts, ReviewWakeupRouteAction,
-    TaskOutcomeNotifyAction, TaskOutcomeNotifyFacts, TaskOutcomeStatusBucket,
-    TicketHolderWatchdogFacts, TicketHolderWatchdogOp, ANOMALY_WAVE_FRESHNESS_SECS,
-    HOLDER_WATCHDOG_GRACE_SECS,
+    parse_holder_wake_marker, parse_review_wakeup_marker, AbnormalChildAlertAction,
+    AbnormalChildAlertFacts, ChildWaveSettlementAction, ChildWaveSettlementFacts,
+    OrphanLivePoolAction, OrphanLivePoolFacts, ReviewWakeupCandidateAction,
+    ReviewWakeupCandidateFacts, ReviewWakeupRetryAction, ReviewWakeupRetryFacts,
+    ReviewWakeupRouteAction, TaskOutcomeNotifyAction, TaskOutcomeNotifyFacts,
+    TaskOutcomeStatusBucket, TicketHolderWatchdogFacts, TicketHolderWatchdogOp,
+    ANOMALY_WAVE_FRESHNESS_SECS, HOLDER_WATCHDOG_GRACE_SECS, REVIEW_WAKEUP_RETRY_COOLDOWN_SECS,
 };
+use crate::fsm::task_fsm_op::task_waits_for_approval;
 use crate::project_center_op::{
     evaluate_task_upstream_deps_shared, has_terminated_ancestor,
     is_upstream_dependency_failure_error_code,
@@ -149,6 +152,9 @@ pub struct ReadyForReviewWakePlan {
     pub target_owner: String,
     pub owner_epoch: u64,
     pub is_orphan_fallback: bool,
+    pub next_attempt: u32,
+    pub delivery_event_id: String,
+    pub recorded_at_epoch_secs: i64,
     pub review_directive: String,
     pub route_action: ReviewWakeupRouteAction,
 }
@@ -841,6 +847,43 @@ fn fold_ready_for_review_wake_plans(
             })
             .unwrap_or(true);
         let sig = format!("review:{}:{}", t.task_id, t.owner_epoch);
+        let fallback_target = (ctx.resolve_fallback_explicit_hub)(t);
+        let prospective_target_owner = if owner_is_user_facing {
+            raw_owner
+        } else {
+            fallback_target.as_str()
+        };
+        let target_owner_is_busy = ctx
+            .active
+            .iter()
+            .map(String::as_str)
+            .chain(queue_set.iter().copied())
+            .any(|id| {
+                tasks
+                    .get(id)
+                    .is_some_and(|live| effective_execution_holder(live) == prospective_target_owner)
+            });
+        let target_owner_waits_for_human = tasks.values().any(|live| {
+            !live.archived
+                && live.stage != Some(TaskStage::Closed)
+                && (live.agent_key.as_deref() == Some(prospective_target_owner)
+                    || live.current_owner.as_deref() == Some(prospective_target_owner))
+                && task_waits_for_approval(live)
+                && live
+                    .pending_approval
+                    .as_ref()
+                    .is_some_and(|p| p.requires_human)
+        });
+        let (attempt_count, last_ts) =
+            parse_review_wakeup_marker(ctx.patrol_woken_parents.get(&sig).map(String::as_str));
+        let cooldown_elapsed = attempt_count == 0
+            || (body.now_epoch_secs - last_ts) >= REVIEW_WAKEUP_RETRY_COOLDOWN_SECS;
+        let retry_action = evaluate_review_wakeup_retry_policy(ReviewWakeupRetryFacts {
+            target_owner_is_busy,
+            target_owner_waits_for_human,
+            attempt_count,
+            cooldown_elapsed,
+        });
         let action = evaluate_review_wakeup_candidate(ReviewWakeupCandidateFacts {
             eligible_orphan_review_status,
             parent_cannot_wake,
@@ -848,7 +891,7 @@ fn fold_ready_for_review_wake_plans(
             owner_is_user_facing,
             is_top_level_empty_owner: t.parent_task_id.is_none() && raw_owner.is_empty(),
             within_freshness_window,
-            already_woken_for_epoch: ctx.patrol_woken_parents.contains_key(&sig),
+            already_woken_for_epoch: matches!(retry_action, ReviewWakeupRetryAction::Skip),
         });
         let is_orphan_fallback = match action {
             ReviewWakeupCandidateAction::Skip => continue,
@@ -856,7 +899,7 @@ fn fold_ready_for_review_wake_plans(
             ReviewWakeupCandidateAction::HandoffAndWakeFallbackExplicitHub => true,
         };
         let target_owner = if is_orphan_fallback {
-            (ctx.resolve_fallback_explicit_hub)(t)
+            fallback_target
         } else {
             raw_owner.to_string()
         };
@@ -878,6 +921,8 @@ fn fold_ready_for_review_wake_plans(
         };
         let runtime_holder = effective_execution_holder(t);
         let route_action = evaluate_review_wakeup_route(runtime_holder, &target_owner);
+        let next_attempt = attempt_count.saturating_add(1);
+        let delivery_event_id = format!("{sig}:{next_attempt}");
 
         body.ready_for_review_wakes.push(ReadyForReviewWakePlan {
             task_id: t.task_id.clone(),
@@ -887,6 +932,9 @@ fn fold_ready_for_review_wake_plans(
             target_owner,
             owner_epoch: t.owner_epoch,
             is_orphan_fallback,
+            next_attempt,
+            delivery_event_id,
+            recorded_at_epoch_secs: body.now_epoch_secs,
             review_directive,
             route_action,
         });
@@ -1453,8 +1501,98 @@ mod tests {
         assert_eq!(out.full_parent_wave_wakes[0].parent_task_id, "t-parent");
         assert_eq!(out.ready_for_review_wakes.len(), 1);
         assert_eq!(out.ready_for_review_wakes[0].task_id, "t-rev");
+        assert_eq!(out.ready_for_review_wakes[0].next_attempt, 1);
+        assert_eq!(out.ready_for_review_wakes[0].delivery_event_id, "review:t-rev:1:1");
         assert_eq!(out.holder_wake_batches.len(), 1);
         assert_eq!(out.holder_wake_batches[0].holder, exp);
+    }
+
+    #[test]
+    fn ready_for_review_retry_policy_respects_busy_cooldown_and_max_attempts() {
+        use crate::fsm::{format_review_wakeup_marker, MAX_REVIEW_WAKEUP_ATTEMPTS};
+
+        let exp = "proj-a:explicit".to_string();
+        let imp = default_implicit_agent_for_project("proj-a");
+        let mut t_rev = mk_task("t-rev", "proj-a", &imp, TaskStatus::ReadyForReview);
+        t_rev.current_owner = Some(exp.clone());
+        let mut t_exp = mk_task("t-exp-main", "proj-a", &exp, TaskStatus::Succeeded);
+        t_exp.stage = Some(TaskStage::Closed);
+        let mut tasks = HashMap::new();
+        tasks.insert(t_rev.task_id.clone(), t_rev);
+        tasks.insert(t_exp.task_id.clone(), t_exp);
+
+        let now_ts = DateTime::parse_from_rfc3339("2026-12-15T18:10:00Z")
+            .unwrap()
+            .timestamp();
+        let reg: HashSet<String> = [exp.clone(), imp, DEFAULT_CEO_AGENT_KEY.into()]
+            .into_iter()
+            .collect();
+        let empty_set = HashSet::new();
+        let is_shared = |_: &TaskSnapshot| false;
+        let fallback_hub = |_: &TaskSnapshot| exp.clone();
+
+        let run_with = |active: &HashSet<String>, woken: &HashMap<String, String>, ts: i64| {
+            let queue = Vec::new();
+            let tickets = Vec::new();
+            let ctx = WatchdogRepairContext {
+                tasks: &tasks,
+                active,
+                queue: &queue,
+                patrol_woken_parents: woken,
+                registered_agents: &reg,
+                auto_dispatch_enabled_projects: &empty_set,
+                startup_gate_paused: false,
+                paused_agents: &empty_set,
+                paused_projects: &empty_set,
+                default_provider_id: None,
+                default_provider_circuit_open: false,
+                all_tickets: &tickets,
+                is_shared_main_session: &is_shared,
+                resolve_fallback_explicit_hub: &fallback_hub,
+            };
+            let wakes = s7_watchdog_anomaly_repair_plan()
+                .run(
+                    &ctx,
+                    WatchdogRepairPlanRequest {
+                        now_epoch_secs: ts,
+                        include_ticket_holders: false,
+                    },
+                )
+                .unwrap()
+                .0
+                .ready_for_review_wakes;
+            wakes
+        };
+
+        // 1. When target owner is busy, skip without consuming an attempt.
+        let busy_active = HashSet::from(["t-exp-main".to_string()]);
+        assert!(run_with(&busy_active, &HashMap::new(), now_ts).is_empty());
+
+        // 2. When target owner is idle and never woken, attempt 1 fires.
+        let w1 = run_with(&empty_set, &HashMap::new(), now_ts);
+        assert_eq!(w1.len(), 1);
+        assert_eq!(w1[0].next_attempt, 1);
+        assert_eq!(w1[0].delivery_event_id, "review:t-rev:1:1");
+
+        // 3. Within cooldown (< 180s), skip (idempotent).
+        let mut woken = HashMap::from([(
+            "review:t-rev:1".to_string(),
+            format_review_wakeup_marker(1, now_ts),
+        )]);
+        assert!(run_with(&empty_set, &woken, now_ts + 60).is_empty());
+
+        // 4. After cooldown (>= 180s), attempt 2 fires.
+        let w2 = run_with(&empty_set, &woken, now_ts + 200);
+        assert_eq!(w2.len(), 1);
+        assert_eq!(w2[0].next_attempt, 2);
+        assert_eq!(w2[0].delivery_event_id, "review:t-rev:1:2");
+
+        // 5. At max attempts (3), bounded stop.
+        woken.insert(
+            "review:t-rev:1".to_string(),
+            format_review_wakeup_marker(MAX_REVIEW_WAKEUP_ATTEMPTS, now_ts),
+        );
+        assert!(run_with(&empty_set, &woken, now_ts + 1000).is_empty());
     }
 
     #[test]

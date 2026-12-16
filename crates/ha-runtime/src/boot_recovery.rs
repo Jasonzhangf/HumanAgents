@@ -257,12 +257,17 @@ impl KernelRuntime {
     pub(crate) fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
         let task_ids = self.store.list_task_ids();
         let mut pre_stop_snapshots: Vec<TaskSnapshot> = Vec::new();
+        let mut cleared_stale_review = false;
         for tid in task_ids {
             let Some((mut snap, last_patrol_wakeup, last_review_wakeup)) =
                 self.store.rebuild_task_snapshot_with_wakeups(&tid)
             else {
                 continue;
             };
+            let is_unsettled_review = !skip_recovery
+                && !snap.archived
+                && snap.stage != Some(TaskStage::Closed)
+                && snap.status == TaskStatus::ReadyForReview;
             // Hydrate persisted patrol_wakeup signature from the same single-pass scan.
             if let Some(last_sig) = last_patrol_wakeup {
                 self.state
@@ -271,7 +276,19 @@ impl KernelRuntime {
                     .patrol_woken_parents
                     .insert(tid.clone(), last_sig);
             }
-            if let Some(rev_sig) = last_review_wakeup {
+            if is_unsettled_review {
+                // Restart clears any stale review-wakeup dedupe flags for unsettled ReadyForReview
+                // handoffs so Boot Recovery and watchdog never stay locked behind a pre-restart crash.
+                let rev_prefix = format!("review:{tid}:");
+                let zombie_prefix = format!("zombie-rfr:{tid}:");
+                let mut st = self.write_state();
+                let before_len = st.patrol_woken_parents.len();
+                st.patrol_woken_parents
+                    .retain(|k, _| !k.starts_with(&rev_prefix) && !k.starts_with(&zombie_prefix));
+                if st.patrol_woken_parents.len() != before_len {
+                    cleared_stale_review = true;
+                }
+            } else if let Some(rev_sig) = last_review_wakeup {
                 self.state
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -313,8 +330,30 @@ impl KernelRuntime {
                 .insert(tid, snap);
         }
 
+        if cleared_stale_review {
+            self.persist_watchdog_woken_state();
+        }
         if skip_recovery {
             return;
+        }
+
+        // Collect all tasks currently holding a persisted built-in timer so Boot Recovery does not
+        // misclassify timer-waiting tasks as orphan/dying Waiting tasks.
+        let mut pending_timer_task_ids: std::collections::HashSet<String> = self
+            .read_state()
+            .pending_timers
+            .values()
+            .filter_map(|tmr| tmr.task_id.clone())
+            .collect();
+        if let Ok(raw) = std::fs::read_to_string(self.config.data_root.join("pending-timers.json"))
+        {
+            if let Ok(items) = serde_json::from_str::<Vec<TimerScheduleRecord>>(&raw) {
+                for rec in items {
+                    if let Some(tid) = rec.task_id {
+                        pending_timer_task_ids.insert(tid);
+                    }
+                }
+            }
         }
 
         // Single-Entry Single-Exit (SESE) Boot Recovery Plan:
@@ -351,6 +390,7 @@ impl KernelRuntime {
             &pre_stop_snapshots,
             &persisted_tickets,
             &shared_main_with_unfinished_turn,
+            &pending_timer_task_ids,
             &paused_projects,
             &paused_agents,
         );
@@ -438,12 +478,13 @@ impl KernelRuntime {
                 }
             }
 
-            // Phase 2: Ticket / Review / Internal-Approval Holder Conservation Wakeups.
+            // Phase 2: ReadyForReview Handoff & Dying-Waiting Inspection Recovery.
             // Strictly at most ONE merged wakeup per holder agent (Zero-Storm Guarantee).
+            let boot_run_id = uuid::Uuid::new_v4().simple().to_string();
             for wh in &plan.wake_holders {
                 let mut lines = Vec::with_capacity(wh.items.len() + 2);
                 lines.push(format!(
-                    "[重启恢复·持票责任人继续推进] 服务已完成重启，你名下仍有 {} 项未结案事项等待继续处理：",
+                    "[重启恢复·未结案交接与待核查任务] 服务已完成重启，你名下仍有 {} 项未结案交接或卡滞事项等待处理：",
                     wh.items.len()
                 ));
                 for (idx, item) in wh.items.iter().enumerate() {
@@ -461,13 +502,15 @@ impl KernelRuntime {
                     });
                     lines.push(format!("{}. {} — {}", idx + 1, item.inbox_title, item.summary));
                 }
-                lines.push("请基于当前持久化状态直接继续推进，不要重复派发已存在的活跃子任务。".to_string());
+                lines.push("请基于当前持久化状态逐项核查后自主决定：继续执行（task.resume）、正式关闭（task.close）或向用户询问（ask.user）。".to_string());
                 let wakeup_msg = lines.join("\n");
-                if self.wake_idle_ticket_holder(
+                let boot_delivery_id = format!("boot-recovery:{}:{boot_run_id}", wh.holder);
+                if self.wake_idle_ticket_holder_for_delivery(
                     &wh.holder,
                     wh.project_id.as_deref(),
                     "boot_authority_recovery",
                     &wakeup_msg,
+                    Some(&boot_delivery_id),
                 ) {
                     enqueued_any = true;
                 }
@@ -546,5 +589,161 @@ impl KernelRuntime {
         let updated = self.get_startup_inference_gate();
         self.broadcast_update("runtime.startup_gate_updated", json!(updated));
         updated
+    }
+}
+
+#[cfg(test)]
+mod boot_recovery_handoff_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::{task_close_op, task_handoff_op, TaskCreateInput};
+
+    #[tokio::test]
+    async fn boot_recovery_wakes_explicit_and_clears_stale_review_markers() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-boot-rfr-dying-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+
+        let explicit = "proj-boot:explicit".to_string();
+        let implicit = "proj-boot:implicit".to_string();
+
+        // Phase A: populate disk state in an initial runtime, then drop it to simulate restart.
+        let (main_id, lead_id, orphan_wait_id) = {
+            let rt = KernelRuntime::new(cfg.clone(), true);
+            let main = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: "Main session".into(),
+                        directive: "Explicit main".into(),
+                        project_id: Some("proj-boot".into()),
+                        creator_id: Some("user".into()),
+                        agent_key: Some(explicit.clone()),
+                        initial_owner: Some(explicit.clone()),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::External,
+                )
+                .unwrap()
+                .snapshot;
+            task_close_op(
+                &rt.store,
+                &main.task_id,
+                &explicit,
+                &[ha_types::TaskAuthorityRole::Admin],
+                "succeeded",
+                Some("idle"),
+            )
+            .unwrap();
+
+            let lead = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: "Lead RFR".into(),
+                        directive: "Deliver slice".into(),
+                        project_id: Some("proj-boot".into()),
+                        creator_id: Some(explicit.clone()),
+                        agent_key: Some(implicit.clone()),
+                        initial_owner: Some(implicit.clone()),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap()
+                .snapshot;
+            task_handoff_op(
+                &rt.store,
+                &lead.task_id,
+                &implicit,
+                &explicit,
+                lead.owner_epoch,
+                TaskStage::ReadyForReview,
+                Some("done"),
+                Some("Ready for explicit review"),
+            )
+            .unwrap();
+            let rev_sig = format!("review:{}:{}", lead.task_id, lead.owner_epoch);
+            let _ = rt.store.append(
+                &rt.store.journal_path(&lead.task_id),
+                "task.review_wakeup",
+                BTreeMap::from([
+                    ("signature".into(), Value::String(rev_sig.clone())),
+                    ("owner".into(), Value::String(explicit.clone())),
+                ]),
+            );
+
+            let orphan_wait = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: "Orphan waiting task".into(),
+                        directive: "Wait with no kids".into(),
+                        project_id: Some("proj-boot".into()),
+                        creator_id: Some(explicit.clone()),
+                        agent_key: Some(implicit.clone()),
+                        initial_owner: Some(implicit.clone()),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )
+                .unwrap()
+                .snapshot;
+            ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+                &rt.store,
+                &orphan_wait.task_id,
+                ha_operators::checkpoint_op::CommitCheckpointInput {
+                    outcome: "succeeded".into(),
+                    summary: "waiting for child".into(),
+                    turn_count: 1,
+                    compressed: None,
+                    recovery_state: None,
+                },
+                Some(TaskStatus::Waiting),
+            )
+            .unwrap();
+
+            // Persist stale review marker in watchdog-woken-state.json as well.
+            let _ = ha_store::write_json_document(
+                &dir.join("watchdog-woken-state.json"),
+                &std::collections::BTreeMap::from([(rev_sig, "woken".to_string())]),
+            );
+
+            (main.task_id, lead.task_id, orphan_wait.task_id)
+        };
+
+        // Phase B: fresh boot with skip_recovery=false (planned restart marker avoids storm gate).
+        crate::pause_control::write_planned_restart_marker(&dir, "test_boot_recovery");
+        let rt_boot = KernelRuntime::new(cfg, false);
+
+        // 1. Stale review:<lead_id>:<epoch> was cleared on restart so watchdog is not permanently blocked.
+        let lead_snap = rt_boot.get_task(&lead_id).unwrap().snapshot;
+        let stale_sig = format!("review:{}:{}", lead_snap.task_id, lead_snap.owner_epoch);
+        assert!(
+            !rt_boot.read_state().patrol_woken_parents.contains_key(&stale_sig),
+            "boot recovery must clear stale review wakeup marker for unsettled ReadyForReview task"
+        );
+
+        // 2. Explicit main session received ONE consolidated boot-recovery wakeup containing both RFR and dying Waiting tasks.
+        let main_journal = rt_boot.store.replay(&rt_boot.store.journal_path(&main_id));
+        let boot_inputs: Vec<&str> = main_journal
+            .iter()
+            .filter(|e| {
+                e.kind == "task.input"
+                    && e.data.get("source").and_then(Value::as_str) == Some("ticket_wakeup")
+            })
+            .filter_map(|e| e.data.get("text").and_then(Value::as_str))
+            .collect();
+        assert_eq!(boot_inputs.len(), 1, "expected 1 merged boot wakeup on explicit main: {boot_inputs:?}");
+        assert!(boot_inputs[0].contains(&lead_id), "boot wakeup should mention RFR task {lead_id}");
+        assert!(boot_inputs[0].contains(&orphan_wait_id), "boot wakeup should mention dying Waiting task {orphan_wait_id}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

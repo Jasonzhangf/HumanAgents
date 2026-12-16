@@ -1580,6 +1580,8 @@ pub struct TaskConclusionMeta {
     pub delivery_outcome: Option<String>,
     pub conclusion_summary: Option<String>,
     pub delegated_steps: Vec<Value>,
+    pub checkpoint_id: Option<String>,
+    pub owner_epoch: Option<u64>,
 }
 
 impl KernelRuntime {
@@ -1594,29 +1596,74 @@ impl KernelRuntime {
         if trimmed.is_empty() || agent_key.trim().is_empty() {
             return;
         }
+        let incoming_checkpoint_id = meta
+            .and_then(|x| x.checkpoint_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let incoming_owner_epoch = meta.and_then(|x| x.owner_epoch).filter(|&ep| ep > 0);
         let history = self.read_chat_history(Some(agent_key));
-        // A shared main task can conclude once per user request, across many reopens.
-        let already_recorded = history.iter().rev()
+        let mut dedupe_facts = ha_operators::fsm::TaskConclusionChatDedupeFacts {
+            same_checkpoint_id: false,
+            same_owner_epoch: false,
+            same_trimmed_body: false,
+            legacy_both_unversioned_same_task_conclusion: false,
+        };
+        for e in history
+            .iter()
+            .rev()
             .take_while(|e| e.data.get("role").and_then(Value::as_str) != Some("user"))
-            .any(|e| {
-            let same_task = e.data.get("taskId").and_then(|v| v.as_str()) == Some(task_id);
-            if !same_task {
-                return false;
+        {
+            if e.data.get("taskId").and_then(Value::as_str) != Some(task_id) {
+                continue;
             }
-            let is_conclusion = e
+            let existing_is_conclusion = e
                 .data
                 .get("isTaskConclusion")
-                .and_then(|v| v.as_bool())
+                .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let same_assistant_body = e.data.get("role").and_then(|v| v.as_str()) == Some("assistant")
+            let existing_checkpoint_id = e
+                .data
+                .get("conclusionCheckpointId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let existing_owner_epoch = e
+                .data
+                .get("conclusionOwnerEpoch")
+                .and_then(Value::as_u64)
+                .filter(|&ep| ep > 0);
+            if let (Some(a), Some(b)) = (existing_checkpoint_id, incoming_checkpoint_id) {
+                if a == b {
+                    dedupe_facts.same_checkpoint_id = true;
+                }
+            }
+            if existing_is_conclusion {
+                if let (Some(a), Some(b)) = (existing_owner_epoch, incoming_owner_epoch) {
+                    if a == b {
+                        dedupe_facts.same_owner_epoch = true;
+                    }
+                }
+            }
+            if e.data.get("role").and_then(Value::as_str) == Some("assistant")
                 && e.data
                     .get("content")
-                    .and_then(|v| v.as_str())
-                    .map(|c| c.trim() == trimmed)
-                    .unwrap_or(false);
-            is_conclusion || same_assistant_body
-        });
-        if already_recorded {
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.trim() == trimmed)
+            {
+                dedupe_facts.same_trimmed_body = true;
+            }
+            if existing_is_conclusion
+                && existing_checkpoint_id.is_none()
+                && existing_owner_epoch.is_none()
+                && incoming_checkpoint_id.is_none()
+                && incoming_owner_epoch.is_none()
+            {
+                dedupe_facts.legacy_both_unversioned_same_task_conclusion = true;
+            }
+        }
+        if ha_operators::fsm::evaluate_task_conclusion_chat_dedupe(dedupe_facts)
+            == ha_operators::fsm::TaskConclusionChatDedupeAction::SkipDuplicate
+        {
             return;
         }
         let mut m = BTreeMap::new();
@@ -1624,6 +1671,15 @@ impl KernelRuntime {
         m.insert("content".into(), Value::String(trimmed.to_string()));
         m.insert("taskId".into(), Value::String(task_id.to_string()));
         m.insert("isTaskConclusion".into(), Value::Bool(true));
+        if let Some(ckpt_id) = incoming_checkpoint_id {
+            m.insert(
+                "conclusionCheckpointId".into(),
+                Value::String(ckpt_id.to_string()),
+            );
+        }
+        if let Some(epoch) = incoming_owner_epoch {
+            m.insert("conclusionOwnerEpoch".into(), Value::from(epoch));
+        }
         let task_outcome = meta
             .map(|x| x.task_outcome.as_str())
             .filter(|s| !s.trim().is_empty())
@@ -2362,6 +2418,57 @@ mod tests {
         assert_eq!(
             history[0].data.get("content").and_then(|v| v.as_str()),
             Some("实际回复内容")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn append_task_conclusion_emits_distinct_epochs_and_checkpoints_without_user_turn() {
+        let dir = std::env::temp_dir().join(format!("ha-proj-concl-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let agent = "p1:explicit";
+        let meta_e1 = TaskConclusionMeta {
+            task_title: "Main session".into(),
+            task_outcome: "succeeded".into(),
+            checkpoint_id: Some("ckpt-1".into()),
+            owner_epoch: Some(12),
+            ..Default::default()
+        };
+        rt.append_task_conclusion_chat_with_meta("第 1 次汇报", agent, "task-main", Some(&meta_e1));
+        // Duplicate same epoch/checkpoint is dropped.
+        rt.append_task_conclusion_chat_with_meta("第 1 次汇报（同 epoch 重复）", agent, "task-main", Some(&meta_e1));
+        // Reopened by lead handoff without a new user message: new epoch & checkpoint MUST emit.
+        let meta_e2 = TaskConclusionMeta {
+            task_title: "Main session".into(),
+            task_outcome: "succeeded".into(),
+            checkpoint_id: Some("ckpt-2".into()),
+            owner_epoch: Some(14),
+            ..Default::default()
+        };
+        rt.append_task_conclusion_chat_with_meta("第 2 次唤醒后等待用户拍板", agent, "task-main", Some(&meta_e2));
+        // Identical text body across epochs is still deduplicated.
+        let meta_e3 = TaskConclusionMeta {
+            task_title: "Main session".into(),
+            task_outcome: "succeeded".into(),
+            checkpoint_id: Some("ckpt-3".into()),
+            owner_epoch: Some(15),
+            ..Default::default()
+        };
+        rt.append_task_conclusion_chat_with_meta("第 2 次唤醒后等待用户拍板", agent, "task-main", Some(&meta_e3));
+
+        let history = rt.read_chat_history(Some(agent));
+        assert_eq!(history.len(), 2, "expected distinct replies from epoch 12 and epoch 14");
+        assert_eq!(
+            history[1].data.get("conclusionOwnerEpoch").and_then(Value::as_u64),
+            Some(14)
+        );
+        assert_eq!(
+            history[1].data.get("conclusionCheckpointId").and_then(Value::as_str),
+            Some("ckpt-2")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

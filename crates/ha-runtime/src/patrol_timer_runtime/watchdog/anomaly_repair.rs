@@ -529,10 +529,8 @@ impl KernelRuntime {
         plans: &[ha_operators::subjects::s7_watchdog_repair_plan::ReadyForReviewWakePlan],
         woken_reviewers: &mut Vec<String>,
     ) {
+        let mut any_needs_drain = false;
         for r in plans {
-            self.write_state()
-                .patrol_woken_parents
-                .insert(r.signature.clone(), "woken".into());
             if r.is_orphan_fallback {
                 let from_actor = if r.raw_owner.is_empty() {
                     "framework-monitor"
@@ -552,9 +550,63 @@ impl KernelRuntime {
                     self.write_state().tasks.insert(r.task_id.clone(), handed);
                 }
             }
+            let delivery_succeeded = match r.route_action {
+                ReviewWakeupRouteAction::EnqueueTaskDirectly => {
+                    match self.record_task_input_with_event_id(
+                        &r.task_id,
+                        &r.review_directive,
+                        "framework_review_wakeup",
+                        None,
+                        &[],
+                        false,
+                        Some(&r.delivery_event_id),
+                    ) {
+                        Ok(_) => {
+                            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&r.task_id) {
+                                self.write_state().tasks.insert(r.task_id.clone(), rebuilt);
+                            }
+                            self.enqueue(&r.task_id).is_ok()
+                        }
+                        Err(_) => false,
+                    }
+                }
+                ReviewWakeupRouteAction::WakeTargetOwnerRuntime => {
+                    let wakeup_kind = if r.is_orphan_fallback {
+                        "orphan_review_wakeup"
+                    } else {
+                        "review_wakeup"
+                    };
+                    self.wake_idle_ticket_holder_for_delivery(
+                        &r.target_owner,
+                        r.project_id.as_deref(),
+                        wakeup_kind,
+                        &r.review_directive,
+                        Some(&r.delivery_event_id),
+                    )
+                }
+            };
+            let commit = ha_operators::fsm::evaluate_review_wakeup_commit_policy(
+                ha_operators::fsm::ReviewWakeupCommitFacts {
+                    route_action: r.route_action,
+                    delivery_succeeded,
+                },
+            );
+            any_needs_drain |= commit.needs_drain_queue;
+            if !commit.mark_woken_and_record_journal {
+                continue;
+            }
+            self.write_state().patrol_woken_parents.insert(
+                r.signature.clone(),
+                ha_operators::fsm::format_review_wakeup_marker(
+                    r.next_attempt,
+                    r.recorded_at_epoch_secs,
+                ),
+            );
             let wm = BTreeMap::from([
                 ("signature".into(), Value::String(r.signature.clone())),
                 ("owner".into(), Value::String(r.target_owner.clone())),
+                ("attempt".into(), Value::from(r.next_attempt)),
+                ("deliveryEventId".into(), Value::String(r.delivery_event_id.clone())),
             ]);
             let _ = self
                 .store
@@ -575,38 +627,13 @@ impl KernelRuntime {
                     "taskId": r.task_id,
                     "owner": r.target_owner,
                     "orphanFallback": r.is_orphan_fallback,
+                    "attempt": r.next_attempt,
                 }),
             );
-            match r.route_action {
-                ReviewWakeupRouteAction::EnqueueTaskDirectly => {
-                    let _ = self.record_task_input(
-                        &r.task_id,
-                        &r.review_directive,
-                        "framework_review_wakeup",
-                        None,
-                        &[],
-                        false,
-                    );
-                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(&r.task_id) {
-                        self.write_state().tasks.insert(r.task_id.clone(), rebuilt);
-                    }
-                    let _ = self.enqueue(&r.task_id);
-                }
-                ReviewWakeupRouteAction::WakeTargetOwnerRuntime => {
-                    let wakeup_kind = if r.is_orphan_fallback {
-                        "orphan_review_wakeup"
-                    } else {
-                        "review_wakeup"
-                    };
-                    let _ = self.wake_idle_ticket_holder(
-                        &r.target_owner,
-                        r.project_id.as_deref(),
-                        wakeup_kind,
-                        &r.review_directive,
-                    );
-                }
-            }
             woken_reviewers.push(r.task_id.clone());
+        }
+        if any_needs_drain {
+            self.drain_queue();
         }
     }
 
@@ -1320,6 +1347,111 @@ mod tests {
                 .any(|v| v.as_str() == Some(pid.as_str())),
             "parent must still wake when a terminal leaf settled without delivery: {res_unconsumed}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn review_wakeup_delivers_idempotently_to_explicit_main_and_drains_when_idle() {
+        let (rt, dir) = isolated_runtime("review-wakeup-explicit-main");
+        let explicit = "proj-rev:explicit".to_string();
+        let implicit = "proj-rev:implicit".to_string();
+
+        // 1. Create idle shared explicit main session.
+        let main = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Main session".into(),
+                    directive: "Handle user goals".into(),
+                    project_id: Some("proj-rev".into()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::External,
+            )
+            .unwrap()
+            .snapshot;
+        ha_operators::task_ops::task_close_op(
+            &rt.store,
+            &main.task_id,
+            &explicit,
+            &[ha_types::TaskAuthorityRole::Admin],
+            "succeeded",
+            Some("standing by"),
+        )
+        .unwrap();
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&main.task_id) {
+            rt.write_state().tasks.insert(main.task_id.clone(), rebuilt);
+        }
+
+        // 2. Create child lead task sitting in ReadyForReview owned by explicit.
+        let lead = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Lead work".into(),
+                    directive: "Execute slice".into(),
+                    project_id: Some("proj-rev".into()),
+                    creator_id: Some(explicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let handed = task_handoff_op(
+            &rt.store,
+            &lead.task_id,
+            &implicit,
+            &explicit,
+            lead.owner_epoch,
+            TaskStage::ReadyForReview,
+            Some("done"),
+            Some("Delivered"),
+        )
+        .unwrap();
+        rt.write_state().tasks.insert(lead.task_id.clone(), handed.clone());
+
+        // 3. While explicit main session is busy, review wakeup skips WITHOUT burning patrol_woken_parents.
+        rt.write_state().active.insert(main.task_id.clone());
+        let while_busy = rt.inspect_task_anomalies();
+        assert!(
+            while_busy["wokenReviewers"].as_array().unwrap().is_empty(),
+            "busy explicit owner should defer review wakeup without burning attempt: {while_busy}"
+        );
+        let sig = format!("review:{}:{}", handed.task_id, handed.owner_epoch);
+        assert!(
+            !rt.read_state().patrol_woken_parents.contains_key(&sig),
+            "busy skip must not mark review signature as woken"
+        );
+
+        // 4. Once explicit becomes idle, watchdog delivers attempt 1 with deliveryEventId,
+        // records woken marker, and immediately sweeps back cleanly on the next tick.
+        rt.write_state().active.remove(&main.task_id);
+        let woken_res = rt.inspect_task_anomalies();
+        assert!(
+            woken_res["wokenReviewers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some(handed.task_id.as_str())),
+            "idle explicit owner must receive review wakeup: {woken_res}"
+        );
+        let main_after = rt.store.rebuild_task_snapshot(&main.task_id).unwrap();
+        assert!(
+            main_after
+                .consumed_delivery_ids
+                .iter()
+                .any(|id| id == &format!("{sig}:1")),
+            "explicit main session must record idempotent deliveryEventId {sig}:1"
+        );
+        // Immediate repeat sweep within cooldown must remain idempotent.
+        let repeat = rt.inspect_task_anomalies();
+        assert!(repeat["wokenReviewers"].as_array().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

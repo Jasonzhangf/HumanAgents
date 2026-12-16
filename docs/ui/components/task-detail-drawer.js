@@ -19,6 +19,11 @@ import {
   ensureProjectCenterViewStyles,
 } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
+import {
+  extractFullTaskResultText,
+  hasBackendTruncatedSuffix,
+} from '../operators/task-result-expand-chips.js';
+import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import { renderPlanChecklistHtml } from './win-tree.js';
 import { formatTaskTrackingBadge } from './status-badge.js';
 import {
@@ -442,26 +447,62 @@ export function renderTaskDetailDrawer(container, data = {}, callbacks = {}) {
   };
 
   const maybeLoadFullDeliverable = async () => {
-    const reportPath = String(renderState.task?.reportPath || '').trim();
-    if (!reportPath || renderState.deliverableContent || renderState.loadedReportPath === reportPath) return;
-    if (typeof apiClient?.readFile !== 'function') return;
-    renderState.loadedReportPath = reportPath;
+    const task = renderState.task;
+    const taskId = String(task?.taskId || '').trim();
+    const reportPath = String(task?.reportPath || '').trim();
+    if (reportPath && !renderState.deliverableContent && renderState.loadedReportPath !== reportPath && typeof apiClient?.readFile === 'function') {
+      renderState.loadedReportPath = reportPath;
+      renderState.deliverableLoading = true;
+      renderState.deliverableError = '';
+      paint();
+      try {
+        const res = await apiClient.readFile(reportPath, renderState.cwd);
+        if (res?.aborted) return;
+        renderState.deliverableLoading = false;
+        if (res?.ok && typeof res.content === 'string') {
+          renderState.deliverableContent = res.content;
+        } else {
+          renderState.deliverableError = res?.error || '无法读取交付物文件';
+        }
+        paint();
+      } catch (err) {
+        renderState.deliverableLoading = false;
+        renderState.deliverableError = err?.message || '读取交付物失败';
+        paint();
+      }
+      return;
+    }
+    const needsTaskHydration = Boolean(
+      taskId
+      && typeof apiClient?.getTask === 'function'
+      && renderState.loadedTaskDeliverableId !== taskId
+      && !renderState.deliverableContent
+      && (hasBackendTruncatedSuffix(task?.deliverableSummary) || !extractFullTaskResultText(task)),
+    );
+    if (!needsTaskHydration) return;
+    renderState.loadedTaskDeliverableId = taskId;
     renderState.deliverableLoading = true;
     renderState.deliverableError = '';
     paint();
     try {
-      const res = await apiClient.readFile(reportPath, renderState.cwd);
-      if (res?.aborted) return;
+      const detail = await apiClient.getTask(taskId);
+      if (detail?.aborted) return;
       renderState.deliverableLoading = false;
-      if (res?.ok && typeof res.content === 'string') {
-        renderState.deliverableContent = res.content;
+      const fetchedTask = detail?.task || detail?.snapshot || null;
+      if (fetchedTask?.taskId === taskId) {
+        commitUiStateDelta(state, 'task_patch', { tasks: [fetchedTask] });
+        const fullText = extractFullTaskResultText(fetchedTask);
+        if (fullText) {
+          renderState.deliverableContent = fullText;
+          renderState.task = { ...renderState.task, deliverableContent: fullText, deliverableSummary: fullText };
+        }
       } else {
-        renderState.deliverableError = res?.error || '无法读取交付物文件';
+        renderState.deliverableError = '无法读取完整任务交付物';
       }
       paint();
     } catch (err) {
       renderState.deliverableLoading = false;
-      renderState.deliverableError = err?.message || '读取交付物失败';
+      renderState.deliverableError = err?.message || '读取完整交付物失败';
       paint();
     }
   };

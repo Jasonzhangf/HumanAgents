@@ -10,6 +10,8 @@ use ha_types::table_select::{matching, ordered, select};
 
 pub const ZOMBIE_COORD_MAX_WAKES: u32 = 2;
 pub const ANOMALY_WAVE_FRESHNESS_SECS: i64 = 86_400;
+pub const MAX_REVIEW_WAKEUP_ATTEMPTS: u32 = 3;
+pub const REVIEW_WAKEUP_RETRY_COOLDOWN_SECS: i64 = 180;
 
 // ---------------------------------------------------------------------------
 // 1. Active Running Task Stall Watchdog FSM
@@ -900,6 +902,129 @@ pub fn evaluate_review_wakeup_candidate(
         })
         .map(|r| r.action)
         .unwrap_or(ReviewWakeupCandidateAction::Skip)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewWakeupRetryAction {
+    Skip,
+    Deliver,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewWakeupRetryFacts {
+    pub target_owner_is_busy: bool,
+    pub target_owner_waits_for_human: bool,
+    pub attempt_count: u32,
+    pub cooldown_elapsed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewWakeupRetryRule {
+    pub target_owner_is_busy: Option<bool>,
+    pub target_owner_waits_for_human: Option<bool>,
+    pub first_attempt_only: Option<bool>,
+    pub retry_budget_available: Option<bool>,
+    pub cooldown_elapsed: Option<bool>,
+    pub action: ReviewWakeupRetryAction,
+}
+
+/// @table:decisions object=ReviewWakeupRetryPolicy module=stall-watchdog
+/// Allows bounded, cooldown-gated redelivery of unsettled `ReadyForReview` handoffs when the
+/// target explicit owner is idle (e.g., after a provider failure or premature turn exit), while
+/// never consuming attempts while the owner is busy or waiting on human approval.
+pub const REVIEW_WAKEUP_RETRY_POLICY_TABLE: &[ReviewWakeupRetryRule] = &[
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: Some(true),
+        target_owner_waits_for_human: None,
+        first_attempt_only: None,
+        retry_budget_available: None,
+        cooldown_elapsed: None,
+        action: ReviewWakeupRetryAction::Skip,
+    },
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: None,
+        target_owner_waits_for_human: Some(true),
+        first_attempt_only: None,
+        retry_budget_available: None,
+        cooldown_elapsed: None,
+        action: ReviewWakeupRetryAction::Skip,
+    },
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: Some(false),
+        target_owner_waits_for_human: Some(false),
+        first_attempt_only: Some(true),
+        retry_budget_available: None,
+        cooldown_elapsed: None,
+        action: ReviewWakeupRetryAction::Deliver,
+    },
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: Some(false),
+        target_owner_waits_for_human: Some(false),
+        first_attempt_only: Some(false),
+        retry_budget_available: Some(true),
+        cooldown_elapsed: Some(true),
+        action: ReviewWakeupRetryAction::Deliver,
+    },
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: None,
+        target_owner_waits_for_human: None,
+        first_attempt_only: None,
+        retry_budget_available: None,
+        cooldown_elapsed: None,
+        action: ReviewWakeupRetryAction::Skip,
+    },
+];
+
+pub fn parse_review_wakeup_marker(raw: Option<&str>) -> (u32, i64) {
+    let Some(s) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return (0, 0);
+    };
+    if s == "woken" {
+        return (1, 0);
+    }
+    if let Some(rest) = s.strip_prefix("woken:") {
+        let mut parts = rest.splitn(2, ':');
+        let attempt = parts
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(1);
+        let ts = parts
+            .next()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        return (attempt, ts);
+    }
+    (1, 0)
+}
+
+pub fn format_review_wakeup_marker(attempt: u32, now_epoch_secs: i64) -> String {
+    format!("woken:{attempt}:{now_epoch_secs}")
+}
+
+pub fn evaluate_review_wakeup_retry_policy(facts: ReviewWakeupRetryFacts) -> ReviewWakeupRetryAction {
+    let first_attempt_only = facts.attempt_count == 0;
+    let retry_budget_available = facts.attempt_count < MAX_REVIEW_WAKEUP_ATTEMPTS;
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let matched = appsdk_table_engine::decide(
+        REVIEW_WAKEUP_RETRY_POLICY_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            m(r.target_owner_is_busy, facts.target_owner_is_busy)
+                && m(r.target_owner_waits_for_human, facts.target_owner_waits_for_human)
+                && m(r.first_attempt_only, first_attempt_only)
+                && m(r.retry_budget_available, retry_budget_available)
+                && m(r.cooldown_elapsed, facts.cooldown_elapsed)
+        },
+        |r| Ok(r.action),
+    )
+    .expect("complete review wakeup retry policy table");
+    matched
+        .into_iter()
+        .next()
+        .expect("catch-all rule in REVIEW_WAKEUP_RETRY_POLICY_TABLE")
 }
 
 #[cfg(test)]

@@ -72,6 +72,11 @@ import {
   renderToolTimingBadgesHtml,
 } from '../../operators/shell-tool.js';
 import { renderTaskCardHtml } from '../../components/task-card.js';
+import {
+  buildTaskResultCacheKey,
+  extractFullTaskResultText,
+  hasBackendTruncatedSuffix,
+} from '../../operators/task-result-expand-chips.js';
 import { renderLiveDelegatedFeedHtml } from '../../components/live-delegated-feed.js';
 import { renderNavBreadcrumbBar } from './task-header.js';
 import {
@@ -377,6 +382,16 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
 
 const fullDirectiveCache = new Map();
 const expandedDirectiveTasks = new Set();
+const fullResultCache = new Map();
+const expandedResultKeys = new Set();
+const loadingResultKeys = new Set();
+const resultErrorByKey = new Map();
+const resultExpandState = {
+  fullCache: fullResultCache,
+  expandedKeys: expandedResultKeys,
+  loadingKeys: loadingResultKeys,
+  errorByKey: resultErrorByKey,
+};
 
 function bindLiveStreamScroll(listEl, tid) {
   if (!listEl || listEl.dataset.scrollBound === '1') return;
@@ -754,9 +769,15 @@ async function loadFocusedTask(load, agent, elements) {
   const current = () => state.focusedTaskLoad === load && state.selectedTaskId === load.taskId
     && isNavGuardCurrent(state, load.guard, { checkAgent: true, checkProject: true });
   try {
-    const response = await apiClient.getTaskCompact(load.taskId);
+    const response = await apiClient.getTask(load.taskId);
     if (!current()) return;
     if (response?.task?.taskId !== load.taskId) throw new Error('未找到所选任务');
+    const fullText = extractFullTaskResultText(response.task);
+    if (fullText) {
+      const key = buildTaskResultCacheKey(response.task.taskId, response.task.checkpoint?.checkpointId || '');
+      fullResultCache.set(key, fullText);
+      resultErrorByKey.delete(key);
+    }
     commitUiStateDelta(state, 'task_patch', { tasks: [response.task] });
   } catch (err) {
     if (!current()) return;
@@ -997,6 +1018,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       order: idx,
       html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), {
         expandLatestSummary: Boolean(focusedTask || t.taskId === latestStableTaskId),
+        resultExpandState,
       }),
     })),
     ...timelineLiveTasks.map((t, idx) => {
@@ -1007,7 +1029,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         isLive: true,
         sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
         order: timelineStableTasks.length + idx,
-        html: `<div class="live-timeline-card"><div class="live-zone-head">${bannerMeta.dotHtml}<span>${esc(bannerMeta.label)}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
+        html: `<div class="live-timeline-card"><div class="live-zone-head">${bannerMeta.dotHtml}<span>${esc(bannerMeta.label)}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent, resultExpandState })}</div>`,
       };
     }),
   ]);
@@ -1140,12 +1162,12 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const runningCount = unifiedRunning.length + runningDesigns.length + intakeCount + delegatedCount;
   const relayedBodyHtml = surface.showHumanApprovalCards
     ? unifiedApprovals
-        .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
+        .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true, resultExpandState }))
         .join('')
     : '';
   const delegatedBodyHtml = surface.showRunningTaskCardsInLiveZone
     ? unifiedRunning
-        .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
+        .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true, resultExpandState }))
         .join('')
     : '';
   const liveDesignsHtml = surface.showRunningTaskCardsInLiveZone
@@ -1476,12 +1498,6 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         if (ak) void loadOlderChatMessages(ak, { auto: false });
         return;
       }
-      const btn = ev.target?.closest?.('button[data-toggle-full-directive]');
-      const body = !btn ? ev.target?.closest?.('[data-expand-directive-body]') : null;
-      const tid = btn?.getAttribute('data-toggle-full-directive') || body?.getAttribute('data-expand-directive-body');
-      if (!tid) return;
-      ev.preventDefault();
-      ev.stopPropagation();
       const rerender = () => {
         const latest = chatFeedEl._lastRenderChatArgs;
         if (latest?.agent) {
@@ -1489,6 +1505,71 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           renderChat(latest.agent, { chatFeedEl, activeTasksEl: latest.activeTasksEl });
         }
       };
+      const resBtn = ev.target?.closest?.('button[data-toggle-full-result]');
+      const resBody = !resBtn ? ev.target?.closest?.('[data-result-expandable="1"]') : null;
+      if (resBtn || resBody) {
+        if (resBody && (ev.target?.closest?.('a, button') || String(window.getSelection?.()?.toString?.() || '').trim())) {
+          return;
+        }
+        const tid = (resBtn || resBody).getAttribute(resBtn ? 'data-toggle-full-result' : 'data-task-id');
+        const ckptId = (resBtn || resBody).getAttribute('data-checkpoint-id') || '';
+        if (!tid) return;
+        const key = buildTaskResultCacheKey(tid, ckptId);
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (resBtn && expandedResultKeys.has(key)) {
+          expandedResultKeys.delete(key);
+          rerender();
+          return;
+        }
+        const existingTask = state.tasksById?.get?.(tid)
+          || state.allTasks?.find?.((item) => item?.taskId === tid)
+          || null;
+        const existingRaw = String(existingTask?.checkpoint?.compressed?.result || '').trim();
+        let cachedFull = fullResultCache.get(key)
+          || (!hasBackendTruncatedSuffix(existingRaw) ? extractFullTaskResultText(existingTask) : '');
+        if (!cachedFull) {
+          loadingResultKeys.add(key);
+          resultErrorByKey.delete(key);
+          rerender();
+          const guard = captureNavGuard(state);
+          try {
+            const detail = await apiClient.getTask(tid);
+            if (detail?.aborted || !isNavGuardCurrent(state, guard)) return;
+            const fetchedTask = detail?.task || detail?.snapshot || null;
+            if (!fetchedTask || fetchedTask.taskId !== tid) {
+              throw new Error('未能获取完整任务内容');
+            }
+            const fullText = extractFullTaskResultText(fetchedTask);
+            if (!fullText) {
+              throw new Error('任务检查点暂无完整正文');
+            }
+            fullResultCache.set(key, fullText);
+            const fetchedKey = buildTaskResultCacheKey(tid, fetchedTask.checkpoint?.checkpointId || '');
+            fullResultCache.set(fetchedKey, fullText);
+            commitUiStateDelta(state, 'task_patch', { tasks: [fetchedTask] });
+            expandedResultKeys.add(fetchedKey);
+            cachedFull = fullText;
+          } catch (err) {
+            resultErrorByKey.set(key, `读取完整内容失败：${err?.message || '未知错误'}`);
+          } finally {
+            loadingResultKeys.delete(key);
+          }
+          rerender();
+          return;
+        }
+        fullResultCache.set(key, cachedFull);
+        expandedResultKeys.add(key);
+        resultErrorByKey.delete(key);
+        rerender();
+        return;
+      }
+      const btn = ev.target?.closest?.('button[data-toggle-full-directive]');
+      const body = !btn ? ev.target?.closest?.('[data-expand-directive-body]') : null;
+      const tid = btn?.getAttribute('data-toggle-full-directive') || body?.getAttribute('data-expand-directive-body');
+      if (!tid) return;
+      ev.preventDefault();
+      ev.stopPropagation();
       if (btn && expandedDirectiveTasks.has(tid)) {
         expandedDirectiveTasks.delete(tid);
         rerender();

@@ -81,6 +81,8 @@ impl KernelRuntime {
             delivery_outcome,
             conclusion_summary,
             delegated_steps,
+            checkpoint_id: snap.checkpoint.as_ref().map(|c| c.checkpoint_id.clone()),
+            owner_epoch: (snap.owner_epoch > 0).then_some(snap.owner_epoch),
         }
     }
 
@@ -132,6 +134,8 @@ impl KernelRuntime {
                 delivery_outcome: payload.delivery_outcome,
                 conclusion_summary: payload.conclusion_summary,
                 delegated_steps: payload.delegated_steps,
+                checkpoint_id: snap.checkpoint.as_ref().map(|c| c.checkpoint_id.clone()),
+                owner_epoch: (snap.owner_epoch > 0).then_some(snap.owner_epoch),
             };
             self.append_task_conclusion_chat_with_meta(
                 &payload.trimmed_user_delivery,

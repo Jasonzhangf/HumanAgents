@@ -2166,3 +2166,257 @@ mod user_facing_close_delivery_table_tests {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskConclusionChatDedupeAction {
+    SkipDuplicate,
+    Emit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskConclusionChatDedupeFacts {
+    pub same_checkpoint_id: bool,
+    pub same_owner_epoch: bool,
+    pub same_trimmed_body: bool,
+    pub legacy_both_unversioned_same_task_conclusion: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskConclusionChatDedupeRule {
+    pub same_checkpoint_id: Option<bool>,
+    pub same_owner_epoch: Option<bool>,
+    pub same_trimmed_body: Option<bool>,
+    pub legacy_both_unversioned_same_task_conclusion: Option<bool>,
+    pub action: TaskConclusionChatDedupeAction,
+}
+
+/// @table:decisions object=TaskConclusionChatDedupe module=cross_object_lifecycle
+/// Deduplicates conclusion chat writes per `(conclusionCheckpointId, conclusionOwnerEpoch, trimmedBody)`
+/// so reopened shared main sessions across distinct epochs emit their new replies instead of being dropped.
+pub const TASK_CONCLUSION_CHAT_DEDUPE_TABLE: &[TaskConclusionChatDedupeRule] = &[
+    TaskConclusionChatDedupeRule {
+        same_checkpoint_id: Some(true),
+        same_owner_epoch: None,
+        same_trimmed_body: None,
+        legacy_both_unversioned_same_task_conclusion: None,
+        action: TaskConclusionChatDedupeAction::SkipDuplicate,
+    },
+    TaskConclusionChatDedupeRule {
+        same_checkpoint_id: None,
+        same_owner_epoch: Some(true),
+        same_trimmed_body: None,
+        legacy_both_unversioned_same_task_conclusion: None,
+        action: TaskConclusionChatDedupeAction::SkipDuplicate,
+    },
+    TaskConclusionChatDedupeRule {
+        same_checkpoint_id: None,
+        same_owner_epoch: None,
+        same_trimmed_body: Some(true),
+        legacy_both_unversioned_same_task_conclusion: None,
+        action: TaskConclusionChatDedupeAction::SkipDuplicate,
+    },
+    TaskConclusionChatDedupeRule {
+        same_checkpoint_id: None,
+        same_owner_epoch: None,
+        same_trimmed_body: None,
+        legacy_both_unversioned_same_task_conclusion: Some(true),
+        action: TaskConclusionChatDedupeAction::SkipDuplicate,
+    },
+    TaskConclusionChatDedupeRule {
+        same_checkpoint_id: None,
+        same_owner_epoch: None,
+        same_trimmed_body: None,
+        legacy_both_unversioned_same_task_conclusion: None,
+        action: TaskConclusionChatDedupeAction::Emit,
+    },
+];
+
+pub fn evaluate_task_conclusion_chat_dedupe(
+    facts: TaskConclusionChatDedupeFacts,
+) -> TaskConclusionChatDedupeAction {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let matched = appsdk_table_engine::decide(
+        TASK_CONCLUSION_CHAT_DEDUPE_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            m(r.same_checkpoint_id, facts.same_checkpoint_id)
+                && m(r.same_owner_epoch, facts.same_owner_epoch)
+                && m(r.same_trimmed_body, facts.same_trimmed_body)
+                && m(
+                    r.legacy_both_unversioned_same_task_conclusion,
+                    facts.legacy_both_unversioned_same_task_conclusion,
+                )
+        },
+        |r| Ok(r.action),
+    )
+    .expect("complete task conclusion chat dedupe table");
+    matched
+        .into_iter()
+        .next()
+        .expect("catch-all rule in TASK_CONCLUSION_CHAT_DEDUPE_TABLE")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ReviewWakeupCommitFacts {
+    pub route_action: ReviewWakeupRouteAction,
+    pub delivery_succeeded: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewWakeupCommitDecision {
+    pub mark_woken_and_record_journal: bool,
+    pub needs_drain_queue: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewWakeupCommitPolicyRule {
+    pub route_action: Option<ReviewWakeupRouteAction>,
+    pub delivery_succeeded: bool,
+    pub decision: ReviewWakeupCommitDecision,
+}
+
+/// @table:decisions object=ReviewWakeupCommitPolicy module=cross_object_lifecycle
+/// Ensures `patrol_woken_parents` and `task.review_wakeup` are ONLY recorded when delivery actually
+/// succeeded, and mandates `drain_queue()` when `WakeTargetOwnerRuntime` queued work.
+pub const REVIEW_WAKEUP_COMMIT_POLICY_TABLE: &[ReviewWakeupCommitPolicyRule] = &[
+    ReviewWakeupCommitPolicyRule {
+        route_action: Some(ReviewWakeupRouteAction::EnqueueTaskDirectly),
+        delivery_succeeded: true,
+        decision: ReviewWakeupCommitDecision {
+            mark_woken_and_record_journal: true,
+            needs_drain_queue: false,
+        },
+    },
+    ReviewWakeupCommitPolicyRule {
+        route_action: Some(ReviewWakeupRouteAction::WakeTargetOwnerRuntime),
+        delivery_succeeded: true,
+        decision: ReviewWakeupCommitDecision {
+            mark_woken_and_record_journal: true,
+            needs_drain_queue: true,
+        },
+    },
+    ReviewWakeupCommitPolicyRule {
+        route_action: None,
+        delivery_succeeded: false,
+        decision: ReviewWakeupCommitDecision {
+            mark_woken_and_record_journal: false,
+            needs_drain_queue: false,
+        },
+    },
+];
+
+pub fn evaluate_review_wakeup_commit_policy(
+    facts: ReviewWakeupCommitFacts,
+) -> ReviewWakeupCommitDecision {
+    let matched = appsdk_table_engine::decide(
+        REVIEW_WAKEUP_COMMIT_POLICY_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            r.delivery_succeeded == facts.delivery_succeeded
+                && r.route_action.is_none_or(|a| a == facts.route_action)
+        },
+        |r| Ok(r.decision),
+    )
+    .expect("complete review wakeup commit policy table");
+    matched
+        .into_iter()
+        .next()
+        .expect("catch-all rule in REVIEW_WAKEUP_COMMIT_POLICY_TABLE")
+}
+
+#[cfg(test)]
+mod task_conclusion_dedupe_and_commit_table_tests {
+    use super::*;
+
+    #[test]
+    fn task_conclusion_dedupe_allows_new_epoch_and_checkpoint_and_skips_duplicates() {
+        assert_eq!(
+            evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
+                same_checkpoint_id: false,
+                same_owner_epoch: false,
+                same_trimmed_body: false,
+                legacy_both_unversioned_same_task_conclusion: false,
+            }),
+            TaskConclusionChatDedupeAction::Emit
+        );
+        assert_eq!(
+            evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
+                same_checkpoint_id: true,
+                same_owner_epoch: false,
+                same_trimmed_body: false,
+                legacy_both_unversioned_same_task_conclusion: false,
+            }),
+            TaskConclusionChatDedupeAction::SkipDuplicate
+        );
+        assert_eq!(
+            evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
+                same_checkpoint_id: false,
+                same_owner_epoch: true,
+                same_trimmed_body: false,
+                legacy_both_unversioned_same_task_conclusion: false,
+            }),
+            TaskConclusionChatDedupeAction::SkipDuplicate
+        );
+        assert_eq!(
+            evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
+                same_checkpoint_id: false,
+                same_owner_epoch: false,
+                same_trimmed_body: true,
+                legacy_both_unversioned_same_task_conclusion: false,
+            }),
+            TaskConclusionChatDedupeAction::SkipDuplicate
+        );
+        assert_eq!(
+            evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
+                same_checkpoint_id: false,
+                same_owner_epoch: false,
+                same_trimmed_body: false,
+                legacy_both_unversioned_same_task_conclusion: true,
+            }),
+            TaskConclusionChatDedupeAction::SkipDuplicate
+        );
+    }
+
+    #[test]
+    fn review_wakeup_commit_policy_covers_all_routes_and_outcomes() {
+        assert_eq!(
+            evaluate_review_wakeup_commit_policy(ReviewWakeupCommitFacts {
+                route_action: ReviewWakeupRouteAction::EnqueueTaskDirectly,
+                delivery_succeeded: true,
+            }),
+            ReviewWakeupCommitDecision {
+                mark_woken_and_record_journal: true,
+                needs_drain_queue: false,
+            }
+        );
+        assert_eq!(
+            evaluate_review_wakeup_commit_policy(ReviewWakeupCommitFacts {
+                route_action: ReviewWakeupRouteAction::WakeTargetOwnerRuntime,
+                delivery_succeeded: true,
+            }),
+            ReviewWakeupCommitDecision {
+                mark_woken_and_record_journal: true,
+                needs_drain_queue: true,
+            }
+        );
+        for route_action in [
+            ReviewWakeupRouteAction::EnqueueTaskDirectly,
+            ReviewWakeupRouteAction::WakeTargetOwnerRuntime,
+        ] {
+            assert_eq!(
+                evaluate_review_wakeup_commit_policy(ReviewWakeupCommitFacts {
+                    route_action,
+                    delivery_succeeded: false,
+                }),
+                ReviewWakeupCommitDecision {
+                    mark_woken_and_record_journal: false,
+                    needs_drain_queue: false,
+                }
+            );
+        }
+    }
+}

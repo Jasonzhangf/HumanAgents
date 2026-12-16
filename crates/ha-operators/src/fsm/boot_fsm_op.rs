@@ -2,18 +2,19 @@
 //! Boot and live queueing use the same task admission plan.
 
 use super::task_fsm_op::{
-    automatic_wake_op, effective_runtime_slot, AutomaticWake,
+    automatic_wake_op, effective_runtime_slot, task_waits_for_approval, AutomaticWake,
 };
 #[cfg(test)]
 use super::task_fsm_op::{evaluate_task_transition, TaskOp, TaskOpContext};
 use crate::table_rows::select;
 #[cfg(test)]
-use ha_types::{TaskStage, TicketStatus, DEFAULT_CEO_AGENT_KEY};
+use ha_types::TicketStatus;
 use ha_types::{
-    canonical_project_id, ConsoleAgentRole, InboxCategory, TaskCategory, TaskSnapshot,
-    TaskStatus, TicketRecord,
+    agent_key_for_project, canonical_project_id, is_global_project, ConsoleAgentRole, InboxCategory,
+    TaskCategory, TaskSnapshot, TaskStage, TaskStatus, TicketRecord, DEFAULT_CEO_AGENT_KEY,
 };
-use std::collections::HashSet;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootResumeTask {
@@ -76,31 +77,237 @@ const BOOT_RESUME: &[(fn(&TaskSnapshot, &str, bool) -> bool, fn(&TaskSnapshot, &
      }),
 ];
 
-/// Computes the deterministic, idempotent SESE Boot Recovery Plan backed by `TaskOp::Enqueue`:
-/// - Strictly RUNNING-ONLY continuation: ONLY tasks whose persisted pre-restart FSM state was
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BootHolderRecoveryAction {
+    Skip,
+    WakeOwnerForReadyForReview,
+    RouteDyingWaitingToExplicit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootHolderRecoveryFacts {
+    pub is_paused: bool,
+    pub is_ready_for_review: bool,
+    pub is_orphan_waiting: bool,
+    pub has_user_facing_owner: bool,
+    pub has_explicit_hub: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootHolderRecoveryRule {
+    pub is_paused: Option<bool>,
+    pub is_ready_for_review: Option<bool>,
+    pub is_orphan_waiting: Option<bool>,
+    pub has_user_facing_owner: Option<bool>,
+    pub has_explicit_hub: Option<bool>,
+    pub action: BootHolderRecoveryAction,
+}
+
+/// @table:decisions object=BootHolderRecovery module=boot-recovery
+/// Ensures daemon restarts never strand unsettled `ReadyForReview` handoffs or orphan/dying
+/// `Waiting` tasks (zero live children, zero pending approvals, zero pending timers); routes
+/// both to the responsible Explicit Agent / CEO once per project/agent holder.
+pub const BOOT_HOLDER_RECOVERY_TABLE: &[BootHolderRecoveryRule] = &[
+    BootHolderRecoveryRule {
+        is_paused: Some(true),
+        is_ready_for_review: None,
+        is_orphan_waiting: None,
+        has_user_facing_owner: None,
+        has_explicit_hub: None,
+        action: BootHolderRecoveryAction::Skip,
+    },
+    BootHolderRecoveryRule {
+        is_paused: Some(false),
+        is_ready_for_review: Some(true),
+        is_orphan_waiting: None,
+        has_user_facing_owner: Some(true),
+        has_explicit_hub: None,
+        action: BootHolderRecoveryAction::WakeOwnerForReadyForReview,
+    },
+    BootHolderRecoveryRule {
+        is_paused: Some(false),
+        is_ready_for_review: None,
+        is_orphan_waiting: Some(true),
+        has_user_facing_owner: None,
+        has_explicit_hub: Some(true),
+        action: BootHolderRecoveryAction::RouteDyingWaitingToExplicit,
+    },
+    BootHolderRecoveryRule {
+        is_paused: None,
+        is_ready_for_review: None,
+        is_orphan_waiting: None,
+        has_user_facing_owner: None,
+        has_explicit_hub: None,
+        action: BootHolderRecoveryAction::Skip,
+    },
+];
+
+pub fn evaluate_boot_holder_recovery(facts: BootHolderRecoveryFacts) -> BootHolderRecoveryAction {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let matched = appsdk_table_engine::decide(
+        BOOT_HOLDER_RECOVERY_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            m(r.is_paused, facts.is_paused)
+                && m(r.is_ready_for_review, facts.is_ready_for_review)
+                && m(r.is_orphan_waiting, facts.is_orphan_waiting)
+                && m(r.has_user_facing_owner, facts.has_user_facing_owner)
+                && m(r.has_explicit_hub, facts.has_explicit_hub)
+        },
+        |r| Ok(r.action),
+    )
+    .expect("complete boot holder recovery table");
+    matched
+        .into_iter()
+        .next()
+        .expect("catch-all rule in BOOT_HOLDER_RECOVERY_TABLE")
+}
+
+/// Computes the deterministic, idempotent SESE Boot Recovery Plan:
+/// - Phase 1 (`resume_tasks`): resumes tasks whose persisted pre-restart FSM state was
 ///   `TaskLifecycleState::Running` (and not paused, `MemoryAudit`, `DesignMember`, or idle shared
-///   main session without unfinished inbound turn) resume in-place from their persisted state.
-/// - NEVER wakes un-dispatched `Open`/`Triaged`/`InProgress` tickets, `Created`/`Queued` tasks,
-///   `Stopped` tasks, `ReadyForReview` tasks, or `Blocked` tasks when nothing was running.
+///   main session without unfinished inbound turn) in-place.
+/// - Phase 2 (`wake_holders`): closes restart handoff/waiting gaps via `BOOT_HOLDER_RECOVERY_TABLE`,
+///   consolidating unsettled `ReadyForReview` handoffs (for user-facing Explicit/CEO owners) and
+///   orphan/dying `Waiting` tasks (0 live children, 0 pending approvals, 0 pending timers) into at
+///   most ONE wakeup per Explicit Agent / CEO holder.
 pub fn resolve_boot_recovery_plan(
     tasks: &[TaskSnapshot],
     _tickets: &[TicketRecord],
     shared_main_with_unfinished_turn: &HashSet<String>,
+    pending_timer_task_ids: &HashSet<String>,
     paused_projects: &HashSet<String>,
     paused_agents: &HashSet<String>,
 ) -> BootRecoveryPlan {
     let pauses = Pauses { projects: paused_projects, agents: paused_agents };
-    let resume_tasks = tasks.iter().filter_map(|snap| {
+    let resume_tasks: Vec<BootResumeTask> = tasks.iter().filter_map(|snap| {
         let holder = effective_runtime_slot(snap);
         automatic_wake_op(snap, AutomaticWake::Boot, pauses.task(snap) || paused_agents.contains(holder))?;
         let unfinished = shared_main_with_unfinished_turn.contains(&snap.task_id);
         let rule = select(BOOT_RESUME, |r| r.0(snap, holder, unfinished))?;
         Some(rule.1(snap, holder))
     }).collect();
+    let resumed_ids: HashSet<&str> = resume_tasks.iter().map(|r| r.task_id.as_str()).collect();
+
+    let mut parents_with_live_children: HashSet<&str> = HashSet::new();
+    for t in tasks {
+        if !t.archived && t.stage != Some(TaskStage::Closed) && !t.status.is_terminal() {
+            if let Some(pid) = t.parent_task_id.as_deref() {
+                parents_with_live_children.insert(pid);
+            }
+        }
+    }
+
+    let mut holder_items: BTreeMap<String, (Option<String>, Vec<(String, HolderWakeupItem)>)> =
+        BTreeMap::new();
+    for s in tasks {
+        if s.archived
+            || s.stage == Some(TaskStage::Closed)
+            || s.is_design_member()
+            || s.task_category == TaskCategory::MemoryAudit
+            || resumed_ids.contains(s.task_id.as_str())
+        {
+            continue;
+        }
+        let owner = s.current_owner.as_deref().unwrap_or("").trim();
+        let has_user_facing_owner = matches!(
+            ConsoleAgentRole::from_agent_key(owner),
+            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+        );
+        let has_live_children = parents_with_live_children.contains(s.task_id.as_str());
+        let has_pending_approval = s.pending_approval.is_some()
+            || task_waits_for_approval(s)
+            || s.pending_ask.is_some()
+            || s.stage == Some(TaskStage::WaitingUser);
+        let has_pending_timer = pending_timer_task_ids.contains(&s.task_id);
+        let is_orphan_waiting = s.status == TaskStatus::Waiting
+            && !has_live_children
+            && !has_pending_approval
+            && !has_pending_timer
+            && !shared_main_with_unfinished_turn.contains(&s.task_id);
+        let explicit_hub = match s.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(pid) if !is_global_project(pid) => {
+                agent_key_for_project(pid, ConsoleAgentRole::Explicit)
+            }
+            _ => DEFAULT_CEO_AGENT_KEY.to_string(),
+        };
+        let target_candidate = if s.status == TaskStatus::ReadyForReview && has_user_facing_owner {
+            owner
+        } else {
+            explicit_hub.as_str()
+        };
+        let is_paused = pauses.task(s) || pauses.contains(Some(target_candidate), s.project_id.as_deref());
+        let action = evaluate_boot_holder_recovery(BootHolderRecoveryFacts {
+            is_paused,
+            is_ready_for_review: s.status == TaskStatus::ReadyForReview,
+            is_orphan_waiting,
+            has_user_facing_owner,
+            has_explicit_hub: !explicit_hub.is_empty(),
+        });
+        match action {
+            BootHolderRecoveryAction::Skip => {}
+            BootHolderRecoveryAction::WakeOwnerForReadyForReview => {
+                let entry = holder_items
+                    .entry(owner.to_string())
+                    .or_insert_with(|| (s.project_id.clone(), Vec::new()));
+                if entry.0.is_none() {
+                    entry.0 = s.project_id.clone();
+                }
+                entry.1.push((
+                    s.task_id.clone(),
+                    HolderWakeupItem {
+                        project_id: s.project_id.clone(),
+                        category: InboxCategory::Task,
+                        dedupe_key: format!("boot-rfr:{}:{}", s.task_id, s.owner_epoch),
+                        inbox_title: format!("待验收交接恢复：{}", s.title),
+                        summary: format!(
+                            "任务「{}」（{}，epoch={}）在重启前已处于 ReadyForReview 待你验收，请立即核查结果并调用 task.close 关闭、task.resume 打回或 ask.user 询问用户。",
+                            s.title, s.task_id, s.owner_epoch
+                        ),
+                    },
+                ));
+            }
+            BootHolderRecoveryAction::RouteDyingWaitingToExplicit => {
+                let entry = holder_items
+                    .entry(explicit_hub.clone())
+                    .or_insert_with(|| (s.project_id.clone(), Vec::new()));
+                if entry.0.is_none() {
+                    entry.0 = s.project_id.clone();
+                }
+                entry.1.push((
+                    s.task_id.clone(),
+                    HolderWakeupItem {
+                        project_id: s.project_id.clone(),
+                        category: InboxCategory::Watchdog,
+                        dedupe_key: format!("boot-dying-waiting:{}:{}", s.task_id, s.owner_epoch),
+                        inbox_title: format!("疑似卡死任务待显式核查：{}", s.title),
+                        summary: format!(
+                            "任务「{}」（{}，当前状态 Waiting）已无活子任务、无待审批、无待触发定时器。请由显式 Agent 核查上下文后决定：调用 task.resume 恢复推进、task.close 正式关闭，或 ask.user 向用户确认。",
+                            s.title, s.task_id
+                        ),
+                    },
+                ));
+            }
+        }
+    }
+
+    let wake_holders = holder_items
+        .into_iter()
+        .map(|(holder, (project_id, mut items))| {
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            BootWakeHolder {
+                holder,
+                project_id,
+                items: items.into_iter().map(|(_, item)| item).collect(),
+            }
+        })
+        .collect();
 
     BootRecoveryPlan {
         resume_tasks,
-        wake_holders: Vec::new(),
+        wake_holders,
     }
 }
 
@@ -253,6 +460,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
+            &HashSet::new(),
         );
         assert!(plan.resume_tasks.is_empty(), "non-running tasks must not wake on boot: {:?}", plan.resume_tasks);
         assert!(plan.wake_holders.is_empty(), "open/un-dispatched tickets or non-running states must not wake on boot");
@@ -288,6 +496,7 @@ mod tests {
             ],
             &[open_tkt],
             &HashSet::from(["t-shared-unfinished".to_string()]),
+            &HashSet::new(),
             &paused_projects,
             &HashSet::new(),
         );
@@ -295,5 +504,62 @@ mod tests {
         let resumed_ids: Vec<&str> = plan.resume_tasks.iter().map(|r| r.task_id.as_str()).collect();
         assert_eq!(resumed_ids, vec!["t-running", "t-shared-unfinished"]);
         assert!(plan.wake_holders.is_empty());
+    }
+
+    #[test]
+    fn boot_recovery_routes_unsettled_review_and_orphan_waiting_to_explicit_while_respecting_live_guards() {
+        let mut rfr_explicit = mk_task("t-rfr", "proj-a:implicit", TaskStatus::ReadyForReview);
+        rfr_explicit.current_owner = Some("proj-a:explicit".into());
+        rfr_explicit.stage = Some(TaskStage::ReadyForReview);
+
+        let orphan_waiting = mk_task("t-orphan-wait", "proj-a:implicit", TaskStatus::Waiting);
+
+        let waiting_with_child = mk_task("t-wait-parent", "proj-a:implicit", TaskStatus::Waiting);
+        let mut live_child = mk_task("t-child-run", "proj-a:implicit", TaskStatus::Running);
+        live_child.parent_task_id = Some("t-wait-parent".into());
+
+        let mut waiting_with_approval = mk_task("t-wait-ap", "proj-a:implicit", TaskStatus::Waiting);
+        waiting_with_approval.pending_approval = Some(PendingApproval {
+            approval_id: "ap-wait".into(),
+            kind: ha_types::ApprovalKind::Feedback,
+            reason: "waiting".into(),
+            requested_by: "proj-a:explicit".into(),
+            created_at: "2026-12-09T00:00:00Z".into(),
+            blocked_capability: None,
+            requires_human: true,
+            current_approver: "human".into(),
+            origin_initiator: "proj-a:explicit".into(),
+            escalation_chain: vec![],
+        });
+
+        let waiting_with_timer = mk_task("t-wait-tmr", "proj-a:implicit", TaskStatus::Waiting);
+        let pending_timers = HashSet::from(["t-wait-tmr".to_string()]);
+
+        let plan = resolve_boot_recovery_plan(
+            &[
+                rfr_explicit,
+                orphan_waiting,
+                waiting_with_child,
+                live_child,
+                waiting_with_approval,
+                waiting_with_timer,
+            ],
+            &[],
+            &HashSet::new(),
+            &pending_timers,
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+
+        let resumed_ids: Vec<&str> = plan.resume_tasks.iter().map(|r| r.task_id.as_str()).collect();
+        assert_eq!(resumed_ids, vec!["t-child-run"]);
+        assert_eq!(plan.wake_holders.len(), 1);
+        assert_eq!(plan.wake_holders[0].holder, "proj-a:explicit");
+        let keys: Vec<&str> = plan.wake_holders[0]
+            .items
+            .iter()
+            .map(|i| i.dedupe_key.as_str())
+            .collect();
+        assert_eq!(keys, vec!["boot-dying-waiting:t-orphan-wait:1", "boot-rfr:t-rfr:1"]);
     }
 }

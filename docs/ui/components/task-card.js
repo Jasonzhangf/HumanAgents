@@ -24,6 +24,11 @@ import {
   renderExpandableMd,
   extractDocPaths,
 } from '../operators/checkpoint-view.js';
+import {
+  buildTaskResultCacheKey,
+  extractFullTaskResultText,
+  resolveTaskResultExpandView,
+} from '../operators/task-result-expand-chips.js';
 import { formatTaskTrackingBadge } from './status-badge.js';
 import {
   renderPlanChecklistHtml,
@@ -135,16 +140,17 @@ export function renderCheckpointTree(t, expandLatestSummary = false, opts = {}) 
   `;
 }
 
-export function renderTaskConclusion(t, checkpoints, steps) {
+export function renderTaskConclusion(t, checkpoints, steps, expandState = null) {
   const understoodPurpose = [
     t.checkpoint?.compressed?.purpose,
     t.checkpoint?.title,
     t.title,
   ].find((v) => typeof v === 'string' && v.trim());
   const goal = understoodPurpose || '完成当前任务';
-  const processes = checkpoints
-    .map((c) => c.compressed?.process)
-    .filter((p) => p && p !== 'rust-execution' && p !== 'rust-fake-provider');
+  const processes = [
+    ...checkpoints.map((c) => c?.compressed?.process),
+    t.checkpoint?.compressed?.process,
+  ].filter((p, idx, arr) => p && p !== 'rust-execution' && p !== 'rust-fake-provider' && arr.indexOf(p) === idx);
   const stepNames = (Array.isArray(steps) ? steps : [])
     .filter((s) => s.title && s.title !== '发出请求等待响应')
     .map((s) => (isTaskFailed(s) ? `${s.title}(失败)` : s.title));
@@ -155,6 +161,7 @@ export function renderTaskConclusion(t, checkpoints, steps) {
       : '已完成模型推理与状态核验');
   const rawResult = [
     t.checkpoint?.compressed?.result,
+    t.checkpoint?.detail,
     t.checkpoint?.compressed?.summary,
     t.checkpoint?.summary,
     t.output,
@@ -162,6 +169,33 @@ export function renderTaskConclusion(t, checkpoints, steps) {
     t.error?.message,
   ].find((v) => typeof v === 'string' && v.trim() && v.trim() !== '已完成')
     || (stepNames.length > 0 ? `已执行 ${stepNames.length} 个步骤（可展开下方执行详情查看完整轨迹）` : (t.semanticStage || '已完成'));
+  const ckptId = String(t.checkpoint?.checkpointId || '').trim();
+  const key = buildTaskResultCacheKey(t.taskId, ckptId);
+  const cachedFromTask = extractFullTaskResultText(t);
+  const cachedFullResult = expandState?.fullCache?.get?.(key)
+    || expandState?.fullCache?.get?.(t.taskId)
+    || cachedFromTask
+    || '';
+  const isExpanded = Boolean(expandState?.expandedKeys?.has?.(key));
+  const isLoading = Boolean(expandState?.loadingKeys?.has?.(key));
+  const loadError = String(expandState?.errorByKey?.get?.(key) || '').trim();
+  const resultView = resolveTaskResultExpandView({
+    taskId: t.taskId,
+    checkpointId: ckptId,
+    rawResult,
+    cachedFullResult,
+    isExpanded,
+    isLoading,
+  });
+  const resultExpandableAttr = (resultView.isCollapsible && !resultView.isExpandedView)
+    ? ` data-result-expandable="1" data-task-id="${esc(t.taskId)}" data-checkpoint-id="${esc(ckptId)}" style="cursor:pointer;" title="点击加载并展开完整内容"`
+    : '';
+  const resultToggleBtnHtml = resultView.isCollapsible
+    ? `<div style="margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="subtle-btn task-result-toggle-btn" data-toggle-full-result="${esc(t.taskId)}" data-checkpoint-id="${esc(ckptId)}" style="font-size:11.5px;padding:2px 8px;"${resultView.isLoading ? ' disabled' : ''}>${esc(loadError ? '重新加载全文 ▾' : resultView.toggleLabel)}</button>
+        ${loadError ? `<span class="task-error" style="font-size:11.5px;margin:0;padding:2px 6px;">${esc(loadError)}</span>` : ''}
+      </div>`
+    : '';
   const explicitNext = [
     t.checkpoint?.compressed?.nextStep,
     t.checkpoint?.compressed?.recommendation,
@@ -177,7 +211,7 @@ export function renderTaskConclusion(t, checkpoints, steps) {
     <div class="task-conclusion codex-recap">
       <div class="task-conclusion-row"><span class="task-conclusion-label">目标</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(goal)}</div></div>
       <div class="task-conclusion-row"><span class="task-conclusion-label">过程</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(doneText)}</div></div>
-      <div class="task-conclusion-row"><span class="task-conclusion-label">结果</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(rawResult)}</div></div>
+      <div class="task-conclusion-row"><span class="task-conclusion-label">结果</span><div style="flex:1;min-width:0;"><div class="md-body"${resultExpandableAttr}>${renderMarkdown(resultView.displayText)}</div>${resultToggleBtnHtml}</div></div>
       <div class="task-conclusion-row"><span class="task-conclusion-label">下一步建议</span><div style="flex:1;min-width:0;" class="md-body">${renderMarkdown(nextStepText)}</div></div>
     </div>
   `;
@@ -293,7 +327,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         </details>`
       : '');
   const hasCkpts = checkpoints.length > 0;
-  const conclusionHtml = (!isRunning && !isWaitingTask) ? renderTaskConclusion(t, checkpoints, steps) : '';
+  const conclusionHtml = (!isRunning && !isWaitingTask) ? renderTaskConclusion(t, checkpoints, steps, opts.resultExpandState || null) : '';
   const editedFilesHtml = (!isRunning && !isWaitingTask) ? renderEditedFilesCard(checkpoints, { readOnly }) : '';
   const ckptTreeHtml = (!isRunning && !isWaitingTask) ? renderCheckpointTree(t, expandLatestSummary, { readOnly }) : '';
   const ownerMetaHtml = t.progressNote

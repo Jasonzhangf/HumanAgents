@@ -12,6 +12,7 @@
  */
 
 import { isTaskTerminal } from './op-table.js';
+import { mergeTaskPreservingFullPayload } from './task-result-expand-chips.js';
 
 /**
  * @table:dag object=UiStateDeltaDag module=ui_state_dag
@@ -173,7 +174,7 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
         const pid = resolveTaskProjectId(t);
         if (pid) mutatedProjectIds.add(pid);
       }
-      byId.set(t.taskId, t);
+      byId.set(t.taskId, mergeTaskPreservingFullPayload(byId.get(t.taskId), t));
     }
     // Remove stale non-terminal entries that left the active slice, while recording their IDs so
     // `runtime-sync` can immediately hydrate their settled terminal state (e.g. Board '今日已完成')
@@ -201,7 +202,7 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
           const pid = resolveTaskProjectId(t) || resolveTaskProjectId(byId.get(t.taskId));
           if (pid) mutatedProjectIds.add(pid);
         }
-        byId.set(t.taskId, t);
+        byId.set(t.taskId, mergeTaskPreservingFullPayload(byId.get(t.taskId), t));
         tasksMutated = true;
       }
     }
