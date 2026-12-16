@@ -545,7 +545,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("directive", Str, "Self-contained objective, constraints, and acceptance criteria."),
     opt("role", StrEnum(SWARM_ROLES), "Explicit omits role to spawn the Implicit Leader. The Leader assigns 'worker' for read-only Reader or writable Author slices, 'reviewer' for independent review, or 'auditor' for read-only audit."),
     opt("subagentRole", StrEnum(SWARM_ROLES), "Alias for role."),
-    opt("taskKind", StrEnum(TASK_KINDS), "Dispatch classification: simple/fast/search/discussion (no archive needed) or bug/debug/feature/dev/work (top-level requires valid open Bug/Feature; internal subtasks inherit archive IDs only)."),
+    opt("taskKind", StrEnum(TASK_KINDS), "Top-level Explicit -> Implicit dispatch classification only: simple/fast/search/discussion (no archive needed) or bug/debug/feature/dev/work (requires valid open Bug/Feature). Internal subagents (role='worker'|'reviewer'|'auditor') omit taskKind because classification is owned internally by role and parent task."),
     opt("deliveryMode", StrEnum(DELIVERY_MODES), "Dispatch mode: parallel (default), queue (serialize behind active/afterTaskId), steer (preempt & redirect targetTaskId)."),
     opt("targetTaskId", Str, "Target running taskId when deliveryMode='steer'."),
     opt("afterTaskId", Str, "Optional predecessor taskId when deliveryMode='queue'."),

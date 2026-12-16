@@ -15,6 +15,8 @@ impl KernelRuntime {
                 return false;
             }
             st.queue.retain(|id| id != task_id);
+            st.pending_requeue.remove(task_id);
+            Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
             st.active.remove(task_id);
             let abort_tx = st.abort_txs.remove(task_id);
             let existed = st.tasks.remove(task_id).is_some();
@@ -335,6 +337,8 @@ impl KernelRuntime {
             )?;
             st.tasks.insert(task_id.to_string(), closed);
             st.queue.retain(|id| id != task_id);
+            st.pending_requeue.remove(task_id);
+            Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
             st.active.remove(task_id);
             st.abort_txs.remove(task_id)
         };

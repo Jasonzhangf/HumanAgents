@@ -363,8 +363,54 @@ impl KernelRuntime {
         };
         let task_id = task_ref.task_id();
         let jpath = self.store.journal_path(task_id);
+        let spec = ha_operators::fsm::classify_task_input_source(
+            Some(admitted.source),
+            admitted.source == "steer",
+            admitted.source == "answer",
+        )?;
 
-        if admitted.route == ha_types::TaskWakeupRoute::ReopenAndEnqueue {
+        let (is_active, is_queued, coalesce_decision) = if spec.coalesce_notification {
+            let st = self.read_state();
+            let active = st.active.contains(task_id);
+            let queued = st.queue.iter().any(|q| q == task_id);
+            let failed_status = st
+                .tasks
+                .get(task_id)
+                .is_some_and(|t| t.status == TaskStatus::Failed);
+            let decision = if active || queued || failed_status {
+                ha_operators::fsm::NotificationWakeDecision::WakeNow
+            } else {
+                let window_ms = self
+                    .notification_coalesce_window_ms
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let elapsed_ms = st
+                    .last_notification_wake_at
+                    .get(task_id)
+                    .map(|t| t.elapsed().as_millis().min(u64::MAX as u128) as u64);
+                ha_operators::fsm::evaluate_notification_wakeup_coalesce(
+                    true,
+                    window_ms,
+                    elapsed_ms,
+                )
+            };
+            (active, queued, decision)
+        } else {
+            (
+                false,
+                false,
+                ha_operators::fsm::NotificationWakeDecision::WakeNow,
+            )
+        };
+
+        let defer_into_window = spec.coalesce_notification
+            && !is_active
+            && !is_queued
+            && matches!(
+                coalesce_decision,
+                ha_operators::fsm::NotificationWakeDecision::CoalesceUntil { .. }
+            );
+
+        if admitted.route == ha_types::TaskWakeupRoute::ReopenAndEnqueue && !defer_into_window {
             let mut reopen_data = BTreeMap::new();
             reopen_data.insert("reason".into(), Value::String(admitted.reopen_reason.clone()));
             self.store.append(&jpath, "task.reopened", reopen_data)?;
@@ -392,9 +438,29 @@ impl KernelRuntime {
             self.write_state().tasks.insert(task_id.to_string(), rebuilt);
         }
 
+        if let ha_operators::fsm::NotificationWakeDecision::CoalesceUntil { delay_ms } =
+            coalesce_decision
+        {
+            if !is_active && !is_queued {
+                self.schedule_coalesced_notification_wake(task_id, delay_ms);
+                return Ok(true);
+            }
+        }
+
+        if !spec.coalesce_notification {
+            let mut st = self.write_state();
+            Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
+        }
+
         if self.defer_requeue_if_active(task_id) {
             Ok(true)
         } else {
+            {
+                let mut st = self.write_state();
+                Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
+                st.last_notification_wake_at
+                    .insert(task_id.to_string(), Instant::now());
+            }
             let enqueued = self.enqueue_without_drain(task_id)?;
             if enqueued {
                 self.drain_queue();
@@ -479,6 +545,7 @@ impl KernelRuntime {
             st.queue.retain(|id| !id_set.contains(id));
             for id in &unique_ids {
                 st.pending_requeue.remove(id);
+                Self::cancel_coalesced_notification_wake_in_state(&mut st, id);
             }
             let mut txs = Vec::new();
             let mut notifies = Vec::new();
@@ -645,6 +712,9 @@ impl KernelRuntime {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.queue.clear();
             st.pending_requeue.clear();
+            for (_, handle) in st.pending_coalesced_wakes.drain() {
+                handle.abort();
+            }
             let mut ids: HashSet<String> = st.active.iter().cloned().collect();
             for t in st.tasks.values() {
                 if !t.archived
@@ -1156,6 +1226,8 @@ impl KernelRuntime {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.tasks.insert(task_id.to_string(), snapshot);
             st.queue.retain(|id| id != task_id);
+            st.pending_requeue.remove(task_id);
+            Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
             if abort_active {
                 st.active.remove(task_id);
                 st.abort_txs.remove(task_id)
@@ -1180,6 +1252,8 @@ impl KernelRuntime {
             let snapshot = transition(journal)?;
             st.tasks.insert(task_id.into(), snapshot);
             st.queue.retain(|id| id != task_id);
+            st.pending_requeue.remove(task_id);
+            Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
             Ok(())
         })?
     }

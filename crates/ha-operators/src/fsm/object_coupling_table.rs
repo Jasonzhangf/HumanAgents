@@ -1575,6 +1575,8 @@ pub struct TaskInputSourceSpec {
     pub live_delivery: bool,
     pub is_human_origin: bool,
     pub mirror_to_chat: bool,
+    /// Whether non-urgent notifications coalesce within the active notification window.
+    pub coalesce_notification: bool,
     pub model_tag_zh: &'static str,
     pub ui_tag_label: &'static str,
 }
@@ -1594,6 +1596,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
+        coalesce_notification: false,
         model_tag_zh: "最新回复/输入",
         ui_tag_label: "用户输入 / 补充",
     },
@@ -1602,6 +1605,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
+        coalesce_notification: false,
         model_tag_zh: "最新回复/输入",
         ui_tag_label: "用户输入 / 补充",
     },
@@ -1610,6 +1614,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
+        coalesce_notification: false,
         model_tag_zh: "用户 Steer 转向",
         ui_tag_label: "用户 Steer 转向",
     },
@@ -1618,6 +1623,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: true,
+        coalesce_notification: false,
         model_tag_zh: "用户选择 / 回答",
         ui_tag_label: "用户选择 / 回答",
     },
@@ -1626,6 +1632,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: true,
         mirror_to_chat: false,
+        coalesce_notification: false,
         model_tag_zh: "最新回复/输入",
         ui_tag_label: "用户输入 / 补充",
     },
@@ -1634,6 +1641,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: false,
         model_tag_zh: "系统定时唤醒",
         ui_tag_label: "定时器到期唤醒",
     },
@@ -1642,14 +1650,25 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: true,
         model_tag_zh: "Agent 协作消息",
         ui_tag_label: "Agent 协作消息",
+    },
+    TaskInputSourceSpec {
+        source: "task_outcome",
+        live_delivery: true,
+        is_human_origin: false,
+        mirror_to_chat: false,
+        coalesce_notification: true,
+        model_tag_zh: "子任务结果通知",
+        ui_tag_label: "子任务结果通知",
     },
     TaskInputSourceSpec {
         source: SWARM_BOARD_INPUT,
         live_delivery: true,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: true,
         model_tag_zh: "Swarm Board 通知",
         ui_tag_label: "Swarm Board 通知",
     },
@@ -1658,6 +1677,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: true,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: false,
         model_tag_zh: "Agent 定向任务指令",
         ui_tag_label: "Agent 定向任务指令",
     },
@@ -1666,6 +1686,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: false,
         model_tag_zh: "审批放行通知",
         ui_tag_label: "审批放行通知",
     },
@@ -1674,6 +1695,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: false,
         model_tag_zh: "审批拒绝通知",
         ui_tag_label: "审批拒绝通知",
     },
@@ -1682,6 +1704,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: false,
         model_tag_zh: "系统守护唤醒",
         ui_tag_label: "系统守护唤醒",
     },
@@ -1690,6 +1713,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: false,
         model_tag_zh: "系统守护唤醒",
         ui_tag_label: "系统守护唤醒",
     },
@@ -1698,6 +1722,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: true,
         model_tag_zh: "Review 唤醒",
         ui_tag_label: "Review 唤醒",
     },
@@ -1706,6 +1731,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: true,
         model_tag_zh: "持票唤醒",
         ui_tag_label: "持票唤醒",
     },
@@ -1714,6 +1740,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         live_delivery: false,
         is_human_origin: false,
         mirror_to_chat: false,
+        coalesce_notification: true,
         model_tag_zh: "追加输入 / 唤醒",
         ui_tag_label: "任务输入 / 唤醒",
     },
@@ -2012,6 +2039,113 @@ pub fn evaluate_user_facing_task_close_delivery(
     })
     .expect("USER_FACING_TASK_CLOSE_DELIVERY_TABLE is complete and disjoint")
     .verdict
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationWakeDecision {
+    WakeNow,
+    CoalesceUntil { delay_ms: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationCoalesceVerdict {
+    WakeNow,
+    CoalesceRemainingWindow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationCoalesceRule {
+    pub coalesce_enabled: Option<bool>,
+    pub window_active: Option<bool>,
+    pub within_window: Option<bool>,
+    pub verdict: NotificationCoalesceVerdict,
+}
+
+/// @table:decisions object=NotificationWake kind=coalesce_policy module=fsm
+pub const NOTIFICATION_COALESCE_TABLE: &[NotificationCoalesceRule] = &[
+    NotificationCoalesceRule {
+        coalesce_enabled: Some(false),
+        window_active: None,
+        within_window: None,
+        verdict: NotificationCoalesceVerdict::WakeNow,
+    },
+    NotificationCoalesceRule {
+        coalesce_enabled: Some(true),
+        window_active: Some(false),
+        within_window: None,
+        verdict: NotificationCoalesceVerdict::WakeNow,
+    },
+    NotificationCoalesceRule {
+        coalesce_enabled: Some(true),
+        window_active: Some(true),
+        within_window: Some(false),
+        verdict: NotificationCoalesceVerdict::WakeNow,
+    },
+    NotificationCoalesceRule {
+        coalesce_enabled: Some(true),
+        window_active: Some(true),
+        within_window: Some(true),
+        verdict: NotificationCoalesceVerdict::CoalesceRemainingWindow,
+    },
+];
+
+pub fn evaluate_notification_wakeup_coalesce(
+    coalesce_enabled: bool,
+    window_ms: u64,
+    elapsed_since_last_wake_ms: Option<u64>,
+) -> NotificationWakeDecision {
+    let window_active = window_ms > 0;
+    let within_window = window_active
+        && elapsed_since_last_wake_ms.is_some_and(|elapsed| elapsed < window_ms);
+    let rule = select(NOTIFICATION_COALESCE_TABLE, |r| {
+        matches_opt(r.coalesce_enabled, coalesce_enabled)
+            && matches_opt(r.window_active, window_active)
+            && matches_opt(r.within_window, within_window)
+    })
+    .expect("NOTIFICATION_COALESCE_TABLE is complete and disjoint");
+    match rule.verdict {
+        NotificationCoalesceVerdict::WakeNow => NotificationWakeDecision::WakeNow,
+        NotificationCoalesceVerdict::CoalesceRemainingWindow => {
+            let elapsed = elapsed_since_last_wake_ms.unwrap_or(0);
+            NotificationWakeDecision::CoalesceUntil {
+                delay_ms: window_ms.saturating_sub(elapsed).max(1),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod notification_coalesce_table_tests {
+    use super::*;
+
+    #[test]
+    fn notification_coalesce_table_covers_all_cases() {
+        assert_eq!(
+            evaluate_notification_wakeup_coalesce(false, 60_000, Some(100)),
+            NotificationWakeDecision::WakeNow
+        );
+        assert_eq!(
+            evaluate_notification_wakeup_coalesce(true, 0, Some(100)),
+            NotificationWakeDecision::WakeNow
+        );
+        assert_eq!(
+            evaluate_notification_wakeup_coalesce(true, 60_000, None),
+            NotificationWakeDecision::WakeNow
+        );
+        assert_eq!(
+            evaluate_notification_wakeup_coalesce(true, 60_000, Some(60_000)),
+            NotificationWakeDecision::WakeNow
+        );
+        assert_eq!(
+            evaluate_notification_wakeup_coalesce(true, 60_000, Some(15_000)),
+            NotificationWakeDecision::CoalesceUntil { delay_ms: 45_000 }
+        );
+        let outcome = classify_task_input_source(Some("task_outcome"), false, false).unwrap();
+        assert!(outcome.live_delivery);
+        assert!(outcome.coalesce_notification);
+    }
 }
 
 #[cfg(test)]

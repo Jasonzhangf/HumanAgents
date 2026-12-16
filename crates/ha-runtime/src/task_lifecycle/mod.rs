@@ -127,27 +127,78 @@ fn publish_queued(st: &mut RuntimeState, id: &str, queued: TaskSnapshot) {
 
 impl Drop for ActiveTaskGuard {
     fn drop(&mut self) {
-        let (requeued, idle_agent_with_queue) = {
+        let (requeued, idle_agent_with_queue, coalesce_delay) = {
             let mut st = self.rt.state.write().unwrap_or_else(|e| e.into_inner());
             st.active.remove(&self.task_id);
             st.abort_txs.remove(&self.task_id);
             st.done_notifies.remove(&self.task_id);
+            st.last_notification_wake_at
+                .insert(self.task_id.clone(), Instant::now());
             let agent_key_opt = st
                 .tasks
                 .get(&self.task_id)
                 .and_then(|t| t.agent_key.clone());
             let had_pending_requeue = st.pending_requeue.contains(&self.task_id);
+            let turn_ended_cleanly = st
+                .tasks
+                .get(&self.task_id)
+                .is_some_and(|t| t.status.is_terminal() || t.stage == Some(TaskStage::Closed));
             // Keep the pending signal on IO failure for a later enqueue retry.
-            let requeued = if had_pending_requeue {
-                match commit_queue_transition(&self.rt, &mut st, &self.task_id) {
-                    Ok(queued) => queued,
-                    Err(err) => {
-                        self.rt.report_admission_error(&self.task_id, StartFailure::Requeue, &err);
-                        false
+            let (requeued, coalesce_delay) = if had_pending_requeue {
+                if turn_ended_cleanly && !self.rt.has_unconsumed_midturn_input(&self.task_id) {
+                    st.pending_requeue.remove(&self.task_id);
+                    (false, None)
+                } else if turn_ended_cleanly
+                    && !self.rt.has_unconsumed_immediate_input(&self.task_id)
+                {
+                    let window_ms = self
+                        .rt
+                        .notification_coalesce_window_ms
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    match ha_operators::fsm::evaluate_notification_wakeup_coalesce(
+                        true,
+                        window_ms,
+                        Some(0),
+                    ) {
+                        ha_operators::fsm::NotificationWakeDecision::CoalesceUntil {
+                            delay_ms,
+                        } => {
+                            st.pending_requeue.remove(&self.task_id);
+                            (false, Some(delay_ms))
+                        }
+                        ha_operators::fsm::NotificationWakeDecision::WakeNow => {
+                            match commit_queue_transition(&self.rt, &mut st, &self.task_id) {
+                                Ok(queued) => (queued, None),
+                                Err(err) => {
+                                    self.rt.report_admission_error(
+                                        &self.task_id,
+                                        StartFailure::Requeue,
+                                        &err,
+                                    );
+                                    (false, None)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    KernelRuntime::cancel_coalesced_notification_wake_in_state(
+                        &mut st,
+                        &self.task_id,
+                    );
+                    match commit_queue_transition(&self.rt, &mut st, &self.task_id) {
+                        Ok(queued) => (queued, None),
+                        Err(err) => {
+                            self.rt.report_admission_error(
+                                &self.task_id,
+                                StartFailure::Requeue,
+                                &err,
+                            );
+                            (false, None)
+                        }
                     }
                 }
             } else {
-                false
+                (false, None)
             };
             let idle_agent = if let Some(ak) = agent_key_opt {
                 let is_user_facing =
@@ -168,9 +219,13 @@ impl Drop for ActiveTaskGuard {
             } else {
                 None
             };
-            (requeued, idle_agent)
+            (requeued, idle_agent, coalesce_delay)
         };
         self.done.notify_waiters();
+        if let Some(delay_ms) = coalesce_delay {
+            self.rt
+                .schedule_coalesced_notification_wake(&self.task_id, delay_ms);
+        }
         if requeued {
             self.rt.drain_queue();
         }
@@ -182,6 +237,100 @@ impl Drop for ActiveTaskGuard {
                 });
             }
         }
+    }
+}
+
+impl KernelRuntime {
+    pub(crate) fn cancel_coalesced_notification_wake_in_state(
+        st: &mut RuntimeState,
+        task_id: &str,
+    ) {
+        if let Some(handle) = st.pending_coalesced_wakes.remove(task_id) {
+            handle.abort();
+        }
+    }
+
+    pub(crate) fn schedule_coalesced_notification_wake(
+        self: &Arc<Self>,
+        task_id: &str,
+        delay_ms: u64,
+    ) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            let queued = {
+                let mut st = self.write_state();
+                Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
+                st.last_notification_wake_at
+                    .insert(task_id.to_string(), Instant::now());
+                st.pending_requeue.insert(task_id.to_string());
+                match commit_queue_transition(self, &mut st, task_id) {
+                    Ok(queued) => {
+                        if !queued {
+                            st.pending_requeue.remove(task_id);
+                        }
+                        queued
+                    }
+                    Err(err) => {
+                        st.pending_requeue.remove(task_id);
+                        self.report_admission_error(task_id, StartFailure::Requeue, &err);
+                        false
+                    }
+                }
+            };
+            if queued {
+                self.drain_queue();
+            }
+            return;
+        };
+
+        let mut st = self.write_state();
+        if st.pending_coalesced_wakes.contains_key(task_id) {
+            return;
+        }
+        let rt = Arc::clone(self);
+        let tid = task_id.to_string();
+        let join = handle.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            let should_wake = rt.has_unconsumed_midturn_input(&tid);
+            let enqueued = {
+                let mut st = rt.write_state();
+                st.pending_coalesced_wakes.remove(&tid);
+                if !should_wake {
+                    st.pending_requeue.remove(&tid);
+                    false
+                } else {
+                    let is_busy_or_closed = st.active.contains(&tid)
+                        || st.queue.iter().any(|q| q == &tid)
+                        || st.tasks.get(&tid).is_none_or(|t| {
+                            t.archived || t.stage == Some(TaskStage::Closed)
+                        });
+                    if is_busy_or_closed {
+                        false
+                    } else {
+                        st.last_notification_wake_at
+                            .insert(tid.clone(), Instant::now());
+                        st.pending_requeue.insert(tid.clone());
+                        match commit_queue_transition(&rt, &mut st, &tid) {
+                            Ok(queued) => {
+                                if !queued {
+                                    st.pending_requeue.remove(&tid);
+                                }
+                                queued
+                            }
+                            Err(err) => {
+                                st.pending_requeue.remove(&tid);
+                                rt.report_admission_error(&tid, StartFailure::Requeue, &err);
+                                false
+                            }
+                        }
+                    }
+                }
+            };
+            if enqueued {
+                rt.drain_queue();
+            }
+        });
+        st.pending_coalesced_wakes
+            .insert(task_id.to_string(), join.abort_handle());
     }
 }
 
@@ -1958,5 +2107,266 @@ mod sese_sched_recovery_ticket_regression_tests {
 
         let _ = std::fs::remove_dir_all(&dir_ceo);
         let _ = std::fs::remove_dir_all(&dir_pres);
+    }
+
+    #[test]
+    fn midturn_task_outcome_consumed_live_prevents_requeue_on_guard_drop() {
+        let (rt, dir) = mk_runtime("live-consumed-no-requeue");
+        let implicit_key = "proj-live-nr:implicit".to_string();
+        let leader = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Leader".into(),
+                    directive: "Wait for children".into(),
+                    project_id: Some("proj-live-nr".into()),
+                    creator_id: Some("proj-live-nr:explicit".into()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = leader.task_id.clone();
+        let jpath = rt.store.journal_path(&tid);
+        rt.store
+            .append(
+                &jpath,
+                "task.started",
+                BTreeMap::from([("holder".into(), Value::String(implicit_key.clone()))]),
+            )
+            .unwrap();
+        rt.write_state().active.insert(tid.clone());
+
+        let woke = rt
+            .wake_task_with_correlated_input(
+                &tid,
+                "CHILD-1-DONE-PAYLOAD",
+                "delegated_task_outcome",
+                Some("子任务已完成"),
+                "task_outcome",
+                Some("ev-live-nr-1"),
+            )
+            .unwrap();
+        assert!(woke);
+        assert!(rt.read_state().pending_requeue.contains(&tid));
+        assert!(rt.has_unconsumed_midturn_input(&tid));
+
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+        let (mut msgs, mut layout) = rt
+            .assemble_turn_context(&tid, &snap, &implicit_key, ConsoleAgentRole::Implicit)
+            .unwrap();
+        let budget = ha_operators::context_op::budget::Budget::for_window(131072, 0, &[]);
+        rt.append_pending_swarm_inputs(&tid, &mut layout, &mut msgs, &budget, None)
+            .unwrap();
+        assert!(msgs.iter().any(|m| m.content.contains("CHILD-1-DONE-PAYLOAD")));
+        rt.confirm_inbox_notices(&tid, &implicit_key, &mut layout.inbox)
+            .unwrap();
+        assert!(
+            !rt.has_unconsumed_midturn_input(&tid),
+            "live-consumed task_outcome must clear unconsumed midturn state"
+        );
+        rt.store
+            .append(
+                &jpath,
+                "checkpoint",
+                BTreeMap::from([
+                    ("checkpointId".into(), Value::String("ckpt-yield-live".into())),
+                    ("outcome".into(), Value::String("succeeded".into())),
+                    ("title".into(), Value::String("handed off".into())),
+                    ("summary".into(), Value::String("waiting".into())),
+                    ("taskStatus".into(), json!(TaskStatus::Succeeded)),
+                    ("taskStage".into(), json!(TaskStage::Executing)),
+                ]),
+            )
+            .unwrap();
+        let yielded = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        rt.write_state().tasks.insert(tid.clone(), yielded);
+
+        drop(ActiveTaskGuard {
+            rt: Arc::clone(&rt),
+            task_id: tid.clone(),
+            done: Arc::new(Notify::new()),
+        });
+        assert!(
+            !rt.read_state().pending_requeue.contains(&tid),
+            "already-consumed task_outcome must auto-clear pending_requeue"
+        );
+        assert!(
+            !rt.read_state().queue.iter().any(|q| q == &tid),
+            "already-consumed task_outcome must NOT trigger a duplicate wakeup"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn notification_coalesce_window_aggregates_and_autoclears_when_consumed() {
+        let (rt, dir) = mk_runtime("coalesce-window");
+        rt.set_notification_coalesce_window(std::time::Duration::from_millis(120));
+        let implicit_key = "proj-coal:implicit".to_string();
+
+        // Part A: 3 rapid task_outcome notifications within window coalesce into ONE wake
+        let task_a = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Coalesce A".into(),
+                    directive: "Wait".into(),
+                    project_id: Some("proj-coal".into()),
+                    creator_id: Some("proj-coal:explicit".into()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid_a = task_a.task_id.clone();
+        let jpath_a = rt.store.journal_path(&tid_a);
+        rt.store
+            .append(
+                &jpath_a,
+                "task.started",
+                BTreeMap::from([("holder".into(), Value::String(implicit_key.clone()))]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &jpath_a,
+                "checkpoint",
+                BTreeMap::from([
+                    ("checkpointId".into(), Value::String("ckpt-yield-a".into())),
+                    ("outcome".into(), Value::String("succeeded".into())),
+                    ("title".into(), Value::String("handed off".into())),
+                    ("summary".into(), Value::String("waiting".into())),
+                    ("taskStatus".into(), json!(TaskStatus::Succeeded)),
+                    ("taskStage".into(), json!(TaskStage::Executing)),
+                ]),
+            )
+            .unwrap();
+        let yielded_a = rt.store.rebuild_task_snapshot(&tid_a).unwrap();
+        {
+            let mut st = rt.write_state();
+            st.tasks.insert(tid_a.clone(), yielded_a);
+            st.last_notification_wake_at
+                .insert(tid_a.clone(), Instant::now());
+        }
+
+        for i in 1..=3 {
+            let woke = rt
+                .wake_task_with_correlated_input(
+                    &tid_a,
+                    &format!("CHILD-{i}-DONE"),
+                    "delegated_task_outcome",
+                    Some("done"),
+                    "task_outcome",
+                    Some(&format!("ev-coal-{i}")),
+                )
+                .unwrap();
+            assert!(woke);
+        }
+        assert!(rt.read_state().pending_coalesced_wakes.contains_key(&tid_a));
+        assert!(!rt.read_state().queue.iter().any(|q| q == &tid_a));
+        let reopens_before = rt
+            .store
+            .replay(&jpath_a)
+            .iter()
+            .filter(|e| e.kind == "task.reopened")
+            .count();
+        assert_eq!(reopens_before, 0, "coalesced notifications must not reopen immediately");
+
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let reopens_after = rt
+            .store
+            .replay(&jpath_a)
+            .iter()
+            .filter(|e| e.kind == "task.reopened")
+            .count();
+        assert_eq!(reopens_after, 1, "3 notifications in window must coalesce into 1 wake");
+
+        // Part B: Pending coalesced wake auto-clears when notification was already confirmed consumed
+        let task_b = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Coalesce B".into(),
+                    directive: "Wait".into(),
+                    project_id: Some("proj-coal".into()),
+                    creator_id: Some("proj-coal:explicit".into()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid_b = task_b.task_id.clone();
+        let jpath_b = rt.store.journal_path(&tid_b);
+        rt.store
+            .append(
+                &jpath_b,
+                "task.started",
+                BTreeMap::from([("holder".into(), Value::String(implicit_key.clone()))]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &jpath_b,
+                "checkpoint",
+                BTreeMap::from([
+                    ("checkpointId".into(), Value::String("ckpt-yield-b".into())),
+                    ("outcome".into(), Value::String("succeeded".into())),
+                    ("title".into(), Value::String("handed off".into())),
+                    ("summary".into(), Value::String("waiting".into())),
+                    ("taskStatus".into(), json!(TaskStatus::Succeeded)),
+                    ("taskStage".into(), json!(TaskStage::Executing)),
+                ]),
+            )
+            .unwrap();
+        let yielded_b = rt.store.rebuild_task_snapshot(&tid_b).unwrap();
+        {
+            let mut st = rt.write_state();
+            st.tasks.insert(tid_b.clone(), yielded_b.clone());
+            st.last_notification_wake_at
+                .insert(tid_b.clone(), Instant::now());
+        }
+        rt.wake_task_with_correlated_input(
+            &tid_b,
+            "EARLY-CONSUMED",
+            "delegated_task_outcome",
+            Some("done"),
+            "task_outcome",
+            Some("ev-early-1"),
+        )
+        .unwrap();
+        assert!(rt.read_state().pending_coalesced_wakes.contains_key(&tid_b));
+
+        // Consume via context + confirm_inbox_notices BEFORE the 120ms timer fires
+        let (mut msgs_b, mut layout_b) = rt
+            .assemble_turn_context(&tid_b, &yielded_b, &implicit_key, ConsoleAgentRole::Implicit)
+            .unwrap();
+        let budget = ha_operators::context_op::budget::Budget::for_window(131072, 0, &[]);
+        rt.append_pending_swarm_inputs(&tid_b, &mut layout_b, &mut msgs_b, &budget, None)
+            .unwrap();
+        rt.confirm_inbox_notices(&tid_b, &implicit_key, &mut layout_b.inbox)
+            .unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!rt.read_state().pending_coalesced_wakes.contains_key(&tid_b));
+        let reopens_b = rt
+            .store
+            .replay(&jpath_b)
+            .iter()
+            .filter(|e| e.kind == "task.reopened")
+            .count();
+        assert_eq!(reopens_b, 0, "consumed notification timer must auto-clear with zero wakes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

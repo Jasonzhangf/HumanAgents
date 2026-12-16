@@ -115,21 +115,23 @@ async fn parent_vs_explicit_task_kind_conflict_rejects_with_zero_writes() {
     let tasks_before = rt.list_tasks(None).len();
     let tickets_before = rt.list_structured_tickets(None).len();
 
-    // 1. Worker under Debug parent with conflicting explicit taskKind="feature" -> rejected
-    let worker_conflict = rt
+    // 1. Worker under Debug parent passing another engineering kind ("feature") or lightweight ("search")
+    //    succeeds and internally inherits parent TaskKind instead of rejecting the agent call.
+    let worker_feature = rt
         .handle_kernel_tool(
             &parent.task_id,
             &parent,
             &implicit_key,
             &ToolCall {
-                call_id: "c-worker-kind-conflict".into(),
+                call_id: "c-worker-kind-feature".into(),
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
-                    "title": "冲突类型 Worker",
-                    "directive": "不应静默覆盖父类型",
+                    "title": "内部归位工程 Worker",
+                    "directive": "自动继承父类型",
                     "role": "worker",
                     "taskKind": "feature",
                     "bugIds": [bug.bug_id],
+                    "deferred": true,
                 })),
             },
             &[],
@@ -137,25 +139,30 @@ async fn parent_vs_explicit_task_kind_conflict_rejects_with_zero_writes() {
         .await
         .unwrap();
     assert!(
-        !worker_conflict.ok && worker_conflict.output.contains("派发类型冲突"),
-        "parent vs explicit taskKind conflict must fail closed: {}",
-        worker_conflict.output
+        worker_feature.ok,
+        "worker subtask with explicit engineering kind must resolve internally to parent kind: {}",
+        worker_feature.output
     );
+    let worker_feature_id = serde_json::from_str::<Value>(&worker_feature.output).unwrap()["snapshot"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(rt.get_task(&worker_feature_id).unwrap().snapshot.task_kind, parent.task_kind);
 
-    // 2. Read-only Reviewer with conflicting explicit taskKind="debug" -> rejected
-    let reviewer_conflict = rt
+    let worker_search = rt
         .handle_kernel_tool(
             &parent.task_id,
             &parent,
             &implicit_key,
             &ToolCall {
-                call_id: "c-reviewer-kind-conflict".into(),
+                call_id: "c-worker-kind-search".into(),
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
-                    "title": "冲突类型 Reviewer",
-                    "directive": "只读角色禁止强行指定工程类型",
-                    "role": "reviewer",
-                    "taskKind": "debug",
+                    "title": "只读调研 Worker",
+                    "directive": "标为 search 应内部正常放行",
+                    "role": "worker",
+                    "taskKind": "search",
+                    "deferred": true,
                 })),
             },
             &[],
@@ -163,12 +170,47 @@ async fn parent_vs_explicit_task_kind_conflict_rejects_with_zero_writes() {
         .await
         .unwrap();
     assert!(
-        !reviewer_conflict.ok && reviewer_conflict.output.contains("派发类型冲突"),
-        "readonly reviewer vs explicit debug taskKind conflict must fail closed: {}",
-        reviewer_conflict.output
+        worker_search.ok,
+        "worker subtask under engineering parent passing search must resolve internally: {}",
+        worker_search.output
     );
 
-    // 3. Explicit taskKind vs gateTier conflict -> rejected
+    // 2. Read-only Reviewer passing "debug" succeeds and resolves internally to Search
+    let reviewer_managed = rt
+        .handle_kernel_tool(
+            &parent.task_id,
+            &parent,
+            &implicit_key,
+            &ToolCall {
+                call_id: "c-reviewer-kind-managed".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "title": "内部归位 Reviewer",
+                    "directive": "只读角色由内部自动归类为 Search",
+                    "role": "reviewer",
+                    "taskKind": "debug",
+                    "deferred": true,
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        reviewer_managed.ok,
+        "readonly reviewer passing debug taskKind must resolve internally to Search: {}",
+        reviewer_managed.output
+    );
+    let reviewer_managed_id = serde_json::from_str::<Value>(&reviewer_managed.output).unwrap()["snapshot"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        rt.get_task(&reviewer_managed_id).unwrap().snapshot.task_kind,
+        Some(TaskKind::Search)
+    );
+
+    // 3. Explicit taskKind vs gateTier conflict -> still rejected
     let gate_conflict = rt
         .handle_kernel_tool(
             &parent.task_id,
@@ -195,11 +237,59 @@ async fn parent_vs_explicit_task_kind_conflict_rejects_with_zero_writes() {
         gate_conflict.output
     );
 
-    assert_eq!(rt.list_tasks(None).len(), tasks_before, "rejected conflicts must create zero tasks");
+    // 3b. Lightweight parent + engineering worker -> privilege escalation MUST still fail closed
+    let fast_parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "轻量父任务".into(),
+                directive: "纯调研问题".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                creator_id: Some(default_explicit_agent_for_project(&proj_id)),
+                workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                task_kind: Some(TaskKind::Fast),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let privilege_escalation = rt
+        .handle_kernel_tool(
+            &fast_parent.task_id,
+            &fast_parent,
+            &implicit_key,
+            &ToolCall {
+                call_id: "c-privilege-escalation".into(),
+                name: "swarm.spawn".into(),
+                arguments: args(json!({
+                    "title": "越权升格 Worker",
+                    "directive": "禁止轻量父任务升格工程类型",
+                    "role": "worker",
+                    "taskKind": "debug",
+                })),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !privilege_escalation.ok && privilege_escalation.output.contains("三层类别耦合拒绝"),
+        "lightweight parent to engineering worker must fail closed: {}",
+        privilege_escalation.output
+    );
+
+    assert_eq!(
+        rt.list_tasks(None).len(),
+        tasks_before + 4,
+        "only valid managed spawns + fast parent should exist; rejected spawns create zero tasks"
+    );
     assert_eq!(
         rt.list_structured_tickets(None).len(),
         tickets_before,
-        "rejected conflicts must mint zero tickets"
+        "subagent spawns must mint zero tickets"
     );
 
     // 4. Omitting taskKind on Worker inherits parent worktree & taskKind cleanly with soft writeScope

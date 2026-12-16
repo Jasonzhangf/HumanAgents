@@ -750,6 +750,92 @@ mod manager_rejection_context_tests {
         assert!(context.contains("Repair the requested behavior"), "original task directive missing: {context}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn notifications_are_burned_after_reading_on_refresh_and_rebuild_without_hiding_human_decisions() {
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let dir = Root(std::env::temp_dir().join(format!("ha-burn-notif-{}", uuid::Uuid::new_v4())));
+        let rt = KernelRuntime::new(ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.0.clone()), provider: Some("fake".into()), ..Default::default()
+        })), true);
+        let holder = "burn-notif:implicit".to_owned();
+        let role = ConsoleAgentRole::Implicit;
+        let snap = rt.create_task(TaskCreateInput {
+            title: "Burn notifications".into(), directive: "Coordinate".into(),
+            agent_key: Some(holder.clone()), initial_owner: Some(holder.clone()),
+            project_id: Some("burn-notif".into()), task_kind: Some(TaskKind::Fast),
+            ..Default::default()
+        }, false, CreateTrustLevel::Internal).unwrap().snapshot;
+        let tid = &snap.task_id;
+        rt.record_task_input_with_event_id(tid, "NOTIFY-COMM-1", "comm_send", None, &[], false, Some("ev-comm-1")).unwrap();
+        rt.record_task_input_with_event_id(tid, "NOTIFY-TIMER-1", "timer", None, &[], false, Some("ev-timer-1")).unwrap();
+        rt.record_task_input_with_event_id(tid, "NOTIFY-OUTCOME-1", "task_outcome", None, &[], false, Some("ev-out-1")).unwrap();
+        rt.record_task_input_with_event_id(tid, "HUMAN-KEEP-1", "user", None, &[], false, Some("ev-human-1")).unwrap();
+        let budget = Budget::for_window(131072, 0, &[]);
+
+        let (mut msgs1, mut layout1) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout1, &mut msgs1, &budget, None).unwrap();
+        let s1 = serde_json::to_string(&msgs1).unwrap();
+        assert!(s1.contains("NOTIFY-COMM-1") && s1.contains("NOTIFY-TIMER-1")
+            && s1.contains("NOTIFY-OUTCOME-1") && s1.contains("HUMAN-KEEP-1"));
+        assert_eq!(rt.has_unconsumed_midturn_input(tid), true);
+
+        rt.confirm_inbox_notices(tid, &holder, &mut layout1.inbox).unwrap();
+        // Simulate assistant work + obsolete prefix on Resume::Refresh
+        let mut live_msgs = msgs1.clone();
+        live_msgs[0].content.push_str("\nobsolete-prefix");
+        live_msgs.push(ModelMessage {
+            role: MessageRole::Assistant, content: "digested notifications".into(),
+            images: vec![], tool_calls: vec![], tool_call_id: None,
+        });
+        rt.save_live_turn_context_disk_only(tid, &layout1.inbox, &holder, role,
+            snap.workspace_cwd.as_deref(), snap.checkpoints.len(), layout1.journal_len, &live_msgs);
+
+        let (mut refreshed, mut layout_refreshed) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout_refreshed, &mut refreshed, &budget, None).unwrap();
+        let s_refreshed = serde_json::to_string(&refreshed).unwrap();
+        assert!(!s_refreshed.contains("NOTIFY-COMM-1"), "burned comm_send must not replay on Refresh: {s_refreshed}");
+        assert!(!s_refreshed.contains("NOTIFY-TIMER-1"), "burned timer must not replay on Refresh: {s_refreshed}");
+        assert_eq!(
+            s_refreshed.matches("NOTIFY-OUTCOME-1").count(),
+            1,
+            "burned live task_outcome must never be re-injected on Refresh: {s_refreshed}"
+        );
+        let tail_after_assistant = refreshed
+            .iter()
+            .skip_while(|m| m.role != MessageRole::Assistant)
+            .skip(1)
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !tail_after_assistant.contains("NOTIFY-OUTCOME-1"),
+            "burned task_outcome must not reappear at tail after assistant on Refresh: {tail_after_assistant}"
+        );
+        assert!(s_refreshed.contains("HUMAN-KEEP-1"), "human decision must remain intact on Refresh");
+
+        // Resume::Rebuild must also never replay burned notifications
+        rt.clear_live_turn_context(tid);
+        let (mut rebuilt, mut layout_rebuilt) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut layout_rebuilt, &mut rebuilt, &budget, None).unwrap();
+        let s_rebuilt = serde_json::to_string(&rebuilt).unwrap();
+        assert!(!s_rebuilt.contains("NOTIFY-COMM-1"), "burned comm_send must not replay on Rebuild");
+        assert!(!s_rebuilt.contains("NOTIFY-TIMER-1"), "burned timer must not replay on Rebuild");
+        assert!(!s_rebuilt.contains("NOTIFY-OUTCOME-1"), "burned task_outcome must not replay on Rebuild");
+        assert!(s_rebuilt.contains("HUMAN-KEEP-1"), "human decision must survive cold Rebuild");
+
+        // Fresh unpresented notifications after confirm MUST still be delivered once
+        rt.record_task_input_with_event_id(tid, "NOTIFY-OUTCOME-2", "task_outcome", None, &[], false, Some("ev-out-2")).unwrap();
+        rt.record_task_input_with_event_id(tid, "NOTIFY-COMM-2", "comm_send", None, &[], false, Some("ev-comm-2")).unwrap();
+        let (mut next_msgs, mut next_layout) = rt.assemble_turn_context(tid, &snap, &holder, role).unwrap();
+        rt.append_pending_swarm_inputs(tid, &mut next_layout, &mut next_msgs, &budget, None).unwrap();
+        let s_next = serde_json::to_string(&next_msgs).unwrap();
+        assert!(s_next.contains("NOTIFY-OUTCOME-2") && s_next.contains("NOTIFY-COMM-2"));
+        assert!(!s_next.contains("NOTIFY-OUTCOME-1") && !s_next.contains("NOTIFY-COMM-1"));
+    }
 }
 
 impl KernelRuntime {
@@ -1048,6 +1134,9 @@ impl KernelRuntime {
                 Some(InputSource::Input) => {
                     let spec = task_input_spec(entry)?;
                     if spec.live_delivery { continue; }
+                    if !spec.is_human_origin && entry.seq <= layout.inbox.notice_seq {
+                        continue;
+                    }
                     let text = entry
                         .data
                         .get("text")
@@ -1083,14 +1172,25 @@ impl KernelRuntime {
                         })
                         .unwrap_or_default();
                     if !text.is_empty() || !images.is_empty() {
-                        let inputs = if spec.is_human_origin { &mut followup_inputs } else { &mut internal_inputs };
-                        inputs.push((
-                            format!("[{} @ {}]\n{}", spec.model_tag_zh, entry.ts, text),
-                            images,
-                        ));
+                        if spec.is_human_origin {
+                            followup_inputs.push((
+                                format!("[{} @ {}]\n{}", spec.model_tag_zh, entry.ts, text),
+                                images,
+                            ));
+                        } else {
+                            internal_inputs.push((
+                                format!("[{} @ {}]\n{}", spec.model_tag_zh, entry.ts, text),
+                                images,
+                            ));
+                            layout.inbox.notice_seq = layout.inbox.notice_seq.max(entry.seq);
+                            layout.inbox.pending = true;
+                        }
                     }
                 }
                 Some(InputSource::Wake) => {
+                    if entry.seq <= layout.inbox.notice_seq {
+                        continue;
+                    }
                     if let Some(txt) = entry
                         .data
                         .get("nudge")
@@ -1101,6 +1201,8 @@ impl KernelRuntime {
                         if !t.is_empty() {
                             internal_inputs
                                 .push((format!("[框架自愈唤醒 @ {}]\n{}", entry.ts, t), vec![]));
+                            layout.inbox.notice_seq = layout.inbox.notice_seq.max(entry.seq);
+                            layout.inbox.pending = true;
                         }
                     }
                 }
@@ -1268,7 +1370,7 @@ impl KernelRuntime {
         Ok((messages, layout))
     }
 
-    pub(super) fn append_pending_swarm_inputs(
+    pub(crate) fn append_pending_swarm_inputs(
         &self, task_id: &str, layout: &mut TurnLayout, messages: &mut Vec<ModelMessage>,
         budget: &Budget, prompt: Option<&ModelMessage>,
     ) -> Result<usize, ha_types::KernelError> {
@@ -1874,6 +1976,16 @@ impl KernelRuntime {
     /// `task.stall_self_wake`) was appended strictly AFTER the latest `task.started` entry,
     /// and has not been presented in a successful model step.
     pub(crate) fn has_unconsumed_midturn_input(&self, task_id: &str) -> bool {
+        self.check_unconsumed_midturn_input(task_id, false)
+    }
+
+    /// Returns `true` iff any unconsumed mid-turn inbound event requires immediate wakeup
+    /// (not eligible for notification coalescing).
+    pub(crate) fn has_unconsumed_immediate_input(&self, task_id: &str) -> bool {
+        self.check_unconsumed_midturn_input(task_id, true)
+    }
+
+    fn check_unconsumed_midturn_input(&self, task_id: &str, immediate_only: bool) -> bool {
         let entries = self.store.replay(&self.store.journal_path(task_id));
         let last_started_seq = entries
             .iter()
@@ -1881,13 +1993,30 @@ impl KernelRuntime {
             .find(|e| e.kind == "task.started")
             .map(|e| e.seq)
             .unwrap_or(0);
-        let presented = crate::inbox::committed_input_seq(&entries);
+        let presented_live = crate::inbox::committed_input_seq(&entries);
+        let presented_notice = crate::inbox::committed_notice_seq(&entries);
         entries.iter().any(|e| {
-            if e.kind == "task.input" && task_input_spec(e).is_ok_and(|s| s.live_delivery) {
-                return e.seq > presented;
+            use ha_operators::context_op::layers::{input_source, InputSource};
+            match input_source(&e.kind) {
+                None => false,
+                Some(InputSource::Input) => match task_input_spec(e) {
+                    Ok(spec) => {
+                        let unconsumed = if spec.live_delivery {
+                            e.seq > presented_live
+                        } else if spec.is_human_origin {
+                            e.seq > last_started_seq
+                        } else {
+                            e.seq > last_started_seq && e.seq > presented_notice
+                        };
+                        unconsumed && (!immediate_only || !spec.coalesce_notification)
+                    }
+                    Err(_) => e.seq > last_started_seq,
+                },
+                Some(InputSource::Wake) => {
+                    e.seq > last_started_seq && e.seq > presented_notice
+                }
+                Some(InputSource::Provider) => e.seq > last_started_seq,
             }
-            e.seq > last_started_seq
-                && ha_operators::context_op::layers::input_source(&e.kind).is_some()
         })
     }
 }

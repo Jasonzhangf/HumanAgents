@@ -122,6 +122,8 @@ pub(crate) struct RuntimeState {
     pub(crate) active: HashSet<String>,
     pub(crate) queue: VecDeque<String>,
     pub(crate) pending_requeue: HashSet<String>,
+    pub(crate) last_notification_wake_at: HashMap<String, Instant>,
+    pub(crate) pending_coalesced_wakes: HashMap<String, tokio::task::AbortHandle>,
     pub(crate) recent_turn_starts: HashMap<String, VecDeque<i64>>,
     pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
     pub(crate) design_abort_txs: HashMap<String, watch::Sender<bool>>,
@@ -212,6 +214,7 @@ pub struct KernelRuntime {
     pub(crate) restarting_freeze: std::sync::atomic::AtomicBool,
     pub(crate) last_auto_audit: std::sync::Mutex<HashMap<String, Instant>>,
     pub(crate) last_storage_alert_epoch: std::sync::atomic::AtomicI64,
+    pub(crate) notification_coalesce_window_ms: std::sync::atomic::AtomicU64,
 }
 
 impl KernelRuntime {
@@ -279,6 +282,8 @@ impl KernelRuntime {
                 active: HashSet::new(),
                 queue: VecDeque::new(),
                 pending_requeue: HashSet::new(),
+                last_notification_wake_at: HashMap::new(),
+                pending_coalesced_wakes: HashMap::new(),
                 recent_turn_starts: HashMap::new(),
                 abort_txs: HashMap::new(),
                 design_abort_txs: HashMap::new(),
@@ -343,6 +348,11 @@ impl KernelRuntime {
             restarting_freeze: std::sync::atomic::AtomicBool::new(false),
             last_auto_audit: std::sync::Mutex::new(HashMap::new()),
             last_storage_alert_epoch: std::sync::atomic::AtomicI64::new(0),
+            notification_coalesce_window_ms: std::sync::atomic::AtomicU64::new(if skip_recovery {
+                0
+            } else {
+                60_000
+            }),
         });
         runtime.load_and_recover(skip_recovery);
         if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {
@@ -373,6 +383,14 @@ impl KernelRuntime {
 
     pub(crate) fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {
         self.state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_notification_coalesce_window(&self, window: std::time::Duration) {
+        self.notification_coalesce_window_ms.store(
+            window.as_millis().min(u64::MAX as u128) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 }
 

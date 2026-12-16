@@ -447,6 +447,9 @@ impl KernelRuntime {
         if !waits_for_approval {
             let (is_active, preempt_tx) = {
                 let mut st = self.write_state();
+                if !spec.coalesce_notification {
+                    Self::cancel_coalesced_notification_wake_in_state(&mut st, existing_tid);
+                }
                 if st.active.contains(existing_tid) {
                     st.pending_requeue.insert(existing_tid.to_string());
                     let tx = if incoming_is_human && !prev_was_human {

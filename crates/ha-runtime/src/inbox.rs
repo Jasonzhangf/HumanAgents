@@ -21,6 +21,12 @@ pub(crate) fn committed_input_seq(entries: &[ha_types::JournalEntry]) -> u64 {
         .unwrap_or_default()
 }
 
+pub(crate) fn committed_notice_seq(entries: &[ha_types::JournalEntry]) -> u64 {
+    entries.iter().rev().find(|entry| entry.kind == INBOX_PRESENTED)
+        .and_then(|entry| entry.data.get("noticeSeq")?.as_u64())
+        .unwrap_or_default()
+}
+
 /// Live keeps the prepared delta until a successful model round confirms its
 /// presentation. No presentation receipt changes the inbox read/claim cursors.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -29,6 +35,8 @@ pub(crate) struct InboxNotices {
     pub(crate) pending: bool,
     #[serde(default)]
     pub(crate) task_input_seq: u64,
+    #[serde(default)]
+    pub(crate) notice_seq: u64,
     #[serde(default)]
     pub(crate) pending_task_inputs: bool,
     /// Rebuilt from this task's Journal, including tentative identities while
@@ -64,7 +72,11 @@ impl InboxNotices {
     }
 
     pub(crate) fn from_journal(entries: &[ha_types::JournalEntry], holder: &str) -> Result<Self, KernelError> {
-        let mut seen = Self { task_input_seq: committed_input_seq(entries), ..Self::default() };
+        let mut seen = Self {
+            task_input_seq: committed_input_seq(entries),
+            notice_seq: committed_notice_seq(entries),
+            ..Self::default()
+        };
         for delta in entries.iter().filter(|entry| entry.kind == INBOX_PRESENTED)
             .filter_map(|entry| entry.data.get("boardPresented"))
         {
@@ -87,6 +99,7 @@ impl InboxNotices {
         self.pending = live.pending;
         self.pending_task_inputs = live.pending_task_inputs;
         self.task_input_seq = self.task_input_seq.max(live.task_input_seq);
+        self.notice_seq = self.notice_seq.max(live.notice_seq);
         self.comm_seq = self.comm_seq.max(live.comm_seq);
         for (root, seq) in live.pending_board {
             self.prepare_board(&root, seq);
@@ -655,6 +668,7 @@ impl KernelRuntime {
                 ("commSeq".into(), json!(seen.comm_seq)),
                 ("queued".into(), json!(seen.queued)),
                 ("taskInputSeq".into(), json!(seen.task_input_seq)),
+                ("noticeSeq".into(), json!(seen.notice_seq)),
             ]);
             if !seen.pending_board.is_empty() {
                 receipt.insert("boardPresented".into(), json!(seen.pending_board));

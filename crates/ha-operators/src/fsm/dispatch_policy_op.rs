@@ -475,6 +475,7 @@ pub enum DispatchKindScope {
 pub enum ExplicitKindMatch {
     Absent,
     Consistent,
+    InternalSubtaskManaged,
     ConflictsWithGateTier,
     ConflictsWithParentOrRole,
 }
@@ -547,6 +548,22 @@ pub const TASK_KIND_SOURCE_TABLE: &[TaskKindSourceRule] = &[
         has_parent_kind: None,
         has_bound_ticket_kind: None,
         verdict: TaskKindSourceVerdict::Use(TaskKindSource::ExplicitGateTier),
+    },
+    TaskKindSourceRule {
+        scope: Some(DispatchKindScope::ReadonlySubagent),
+        explicit_match: ExplicitKindMatch::InternalSubtaskManaged,
+        explicit_via_gate_tier: None,
+        has_parent_kind: None,
+        has_bound_ticket_kind: None,
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::SubagentRoleDefault),
+    },
+    TaskKindSourceRule {
+        scope: Some(DispatchKindScope::WorkerSubagent),
+        explicit_match: ExplicitKindMatch::InternalSubtaskManaged,
+        explicit_via_gate_tier: None,
+        has_parent_kind: Some(true),
+        has_bound_ticket_kind: None,
+        verdict: TaskKindSourceVerdict::Use(TaskKindSource::ParentTaskKind),
     },
     TaskKindSourceRule {
         scope: Some(DispatchKindScope::TopLevel),
@@ -719,19 +736,26 @@ pub fn evaluate_dispatch_kind_admission_with_source_using_table(
         (None, None) => ExplicitKindMatch::Absent,
         _ => {
             let chosen = explicit_row.expect("explicit row present");
-            let conflicts_parent_or_role = match scope {
-                DispatchKindScope::TopLevel => false,
+            match scope {
+                DispatchKindScope::TopLevel => ExplicitKindMatch::Consistent,
                 DispatchKindScope::ReadonlySubagent => {
-                    role_default_kind.is_some_and(|rk| chosen.task_kind != rk)
+                    if role_default_kind.is_some_and(|rk| chosen.task_kind != rk) {
+                        ExplicitKindMatch::InternalSubtaskManaged
+                    } else {
+                        ExplicitKindMatch::Consistent
+                    }
                 }
-                DispatchKindScope::WorkerSubagent => {
-                    inherited_parent_kind.is_some_and(|pk| chosen.task_kind != pk)
-                }
-            };
-            if conflicts_parent_or_role {
-                ExplicitKindMatch::ConflictsWithParentOrRole
-            } else {
-                ExplicitKindMatch::Consistent
+                DispatchKindScope::WorkerSubagent => match inherited_parent_kind {
+                    Some(pk) if chosen.task_kind == pk => ExplicitKindMatch::Consistent,
+                    Some(pk)
+                        if chosen.task_kind.requires_plan_and_review()
+                            && !pk.requires_plan_and_review() =>
+                    {
+                        ExplicitKindMatch::ConflictsWithParentOrRole
+                    }
+                    Some(_) => ExplicitKindMatch::InternalSubtaskManaged,
+                    None => ExplicitKindMatch::Consistent,
+                },
             }
         }
     };
@@ -2670,18 +2694,22 @@ mod tests {
 
     #[test]
     fn task_kind_source_table_rejects_parent_vs_explicit_and_gate_tier_conflicts() {
-        // Worker under Debug parent with explicit conflicting "simple" or "feature" -> rejected
-        let worker_conflict = evaluate_dispatch_kind_admission_with_source(
-            Some("feature"),
-            None,
-            Some(SubagentRole::Worker),
-            Some(TaskKind::Debug),
-            None,
-        );
-        assert!(worker_conflict.is_err());
-        assert!(worker_conflict.unwrap_err().contains("派发类型冲突"));
+        // Worker under Debug parent passing another engineering kind ("feature") or lightweight ("search")
+        // is internally managed and inherits parent's TaskKind rather than rejecting the model call.
+        for raw_kind in ["feature", "search"] {
+            let worker_inherited = evaluate_dispatch_kind_admission_with_source(
+                Some(raw_kind),
+                None,
+                Some(SubagentRole::Worker),
+                Some(TaskKind::Debug),
+                None,
+            )
+            .expect("worker subtask taskKind under engineering parent must resolve internally");
+            assert_eq!(worker_inherited.source, TaskKindSource::ParentTaskKind);
+            assert_eq!(worker_inherited.admission.task_kind, TaskKind::Debug);
+        }
 
-        // Worker under Fast parent with explicit "debug" -> rejected with coupling message
+        // Worker under Fast parent with explicit engineering "debug" -> privilege escalation MUST still fail closed
         let coupling_conflict = evaluate_dispatch_kind_admission_with_source(
             Some("debug"),
             None,
@@ -2692,31 +2720,32 @@ mod tests {
         assert!(coupling_conflict.is_err());
         assert!(coupling_conflict.unwrap_err().contains("三层类别耦合拒绝"));
 
-        // Read-only Reviewer with explicit "debug" -> rejected
-        let reviewer_conflict = evaluate_dispatch_kind_admission_with_source(
+        // Read-only Reviewer/Auditor passing any valid taskKind under engineering parent
+        // resolves internally to Search via SubagentRoleDefault instead of rejecting.
+        let reviewer_managed = evaluate_dispatch_kind_admission_with_source(
             Some("debug"),
             None,
             Some(SubagentRole::Reviewer),
             Some(TaskKind::Debug),
             None,
-        );
-        assert!(reviewer_conflict.is_err());
+        )
+        .expect("readonly reviewer taskKind must resolve internally to Search");
+        assert_eq!(reviewer_managed.source, TaskKindSource::SubagentRoleDefault);
+        assert_eq!(reviewer_managed.admission.task_kind, TaskKind::Search);
 
-        // Legacy/removed role "planner" must fail closed rather than defaulting silently.
-        assert!(parse_swarm_spawn_role_strict(Some("planner")).is_err());
-
-        // Read-only Auditor under Coding parent with explicit "feature" -> rejected cleanly as readonly role conflict
-        let auditor_feature_err = evaluate_dispatch_kind_admission_with_source(
+        let auditor_managed = evaluate_dispatch_kind_admission_with_source(
             Some("feature"),
             None,
             Some(SubagentRole::Auditor),
             Some(TaskKind::Coding),
             None,
         )
-        .unwrap_err();
-        assert!(auditor_feature_err.contains("HA-ERR-GATE-002"));
-        assert!(auditor_feature_err.contains("只读子角色"));
-        assert!(auditor_feature_err.contains("而非继承自父任务"));
+        .expect("readonly auditor taskKind must resolve internally to Search");
+        assert_eq!(auditor_managed.source, TaskKindSource::SubagentRoleDefault);
+        assert_eq!(auditor_managed.admission.task_kind, TaskKind::Search);
+
+        // Legacy/removed role "planner" must fail closed rather than defaulting silently.
+        assert!(parse_swarm_spawn_role_strict(Some("planner")).is_err());
 
         // Matching explicit kind on Worker ("bug" -> TaskKind::Debug matches parent Debug) -> allowed
         let matching = evaluate_dispatch_kind_admission_with_source(
